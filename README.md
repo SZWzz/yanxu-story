@@ -1,16 +1,27 @@
 # StoryOS Lite
 
+> 仓库（私有）：https://github.com/SZWzz/storyos-lite
+
 本地 Markdown/JSON 项目为事实源的小说写作原型：抽卡式生成 + 正典管理 + 连续性审查。
 实施计划见 `2026-09-03_151001-storyos-lite-technical-path.md`。
 
-## 运行
+## 快速开始
 
 ```bash
-python3 server.py --project /path/to/my-novel --port 8765
+git clone git@github.com:SZWzz/storyos-lite.git
+cd storyos-lite
+python3 server.py --project ./my-novel --port 8765   # 项目目录不存在会自动创建
 # 浏览器打开 http://127.0.0.1:8765
 ```
 
-项目目录不存在时会自动创建。未配置 `STORYOS_API_KEY` 时界面显示「演示模式」。
+未配置 `STORYOS_API_KEY` 时界面显示「演示模式」（抽卡/审查为模板结果）。
+配置真实模型（任意 OpenAI 兼容接口）：
+
+```bash
+export STORYOS_BASE_URL="https://api.moonshot.cn/v1"   # 或 openai/deepseek/ollama
+export STORYOS_API_KEY="sk-..."
+export STORYOS_MODEL="kimi-k2-0905-preview"
+```
 
 ## 测试
 
