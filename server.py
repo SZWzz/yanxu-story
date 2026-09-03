@@ -88,7 +88,11 @@ def make_handler(project_root: Path, demo_mode: bool):
                     q = parse_qs(url.query)
                     chapter_no = int(q.get("chapter", ["1"])[0])
                     focus = q.get("focus", [None])[0] or None
-                    self._json(si.graph(project_root, chapter_no=chapter_no, focus=focus))
+                    hops = int(q.get("hops", ["2"])[0])
+                    types_raw = q.get("types", [""])[0]
+                    types = {value for value in types_raw.split(",") if value}
+                    self._json(si.graph(project_root, chapter_no=chapter_no,
+                                        focus=focus, hops=hops, types=types))
                 elif url.path == "/api/search":
                     q = parse_qs(url.query).get("q", [""])[0]
                     self._json({"query": q, "hits": si.search(project_root, q)})

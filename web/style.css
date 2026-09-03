@@ -169,31 +169,80 @@ input:focus, select:focus { border-color: var(--accent-deep); }
 
 /* ---------- 右栏: 图谱 ---------- */
 #graph-controls { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--dim); flex-wrap: wrap; }
-#graph-controls input { width: 70px; padding: 4px 8px; font-size: 12px; }
+#graph-controls > label > input:not([type="checkbox"]), #graph-controls select {
+  width: 70px; padding: 4px 8px; font-size: 12px;
+}
+#graph-controls > label:nth-child(2) > input { width: 82px; }
+#graph-types { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; color: var(--dim); }
+#graph-types label { display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+#graph-types input { width: auto; margin: 0; accent-color: var(--accent); }
 #graph-legend { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; font-size: 11px; color: var(--dim); }
 #graph-legend .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
 #graph-box { background: var(--pane-2); border: 1px solid var(--border-soft); border-radius: var(--radius); margin-top: 8px; }
 #graph { width: 100%; display: block; }
-#graph .edge { stroke: #3c3f4b; stroke-width: 1.4; }
+#graph .edge { stroke: #4a4d5a; stroke-width: 1.4; }
+#graph .edge-unreferenced { stroke: var(--orange); stroke-dasharray: 4 3; }
 #graph .edge-label { fill: var(--faint); font-size: 9px; text-anchor: middle; }
 #graph .node { cursor: pointer; stroke: var(--bg); stroke-width: 2; transition: r .1s; }
-#graph .node:hover { stroke: #fff; }
+#graph .node:hover, #graph .node:focus { stroke: #fff; outline: none; }
+#graph .node-ring { fill: none; stroke: var(--accent); stroke-width: 1.5; opacity: .7; }
 #graph .node-label { fill: var(--text); font-size: 10.5px; text-anchor: middle; }
+#graph-summary {
+  display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;
+  color: var(--dim); font-size: 11px;
+}
+.summary-item { background: var(--bg-soft); border: 1px solid var(--border-soft); border-radius: 6px; padding: 2px 7px; }
 #node-info {
   margin-top: 8px; padding: 10px 12px; background: var(--pane-2);
   border: 1px solid var(--border-soft); border-radius: var(--radius); font-size: 12px;
 }
+.node-heading { font-weight: 600; color: var(--text); }
+.node-definition { margin-top: 4px; }
+.node-metrics, .node-source { color: var(--dim); margin-top: 4px; }
+.node-focus-button { margin-top: 8px; }
+.graph-section-title { margin-top: 18px; }
+#graph-insights { list-style: none; margin: 0; padding: 0; font-size: 12px; }
+.insight {
+  padding: 9px 10px; border: 1px solid var(--border-soft);
+  border-radius: var(--radius); margin-bottom: 7px; background: var(--pane-2);
+}
+.insight.sev-warning { border-color: rgba(227, 176, 98, .45); }
+.insight.sev-info { border-color: rgba(138, 168, 255, .3); }
+.insight-head { display: flex; align-items: center; gap: 6px; }
+.insight-head b { color: var(--text); font-weight: 600; }
+.insight-badge {
+  font-size: 10px; padding: 1px 5px; border-radius: 99px;
+  background: rgba(138, 168, 255, .15); color: var(--accent);
+}
+.sev-warning .insight-badge { background: rgba(227, 176, 98, .15); color: var(--orange); }
+.insight-message { color: var(--dim); margin-top: 4px; line-height: 1.55; }
+.insight-action { border: 0; background: transparent; padding: 2px 0; margin-top: 5px; color: var(--accent); font-size: 11px; cursor: pointer; }
+.insight-action:hover { color: var(--text); }
+.insight-empty { padding: 7px 2px; }
+#graph-proposals {
+  margin-top: 8px; padding: 9px 10px; background: var(--bg-soft);
+  border: 1px solid var(--border-soft); border-radius: var(--radius); font-size: 12px;
+}
+.proposal-kind { color: var(--faint); font-size: 11px; margin-top: 7px; }
+.proposal-kind:first-child { margin-top: 0; }
+.proposal { padding: 7px 0; border-bottom: 1px solid var(--border-soft); }
+.proposal:last-child { border-bottom: 0; }
+.proposal-title { color: var(--text); font-weight: 600; }
+.proposal-source, .proposal-rationale { color: var(--dim); margin-top: 3px; }
+.proposal-confidence { display: inline-block; color: var(--green); margin-top: 3px; font-size: 11px; }
+.proposal-action { display: block; margin-top: 6px; }
+.proposal-note, .proposal-error { color: var(--dim); line-height: 1.6; }
+.proposal-error { color: var(--orange); }
 
 /* ---------- 问题面板 ---------- */
 #findings { list-style: none; margin: 0; padding: 0; font-size: 12.5px; }
 .finding {
   padding: 10px 12px; border-radius: var(--radius); margin-bottom: 8px;
   background: var(--pane-2); border: 1px solid var(--border-soft);
-  border-left: 3px solid var(--faint);
 }
-.finding.sev-error { border-left-color: var(--red); }
-.finding.sev-warning { border-left-color: var(--orange); }
-.finding.sev-info { border-left-color: var(--accent); }
+.finding.sev-error { border-color: rgba(239, 127, 141, .45); }
+.finding.sev-warning { border-color: rgba(227, 176, 98, .45); }
+.finding.sev-info { border-color: rgba(138, 168, 255, .35); }
 .f-head { line-height: 1.6; }
 .f-head .sev { font-size: 10px; padding: 0 6px; border-radius: 99px; margin-right: 6px; }
 .sev-error .sev { background: rgba(239, 127, 141, .15); color: var(--red); }
@@ -215,3 +264,15 @@ input:focus, select:focus { border-color: var(--accent-deep); }
 #status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
 #wordcount { color: var(--faint); margin-left: 12px; }
 #footer-actions { display: flex; gap: 6px; }
+
+@media (max-width: 980px) {
+  #layout { grid-template-columns: 210px 1fr 280px; }
+  #editor { padding-left: 28px; padding-right: 28px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}

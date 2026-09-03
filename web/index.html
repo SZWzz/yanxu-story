@@ -56,6 +56,19 @@
     <div id="graph-controls">
       <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>
       <label>焦点 <input id="graph-focus" placeholder="留空=全部"></label>
+      <label>展开 <select id="graph-hops">
+        <option value="0">0 跳</option>
+        <option value="1">1 跳</option>
+        <option value="2" selected>2 跳</option>
+        <option value="3">3 跳</option>
+      </select></label>
+      <div id="graph-types" role="group" aria-label="实体类型">
+        <label><input type="checkbox" value="character" checked>人物</label>
+        <label><input type="checkbox" value="location" checked>地点</label>
+        <label><input type="checkbox" value="item" checked>道具</label>
+        <label><input type="checkbox" value="event" checked>事件</label>
+        <label><input type="checkbox" value="thread" checked>伏笔</label>
+      </div>
       <button id="btn-graph" class="ghost">刷新</button>
     </div>
     <div id="graph-legend">
@@ -65,8 +78,12 @@
       <span><i class="dot" style="background:#c2a4f5"></i>事件</span>
       <span><i class="dot" style="background:#ef7f8d"></i>伏笔</span>
     </div>
-    <div id="graph-box"><svg id="graph" viewBox="0 0 280 280"></svg></div>
+    <div id="graph-box"><svg id="graph" viewBox="0 0 280 280" role="img" aria-label="局部关系图谱"></svg></div>
+    <div id="graph-summary" class="graph-summary" aria-live="polite"></div>
     <div id="node-info" class="hidden"></div>
+    <div class="pane-title graph-section-title">本章关系洞察 <button id="btn-extract" class="ghost">提取候选</button></div>
+    <ul id="graph-insights"></ul>
+    <div id="graph-proposals" class="hidden"></div>
     <div class="pane-title">问题面板 <button id="btn-audit" class="ghost">运行审查</button></div>
     <ul id="findings"></ul>
   </aside>

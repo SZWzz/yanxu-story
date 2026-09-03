@@ -53,6 +53,8 @@ call("POST", "/api/canon/relation", {"from": "林昭", "to": "顾宁", "type": "
      "valid_from": 1, "valid_to": 1, "source_ref": "ch-001#p1"})
 call("POST", "/api/canon/relation", {"from": "林昭", "to": "顾宁", "type": "怀疑",
      "valid_from": 2, "source_ref": "ch-002#p3"})
+call("POST", "/api/canon/relation", {"from": "顾宁", "to": "旧宅", "type": "藏身",
+     "valid_from": 2})
 
 ch3 = call("POST", "/api/chapter/new", {"title": "月夜惊变", "pov": "林昭"})
 # 故意写入: 伤势冲突 (右臂 vs 正典左臂) + 知识越界 (皇族)
@@ -63,6 +65,11 @@ call("POST", "/api/chapter/save", {"id": ch3["id"], "title": "月夜惊变", "po
 g = call("GET", "/api/graph?chapter=2")
 check("图谱中能看到人物和关系",
       any(e["type"] == "怀疑" for e in g["edges"]) and len(g["nodes"]) >= 2)
+check("图谱返回统计与关系变化",
+      all(key in g for key in ("stats", "changes", "insights"))
+      and any(e["type"] == "怀疑" for e in g["changes"]["added"]))
+check("无来源关系进入图谱洞察",
+      any(i["kind"] == "unreferenced_relation" for i in g["insights"]))
 
 g1 = call("GET", "/api/graph?chapter=1")
 check("失效关系按章节过滤 (第 1 章无「怀疑」)",
@@ -73,6 +80,11 @@ check("点击人物可查看引用章节 (source_ref)", refs == ["ch-002#p3"], s
 
 hits = call("GET", "/api/search?q=%E6%97%A7%E5%AE%85")["hits"]
 check("中文检索能找到正文与正典", len(hits) >= 1)
+
+extraction = call("POST", "/api/graph/extract", {"chapter_id": ch3["id"]})
+check("演示模式支持提取候选",
+      extraction["ok"] and extraction["demo"]
+      and set(extraction["proposals"]) == {"facts", "relations", "threads"})
 
 cards = call("POST", "/api/cards", {"chapter_id": ch3["id"], "pov": "林昭",
              "objective": "发现顾宁隐瞒身份", "forbidden": ["林昭不能知道顾宁是皇族"], "count": 3})

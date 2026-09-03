@@ -1,6 +1,12 @@
 """Slice 2 测试: 正典实体、关系与图谱 (测试优先)。"""
-import pytest
+import json
+import threading
+import urllib.request
 
+import pytest
+from http.server import ThreadingHTTPServer
+
+from server import make_handler
 from storyos import project_store as ps
 from storyos import story_index as si
 
@@ -141,3 +147,26 @@ def test_smart_graph_reports_changes_and_insights(project):
     kinds = {item["kind"] for item in graph["insights"]}
     assert "unreferenced_relation" in kinds
     assert "stalled_thread" in kinds
+
+
+def test_graph_endpoint_forwards_hops_and_types(project):
+    si.add_entity(project, name="林昭", type="character")
+    si.add_entity(project, name="顾宁", type="character")
+    si.add_entity(project, name="旧宅", type="location")
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="怀疑",
+                    valid_from=1, source_ref="ch-001#p1")
+    si.add_relation(project, from_name="顾宁", to_name="旧宅", type="藏身",
+                    valid_from=1, source_ref="ch-001#p2")
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(project, True))
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = (f"http://127.0.0.1:{httpd.server_port}/api/graph?"
+               "chapter=1&focus=%E6%9E%97%E6%98%AD&hops=0&types=character")
+        with urllib.request.urlopen(url) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+        assert {node["name"] for node in payload["nodes"]} == {"林昭"}
+        assert payload["edges"] == []
+    finally:
+        httpd.shutdown()
+        thread.join(timeout=2)
