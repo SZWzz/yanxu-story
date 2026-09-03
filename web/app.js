@@ -419,7 +419,9 @@ function proposalRow(kind, proposal, chapterNo) {
           });
         }
         action.textContent = "已加入";
-        setStatus("已加入正典候选，请提交章节后生效");
+        setStatus(kind === "relation"
+          ? "已加入关系正典"
+          : "已加入事实候选，请提交章节后生效");
         refreshGraph().catch(() => {});
       } catch (error) {
         action.disabled = false;
