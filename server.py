@@ -18,6 +18,7 @@ from urllib.parse import urlparse, parse_qs
 
 from storyos import project_store as ps
 from storyos import story_index as si
+from storyos import graph_assistant
 from storyos import cards as cards_mod
 from storyos import auditor, commits
 
@@ -144,6 +145,9 @@ def make_handler(project_root: Path, demo_mode: bool):
                         known_by=body.get("known_by"),
                         learned_at=body.get("learned_at"))
                     self._json(fact)
+                elif self.path == "/api/graph/extract":
+                    self._json(graph_assistant.extract_candidates(
+                        project_root, chapter_id=body["chapter_id"]))
                 elif self.path == "/api/cards":
                     result = cards_mod.generate_cards(
                         project_root, chapter_id=body["chapter_id"],

@@ -162,3 +162,46 @@ def validate_audit(data):
         for k in ("finding_type", "severity", "message"):
             if k not in f:
                 raise ValueError(f"审查条目缺少 {k}")
+
+
+def _validate_confidence(item: dict) -> None:
+    confidence = item.get("confidence")
+    if confidence is None:
+        return
+    if (isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1):
+        raise ValueError("confidence 必须是 0 到 1 之间的数字或 null")
+
+
+def _require_strings(item: dict, keys: tuple[str, ...], label: str) -> None:
+    for key in keys:
+        if not isinstance(item.get(key), str) or not item[key].strip():
+            raise ValueError(f"{label} 缺少有效的 {key}")
+
+
+def validate_extract(data):
+    """校验模型抽取的事实、关系和伏笔候选。"""
+    if not isinstance(data, dict):
+        raise ValueError("抽取结果必须是对象")
+    for key in ("facts", "relations", "threads"):
+        if not isinstance(data.get(key), list):
+            raise ValueError(f"{key} 必须是数组")
+
+    for fact in data["facts"]:
+        if not isinstance(fact, dict):
+            raise ValueError("事实候选必须是对象")
+        _require_strings(fact, ("subject", "predicate", "object", "source_span"), "事实候选")
+        _validate_confidence(fact)
+
+    for relation in data["relations"]:
+        if not isinstance(relation, dict):
+            raise ValueError("关系候选必须是对象")
+        _require_strings(relation, ("from", "to", "type", "source_span"), "关系候选")
+        _validate_confidence(relation)
+
+    for thread in data["threads"]:
+        if not isinstance(thread, dict):
+            raise ValueError("伏笔候选必须是对象")
+        _require_strings(thread, ("name", "type", "source_span"), "伏笔候选")
+        _validate_confidence(thread)
