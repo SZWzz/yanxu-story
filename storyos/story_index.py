@@ -132,6 +132,31 @@ def add_entity(root, *, name: str, type: str, definition: str = "",
     return entity
 
 
+def upsert_entity(root, *, name: str, type: str, definition: str = "",
+                  aliases: list | None = None, status: str = "canon") -> dict:
+    """按名称幂等写入实体，用于故事骨架重复保存后的正典物化。"""
+    name = name.strip()
+    if not name:
+        raise CanonError("实体名称不能为空")
+    if type not in ENTITY_TYPES:
+        raise CanonError(f"未知实体类型: {type} (可选: {', '.join(ENTITY_TYPES)})")
+    root = Path(root)
+    entities = list_entities(root)
+    for entity in entities:
+        if entity.get("name") != name:
+            continue
+        entity["type"] = type
+        if definition.strip():
+            entity["definition"] = definition.strip()
+        if aliases is not None:
+            entity["aliases"] = [str(alias).strip() for alias in aliases if str(alias).strip()]
+        entity["status"] = status
+        _save_list(root, "entities.json", "entities", entities)
+        return entity
+    return add_entity(root, name=name, type=type, definition=definition,
+                      aliases=aliases, status=status)
+
+
 def add_relation(root, *, from_name: str, to_name: str, type: str,
                  valid_from: int, valid_to: int | None = None,
                  source_ref: str = "", status: str = "canon") -> dict:
@@ -154,6 +179,28 @@ def add_relation(root, *, from_name: str, to_name: str, type: str,
     relations.append(rel)
     _save_list(root, "relations.json", "relations", relations)
     return rel
+
+
+def upsert_relation(root, *, from_name: str, to_name: str, type: str,
+                    valid_from: int, valid_to: int | None = None,
+                    source_ref: str = "", status: str = "canon") -> dict:
+    """按起点、终点和关系类型幂等写入关系。"""
+    root = Path(root)
+    relations = list_relations(root)
+    for relation in relations:
+        if (relation.get("from"), relation.get("to"), relation.get("type")) != (
+                from_name, to_name, type):
+            continue
+        relation["valid_from"] = min(int(relation.get("valid_from") or valid_from), valid_from)
+        relation["valid_to"] = valid_to
+        if source_ref:
+            relation["source_ref"] = source_ref
+        relation["status"] = status
+        _save_list(root, "relations.json", "relations", relations)
+        return relation
+    return add_relation(root, from_name=from_name, to_name=to_name, type=type,
+                        valid_from=valid_from, valid_to=valid_to,
+                        source_ref=source_ref, status=status)
 
 
 # ---------- 图谱 ----------
@@ -211,6 +258,22 @@ def _chapter_mentions(root: Path, chapter_no: int,
         occupied.append((start, end))
         counts[name] += 1
     return counts
+
+
+def _chapter_alias_mentions(root: Path, chapter_no: int,
+                            entities: list[dict]) -> dict[str, list[str]]:
+    """Return aliases appearing in a chapter when the canonical name is absent."""
+    text = _chapter_text(root, chapter_no)
+    out = {}
+    for entity in entities:
+        canonical = entity.get("name", "")
+        if not canonical or canonical in text:
+            continue
+        aliases = [alias for alias in entity.get("aliases", [])
+                   if alias and alias in text]
+        if aliases:
+            out[canonical] = aliases
+    return out
 
 
 def _last_seen(root: Path, entity: dict) -> int | None:
@@ -325,6 +388,17 @@ def _graph_insights(nodes: list[dict], edges: list[dict],
             f"本章不再有效：{labels}。", [edge["id"] for edge in changes["ended"]],
             "inspect_changes"))
 
+    alias_only = [node for node in mentioned if node.get("alias_mentions")]
+    if alias_only:
+        labels = "、".join(
+            f"{node['name']}（{'、'.join(node['alias_mentions'])}）"
+            for node in alias_only[:5]
+        )
+        insights.append(_insight(
+            "alias_only_touchpoint", "info", f"有 {len(alias_only)} 个实体仅以别名出现",
+            f"本章出现：{labels}。建议确认这是有意称呼，或补充正名引用。",
+            [node["id"] for node in alias_only], "inspect_nodes"))
+
     unreferenced = [edge for edge in edges if not edge.get("source_ref")]
     if unreferenced:
         labels = "、".join(f"{edge['from']} → {edge['to']} · {edge['type']}"
@@ -370,7 +444,7 @@ def _graph_insights(nodes: list[dict], edges: list[dict],
         "unreferenced_relation": 0, "orphan_entity": 1,
         "stalled_thread": 2, "relation_added": 3,
         "relation_ended": 4, "multiple_relation": 5,
-        "chapter_touchpoints": 6,
+        "chapter_touchpoints": 6, "alias_only_touchpoint": 7,
     }
     return sorted(insights, key=lambda item: (
         0 if item["severity"] == "warning" else 1,
@@ -392,6 +466,7 @@ def graph(root, *, chapter_no: int, focus: str | None = None,
         if not allowed_types or entity["type"] in allowed_types
     }
     mentions = _chapter_mentions(root, chapter_no, entities)
+    alias_mentions = _chapter_alias_mentions(root, chapter_no, entities)
     active_relations = [
         relation for relation in _active_relations(root, chapter_no)
         if relation["from"] in allowed_names and relation["to"] in allowed_names
@@ -426,14 +501,26 @@ def graph(root, *, chapter_no: int, focus: str | None = None,
         if relation["from"] in selected_names and relation["to"] in selected_names
     ]
     edge_counts: dict[tuple[str, str, str], int] = {}
+    edge_sources: dict[tuple[str, str, str], list[str]] = {}
     for relation in _active_relations(root, chapter_no):
         if relation["from"] in selected_names and relation["to"] in selected_names:
             key = _relation_signature(relation)
             edge_counts[key] = edge_counts.get(key, 0) + 1
+            source_ref = relation.get("source_ref", "")
+            if source_ref and source_ref not in edge_sources.setdefault(key, []):
+                edge_sources[key].append(source_ref)
     edges = []
     for relation in active_relations:
         edge = _edge_summary(relation)
-        edge["evidence_count"] = edge_counts[_relation_signature(relation)]
+        signature = _relation_signature(relation)
+        edge["evidence_count"] = edge_counts[signature]
+        edge["source_refs"] = edge_sources.get(signature, [])
+        edge["source_count"] = len(edge["source_refs"])
+        edge["evidence_status"] = (
+            "strong" if edge["source_count"] >= 2 else
+            "supported" if edge["source_count"] == 1 else
+            "unreferenced"
+        )
         edge["state"] = "active"
         edges.append(edge)
 
@@ -453,6 +540,7 @@ def graph(root, *, chapter_no: int, focus: str | None = None,
             "distance": distances.get(entity["name"]),
             "degree": degrees[entity["name"]],
             "mention_count": mentions.get(entity["name"], 0),
+            "alias_mentions": alias_mentions.get(entity["name"], []),
             "last_seen": _last_seen(root, entity),
             "is_mentioned": mentions.get(entity["name"], 0) > 0,
         })
@@ -477,10 +565,38 @@ def graph(root, *, chapter_no: int, focus: str | None = None,
             "node_count": len(nodes), "edge_count": len(edges),
             "mentioned_count": sum(1 for node in nodes if node["is_mentioned"]),
             "unreferenced_edge_count": sum(1 for edge in edges if not edge["source_ref"]),
+            "supported_edge_count": sum(1 for edge in edges if edge["source_count"] >= 1),
+            "strong_edge_count": sum(1 for edge in edges if edge["evidence_status"] == "strong"),
         },
         "changes": changes,
         "insights": insights,
     }
+
+
+def thread_tracker(root, *, chapter_no: int) -> list[dict]:
+    """返回全部伏笔实体的触达和关系状态，不受图谱焦点/类型筛选影响。"""
+    root = Path(root)
+    chapter_no = max(int(chapter_no), 1)
+    threads = [entity for entity in list_entities(root) if entity.get("type") == "thread"]
+    mentions = _chapter_mentions(root, chapter_no, threads)
+    active = _active_relations(root, chapter_no)
+    degrees = {entity["name"]: 0 for entity in threads}
+    for relation in active:
+        for name in (relation["from"], relation["to"]):
+            if name in degrees:
+                degrees[name] += 1
+    return sorted([
+        {
+            "id": entity["id"], "name": entity["name"],
+            "definition": entity.get("definition", ""),
+            "last_seen": _last_seen(root, entity),
+            "mention_count": mentions.get(entity["name"], 0),
+            "is_mentioned": mentions.get(entity["name"], 0) > 0,
+            "relation_count": degrees[entity["name"]],
+        }
+        for entity in threads
+    ], key=lambda item: (
+        not item["is_mentioned"], -(item["last_seen"] or 0), item["name"]))
 
 
 # ---------- bigram 中文检索 ----------

@@ -61,3 +61,16 @@ def test_save_rejects_wrong_id_and_missing_chapter(tmp_path):
                   encoding="utf-8")
     with pytest.raises(ps.ProjectError):
         ps.save_chapter(root, "ch-001", title="x", pov="", status="draft", body="")
+
+
+def test_chapter_contract_roundtrip(tmp_path):
+    root = tmp_path / "my-novel"
+    ps.create_project(root)
+    ps.create_chapter(
+        root, title="第一章", pov="林昭",
+        objective="发现顾宁隐瞒身份", forbidden="林昭不能知道真相",
+    )
+
+    loaded = ps.read_chapter(root, "ch-001")
+    assert loaded["objective"] == "发现顾宁隐瞒身份"
+    assert loaded["forbidden"] == "林昭不能知道真相"

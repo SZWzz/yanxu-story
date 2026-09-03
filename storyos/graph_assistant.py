@@ -92,3 +92,60 @@ def extract_candidates(root, *, chapter_id: str) -> dict:
         "chapter_id": chapter_id, "demo": bool(result.get("demo")),
         "ok": True, "proposals": _normalize_proposals(result["data"]),
     }
+
+
+def _question_entities(root: Path, question: str) -> list[str]:
+    """按问题中首次出现的位置，将别名归一到正典实体名。"""
+    matches = []
+    for entity in si.list_entities(root):
+        terms = [entity["name"], *(entity.get("aliases") or [])]
+        for term in terms:
+            if term and term in question:
+                matches.append((question.index(term), -len(term), entity["name"]))
+                break
+    return [name for _, _, name in sorted(matches) if name]
+
+
+def answer_question(root, *, chapter_no: int, question: str) -> dict:
+    """用当前章节的正典图谱回答关系问题，不让模型编造关系。"""
+    root = Path(root)
+    question = (question or "").strip()
+    entities = _question_entities(root, question)
+    if not entities:
+        return {
+            "ok": False,
+            "answer": "请在问题中提到至少一个正典实体名称或别名。",
+            "entities": [], "refs": [],
+        }
+
+    graph = si.graph(root, chapter_no=chapter_no)
+    if len(entities) >= 2:
+        selected = set(entities[:2])
+        edges = [edge for edge in graph["edges"]
+                 if {edge["from"], edge["to"]} <= selected]
+    else:
+        selected = set(entities)
+        edges = [edge for edge in graph["edges"]
+                 if edge["from"] in selected or edge["to"] in selected]
+
+    refs = []
+    for edge in edges:
+        for source_ref in edge.get("source_refs", []) or [edge.get("source_ref", "")]:
+            if source_ref and source_ref not in refs:
+                refs.append(source_ref)
+    if edges:
+        descriptions = []
+        seen = set()
+        for edge in edges:
+            label = f"{edge['from']} → {edge['to']}：{edge['type']}"
+            if label in seen:
+                continue
+            seen.add(label)
+            evidence = "、".join(edge.get("source_refs", [])) or "暂无章节来源"
+            descriptions.append(f"{label}（{evidence}）")
+        answer = f"第 {chapter_no} 章当前有效关系：" + "；".join(descriptions) + "。"
+    elif len(entities) >= 2:
+        answer = f"第 {chapter_no} 章中，{entities[0]} 与 {entities[1]} 没有有效关系记录。"
+    else:
+        answer = f"第 {chapter_no} 章中，{entities[0]} 没有有效关系记录。"
+    return {"ok": True, "answer": answer, "entities": entities[:2], "refs": refs}

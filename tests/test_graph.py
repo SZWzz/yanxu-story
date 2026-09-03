@@ -7,6 +7,7 @@ import pytest
 from http.server import ThreadingHTTPServer
 
 from server import make_handler
+from storyos import graph_assistant
 from storyos import project_store as ps
 from storyos import story_index as si
 
@@ -170,3 +171,73 @@ def test_graph_endpoint_forwards_hops_and_types(project):
     finally:
         httpd.shutdown()
         thread.join(timeout=2)
+
+
+def test_smart_graph_exposes_evidence_levels_and_alias_only_touchpoints(project):
+    ps.create_chapter(project, title="别名与证据", pov="林昭")
+    ps.save_chapter(project, "ch-001", title="别名与证据", pov="林昭",
+                    status="draft", body="阿宁看着林昭，没有说话。")
+    si.add_entity(project, name="林昭", type="character")
+    si.add_entity(project, name="顾宁", type="character", aliases=["阿宁"])
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="怀疑",
+                    valid_from=1, source_ref="ch-001#p1")
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="怀疑",
+                    valid_from=1, source_ref="ch-001#p3")
+    si.add_relation(project, from_name="顾宁", to_name="林昭", type="相关",
+                    valid_from=1)
+
+    graph = si.graph(project, chapter_no=1)
+    supported = next(edge for edge in graph["edges"] if edge["type"] == "怀疑")
+    unreferenced = next(edge for edge in graph["edges"] if edge["type"] == "相关")
+    ning = next(node for node in graph["nodes"] if node["name"] == "顾宁")
+
+    assert supported["evidence_count"] == 2
+    assert supported["source_count"] == 2
+    assert supported["source_refs"] == ["ch-001#p1", "ch-001#p3"]
+    assert supported["evidence_status"] == "strong"
+    assert unreferenced["source_count"] == 0
+    assert unreferenced["evidence_status"] == "unreferenced"
+    assert ning["alias_mentions"] == ["阿宁"]
+    assert any(item["kind"] == "alias_only_touchpoint" for item in graph["insights"])
+
+
+def test_graph_question_answers_current_relationships_with_evidence(project):
+    si.add_entity(project, name="林昭", type="character")
+    si.add_entity(project, name="顾宁", type="character", aliases=["阿宁"])
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="怀疑",
+                    valid_from=1, source_ref="ch-001#p2")
+
+    result = graph_assistant.answer_question(
+        project, chapter_no=1, question="林昭和阿宁是什么关系？")
+
+    assert result["ok"] is True
+    assert "怀疑" in result["answer"]
+    assert "ch-001#p2" in result["answer"]
+    assert result["entities"] == ["林昭", "顾宁"]
+
+
+def test_graph_question_explains_missing_entities(project):
+    result = graph_assistant.answer_question(
+        project, chapter_no=1, question="这两个人什么时候见面？")
+
+    assert result["ok"] is False
+    assert "正典实体" in result["answer"]
+
+
+def test_thread_tracker_keeps_historical_threads_visible(project):
+    ps.create_chapter(project, title="第一章", pov="林昭")
+    ps.save_chapter(project, "ch-001", title="第一章", pov="林昭",
+                    status="done", body="林昭发现红线。")
+    ps.create_chapter(project, title="第二章", pov="林昭")
+    ps.save_chapter(project, "ch-002", title="第二章", pov="林昭",
+                    status="draft", body="林昭走进旧宅。")
+    si.add_entity(project, name="红线", type="thread")
+    si.add_entity(project, name="旧信", type="thread")
+
+    tracker = si.thread_tracker(project, chapter_no=2)
+
+    red = next(item for item in tracker if item["name"] == "红线")
+    letter = next(item for item in tracker if item["name"] == "旧信")
+    assert red["last_seen"] == 1
+    assert red["is_mentioned"] is False
+    assert letter["last_seen"] is None

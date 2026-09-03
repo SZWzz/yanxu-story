@@ -15,7 +15,7 @@ from pathlib import Path
 from . import story_index as si
 from .project_store import ProjectError, _atomic_write_json, _read_json
 
-SNAPSHOT_DIRS = ("chapters", "canon", "contracts")
+SNAPSHOT_DIRS = ("chapters", "canon", "contracts", "summaries")
 
 
 class CommitError(ProjectError):
@@ -137,7 +137,7 @@ def export_zip(root) -> dict:
     root = Path(root)
     ts = time.strftime("%Y%m%d-%H%M%S")
     target = root / f"export-{ts}.zip"
-    include = ("project.json", "chapters", "canon", "contracts", "audits/latest.json")
+    include = ("project.json", "chapters", "canon", "contracts", "summaries", "audits/latest.json")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
         for item in include:
             p = root / item

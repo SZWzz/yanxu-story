@@ -13,27 +13,30 @@ import os
 import re
 import urllib.request
 
-TASKS = ("plan", "draft", "audit", "extract")
+from . import settings
+
+TASKS = ("plan", "draft", "audit", "extract", "summary")
+
+
+def configure(root) -> None:
+    """让当前本地服务使用指定项目的持久化设置。"""
+    settings.configure(root)
 
 
 def configured() -> bool:
-    return bool(os.environ.get("STORYOS_API_KEY"))
+    return bool(_config()["api_key"])
 
 
 def _config() -> dict:
-    return {
-        "base_url": os.environ.get("STORYOS_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-        "api_key": os.environ.get("STORYOS_API_KEY", ""),
-        "model": os.environ.get("STORYOS_MODEL", "gpt-4o-mini"),
-    }
+    return settings.load()
 
 
 class LLMError(Exception):
     pass
 
 
-def _chat(system: str, user: str) -> str:
-    cfg = _config()
+def _chat(system: str, user: str, config: dict | None = None) -> str:
+    cfg = config or _config()
     req = urllib.request.Request(
         cfg["base_url"] + "/chat/completions",
         data=json.dumps({
@@ -59,6 +62,15 @@ def _chat(system: str, user: str) -> str:
         return data["choices"][0]["message"]["content"]
     except (KeyError, IndexError):
         raise LLMError(f"模型返回格式异常: {str(data)[:200]}")
+
+
+def test_connection(config: dict | None = None) -> dict:
+    """用最小请求验证连接，不保存设置也不写入项目内容。"""
+    cfg = config or _config()
+    if not cfg.get("api_key"):
+        raise LLMError("未配置 API Key")
+    _chat("你是连接测试助手。只回复 OK。", "请回复 OK。", config=cfg)
+    return {"ok": True, "message": "连接成功", "model": cfg["model"]}
 
 
 def _extract_json(text: str):
@@ -134,11 +146,14 @@ def _demo_result(task: str, user: str = ""):
         ]
     if task == "draft":
         return ("【演示模式草稿】此处为占位文本, 每次生成内容相同、不参考上下文。"
-                "配置 STORYOS_API_KEY 后, 将根据已选候选卡与正典快照生成真实场景草稿。")
+                "在设置页配置模型后, 将根据已选候选卡与正典快照生成真实场景草稿。")
     if task == "audit":
         return []
     if task == "extract":
         return {"facts": [], "relations": [], "threads": []}
+    if task == "summary":
+        return {"summary": "演示模式摘要：本章尚未配置模型。",
+                "key_events": [], "open_threads": []}
     return None
 
 
@@ -205,3 +220,16 @@ def validate_extract(data):
             raise ValueError("伏笔候选必须是对象")
         _require_strings(thread, ("name", "type", "source_span"), "伏笔候选")
         _validate_confidence(thread)
+
+
+def validate_summary(data):
+    """校验章节摘要结果。"""
+    if not isinstance(data, dict):
+        raise ValueError("摘要结果必须是对象")
+    if not isinstance(data.get("summary"), str) or not data["summary"].strip():
+        raise ValueError("摘要必须是非空文本")
+    for key in ("key_events", "open_threads"):
+        if not isinstance(data.get(key), list):
+            raise ValueError(f"{key} 必须是数组")
+        if not all(isinstance(item, str) and item.strip() for item in data[key]):
+            raise ValueError(f"{key} 必须只包含非空文本")
