@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>StoryOS Lite</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header id="topbar">
+  <span class="logo"></span>
+  <span id="project-title">StoryOS Lite</span>
+  <span id="demo-badge" class="hidden">演示模式 · AI 未配置</span>
+</header>
+
+<main id="layout">
+  <aside id="left">
+    <div class="pane-title">章节</div>
+    <button id="btn-new-chapter">＋ 新建章节</button>
+    <ul id="chapter-list"></ul>
+    <div class="pane-title">检索</div>
+    <div id="search-box">
+      <input id="search-input" placeholder="搜正文与正典…">
+      <button id="btn-search" class="ghost">搜</button>
+    </div>
+    <ul id="search-results"></ul>
+    <div class="pane-title">正典</div>
+    <button id="btn-new-entity" class="ghost">＋ 实体</button>
+    <button id="btn-new-relation" class="ghost">＋ 关系</button>
+    <ul id="entity-list"></ul>
+  </aside>
+
+  <section id="center">
+    <div id="chapter-meta" class="hidden">
+      <input id="f-title" placeholder="章节标题">
+      <input id="f-pov" placeholder="POV 角色">
+      <select id="f-status">
+        <option value="draft">draft</option>
+        <option value="done">done</option>
+      </select>
+      <button id="btn-save">保存</button>
+    </div>
+    <div id="contract-bar" class="hidden">
+      <input id="c-objective" placeholder="章节目标 (如: 发现顾宁隐瞒身份)">
+      <input id="c-forbidden" placeholder="禁止事项, 逗号分隔">
+      <button id="btn-cards">抽 3 张卡</button>
+    </div>
+    <div id="cards-area"></div>
+    <div id="editor-wrap">
+      <textarea id="editor" placeholder="从左侧选择或新建一个章节开始写作…" disabled></textarea>
+    </div>
+  </section>
+
+  <aside id="right">
+    <div class="pane-title">局部关系图谱</div>
+    <div id="graph-controls">
+      <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>
+      <label>焦点 <input id="graph-focus" placeholder="留空=全部"></label>
+      <button id="btn-graph" class="ghost">刷新</button>
+    </div>
+    <div id="graph-legend">
+      <span><i class="dot" style="background:#8aa8ff"></i>人物</span>
+      <span><i class="dot" style="background:#8ecf8a"></i>地点</span>
+      <span><i class="dot" style="background:#e3b062"></i>道具</span>
+      <span><i class="dot" style="background:#c2a4f5"></i>事件</span>
+      <span><i class="dot" style="background:#ef7f8d"></i>伏笔</span>
+    </div>
+    <div id="graph-box"><svg id="graph" viewBox="0 0 280 280"></svg></div>
+    <div id="node-info" class="hidden"></div>
+    <div class="pane-title">问题面板 <button id="btn-audit" class="ghost">运行审查</button></div>
+    <ul id="findings"></ul>
+  </aside>
+</main>
+
+<footer id="statusbar">
+  <span>
+    <span id="status">就绪</span>
+    <span id="wordcount"></span>
+  </span>
+  <span id="footer-actions">
+    <button id="btn-commit" class="ghost">提交正典</button>
+    <button id="btn-rollback" class="ghost">回滚…</button>
+    <button id="btn-export" class="ghost">导出</button>
+  </span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

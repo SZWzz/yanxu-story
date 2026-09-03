@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+_dev-novel/
+demo-novel/
+acc-novel/
+.DS_Store
