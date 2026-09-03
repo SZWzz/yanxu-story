@@ -91,3 +91,53 @@ def test_duplicate_entity_rejected(project):
     si.add_entity(project, name="林昭", type="character")
     with pytest.raises(si.CanonError):
         si.add_entity(project, name="林昭", type="character")
+
+
+def test_smart_graph_reports_mentions_and_last_seen(project):
+    ps.create_chapter(project, title="初遇", pov="林昭")
+    ps.save_chapter(project, "ch-001", title="初遇", pov="林昭",
+                    status="done", body="林昭在旧宅遇见阿宁。")
+    ps.create_chapter(project, title="回声", pov="林昭")
+    ps.save_chapter(project, "ch-002", title="回声", pov="林昭",
+                    status="draft", body="阿宁没有回答林昭。顾宁望向窗外。")
+    si.add_entity(project, name="林昭", type="character")
+    si.add_entity(project, name="顾宁", type="character", aliases=["阿宁"])
+
+    graph = si.graph(project, chapter_no=2)
+    lin = next(node for node in graph["nodes"] if node["name"] == "林昭")
+    gu = next(node for node in graph["nodes"] if node["name"] == "顾宁")
+    assert lin["mention_count"] == 2
+    assert gu["mention_count"] == 2
+    assert gu["is_mentioned"] is True
+    assert gu["last_seen"] == 2
+
+
+def test_smart_graph_reports_changes_and_insights(project):
+    ps.create_chapter(project, title="第一章", pov="林昭")
+    ps.save_chapter(project, "ch-001", title="第一章", pov="林昭",
+                    status="done", body="林昭来到旧宅，看到红线。")
+    ps.create_chapter(project, title="第二章", pov="林昭")
+    ps.save_chapter(project, "ch-002", title="第二章", pov="林昭",
+                    status="draft", body="林昭与顾宁在旧宅争执，红线仍在。")
+    for name, type_ in (("林昭", "character"), ("顾宁", "character"),
+                        ("旧宅", "location"), ("红线", "thread")):
+        si.add_entity(project, name=name, type=type_)
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="收留",
+                    valid_from=1, valid_to=1, source_ref="ch-001#p1")
+    si.add_relation(project, from_name="林昭", to_name="顾宁", type="怀疑",
+                    valid_from=2, source_ref="ch-002#p1")
+    si.add_relation(project, from_name="林昭", to_name="旧宅", type="相关",
+                    valid_from=1)
+
+    graph = si.graph(project, chapter_no=2,
+                     types={"character", "location", "thread"})
+    assert {node["type"] for node in graph["nodes"]} <= {
+        "character", "location", "thread"
+    }
+    assert any(edge["type"] == "怀疑" for edge in graph["edges"])
+    assert any(edge["type"] == "收留" for edge in graph["changes"]["ended"])
+    assert any(item["from"] == "林昭" and item["to"] == "顾宁"
+               for item in graph["changes"]["changed"])
+    kinds = {item["kind"] for item in graph["insights"]}
+    assert "unreferenced_relation" in kinds
+    assert "stalled_thread" in kinds
