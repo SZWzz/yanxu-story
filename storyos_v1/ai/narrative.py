@@ -7,6 +7,7 @@ import json
 from typing import Any
 import uuid
 
+from ..context.builder import ContextBudgetExceeded
 from ..context.rag import retrieve_story_context
 from ..storage.db import ProjectSession, json_dumps
 from ..writing.cards import CardError, get_card_set
@@ -57,13 +58,16 @@ def create_generation_session(session: ProjectSession, *, chapter_id: str, card_
         connection.close()
     if snapshot["chapter_revision_id"] != card_input.get("chapter_revision_id"):
         raise NarrativeError("generation_stale")
-    context = retrieve_story_context(
-        session,
-        chapter_id=chapter_id,
-        intent={"query": " ".join(card["title"] for card in card_set["cards"]), "thread_ids": [], "entities": []},
-        scope="author",
-        max_chars=12000,
-    )
+    try:
+        context = retrieve_story_context(
+            session,
+            chapter_id=chapter_id,
+            intent={"query": " ".join(card["title"] for card in card_set["cards"]), "thread_ids": [], "entities": []},
+            scope="author",
+            max_chars=12000,
+        )
+    except ContextBudgetExceeded as exc:
+        raise NarrativeError("context_budget_exceeded") from exc
     context_payload = {
         "manifest": context.manifest,
         "visible_sources": list(context.visible_sources),
