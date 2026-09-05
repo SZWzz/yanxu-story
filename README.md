@@ -1,11 +1,35 @@
 # StoryOS Lite
 
+## V1 双形态运行
+
+V1 的目标交付是独立桌面 App 与 Docker 网页服务共用一套引擎和工作台。桌面用户安装 Release 后直接打开 StoryOS；服务器部署使用 Compose，数据持久化在 `/data`。
+
+```bash
+# Docker 网页服务
+docker compose up -d --build
+# 浏览器访问 http://127.0.0.1:8765
+
+# 本地开发引擎（仅开发入口）
+python -m storyos_v1 --project ./dev-project --port 8766
+
+# 只预览迁移后的 Lite 工作台（不需要 Python）
+node scripts/preview.mjs --port 4173
+# 浏览器打开 http://127.0.0.1:4173/?demo=1
+
+# 桌面 Release（需安装 Rust、Tauri CLI、PyInstaller 和 Node）
+powershell -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
+```
+
+正式设计、分发矩阵和实施进度分别见 `docs/superpowers/specs/2026-09-05-storyos-v1-final-design.md`、`docs/superpowers/specs/2026-09-05-storyos-distribution.md` 和 `docs/implementation/v1-progress.md`。旧 `server.py` 仍保留作 Lite 基线与迁移前使用，不是 V1 用户启动入口。
+
 > 仓库（私有）：https://github.com/SZWzz/storyos-lite
 
 本地 Markdown/JSON 项目为事实源的小说写作原型：抽卡式生成 + 正典管理 + 连续性审查。
 实施计划见 `2026-09-03_151001-storyos-lite-technical-path.md`。
 
-## 快速开始
+## Lite 基线（迁移前）
+
+以下命令只用于兼容旧项目和迁移前基线；新项目使用上面的 V1 Docker 或桌面 Release 形态。
 
 ```bash
 git clone git@github.com:SZWzz/storyos-lite.git

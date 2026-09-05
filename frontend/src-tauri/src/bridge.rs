@@ -1,0 +1,474 @@
+//! Typed IPC operation boundary.
+//!
+//! The WebView never receives the bearer token or an arbitrary URL.  It sends
+//! one of the fixed operation names below; Rust maps that name to the local
+//! engine endpoint and adds the in-memory token before making the request.
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::engine::{token_and_endpoint, EngineState};
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ProtocolRequest {
+    pub operation: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+fn string(payload: &Value, key: &str) -> Result<String, String> {
+    payload
+        .get(key)
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| format!("{key} is required"))
+}
+
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<String>), String> {
+    let payload = &request.payload;
+    let route = match request.operation.as_str() {
+        "project.get" => ("GET", "/api/v1/project".to_string(), None),
+        "setup.get" => ("GET", "/api/v1/setup".to_string(), None),
+        "setup.update" => (
+            "PUT",
+            "/api/v1/setup".to_string(),
+            Some(payload.to_string()),
+        ),
+        "templates.list" => ("GET", "/api/v1/templates".to_string(), None),
+        "entity.create" => (
+            "POST",
+            "/api/v1/entities".to_string(),
+            Some(payload.to_string()),
+        ),
+        "relation.create" => (
+            "POST",
+            "/api/v1/relations".to_string(),
+            Some(payload.to_string()),
+        ),
+        "fact.create" => (
+            "POST",
+            "/api/v1/facts".to_string(),
+            Some(payload.to_string()),
+        ),
+        "import.preview" => (
+            "POST",
+            "/api/v1/imports/preview".to_string(),
+            Some(payload.to_string()),
+        ),
+        "import.get" => (
+            "GET",
+            format!(
+                "/api/v1/imports/{}",
+                query_value(&string(payload, "import_id")?)
+            ),
+            None,
+        ),
+        "import.apply" => (
+            "POST",
+            format!(
+                "/api/v1/imports/{}/apply",
+                query_value(&string(payload, "import_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "settings.get" => ("GET", "/api/v1/settings/model".to_string(), None),
+        "settings.update" => (
+            "PUT",
+            "/api/v1/settings/model".to_string(),
+            Some(payload.to_string()),
+        ),
+        "settings.test" => (
+            "POST",
+            "/api/v1/settings/model/test".to_string(),
+            Some(payload.to_string()),
+        ),
+        "chapters.list" => ("GET", "/api/v1/chapters".to_string(), None),
+        "chapters.create" => (
+            "POST",
+            "/api/v1/chapters".to_string(),
+            Some(payload.to_string()),
+        ),
+        "chapter.get" => (
+            "GET",
+            format!(
+                "/api/v1/chapters/{}",
+                query_value(&string(payload, "chapter_id")?)
+            ),
+            None,
+        ),
+        "chapter.save" => (
+            "PUT",
+            format!(
+                "/api/v1/chapters/{}",
+                query_value(&string(payload, "chapter_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "contract.get" => (
+            "GET",
+            format!(
+                "/api/v1/chapters/{}/contract",
+                query_value(&string(payload, "chapter_id")?)
+            ),
+            None,
+        ),
+        "contract.save" => (
+            "PUT",
+            format!(
+                "/api/v1/chapters/{}/contract",
+                query_value(&string(payload, "chapter_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "search" => {
+            let mut path = format!("/api/v1/search?q={}", query_value(&string(payload, "q")?));
+            for key in ["chapter_id", "scope", "limit"] {
+                if let Some(value) = payload.get(key) {
+                    path.push_str(&format!(
+                        "&{key}={}",
+                        query_value(&value.to_string().trim_matches('"'))
+                    ));
+                }
+            }
+            ("GET", path, None)
+        }
+        "graph" => {
+            let mut path = "/api/v1/graph".to_string();
+            for key in ["chapter_id", "focus_id", "hops", "limit"] {
+                if let Some(value) = payload.get(key) {
+                    path.push_str(if path.contains('?') { "&" } else { "?" });
+                    path.push_str(&format!(
+                        "{key}={}",
+                        query_value(&value.to_string().trim_matches('"'))
+                    ));
+                }
+            }
+            ("GET", path, None)
+        }
+        "threads.list" => ("GET", "/api/v1/threads".to_string(), None),
+        "threads.create" => (
+            "POST",
+            "/api/v1/threads".to_string(),
+            Some(payload.to_string()),
+        ),
+        "proposals.list" => ("GET", "/api/v1/proposals".to_string(), None),
+        "proposals.create" => (
+            "POST",
+            "/api/v1/proposals".to_string(),
+            Some(payload.to_string()),
+        ),
+        "proposal.reject" => (
+            "POST",
+            format!(
+                "/api/v1/proposals/{}/reject",
+                query_value(&string(payload, "proposal_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "candidates.list" => ("GET", "/api/v1/candidates".to_string(), None),
+        "candidates.create" => (
+            "POST",
+            "/api/v1/candidates".to_string(),
+            Some(payload.to_string()),
+        ),
+        "candidate.apply" => (
+            "POST",
+            format!(
+                "/api/v1/candidates/{}/apply",
+                query_value(&string(payload, "candidate_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "candidate.reject" => (
+            "POST",
+            format!(
+                "/api/v1/candidates/{}/reject",
+                query_value(&string(payload, "candidate_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "audit.create" => (
+            "POST",
+            "/api/v1/audits".to_string(),
+            Some(payload.to_string()),
+        ),
+        "audit.get" => (
+            "GET",
+            format!(
+                "/api/v1/audits/{}",
+                query_value(&string(payload, "audit_id")?)
+            ),
+            None,
+        ),
+        "finding.waive" => (
+            "POST",
+            format!(
+                "/api/v1/findings/{}/waivers",
+                query_value(&string(payload, "finding_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "commit.create" => (
+            "POST",
+            "/api/v1/commits".to_string(),
+            Some(payload.to_string()),
+        ),
+        "versions.list" => ("GET", "/api/v1/versions".to_string(), None),
+        "version.diff" => (
+            "GET",
+            format!(
+                "/api/v1/versions/{}/diff",
+                query_value(&string(payload, "version_id")?)
+            ),
+            None,
+        ),
+        "version.restore" => (
+            "POST",
+            format!(
+                "/api/v1/versions/{}/restore",
+                query_value(&string(payload, "version_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "export.create" => (
+            "POST",
+            "/api/v1/exports".to_string(),
+            Some(payload.to_string()),
+        ),
+        "artifact.get" => (
+            "GET",
+            format!(
+                "/api/v1/artifacts/{}/meta",
+                query_value(&string(payload, "artifact_id")?)
+            ),
+            None,
+        ),
+        "entity.references" => {
+            let entity_id = query_value(&string(payload, "entity_id")?);
+            let revision = payload
+                .get("chapter_revision_id")
+                .and_then(Value::as_str)
+                .map(query_value);
+            let path = match revision {
+                Some(value) => {
+                    format!("/api/v1/entities/{entity_id}/references?chapter_revision_id={value}")
+                }
+                None => format!("/api/v1/entities/{entity_id}/references"),
+            };
+            ("GET", path, None)
+        }
+        "job.create" => (
+            "POST",
+            "/api/v1/jobs".to_string(),
+            Some(payload.to_string()),
+        ),
+        "job.get" => (
+            "GET",
+            format!("/api/v1/jobs/{}", query_value(&string(payload, "job_id")?)),
+            None,
+        ),
+        "job.events" => (
+            "GET",
+            format!(
+                "/api/v1/jobs/{}/events",
+                query_value(&string(payload, "job_id")?)
+            ),
+            None,
+        ),
+        "job.cancel" => (
+            "POST",
+            format!(
+                "/api/v1/jobs/{}/cancel",
+                query_value(&string(payload, "job_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "job.retry" => (
+            "POST",
+            format!(
+                "/api/v1/jobs/{}/retry",
+                query_value(&string(payload, "job_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        _ => return Err(format!("unsupported IPC operation: {}", request.operation)),
+    };
+    Ok(route)
+}
+
+pub fn request(state: &EngineState, request: &ProtocolRequest) -> Result<Value, String> {
+    if request.operation == "workspace.state" {
+        let project = request(
+            state,
+            &ProtocolRequest {
+                operation: "project.get".into(),
+                payload: json!({}),
+            },
+        )?;
+        let chapters = request(
+            state,
+            &ProtocolRequest {
+                operation: "chapters.list".into(),
+                payload: json!({}),
+            },
+        )?;
+        let graph = request(
+            state,
+            &ProtocolRequest {
+                operation: "graph".into(),
+                payload: json!({ "hops": 2, "limit": 200 }),
+            },
+        )?;
+        let threads = request(
+            state,
+            &ProtocolRequest {
+                operation: "threads.list".into(),
+                payload: json!({}),
+            },
+        )?;
+        let setup = request(
+            state,
+            &ProtocolRequest {
+                operation: "setup.get".into(),
+                payload: json!({}),
+            },
+        )?;
+        let entities = graph.get("nodes").cloned().unwrap_or_else(|| json!([]));
+        let relations = graph.get("edges").cloned().unwrap_or_else(|| json!([]));
+        return Ok(json!({
+            "project": project,
+            "chapters": chapters.get("chapters").cloned().unwrap_or_else(|| json!([])),
+            "entities": entities,
+            "relations": relations,
+            "threads": threads.get("threads").cloned().unwrap_or_else(|| json!([])),
+            "setup": setup.get("setup").cloned().unwrap_or_else(|| json!({})),
+            "demo_mode": false
+        }));
+    }
+    let (token, port, _project) = token_and_endpoint(state)?;
+    let (method, path, body) = route(request)?;
+    let body = body.unwrap_or_default();
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = TcpStream::connect_timeout(
+        &address
+            .parse()
+            .map_err(|error| format!("invalid engine address: {error}"))?,
+        Duration::from_secs(5),
+    )
+    .map_err(|error| format!("engine connection failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|error| format!("engine timeout setup failed: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("engine timeout setup failed: {error}"))?;
+    let request_text = if method == "GET" {
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n")
+    } else {
+        format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    };
+    stream
+        .write_all(request_text.as_bytes())
+        .map_err(|error| format!("engine request failed: {error}"))?;
+    stream.shutdown(Shutdown::Write).ok();
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|error| format!("engine response failed: {error}"))?;
+    let response = String::from_utf8(response)
+        .map_err(|error| format!("engine response was not UTF-8: {error}"))?;
+    let (headers, payload) = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "engine response missing headers".to_string())?;
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| "engine response missing status".to_string())?;
+    let value: Value = serde_json::from_str(payload)
+        .map_err(|error| format!("engine response was not JSON: {error}"))?;
+    if !(200..300).contains(&status) {
+        let message = value
+            .get("error")
+            .and_then(|error| error.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("engine request failed");
+        return Err(message.to_string());
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_operations_are_routable() {
+        let request = ProtocolRequest {
+            operation: "chapter.get".into(),
+            payload: json!({"chapter_id": "ch/一"}),
+        };
+        let (method, path, body) = route(&request).expect("known operation");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/api/v1/chapters/ch%2F%E4%B8%80");
+        assert!(body.is_none());
+
+        let unknown = ProtocolRequest {
+            operation: "url.proxy".into(),
+            payload: json!({"url": "http://evil"}),
+        };
+        assert!(route(&unknown).is_err());
+
+        let setup = ProtocolRequest {
+            operation: "setup.update".into(),
+            payload: json!({"status": "in_progress"}),
+        };
+        let (method, path, body) = route(&setup).expect("setup operation");
+        assert_eq!(method, "PUT");
+        assert_eq!(path, "/api/v1/setup");
+        assert!(body.is_some());
+
+        let import = ProtocolRequest {
+            operation: "import.apply".into(),
+            payload: json!({"import_id": "import-1", "idempotency_key": "once"}),
+        };
+        let (method, path, body) = route(&import).expect("import operation");
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/api/v1/imports/import-1/apply");
+        assert!(body.is_some());
+
+        let import_get = ProtocolRequest {
+            operation: "import.get".into(),
+            payload: json!({"import_id": "import-1"}),
+        };
+        let (method, path, body) = route(&import_get).expect("import get operation");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/api/v1/imports/import-1");
+        assert!(body.is_none());
+
+        let entity = ProtocolRequest {
+            operation: "entity.create".into(),
+            payload: json!({"name": "Lin", "type": "character"}),
+        };
+        let (method, path, body) = route(&entity).expect("entity operation");
+        assert_eq!(method, "POST");
+        assert_eq!(path, "/api/v1/entities");
+        assert!(body.is_some());
+    }
+}

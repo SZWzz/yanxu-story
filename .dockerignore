@@ -1,0 +1,13 @@
+.git
+.gitignore
+.venv
+__pycache__
+.pytest_cache
+node_modules
+frontend/node_modules
+frontend/src-tauri/target
+my-novel
+demo-novel
+docs
+tests
+*.zip
