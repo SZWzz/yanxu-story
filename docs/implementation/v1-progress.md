@@ -149,3 +149,17 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - Added direction option persistence (one to three distinct titled options) and idempotent decision recording. Decisions re-check chapter/contract/canon snapshots and mark the session `stale` with `generation_stale` on any mismatch.
 - Added `/api/v1/narrative/sessions`, `/directions`, and `/decision` routes with project isolation and explicit stale/validation errors.
 - Added focused narrative session tests. Backend pytest remains pending until a complete Python 3.12 runtime is available.
+
+### V1.1 typed narrative-task checkpoint (2026-09-05)
+
+- Added typed request builders for `chapter.direction.generate`, `chapter.outline.generate`, `chapter.draft.generate`, and `chapter.continuity.audit`.
+- Direction JSON validation enforces one to three distinct options with beats, impact, risk, proposal, and hook fields; entity/thread references use explicit StoryIDE id shapes.
+- Outline and audit remain structured JSON tasks; draft generation is a separate plain-text contract and rejects empty or non-text results.
+- Added focused tests for three-way direction output, plain-text drafts, and invalid references.
+
+### V1.1 typed narrative-task checkpoint (2026-09-05)
+
+- Added typed request builders for `chapter.direction.generate`, `chapter.outline.generate`, `chapter.draft.generate`, and `chapter.continuity.audit`.
+- Direction JSON validation enforces one to three distinct options with beats, impact, risk, proposal, and hook fields; entity/thread references use explicit StoryIDE id shapes.
+- Outline and audit remain structured JSON tasks; draft generation is a separate plain-text contract and rejects empty or non-text results.
+- Added focused tests for three-way direction output, plain-text drafts, and invalid references.
