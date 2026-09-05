@@ -148,6 +148,29 @@ CREATE TABLE IF NOT EXISTS candidates (
     status TEXT NOT NULL DEFAULT 'candidate'
 );
 
+CREATE TABLE IF NOT EXISTS card_sets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    input_fingerprint TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS story_cards (
+    id TEXT PRIMARY KEY,
+    card_set_id TEXT NOT NULL REFERENCES card_sets(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    weight REAL NOT NULL DEFAULT 1.0,
+    position INTEGER NOT NULL,
+    locked INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'ready'
+);
+
 CREATE TABLE IF NOT EXISTS audit_reports (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
