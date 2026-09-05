@@ -28,6 +28,7 @@ from ..projects.text_import import TextImportError, apply_preview, preview_text,
 from ..projects.setup import get_setup, save_setup
 from ..storage.db import ProjectSession
 from ..writing.candidates import CandidateError, apply_candidate, create_candidate_batch, list_candidates, reject_candidate
+from ..writing.cards import CardError, draw_card_set, get_card_set, replace_card, set_card_lock
 from ..versions.export import backup_artifact, export_manuscript
 from ..versions.diff import diff_version
 from ..versions.service import restore_checkpoint
@@ -399,6 +400,54 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         if not isinstance(payload.get("payload"), dict):
             return _error(422, "invalid_payload", "payload is required")
         return ApiResponse(201, {"thread": create_thread(session, payload["payload"])})
+    if path == "/api/v1/card-sets" and method == "POST":
+        try:
+            card_set = draw_card_set(
+                session,
+                chapter_id=str(payload.get("chapter_id", "")),
+                expected_revision_id=str(payload.get("expected_revision_id", "")),
+                count=payload.get("count", 3),
+                seed=payload.get("seed"),
+                locked_card_ids=tuple(str(value) for value in payload.get("locked_card_ids", ())),
+            )
+        except (CardError, TypeError, ValueError) as exc:
+            message = str(exc)
+            code = "card_stale" if message == "card_stale" else "invalid_payload"
+            return _error(409 if code == "card_stale" else 422, code, message)
+        return ApiResponse(201, {"card_set": card_set})
+    if path.startswith("/api/v1/card-sets/"):
+        tail = path[len("/api/v1/card-sets/"):]
+        if tail.endswith("/lock") and method == "POST":
+            card_path = tail[:-len("/lock")].rstrip("/")
+            if "/cards/" not in card_path:
+                return _error(404, "not_found", "card route not found")
+            card_set_id, card_id = card_path.split("/cards/", 1)
+            try:
+                card_set = set_card_lock(session, card_set_id=card_set_id, card_id=card_id, locked=payload.get("locked"))
+            except CardError as exc:
+                message = str(exc)
+                code = "not_found" if message in {"card_not_found", "card_set_not_found"} else "invalid_payload"
+                return _error(404 if code == "not_found" else 422, code, message)
+            return ApiResponse(200, {"card_set": card_set})
+        if tail.endswith("/replace") and method == "POST":
+            card_path = tail[:-len("/replace")].rstrip("/")
+            if "/cards/" not in card_path:
+                return _error(404, "not_found", "card route not found")
+            card_set_id, card_id = card_path.split("/cards/", 1)
+            try:
+                card_set = replace_card(session, card_set_id=card_set_id, card_id=card_id, seed=payload.get("seed"))
+            except (CardError, TypeError, ValueError) as exc:
+                message = str(exc)
+                if message == "card_stale":
+                    return _error(409, "card_stale", message)
+                code = "not_found" if message in {"card_not_found", "card_set_not_found", "chapter_not_found"} else "invalid_payload"
+                return _error(404 if code == "not_found" else 422, code, message)
+            return ApiResponse(200, {"card_set": card_set})
+        if method == "GET":
+            card_set = get_card_set(session, tail)
+            if card_set is None:
+                return _error(404, "not_found", f"card set not found: {tail}")
+            return ApiResponse(200, {"card_set": card_set})
     if path.startswith("/api/v1/entities/") and path.endswith("/references") and method == "GET":
         entity_id = path[len("/api/v1/entities/"):-len("/references")].rstrip("/")
         references = _entity_references(session, entity_id, query.get("chapter_revision_id"))

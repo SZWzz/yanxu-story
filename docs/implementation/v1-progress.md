@@ -125,3 +125,11 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - 人物、关系、事实、伏笔变化进入 pending proposal，沿用现有审计与确认事务。
 
 不纳入本阶段：自动连写整本书、多 Agent 产品平台、自动确认正典、多人协作和云端长任务编排。
+
+## V1.1 implementation checkpoint (2026-09-05)
+
+- Task 1 card domain is implemented in `storyos_v1/writing/cards.py` with five first-party card types (event, conflict, revelation, cost, image), deterministic seeded draws, immutable card-set input fingerprints, lock/unlock, replacement, and chapter-revision stale checks.
+- Added `card_sets` and `story_cards` SQLite tables with project-scoped foreign keys.
+- Added transport-neutral routes: `POST/GET /api/v1/card-sets`, card lock, and card replacement. Invalid counts/card ids return an explicit API error; stale chapter revisions return `409 card_stale`.
+- Added focused tests in `tests/v1/test_story_cards.py` for deterministic replay, locked-card preservation, stale rejection, invalid count, and project isolation.
+- Focused pytest execution is still pending because the available bundled Python executable does not include its standard library (`encodings`); the system Python launcher reports no installed Python.
