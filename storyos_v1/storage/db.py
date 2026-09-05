@@ -171,6 +171,44 @@ CREATE TABLE IF NOT EXISTS story_cards (
     status TEXT NOT NULL DEFAULT 'ready'
 );
 
+CREATE TABLE IF NOT EXISTS story_memories (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    level TEXT NOT NULL,
+    source_revision_id TEXT,
+    payload_json TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'ready',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS memory_chunks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    memory_id TEXT REFERENCES story_memories(id) ON DELETE CASCADE,
+    source_ref_json TEXT NOT NULL DEFAULT '{}',
+    normalized_text TEXT NOT NULL,
+    lexical_terms TEXT NOT NULL DEFAULT '',
+    embedding_json TEXT,
+    embedding_provider TEXT,
+    embedding_model TEXT,
+    embedding_dimensions INTEGER,
+    index_generation TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS embedding_indexes (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    index_generation TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    dimensions INTEGER NOT NULL,
+    normalization TEXT NOT NULL DEFAULT 'none',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, index_generation)
+);
+
 CREATE TABLE IF NOT EXISTS audit_reports (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
