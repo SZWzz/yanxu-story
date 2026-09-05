@@ -133,3 +133,11 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - Added transport-neutral routes: `POST/GET /api/v1/card-sets`, card lock, and card replacement. Invalid counts/card ids return an explicit API error; stale chapter revisions return `409 card_stale`.
 - Added focused tests in `tests/v1/test_story_cards.py` for deterministic replay, locked-card preservation, stale rejection, invalid count, and project isolation.
 - Focused pytest execution is still pending because the available bundled Python executable does not include its standard library (`encodings`); the system Python launcher reports no installed Python.
+
+### V1.1 RAG checkpoint (2026-09-05)
+
+- Added persistent `story_memories`, `memory_chunks`, and `embedding_indexes` projections. Book/chapter memory builders preserve source revision ids and deterministic fingerprints.
+- Added `retrieve_story_context` with project, chapter order, POV, and requested thread filters applied before deterministic ranking; the result carries sources, omitted sources, and a stable context fingerprint.
+- Added bounded optional reranking through the existing Provider contract. Invalid or failed reranker output falls back to deterministic scores and never expands the filtered candidate set.
+- Added local lazy Sentence Transformers and OpenAI-compatible cloud embedding adapters. The default profiles cover Qwen3-Embedding-0.6B, BAAI/bge-m3, Alibaba text-embedding-v4, and OpenAI text-embedding-3-large; model/dimension/index-generation metadata is stored separately.
+- Added focused RAG and embedding tests. Python execution remains pending because the available bundled executable has no standard library.
