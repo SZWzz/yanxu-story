@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..context.search import search
 from ..ai.provider import ModelRequest, ModelServiceError, ProviderUnavailable
+from ..ai.narrative import NarrativeError, create_generation_session, get_generation_session, record_direction_decision, save_direction_options
 from ..ai.settings import SettingsError, get_settings, provider_for_values, update_settings
 from ..diagnostics.service import DiagnosticError, add_waiver, create_finding
 from ..canon.commit_service import AuditStaleError, CommitError, CommitRequest, commit_chapter, record_audit
@@ -400,6 +401,50 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         if not isinstance(payload.get("payload"), dict):
             return _error(422, "invalid_payload", "payload is required")
         return ApiResponse(201, {"thread": create_thread(session, payload["payload"])})
+    if path == "/api/v1/narrative/sessions" and method == "POST":
+        try:
+            generation = create_generation_session(
+                session,
+                chapter_id=str(payload.get("chapter_id", "")),
+                card_set_id=str(payload.get("card_set_id", "")),
+                mode=str(payload.get("mode", "direction")),
+            )
+        except NarrativeError as exc:
+            message = str(exc)
+            code = "generation_stale" if message == "generation_stale" else ("not_found" if message in {"chapter_not_found", "card_set_not_found"} else "invalid_payload")
+            return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
+        return ApiResponse(201, {"session": generation})
+    if path.startswith("/api/v1/narrative/sessions/"):
+        tail = path[len("/api/v1/narrative/sessions/"):]
+        if tail.endswith("/directions") and method == "POST":
+            generation_id = tail[:-len("/directions")].rstrip("/")
+            try:
+                directions = save_direction_options(session, generation_id, output=payload, model_call_id=payload.get("model_call_id"))
+            except (NarrativeError, TypeError, ValueError) as exc:
+                message = str(exc)
+                code = "generation_stale" if message == "generation_stale" else ("not_found" if message == "generation_not_found" else "invalid_payload")
+                return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
+            return ApiResponse(200, {"directions": directions})
+        if tail.endswith("/decision") and method == "POST":
+            generation_id = tail[:-len("/decision")].rstrip("/")
+            try:
+                decision = record_direction_decision(
+                    session,
+                    generation_id,
+                    selected_ids=list(payload.get("selected_ids", [])),
+                    locked_beats=list(payload.get("locked_beats", [])),
+                    merged_payload=payload.get("merged_payload"),
+                )
+            except (NarrativeError, TypeError, ValueError) as exc:
+                message = str(exc)
+                code = "generation_stale" if message == "generation_stale" else ("not_found" if message == "generation_not_found" else "invalid_payload")
+                return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
+            return ApiResponse(200, {"decision": decision})
+        if method == "GET":
+            generation = get_generation_session(session, tail)
+            if generation is None:
+                return _error(404, "not_found", f"generation session not found: {tail}")
+            return ApiResponse(200, {"session": generation})
     if path == "/api/v1/card-sets" and method == "POST":
         try:
             card_set = draw_card_set(

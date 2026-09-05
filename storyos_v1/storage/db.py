@@ -209,6 +209,61 @@ CREATE TABLE IF NOT EXISTS embedding_indexes (
     UNIQUE(project_id, index_generation)
 );
 
+CREATE TABLE IF NOT EXISTS generation_sessions (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    card_set_id TEXT NOT NULL REFERENCES card_sets(id) ON DELETE CASCADE,
+    mode TEXT NOT NULL DEFAULT 'direction',
+    status TEXT NOT NULL DEFAULT 'ready',
+    chapter_revision_id TEXT NOT NULL,
+    contract_revision_id TEXT,
+    head_commit_id TEXT,
+    workspace_revision INTEGER NOT NULL,
+    card_set_fingerprint TEXT NOT NULL,
+    context_json TEXT NOT NULL,
+    context_fingerprint TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    stale_reason TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS direction_options (
+    id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL REFERENCES generation_sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    payload_json TEXT NOT NULL,
+    model_call_id TEXT,
+    status TEXT NOT NULL DEFAULT 'available',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(generation_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS direction_decisions (
+    id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL REFERENCES generation_sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    selected_ids_json TEXT NOT NULL,
+    locked_beats_json TEXT NOT NULL,
+    merged_payload_json TEXT,
+    decision_fingerprint TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(generation_id, decision_fingerprint)
+);
+
+CREATE TABLE IF NOT EXISTS draft_runs (
+    id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL REFERENCES generation_sessions(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    result_json TEXT,
+    status TEXT NOT NULL DEFAULT 'queued',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS audit_reports (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
