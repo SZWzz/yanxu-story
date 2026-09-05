@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>StoryOS Lite</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header id="topbar">
+  <span class="logo"></span>
+  <span id="project-title">StoryOS Lite</span>
+  <span id="demo-badge" class="hidden">演示模式 · AI 未配置</span>
+  <button id="btn-open-setup" class="ghost topbar-action hidden" type="button">故事骨架</button>
+  <button id="btn-settings" class="ghost topbar-action" type="button" aria-label="打开设置" aria-controls="settings-view" aria-expanded="false">设置</button>
+</header>
+
+<main id="onboarding-view" class="hidden" aria-labelledby="setup-title">
+  <div class="onboarding-shell">
+    <div class="onboarding-heading">
+      <div>
+        <span class="setup-kicker">StoryOS Lite · 故事骨架</span>
+        <h1 id="setup-title">先把故事站稳，再写第一章</h1>
+        <p>用几条人物和关系搭出可写的起点。所有内容都可以跳过，之后随时补齐。</p>
+      </div>
+      <div class="setup-heading-meta">
+        <span id="setup-template-label" class="setup-template-label"></span>
+        <span id="setup-progress-label" class="setup-progress-label">第 1 步 / 4</span>
+      </div>
+    </div>
+    <nav id="setup-stepper" class="setup-stepper" aria-label="故事骨架步骤"></nav>
+    <section id="setup-step-content" class="setup-panel" aria-live="polite"></section>
+    <div class="setup-footer">
+      <button id="btn-setup-skip" class="ghost" type="button">先进入编辑器</button>
+      <div class="setup-footer-actions">
+        <button id="btn-setup-back" class="ghost" type="button">上一步</button>
+        <button id="btn-setup-next" type="button">保存并继续</button>
+      </div>
+    </div>
+    <div id="setup-feedback" class="setup-feedback" aria-live="polite"></div>
+  </div>
+</main>
+
+<main id="layout" class="hidden">
+  <aside id="left">
+    <div class="pane-title">章节</div>
+    <button id="btn-new-chapter">＋ 新建章节</button>
+    <ul id="chapter-list"></ul>
+    <div class="pane-title">检索</div>
+    <div id="search-box">
+      <input id="search-input" placeholder="搜正文与正典…">
+      <button id="btn-search" class="ghost">搜</button>
+    </div>
+    <ul id="search-results"></ul>
+    <div class="pane-title">正典</div>
+    <button id="btn-new-entity" class="ghost">＋ 实体</button>
+    <button id="btn-new-relation" class="ghost">＋ 关系</button>
+    <ul id="entity-list"></ul>
+  </aside>
+
+  <section id="center">
+    <div id="chapter-meta" class="hidden">
+      <input id="f-title" placeholder="章节标题">
+      <input id="f-pov" placeholder="POV 角色">
+      <select id="f-status">
+        <option value="draft">draft</option>
+        <option value="done">done</option>
+      </select>
+      <button id="btn-save">保存</button>
+      <button id="btn-summary" class="ghost" type="button">生成摘要</button>
+    </div>
+    <div id="contract-bar" class="hidden">
+      <input id="c-objective" placeholder="章节目标 (如: 发现顾宁隐瞒身份)">
+      <input id="c-forbidden" placeholder="禁止事项, 逗号分隔">
+      <button id="btn-cards">抽 3 张卡</button>
+    </div>
+    <section id="summary-area" class="hidden" aria-labelledby="summary-title">
+      <div class="summary-head">
+        <div>
+          <span class="summary-label" id="summary-title">章节摘要</span>
+          <span id="summary-meta" class="summary-meta"></span>
+        </div>
+        <button id="btn-summary-refresh" class="ghost" type="button">更新</button>
+      </div>
+      <p id="chapter-summary"></p>
+      <div id="summary-events" class="summary-list"></div>
+      <div id="summary-threads" class="summary-list"></div>
+    </section>
+    <div id="cards-area"></div>
+    <div id="editor-wrap">
+      <textarea id="editor" placeholder="从左侧选择或新建一个章节开始写作…" disabled></textarea>
+    </div>
+  </section>
+
+  <aside id="right">
+    <div class="pane-title">局部关系图谱</div>
+    <div id="graph-controls">
+      <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>
+      <label>焦点 <input id="graph-focus" placeholder="留空=全部"></label>
+      <label>展开 <select id="graph-hops">
+        <option value="0">0 跳</option>
+        <option value="1">1 跳</option>
+        <option value="2" selected>2 跳</option>
+        <option value="3">3 跳</option>
+      </select></label>
+      <div id="graph-types" role="group" aria-label="实体类型">
+        <label><input type="checkbox" value="character" checked>人物</label>
+        <label><input type="checkbox" value="location" checked>地点</label>
+        <label><input type="checkbox" value="item" checked>道具</label>
+        <label><input type="checkbox" value="event" checked>事件</label>
+        <label><input type="checkbox" value="thread" checked>伏笔</label>
+      </div>
+      <button id="btn-graph" class="ghost">刷新</button>
+    </div>
+    <div id="graph-question">
+      <div class="graph-question-label">直接问图谱</div>
+      <div class="graph-question-row">
+        <input id="graph-question-input" placeholder="林昭和顾宁是什么关系？" aria-label="图谱问题">
+        <button id="btn-graph-question" class="ghost" type="button">询问</button>
+      </div>
+      <div id="graph-answer" class="graph-answer" aria-live="polite"></div>
+    </div>
+    <div id="graph-legend">
+      <span><i class="dot" style="background:#8aa8ff"></i>人物</span>
+      <span><i class="dot" style="background:#8ecf8a"></i>地点</span>
+      <span><i class="dot" style="background:#e3b062"></i>道具</span>
+      <span><i class="dot" style="background:#c2a4f5"></i>事件</span>
+      <span><i class="dot" style="background:#ef7f8d"></i>伏笔</span>
+    </div>
+    <div id="graph-box"><svg id="graph" viewBox="0 0 280 280" role="img" aria-label="局部关系图谱"></svg></div>
+    <div id="graph-summary" class="graph-summary" aria-live="polite"></div>
+    <div id="node-info" class="hidden"></div>
+    <div class="pane-title graph-section-title">本章关系洞察 <button id="btn-extract" class="ghost">提取候选</button></div>
+    <ul id="graph-insights"></ul>
+    <div class="pane-title graph-section-title">伏笔追踪</div>
+    <ul id="thread-tracker"></ul>
+    <div id="graph-proposals" class="hidden"></div>
+    <div class="pane-title">问题面板 <button id="btn-audit" class="ghost">运行审查</button></div>
+    <ul id="findings"></ul>
+  </aside>
+</main>
+
+<main id="settings-view" class="hidden" aria-labelledby="settings-title">
+  <div class="settings-shell">
+    <div class="settings-heading">
+      <div>
+        <div class="settings-kicker">工作区设置</div>
+        <h1 id="settings-title">模型配置</h1>
+        <p>配置会用于抽卡、草稿、连续性审查和关系候选提取。</p>
+      </div>
+      <button id="btn-close-settings" class="ghost" type="button">返回编辑器</button>
+    </div>
+
+    <form id="settings-form">
+      <section class="settings-card" aria-labelledby="settings-connection-title">
+        <div class="settings-card-head">
+          <div>
+            <h2 id="settings-connection-title">模型连接</h2>
+            <p>支持 OpenAI 兼容接口，也可以填写本地模型服务地址。</p>
+          </div>
+          <span id="settings-mode" class="settings-state">读取中</span>
+        </div>
+        <label class="settings-field">
+          <span>API Base URL</span>
+          <input id="settings-base-url" type="url" placeholder="https://api.openai.com/v1" autocomplete="url" required>
+          <small>例如 `https://api.moonshot.cn/v1` 或 `http://localhost:11434/v1`。</small>
+        </label>
+        <label class="settings-field">
+          <span>模型名称</span>
+          <input id="settings-model" type="text" placeholder="gpt-4o-mini" autocomplete="off" required>
+        </label>
+        <label class="settings-field">
+          <span>API Key</span>
+          <input id="settings-api-key" type="password" placeholder="留空则保持当前 Key 不变" autocomplete="new-password">
+          <small id="settings-key-status">当前未配置 Key。</small>
+        </label>
+        <button id="btn-clear-key" class="ghost" type="button">清除已保存 Key</button>
+      </section>
+
+      <section class="settings-card settings-note" aria-labelledby="settings-storage-title">
+        <div class="settings-card-head">
+          <div>
+            <h2 id="settings-storage-title">本地保存</h2>
+            <p>设置保存到项目目录下的 `.storyos/settings.json`。</p>
+          </div>
+          <span class="settings-lock" aria-hidden="true">本机</span>
+        </div>
+        <p>API Key 只保存在本机，不会进入正典快照或导出 ZIP。请不要手动把该文件提交到 Git，也不要把项目目录交给不可信的人。</p>
+      </section>
+
+      <section class="settings-card settings-note" aria-labelledby="settings-health-title">
+        <div class="settings-card-head">
+          <div>
+            <h2 id="settings-health-title">工作区状态</h2>
+            <p>只读检查项目文件和章节格式，不会自动修改内容。</p>
+          </div>
+          <button id="btn-health" class="ghost" type="button">检查工作区</button>
+        </div>
+        <ul id="health-results" class="health-results" aria-live="polite">
+          <li class="dim">点击检查工作区，查看是否有损坏或缺失文件。</li>
+        </ul>
+      </section>
+
+      <div id="settings-feedback" class="settings-feedback" aria-live="polite"></div>
+      <div class="settings-actions">
+        <button id="btn-test-settings" class="ghost" type="button">测试连接</button>
+        <button id="btn-save-settings" type="submit">保存设置</button>
+      </div>
+    </form>
+  </div>
+</main>
+
+<footer id="statusbar">
+  <span>
+    <span id="status">就绪</span>
+    <span id="save-state" class="save-state">已保存</span>
+    <span id="wordcount"></span>
+  </span>
+  <span id="footer-actions">
+    <button id="btn-commit" class="ghost">提交正典</button>
+    <button id="btn-rollback" class="ghost">回滚…</button>
+    <button id="btn-export" class="ghost">导出</button>
+  </span>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
