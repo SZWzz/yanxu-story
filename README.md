@@ -1,8 +1,10 @@
-# StoryOS Lite
+# StoryIDE
+
+StoryIDE（原 StoryOS Lite）是面向中文长篇创作的独立工作台；StoryOS 仍作为引擎和数据格式的内部命名。
 
 ## V1 双形态运行
 
-V1 的目标交付是独立桌面 App 与 Docker 网页服务共用一套引擎和工作台。桌面用户安装 Release 后直接打开 StoryOS；服务器部署使用 Compose，数据持久化在 `/data`。
+V1 的目标交付是独立桌面 App 与 Docker 网页服务共用一套引擎和工作台。桌面用户安装 Release 后直接打开 StoryIDE；服务器部署使用 Compose，数据持久化在 `/data`。
 
 ```bash
 # Docker 网页服务
@@ -22,7 +24,7 @@ powershell -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
 
 正式设计、分发矩阵和实施进度分别见 `docs/superpowers/specs/2026-09-05-storyos-v1-final-design.md`、`docs/superpowers/specs/2026-09-05-storyos-distribution.md` 和 `docs/implementation/v1-progress.md`。旧 `server.py` 仍保留作 Lite 基线与迁移前使用，不是 V1 用户启动入口。
 
-> 仓库（私有）：https://github.com/SZWzz/storyos-lite
+> 仓库（私有）：https://github.com/SZWzz/StoryIDE
 
 本地 Markdown/JSON 项目为事实源的小说写作原型：抽卡式生成 + 正典管理 + 连续性审查。
 实施计划见 `2026-09-03_151001-storyos-lite-technical-path.md`。
@@ -32,8 +34,8 @@ powershell -ExecutionPolicy Bypass -File scripts/build-desktop.ps1
 以下命令只用于兼容旧项目和迁移前基线；新项目使用上面的 V1 Docker 或桌面 Release 形态。
 
 ```bash
-git clone git@github.com:SZWzz/storyos-lite.git
-cd storyos-lite
+git clone git@github.com:SZWzz/StoryIDE.git
+cd StoryIDE
 python3 server.py --project ./my-novel --port 8765   # 项目目录不存在会自动创建
 # 浏览器打开 http://127.0.0.1:8765
 ```

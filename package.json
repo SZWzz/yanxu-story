@@ -1,8 +1,8 @@
 {
-  "name": "storyos-lite",
+  "name": "storyide",
   "private": true,
   "version": "0.1.0",
-  "description": "StoryOS Lite — 本地小说写作原型 (Python 标准库后端 + 零框架前端)",
+  "description": "StoryIDE — 本地小说写作工作台 (Python 标准库后端 + 零框架前端)",
   "scripts": {
     "dev": "sh scripts/dev.sh"
   }
