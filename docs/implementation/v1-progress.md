@@ -157,9 +157,16 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - Outline and audit remain structured JSON tasks; draft generation is a separate plain-text contract and rejects empty or non-text results.
 - Added focused tests for three-way direction output, plain-text drafts, and invalid references.
 
-### V1.1 typed narrative-task checkpoint (2026-09-05)
+## Pause point and unfinished work (2026-09-05)
 
-- Added typed request builders for `chapter.direction.generate`, `chapter.outline.generate`, `chapter.draft.generate`, and `chapter.continuity.audit`.
-- Direction JSON validation enforces one to three distinct options with beats, impact, risk, proposal, and hook fields; entity/thread references use explicit StoryIDE id shapes.
-- Outline and audit remain structured JSON tasks; draft generation is a separate plain-text contract and rejects empty or non-text results.
-- Added focused tests for three-way direction output, plain-text drafts, and invalid references.
+The repository is intentionally paused at a reviewable backend checkpoint. The following work remains before calling V1.1 complete:
+
+- Restore a complete Python 3.12 environment with standard library and pytest, then run the full `tests/` and `tests/v1/` suites. The current bundled executable stops at startup because `encodings` is missing.
+- Wire the four typed narrative tasks into the persistent Job/JobEvent worker and Provider model-call accounting. Provider-unavailable, timeout, invalid-output, retry, cancel, and restart recovery paths still need integration tests.
+- Implement the safe narrative apply flow: outline confirmation, draft/candidate staging, continuity audit, pending character/relation/fact/thread proposals, stale fingerprint rejection, and explicit author commit.
+- Add the Lite narrative-director panel for card draw, three-way direction comparison, beat locks, merge/regenerate actions, outline confirmation, draft staging, audit findings, and stale-session recovery. Keep DemoAdapter and real HostAdapter behavior aligned.
+- Finish the independent-app delivery path: Tauri IPC parity for new narrative routes, sidecar lifecycle validation, PyInstaller builds, Docker image builds, and release artifacts for Windows/macOS/Linux. The target installation forms remain Docker web service or complete cross-platform release app.
+- Add release-level E2E and backup/restore coverage, including embedding index isolation when switching models or dimensions. Validate local model cache handling and cloud embedding settings without persisting secrets.
+- Review all templates and prompts against the reuse policy: retain only architecture ideas and task taxonomy from Denova/PlotPilot; do not ship their source, original prompt packs, or unauthorized novel materials.
+
+Last pushed commit: `d52989f` on `main` (`https://github.com/SZWzz/StoryIDE`).
