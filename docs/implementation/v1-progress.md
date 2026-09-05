@@ -141,3 +141,11 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - Added bounded optional reranking through the existing Provider contract. Invalid or failed reranker output falls back to deterministic scores and never expands the filtered candidate set.
 - Added local lazy Sentence Transformers and OpenAI-compatible cloud embedding adapters. The default profiles cover Qwen3-Embedding-0.6B, BAAI/bge-m3, Alibaba text-embedding-v4, and OpenAI text-embedding-3-large; model/dimension/index-generation metadata is stored separately.
 - Added focused RAG and embedding tests. Python execution remains pending because the available bundled executable has no standard library.
+
+### V1.1 narrative-session checkpoint (2026-09-05)
+
+- Added revision-bound `generation_sessions`, `direction_options`, `direction_decisions`, and `draft_runs` tables.
+- Added `create_generation_session` and restart-safe reads carrying chapter revision, contract/head snapshots, card-set fingerprint, context manifest/fingerprint, workspace revision, and input fingerprint.
+- Added direction option persistence (one to three distinct titled options) and idempotent decision recording. Decisions re-check chapter/contract/canon snapshots and mark the session `stale` with `generation_stale` on any mismatch.
+- Added `/api/v1/narrative/sessions`, `/directions`, and `/decision` routes with project isolation and explicit stale/validation errors.
+- Added focused narrative session tests. Backend pytest remains pending until a complete Python 3.12 runtime is available.
