@@ -1,9 +1,9 @@
 """Slice 3 测试: 候选卡 (演示模式下运行, 不依赖真实模型)。"""
 import pytest
 
-from storyos import project_store as ps
-from storyos import story_index as si
-from storyos import cards
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
+from storyos_legacy import cards
 
 
 @pytest.fixture

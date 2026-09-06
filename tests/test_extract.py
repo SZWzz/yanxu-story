@@ -7,9 +7,9 @@ import pytest
 from http.server import ThreadingHTTPServer
 
 from server import make_handler
-from storyos import llm_client
-from storyos import project_store as ps
-from storyos import story_index as si
+from storyos_legacy import llm_client
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
 
 
 def test_validate_extract_accepts_empty_and_valid_candidates():
@@ -37,7 +37,7 @@ def test_validate_extract_rejects_invalid_candidates(bad):
 
 
 def test_demo_extraction_does_not_change_canon(tmp_path):
-    from storyos import graph_assistant
+    from storyos_legacy import graph_assistant
 
     root = tmp_path / "novel"
     ps.create_project(root, title="测试")
@@ -53,7 +53,7 @@ def test_demo_extraction_does_not_change_canon(tmp_path):
 
 
 def test_model_extraction_returns_candidates_without_writing_canon(tmp_path, monkeypatch):
-    from storyos import graph_assistant
+    from storyos_legacy import graph_assistant
 
     root = tmp_path / "novel"
     ps.create_project(root, title="测试")
@@ -83,7 +83,7 @@ def test_model_extraction_returns_candidates_without_writing_canon(tmp_path, mon
 
 
 def test_model_extraction_failure_is_non_destructive(tmp_path, monkeypatch):
-    from storyos import graph_assistant
+    from storyos_legacy import graph_assistant
 
     root = tmp_path / "novel"
     ps.create_project(root, title="测试")

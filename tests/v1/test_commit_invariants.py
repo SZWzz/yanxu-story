@@ -4,14 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from storyos_v1.canon.commit_service import (
+from storyos.canon.commit_service import (
     AuditStaleError,
     CommitRequest,
     commit_chapter,
-    record_audit,
 )
-from storyos_v1.manuscript.service import create_chapter, save_chapter
-from storyos_v1.storage.db import open_project
+from storyos.diagnostics.service import run_chapter_review
+from storyos.manuscript.service import create_chapter, save_chapter
+from storyos.storage.db import open_project
 
 
 def _project(tmp_path: Path):
@@ -22,7 +22,7 @@ def _project(tmp_path: Path):
 
 def test_old_audit_cannot_commit_new_revision(tmp_path: Path):
     session, chapter = _project(tmp_path)
-    audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=[])
+    audit = run_chapter_review(session, chapter_revision_id=chapter["current_revision_id"], selected_proposal_ids=[])
     changed = save_chapter(session, chapter["id"], chapter["current_revision_id"], "新稿")
 
     request = CommitRequest(
@@ -48,7 +48,7 @@ def test_only_selected_proposal_becomes_canon(tmp_path: Path):
             "INSERT INTO proposals (id, project_id, proposal_type, payload_json) VALUES (?, ?, ?, ?)",
             ("proposal-2", session.project_id, "fact", '{"subject":"顾宁","predicate":"身份","object":"皇族"}'),
         )
-    audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=["proposal-1"])
+    audit = run_chapter_review(session, chapter_revision_id=chapter["current_revision_id"], selected_proposal_ids=["proposal-1"])
     request = CommitRequest(
         chapter_id=chapter["id"],
         chapter_revision_id=chapter["current_revision_id"],
@@ -73,7 +73,7 @@ def test_only_selected_proposal_becomes_canon(tmp_path: Path):
 
 def test_same_idempotency_key_returns_same_commit(tmp_path: Path):
     session, chapter = _project(tmp_path)
-    audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=[])
+    audit = run_chapter_review(session, chapter_revision_id=chapter["current_revision_id"], selected_proposal_ids=[])
     request = CommitRequest(chapter["id"], chapter["current_revision_id"], audit["id"], (), session.workspace_revision, "same-key")
 
     first = commit_chapter(session, request)
@@ -84,7 +84,7 @@ def test_same_idempotency_key_returns_same_commit(tmp_path: Path):
 
 def test_transaction_failure_does_not_leave_partial_commit(tmp_path: Path):
     session, chapter = _project(tmp_path)
-    audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=[])
+    audit = run_chapter_review(session, chapter_revision_id=chapter["current_revision_id"], selected_proposal_ids=[])
     request = CommitRequest(chapter["id"], chapter["current_revision_id"], audit["id"], (), session.refresh().workspace_revision, "rollback-key")
 
     with pytest.raises(RuntimeError):

@@ -11,8 +11,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 STORYOS_PROJECT_ROOT=/data/proj
 WORKDIR /app
 RUN addgroup --system storyos && adduser --system --ingroup storyos storyos
 COPY pyproject.toml ./
-COPY storyos_v1 ./storyos_v1
 COPY storyos ./storyos
+COPY storyos_legacy ./storyos_legacy
 COPY --from=web-build /src/dist ./frontend/dist
 RUN pip install --no-cache-dir --disable-pip-version-check .
 RUN mkdir -p /data/projects /data/backups /data/config && chown -R storyos:storyos /data /app
@@ -20,4 +20,4 @@ USER storyos
 EXPOSE 8765
 VOLUME ["/data"]
 HEALTHCHECK --interval=10s --timeout=3s --retries=6 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2)"
-CMD ["python", "-m", "storyos_v1", "--project", "/data/projects/default", "--port", "8765"]
+CMD ["python", "-m", "storyos", "--project", "/data/projects/default", "--host", "0.0.0.0", "--port", "8765"]

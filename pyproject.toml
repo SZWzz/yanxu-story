@@ -28,4 +28,4 @@ pythonpath = ["."]
 addopts = ["-q", "--strict-markers"]
 
 [tool.setuptools.packages.find]
-include = ["storyos*", "storyos_v1*"]
+include = ["storyos", "storyos.*", "storyos_legacy", "storyos_legacy.*"]

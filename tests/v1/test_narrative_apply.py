@@ -2,9 +2,9 @@
 
 from pathlib import Path
 
-from storyos_v1.ai.narrative import save_draft_run
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.ai.narrative import save_draft_run
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def _setup(tmp_path: Path):

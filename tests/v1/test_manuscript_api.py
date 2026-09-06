@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def test_create_and_update_chapter_uses_revision_conflict(tmp_path: Path):

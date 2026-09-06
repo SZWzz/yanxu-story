@@ -87,7 +87,7 @@ test("a later edit is persisted after the earlier delayed save", async ({ page }
   const port = await freePort();
   const project = join(testInfo.outputDir, "project");
   await mkdir(project, { recursive: true });
-  const engine = spawn(python, ["-m", "storyos_v1", "--project", project, "--port", String(port), "--token", token], {
+  const engine = spawn(python, ["-m", "storyos", "--project", project, "--port", String(port), "--token", token], {
     cwd: repoRoot,
     stdio: ["ignore", "pipe", "pipe"],
   });

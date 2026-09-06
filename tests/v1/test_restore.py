@@ -2,16 +2,17 @@
 
 from pathlib import Path
 
-from storyos_v1.canon.commit_service import CommitRequest, commit_chapter, record_audit
-from storyos_v1.manuscript.service import create_chapter, save_chapter
-from storyos_v1.storage.db import open_project
-from storyos_v1.versions.service import restore_checkpoint
+from storyos.canon.commit_service import CommitRequest, commit_chapter
+from storyos.diagnostics.service import run_chapter_review
+from storyos.manuscript.service import create_chapter, save_chapter
+from storyos.storage.db import open_project
+from storyos.versions.service import restore_checkpoint
 
 
 def test_restore_creates_new_head_and_preserves_target_history(tmp_path: Path):
     session = open_project(tmp_path / "book")
     chapter = create_chapter(session, title="第一章", pov="林昭")
-    audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=[])
+    audit = run_chapter_review(session, chapter_revision_id=chapter["current_revision_id"], selected_proposal_ids=[])
     first = commit_chapter(session, CommitRequest(chapter["id"], chapter["current_revision_id"], audit["id"], (), session.refresh().workspace_revision, "first"))
     changed = save_chapter(session, chapter["id"], chapter["current_revision_id"], "草稿修改")
 

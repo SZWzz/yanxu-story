@@ -6,7 +6,7 @@ from PyInstaller.utils.hooks import collect_submodules
 from PyInstaller.building.build_main import Analysis, PYZ, EXE, COLLECT
 
 project_root = Path(SPECPATH).resolve().parent
-hiddenimports = collect_submodules("storyos_v1")
+hiddenimports = collect_submodules("storyos")
 
 a = Analysis(
     [str(project_root / "packaging" / "engine_entry.py")],

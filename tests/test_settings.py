@@ -9,10 +9,10 @@ import pytest
 from http.server import ThreadingHTTPServer
 
 from server import make_handler
-from storyos import commits
-from storyos import llm_client
-from storyos import project_store as ps
-from storyos import settings
+from storyos_legacy import commits
+from storyos_legacy import llm_client
+from storyos_legacy import project_store as ps
+from storyos_legacy import settings
 
 
 def _request(base, path, *, method="GET", body=None):

@@ -4,13 +4,13 @@ import json
 
 import pytest
 
-from storyos_v1.ai.narrative_tasks import (
+from storyos.ai.narrative_tasks import (
     build_draft_request,
     build_direction_request,
     validate_direction_output,
     validate_draft_output,
 )
-from storyos_v1.ai.provider import FakeProvider, InvalidModelOutput
+from storyos.ai.provider import FakeProvider, InvalidModelOutput
 
 
 def context_fixture():

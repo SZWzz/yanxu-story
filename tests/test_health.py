@@ -1,7 +1,7 @@
 import json
 
-from storyos import health
-from storyos import project_store as ps
+from storyos_legacy import health
+from storyos_legacy import project_store as ps
 
 
 def test_health_reports_new_project_as_healthy(tmp_path):

@@ -170,6 +170,10 @@
       <summary class="inspector-summary" aria-controls="inspector-findings-body"><span>问题面板</span><small>连续性审查</small></summary>
       <div id="inspector-findings-body" class="inspector-section-body">
         <button id="btn-audit" class="ghost inspector-section-action">运行审查</button>
+        <div id="audit-proposal-review" class="audit-proposal-review" aria-live="polite">
+          <div class="audit-proposal-title">待确认提案</div>
+          <div id="audit-proposals" class="audit-proposals"><span class="dim">运行审查前加载本章待确认提案。</span></div>
+        </div>
         <ul id="findings"></ul>
       </div>
     </details>
@@ -236,15 +240,89 @@
         <button id="btn-clear-key" class="ghost" type="button">清除已保存 Key</button>
       </section>
 
+      <section class="settings-card" aria-labelledby="settings-rag-title">
+        <div class="settings-card-head">
+          <div>
+            <h2 id="settings-rag-title">故事记忆检索</h2>
+            <p>向量检索是可选增强，自动模式优先使用本地模型，不会自行上传正文。</p>
+          </div>
+          <span id="settings-rag-mode-status" class="settings-state">读取中</span>
+        </div>
+        <label class="settings-toggle">
+          <input id="settings-rag-enabled" type="checkbox">
+          <span>启用向量检索</span>
+        </label>
+        <div class="settings-form-grid">
+          <label class="settings-field">
+            <span>运行模式</span>
+            <select id="settings-rag-mode">
+              <option value="auto">自动 · 本地优先</option>
+              <option value="local">仅本地</option>
+              <option value="cloud">云端</option>
+            </select>
+          </label>
+          <label class="settings-field">
+            <span>模型档位</span>
+            <select id="settings-rag-profile">
+              <option value="local-lite">本地轻量 · Qwen3-Embedding-0.6B</option>
+              <option value="local-quality">本地质量 · Qwen3-Embedding-4B</option>
+              <option value="local-hybrid">本地混合 · BAAI/bge-m3</option>
+              <option value="cloud-cn">云端中国 · text-embedding-v4</option>
+              <option value="cloud-global">云端全球 · text-embedding-3-large</option>
+            </select>
+          </label>
+          <label class="settings-field">
+            <span>Embedding 模型</span>
+            <input id="settings-rag-model" type="text" placeholder="Qwen3-Embedding-0.6B" autocomplete="off">
+          </label>
+          <label class="settings-field">
+            <span>向量维度</span>
+            <input id="settings-rag-dimensions" type="number" min="1" max="16384" step="1" inputmode="numeric">
+          </label>
+          <label class="settings-field">
+            <span>Embedding Base URL</span>
+            <input id="settings-rag-base-url" type="url" placeholder="云端模式下填写 https://…/v1" autocomplete="url">
+          </label>
+          <label class="settings-field">
+            <span>本地模型路径</span>
+            <input id="settings-rag-model-path" type="text" placeholder="留空则按模型名加载" autocomplete="off">
+          </label>
+          <label class="settings-field">
+            <span>Reranker 模型（可选）</span>
+            <input id="settings-rag-reranker" type="text" placeholder="暂不启用可留空" autocomplete="off">
+          </label>
+          <label class="settings-field">
+            <span>Embedding API Key</span>
+            <input id="settings-rag-api-key" type="password" placeholder="留空则保持当前 Key 不变" autocomplete="new-password">
+            <small id="settings-rag-key-status">当前未配置 Key。</small>
+          </label>
+        </div>
+        <button id="btn-clear-rag-key" class="ghost" type="button">清除 Embedding Key</button>
+        <button id="btn-test-rag-settings" class="ghost" type="button">测试向量连接</button>
+        <button id="btn-test-rag-reranker" class="ghost" type="button">测试 Reranker</button>
+        <div class="settings-rag-index" aria-live="polite">
+          <div>
+            <span class="settings-rag-index-label">本书索引</span>
+            <span id="settings-rag-index-status" class="settings-rag-index-status">读取中</span>
+          </div>
+          <div class="settings-rag-index-actions">
+            <button id="btn-cancel-rag-index" class="ghost hidden" type="button">取消重建</button>
+            <button id="btn-retry-rag-index" class="ghost hidden" type="button">重试</button>
+            <button id="btn-rebuild-rag-index" class="ghost" type="button">重建索引</button>
+          </div>
+        </div>
+        <p class="settings-note-copy">关闭向量检索后，关键词、实体、图谱和伏笔检索仍然可用。</p>
+      </section>
+
       <section class="settings-card settings-note" aria-labelledby="settings-storage-title">
         <div class="settings-card-head">
           <div>
             <h2 id="settings-storage-title">本地保存</h2>
-            <p>设置只保存在当前引擎进程的内存中；重启引擎后需要重新输入。</p>
+            <p id="settings-storage-summary">非敏感模型与 RAG 设置保存到当前项目；API Key 由本机安全存储管理。</p>
           </div>
           <span class="settings-lock" aria-hidden="true">本机</span>
         </div>
-        <p>API Key 不会进入正典快照或导出 ZIP；当前版本不会把它写入项目目录。</p>
+        <p id="settings-storage-detail">API Key 不会进入正典快照、导出 ZIP 或项目数据库；无系统安全存储时仅保留在当前进程。</p>
       </section>
 
       <section class="settings-card settings-note" aria-labelledby="settings-health-title">
@@ -278,6 +356,8 @@
   <span id="footer-actions">
     <button id="btn-commit" class="ghost">提交正典</button>
     <button id="btn-rollback" class="ghost">回滚…</button>
+    <button id="btn-backup" class="ghost">备份</button>
+    <button id="btn-restore-backup" class="ghost">恢复备份…</button>
     <button id="btn-export" class="ghost">导出</button>
   </span>
 </footer>

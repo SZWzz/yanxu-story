@@ -15,15 +15,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 
-from storyos import project_store as ps
-from storyos import story_index as si
-from storyos import graph_assistant
-from storyos import cards as cards_mod
-from storyos import auditor, commits
-from storyos import llm_client, settings
-from storyos import health
-from storyos import summaries
-from storyos import templates
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
+from storyos_legacy import graph_assistant
+from storyos_legacy import cards as cards_mod
+from storyos_legacy import auditor, commits
+from storyos_legacy import llm_client, settings
+from storyos_legacy import health
+from storyos_legacy import summaries
+from storyos_legacy import templates
 
 WEB_DIR = Path(__file__).parent / "web"
 

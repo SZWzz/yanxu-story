@@ -8,7 +8,7 @@
 
 已完成：
 
-- 新增 `storyos_v1.storage`：SQLite WAL、外键、busy timeout、FULL synchronous、显式 `ProjectSession` 和事务回滚。
+- 新增 `storyos.storage`：SQLite WAL、外键、busy timeout、FULL synchronous、显式 `ProjectSession` 和事务回滚。
 - 新增 Lite 导入器：目标新目录、正文规范化与哈希、实体/事实/关系/知识导入、来源问题报告、幂等导入、忽略设置和密钥内容。
 - 新增 Python 引擎开发入口和最小健康/鉴权 API。
 - 运行时可托管编译后的工作台静态资源，首页注入短期进程 token；API 通过 Bearer 鉴权。
@@ -39,9 +39,9 @@
 
 ## T03：写作垂直切片进行中
 
-- `storyos_v1.api.http.api_request` 已提供 project、chapters GET/POST、chapter GET/PUT；旧 revision 返回 409。
+- `storyos.api.http.api_request` 已提供 project、chapters GET/POST、chapter GET/PUT；旧 revision 返回 409。
 - stdlib runtime 已转发这些 API，并提供静态工作台、800ms 自动保存、Ctrl/Cmd+S、中文 composition 保护和专注模式。
-- `storyos_v1.app:create_app` 提供可选 FastAPI 同一 API 传输；Docker 当前使用依赖更少的 stdlib 入口，便于先启动。
+- `storyos.app:create_app` 提供可选 FastAPI 同一 API 传输；Docker 当前使用依赖更少的 stdlib 入口，便于先启动。
 
 验证证据：T03 API core、runtime API、静态首页 token 注入和 Python compileall 通过；前端 app/build 脚本 Node 语法检查通过。
 
@@ -128,7 +128,7 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 
 ## V1.1 implementation checkpoint (2026-09-05)
 
-- Task 1 card domain is implemented in `storyos_v1/writing/cards.py` with five first-party card types (event, conflict, revelation, cost, image), deterministic seeded draws, immutable card-set input fingerprints, lock/unlock, replacement, and chapter-revision stale checks.
+- Task 1 card domain is implemented in `storyos/writing/cards.py` with five first-party card types (event, conflict, revelation, cost, image), deterministic seeded draws, immutable card-set input fingerprints, lock/unlock, replacement, and chapter-revision stale checks.
 - Added `card_sets` and `story_cards` SQLite tables with project-scoped foreign keys.
 - Added transport-neutral routes: `POST/GET /api/v1/card-sets`, card lock, and card replacement. Invalid counts/card ids return an explicit API error; stale chapter revisions return `409 card_stale`.
 - Added focused tests in `tests/v1/test_story_cards.py` for deterministic replay, locked-card preservation, stale rejection, invalid count, and project isolation.

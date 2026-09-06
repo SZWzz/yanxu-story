@@ -3,9 +3,9 @@
 import json
 from pathlib import Path
 
-from storyos import project_store as legacy_store
-from storyos import story_index as legacy_index
-from storyos_v1.projects.legacy_import import import_legacy
+from storyos_legacy import project_store as legacy_store
+from storyos_legacy import story_index as legacy_index
+from storyos.projects.legacy_import import import_legacy
 
 
 def test_import_legacy_preserves_chapters_and_reports_missing_sources(tmp_path: Path):

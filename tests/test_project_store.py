@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from storyos import project_store as ps
+from storyos_legacy import project_store as ps
 
 
 def test_create_chapter_writes_markdown_with_frontmatter(tmp_path):

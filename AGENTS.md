@@ -4,7 +4,7 @@
 
 ## Repository scope
 
-StoryIDE is a local-first narrative writing workspace. The Python package under `storyos_v1/` is the V1 engine and HTTP/runtime boundary; `frontend/` contains the Tauri desktop shell and browser UI; `web/` is the lightweight web surface; `tests/` contains the regression suites.
+StoryIDE is a local-first narrative writing workspace. The Python package under `storyos/` is the current engine and HTTP/runtime boundary; `storyos_legacy/` is the Lite compatibility package; `frontend/` contains the Tauri desktop shell and browser UI; `web/` is the lightweight legacy surface; `tests/` contains the regression suites.
 
 ## Working agreements
 
