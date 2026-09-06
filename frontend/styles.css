@@ -76,8 +76,8 @@ body {
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(135%);
 }
 #topbar .logo {
-  width: 10px; height: 10px; border-radius: 3px;
-  background: linear-gradient(135deg, var(--accent), var(--purple));
+  width: 24px; height: 24px; flex: 0 0 24px; border-radius: 7px;
+  object-fit: cover; box-shadow: 0 2px 8px rgba(49, 94, 208, .24);
 }
 #project-title { font-weight: 600; letter-spacing: .3px; }
 .topbar-spacer { flex: 1; min-width: 12px; }
@@ -679,6 +679,11 @@ input:focus, select:focus, textarea:focus { border-color: var(--accent-deep); }
   #editor { max-width: none; }
 }
 @media (max-width: 620px) {
+  #topbar { gap: 6px; padding: 8px 10px; }
+  #project-title { max-width: 118px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #demo-badge { display: none; }
+  #topbar .topbar-action { padding: 5px 7px; font-size: 12px; }
+  #topbar .logo { width: 22px; height: 22px; flex-basis: 22px; }
   .onboarding-shell { width: min(100% - 24px, 680px); padding-top: 28px; }
   .onboarding-heading { flex-direction: column; gap: 12px; }
   .setup-heading-meta { align-items: flex-start; }
@@ -731,6 +736,9 @@ dialog#director-workspace::backdrop { background: rgba(29, 43, 63, .34); backdro
 @media (max-width: 700px) {
   dialog#director-workspace { width: 100vw; max-width: none; height: 100vh; min-height: 100vh; max-height: none; border: 0; border-radius: 0; }
   #director-workspace .director-workspace-shell { max-height: 100vh; }
+  #director-workspace .director-options,
+  #director-workspace .director-cards,
+  #director-workspace .director-draft-compare { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
