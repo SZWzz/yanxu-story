@@ -260,6 +260,7 @@ CREATE TABLE IF NOT EXISTS draft_runs (
     kind TEXT NOT NULL,
     input_fingerprint TEXT NOT NULL,
     result_json TEXT,
+    model_call_id TEXT,
     status TEXT NOT NULL DEFAULT 'queued',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -462,6 +463,9 @@ def _ensure_compatible_columns(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE jobs ADD COLUMN lease_expires_at TEXT")
     if "worker_id" not in job_columns:
         connection.execute("ALTER TABLE jobs ADD COLUMN worker_id TEXT")
+    draft_columns = {row[1] for row in connection.execute("PRAGMA table_info(draft_runs)")}
+    if "model_call_id" not in draft_columns:
+        connection.execute("ALTER TABLE draft_runs ADD COLUMN model_call_id TEXT")
 
 
 def open_project(path: str | Path, *, title: str = "未命名小说") -> ProjectSession:

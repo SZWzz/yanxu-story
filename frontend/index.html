@@ -12,6 +12,10 @@
   <span id="project-title">StoryOS Lite</span>
   <span id="demo-badge" class="hidden">演示模式 · AI 未配置</span>
   <button id="btn-open-setup" class="ghost topbar-action hidden" type="button">故事骨架</button>
+  <div class="topbar-spacer" aria-hidden="true"></div>
+  <button id="btn-toggle-left" class="ghost topbar-action" type="button" aria-controls="left" aria-expanded="true" title="显示或隐藏故事导航">导航</button>
+  <button id="btn-focus-mode" class="ghost topbar-action" type="button" aria-controls="layout" aria-pressed="false" title="隐藏侧栏，专注正文">专注</button>
+  <button id="btn-toggle-right" class="ghost topbar-action" type="button" aria-controls="right" aria-expanded="true" title="显示或隐藏上下文检查器">检查器</button>
   <button id="btn-settings" class="ghost topbar-action" type="button" aria-label="打开设置" aria-controls="settings-view" aria-expanded="false">设置</button>
 </header>
 
@@ -93,6 +97,17 @@
   </section>
 
   <aside id="right">
+    <section id="narrative-director" aria-labelledby="narrative-title">
+      <div class="director-head">
+        <div>
+          <span class="director-kicker">AI narrative director</span>
+          <h2 id="narrative-title">叙事导演</h2>
+        </div>
+        <span id="narrative-status" class="director-status">未开始</span>
+      </div>
+      <nav id="narrative-stepper" aria-label="叙事导演步骤"></nav>
+      <div id="narrative-content" aria-live="polite"></div>
+    </section>
     <div class="pane-title">局部关系图谱</div>
     <div id="graph-controls">
       <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>

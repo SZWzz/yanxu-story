@@ -157,12 +157,24 @@ Next: run the full Python test suite when a complete Python 3.12 environment is 
 - Outline and audit remain structured JSON tasks; draft generation is a separate plain-text contract and rejects empty or non-text results.
 - Added focused tests for three-way direction output, plain-text drafts, and invalid references.
 
+### V1.1 narrative-worker checkpoint (2026-09-06)
+
+- Wired `chapter.direction.generate`, `chapter.outline.generate`, `chapter.draft.generate`, and `chapter.continuity.audit` into the persistent one-shot worker while preserving the existing generic `ModelRequest` job path.
+- Direction results now validate and persist into `direction_options`; outlines and drafts persist as restart-safe `draft_runs`; audit results persist into `audit_reports`, active findings, and pending proposals without mutating canon.
+- Added model-call accounting with provider/model/status/usage/duration and artifact links. Typed provider failures, timeouts, invalid outputs, stale generation sessions, cancellation, manual retry, and unexpected unknown outcomes remain explicit.
+- Expired worker leases are recovered as replayable `outcome_unknown` events and are not automatically replayed, preventing an unknown provider side effect from being duplicated.
+- Added `tests/v1/test_narrative_worker.py` covering all four task handlers, failure classification, retry, cancellation, model-call accounting, and lease recovery.
+- Added shared API enqueue routes for direction, outline, draft, and continuity audit jobs. Staged draft application now uses one optimistic transaction to create a new immutable chapter revision, mark the draft applied, preserve pending proposals, and record idempotency.
+- Added `tests/v1/test_narrative_apply.py` covering idempotent queueing, safe draft application, pending proposal preservation, and stale-generation rejection.
+- Verification in the current environment: frontend typecheck/tests/build, Docker Compose config, Rust formatting, and `git diff --check` pass. Backend pytest is still blocked because no Python runtime is installed/registered on this machine.
+
 ## Pause point and unfinished work (2026-09-05)
 
 The repository is intentionally paused at a reviewable backend checkpoint. The following work remains before calling V1.1 complete:
 
 - Restore a complete Python 3.12 environment with standard library and pytest, then run the full `tests/` and `tests/v1/` suites. The current bundled executable stops at startup because `encodings` is missing.
-- Wire the four typed narrative tasks into the persistent Job/JobEvent worker and Provider model-call accounting. Provider-unavailable, timeout, invalid-output, retry, cancel, and restart recovery paths still need integration tests.
+- The typed narrative tasks are now wired into the persistent Job/JobEvent worker and Provider model-call accounting; their focused integration tests are present but require a complete Python 3.12 runtime to execute.
+- The safe narrative enqueue/apply API slice is implemented; the remaining follow-up is broader outline/draft/audit API contract coverage, Lite panel integration, and release-level validation.
 - Implement the safe narrative apply flow: outline confirmation, draft/candidate staging, continuity audit, pending character/relation/fact/thread proposals, stale fingerprint rejection, and explicit author commit.
 - Add the Lite narrative-director panel for card draw, three-way direction comparison, beat locks, merge/regenerate actions, outline confirmation, draft staging, audit findings, and stale-session recovery. Keep DemoAdapter and real HostAdapter behavior aligned.
 - Finish the independent-app delivery path: Tauri IPC parity for new narrative routes, sidecar lifecycle validation, PyInstaller builds, Docker image builds, and release artifacts for Windows/macOS/Linux. The target installation forms remain Docker web service or complete cross-platform release app.
@@ -170,3 +182,33 @@ The repository is intentionally paused at a reviewable backend checkpoint. The f
 - Review all templates and prompts against the reuse policy: retain only architecture ideas and task taxonomy from Denova/PlotPilot; do not ship their source, original prompt packs, or unauthorized novel materials.
 
 Last pushed commit: `d52989f` on `main` (`https://github.com/SZWzz/StoryIDE`).
+### V1.1 runtime recovery checkpoint (2026-09-06)
+
+- Bundled workspace Python is usable at Python 3.12.14; pytest 8.4.2 is installed in that runtime.
+- Focused narrative/job verification passes: 18 tests passed across worker, safe apply, narrative task/session, and job suites.
+- Full pytest completes with two unrelated existing failures in legacy import newline expectations and restore revision setup; those areas were not changed in this continuation.
+
+### V1.1 Lite/Tauri delivery checkpoint (2026-09-06)
+
+- Added the five-step Lite 叙事导演面板: cards, directions, outline, draft preview, and audit. DemoAdapter supports the complete deterministic flow; HostAdapter maps the same flow to the shared narrative/job API.
+- Generated text remains a read-only preview until the author stages it into the editor or explicitly applies it as a new working revision. Pending proposals remain pending, and canon submission remains an explicit author action.
+- Added fixed Tauri IPC mappings and route tests for narrative/card operations, draft apply, job lifecycle, and incremental job events. `cargo fmt --check` passes.
+- Frontend unit tests (3), syntax checks, typecheck, build, local HTTP smoke checks, and the focused Python suite (18) pass. Rust tests remain blocked before compilation by crates.io Schannel TLS credentials; offline mode lacks `tauri-plugin-single-instance`.
+- Follow-up hardening aligned DemoAdapter's outline/draft/audit inputs with HostAdapter and made draft staging preview-only until the author edits or explicitly applies it; the frontend regression suite now has 5 passing tests.
+
+## V1.1 后续 UI/UX 调研：macOS Liquid Glass（2026-09-06）
+
+用户已将 UI 风格指定为 macOS Liquid Glass，并明确要求同时改进交互逻辑。本轮完成调研与计划拆分，暂未修改 UI 实现。
+
+- 视觉方向：Liquid Glass 只覆盖导航、工具栏、侧栏、检查器和临时浮层；中心正文使用稳定标准材质，保证长文本阅读和编辑可读性。
+- 交互方向：以作者决策状态机为中心，显式区分预览、放入编辑器、保存工作版本、安全 apply 和提交正典；stale、取消、重试、未知结果、重复点击和未保存冲突均需有恢复路径。
+- 布局方向：右侧叙事导演、图谱、伏笔和问题面板改为可折叠/可收起上下文工具层；窄窗口使用抽屉或覆盖层，不将所有面板堆成长页面。
+- 无障碍方向：统一 focus ring、键盘操作、必要的 aria-live、reduced-motion、reduced-transparency 和高对比度 fallback。
+- 验收方向：增加视觉检查与行为测试，覆盖桌面/窄窗口、刷新恢复、模型不可用、异步任务、revision 冲突和 Web/Tauri parity。详细任务已写入根目录 `task_plan.md`。
+
+### V1.1 Liquid Glass shell implementation slice (2026-09-06)
+
+- 已在 Lite 工作台加入可持久化的“导航 / 专注 / 检查器”顶部控制，左栏和右栏可以独立收起，专注模式保留中央正文。
+- 已加入 Liquid Glass 基础 token、功能层半透明材质、键盘可见 focus ring、`prefers-reduced-transparency` 和不支持 backdrop blur 时的降级样式。
+- 新增 `frontend/workspace-ui.js` 纯状态模块；前端回归测试由 5 项增至 7 项，typecheck、build、语法检查与本地 HTTP 冒烟检查通过。
+- 当前仅完成 shell 基础层；右侧 section 渐进披露、窄窗口抽屉、完整快捷键/焦点顺序、截图验收和高对比度验证仍在 V1.1 后续计划中。

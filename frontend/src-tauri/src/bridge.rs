@@ -65,6 +65,98 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
             "/api/v1/facts".to_string(),
             Some(payload.to_string()),
         ),
+        "card_set.create" => (
+            "POST",
+            "/api/v1/card-sets".to_string(),
+            Some(payload.to_string()),
+        ),
+        "card_set.get" => (
+            "GET",
+            format!(
+                "/api/v1/card-sets/{}",
+                query_value(&string(payload, "card_set_id")?)
+            ),
+            None,
+        ),
+        "card.lock" => (
+            "POST",
+            format!(
+                "/api/v1/card-sets/{}/cards/{}/lock",
+                query_value(&string(payload, "card_set_id")?),
+                query_value(&string(payload, "card_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "card.replace" => (
+            "POST",
+            format!(
+                "/api/v1/card-sets/{}/cards/{}/replace",
+                query_value(&string(payload, "card_set_id")?),
+                query_value(&string(payload, "card_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.session.create" => (
+            "POST",
+            "/api/v1/narrative/sessions".to_string(),
+            Some(payload.to_string()),
+        ),
+        "narrative.session.get" => (
+            "GET",
+            format!(
+                "/api/v1/narrative/sessions/{}",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            None,
+        ),
+        "narrative.directions.generate" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/sessions/{}/directions",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.direction.decide" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/sessions/{}/decision",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.outline.generate" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/sessions/{}/outline",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.draft.generate" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/sessions/{}/draft",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.audit.generate" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/sessions/{}/audit",
+                query_value(&string(payload, "generation_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "narrative.draft.apply" => (
+            "POST",
+            format!(
+                "/api/v1/narrative/drafts/{}/apply",
+                query_value(&string(payload, "draft_run_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
         "import.preview" => (
             "POST",
             "/api/v1/imports/preview".to_string(),
@@ -282,14 +374,25 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
             format!("/api/v1/jobs/{}", query_value(&string(payload, "job_id")?)),
             None,
         ),
-        "job.events" => (
-            "GET",
-            format!(
-                "/api/v1/jobs/{}/events",
-                query_value(&string(payload, "job_id")?)
-            ),
-            None,
-        ),
+        "job.events" => {
+            let after = match payload.get("after") {
+                None => "0".to_string(),
+                Some(value) => value
+                    .as_u64()
+                    .map(|number| number.to_string())
+                    .or_else(|| value.as_str().map(ToOwned::to_owned))
+                    .ok_or_else(|| "after must be an integer".to_string())?,
+            };
+            (
+                "GET",
+                format!(
+                    "/api/v1/jobs/{}/events?after={}",
+                    query_value(&string(payload, "job_id")?),
+                    query_value(&after)
+                ),
+                None,
+            )
+        }
         "job.cancel" => (
             "POST",
             format!(
@@ -470,5 +573,91 @@ mod tests {
         assert_eq!(method, "POST");
         assert_eq!(path, "/api/v1/entities");
         assert!(body.is_some());
+    }
+
+    #[test]
+    fn narrative_operations_use_fixed_project_routes() {
+        let cases = [
+            (
+                "card_set.create",
+                json!({"chapter_id": "ch-1", "expected_revision_id": "rev-1"}),
+                "POST",
+                "/api/v1/card-sets",
+            ),
+            (
+                "card_set.get",
+                json!({"card_set_id": "card-set-1"}),
+                "GET",
+                "/api/v1/card-sets/card-set-1",
+            ),
+            (
+                "narrative.session.create",
+                json!({"chapter_id": "ch-1", "card_set_id": "card-set-1"}),
+                "POST",
+                "/api/v1/narrative/sessions",
+            ),
+            (
+                "narrative.session.get",
+                json!({"generation_id": "generation-1"}),
+                "GET",
+                "/api/v1/narrative/sessions/generation-1",
+            ),
+            (
+                "narrative.directions.generate",
+                json!({"generation_id": "generation-1", "option_count": 3}),
+                "POST",
+                "/api/v1/narrative/sessions/generation-1/directions",
+            ),
+            (
+                "narrative.direction.decide",
+                json!({"generation_id": "generation-1", "selected_ids": ["direction-1"]}),
+                "POST",
+                "/api/v1/narrative/sessions/generation-1/decision",
+            ),
+            (
+                "narrative.outline.generate",
+                json!({"generation_id": "generation-1", "decision_id": "decision-1"}),
+                "POST",
+                "/api/v1/narrative/sessions/generation-1/outline",
+            ),
+            (
+                "narrative.draft.generate",
+                json!({"generation_id": "generation-1", "draft_run_id": "draft-1"}),
+                "POST",
+                "/api/v1/narrative/sessions/generation-1/draft",
+            ),
+            (
+                "narrative.audit.generate",
+                json!({"generation_id": "generation-1", "draft_run_id": "draft-1"}),
+                "POST",
+                "/api/v1/narrative/sessions/generation-1/audit",
+            ),
+            (
+                "narrative.draft.apply",
+                json!({"draft_run_id": "draft-1", "expected_revision_id": "rev-1"}),
+                "POST",
+                "/api/v1/narrative/drafts/draft-1/apply",
+            ),
+        ];
+
+        for (operation, payload, expected_method, expected_path) in cases {
+            let request = ProtocolRequest {
+                operation: operation.into(),
+                payload,
+            };
+            let (method, path, _) =
+                route(&request).expect("narrative operation should be routable");
+            assert_eq!(method, expected_method, "{operation}");
+            assert_eq!(path, expected_path, "{operation}");
+        }
+
+        let events = ProtocolRequest {
+            operation: "job.events".into(),
+            payload: json!({"job_id": "job-1", "after": 7}),
+        };
+        let (method, path, body) = route(&events).expect("job events operation");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/api/v1/jobs/job-1/events?after=7");
+        assert!(body.is_none());
     }
 }

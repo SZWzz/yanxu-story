@@ -130,6 +130,10 @@ def get_generation_session(session: ProjectSession, generation_id: str) -> dict 
             "SELECT id, selected_ids_json, locked_beats_json, merged_payload_json, decision_fingerprint, created_at FROM direction_decisions WHERE generation_id = ? AND project_id = ? ORDER BY created_at DESC",
             (generation_id, session.project_id),
         ).fetchall()
+        drafts = connection.execute(
+            "SELECT id, kind, input_fingerprint, result_json, model_call_id, status, created_at FROM draft_runs WHERE generation_id = ? AND project_id = ? ORDER BY created_at",
+            (generation_id, session.project_id),
+        ).fetchall()
     finally:
         connection.close()
     return {
@@ -165,6 +169,18 @@ def get_generation_session(session: ProjectSession, generation_id: str) -> dict 
             if decisions
             else None
         ),
+        "drafts": [
+            {
+                "id": draft[0],
+                "kind": draft[1],
+                "input_fingerprint": draft[2],
+                "result": json.loads(draft[3]) if draft[3] else None,
+                "model_call_id": draft[4],
+                "status": draft[5],
+                "created_at": draft[6],
+            }
+            for draft in drafts
+        ],
     }
 
 
@@ -214,8 +230,7 @@ def save_direction_options(session: ProjectSession, generation_id: str, *, outpu
         row = _session_row(tx, session, generation_id)
         if row is None:
             raise NarrativeError("generation_not_found")
-        if row[4] == "stale":
-            raise NarrativeError("generation_stale")
+        _require_fresh_session(tx, session, row)
         existing = tx.execute("SELECT id, position, payload_json, model_call_id, status, created_at FROM direction_options WHERE generation_id = ? AND project_id = ? ORDER BY position", (generation_id, session.project_id)).fetchall()
         if not existing:
             for position, option in enumerate(normalized):
@@ -227,6 +242,108 @@ def save_direction_options(session: ProjectSession, generation_id: str, *, outpu
     if result is None:
         raise NarrativeError("generation_not_found")
     return result["directions"]
+
+
+def _require_fresh_session(connection: Any, session: ProjectSession, row: Any) -> Any:
+    if row[4] == "stale":
+        raise NarrativeError("generation_stale")
+    current = _snapshot(connection, session, row[1])
+    if tuple(current[key] for key in ("chapter_revision_id", "contract_revision_id", "head_commit_id")) != tuple(row[index] for index in (5, 6, 7)):
+        connection.execute(
+            "UPDATE generation_sessions SET status = 'stale', stale_reason = 'chapter or canon changed', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?",
+            (row[0], session.project_id),
+        )
+        raise NarrativeError("generation_stale")
+    return row
+
+
+def save_draft_run(
+    session: ProjectSession,
+    generation_id: str,
+    *,
+    kind: str,
+    input_fingerprint: str,
+    result: dict | str,
+    model_call_id: str | None,
+) -> dict:
+    if kind not in {"outline", "draft"}:
+        raise NarrativeError("invalid_draft_kind")
+    if not input_fingerprint.strip():
+        raise NarrativeError("draft_input_fingerprint_required")
+    with session.transaction() as tx:
+        row = _session_row(tx, session, generation_id)
+        if row is None:
+            raise NarrativeError("generation_not_found")
+        _require_fresh_session(tx, session, row)
+        existing = tx.execute(
+            "SELECT id, kind, input_fingerprint, result_json, model_call_id, status, created_at FROM draft_runs WHERE generation_id = ? AND project_id = ? AND kind = ? AND input_fingerprint = ? ORDER BY created_at LIMIT 1",
+            (generation_id, session.project_id, kind, input_fingerprint),
+        ).fetchone()
+        if existing is None:
+            draft_id = f"draft-{uuid.uuid4()}"
+            tx.execute(
+                "INSERT INTO draft_runs (id, generation_id, project_id, kind, input_fingerprint, result_json, model_call_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready')",
+                (draft_id, generation_id, session.project_id, kind, input_fingerprint, json_dumps(result), model_call_id),
+            )
+            status = "ready"
+            created_at = tx.execute("SELECT created_at FROM draft_runs WHERE id = ?", (draft_id,)).fetchone()[0]
+        else:
+            draft_id, _, _, stored_result, stored_call_id, status, created_at = existing
+            result = json.loads(stored_result)
+            model_call_id = stored_call_id
+    return {
+        "id": draft_id,
+        "generation_id": generation_id,
+        "kind": kind,
+        "input_fingerprint": input_fingerprint,
+        "result": result,
+        "model_call_id": model_call_id,
+        "status": status,
+        "created_at": created_at,
+    }
+
+
+def save_audit_report(
+    session: ProjectSession,
+    generation_id: str,
+    *,
+    input_fingerprint: str,
+    report: dict,
+    model_call_id: str | None,
+) -> dict:
+    if not isinstance(report, dict) or not isinstance(report.get("findings"), list) or not isinstance(report.get("proposals"), list):
+        raise NarrativeError("invalid_audit_report")
+    with session.transaction() as tx:
+        row = _session_row(tx, session, generation_id)
+        if row is None:
+            raise NarrativeError("generation_not_found")
+        _require_fresh_session(tx, session, row)
+        existing = tx.execute(
+            "SELECT id, report_json, status FROM audit_reports WHERE project_id = ? AND input_fingerprint = ? ORDER BY rowid LIMIT 1",
+            (session.project_id, input_fingerprint),
+        ).fetchone()
+        if existing is not None:
+            audit_id, stored_report, status = existing
+            report = json.loads(stored_report)
+        else:
+            audit_id = f"audit-{uuid.uuid4()}"
+            tx.execute(
+                "INSERT INTO audit_reports (id, project_id, input_fingerprint, report_json, status) VALUES (?, ?, ?, ?, 'complete')",
+                (audit_id, session.project_id, input_fingerprint, json_dumps(report)),
+            )
+            for finding in report["findings"]:
+                finding_id = f"finding-{uuid.uuid4()}"
+                tx.execute(
+                    "INSERT INTO findings (id, audit_id, rule_id, rule_version, severity, message, source_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (finding_id, audit_id, finding["rule_id"], finding.get("rule_version", "1"), finding["severity"], finding["message"], json_dumps({"source_refs": finding["source_refs"], "model_call_id": model_call_id})),
+                )
+            for proposal in report["proposals"]:
+                tx.execute(
+                    "INSERT INTO proposals (id, project_id, proposal_type, payload_json, input_revision, source_json, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+                    (f"proposal-{uuid.uuid4()}", session.project_id, proposal["proposal_type"], json_dumps(proposal["payload"]), row[5], json_dumps({"source_refs": proposal["source_refs"], "audit_id": audit_id, "model_call_id": model_call_id})),
+                )
+            status = "complete"
+    return {"id": audit_id, "generation_id": generation_id, "input_fingerprint": input_fingerprint, "report": report, "model_call_id": model_call_id, "status": status}
 
 
 def record_direction_decision(session: ProjectSession, generation_id: str, *, selected_ids: list[str], locked_beats: list[dict], merged_payload: dict | None) -> dict:

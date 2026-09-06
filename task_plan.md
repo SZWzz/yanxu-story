@@ -1,0 +1,93 @@
+# StoryIDE V1.1 continuation plan
+
+Goal: resume the paused implementation checkpoint by integrating the typed narrative tasks with the persistent worker, then verify the safe failure/recovery behavior without weakening author control.
+
+## Phases
+
+- [x] Phase 1 — Reorient and establish the failing baseline
+  - Inspect the narrative task contracts, Job/JobEvent service, worker, Provider contract, and focused tests.
+  - Confirm the available Python/runtime constraints and record exact failures.
+- [x] Phase 2 — Integrate typed narrative tasks into the persistent worker
+  - Route the four narrative task types through the existing durable job lifecycle.
+  - Preserve typed text/JSON validation, provider accounting, cancellation, retry, and restart semantics.
+- [x] Phase 3 — Add focused integration coverage
+  - Cover provider unavailable, timeout, invalid output, retry, cancellation, and restart recovery.
+  - Run the strongest available verification and distinguish environment blockers from product failures.
+- [x] Phase 4 — Implement safe narrative draft application
+  - Queue direction/outline/draft/audit jobs through the shared API.
+  - Apply staged draft output as a new immutable revision with idempotency and stale checks.
+- [x] Phase 5 — Handoff
+  - Update implementation progress and session log.
+  - Report changed files, verification evidence, and remaining release blockers.
+
+## Constraints / decisions
+
+- Do not silently mutate canon or committed manuscript content from AI work.
+- Keep provider-unavailable and unknown-outcome behavior explicit; never fabricate AI success.
+- Preserve existing user changes and avoid destructive Git operations.
+
+## 2026-09-06 verification handoff
+
+- Bundled Python is available at `C:\Users\shenz\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe` and reports Python 3.12.14; `python` remains absent from PATH and `py -0p` still reports no registered runtimes.
+- Installed pytest 8.4.2 into the bundled runtime and ran the focused narrative/job suite: 18 passed.
+- Full pytest ran to completion with 2 unrelated existing failures in `tests/v1/test_legacy_import.py` and `tests/v1/test_restore.py`; neither their production files nor their assertions are part of this continuation diff.
+- Fixed deterministic queue selection for same-second jobs by using SQLite insertion order as the tie-breaker, and corrected the narrative worker fixture so artifact tests do not leave an unrelated direction job queued.
+
+## Errors encountered
+
+| Error | Attempt | Resolution |
+|---|---:|---|
+| `AGENTS.md` and `RTK.md` are absent from the workspace | 1 | Follow the instructions included in the user message and repository docs |
+| Initial PowerShell plan-file listing used an invalid `${variable}:` interpolation | 1 | Corrected the interpolation before reading the files |
+| Bundled Python lacks the standard library `encodings` module; system Python/pytest unavailable per prior log | prior session | Re-check during Phase 1; do not treat as a product failure |
+| `python -m pytest tests/v1/test_narrative_worker.py -q` cannot start because `python` is not on PATH | 1 | Checked `py -0p`; no installed Python runtimes are registered. Continue with test-first artifacts and static checks until a runtime is available |
+| Requested `tests/v1/test_commits.py` while inspecting neighboring tests, but that file does not exist | 1 | Use the repository's actual `test_commit_invariants.py` and related test files |
+
+## 2026-09-06 V1.1 Task 5/6 continuation
+
+- [x] Task 5 Lite 叙事导演面板：抽卡、三路方向、节拍锁定、大纲、草稿只读预览、连续性审计与作者控制的应用入口。
+- [x] Task 5 DemoAdapter/HostAdapter parity：Demo 模式可走完整演示闭环，真实模式映射共享 `/api/v1` narrative/job routes。
+- [x] Task 5 frontend delivery checks：unit tests, syntax checks, typecheck, build and local HTTP smoke check pass.
+- [~] Task 5 browser click-through：blocked by the CUA runtime failing to initialize its kernel assets; no browser pass is claimed.
+- [x] Task 6 Tauri fixed IPC routes：narrative/card/job operations are whitelisted and mapped to fixed project routes; job event cursors now forward as `after` query parameters.
+- [~] Task 6 Rust transport tests：`cargo fmt --check` passes, but `cargo test` is blocked before compilation by crates.io Schannel TLS credentials; offline mode also lacks `tauri-plugin-single-instance`.
+
+## V1.1 follow-up: Liquid Glass UI/UX improvement research
+
+Goal: 在现有 Lite 工作台与叙事导演功能之上，建立面向 macOS/Tauri 的 Liquid Glass 视觉层，同时重构界面交互逻辑，让写作内容、AI 任务状态和作者确认边界清晰可控。此阶段先做审计、设计和验收标准，不立即改实现。
+
+### Design decisions
+
+- 以 macOS/Tauri 桌面窗口为主目标，Docker Web 与桌面继续共享同一套 DOM、状态机和交互语义。
+- Liquid Glass 只用于导航、工具栏、侧栏、检查器和临时浮层等功能层；中心正文编辑区使用稳定的标准材质，避免透明、模糊和动效干扰长文本阅读。
+- 采用“编辑内容层 / 工作台功能层 / 临时反馈层”三层结构。普通玻璃用于有大量文字的侧栏和检查器，clear 玻璃只用于有丰富背景的临时控件或图谱浮层。
+- 视觉变化必须有不透明/提高对比度/减少透明度的降级方案；颜色、边框、阴影和图标不能只靠颜色表达状态。
+- 交互以作者控制为中心：AI 结果先是预览或 pending，staging 不等于保存，apply 不等于提交正典；所有 stale、取消、未知结果和冲突都提供恢复路径。
+
+### UI/UX work packages
+
+- [ ] UX-01 建立信息架构与状态地图：梳理章节、正文、契约、叙事导演、图谱、伏笔、审计、设置和底部操作的优先级；定义每个页面状态的唯一反馈位置。
+- [ ] UX-02 建立 Liquid Glass token 层：材质厚度、背景模糊、边缘高光、分隔线、活动色、阴影、圆角、字号和间距；为普通窗口、暗色背景、减少透明度和高对比度分别定义 fallback。
+- [ ] UX-03 重做桌面工作台 shell：顶部工具栏、左侧章节/故事导航、中央正文、右侧上下文检查器改成可折叠/可收起的浮层结构；保留正文最大阅读宽度和稳定滚动位置。
+- [ ] UX-04 改造叙事导演交互状态机：明确 idle → cards → directions → outline → draft → audit → review/apply；上游修改时使下游结果显式 stale，步骤按钮显示不可用原因，并支持返回、重选、重生成和重新审计。
+- [ ] UX-05 统一异步任务体验：任务按钮进入 running 后防重复提交；显示阶段/耗时/取消；区分 retry（同一输入）与 regenerate（新输入）；刷新后按事件序号恢复；outcome_unknown 只提供人工确认和安全重试入口。
+- [ ] UX-06 统一正文与 AI 结果边界：草稿采用“只读预览 → 放入编辑器待审 → 作者编辑/保存 → 安全 apply → 单独提交正典”；覆盖未保存内容、覆盖前确认、revision 冲突、重复 apply 和回滚后的恢复路径。
+- [ ] UX-07 重做侧栏密度与导航：章节树、搜索、正典、图谱、伏笔和问题面板采用可折叠 section；记住展开状态；当前上下文固定显示章节与 revision；避免右侧长页面把高优先级 AI 状态推到屏幕下方。
+- [ ] UX-08 完善错误、空态和反馈：每个空态都给下一步动作；错误显示原因、影响和恢复按钮；全局 status 仅报告跨区域事件，局部面板负责局部错误，避免同一事件在多个位置出现相互矛盾的文案。
+- [ ] UX-09 完成键盘、可访问性和响应式行为：可见 focus ring、合理 tab 顺序、Esc 关闭浮层、Enter/方向键操作 stepper、aria-live 只播报必要状态、reduced-motion/reduced-transparency 支持；窄窗口把侧栏变成抽屉，不把三栏全部堆叠成长页面。
+- [ ] UX-10 建立验收与回归：桌面宽度、窄窗口、刷新恢复、模型未配置、超时、取消、stale、重复点击、未保存编辑和正典提交分别有行为测试；补充 Liquid Glass 与 fallback 的视觉截图检查。
+
+### Acceptance gates
+
+- [ ] 正文在默认、窄窗口、减少透明度和高对比度模式下都保持可读，玻璃效果不覆盖正文内容层。
+- [ ] 所有 AI 操作均可观察、可取消或可恢复；重复点击不会产生重复任务或重复 revision。
+- [ ] 作者能明确区分预览、工作版本、应用 revision 和正典提交；发生 revision 冲突时正文和草稿均不丢失。
+- [ ] Web 与 Tauri 的同一操作拥有相同状态、文案和恢复逻辑，仅传输层不同。
+- [ ] 浏览器行为测试与 Tauri route tests 可运行后，才将 UI/UX 阶段标记完成；仅通过静态构建不算完成。
+
+### 2026-09-06 implementation slice
+
+- [x] UX-01 已完成第一版信息架构/状态审计，并形成上述交互边界与验收标准。
+- [x] UX-02 已落地基础 Liquid Glass token、普通材质 fallback、focus ring 和 reduced-transparency fallback。
+- [~] UX-03 已落地顶部导航、左/右栏收起和专注模式；右侧各功能 section 的渐进披露与窄窗口抽屉仍待实现。
+- [~] UX-09 已有基础响应式收起和键盘 focus 支持；完整快捷键、焦点顺序、移动抽屉和视觉验收仍待实现。
