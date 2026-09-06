@@ -115,3 +115,10 @@
 - Added independent rail geometry, responsive drawer/focus behavior, and a single native director dialog with a compact launcher and light/dark glass tokens.
 - Final browser regression after the closed-dialog CSS fix: 10/10 passed. Reviewed screenshot: `frontend/test-results/director-workspace-directo-01950-and-restores-focus-on-close/director-1440.png`.
 - Release evidence collected: bundled Python full suite, PyInstaller sidecar `/health`, Cargo locked tests (2 passed), Tauri NSIS build, silent install, and installed sidecar `/health` 200. Remaining limits are documented in `docs/implementation/v0.1.1-acceptance.md`.
+
+## 2026-09-06 independent review remediation
+
+- Applied review fixes in commit `0dbe416`: modal/drawer keyboard ownership, narrow director cascade ordering and overflow, post-save chapter navigation feedback, regenerated multi-size ICO plus web branding, and fail-fast desktop build scripts.
+- Added five browser regressions and one desktop-script contract test. Full verification now reports frontend 22/22, browser 15/15, script contract 1/1, Python 70/70, Rust 2/2, and successful bundled-runtime desktop build.
+- The review probe now reports corrected title/navigation, reachable director controls, `scrollWidth=390`, and one-column 313px cards at 390px.
+- Open release gates remain deterministic Provider/database closure, installed GUI relaunch/exit, the full visual mode/size matrix, and follow-up independent review.
