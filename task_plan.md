@@ -153,3 +153,15 @@ The earlier blocked entries are historical snapshots from before the restored Py
 - [x] Async narrative recovery isolation: detached jobs are stored per chapter and session, and stale or cross-session results are rejected before mutation.
 - [x] Final verification: bundled Python full suite, frontend tests, syntax, typecheck, build, HTTP smoke, and Rust formatting all pass.
 - [~] External release gates: interactive browser click-through remains blocked by CUA kernel initialization; Rust compilation remains blocked by crates.io Schannel TLS credentials.
+
+## 2026-09-06 authoritative 0.1.1 Luna remediation execution
+
+- [x] Task 1: Playwright browser harness, initial RED rail regression, Chrome-channel fallback, and acceptance record.
+- [x] Task 2 / R1: versioned serialized editor saves, navigation flush protection, delayed-engine browser regression, and failure/late-callback unit coverage.
+- [x] Task 3 / R2: read-only draft comparison, dirty/saving/stale/duplicate/apply-busy guards, local apply feedback, and browser coverage.
+- [x] Task 4 / R3–R5: independent rail tracks, inert hidden surfaces, exact focus-mode restoration, narrow exclusive drawers, scrim/Escape/focus return, and browser geometry coverage.
+- [x] Task 5 / R6–R7: single native director dialog, compact launcher, author-controlled five-step workspace, cold light/system dark tokens, manuscript fallback, and reviewed 1440×900 screenshot.
+- [~] Task 6: Demo and delayed real-engine browser loops pass; PyInstaller, Rust, NSIS build/install and installed sidecar health pass. Real-provider DB loop and interactive installed GUI relaunch/exit remain unverified.
+- [~] Task 7: acceptance, progress, findings, and README records updated; independent review for this branch is still pending.
+
+Final browser regression: `npm.cmd --prefix frontend run test:browser` → 10 passed after fixing the closed-dialog CSS regression. The first parallel run timed out because `display:block` made the closed native dialog intercept pointer events; the fix removed that override and the full rerun passed.

@@ -118,3 +118,12 @@ The interaction direction is “state before spectacle”: every generated artif
 - The first NSIS retry hit a non-empty stale cache directory. Removing only the two caches created by that attempt allowed Tauri to download, verify, extract, and run \`makensis\` successfully.
 - A running local Chrome/static preview held the generated \`frontend/dist/index.html\` open on Windows, causing a repeat build to return \`EPERM\`. Stopping those test processes before the release build made the build pass; this is an environment/process-lifecycle constraint, not a product build-script defect.
 - Browser acceptance is covered through local Chrome CDP after the CUA kernel failed to initialize. The tested DOM behavior and reviewed screenshot confirm the intended Liquid Glass shell interaction.
+
+## 0.1.1 Luna remediation findings (2026-09-06)
+
+- `frontend/editor-session.js` is now the single save coordinator. Captured snapshots carry chapter context and edit versions; late responses, failures, and chapter replacement no longer clear newer dirty state.
+- Draft acceptance now requires a clean editor and matching expected revision. The draft stays readable when stale, apply locks editing/navigation, and canon submission remains separate.
+- Rail geometry is controlled by independent CSS variables. Focus mode restores the exact desktop combination, while narrow mode uses temporary mutually exclusive drawers with inert background semantics.
+- The narrative director moved from the crowded inspector into one native dialog. The right rail now only exposes chapter context, current step/status, and an entry button. The screenshot review found the initial auto-height issue and the final 1440×900 capture has no large empty dialog area.
+- A failed full browser run was traced to a CSS mistake (`display:block` on a closed `<dialog>`), not a product save or narrative race. Removing the override restored native closed-state hiding; the full 10-test rerun passed.
+- The current verified boundary is implementation and candidate-build quality. Real-provider persistence, interactive installed-GUI relaunch/exit, the full screenshot matrix, and an independent review remain unverified.

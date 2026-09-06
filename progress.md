@@ -106,3 +106,12 @@
 - Legacy snapshots are accepted only when the durable job proves the same generation_id; polling and retry hydration enforce the same check before any result can mutate the active narrative state.
 - Final frontend checks pass: 15 contract tests, syntax checks, typecheck, build, HTTP smoke, and cargo fmt --check; the full Python suite passes in the bundled runtime.
 - Release acceptance is still externally blocked by the unavailable browser CUA kernel and crates.io Schannel TLS credentials for Cargo compilation.
+
+## 2026-09-06 0.1.1 Luna remediation implementation
+
+- Created branch/worktree `codex/v0.1.1-ui-interaction-fixes` from `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
+- Added editor save coordination and browser coverage for delayed persistence; frontend Node tests now pass 22/22.
+- Added safe draft review/apply boundaries and browser coverage for dirty, clean, stale, duplicate, and apply-busy states.
+- Added independent rail geometry, responsive drawer/focus behavior, and a single native director dialog with a compact launcher and light/dark glass tokens.
+- Final browser regression after the closed-dialog CSS fix: 10/10 passed. Reviewed screenshot: `frontend/test-results/director-workspace-directo-01950-and-restores-focus-on-close/director-1440.png`.
+- Release evidence collected: bundled Python full suite, PyInstaller sidecar `/health`, Cargo locked tests (2 passed), Tauri NSIS build, silent install, and installed sidecar `/health` 200. Remaining limits are documented in `docs/implementation/v0.1.1-acceptance.md`.

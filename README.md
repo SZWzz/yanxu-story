@@ -18,7 +18,7 @@ AI is an author-controlled collaborator. Generated content is validated and kept
 
 ## Current status
 
-V1.1 is implemented and its release gates are verified on Windows. The V1 engine, durable narrative worker, safe draft-apply flow, Lite narrative director, and Liquid Glass workspace shell are covered by the backend/frontend test suites, local browser acceptance, Rust bridge tests, and a successful NSIS package build.
+The 0.1.1 Luna remediation is implemented on the `codex/v0.1.1-ui-interaction-fixes` branch. Backend/frontend tests, local Chrome browser acceptance, Rust bridge tests, PyInstaller packaging, and NSIS bundle creation pass. Interactive GUI relaunch after installation, a real-provider writing loop, and independent review remain explicitly unverified; this branch is a release candidate, not a published release.
 
 The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [implementation progress](docs/implementation/v1-progress.md), [findings log](findings.md), and [V1 design documents](docs/superpowers/specs/) for the detailed status and rationale.
 

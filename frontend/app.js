@@ -16,6 +16,8 @@ import {
   setWorkspaceFocusMode,
   toggleWorkspaceSurface,
 } from "./workspace-ui.js";
+import { createEditorSession } from "./editor-session.js";
+import { bindDirectorWorkspace, closeDirectorWorkspace, openDirectorWorkspace } from "./director-workspace.js";
 
 /* StoryOS Lite — Slice 1 章节编辑 + Slice 2 正典/图谱/检索 */
 const $ = (sel) => document.querySelector(sel);
@@ -429,7 +431,7 @@ class HostAdapter {
     }
     if (parsed.pathname === "/api/chapter" && method === "GET") return (await requestV1(`/api/v1/chapters/${encodeURIComponent(parsed.searchParams.get("id"))}`)).chapter;
     if (parsed.pathname === "/api/chapter/save" && method === "POST") {
-      const current = await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`);
+      const current = await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "GET", {});
       return (await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "PUT", { expected_revision_id: current.chapter.current_revision_id, expected_contract_revision_id: current.chapter.current_contract_revision_id || "", title: payload.title, pov: payload.pov, body: payload.body, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).revision;
     }
     if (parsed.pathname === "/api/chapter/new" && method === "POST") return (await requestV1("/api/v1/chapters", "POST", { title: payload.title, pov: payload.pov, body: "", contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).chapter;
@@ -534,11 +536,11 @@ class HostAdapter {
 const host = DEMO ? new DemoAdapter() : new HostAdapter();
 
 let currentChapterId = null;
+let currentChapterRevisionId = null;
 let entityNames = new Set();
 let settingsClearKey = false;
-let chapterDirty = false;
 let autosaveTimer = null;
-let savePromise = null;
+let navigationToken = 0;
 let setupTemplates = [];
 let setupStep = 1;
 let setupDraft = null;
@@ -548,7 +550,10 @@ let setupSaving = false;
 let narrativeState = createNarrativeState();
 let narrativeContextVersion = 0;
 const narrativeContextEpoch = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
+let narrativeApplyBusy = false;
+let narrativeApplyMessage = "";
 let workspaceUiState = createWorkspaceUiState();
+let workspaceReturnFocus = null;
 const WORKSPACE_UI_STORAGE_KEY = "storyos:workspace-ui";
 let inspectorSectionState = createInspectorSectionState();
 const INSPECTOR_SECTIONS_STORAGE_KEY = "storyos:inspector-sections";
@@ -601,6 +606,29 @@ function applyWorkspaceUiState() {
   if (scrim) scrim.tabIndex = drawerOpen ? 0 : -1;
   document.body.classList.toggle("focus-mode", workspaceUiState.focusMode);
 
+  const left = $("#left");
+  const right = $("#right");
+  const leftHidden = !workspaceUiState.leftOpen;
+  const rightHidden = !workspaceUiState.rightOpen;
+  const syncRail = (rail, hidden, trigger) => {
+    if (!rail) return;
+    if (hidden && rail.contains(document.activeElement)) trigger?.focus();
+    rail.inert = hidden;
+    rail.setAttribute("aria-hidden", String(hidden));
+  };
+  syncRail(left, leftHidden, $("#btn-toggle-left"));
+  syncRail(right, rightHidden, $("#btn-toggle-right"));
+  const center = $("#center");
+  if (center) center.inert = drawerOpen;
+  if (drawerOpen) {
+    const activeRail = workspaceUiState.leftOpen ? left : right;
+    const firstFocusable = activeRail?.querySelector("button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])");
+    if (activeRail && !activeRail.contains(document.activeElement)) firstFocusable?.focus();
+  } else if (workspaceReturnFocus && document.contains(workspaceReturnFocus)) {
+    workspaceReturnFocus.focus();
+    workspaceReturnFocus = null;
+  }
+
   const leftButton = $("#btn-toggle-left");
   const rightButton = $("#btn-toggle-right");
   const focusButton = $("#btn-focus-mode");
@@ -617,6 +645,16 @@ function updateWorkspaceUiState(next) {
   workspaceUiState = normalizeWorkspaceUiState(next, { narrow: isNarrowWorkspace() });
   applyWorkspaceUiState();
   persistWorkspaceUiState();
+}
+
+function workspaceDrawerFocusables() {
+  const rail = workspaceUiState.leftOpen ? $("#left") : workspaceUiState.rightOpen ? $("#right") : null;
+  if (!rail) return [];
+  const trigger = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
+  return [
+    ...rail.querySelectorAll("button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])"),
+    trigger,
+  ].filter(Boolean);
 }
 
 function isNarrowWorkspace() {
@@ -661,9 +699,8 @@ function bindInspectorSectionControls() {
 }
 
 function markChapterDirty() {
-  if (!currentChapterId) return;
-  chapterDirty = true;
-  setSaveState("未保存", "dirty");
+  if (!currentChapterId || narrativeApplyBusy) return;
+  editorSession.edit(chapterSnapshot());
   if (autosaveTimer) clearTimeout(autosaveTimer);
   autosaveTimer = setTimeout(() => {
     saveChapter({ automatic: true }).catch((error) => {
@@ -693,6 +730,39 @@ function post(path, body) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+}
+
+function chapterSnapshot() {
+  return {
+    id: currentChapterId,
+    title: $("#f-title").value,
+    pov: $("#f-pov").value,
+    status: $("#f-status").value,
+    objective: $("#c-objective").value,
+    forbidden: $("#c-forbidden").value,
+    body: $("#editor").value,
+  };
+}
+
+const editorSession = createEditorSession({
+  persist: async (snapshot) => {
+    const result = await post("/api/chapter/save", snapshot);
+    if (snapshot.id === currentChapterId) {
+      currentChapterRevisionId = result?.id || result?.current_revision_id || result?.revision?.id || currentChapterRevisionId;
+    }
+    return result;
+  },
+  onState: (state) => {
+    if (state.saving) setSaveState("保存中");
+    else if (state.error) setSaveState("保存失败", "error");
+    else if (state.dirty) setSaveState("未保存", "dirty");
+    else if (state.chapterId) setSaveState("已保存");
+  },
+});
+
+function editorIsDirty() {
+  const state = editorSession.getState();
+  return state.dirty || state.saving;
 }
 
 // ---------- 故事骨架向导 ----------
@@ -1098,12 +1168,32 @@ async function refreshState() {
 }
 
 async function openChapter(id) {
-  if (currentChapterId && currentChapterId !== id && chapterDirty) {
-    if (!confirm("当前章节有未保存内容，先保存后再切换？")) return;
-    await saveChapter();
+  if (narrativeApplyBusy) {
+    showApplyMessage("正在接受草稿，请等待本章更新完成后再切换章节。");
+    return false;
   }
+  const token = ++navigationToken;
+  const before = editorSession.getState();
+  const originChapterId = currentChapterId;
+  if (currentChapterId && (currentChapterId !== id || before.dirty || before.saving)) {
+    if (before.dirty && !confirm("当前章节有未保存内容，先保存后再切换？")) return false;
+    try {
+      await editorSession.flush();
+    } catch (error) {
+      setStatus(`保存失败，未切换章节：${error.message}`);
+      return false;
+    }
+  }
+  const stableVersion = editorSession.getState().editVersion;
   const ch = await api(`/api/chapter?id=${encodeURIComponent(id)}`);
+  if (token !== navigationToken) return false;
+  const after = editorSession.getState();
+  if (originChapterId === currentChapterId && (after.dirty || after.editVersion !== stableVersion)) {
+    setStatus("保存后又有新修改，已停留在当前章节");
+    return false;
+  }
   currentChapterId = ch.id;
+  currentChapterRevisionId = ch.current_revision_id || ch.revision || null;
   $("#f-title").value = ch.title;
   $("#f-pov").value = ch.pov;
   $("#f-status").value = ch.status;
@@ -1113,9 +1203,16 @@ async function openChapter(id) {
   $("#editor").disabled = false;
   $("#chapter-meta").classList.remove("hidden");
   $("#contract-bar").classList.remove("hidden");
-  chapterDirty = false;
   if (autosaveTimer) clearTimeout(autosaveTimer);
-  setSaveState("已保存");
+  editorSession.replaceContext(ch.id, {
+    id: ch.id,
+    title: ch.title,
+    pov: ch.pov,
+    status: ch.status,
+    objective: ch.objective || "",
+    forbidden: ch.forbidden || "",
+    body: ch.body,
+  });
   const no = parseInt(id.split("-")[1], 10);
   if (!Number.isNaN(no)) $("#graph-chapter").value = no;
   setStatus(`已打开 ${ch.id}`);
@@ -1126,45 +1223,33 @@ async function openChapter(id) {
   loadCards().catch(() => {});
   restoreNarrativeDirector(ch).catch((error) => setStatus("叙事会话恢复失败: " + error.message));
   refreshGraph().catch(() => {});
+  return true;
 }
 
 function saveChapter({ automatic = false } = {}) {
-  if (!currentChapterId || (automatic && !chapterDirty)) return Promise.resolve();
-  if (savePromise) return savePromise;
-  savePromise = (async () => {
-    setSaveState("保存中");
-    try {
-      await post("/api/chapter/save", {
-        id: currentChapterId,
-        title: $("#f-title").value,
-        pov: $("#f-pov").value,
-        status: $("#f-status").value,
-        objective: $("#c-objective").value,
-        forbidden: $("#c-forbidden").value,
-        body: $("#editor").value,
-      });
-      chapterDirty = false;
+  const state = editorSession.getState();
+  if (!currentChapterId || (automatic && !state.dirty)) return Promise.resolve();
+  const chapterId = currentChapterId;
+  return editorSession.flush().then(() => {
+    if (editorSession.getState().chapterId === chapterId && !editorSession.getState().dirty) {
       if (autosaveTimer) clearTimeout(autosaveTimer);
-      setSaveState("已保存");
-      setStatus(`${automatic ? "已自动保存" : "已保存"} ${currentChapterId} · ${new Date().toLocaleTimeString()}`);
-      await refreshState();
-    } catch (error) {
-      setSaveState("保存失败", "error");
-      throw error;
+      setStatus(`${automatic ? "已自动保存" : "已保存"} ${chapterId} · ${new Date().toLocaleTimeString()}`);
     }
-  })();
-  savePromise = savePromise.finally(() => { savePromise = null; });
-  return savePromise;
+  });
 }
 
 async function newChapter() {
-  if (chapterDirty) await saveChapter();
+  if (narrativeApplyBusy) {
+    showApplyMessage("正在接受草稿，请等待本章更新完成后再新建章节。");
+    return false;
+  }
+  if (editorIsDirty()) await saveChapter();
   const title = prompt("章节标题", "未命名章节");
   if (title === null) return;
   const pov = prompt("POV 角色 (可留空)", "") || "";
   const ch = await post("/api/chapter/new", { title, pov });
   await refreshState();
-  openChapter(ch.id);
+  await openChapter(ch.id);
 }
 
 // ---------- 章节摘要 ----------
@@ -1886,14 +1971,28 @@ $("#editor").addEventListener("input", markChapterDirty);
 $("#f-title").addEventListener("input", markChapterDirty);
 $("#f-pov").addEventListener("input", markChapterDirty);
 $("#f-status").addEventListener("change", markChapterDirty);
+$("#c-objective").addEventListener("input", markChapterDirty);
+$("#c-forbidden").addEventListener("input", markChapterDirty);
 $("#graph-hops").onchange = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
 document.querySelectorAll("#graph-types input").forEach((input) => {
   input.onchange = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#narrative-stepper")) moveNarrativeStepper(e);
+  if (isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen) && e.key === "Tab") {
+    const focusables = workspaceDrawerFocusables();
+    if (focusables.length) {
+      const index = focusables.indexOf(document.activeElement);
+      const nextIndex = e.shiftKey
+        ? (index <= 0 ? focusables.length - 1 : index - 1)
+        : (index + 1) % focusables.length;
+      e.preventDefault();
+      focusables[nextIndex].focus();
+    }
+  }
   if (e.key === "Escape" && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen)) {
-    updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, focusMode: false });
+    workspaceReturnFocus = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
+    updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
     setStatus("已关闭侧栏");
     return;
   }
@@ -1912,7 +2011,7 @@ document.addEventListener("keydown", (e) => {
   }
 });
 window.addEventListener("beforeunload", (event) => {
-  if (!chapterDirty) return;
+  if (!editorIsDirty()) return;
   event.preventDefault();
   event.returnValue = "";
 });
@@ -2028,6 +2127,26 @@ function narrativeActionDisabled() {
   return Boolean(narrativeState.busyTask || activeNarrativeJob());
 }
 
+function showApplyMessage(message) {
+  narrativeApplyMessage = message || "";
+  const target = $("#narrative-apply-message");
+  if (!target) return;
+  target.textContent = narrativeApplyMessage;
+  target.classList.toggle("hidden", !narrativeApplyMessage);
+}
+
+function setNarrativeApplyBusy(busy) {
+  narrativeApplyBusy = Boolean(busy);
+  ["#editor", "#f-title", "#f-pov", "#f-status", "#c-objective", "#c-forbidden", "#btn-save", "#btn-new-chapter"].forEach((selector) => {
+    const control = $(selector);
+    if (control) control.disabled = narrativeApplyBusy;
+  });
+  document.querySelectorAll("#chapter-list li").forEach((item) => {
+    item.setAttribute("aria-disabled", String(narrativeApplyBusy));
+  });
+  $("#narrative-director")?.setAttribute("aria-busy", String(narrativeApplyBusy));
+}
+
 function renderNarrativeJobBanner() {
   const active = activeNarrativeJob();
   const job = active?.[1];
@@ -2054,6 +2173,8 @@ function renderNarrativeDirector() {
   narrativeState.activeStep = activeStep;
   $("#narrative-status").textContent = narrativeStatusLabel(narrativeState.error?.code || narrativeState.status);
   $("#narrative-status").className = `director-status${narrativeState.error ? " director-status-error" : ""}`;
+  $("#director-launcher-step") && ($("#director-launcher-step").textContent = NARRATIVE_STEPS.find((step) => step.id === activeStep)?.title || "尚未开始");
+  $("#director-launcher-status") && ($("#director-launcher-status").textContent = narrativeStatusLabel(narrativeState.error?.code || narrativeState.status));
   stepper.innerHTML = NARRATIVE_STEPS.map((step, index) => {
     const available = narrativeStepAvailable(step.id);
     const complete = index < NARRATIVE_STEPS.findIndex((item) => item.id === derivedStep);
@@ -2075,7 +2196,7 @@ function renderNarrativeCardsStep() {
     return `<div class="director-empty"><span class="director-mark">01</span><h3>先给本章一组限制</h3><p>五类卡牌只负责制造入口，不会替你写正文。抽完后，方向会绑定当前章节版本。</p><button id="btn-director-draw" type="button">抽卡</button></div>`;
   }
   const cards = narrativeState.cardSet.cards || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">卡牌已绑定</span><h3>本章的五个压力点</h3></div><span class="director-fingerprint">${escapeHTML(String(narrativeState.cardSet.input_fingerprint || "").slice(0, 8))}</span></div><div class="director-cards">${cards.map((card) => `<article class="director-card${card.locked ? " locked" : ""}"><div class="director-card-top"><span class="director-card-type">${escapeHTML(NARRATIVE_CARD_LABELS[card.type] || card.type)}</span><button type="button" class="director-icon-button" data-director-lock-card="${escapeHTML(card.id)}" aria-label="${card.locked ? "解锁" : "锁定"} ${escapeHTML(card.title)}">${card.locked ? "已锁" : "锁定"}</button></div><h4>${escapeHTML(card.title)}</h4><p>${escapeHTML(card.instruction)}</p></article>`).join("")}</div><div class="director-step-actions"><button id="btn-director-generate-directions" type="button"${narrativeActionDisabled() ? " disabled" : ""}>生成剧情方向</button></div>`;
+  return `<div class="director-step-intro"><div><span class="director-eyebrow">卡牌已绑定</span><h3>本章的五个压力点</h3></div><span class="director-muted">已绑定当前章节</span></div><div class="director-cards">${cards.map((card) => `<article class="director-card${card.locked ? " locked" : ""}"><div class="director-card-top"><span class="director-card-type">${escapeHTML(NARRATIVE_CARD_LABELS[card.type] || card.type)}</span><button type="button" class="director-icon-button" data-director-lock-card="${escapeHTML(card.id)}" aria-label="${card.locked ? "解锁" : "锁定"} ${escapeHTML(card.title)}">${card.locked ? "已锁" : "锁定"}</button></div><h4>${escapeHTML(card.title)}</h4><p>${escapeHTML(card.instruction)}</p></article>`).join("")}</div><div class="director-step-actions"><button id="btn-director-generate-directions" type="button"${narrativeActionDisabled() ? " disabled" : ""}>生成剧情方向</button></div>`;
 }
 
 function renderNarrativeDirectionsStep() {
@@ -2101,10 +2222,16 @@ function renderNarrativeOutlineStep() {
 
 function renderNarrativeDraftStep() {
   if (!narrativeState.draft) {
-    return `<div class="director-empty"><span class="director-mark">04</span><h3>先看一版正文</h3><p>正文会先以只读预览出现。审计前可以放入编辑器，但不会自动保存或提交正典。</p><button id="btn-director-generate-draft" type="button">生成正文草稿</button></div>`;
+    return `<div class="director-empty"><span class="director-mark">04</span><h3>先看一版正文</h3><p>正文会先以只读预览出现。你可以对照当前正文审阅，接受前不会改动编辑器或正典。</p><button id="btn-director-generate-draft" type="button">生成正文草稿</button></div>`;
   }
   const body = draftPreviewBody(narrativeState.draft.result || narrativeState.draft);
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">正文草稿 · ${narrativeState.draft.status === "applied" ? "已放入章节" : "待审"}</span><h3>先读，再决定是否放入</h3></div><span class="director-muted">只读预览</span></div><pre class="director-draft-preview">${escapeHTML(body)}</pre><div class="director-draft-note">放入编辑器后仍是可修改的工作版本；模型不会替你提交正典。</div><div class="director-step-actions"><button id="btn-director-stage-draft" type="button"${narrativeState.draft.status === "applied" ? " disabled" : ""}>放入编辑器待审</button><button id="btn-director-generate-audit" class="ghost" type="button">运行连续性审计</button></div>`;
+  const currentBody = $("#editor")?.value || "";
+  return `<div class="director-step-intro"><div><span class="director-eyebrow">正文草稿 · ${narrativeState.draft.status === "applied" ? "已接受" : "待审"}</span><h3>先读，再决定是否接受</h3></div><span class="director-muted">只读对照</span></div><div class="director-draft-compare" aria-label="当前正文与 AI 草稿对照"><section><h4>当前正文</h4><pre class="director-draft-preview director-current-preview" data-director-current-body>${escapeHTML(currentBody || "（当前正文为空）")}</pre></section><section><h4>AI 草稿</h4><pre class="director-draft-preview" data-director-draft-body>${escapeHTML(body)}</pre></section></div><div class="director-draft-note">这里是只读对照。接受后会替换本章正文并创建新的工作 revision；不会自动提交正典。</div><div class="director-step-actions"><button id="btn-director-generate-audit" class="ghost" type="button">运行连续性审计</button></div>`;
+}
+
+function narrativeProposalSummary(proposal) {
+  const payload = proposal?.payload || {};
+  return payload.title || payload.name || payload.reason || payload.message || "需要人工确认的提案";
 }
 
 function renderNarrativeAuditStep() {
@@ -2114,7 +2241,7 @@ function renderNarrativeAuditStep() {
   const report = narrativeState.audit.report || narrativeState.audit;
   const findings = report.findings || [];
   const proposals = report.proposals || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">审计完成</span><h3>${findings.length ? `发现 ${findings.length} 项需要留意` : "没有发现明显问题"}</h3></div><span class="director-muted">提案 ${proposals.length} 条</span></div><div class="director-audit-list">${findings.map((finding) => `<article class="director-finding director-finding-${escapeHTML(finding.severity || "warning")}"><div><span>${escapeHTML(finding.severity || "warning")}</span><b>${escapeHTML(finding.rule_id || "连续性检查")}</b></div><p>${escapeHTML(finding.message || "未提供说明")}</p>${finding.source_refs?.length ? `<small>来源：${escapeHTML(finding.source_refs.join("、"))}</small>` : ""}</article>`).join("") || `<div class="director-note">当前没有需要处理的发现。</div>`}</div>${proposals.length ? `<div class="director-pending"><b>待确认提案</b><span>保留为 pending，提交正典前仍需你逐条决定。</span>${proposals.map((proposal) => `<div><span>${escapeHTML(proposal.proposal_type || "提案")}</span>${escapeHTML(JSON.stringify(proposal.payload || {}))}</div>`).join("")}</div>` : ""}<div class="director-step-actions"><button id="btn-director-apply-draft" type="button"${narrativeState.draft?.status === "applied" ? " disabled" : ""}>${narrativeState.draft?.status === "applied" ? "已放入章节" : "接受草稿到章节"}</button><small>这会创建新的工作 revision；正典仍需底部“提交正典”。</small></div>`;
+  return `<div class="director-step-intro"><div><span class="director-eyebrow">审计完成</span><h3>${findings.length ? `发现 ${findings.length} 项需要留意` : "没有发现明显问题"}</h3></div><span class="director-muted">提案 ${proposals.length} 条</span></div><div class="director-audit-list">${findings.map((finding) => `<article class="director-finding director-finding-${escapeHTML(finding.severity || "warning")}"><div><span>${escapeHTML(finding.severity || "warning")}</span><b>${escapeHTML(finding.rule_id || "连续性检查")}</b></div><p>${escapeHTML(finding.message || "未提供说明")}</p>${finding.source_refs?.length ? `<small>来源：${escapeHTML(finding.source_refs.join("、"))}</small>` : ""}</article>`).join("") || `<div class="director-note">当前没有需要处理的发现。</div>`}</div>${proposals.length ? `<div class="director-pending"><b>待确认提案</b><span>保留为 pending，提交正典前仍需你逐条决定。</span>${proposals.map((proposal) => `<div><span>${escapeHTML(proposal.proposal_type || "提案")}</span>${escapeHTML(narrativeProposalSummary(proposal))}</div>`).join("")}</div>` : ""}<div class="director-step-actions"><button id="btn-director-apply-draft" type="button"${narrativeState.draft?.status === "applied" || narrativeApplyBusy ? " disabled" : ""}>${narrativeState.draft?.status === "applied" ? "已接受到章节" : "接受草稿到章节"}</button><div id="narrative-apply-message" class="director-apply-message${narrativeApplyMessage ? "" : " hidden"}" role="status" aria-live="polite">${escapeHTML(narrativeApplyMessage)}</div><small>这会替换本章正文并创建新的工作 revision；正典仍需底部“提交正典”。</small></div>`;
 }
 
 function bindNarrativeDirectorControls() {
@@ -2127,7 +2254,6 @@ function bindNarrativeDirectorControls() {
   $("#btn-director-generate-outline")?.addEventListener("click", () => generateNarrativeOutline().catch(setNarrativeError));
   $("#btn-director-generate-draft")?.addEventListener("click", () => generateNarrativeDraft().catch(setNarrativeError));
   $("#btn-director-generate-audit")?.addEventListener("click", () => generateNarrativeAudit().catch(setNarrativeError));
-  $("#btn-director-stage-draft")?.addEventListener("click", stageNarrativeDraft);
   $("#btn-director-apply-draft")?.addEventListener("click", () => applyNarrativeDraft().catch(setNarrativeError));
   document.querySelectorAll("[data-director-lock-card]").forEach((button) => {
     button.onclick = () => toggleNarrativeCard(button.dataset.directorLockCard).catch(setNarrativeError);
@@ -2259,7 +2385,7 @@ async function drawNarrativeCards() {
   narrativeState.busyTask = "cards";
   renderNarrativeDirector();
   try {
-    if (chapterDirty) await saveChapter();
+    if (editorIsDirty()) await saveChapter();
     if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
     const chapter = await api(`/api/chapter?id=${encodeURIComponent(requestedChapterId)}`);
     if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
@@ -2611,26 +2737,29 @@ async function generateNarrativeAudit() {
   return startNarrativeJob("audit", () => host.generateAudit(narrativeState.session.id, { draft_run_id: narrativeState.draft.id, input_fingerprint: narrativeState.session.input_fingerprint }));
 }
 
-function stageNarrativeDraft() {
-  if (!narrativeState.draft) return;
-  if (chapterDirty && !confirm("当前章节有未保存改动，仍用草稿覆盖编辑器预览吗？")) return;
-  const body = draftPreviewBody(narrativeState.draft.result || narrativeState.draft);
-  if (autosaveTimer) clearTimeout(autosaveTimer);
-  $("#editor").value = body;
-  chapterDirty = false;
-  setSaveState("草稿待审");
-  narrativeState.activeStep = "draft";
-  renderNarrativeDirector();
-  setStatus("草稿已放入编辑器，尚未保存；请先审阅和审计");
-}
-
 async function applyNarrativeDraft() {
   if (!narrativeState.draft || !narrativeState.session) return;
+  const editorState = editorSession.getState();
+  if (editorState.dirty || editorState.saving) {
+    showApplyMessage("正文仍有未保存修改，请先保存；保存后可能需要重新生成草稿。");
+    return false;
+  }
+  if (narrativeState.session.chapter_revision_id && currentChapterRevisionId
+      && narrativeState.session.chapter_revision_id !== currentChapterRevisionId) {
+    showApplyMessage("正文已改变，请基于当前正文重新生成草稿。");
+    return false;
+  }
+  if (narrativeState.draft.status === "applied") {
+    showApplyMessage("这份草稿已经接受到章节，不能重复接受。");
+    return false;
+  }
   if (!canStartNarrativeTask(narrativeState)) {
     setStatus("叙事任务运行中，请先等待或取消");
     return false;
   }
   const context = captureNarrativeContext();
+  showApplyMessage("");
+  setNarrativeApplyBusy(true);
   narrativeState.busyTask = "apply";
   renderNarrativeDirector();
   try {
@@ -2638,13 +2767,14 @@ async function applyNarrativeDraft() {
     if (!narrativeJobOperationIsCurrent(context)) return false;
     narrativeState.draft.status = "applied";
     narrativeState.chapterRevisionId = result.revision.id;
+    currentChapterRevisionId = result.revision.id;
     narrativeState.session.status = "stale";
     $("#editor").value = result.revision.body;
-    chapterDirty = false;
-    setSaveState("已保存");
+    editorSession.replaceContext(currentChapterId, chapterSnapshot());
     forgetNarrativeSession(narrativeState.chapterId);
     narrativeState.activeStep = "audit";
     narrativeState.status = "ready";
+    showApplyMessage("草稿已接受到章节；正文仍需你继续编辑，正典尚未提交。");
     renderNarrativeDirector();
     await refreshState();
     setStatus("草稿已写入新的工作 revision；请在底部提交正典");
@@ -2653,6 +2783,7 @@ async function applyNarrativeDraft() {
     if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
     return false;
   } finally {
+    setNarrativeApplyBusy(false);
     if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "apply") {
       narrativeState.busyTask = null;
       renderNarrativeDirector();
@@ -2916,17 +3047,18 @@ restoreInspectorSectionState();
 applyInspectorSectionState();
 bindInspectorSectionControls();
 $("#workspace-scrim").onclick = () => {
-  const restoreFocus = document.activeElement === $("#workspace-scrim") ? $("#btn-toggle-left") : null;
-  updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, focusMode: false });
-  restoreFocus?.focus();
+  workspaceReturnFocus = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
+  updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
   setStatus("已关闭侧栏");
 };
 $("#btn-toggle-left").onclick = () => {
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "left", { exclusive: isNarrowWorkspace() }));
+  if (isNarrowWorkspace() && !workspaceUiState.leftOpen) workspaceReturnFocus = $("#btn-toggle-left");
+  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "left", { narrow: isNarrowWorkspace() }));
   setStatus(workspaceUiState.leftOpen ? "已显示故事导航" : "已隐藏故事导航");
 };
 $("#btn-toggle-right").onclick = () => {
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "right", { exclusive: isNarrowWorkspace() }));
+  if (isNarrowWorkspace() && !workspaceUiState.rightOpen) workspaceReturnFocus = $("#btn-toggle-right");
+  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "right", { narrow: isNarrowWorkspace() }));
   setStatus(workspaceUiState.rightOpen ? "已显示上下文检查器" : "已隐藏上下文检查器");
 };
 $("#btn-focus-mode").onclick = () => {
@@ -2934,11 +3066,19 @@ $("#btn-focus-mode").onclick = () => {
   setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
 };
 window.addEventListener("resize", () => {
-  if (isNarrowWorkspace() && workspaceUiState.leftOpen && workspaceUiState.rightOpen) {
-    updateWorkspaceUiState({ ...workspaceUiState, rightOpen: false });
-  }
+  workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
+  applyWorkspaceUiState();
+  persistWorkspaceUiState();
+});
+const workspaceMedia = globalThis.matchMedia?.("(max-width: 820px)");
+workspaceMedia?.addEventListener?.("change", () => {
+  workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
+  applyWorkspaceUiState();
+  persistWorkspaceUiState();
 });
 
+bindDirectorWorkspace();
+$("#btn-open-director").onclick = () => openDirectorWorkspace({ returnFocus: $("#btn-open-director") });
 $("#btn-cards").textContent = "抽卡";
 $("#btn-cards").onclick = () => drawNarrativeCards().catch(setNarrativeError);
 $("#btn-audit").onclick = () => runAudit().catch((e) => setStatus("审查失败: " + e.message));

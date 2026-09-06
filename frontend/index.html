@@ -98,16 +98,17 @@
   </section>
 
   <aside id="right" aria-label="上下文检查器">
-    <section id="narrative-director" aria-labelledby="narrative-title">
+    <section id="director-launcher" aria-labelledby="director-launcher-title">
       <div class="director-head">
         <div>
           <span class="director-kicker">AI narrative director</span>
-          <h2 id="narrative-title">叙事导演</h2>
+          <h2 id="director-launcher-title">叙事导演</h2>
         </div>
-        <span id="narrative-status" class="director-status" role="status" aria-live="polite">未开始</span>
+        <span id="director-launcher-status" class="director-status" role="status" aria-live="polite">未开始</span>
       </div>
-      <nav id="narrative-stepper" aria-label="叙事导演步骤"></nav>
-      <div id="narrative-content"></div>
+      <p class="director-launcher-copy">在独立工作区比较方向、草稿与连续性审计。</p>
+      <div class="director-launcher-meta"><span>当前步骤</span><b id="director-launcher-step">尚未开始</b></div>
+      <button id="btn-open-director" type="button">打开叙事导演</button>
     </section>
     <details id="inspector-graph" class="inspector-section" open>
       <summary class="inspector-summary" aria-controls="inspector-graph-body"><span>局部关系图谱</span><small>当前上下文</small></summary>
@@ -173,6 +174,29 @@
     </details>
   </aside>
 </main>
+
+<dialog id="director-workspace" aria-labelledby="narrative-title">
+  <div class="director-workspace-shell">
+    <div class="director-workspace-toolbar">
+      <div>
+        <span class="director-kicker">AI narrative director</span>
+        <h2 id="director-workspace-title">叙事导演工作区</h2>
+      </div>
+      <button id="btn-close-director" class="ghost" type="button">关闭</button>
+    </div>
+    <section id="narrative-director" aria-labelledby="narrative-title">
+      <div class="director-head">
+        <div>
+          <span class="director-kicker">当前章节</span>
+          <h2 id="narrative-title">叙事导演</h2>
+        </div>
+        <span id="narrative-status" class="director-status" role="status" aria-live="polite">未开始</span>
+      </div>
+      <nav id="narrative-stepper" aria-label="叙事导演步骤"></nav>
+      <div id="narrative-content"></div>
+    </section>
+  </div>
+</dialog>
 
 <main id="settings-view" class="hidden" aria-labelledby="settings-title">
   <div class="settings-shell">

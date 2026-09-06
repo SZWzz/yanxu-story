@@ -16,6 +16,7 @@ frontend/dist/
 frontend/src-tauri/target/
 frontend/src-tauri/binaries/
 frontend/src-tauri/gen/
+frontend/test-results/
 build/
 dist/
 packaging/dist/
