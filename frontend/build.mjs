@@ -3,4 +3,6 @@ import { copyFile, mkdir } from "node:fs/promises";
 await mkdir("dist", { recursive: true });
 await copyFile("index.html", "dist/index.html");
 await copyFile("app.js", "dist/app.js");
+await copyFile("narrative-director.js", "dist/narrative-director.js");
+await copyFile("workspace-ui.js", "dist/workspace-ui.js");
 await copyFile("styles.css", "dist/styles.css");

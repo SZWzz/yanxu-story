@@ -1,0 +1,60 @@
+# Progress log
+
+## 2026-09-06
+
+- Resumed from the 2026-09-05 pause point.
+- Read the repository progress checkpoint and recent Git history.
+- Created this continuation plan and persistent findings log.
+- Inspected the narrative task, job, worker, provider, and focused test seams.
+- Confirmed the committed narrative design/plan is the source of truth for this continuation.
+- Confirmed `draft_runs` and `model_calls` are schema-only seams today; the worker still handles every task as a generic `ModelRequest`.
+- Phase 1 is complete; Phase 2 is next. The first RED test will assert durable execution of a direction generation job and its model-call accounting.
+- Added `tests/v1/test_narrative_worker.py` as the first RED test for direction-job persistence and model-call accounting.
+- Test execution is currently blocked by the environment: `python` is not on PATH and `py -0p` reports no installed Python runtimes. The test command therefore did not reach collection or product code.
+- Confirmed the existing schema can support the first slice: `direction_options.model_call_id`, `draft_runs`, `audit_reports`, and `model_calls` are present, while no worker persistence helpers exist yet.
+- Implemented the worker integration slice: narrative request dispatch, strict audit validation, durable outline/draft/audit persistence, model-call lifecycle accounting, typed provider errors, cancellation-safe result handling, and expired lease conversion to manual `outcome_unknown`.
+- Added focused coverage for all four narrative task types, provider unavailable/timeout/invalid output, manual retry, cancellation, and restart/lease recovery. Runtime execution remains pending until Python 3.12 is installed.
+- Static review confirms the implementation keeps provider calls outside DB transactions and preserves the existing generic `ModelRequest` job path. `git diff --check`, frontend typecheck, frontend tests, and frontend build pass; backend tests remain unexecuted due the missing Python runtime.
+- Added the first safe-apply RED tests in `tests/v1/test_narrative_apply.py` for idempotent enqueueing, staged draft application, pending proposal preservation, and stale-generation rejection.
+- Implemented `writing/narrative_apply.py` plus the shared API routes for direction/outline/draft/audit queueing and draft application. Phase 4 remains in progress pending runtime verification.
+- Updated `docs/implementation/v1-progress.md` with the worker and safe-apply checkpoints. No commit was created; all changes remain visible in the working tree for review.
+- Final fresh verification: frontend typecheck exit 0; frontend test exit 0 (0 tests discovered); frontend build exit 0; Docker Compose config exit 0 with a read-only Docker config warning; Rust `cargo fmt --check` exit 0; `git diff --check` exit 0.
+- Backend verification remains blocked, not passed: `python -m pytest tests/v1/test_narrative_worker.py tests/v1/test_narrative_apply.py -q` cannot start because `python` is not installed/on PATH, and `py -0p` reports no installed runtimes.
+
+## 2026-09-06 runtime recovery and verification
+
+- Workspace dependency runtime is usable: bundled Python 3.12.14 imports `encodings` and sqlite successfully; system `python`/`py` remain unavailable on PATH/launcher registration.
+- Installed pytest 8.4.2 into the bundled runtime after the initial user-site permission error was resolved with the approved elevated install.
+- Focused backend verification passed: `tests/v1/test_narrative_worker.py`, `tests/v1/test_narrative_apply.py`, `tests/v1/test_narrative_tasks.py`, `tests/v1/test_narrative_sessions.py`, and `tests/v1/test_jobs.py` — 18 passed.
+- Full pytest completed with two unrelated pre-existing failures: the legacy import test compares CRLF after `Path.read_text()` newline normalization, and the restore test uses stale `session.workspace_revision` after chapter creation. No fixes were made to those unrelated areas.
+- The same-second job ordering issue found during focused testing is fixed in `storyos_v1/jobs/service.py`; the narrative test fixture now omits its setup direction job when testing outline/draft/audit persistence.
+- Installed the declared application packages into the bundled runtime via `pip install -e .`: `fastapi 0.141.1`, `sqlalchemy 2.0.52`, `alembic 1.19.2`, `httpx 0.28.1`, `uvicorn 0.52.4`, plus a `storyos 0.1.0` editable install; imports of all five plus `storyos_v1` verified. The bundled runtime's `Scripts` dir remains off PATH, so console scripts (`uvicorn`, `alembic`, `httpx`) are invoked via `python -m` or full path. Focused v1 suite re-verified 18/18 with a writable `--basetemp` (see note below).
+
+- Note (current session env): running `pytest tests/v1 -q` errors at fixture setup because the default pytest temp base `C:\Users\shenz\AppData\Local\Temp\pytest-of-shenz` and the project `.pytest_cache\v\cache` are not writable from this session (PermissionError WinError 5). Workaround used here: `--basetemp=<writable dir>` plus `-p no:cacheprovider`. No product code or dependency issue; verify whether this affects the interactive terminal or is confined to the sandboxed tool session.
+- Added `*.egg-info/` to `.gitignore` to keep the editable-install build metadata out of the working tree.
+
+## 2026-09-06 V1.1 Lite and Tauri continuation
+
+- Implemented the five-step Lite narrative director in `frontend/app.js`, with a dedicated state module in `frontend/narrative-director.js` and the panel mounted in `frontend/index.html`.
+- DemoAdapter now supports a deterministic end-to-end author flow: draw/lock cards, generate three directions, choose a direction, generate outline/draft/audit, stage a read-only draft into the editor, and explicitly apply a new working revision.
+- HostAdapter and Tauri fixed-operation routing cover card sets, narrative sessions, four durable narrative jobs, job cancellation/retry/events, and safe draft application. AI output remains preview/pending until author action; final canon submission remains the existing explicit bottom action.
+- Added frontend unit coverage for the five-step contract/state progression and human-readable provider/stale/unknown status labels. `npm test`, `typecheck`, `build`, Node syntax checks, local HTTP smoke checks, and `cargo fmt --check` pass.
+- Added a Tauri route test for narrative operations and event cursor forwarding. The test could not compile in this environment because Cargo cannot establish crates.io TLS with Windows Schannel; offline mode lacks `tauri-plugin-single-instance`.
+- Re-ran the focused Python suite with the restored bundled Python 3.12.14 runtime: 18 passed. Full-suite status remains two unrelated pre-existing failures documented above.
+- Fixed a DemoAdapter/HostAdapter payload-shape mismatch for outline, draft, and audit generation, and added a regression contract test.
+- Fixed staging semantics so putting a generated draft into the editor does not autosave a competing revision; unsaved author edits still prompt before replacement, and subsequent manual edits retain the normal autosave/stale protections.
+
+## 2026-09-06 UI/UX research added to V1.1 follow-up
+
+- Researched the current Lite shell, narrative director, graph/inspector density, focus states, responsive breakpoints, global/local feedback, and async interaction seams.
+- Captured the new style requirement as a “quiet glass writing desk”: Liquid Glass belongs to navigation and functional surfaces, while the manuscript remains a stable content layer.
+- Expanded the V1.1 follow-up plan to cover UI information architecture, Liquid Glass tokens and fallbacks, collapsible rails/drawers, the narrative state machine, async job recovery, draft/apply/commit boundaries, error/empty states, keyboard/accessibility, responsive behavior, and visual/behavioral acceptance.
+- No UI implementation was changed in this research pass; the new work packages remain unstarted until the design is reviewed.
+
+## 2026-09-06 Liquid Glass shell implementation slice
+
+- Implemented the first approved UI/UX slice in `frontend/index.html`, `frontend/styles.css`, `frontend/app.js`, and new `frontend/workspace-ui.js`.
+- Added persistent topbar controls for story navigation, context inspector, and focus mode. Rail state is reversible, saved in local storage, and exposed through `aria-expanded`/`aria-pressed`.
+- Added Liquid Glass foundation tokens, translucent functional surfaces, restrained background inflections, visible `:focus-visible` rings, `prefers-reduced-transparency` fallback, unsupported-backdrop fallback, and narrow-window rail collapse behavior.
+- Added 2 workspace-state tests; the frontend suite now passes 7 tests. Typecheck, build, syntax checks, HTTP smoke checks, and `git diff --check` pass.
+- UX-01 and the initial UX-02 slice are complete; UX-03 and UX-09 remain in progress because right-side progressive disclosure, full keyboard navigation, and visual browser validation are still pending.

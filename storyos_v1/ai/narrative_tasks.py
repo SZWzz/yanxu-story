@@ -116,3 +116,46 @@ def build_audit_request(context: dict, draft: str) -> ModelRequest:
         raise ValueError("draft is required")
     prompt = """Audit this draft against the story context. Return JSON only with findings containing rule_id, severity, message, and source_refs. Never rewrite the draft.\n\n""" + json_dumps({"context": context, "draft": draft})
     return ModelRequest(prompt=prompt, output_mode="json", model="narrative-auditor", max_tokens=2400, metadata={"task": "chapter.continuity.audit"})
+
+
+def validate_audit_output(output: object) -> dict:
+    """Validate the review-only shape returned by a continuity auditor."""
+
+    if not isinstance(output, dict):
+        raise InvalidModelOutput("audit output must be an object")
+    findings = output.get("findings")
+    proposals = output.get("proposals")
+    if not isinstance(findings, list) or not isinstance(proposals, list):
+        raise InvalidModelOutput("audit output must contain findings and proposals")
+    normalized_findings: list[dict[str, Any]] = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise InvalidModelOutput("audit findings must be objects")
+        rule_id = str(finding.get("rule_id", "")).strip()
+        severity = str(finding.get("severity", "")).strip()
+        message = str(finding.get("message", "")).strip()
+        source_refs = finding.get("source_refs", [])
+        if not rule_id or not severity or not message or not isinstance(source_refs, list):
+            raise InvalidModelOutput("audit finding requires rule_id, severity, message, and source_refs")
+        normalized_findings.append(
+            {
+                "rule_id": rule_id,
+                "rule_version": str(finding.get("rule_version", "1")),
+                "severity": severity,
+                "message": message,
+                "source_refs": source_refs,
+            }
+        )
+    normalized_proposals: list[dict[str, Any]] = []
+    for proposal in proposals:
+        if not isinstance(proposal, dict):
+            raise InvalidModelOutput("audit proposals must be objects")
+        proposal_type = str(proposal.get("proposal_type", "")).strip()
+        payload = proposal.get("payload")
+        source_refs = proposal.get("source_refs", [])
+        if not proposal_type or not isinstance(payload, dict) or not isinstance(source_refs, list):
+            raise InvalidModelOutput("audit proposal requires proposal_type, payload, and source_refs")
+        normalized_proposals.append(
+            {"proposal_type": proposal_type, "payload": payload, "source_refs": source_refs}
+        )
+    return {"findings": normalized_findings, "proposals": normalized_proposals}

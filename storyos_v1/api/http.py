@@ -30,6 +30,7 @@ from ..projects.setup import get_setup, save_setup
 from ..storage.db import ProjectSession
 from ..writing.candidates import CandidateError, apply_candidate, create_candidate_batch, list_candidates, reject_candidate
 from ..writing.cards import CardError, draw_card_set, get_card_set, replace_card, set_card_lock
+from ..writing.narrative_apply import NarrativeApplyError, apply_narrative_draft, enqueue_audit_job, enqueue_direction_job, enqueue_draft_job, enqueue_outline_job
 from ..versions.export import backup_artifact, export_manuscript
 from ..versions.diff import diff_version
 from ..versions.service import restore_checkpoint
@@ -418,6 +419,14 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         tail = path[len("/api/v1/narrative/sessions/"):]
         if tail.endswith("/directions") and method == "POST":
             generation_id = tail[:-len("/directions")].rstrip("/")
+            if "options" not in payload:
+                try:
+                    job = enqueue_direction_job(session, generation_id, idempotency_key=str(payload.get("idempotency_key", "")))
+                except NarrativeApplyError as exc:
+                    message = str(exc)
+                    code = "revision_conflict" if message == "idempotency_conflict" else ("generation_stale" if message == "generation_stale" else ("not_found" if message in {"generation_not_found", "card_set_not_found", "chapter_not_found"} else "invalid_payload"))
+                    return _error(409 if code in {"revision_conflict", "generation_stale"} else (404 if code == "not_found" else 422), code, message)
+                return ApiResponse(202, {"job": job})
             try:
                 directions = save_direction_options(session, generation_id, output=payload, model_call_id=payload.get("model_call_id"))
             except (NarrativeError, TypeError, ValueError) as exc:
@@ -440,11 +449,52 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                 code = "generation_stale" if message == "generation_stale" else ("not_found" if message == "generation_not_found" else "invalid_payload")
                 return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
             return ApiResponse(200, {"decision": decision})
+        if tail.endswith("/outline") and method == "POST":
+            generation_id = tail[:-len("/outline")].rstrip("/")
+            try:
+                job = enqueue_outline_job(session, generation_id, str(payload.get("decision_id", "")), idempotency_key=str(payload.get("idempotency_key", "")))
+            except NarrativeApplyError as exc:
+                message = str(exc)
+                code = "revision_conflict" if message == "idempotency_conflict" else ("generation_stale" if message == "generation_stale" else ("not_found" if message == "generation_not_found" else "invalid_payload"))
+                return _error(409 if code in {"revision_conflict", "generation_stale"} else (404 if code == "not_found" else 422), code, message)
+            return ApiResponse(202, {"job": job})
+        if tail.endswith("/draft") and method == "POST":
+            generation_id = tail[:-len("/draft")].rstrip("/")
+            try:
+                job = enqueue_draft_job(session, generation_id, str(payload.get("draft_run_id", "")), idempotency_key=str(payload.get("idempotency_key", "")))
+            except NarrativeApplyError as exc:
+                message = str(exc)
+                code = "generation_stale" if message == "generation_stale" else ("not_found" if message in {"generation_not_found", "draft_not_found", "chapter_not_found"} else "invalid_payload")
+                return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
+            return ApiResponse(202, {"job": job})
+        if tail.endswith("/audit") and method == "POST":
+            generation_id = tail[:-len("/audit")].rstrip("/")
+            try:
+                job = enqueue_audit_job(session, generation_id, str(payload.get("draft_run_id", "")), idempotency_key=str(payload.get("idempotency_key", "")))
+            except NarrativeApplyError as exc:
+                message = str(exc)
+                code = "generation_stale" if message == "generation_stale" else ("not_found" if message in {"generation_not_found", "draft_not_found", "chapter_not_found"} else "invalid_payload")
+                return _error(409 if code == "generation_stale" else (404 if code == "not_found" else 422), code, message)
+            return ApiResponse(202, {"job": job})
         if method == "GET":
             generation = get_generation_session(session, tail)
             if generation is None:
                 return _error(404, "not_found", f"generation session not found: {tail}")
             return ApiResponse(200, {"session": generation})
+    if path.startswith("/api/v1/narrative/drafts/") and path.endswith("/apply") and method == "POST":
+        draft_run_id = path[len("/api/v1/narrative/drafts/"):-len("/apply")].rstrip("/")
+        try:
+            result = apply_narrative_draft(
+                session,
+                draft_run_id=draft_run_id,
+                expected_revision_id=str(payload.get("expected_revision_id", "")),
+                idempotency_key=str(payload.get("idempotency_key", "")),
+            )
+        except NarrativeApplyError as exc:
+            message = str(exc)
+            code = "generation_stale" if message == "generation_stale" else ("revision_conflict" if message == "idempotency_conflict" else ("not_found" if message in {"draft_not_found", "chapter_not_found"} else "invalid_payload"))
+            return _error(409 if code in {"generation_stale", "revision_conflict"} else (404 if code == "not_found" else 422), code, message)
+        return ApiResponse(201, result)
     if path == "/api/v1/card-sets" and method == "POST":
         try:
             card_set = draw_card_set(

@@ -111,7 +111,21 @@ def claim_job(session: ProjectSession, *, worker_id: str, lease_seconds: int = 6
     if not worker_id.strip():
         raise JobError("worker_id is required")
     with session.transaction() as connection:
-        row = connection.execute("SELECT * FROM jobs WHERE project_id = ? AND status = 'queued' ORDER BY created_at, id LIMIT 1", (session.project_id,)).fetchone()
+        expired = connection.execute(
+            "SELECT id, attempt FROM jobs WHERE project_id = ? AND status = 'running' AND lease_expires_at IS NOT NULL AND lease_expires_at <= CURRENT_TIMESTAMP",
+            (session.project_id,),
+        ).fetchall()
+        for expired_job in expired:
+            connection.execute(
+                "UPDATE jobs SET status = 'outcome_unknown', worker_id = NULL, lease_token = NULL, lease_expires_at = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'running'",
+                (expired_job[0], session.project_id),
+            )
+            connection.execute(
+                "UPDATE model_calls SET status = 'outcome_unknown' WHERE job_id = ? AND project_id = ? AND status = 'running'",
+                (expired_job[0], session.project_id),
+            )
+            _append_event(connection, expired_job[0], "outcome_unknown", {"reason": "lease_expired", "attempt": expired_job[1]})
+        row = connection.execute("SELECT * FROM jobs WHERE project_id = ? AND status = 'queued' ORDER BY created_at, rowid LIMIT 1", (session.project_id,)).fetchone()
         if row is None:
             return None
         token = str(uuid.uuid4())

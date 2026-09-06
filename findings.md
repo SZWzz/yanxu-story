@@ -1,0 +1,70 @@
+# Findings
+
+## 2026-09-06 continuation
+
+- The repository is clean on `main` at commit `46fe269` (`docs: record paused StoryIDE implementation work`).
+- `docs/implementation/v1-progress.md` records the unfinished V1.1 work. The first implementation item is worker integration for `chapter.direction.generate`, `chapter.outline.generate`, `chapter.draft.generate`, and `chapter.continuity.audit`.
+- Typed task builders and narrative session persistence already exist; the missing seam is their durable Job/JobEvent execution and integration coverage.
+- Existing research plan files under `docs/research/storyos-v1/` describe completed research, not the paused implementation work.
+- The user-provided `AGENTS.md` reference points at `RTK.md`, but neither file exists at the workspace root.
+- `storyos_v1/jobs/worker.py` currently reconstructs every queued input as `ModelRequest` and sends it directly to `provider.generate`; it has no narrative-task dispatch, persistence of typed task artifacts, usage accounting, or special handling for typed validation errors.
+- `storyos_v1/jobs/service.py` already provides durable queued/running/final states, lease tokens, event replay, cancellation, manual retry, and an explicit `outcome_unknown` state.
+- `storyos_v1/ai/narrative_tasks.py` provides request builders and validators, but the existing focused tests only exercise builders/validators directly; they do not prove worker integration.
+- `FakeProvider` returns a validated `ModelResult` but does not expose call accounting or failure scripting, so integration tests will need a small real test provider or an explicit extension of the existing test helper.
+- The existing committed AI narrative design explicitly requires the four task types to reuse Provider, Job/JobEvent, cancellation, retry, usage/fee recording, and SSE/IPC transport; generated content must stay in workspace/pending state until author confirmation.
+- The existing implementation plan is already past card, RAG, narrative-session, and typed-task phases; the next unfinished phase is worker integration and safe narrative apply/UI work. This continuation focuses only on the worker seam first.
+- The existing `draft_runs` table has only `generation_id`, `kind`, `input_fingerprint`, `result_json`, and `status`; there is no service yet for outline/draft/audit persistence.
+- `model_calls` exists as an unused table. The current worker records provider/model/usage only inside the job result and does not create a model-call row.
+- There are no narrative generation enqueue routes yet; generic `POST /api/v1/jobs` is the only job creation route. The existing narrative routes save directions synchronously when given a completed output payload.
+- The plan's Task 3 explicitly calls for worker adapters that validate and persist direction options, outline drafts, plain-text drafts, and audit findings/proposals, while keeping provider calls outside DB transactions.
+- Worker execution now creates a `model_calls` row before invoking the provider, finalizes it with status/usage/duration, and links successful narrative artifacts to that call. A provider exception is classified as `failed` for typed errors and `outcome_unknown` for unexpected exceptions.
+- Lease expiry is intentionally recovered as `outcome_unknown` plus a replayable event, because the provider side effect cannot be safely replayed automatically. Manual retry remains available only for failed/canceled jobs under the existing job policy.
+- The added worker tests use real SQLite sessions and small deterministic providers; they do not mock the persistence layer.
+- The existing candidate application flow is the closest safe-write precedent: it checks the captured base revision inside one transaction, writes an immutable chapter revision, bumps the workspace revision, and records idempotency only after success. Narrative draft application should follow that pattern and leave proposals pending.
+
+## Runtime and verification findings (2026-09-06)
+
+- The restored runtime is the bundled workspace dependency Python 3.12.14, not a system Python installation. It has working standard-library encodings and sqlite support.
+- pytest was initially absent. Installing `pytest>=8.3,<9` succeeded after allowing the runtime package directory to be written; installed version is 8.4.2.
+- Focused narrative/job coverage is green at 18 passed.
+- Full suite has two failures outside this continuation's changed files: `tests/v1/test_legacy_import.py::test_import_legacy_preserves_chapters_and_reports_missing_sources` and `tests/v1/test_restore.py::test_restore_creates_new_head_and_preserves_target_history`.
+- Queue claims previously used random UUID ordering when jobs shared the same second-level `created_at`; `rowid` is now the deterministic insertion-order tie-breaker.
+- The interpreter is usable for stdlib-based tests, but it is not yet a complete application environment: `fastapi`, `sqlalchemy`, `alembic`, and `httpx` are absent from the bundled site-packages.
+
+## V1.1 Lite/Tauri continuation findings (2026-09-06)
+
+- The bundled runtime was completed with the declared application dependencies via editable install; `fastapi`, `sqlalchemy`, `alembic`, `httpx`, `uvicorn`, and `storyos_v1` import successfully. The earlier missing-dependency note above is historical and superseded.
+- The Lite narrative director is intentionally author-controlled: generated draft text is a read-only panel preview, staging only marks the center editor as a dirty working copy, and applying creates a new revision. Canon submission is still separate.
+- The DemoAdapter uses deterministic Chinese fixtures so the five-step flow is testable without a provider. The HostAdapter uses the same logical operations against the shared API, and Tauri never accepts arbitrary URLs from the WebView.
+- Rust route coverage includes the narrative whitelist and `job.events?after=` forwarding, but Cargo tests cannot run because the environment cannot reach crates.io over Schannel TLS and the offline cache is incomplete.
+- Local HTTP checks prove `/?demo=1` and `narrative-director.js` are served with HTTP 200 and contain the expected panel/module content. Interactive browser coverage remains unavailable because the CUA kernel failed to initialize twice.
+- A source-level contract check caught and now guards DemoAdapter's outline/draft/audit payload shape against HostAdapter. Draft staging is likewise guarded against silently advancing the chapter revision before the safe apply transaction.
+
+## UI/UX research: macOS Liquid Glass direction (2026-09-06)
+
+### External design guidance
+
+- Apple defines Liquid Glass as a dynamic material for depth, layering, and hierarchy, and specifically places it in the functional layer for controls and navigation such as tab bars and sidebars. Apple advises against using Liquid Glass in the content layer because it can confuse hierarchy; standard materials are preferred for content. Source: https://developer.apple.com/design/human-interface-guidelines/materials
+- Apple distinguishes a regular variant for legibility-heavy surfaces such as sidebars, alerts, and popovers from a clear variant for visually rich backgrounds. Apple also calls for testing reduced-transparency and increased-contrast settings. Source: https://developer.apple.com/design/human-interface-guidelines/materials
+- Apple describes the broader Liquid Glass direction as adapting to the surrounding content while keeping content in focus, and recommends judicious color, predictable action placement, adaptable window layouts, and standard iconography. Source: https://developer.apple.com/documentation/TechnologyOverviews/liquid-glass
+
+### Internal UI audit
+
+- `frontend/styles.css` currently uses a fixed three-column shell (`250px 1fr 300px`) and, below `820px`, stacks the left rail, editor, and right rail vertically. This is safe as a fallback but makes the graph, threads, findings, and narrative director compete for a single long scroll; the follow-up should use collapsible rails/drawers.
+- The right rail currently contains the narrative director plus graph controls, graph Q&A, graph, insights, threads, proposals, and findings. The research plan therefore treats information architecture and progressive disclosure as a first-class task, not a cosmetic CSS pass.
+- Current focus styling only changes border color for inputs/selects and removes the SVG node outline while relying on stroke changes. The follow-up must introduce a consistent visible keyboard focus treatment and ensure state is not communicated by color alone.
+- `frontend/app.js` has a global `setStatus()` and local panel status, but async actions, save state, narrative job state, and audit state can compete for attention. The follow-up defines one global event channel plus local actionable feedback.
+- The narrative flow now has a safe backend boundary, but the UI must make the state machine visible: downstream artifacts become stale when upstream choices change; retry, regenerate, cancel, staging, apply, and commit must remain distinct actions.
+
+### Product direction
+
+The recommended direction is “quiet glass writing desk”: matte, high-legibility center editor; translucent functional rails that float above the workspace; restrained accent color for the active narrative step and author actions; no glass cards over the manuscript itself. The one visual risk is a translucent, context-aware right inspector with a subtle edge highlight that makes the current author decision feel like a tool surface, not another document panel.
+
+The interaction direction is “state before spectacle”: every generated artifact has an explicit lifecycle, every destructive or revision-advancing action explains its effect, and every failure offers a local recovery action. This keeps the Liquid Glass treatment in service of author orientation rather than decoration.
+
+## Liquid Glass shell implementation findings (2026-09-06)
+
+- The first implementation slice keeps the manuscript as a matte content surface and applies translucent blur only to the topbar, navigation rail, inspector rail, and secondary ghost controls.
+- Rail visibility is modeled as a small pure state module rather than inferred from DOM classes. This makes left/right toggles and focus mode reversible and testable, while local storage remains an optional preference layer that cannot block writing.
+- The current desktop shell can now hide either rail or both rails without changing the center editor. At narrow widths, the same state hides the corresponding stacked section instead of forcing the author to scroll past every tool panel.
+- This is intentionally a foundation, not the finished macOS treatment: visual screenshot review, window-size tuning, section-level disclosure, focus-order audit, and high-contrast testing remain open.
