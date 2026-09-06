@@ -56,10 +56,13 @@ test("DemoAdapter accepts the same narrative payload shape as HostAdapter", asyn
   assert.match(app, /async generateAudit\(sessionId, payload = \{\}\) \{\s*const draftId = payload\.draft_run_id;/);
 });
 
-test("staging a draft keeps the captured generation revision fresh", async () => {
+test("draft review stays read-only and guards acceptance", async () => {
   const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
-  assert.match(app, /function stageNarrativeDraft\(\) \{[\s\S]*if \(chapterDirty && !confirm\(/);
-  assert.match(app, /function stageNarrativeDraft\(\) \{[\s\S]*clearTimeout\(autosaveTimer\)[\s\S]*chapterDirty = false;[\s\S]*setSaveState\("草稿待审"\)/);
+  assert.doesNotMatch(app, /function stageNarrativeDraft\(/);
+  assert.match(app, /data-director-current-body/);
+  assert.match(app, /function showApplyMessage\(/);
+  assert.match(app, /const editorState = editorSession\.getState\(\);[\s\S]*if \(editorState\.dirty \|\| editorState\.saving\)/);
+  assert.match(app, /setNarrativeApplyBusy\(true\)/);
 });
 
 test("the workspace shell exposes glass surfaces and author-controlled rail toggles", async () => {
@@ -84,9 +87,15 @@ test("workspace surface state is reversible and focus mode closes both rails", (
   state = toggleWorkspaceSurface(state, "left");
   assert.equal(state.leftOpen, true);
   state = setWorkspaceFocusMode(state, true);
-  assert.deepEqual(state, { leftOpen: false, rightOpen: false, focusMode: true });
+  assert.deepEqual(
+    { leftOpen: state.leftOpen, rightOpen: state.rightOpen, focusMode: state.focusMode },
+    { leftOpen: false, rightOpen: false, focusMode: true },
+  );
   state = setWorkspaceFocusMode(state, false);
-  assert.deepEqual(state, { leftOpen: true, rightOpen: true, focusMode: false });
+  assert.deepEqual(
+    { leftOpen: state.leftOpen, rightOpen: state.rightOpen, focusMode: state.focusMode },
+    { leftOpen: true, rightOpen: true, focusMode: false },
+  );
 });
 
 test("inspector sections keep progressive disclosure state", () => {
@@ -107,19 +116,22 @@ test("inspector sections keep progressive disclosure state", () => {
 });
 
 test("mobile rail toggles can be exclusive", () => {
-  let state = createWorkspaceUiState({ leftOpen: true, rightOpen: false });
-  state = toggleWorkspaceSurface(state, "right", { exclusive: true });
-  assert.deepEqual(state, { leftOpen: false, rightOpen: true, focusMode: false });
-  assert.deepEqual(normalizeWorkspaceUiState(setWorkspaceFocusMode(state, true), { narrow: true }), {
-    leftOpen: false,
-    rightOpen: false,
-    focusMode: true,
-  });
-  assert.deepEqual(normalizeWorkspaceUiState(setWorkspaceFocusMode(state, false), { narrow: true }), {
-    leftOpen: true,
-    rightOpen: false,
-    focusMode: false,
-  });
+  let state = normalizeWorkspaceUiState(createWorkspaceUiState({ leftOpen: true, rightOpen: false }), { narrow: true });
+  state = toggleWorkspaceSurface(state, "right", { narrow: true });
+  assert.deepEqual(
+    { leftOpen: state.leftOpen, rightOpen: state.rightOpen, focusMode: state.focusMode },
+    { leftOpen: false, rightOpen: true, focusMode: false },
+  );
+  const narrowFocus = normalizeWorkspaceUiState(setWorkspaceFocusMode(state, true), { narrow: true });
+  assert.deepEqual(
+    { leftOpen: narrowFocus.leftOpen, rightOpen: narrowFocus.rightOpen, focusMode: narrowFocus.focusMode },
+    { leftOpen: false, rightOpen: false, focusMode: true },
+  );
+  const narrowRestored = normalizeWorkspaceUiState(setWorkspaceFocusMode(state, false), { narrow: true });
+  assert.deepEqual(
+    { leftOpen: narrowRestored.leftOpen, rightOpen: narrowRestored.rightOpen, focusMode: narrowRestored.focusMode },
+    { leftOpen: false, rightOpen: true, focusMode: false },
+  );
 });
 
 test("the inspector exposes native disclosure sections and mobile drawer behavior", async () => {

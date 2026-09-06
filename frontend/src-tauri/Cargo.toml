@@ -1,6 +1,6 @@
 [package]
 name = "storyos"
-version = "0.1.0"
+version = "0.1.1"
 description = "StoryOS desktop host"
 authors = ["StoryOS"]
 edition = "2021"

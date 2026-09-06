@@ -160,6 +160,24 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         return ApiResponse(200, result)
     if path == "/api/v1/templates" and method == "GET":
         return ApiResponse(200, {"templates": get_setup(session)["templates"]})
+    if path == "/api/v1/health" and method == "GET":
+        connection = session.connect()
+        try:
+            chapter_count = int(connection.execute("SELECT COUNT(*) FROM chapters WHERE project_id = ?", (session.project_id,)).fetchone()[0])
+            missing_revisions = int(connection.execute(
+                """SELECT COUNT(*) FROM chapters c
+                   LEFT JOIN chapter_revisions r ON r.id = c.current_revision_id AND r.project_id = c.project_id
+                   WHERE c.project_id = ? AND r.id IS NULL""",
+                (session.project_id,),
+            ).fetchone()[0])
+        finally:
+            connection.close()
+        checks = [
+            {"ok": True, "label": "引擎", "detail": "V1 引擎已连接"},
+            {"ok": True, "label": "章节记录", "detail": f"已读取 {chapter_count} 个章节"},
+            {"ok": missing_revisions == 0, "label": "当前修订", "detail": "所有章节均有当前修订" if missing_revisions == 0 else f"{missing_revisions} 个章节缺少当前修订"},
+        ]
+        return ApiResponse(200, {"ok": all(check["ok"] for check in checks), "chapter_count": chapter_count, "checks": checks})
     if path == "/api/v1/entities" and method == "POST":
         try:
             entity = create_entity(
@@ -213,8 +231,12 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         return ApiResponse(200, {"settings": settings.public()})
     if path == "/api/v1/settings/model/test" and method == "POST":
         try:
-            provider = provider_for_values(base_url=str(payload.get("base_url", "")), model=str(payload.get("model", "")), api_key=str(payload.get("api_key", "")))
-            result = provider.generate(ModelRequest(prompt="Reply with exactly: OK", output_mode="text", model=str(payload.get("model", "")), max_tokens=4))
+            saved = get_settings(session.project_id)
+            base_url = str(payload.get("base_url") or saved.base_url)
+            model = str(payload.get("model") or saved.model)
+            api_key = "" if payload.get("clear_api_key") else str(payload.get("api_key") or saved.api_key)
+            provider = provider_for_values(base_url=base_url, model=model, api_key=api_key)
+            result = provider.generate(ModelRequest(prompt="Reply with exactly: OK", output_mode="text", model=model, max_tokens=4))
         except ProviderUnavailable as exc:
             return _error(503, "provider_unavailable", str(exc))
         except ModelServiceError as exc:

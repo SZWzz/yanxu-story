@@ -1,5 +1,15 @@
 # Findings
 
+## 0.1.1 Luna remediation baseline (2026-09-06)
+
+- Work is isolated on `codex/v0.1.1-ui-interaction-fixes` at baseline `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
+- The main checkout contained three unrelated untracked planning documents; they were not copied or modified in this worktree.
+- Runtime versions: Node `v24.16.0`, npm `11.13.0`, bundled Python `3.12.14`. The `python` command is absent from PATH.
+- The repository already contains historical V1.1 implementation records claiming earlier UI work; this remediation plan is treated as the newer acceptance authority and must provide fresh browser behavior evidence.
+- Known target regressions are R1/R2 save/apply races and R3/R4/R5 layout/focus/breakpoint defects; R6/R7 are information architecture and visual acceptance gaps.
+- Playwright's Chromium download stalled, but installed system Chrome can run the real browser test through `channel: "chrome"`.
+- The first real browser RED test reaches `/?demo=1`, enables the editor, closes both rails, and fails with a 250px left offset. This confirms R3 is a real geometry defect, not a class/ARIA-only issue.
+
 ## 2026-09-06 continuation
 
 - The repository is clean on `main` at commit `46fe269` (`docs: record paused StoryIDE implementation work`).
@@ -108,3 +118,30 @@ The interaction direction is “state before spectacle”: every generated artif
 - The first NSIS retry hit a non-empty stale cache directory. Removing only the two caches created by that attempt allowed Tauri to download, verify, extract, and run \`makensis\` successfully.
 - A running local Chrome/static preview held the generated \`frontend/dist/index.html\` open on Windows, causing a repeat build to return \`EPERM\`. Stopping those test processes before the release build made the build pass; this is an environment/process-lifecycle constraint, not a product build-script defect.
 - Browser acceptance is covered through local Chrome CDP after the CUA kernel failed to initialize. The tested DOM behavior and reviewed screenshot confirm the intended Liquid Glass shell interaction.
+
+## 0.1.1 Luna remediation findings (2026-09-06)
+
+- `frontend/editor-session.js` is now the single save coordinator. Captured snapshots carry chapter context and edit versions; late responses, failures, and chapter replacement no longer clear newer dirty state.
+- Draft acceptance now requires a clean editor and matching expected revision. The draft stays readable when stale, apply locks editing/navigation, and canon submission remains separate.
+- Rail geometry is controlled by independent CSS variables. Focus mode restores the exact desktop combination, while narrow mode uses temporary mutually exclusive drawers with inert background semantics.
+- The narrative director moved from the crowded inspector into one native dialog. The right rail now only exposes chapter context, current step/status, and an entry button. The screenshot review found the initial auto-height issue and the final 1440×900 capture has no large empty dialog area.
+- A failed full browser run was traced to a CSS mistake (`display:block` on a closed `<dialog>`), not a product save or narrative race. Removing the override restored native closed-state hiding; the full 10-test rerun passed.
+- The current verified boundary is implementation and candidate-build quality. Real-provider persistence, interactive installed-GUI relaunch/exit, the full screenshot matrix, and an independent review remain unverified.
+
+## Independent review remediation (2026-09-06)
+
+- The nested native dialog now suppresses the underlying narrow-drawer key handler. Tab and Shift+Tab reach director controls; Escape closes the dialog first, restores the launcher, and only a second Escape closes the drawer.
+- The narrow director CSS had a cascade-order defect: the desktop `#director-workspace .director-cards` rule followed the mobile rule. The final override is placed after the desktop rules, and the probe confirms one 313px column plus `scrollWidth=390` at 390px.
+- Save feedback now updates only the active chapter list item after a successful flush, preserving focus and avoiding an unrelated full-state rebuild.
+- The inherited ICO was regenerated from a clipped RGBA master at 16/24/32/48/64/128/256px. The web build now copies the PNG for the favicon and topbar mark; browser coverage verifies both references.
+- Desktop scripts now stop after failed PyInstaller/rustc/npm/Tauri commands and verify fresh sidecar provenance and copy hash. The PowerShell failure injection returns 1 before copy/bundle; normal bundled-runtime execution returns 0.
+- The review's initial “not accepted” state is superseded only for these five findings. Provider/database closure, installed GUI relaunch/exit, full visual matrix, and follow-up independent review remain open.
+
+## Follow-up review remediation (2026-09-06)
+
+- F1 was reproduced on PowerShell 7.6.5 and fixed by avoiding the case-insensitive collision with `$IsWindows`; the normal PowerShell 7 build now completes PyInstaller, Tauri compilation, and NSIS packaging.
+- F2 is intentionally a truthful session-mode downgrade for 0.1.1: settings are process-local, the UI says they are process-local, and the public API exposes `storage_scope: "process"`. Project databases/backups never receive provider secrets.
+- F3 and F4 now use the effective settings as the server-side source for connection tests and first saves. Blank Key preserves saved/env credentials, new Key replaces them, and explicit clear removes them.
+- F5–F7 now have behavior coverage: settings save preserves the settings-only surface; local no-Key configuration is not Demo and transitions to connection failure after a real failed test; workspace health reaches `/api/v1/health` and reports actual chapter count/revision integrity.
+- F8 now delivers files: the Web path downloads authenticated artifact bytes, and the Tauri path routes a fixed artifact content request through a native save dialog.
+- Follow-up verification is green: frontend 22 tests, browser 20 tests, full Python suite, Rust format plus 3 locked tests, build-script contract, and PowerShell 7 normal build. Pre-existing provider persistence, installed-GUI relaunch/exit, and full visual matrix remain release gates.
