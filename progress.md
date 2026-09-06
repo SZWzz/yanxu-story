@@ -1,5 +1,13 @@
 # Progress log
 
+## 2026-09-06 0.1.1 Luna remediation
+
+- User approved an isolated branch. Created worktree `E:\coding\storyos-lite\.worktrees\codex-v0.1.1-ui-interaction-fixes` on `codex/v0.1.1-ui-interaction-fixes` from `bad7c99`.
+- Read `AGENTS.md`, `RTK.md`, the 0.1.1 implementation plan, and required process/design skills.
+- Recorded baseline runtimes and confirmed the bundled Python runtime exists; browser infrastructure and RED reproduction are next.
+- Installed `@playwright/test`; the required Chromium download stalled, so Playwright was configured to use the installed system Chrome channel.
+- Added the browser test harness and first real RED test. Build passed; the test failed for the expected old-layout reason (`editor.x - workspace.x = 250`) after closing both rails.
+
 ## 2026-09-06
 
 - Resumed from the 2026-09-05 pause point.

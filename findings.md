@@ -1,5 +1,15 @@
 # Findings
 
+## 0.1.1 Luna remediation baseline (2026-09-06)
+
+- Work is isolated on `codex/v0.1.1-ui-interaction-fixes` at baseline `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
+- The main checkout contained three unrelated untracked planning documents; they were not copied or modified in this worktree.
+- Runtime versions: Node `v24.16.0`, npm `11.13.0`, bundled Python `3.12.14`. The `python` command is absent from PATH.
+- The repository already contains historical V1.1 implementation records claiming earlier UI work; this remediation plan is treated as the newer acceptance authority and must provide fresh browser behavior evidence.
+- Known target regressions are R1/R2 save/apply races and R3/R4/R5 layout/focus/breakpoint defects; R6/R7 are information architecture and visual acceptance gaps.
+- Playwright's Chromium download stalled, but installed system Chrome can run the real browser test through `channel: "chrome"`.
+- The first real browser RED test reaches `/?demo=1`, enables the editor, closes both rails, and fails with a 250px left offset. This confirms R3 is a real geometry defect, not a class/ARIA-only issue.
+
 ## 2026-09-06 continuation
 
 - The repository is clean on `main` at commit `46fe269` (`docs: record paused StoryIDE implementation work`).
