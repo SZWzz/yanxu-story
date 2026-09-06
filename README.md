@@ -18,7 +18,7 @@ AI is an author-controlled collaborator. Generated content is validated and kept
 
 ## Current status
 
-V1.1 is under active development. The V1 engine, durable narrative worker, safe draft-apply flow, Lite narrative director, and the first Liquid Glass workspace shell are implemented. The remaining work is focused on interaction refinement, complete keyboard and accessibility coverage, browser-level visual acceptance, and release packaging.
+V1.1 is implemented and its release gates are verified on Windows. The V1 engine, durable narrative worker, safe draft-apply flow, Lite narrative director, and Liquid Glass workspace shell are covered by the backend/frontend test suites, local browser acceptance, Rust bridge tests, and a successful NSIS package build.
 
 The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [implementation progress](docs/implementation/v1-progress.md), [findings log](findings.md), and [V1 design documents](docs/superpowers/specs/) for the detailed status and rationale.
 
@@ -115,7 +115,7 @@ docker compose config --quiet
 cargo fmt --check
 ```
 
-The Rust test suite and desktop packaging also depend on locally available Cargo and Tauri dependencies. See `progress.md` for current environment-specific blockers and verification evidence.
+The Rust test suite and desktop packaging depend on locally available Cargo and Tauri dependencies. The completed V1.1 verification record is kept in `progress.md`, `findings.md`, and `task_plan.md`.
 
 ## Architecture
 

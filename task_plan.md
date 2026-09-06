@@ -115,6 +115,18 @@ Goal: 在现有 Lite 工作台与叙事导演功能之上，建立面向 macOS/T
 - [x] UX-09 第一段：窄窗口侧栏改为左右滑入式抽屉；移动端打开一侧时自动关闭另一侧，避免双栏重叠。
 - [x] 为检查器状态和移动抽屉规则补充 3 个前端契约测试；前端测试从 7 个增加到 10 个。
 
+## Authoritative V1.1 gate audit (2026-09-06)
+
+The earlier blocked entries are historical snapshots from before the restored Python runtime and Cargo mirror were available. This final section is the authoritative status for the V1.1 handoff.
+
+- [x] Liquid Glass shell, stable manuscript content layer, rail/drawer behavior, progressive disclosure, focus states, reduced-transparency fallback, and responsive interaction rules.
+- [x] Narrative Director lifecycle, duplicate-action guards, persisted recovery, stale-result isolation, cancel/retry/unknown-result paths, safe draft apply, and explicit canon commit boundary.
+- [x] Browser click-through in local Chrome via CDP: desktop rail toggles, narrow drawer exclusivity, scrim close, Escape close, and desktop visual screenshot review.
+- [x] Frontend verification: 15 contract tests, syntax checks, typecheck, build, and local HTTP smoke.
+- [x] Backend verification: full pytest suite passes in the bundled Python runtime.
+- [x] Tauri verification: cargo fmt --check, locked Rust tests (2 passed), PyInstaller sidecar build, and Windows NSIS bundle.
+- [x] Release hygiene: generated build directories and sidecar binaries are ignored; the reproducible Cargo lockfile and application icons are tracked.
+
 ## 2026-09-06 final V1.1 implementation pass
 
 - [x] Async narrative recovery isolation: detached jobs are stored per chapter and session, and stale or cross-session results are rejected before mutation.
