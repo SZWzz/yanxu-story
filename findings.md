@@ -127,3 +127,12 @@ The interaction direction is “state before spectacle”: every generated artif
 - The narrative director moved from the crowded inspector into one native dialog. The right rail now only exposes chapter context, current step/status, and an entry button. The screenshot review found the initial auto-height issue and the final 1440×900 capture has no large empty dialog area.
 - A failed full browser run was traced to a CSS mistake (`display:block` on a closed `<dialog>`), not a product save or narrative race. Removing the override restored native closed-state hiding; the full 10-test rerun passed.
 - The current verified boundary is implementation and candidate-build quality. Real-provider persistence, interactive installed-GUI relaunch/exit, the full screenshot matrix, and an independent review remain unverified.
+
+## Independent review remediation (2026-09-06)
+
+- The nested native dialog now suppresses the underlying narrow-drawer key handler. Tab and Shift+Tab reach director controls; Escape closes the dialog first, restores the launcher, and only a second Escape closes the drawer.
+- The narrow director CSS had a cascade-order defect: the desktop `#director-workspace .director-cards` rule followed the mobile rule. The final override is placed after the desktop rules, and the probe confirms one 313px column plus `scrollWidth=390` at 390px.
+- Save feedback now updates only the active chapter list item after a successful flush, preserving focus and avoiding an unrelated full-state rebuild.
+- The inherited ICO was regenerated from a clipped RGBA master at 16/24/32/48/64/128/256px. The web build now copies the PNG for the favicon and topbar mark; browser coverage verifies both references.
+- Desktop scripts now stop after failed PyInstaller/rustc/npm/Tauri commands and verify fresh sidecar provenance and copy hash. The PowerShell failure injection returns 1 before copy/bundle; normal bundled-runtime execution returns 0.
+- The review's initial “not accepted” state is superseded only for these five findings. Provider/database closure, installed GUI relaunch/exit, full visual matrix, and follow-up independent review remain open.

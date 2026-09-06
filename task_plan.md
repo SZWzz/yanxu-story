@@ -164,4 +164,13 @@ The earlier blocked entries are historical snapshots from before the restored Py
 - [~] Task 6: Demo and delayed real-engine browser loops pass; PyInstaller, Rust, NSIS build/install and installed sidecar health pass. Real-provider DB loop and interactive installed GUI relaunch/exit remain unverified.
 - [~] Task 7: acceptance, progress, findings, and README records updated; independent review for this branch is still pending.
 
-Final browser regression: `npm.cmd --prefix frontend run test:browser` → 10 passed after fixing the closed-dialog CSS regression. The first parallel run timed out because `display:block` made the closed native dialog intercept pointer events; the fix removed that override and the full rerun passed.
+Final browser regression: `npm.cmd --prefix frontend run test:browser` → 15 passed after resolving the independent review findings. The first parallel run timed out because `display:block` made the closed native dialog intercept pointer events; that earlier fix and the new nested-dialog, narrow-layout, save-label, and icon tests all pass.
+
+## 2026-09-06 independent-review remediation
+
+- [x] P1 nested director/drawer keyboard ownership: modal Tab/Shift+Tab/Escape and launcher/drawer focus restoration.
+- [x] P1 narrow director layout: mobile overrides now follow desktop dialog rules; cards/directions/draft comparison are single-column and `scrollWidth` stays within 390px.
+- [x] P2 saved chapter metadata feedback: active navigation title/status chip updates after a successful save without rebuilding the workspace.
+- [x] P2 icon quality and web branding: cleaned RGBA master, seven-size ICO, web favicon/topbar mark, and build-copy coverage.
+- [x] Task 6 fail-fast packaging: PowerShell and POSIX scripts check external exit codes, fresh sidecar source, and copied hash; contract and failure-injection checks pass.
+- [~] Remaining release gates: deterministic Provider/database browser loop, installed GUI relaunch/exit, complete visual matrix, and follow-up independent review.
