@@ -212,3 +212,7 @@ Last pushed commit: `d52989f` on `main` (`https://github.com/SZWzz/StoryIDE`).
 - 已加入 Liquid Glass 基础 token、功能层半透明材质、键盘可见 focus ring、`prefers-reduced-transparency` 和不支持 backdrop blur 时的降级样式。
 - 新增 `frontend/workspace-ui.js` 纯状态模块；前端回归测试由 5 项增至 7 项，typecheck、build、语法检查与本地 HTTP 冒烟检查通过。
 - 当前仅完成 shell 基础层；右侧 section 渐进披露、窄窗口抽屉、完整快捷键/焦点顺序、截图验收和高对比度验证仍在 V1.1 后续计划中。
+
+### 0.1.1 Luna remediation implementation (2026-09-06)
+
+The follow-up plan is implemented on `codex/v0.1.1-ui-interaction-fixes`. The authoritative acceptance table is in [`docs/implementation/v0.1.1-acceptance.md`](v0.1.1-acceptance.md). The branch has behavior evidence for save races, draft acceptance protection, rail geometry/focus, narrow drawers, and the native director dialog. It also has frontend/browser, backend, PyInstaller, Rust, and NSIS evidence. This is a release candidate only: interactive installed-GUI relaunch/exit, real-provider persistence, the full visual matrix, and independent review are not yet verified.

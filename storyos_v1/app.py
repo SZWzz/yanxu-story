@@ -13,6 +13,7 @@ import secrets
 from typing import Any
 
 from .api.http import api_request
+from . import __version__
 from .storage.db import open_project
 
 
@@ -26,7 +27,7 @@ def create_app(project_path: Path | str, *, token: str | None = None, static_dir
     session = open_project(Path(project_path))
     auth_token = token or secrets.token_urlsafe(32)
     static_root = (Path(static_dir) if static_dir else Path(__file__).resolve().parent.parent / "frontend" / "dist").resolve()
-    app = FastAPI(title="StoryOS", version="0.1.0")
+    app = FastAPI(title="StoryOS", version=__version__)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:

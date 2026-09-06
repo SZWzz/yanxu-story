@@ -12,6 +12,7 @@ import threading
 from typing import Any
 from urllib.parse import urlsplit
 
+from . import __version__
 from .api.http import api_request
 from .jobs.worker import run_once_configured
 from .storage.db import ProjectSession
@@ -150,7 +151,7 @@ def serve(session: ProjectSession, *, host: str, port: int, token: str, static_d
         "ready": True,
         "port": actual_port,
         "protocol_version": 1,
-        "engine_version": "0.1.0",
+        "engine_version": __version__,
         "project_id": project_id,
     }, ensure_ascii=False), flush=True)
     try:
