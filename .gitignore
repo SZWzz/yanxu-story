@@ -14,6 +14,10 @@ acc-novel/
 frontend/node_modules/
 frontend/dist/
 frontend/src-tauri/target/
+frontend/src-tauri/binaries/
+frontend/src-tauri/gen/
+build/
+dist/
 packaging/dist/
 packaging/build/
 *.zip

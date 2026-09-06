@@ -414,8 +414,8 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
     Ok(route)
 }
 
-pub fn request(state: &EngineState, request: &ProtocolRequest) -> Result<Value, String> {
-    if request.operation == "workspace.state" {
+pub fn request(state: &EngineState, protocol_request: &ProtocolRequest) -> Result<Value, String> {
+    if protocol_request.operation == "workspace.state" {
         let project = request(
             state,
             &ProtocolRequest {
@@ -464,7 +464,7 @@ pub fn request(state: &EngineState, request: &ProtocolRequest) -> Result<Value, 
         }));
     }
     let (token, port, _project) = token_and_endpoint(state)?;
-    let (method, path, body) = route(request)?;
+    let (method, path, body) = route(protocol_request)?;
     let body = body.unwrap_or_default();
     let address = format!("127.0.0.1:{port}");
     let mut stream = TcpStream::connect_timeout(

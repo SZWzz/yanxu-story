@@ -83,6 +83,15 @@
 - Made the mobile scrim dynamically non-focusable and `aria-hidden` while closed, and removed the polling-heavy full-panel live region in favor of the dedicated status live region.
 - Frontend contract suite now passes 15 tests; full Python suite remains green after the final review hardening pass.
 
+## 2026-09-06 final V1.1 release gate
+
+- Cargo mirror recovery removed the previous Rust dependency blocker. \`cargo fmt --check\` passes and locked Tauri tests pass (\`2 passed, 0 failed\`).
+- The PyInstaller spec now resolves its entrypoint from \`SPECPATH\`, so the release build works from the repository root. The Windows sidecar was built successfully and copied into the Tauri input directory during packaging.
+- Added the generated Liquid Glass application icon in \`frontend/src-tauri/icons/icon.png\` and \`icon.ico\`; the Windows resource step and NSIS bundle now complete successfully.
+- Tauri produced \`frontend/src-tauri/target/release/bundle/nsis/StoryOS_0.1.0_x64-setup.exe\`.
+- Full Python tests pass in the bundled runtime; frontend tests pass \`15/15\`, syntax/typecheck/build checks pass, and local HTTP smoke returns \`200\`.
+- Local Chrome CDP acceptance passed desktop and narrow-window rail behavior, scrim/Escape close behavior, and screenshot review. The CUA kernel itself remains unavailable, but the browser-level acceptance path is now covered.
+
 ## 2026-09-06 final recovery isolation pass
 
 - Added session-bound local snapshots that preserve multiple detached jobs for the same chapter instead of collapsing them into one task slot.

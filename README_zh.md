@@ -18,7 +18,7 @@ AI 在这里是由作者掌舵的协作者。生成内容会先经过校验，�
 
 ## 当前状态
 
-V1.1 仍在积极开发中。V1 引擎、持久化叙事 Worker、安全草稿 Apply 流程、Lite 叙事导演和第一阶段 Liquid Glass 工作台外壳已经实现。当前剩余工作主要集中在交互细化、完整键盘与无障碍覆盖、浏览器级视觉验收以及发布打包。
+V1.1 已完成实现并通过 Windows 发布门槛验证。V1 引擎、持久化叙事 Worker、安全草稿 Apply 流程、Lite 叙事导演和 Liquid Glass 工作台外壳均已通过后端/前端测试、本地浏览器交互验收、Rust 桥接测试和 NSIS 安装包构建验证。
 
 当前 UI 方向是“安静的液态玻璃写作桌面”：半透明材质主要用于导航和功能性表面，正文保持稳定、清晰、易读的内容层。详细状态和设计依据请参阅[实施进度](docs/implementation/v1-progress.md)、[发现记录](findings.md)和 [V1 设计文档](docs/superpowers/specs/)。
 
@@ -115,7 +115,7 @@ docker compose config --quiet
 cargo fmt --check
 ```
 
-Rust 测试和桌面打包还依赖本机可用的 Cargo 与 Tauri 依赖。当前环境相关的阻塞和验证证据记录在 `progress.md`。
+Rust 测试和桌面打包依赖本机可用的 Cargo 与 Tauri 依赖。完整的 V1.1 验证记录见 `progress.md`、`findings.md` 和 `task_plan.md`。
 
 ## 架构
 
