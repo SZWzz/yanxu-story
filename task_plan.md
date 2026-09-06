@@ -174,3 +174,16 @@ Final browser regression: `npm.cmd --prefix frontend run test:browser` → 15 pa
 - [x] P2 icon quality and web branding: cleaned RGBA master, seven-size ICO, web favicon/topbar mark, and build-copy coverage.
 - [x] Task 6 fail-fast packaging: PowerShell and POSIX scripts check external exit codes, fresh sidecar source, and copied hash; contract and failure-injection checks pass.
 - [~] Remaining release gates: deterministic Provider/database browser loop, installed GUI relaunch/exit, complete visual matrix, and follow-up independent review.
+
+## 2026-09-06 follow-up review remediation
+
+Status: implementation complete for F1–F8; release integration remains conditional on the documented provider/database, installed-GUI lifecycle, and visual-matrix gates.
+
+- [x] F1: PowerShell 7-safe build variable and normal bundled-runtime/NSIS build verification.
+- [x] F2: truthful process-local settings scope without project plaintext credential storage.
+- [x] F3/F4: effective settings resolution for saved/environment Keys, blank preservation, replacement, and explicit clear; redacted API responses.
+- [x] F5: settings/editor surface mutual exclusion after save.
+- [x] F6: explicit Demo versus unconfigured/local/configured/available/failed model status.
+- [x] F7: real read-only health endpoint and shared Web/Tauri mapping.
+- [x] F8: authenticated Web download and Tauri native save delivery for manuscript artifacts.
+- [x] Verification records updated; remaining release gates are explicitly retained rather than treated as passed.

@@ -122,3 +122,13 @@
 - Added five browser regressions and one desktop-script contract test. Full verification now reports frontend 22/22, browser 15/15, script contract 1/1, Python 70/70, Rust 2/2, and successful bundled-runtime desktop build.
 - The review probe now reports corrected title/navigation, reachable director controls, `scrollWidth=390`, and one-column 313px cards at 390px.
 - Open release gates remain deterministic Provider/database closure, installed GUI relaunch/exit, the full visual mode/size matrix, and follow-up independent review.
+
+## 2026-09-06 follow-up review remediation
+
+- Added test-first regression coverage for PowerShell 7 variable safety, server-side saved-Key reuse, environment-Key preservation, explicit clear, real health output, settings-surface exclusivity, process-local settings copy, model status transitions, and artifact download.
+- Changed `storyos_v1/ai/settings.py` to resolve updates from effective settings (including environment fallback), expose truthful process scope/model status, and preserve blank Keys unless explicitly cleared.
+- Changed the model test API to merge blank form values with the current effective server-side configuration without returning the secret.
+- Added `/api/v1/health` with engine, chapter-record, and current-revision checks; Web and Tauri map the same endpoint instead of fixed success data.
+- Fixed settings save view preservation and separated explicit Demo from unconfigured/local/configured/available/failed model status in the frontend.
+- Completed artifact delivery: authenticated Web download plus a fixed Tauri `save_artifact` IPC command and native save dialog.
+- Verification: PowerShell 7.6.5 normal build/NSIS passed; frontend unit 22 passed; browser 20 passed; full Python suite passed; Rust fmt and 3 locked tests passed; build contract passed. Generated test output directories were removed from the worktree.
