@@ -1,5 +1,26 @@
 # StoryIDE V1.1 continuation plan
 
+## 2026-09-06 0.1.1 Luna remediation execution
+
+Status: in progress. Branch: `codex/v0.1.1-ui-interaction-fixes`. Baseline: `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
+
+The authoritative implementation order is `docs/superpowers/plans/2026-09-06-v0.1.1-luna-remediation.md`: tasks 1 through 7, with RED/GREEN evidence for each behavior change. Historical V1.1 continuation entries below are preserved.
+
+- [x] Task 1 — Browser regression infrastructure and RED evidence
+- [ ] Task 2 — Save coordination and navigation protection (R1)
+- [ ] Task 3 — Draft review/apply boundary (R2)
+- [ ] Task 4 — Rails, breakpoints, focus, and keyboard (R3/R4/R5)
+- [ ] Task 5 — Director workspace and Liquid Glass UI (R6/R7)
+- [ ] Task 6 — End-to-end and desktop release-candidate acceptance
+- [ ] Task 7 — Independent review, records, and handoff
+
+### 0.1.1 errors encountered
+
+| Error | Attempt | Resolution |
+|---|---:|---|
+| Git worktree creation was denied by the default sandbox while locking `.git/refs` | 1 | Re-ran the user-approved `git worktree add` with elevated Git metadata permission; isolated branch created successfully |
+| System `python` is not on PATH | 1 | Confirmed bundled Python 3.12.14 at `C:\Users\shenz\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe`; use it for verification |
+
 Goal: resume the paused implementation checkpoint by integrating the typed narrative tasks with the persistent worker, then verify the safe failure/recovery behavior without weakening author control.
 
 ## Phases
