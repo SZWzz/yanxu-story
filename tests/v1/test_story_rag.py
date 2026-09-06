@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-from storyos_v1.ai.provider import ModelRequest, ModelResult
-from storyos_v1.api.http import api_request
-from storyos_v1.context.rag import retrieve_story_context, rerank_candidates
-from storyos_v1.storage.db import open_project
+from storyos.ai.provider import ModelRequest, ModelResult
+from storyos.api.http import api_request
+from storyos.context.rag import retrieve_story_context, rerank_candidates
+from storyos.storage.db import open_project
 
 
 class FailingProvider:

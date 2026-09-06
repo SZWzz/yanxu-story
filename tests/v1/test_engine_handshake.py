@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from storyos_v1.__main__ import _handshake_startup
+from storyos.__main__ import _handshake_startup
 
 
 def test_desktop_handshake_reads_project_and_token(monkeypatch, tmp_path):

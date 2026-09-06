@@ -1,5 +1,69 @@
 # Findings
 
+最新核查见 [可信闭环与恢复 Beta 规划](docs/superpowers/plans/2026-09-06-next-stage-luna-plan.md) 和本文件末尾补充；已复现审查、提案与恢复 P0，历史“仅剩环境门槛”不适用于当前完整产品。
+
+## 2026-09-06 V1 closeout final
+
+- 当前最重要的风险不再是 RAG 功能缺失，而是真实 Provider、异步 Job、Web/Tauri 传输和作者可见恢复路径尚未通过同一条发布级 E2E 链路。
+- 因此 V1 收尾应先冻结功能面，使用本地 HTTP Provider Stub 验证设置、索引、检索、Reranker、失败、取消、重试和 secret 隔离，再处理索引性能。
+- P1 的性能重点是批量事务、按内容哈希增量重建和状态缓存；P2 的质量重点是固定查询集与检索评估，不应在 P0 之前引入新的 Provider 形态。
+
+### 收口结论
+
+- RAG V1 已完成发布级功能闭环：真实 Provider Stub、设置/索引/检索/Reranker、异步 Job、取消/失败/重试/unknown outcome、事件回放和 deterministic fallback 均有覆盖。
+- 设置页的索引任务现在是可恢复的作者操作：活动任务保存 job id，刷新后继续查询；取消只取消 building generation，失败或取消不会替换旧索引；失败任务可手动重试。
+- 增量重建仅复用 provider、model、dimensions、model revision、chunker、source identity 与 content hash 全部匹配的向量，避免跨模型或跨项目混用。
+- `tests/v1/fixtures/rag_queries.json` 作为固定质量基线；当前 V1 冻结 lexical/vector/reranker 分层与字符预算，权重细调和自动 stale 调度明确推迟到 V1.1。
+- 发布门槛仅剩环境验证：本机缺少 Cargo 与 Docker；Python、前端、浏览器和 diff hygiene 已通过。
+
+## 2026-09-06 V1.1 quality hardening findings
+
+- 固定 20 条查询集已经足以检测当前 lexical 基线的 Recall@1/MRR；`evaluate_retrieval()` 不调用外部评估依赖，也不修改项目状态，适合作为 CI 门槛。
+- stale 策略保持手动确认：自动标记、手动重建、完整生成后切换；这样不会在作者编辑过程中静默上传正文或替换可用索引。
+- 非敏感设置与 secret 已拆分：项目数据库只保存 provider/profile/model/dimensions/base URL/model path/reranker 等配置，Key 由系统安全存储管理；没有安全存储时会明确暴露 process-memory 回退。
+- 10k chunk 当前瓶颈仍不是 SQLite 批量写入，而是真实 Embedding provider 的模型加载、内存和网络延迟；下一轮质量优化应先基于真实数据集调权重，再决定是否引入并行或独立向量存储。
+
+## 2026-09-06 RAG Reranker and rebuild-job closure
+
+- The Reranker transport is intentionally explicit: `POST /rerank` receives `{model, query, documents, top_n}` and returns `{results: [{id, score}], usage?}`. This avoids assuming that all reranker vendors expose chat-completions semantics.
+- Reranking is a second-stage enhancement after hard visibility filters and vector/lexical scoring. Invalid IDs, duplicates, missing results, provider errors, and unavailable endpoints all fall back to deterministic ranking without mutating source candidates.
+- Index rebuilds now use `Job`/`JobEvent`: partial generations remain `building`, progress is replayable, cancellation/failure leaves the prior ready generation active, and only a complete generation is activated.
+- The job intentionally resolves process-local RAG settings when executed; API job input contains no provider secret. A settings change before execution therefore uses the latest author-selected provider rather than persisting credentials into the project database.
+
+## 2026-09-06 task-aware provider contract
+
+- Query and document embeddings are now distinct at the adapter boundary, so a Provider can apply model-specific instructions without changing retrieval callers.
+- Index metadata records the batch model revision, while query-time checks prevent a revision or dimension mismatch from being compared against the active index.
+- Input hashes and usage are returned by all built-in adapters. The remaining provider limitation is the absence of a standardized reranker transport, so `reranker_model` is still configuration-only until an endpoint contract is chosen.
+
+## 2026-09-06 RAG index and recall closure audit
+
+- Index generations are now isolated by generation metadata and only one generation is active. Rebuild writes the complete projection in one transaction, then flips activation, so a failed embedding call cannot leave a partial active index.
+- Retrieval keeps the hard visibility boundary first. Vector scoring only touches current, visible chapter/revision sources and only when provider/model/dimension metadata matches the active index.
+- A changed current chapter marks the active index stale; retrieval skips the stale vector projection and preserves lexical/thread/entity fallback. This prevents old vectors from being presented as fresh semantic recall.
+- Remaining closure items: provider task-aware query/document instructions, stable provider model-revision/usage metadata, and reranker invocation using the configured `reranker_model`. The current reranker is still the existing optional LLM reorder hook.
+
+## 2026-09-06 RAG settings closure audit
+
+- The settings boundary is now explicit and safe: RAG credentials remain process-local, project-scoped in memory, redacted from public responses, and absent from project databases/backups/exports. `auto` selects local provider construction and does not silently upload text.
+- RAG connection testing returns provider/model/dimension metadata only after a real embedding call; disabled, unavailable, invalid-response, and validation states remain distinguishable.
+- The settings page now exposes the spec-aligned knobs and explains the fallback behavior. Demo, Web, and Tauri paths share the same route shape.
+- The remaining closure gap is functional rather than configurational: stored embeddings are not yet used by `retrieve_story_context()`, and there is no durable index lifecycle/status/rebuild contract. Do not call RAG fully shipped until those paths have tests and a deterministic fallback.
+
+## 2026-09-06 Liquid Glass visual acceptance
+
+- The visual detector identified a 2px orange side stripe on the narrative director surface. It was replaced with a top rule, and the green exit-state callout no longer uses a side stripe either.
+- The shell now has explicit forced-colors system-token fallback and removes blur/shadow from functional surfaces in high-contrast mode. Reduced-transparency fallback also covers the director dialog and backdrop.
+- Visual browser coverage now exercises light, dark, reduced-motion narrow, and forced-colors narrow modes. All 25 browser tests pass, and the generated screenshots were manually reviewed.
+
+## 2026-09-06 configured Provider persistence
+
+- The settings model was previously used for connection testing but narrative task requests sent each logical task name as the remote model, so a configured OpenAI-compatible endpoint could receive `narrative-director` instead of the author's selected model.
+- The worker also persisted that logical name in `model_calls.model`, which made usage/accounting records misleading.
+- A local HTTP-backed regression now covers the complete configured path: settings → narrative enqueue → real `OpenAICompatibleProvider` request → durable worker result → direction artifact and model-call usage in SQLite.
+- The fix sends and records the configured provider model; logical task identity remains available through the request metadata and job task.
+- The initial browser command was blocked by a missing local Playwright install. After restoring the locked dependency and setting `STORYOS_PYTHON` to the local Python 3.12 runtime, the complete browser suite passed 20/20, including real-engine settings, health, and export flows. Cargo and Docker remain unavailable in this environment.
+
 ## 0.1.1 Luna remediation baseline (2026-09-06)
 
 - Work is isolated on `codex/v0.1.1-ui-interaction-fixes` at baseline `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
@@ -145,3 +209,64 @@ The interaction direction is “state before spectacle”: every generated artif
 - F5–F7 now have behavior coverage: settings save preserves the settings-only surface; local no-Key configuration is not Demo and transitions to connection failure after a real failed test; workspace health reaches `/api/v1/health` and reports actual chapter count/revision integrity.
 - F8 now delivers files: the Web path downloads authenticated artifact bytes, and the Tauri path routes a fixed artifact content request through a native save dialog.
 - Follow-up verification is green: frontend 22 tests, browser 20 tests, full Python suite, Rust format plus 3 locked tests, build-script contract, and PowerShell 7 normal build. Pre-existing provider persistence, installed-GUI relaunch/exit, and full visual matrix remain release gates.
+# 2026-09-06 当前完成度核查（最新补充）
+
+详见 `docs/superpowers/plans/2026-09-06-next-stage-luna-plan.md`。本次证据优先于下方历史“仅剩环境问题”的判断。
+
+- `frontend/app.js::runAudit/commitCanon` 写入 manual_record 空报告；`commit_chapter` 未校验规则执行状态/error/waiver。临时项目实测未审查和未豁免 error 都能创建 commit。
+- 任意 proposal_type 可创建，commit 只有 fact 分支真正写入领域数据；relation 提案临时实测 accepted，但 relations 行数为 0。
+- `versions/service.py` 的恢复只切目标章节 revision；临时项目第二次提交新增的 canon fact，在恢复第一次提交后仍存在。不能称完整故事状态恢复。
+- RAG 工程链路已实现，但普通生成模型设置仍为 process scope；中文长篇质量未被三个英文片段上的 20 条固定查询证明。
+- Docker 使用的 `__main__.py` 固定监听容器内部 127.0.0.1；需要真实宿主端口 smoke，不能只验容器 health。本轮无 Docker，此发现为静态核查。
+- 全量测试通过证明已有覆盖稳定，不证明上述缺失的不变量成立；下一阶段优先级已据此调整为可信闭环与恢复 Beta。
+
+## Luna L00 baseline findings (2026-09-06)
+
+- The reproducible baseline is HEAD `5cee9e88afa2fefad7bb0522e1ca01c92c236cf4` plus the existing dirty worktree; no user changes were removed or committed.
+- The authoritative package tracker is now `docs/implementation/beta-progress.md`. The baseline counts are V1 Python 100, full Python 154, frontend 23, and browser 26.
+- The repository uses plain browser JavaScript and a standard-library runtime as the required path; the README and RTK now describe this instead of implying a React/TypeScript or FastAPI parity that is not present.
+- Generation settings remain process-scoped at L00. RAG project persistence is a separate, already implemented path and must not be used as evidence that generation settings survive restart.
+
+## Luna L01–L08 closeout findings (2026-09-06)
+
+- The four P0/P1 findings from the handoff plan are now covered by reverse
+  tests: client/manual audit records cannot authorize commits, unsupported
+  proposal types cannot become falsely accepted, relation application is
+  atomic and project-scoped, and new state snapshots restore canon/context
+  together instead of only moving one chapter pointer.
+- Settings now persist nonsecret model/RAG configuration per project while
+  model and RAG credentials use separate external secret slots. Blank values
+  preserve an effective credential; explicit clear wins; unavailable secret
+  stores report a truthful session-only or structured failure state. Copying a
+  database path does not silently reuse the source secret.
+- The stdlib runtime remains the required delivery path. The optional FastAPI
+  transport now starts its durable worker, preserves query strings, and keeps
+  artifact download separate from `/meta`, matching the shared API semantics.
+- The real Chinese three-chapter journey reaches a local HTTP OpenAI-compatible
+  stub for direction/outline/draft/audit, applies and commits reviewed fact and
+  relation proposals, then restores a controlled backup. The benchmark is an
+  honest plumbing baseline: lexical is perfect on 11 answerable fixture cases,
+  synthetic vector is 0.909 Recall@1, reranker is unconfigured, and the
+  no-answer false-positive rate is 1.0.
+- Final local gates are green at 124 V1 Python tests, 180 full Python tests,
+  24 frontend tests, and 27 serial browser tests. A parallel browser attempt
+  saw one temporary-engine `ECONNRESET`; isolation rerun 2/2 and the final
+  single-worker matrix passed. Cargo and Docker remain unverified because the
+  commands are absent from this host.
+- The correct delivery label is **Beta candidate / Luna handoff complete**.
+  It is not a claim of full original-V1 completion or external author
+  acceptance; those remaining boundaries are listed in the beta release
+  checklist and independent review.
+
+## Package namespace cleanup (2026-09-06)
+
+- The previous names expressed an implementation phase rather than product
+  ownership: the active engine lived under `storyos_v1`, while the retired Lite
+  package occupied `storyos`. The final layout is now unambiguous: `storyos`
+  is the active engine and `storyos_legacy` is the migration/compatibility
+  boundary.
+- This is an intentional import/CLI breaking change for direct integrations;
+  migration instructions are recorded in `docs/implementation/beta-migration.md`.
+  The repository has no remaining executable references to `storyos_v1`.
+- Namespace verification is green: focused package tests 4/4, V1 Python
+  124/124, full Python 180/180, frontend 24/24, and browser 27/27.

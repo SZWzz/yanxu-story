@@ -1,0 +1,22 @@
+{
+  "title": "雾港的回声",
+  "chapters": [
+    {"title": "第一章 雨停之前", "body": "雨在凌晨四点停下。沈遥站在没有亮灯的码头，听见雾里传来一个十年前的名字。"},
+    {"title": "第二章 旧档案", "body": "顾宁把一枚生锈的钥匙放在桌上。档案室的封条没有被撕开，却少了一页潮湿的记录。"},
+    {"title": "第三章 潮汐表", "body": "潮汐表指向午夜。沈遥沿着堤岸走向封存库，口袋里的信封仍然没有拆开。"}
+  ],
+  "queries": [
+    {"id": "zh-01", "query": "凌晨四点 码头", "expected_title": "第一章 雨停之前", "answerable": true},
+    {"id": "zh-02", "query": "十年前的名字", "expected_title": "第一章 雨停之前", "answerable": true},
+    {"id": "zh-03", "query": "没有亮灯的码头", "expected_title": "第一章 雨停之前", "answerable": true},
+    {"id": "zh-04", "query": "生锈的钥匙", "expected_title": "第二章 旧档案", "answerable": true},
+    {"id": "zh-05", "query": "顾宁 钥匙", "expected_title": "第二章 旧档案", "answerable": true},
+    {"id": "zh-06", "query": "档案室封条", "expected_title": "第二章 旧档案", "answerable": true},
+    {"id": "zh-07", "query": "少了一页记录", "expected_title": "第二章 旧档案", "answerable": true},
+    {"id": "zh-08", "query": "潮湿的记录", "expected_title": "第二章 旧档案", "answerable": true},
+    {"id": "zh-09", "query": "潮汐表 午夜", "expected_title": "第三章 潮汐表", "answerable": true},
+    {"id": "zh-10", "query": "沈遥 封存库", "expected_title": "第三章 潮汐表", "answerable": true},
+    {"id": "zh-11", "query": "没有拆开的信封", "expected_title": "第三章 潮汐表", "answerable": true},
+    {"id": "zh-12", "query": "不存在的钟楼", "expected_title": null, "answerable": false}
+  ]
+}

@@ -1,1 +1,3 @@
-"""StoryOS Lite — 本地小说写作原型的核心包。"""
+"""StoryOS V1 shared application core."""
+
+__version__ = "0.1.1"

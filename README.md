@@ -18,7 +18,12 @@ AI is an author-controlled collaborator. Generated content is validated and kept
 
 ## Current status
 
-The 0.1.1 Luna remediation is implemented on the `codex/v0.1.1-ui-interaction-fixes` branch. Backend/frontend tests, local Chrome browser acceptance, Rust bridge tests, PyInstaller packaging, and NSIS bundle creation pass. Interactive GUI relaunch after installation, a real-provider writing loop, and independent review remain explicitly unverified; this branch is a release candidate, not a published release.
+The 0.1.1 Luna remediation and the next-stage Luna closeout are implemented
+in the current worktree. The verified local scope is a Beta candidate: backend
+and frontend suites, a real local HTTP Provider writing journey, browser
+acceptance, and the review/documentation handoff pass. Installed-app relaunch,
+Cargo/Docker gates on this host, authorized online model quality, and external
+author trials remain explicitly unverified; this is not a published release.
 
 The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [implementation progress](docs/implementation/v1-progress.md), [findings log](findings.md), and [V1 design documents](docs/superpowers/specs/) for the detailed status and rationale.
 
@@ -45,7 +50,7 @@ source .venv/bin/activate
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install -e ".[dev]"
-python -m storyos_v1 --project ./dev-project --port 8766
+python -m storyos --project ./dev-project --port 8766
 ```
 
 Open `http://127.0.0.1:8766` after the frontend has been built. The runtime serves the compiled workspace and exposes the V1 HTTP API on the same local origin.
@@ -92,7 +97,14 @@ export STORYOS_API_KEY="sk-..."
 export STORYOS_MODEL="kimi-k2-0905-preview"
 ```
 
-The web settings panel can also store the API base URL, key, and model name locally. Settings are written to `.storyos/settings.json` inside the project directory. The file is intended for local runtime use, is excluded from canon snapshots and ZIP exports, and must never be committed or shared.
+The generation-model panel persists the nonsecret base URL, model, and explicit
+clear state in the current project's SQLite metadata. The API key is never
+written to the project database, canon snapshots, ZIP exports, browser
+storage, or logs: it uses a separate StoryOS model secret slot in the OS
+credential store when available, with an explicit session-only fallback when
+the store cannot be used. RAG settings follow the same project/nonsecret and
+external-secret boundary, but use a separate RAG secret slot. Copying a project
+directory does not silently reuse the source project's secret.
 
 When no provider is configured, the workspace remains usable in demo mode. It must report provider-unavailable and other uncertain outcomes explicitly rather than fabricating a successful model result.
 
@@ -120,9 +132,9 @@ The Rust test suite and desktop packaging depend on locally available Cargo and 
 ## Architecture
 
 ```text
-storyos_v1/          V1 engine, SQLite storage, HTTP API, jobs, workers, AI contracts
+storyos/             current engine, SQLite storage, HTTP API, jobs, workers, AI contracts
 frontend/            browser workspace and Tauri desktop shell
-storyos/             Lite compatibility engine and migration baseline
+storyos_legacy/      Lite compatibility engine and migration baseline
 tests/               regression and acceptance coverage
 scripts/              preview, acceptance, and desktop build helpers
 docs/                product design, distribution, and implementation records
@@ -130,10 +142,10 @@ docs/                product design, distribution, and implementation records
 
 The main boundaries are deliberately small:
 
-- `storyos_v1/storage` owns project-local SQLite state and transactions;
-- `storyos_v1/api` defines the transport-neutral V1 request boundary;
-- `storyos_v1/jobs` persists work, leases, events, cancellation, retries, and unknown outcomes;
-- `storyos_v1/ai` defines provider-neutral requests, typed narrative tasks, and validation;
+- `storyos/storage` owns project-local SQLite state and transactions;
+- `storyos/api` defines the transport-neutral request boundary;
+- `storyos/jobs` persists work, leases, events, cancellation, retries, and unknown outcomes;
+- `storyos/ai` defines provider-neutral requests, typed narrative tasks, and validation;
 - `frontend` presents author-controlled review and commit flows.
 
 Every operation is scoped by `project_id`. Provider secrets are not persisted in project databases or backups, and AI operations cannot silently mutate canon.

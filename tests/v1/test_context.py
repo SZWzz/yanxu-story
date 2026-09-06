@@ -2,9 +2,9 @@ from pathlib import Path
 
 import pytest
 
-from storyos_v1.api.http import api_request
-from storyos_v1.context.builder import ContextBudgetExceeded, ContextRequest, build_context
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.context.builder import ContextBudgetExceeded, ContextRequest, build_context
+from storyos.storage.db import open_project
 
 
 def test_context_pov_visibility_and_budget(tmp_path: Path):

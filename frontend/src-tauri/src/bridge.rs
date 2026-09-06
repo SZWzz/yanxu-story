@@ -190,6 +190,28 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
             "/api/v1/settings/model/test".to_string(),
             Some(payload.to_string()),
         ),
+        "rag.settings.get" => ("GET", "/api/v1/settings/rag".to_string(), None),
+        "rag.settings.update" => (
+            "PUT",
+            "/api/v1/settings/rag".to_string(),
+            Some(payload.to_string()),
+        ),
+        "rag.settings.test" => (
+            "POST",
+            "/api/v1/settings/rag/test".to_string(),
+            Some(payload.to_string()),
+        ),
+        "rag.settings.reranker.test" => (
+            "POST",
+            "/api/v1/settings/rag/reranker/test".to_string(),
+            Some(payload.to_string()),
+        ),
+        "rag.index.status" => ("GET", "/api/v1/rag/index".to_string(), None),
+        "rag.index.rebuild" => (
+            "POST",
+            "/api/v1/rag/index/rebuild".to_string(),
+            Some(payload.to_string()),
+        ),
         "chapters.list" => ("GET", "/api/v1/chapters".to_string(), None),
         "chapters.create" => (
             "POST",
@@ -341,6 +363,16 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
         "export.create" => (
             "POST",
             "/api/v1/exports".to_string(),
+            Some(payload.to_string()),
+        ),
+        "backup.create" => (
+            "POST",
+            "/api/v1/exports".to_string(),
+            Some(json!({"kind": "backup"}).to_string()),
+        ),
+        "backup.restore" => (
+            "POST",
+            "/api/v1/backups/restore".to_string(),
             Some(payload.to_string()),
         ),
         "artifact.get" => (
@@ -731,6 +763,48 @@ mod tests {
         assert_eq!(method, "GET");
         assert_eq!(path, "/api/v1/jobs/job-1/events?after=7");
         assert!(body.is_none());
+    }
+
+    #[test]
+    fn rag_and_job_operations_keep_the_typed_local_routes() {
+        let cases = [
+            (
+                "rag.settings.reranker.test",
+                json!({"reranker_model": "bge-reranker-v2"}),
+                "POST",
+                "/api/v1/settings/rag/reranker/test",
+            ),
+            (
+                "rag.index.rebuild",
+                json!({"idempotency_key": "rag-1"}),
+                "POST",
+                "/api/v1/rag/index/rebuild",
+            ),
+            (
+                "job.get",
+                json!({"job_id": "job-1"}),
+                "GET",
+                "/api/v1/jobs/job-1",
+            ),
+            (
+                "job.cancel",
+                json!({"job_id": "job-1"}),
+                "POST",
+                "/api/v1/jobs/job-1/cancel",
+            ),
+            (
+                "job.retry",
+                json!({"job_id": "job-1", "idempotency_key": "retry-1"}),
+                "POST",
+                "/api/v1/jobs/job-1/retry",
+            ),
+        ];
+        for (operation, payload, expected_method, expected_path) in cases {
+            let request = ProtocolRequest { operation: operation.into(), payload };
+            let (method, path, _) = route(&request).expect("RAG/job operation should be routable");
+            assert_eq!(method, expected_method, "{operation}");
+            assert_eq!(path, expected_path, "{operation}");
+        }
     }
 
     #[test]

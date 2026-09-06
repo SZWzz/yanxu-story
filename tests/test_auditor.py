@@ -1,9 +1,9 @@
 """Slice 4 测试: 连续性审查。"""
 import pytest
 
-from storyos import project_store as ps
-from storyos import story_index as si
-from storyos import auditor
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
+from storyos_legacy import auditor
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 import pytest
 
-from storyos_v1.ai.provider import FakeProvider, InvalidModelOutput, ModelRequest, OpenAICompatibleProvider, ProviderUnavailable, UnconfiguredProvider
+from storyos.ai.provider import FakeProvider, InvalidModelOutput, ModelRequest, OpenAICompatibleProvider, ProviderUnavailable, UnconfiguredProvider
 
 
 def test_provider_keeps_text_and_validates_json():
@@ -32,7 +32,7 @@ def test_openai_compatible_provider_parses_chat_response(monkeypatch):
         captured["timeout"] = timeout
         return Response()
 
-    monkeypatch.setattr("storyos_v1.ai.provider.urllib_request.urlopen", fake_urlopen)
+    monkeypatch.setattr("storyos.ai.provider.urllib_request.urlopen", fake_urlopen)
     result = OpenAICompatibleProvider(base_url="http://127.0.0.1:11434/v1", model="local", api_key="secret").generate(ModelRequest(prompt="回答", output_mode="json"))
 
     assert result.output == {"answer": "ok"}

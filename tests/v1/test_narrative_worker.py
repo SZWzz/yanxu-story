@@ -3,13 +3,13 @@
 import json
 from pathlib import Path
 
-from storyos_v1.ai.provider import FakeProvider, ModelRequest, ModelResult, UnconfiguredProvider
-from storyos_v1.ai.narrative_tasks import build_direction_request
-from storyos_v1.ai.narrative import get_generation_session
-from storyos_v1.api.http import api_request
-from storyos_v1.jobs.service import cancel_job, claim_job, create_job, get_job, list_events, retry_job
-from storyos_v1.jobs.worker import run_once
-from storyos_v1.storage.db import open_project
+from storyos.ai.provider import FakeProvider, ModelRequest, ModelResult, UnconfiguredProvider
+from storyos.ai.narrative_tasks import build_direction_request
+from storyos.ai.narrative import get_generation_session
+from storyos.api.http import api_request
+from storyos.jobs.service import cancel_job, claim_job, create_job, get_job, list_events, retry_job
+from storyos.jobs.worker import run_once
+from storyos.storage.db import open_project
 
 
 class UsageProvider:

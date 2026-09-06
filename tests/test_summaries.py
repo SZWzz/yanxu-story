@@ -5,9 +5,9 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 from server import make_handler
-from storyos import llm_client
-from storyos import project_store as ps
-from storyos import summaries
+from storyos_legacy import llm_client
+from storyos_legacy import project_store as ps
+from storyos_legacy import summaries
 
 
 def test_demo_summary_is_local_and_persisted(tmp_path, monkeypatch):

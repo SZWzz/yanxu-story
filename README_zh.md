@@ -45,7 +45,7 @@ source .venv/bin/activate
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install -e ".[dev]"
-python -m storyos_v1 --project ./dev-project --port 8766
+python -m storyos --project ./dev-project --port 8766
 ```
 
 完成前端构建后，打开 `http://127.0.0.1:8766`。运行时会提供编译后的工作台，并在同一本地来源下提供 V1 HTTP API。
@@ -120,9 +120,9 @@ Rust 测试和桌面打包依赖本机可用的 Cargo 与 Tauri 依赖。完整�
 ## 架构
 
 ```text
-storyos_v1/          V1 引擎、SQLite 存储、HTTP API、任务、Worker、AI 契约
+storyos/             当前引擎、SQLite 存储、HTTP API、任务、Worker、AI 契约
 frontend/            浏览器工作台和 Tauri 桌面外壳
-storyos/             Lite 兼容引擎和迁移基线
+storyos_legacy/      Lite 兼容引擎和迁移基线
 tests/               回归测试和验收覆盖
 scripts/              预览、验收和桌面构建辅助脚本
 docs/                产品设计、分发和实施记录
@@ -130,10 +130,10 @@ docs/                产品设计、分发和实施记录
 
 主要边界保持清晰：
 
-- `storyos_v1/storage` 负责项目隔离的 SQLite 状态和事务；
-- `storyos_v1/api` 定义与传输方式无关的 V1 请求边界；
-- `storyos_v1/jobs` 持久化任务、租约、事件、取消、重试和未知结果；
-- `storyos_v1/ai` 定义与 Provider 无关的请求、类型化叙事任务和校验；
+- `storyos/storage` 负责项目隔离的 SQLite 状态和事务；
+- `storyos/api` 定义与传输方式无关的请求边界；
+- `storyos/jobs` 持久化任务、租约、事件、取消、重试和未知结果；
+- `storyos/ai` 定义与 Provider 无关的请求、类型化叙事任务和校验；
 - `frontend` 呈现由作者掌控的审阅和提交流程。
 
 所有操作都按 `project_id` 隔离。Provider 密钥不会写入项目数据库或备份，AI 操作也不能静默修改正典。

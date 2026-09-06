@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def test_setup_is_persisted_and_materializes_initial_canon(tmp_path: Path):

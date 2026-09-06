@@ -49,11 +49,42 @@ test("provider and stale states remain visible in plain language", () => {
   assert.equal(narrativeStatusLabel("outcome_unknown"), "需要人工确认");
 });
 
+test("RAG settings expose local-first privacy controls and a separate connection test", async () => {
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(html, /id="settings-rag-enabled"/);
+  assert.match(html, /id="settings-rag-mode"/);
+  assert.match(html, /id="settings-rag-index-status"/);
+  assert.match(html, /id="btn-rebuild-rag-index"/);
+  assert.match(html, /id="btn-test-rag-reranker"/);
+  assert.match(html, /id="btn-cancel-rag-index"/);
+  assert.match(html, /id="btn-retry-rag-index"/);
+  assert.match(html, /自动 · 本地优先/);
+  assert.match(html, /不会自行上传正文/);
+  assert.match(html, /API Key.*项目数据库/);
+  assert.match(app, /api\("\/api\/settings\/rag"\)/);
+  assert.match(app, /post\("\/api\/settings\/rag\/test"/);
+  assert.match(app, /post\("\/api\/settings\/rag\/reranker\/test"/);
+  assert.match(app, /post\("\/api\/rag\/index\/rebuild"/);
+  assert.match(app, /storyos:rag-rebuild-job/);
+  assert.match(app, /api\/narrative\/jobs\/.*\/cancel/);
+  assert.match(app, /api\/narrative\/jobs\/.*\/retry/);
+  assert.match(app, /function clearSavedRagKey\(/);
+});
+
 test("DemoAdapter accepts the same narrative payload shape as HostAdapter", async () => {
   const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
   assert.match(app, /async generateOutline\(sessionId, payload = \{\}\) \{\s*const decisionId = payload\.decision_id;/);
   assert.match(app, /async generateDraft\(sessionId, payload = \{\}\) \{\s*const outlineId = payload\.draft_run_id;/);
   assert.match(app, /async generateAudit\(sessionId, payload = \{\}\) \{\s*const draftId = payload\.draft_run_id;/);
+});
+
+test("HostAdapter supplies durable idempotency keys for narrative jobs", async () => {
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(app, /narrative-directions-\$\{sessionId\}/);
+  assert.match(app, /narrative-outline-\$\{sessionId\}/);
+  assert.match(app, /narrative-draft-\$\{sessionId\}/);
+  assert.match(app, /narrative-audit-\$\{sessionId\}/);
 });
 
 test("draft review stays read-only and guards acceptance", async () => {

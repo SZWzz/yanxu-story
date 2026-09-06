@@ -57,7 +57,13 @@ class DemoAdapter {
     this.narrativeJobs = new Map();
     this.narrativeJobSequence = 0;
     this.snapshots = [];
-    this.settings = { base_url: "", model: "", has_api_key: false, api_key_hint: "" };
+    this.settings = { base_url: "", model: "", has_api_key: false, api_key_hint: "", storage_scope: "project", secret_storage: "process-memory", model_status: "unconfigured" };
+    this.ragSettings = {
+      enabled: true, mode: "auto", profile: "local-lite", model: "Qwen3-Embedding-0.6B",
+      dimensions: 1024, base_url: "", model_path: "", reranker_model: "",
+      has_api_key: false, api_key_hint: "", rag_status: "local_first_unverified", storage_scope: "project", secret_storage: "process-memory",
+    };
+    this.ragIndex = { active: null, indexes: [] };
   }
   chapter(id) { return this.chapters.find((item) => item.id === id); }
   chapterView(chapter) { return { ...chapter, current_revision_id: chapter.revision }; }
@@ -183,18 +189,48 @@ class DemoAdapter {
     if (method === "GET" && url.pathname === "/api/chapter") { const chapter = this.chapter(url.searchParams.get("id")); if (!chapter) throw jsonError("not_found", "章节不存在"); return this.chapterView(chapter); }
     if (method === "GET" && url.pathname === "/api/summary") return this.summary(url.searchParams.get("id"));
     if (method === "GET" && url.pathname === "/api/settings") return { ...this.settings, demo_mode: true };
+    if (method === "GET" && url.pathname === "/api/settings/rag") return { ...this.ragSettings, demo_mode: true };
+    if (method === "GET" && url.pathname === "/api/rag/index") return { index: { ...this.ragIndex, demo_mode: true } };
     if (method === "GET" && url.pathname === "/api/health") return { ok: true, chapter_count: this.chapters.length, checks: [{ ok: true, label: "工作区", detail: "演示工作区已就绪" }, { ok: true, label: "章节索引", detail: `${this.chapters.length} 个章节可编辑` }] };
     if (method === "GET" && url.pathname === "/api/graph") return this.graph();
     if (method === "GET" && url.pathname === "/api/threads") return { threads: this.threads };
+    if (method === "GET" && url.pathname === "/api/proposals") return { proposals: [] };
     if (method === "GET" && url.pathname === "/api/search") { const q = url.searchParams.get("q") || ""; const hits = this.chapters.flatMap((c) => c.body.includes(q) || c.title.includes(q) ? [{ source: c.id, score: 1, snippet: c.body.slice(0, 100) }] : []); return { hits }; }
     if (method === "GET" && url.pathname === "/api/cards") return { cards: this.cards.filter((c) => c.chapter_id === url.searchParams.get("chapter")) };
     if (method === "GET" && url.pathname === "/api/snapshots") return { snapshots: this.snapshots };
+    if (method === "GET" && url.pathname === "/api/snapshot-diff") return { restore_scope: "demo", chapters: [], state_changes: [] };
     if (method === "POST" && url.pathname === "/api/setup") { this.setup = { ...this.setup, ...body, draft: body.draft || this.setup.draft, needs_onboarding: false }; this.project.title = body.project_title || this.project.title; return { setup: this.setup }; }
     if (method === "POST" && url.pathname === "/api/chapter/new") { const id = `ch-${String(this.chapters.length + 1).padStart(3, "0")}`; const chapter = { id, title: body.title || `第 ${this.chapters.length + 1} 章`, pov: body.pov || "", status: "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: "", revision: `demo-rev-${Date.now()}` }; this.chapters.push(chapter); this.project.workspace_revision += 1; return this.chapterView(chapter); }
     if (method === "POST" && url.pathname === "/api/chapter/save") { const chapter = this.chapter(body.id); if (!chapter) throw jsonError("not_found", "章节不存在"); Object.assign(chapter, { title: body.title || chapter.title, pov: body.pov || "", status: body.status || "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: body.body || "", revision: `demo-rev-${Date.now()}` }); this.project.workspace_revision += 1; return this.chapterView(chapter); }
     if (method === "POST" && url.pathname === "/api/summary") return this.summary(body.chapter_id);
     if (method === "POST" && url.pathname === "/api/settings") { this.settings = { ...this.settings, base_url: body.base_url || "", model: body.model || "", has_api_key: Boolean(body.api_key) && !body.clear_api_key, api_key_hint: body.api_key ? "••••" : this.settings.api_key_hint }; return { ...this.settings, demo_mode: true }; }
     if (method === "POST" && url.pathname === "/api/settings/test") return { ok: true, message: "演示连接可用", model: body.model || "未配置" };
+    if (method === "POST" && url.pathname === "/api/settings/rag") {
+      this.ragSettings = {
+        ...this.ragSettings,
+        ...body,
+        enabled: body.enabled !== undefined ? Boolean(body.enabled) : this.ragSettings.enabled,
+        dimensions: Number(body.dimensions || this.ragSettings.dimensions),
+        has_api_key: Boolean(body.api_key) && !body.clear_api_key ? true : (body.clear_api_key ? false : this.ragSettings.has_api_key),
+        api_key_hint: body.api_key ? "••••" : (body.clear_api_key ? "" : this.ragSettings.api_key_hint),
+        rag_status: body.enabled === false ? "disabled" : (body.mode === "cloud" ? "cloud_unverified" : "local_first_unverified"),
+      };
+      delete this.ragSettings.api_key;
+      delete this.ragSettings.clear_api_key;
+      return { ...this.ragSettings, demo_mode: true };
+    }
+    if (method === "POST" && url.pathname === "/api/settings/rag/test") return { ok: true, message: "演示向量连接可用", provider: "demo", model: body.model || this.ragSettings.model, dimensions: Number(body.dimensions || this.ragSettings.dimensions) };
+    if (method === "POST" && url.pathname === "/api/settings/rag/reranker/test") return { ok: true, message: "演示 Reranker 可用", provider: "demo", model: body.reranker_model || this.ragSettings.reranker_model || "demo-reranker" };
+    if (method === "POST" && url.pathname === "/api/rag/index/rebuild") {
+      const active = {
+        index_generation: `demo-rag-${Date.now()}`, provider: "demo", model: body.model || this.ragSettings.model,
+        dimensions: Number(body.dimensions || this.ragSettings.dimensions), normalization: "none",
+        content_sha256: "demo-content", model_revision: "demo", chunker_version: body.chunker_version || "v1",
+        status: "ready", activated: true, stale: false, chunk_count: this.chapters.length,
+      };
+      this.ragIndex = { active, indexes: [active] };
+      return { index: { ...this.ragIndex, demo_mode: true } };
+    }
     if (method === "POST" && url.pathname === "/api/graph/ask") return { ok: true, answer: "演示关系：沈遥怀疑顾宁；迟到的信指向十年前的失踪案。" };
     if (method === "POST" && url.pathname === "/api/canon/entity") { const entity = { id: `e-${Date.now()}`, name: body.name, type: body.type || "character", definition: body.definition || "" }; this.entities.push(entity); return entity; }
     if (method === "POST" && url.pathname === "/api/canon/relation") { const relation = { id: `r-${Date.now()}`, from: body.from, to: body.to, type: body.type || "相关", source_ref: body.source_ref || "", evidence_count: 1 }; this.relations.push(relation); return relation; }
@@ -203,11 +239,13 @@ class DemoAdapter {
     if (method === "POST" && url.pathname === "/api/cards") { this.cards = ["观察", "升级", "反转"].map((axis, index) => ({ id: `card-${Date.now()}-${index}`, chapter_id: body.chapter_id, title: `候选 ${index + 1}`, variation_axis: axis, plot: ["沈遥先观察信封上的潮痕。", "顾宁提出一个交换条件。", "信的日期被证实是伪造的。"][index], consequences: ["线索推进"], risks: ["需要后续回收"], status: "candidate", demo: true })); return { cards: this.cards, demo: true }; }
     if (method === "POST" && url.pathname === "/api/cards/action") { const card = this.cards.find((c) => c.id === body.card_id); if (card) card.status = body.action; return { ok: true }; }
     if (method === "POST" && url.pathname === "/api/draft") return { draft: "她没有拆信，只把信封翻到背面，确认那枚已经停用的邮戳。", demo: true };
-    if (method === "POST" && url.pathname === "/api/audit") return { id: `audit-${Date.now()}`, findings: [{ rule_key: "demo.source", severity: "warning", message: "“迟到的信”尚未绑定正典来源。", source_span: "迟到的信", suggestion: "确认信件的来源章节。" }], suppressed: 0, demo: true };
+    if (method === "POST" && url.pathname === "/api/audit") return { id: `audit-${Date.now()}`, findings: [{ rule_key: "demo.source", severity: "warning", message: "“迟到的信”尚未绑定正典来源。", source_span: "迟到的信", suggestion: "确认信件的来源章节。" }], suppressed: 0, demo: true, pending: true, status: "unverified" };
     if (method === "POST" && url.pathname === "/api/audit/dismiss") return { ok: true };
     if (method === "POST" && url.pathname === "/api/commit") { const snapshot = { id: `snapshot-${Date.now()}`, chapter_id: body.chapter_id, created_at: new Date().toISOString() }; this.snapshots.push(snapshot); return { id: snapshot.id, files: 1, promoted_facts: 0 }; }
     if (method === "POST" && url.pathname === "/api/rollback") return { rolled_back_to: body.snapshot_id, snapshots_kept: this.snapshots.length };
     if (method === "POST" && url.pathname === "/api/export") return { files: this.chapters.length, path: "演示模式：未写入磁盘" };
+    if (method === "POST" && url.pathname === "/api/backup") return { files: 0, path: "演示模式：未写入磁盘", demo: true };
+    if (method === "POST" && url.pathname === "/api/backup/restore") return { target_name: body.target_name, recovery_jobs: 0, demo: true };
     throw jsonError("not_found", `演示适配器未实现 ${method} ${url.pathname}`);
   }
 }
@@ -289,6 +327,7 @@ function desktopOperation(path, options = {}) {
   if (parsed.pathname === "/api/search" && method === "GET") return ["search", Object.fromEntries(parsed.searchParams.entries())];
   if (parsed.pathname === "/api/graph" && method === "GET") return ["graph", Object.fromEntries(parsed.searchParams.entries())];
   if (parsed.pathname === "/api/threads" && method === "GET") return ["threads.list", {}];
+  if (parsed.pathname === "/api/proposals" && method === "GET") return ["proposals.list", {}];
   if (parsed.pathname === "/api/cards" && method === "GET") return ["candidates.list", { chapter_id: parsed.searchParams.get("chapter") }];
   if (parsed.pathname === "/api/cards/action" && method === "POST") {
     if (payload.action === "accepted") return ["candidate.apply", {
@@ -305,8 +344,18 @@ function desktopOperation(path, options = {}) {
   if (parsed.pathname === "/api/settings" && method === "GET") return ["settings.get", {}];
   if (parsed.pathname === "/api/settings" && method === "POST") return ["settings.update", payload];
   if (parsed.pathname === "/api/settings/test" && method === "POST") return ["settings.test", payload];
+  if (parsed.pathname === "/api/settings/rag" && method === "GET") return ["rag.settings.get", {}];
+  if (parsed.pathname === "/api/settings/rag" && method === "POST") return ["rag.settings.update", payload];
+  if (parsed.pathname === "/api/settings/rag/test" && method === "POST") return ["rag.settings.test", payload];
+  if (parsed.pathname === "/api/settings/rag/reranker/test" && method === "POST") return ["rag.settings.reranker.test", payload];
+  if (parsed.pathname === "/api/rag/index" && method === "GET") return ["rag.index.status", {}];
+  if (parsed.pathname === "/api/rag/index/rebuild" && method === "POST") return ["rag.index.rebuild", payload];
   if (parsed.pathname === "/api/audit" && method === "POST") return ["audit.create", payload];
+  if (parsed.pathname === "/api/audit/dismiss" && method === "POST") return ["finding.waive", payload];
   if (parsed.pathname === "/api/snapshots" && method === "GET") return ["versions.list", {}];
+  if (parsed.pathname === "/api/snapshot-diff" && method === "GET") return ["version.diff", { version_id: parsed.searchParams.get("id") }];
+  if (parsed.pathname === "/api/backup" && method === "POST") return ["backup.create", {}];
+  if (parsed.pathname === "/api/backup/restore" && method === "POST") return ["backup.restore", payload];
   if (parsed.pathname === "/api/commit" && method === "POST") return ["commit.create", payload];
   if (parsed.pathname === "/api/rollback" && method === "POST") return ["version.restore", { ...payload, version_id: payload.snapshot_id }];
   if (parsed.pathname === "/api/export" && method === "POST") return ["export.create", { kind: "manuscript", format: "markdown" }];
@@ -326,6 +375,8 @@ async function desktopRequest(path, options = {}) {
     }
     if (path === "/api/summary" && method === "POST") return { chapter_id: JSON.parse(options.body || "{}").chapter_id, summary: "摘要将在任务完成后更新。", key_events: [], open_threads: [], demo: false };
     if (path === "/api/settings" || path === "/api/settings/test") return path.endsWith("test") ? { ok: true, message: "引擎已连接", model: "" } : { base_url: "", model: "", has_api_key: false, demo_mode: false };
+    if (path === "/api/settings/rag" || path === "/api/settings/rag/test" || path === "/api/settings/rag/reranker/test") return path.endsWith("/reranker/test") ? { ok: true, message: "引擎已连接", model: "", provider: "", dimensions: 0 } : path.endsWith("/test") ? { ok: true, message: "引擎已连接", model: "", dimensions: 1024 } : { enabled: true, mode: "auto", profile: "local-lite", model: "Qwen3-Embedding-0.6B", dimensions: 1024, base_url: "", model_path: "", reranker_model: "", has_api_key: false, demo_mode: false };
+    if (path === "/api/rag/index" || path === "/api/rag/index/rebuild") return { index: { active: null, indexes: [] } };
     if (path === "/api/cards" && method === "GET") return { cards: [] };
     if (path === "/api/cards" && method === "POST") return { cards: [], status: "provider_unavailable" };
     if (path === "/api/graph/ask" && method === "POST") return { ok: false, status: "provider_unavailable", answer: "Model provider is not configured." };
@@ -352,11 +403,14 @@ async function desktopRequest(path, options = {}) {
   if (path === "/api/imports/preview" || path.startsWith("/api/imports/")) return result;
   if (path === "/api/audit") {
     const audit = result.audit || {};
-    return { id: audit.id, findings: audit.report?.findings || [], suppressed: 0, pending: audit.report?.mode === "manual_record" };
+    return { id: audit.id, findings: audit.report?.findings || [], proposals: audit.report?.proposals || [], suppressed: 0, pending: audit.report?.status !== "completed", status: audit.status, context_fingerprint: audit.report?.context_fingerprint, selected_proposal_ids: audit.report?.selected_proposal_ids || [] };
   }
+  if (path === "/api/proposals") return result;
+  if (path === "/api/audit/dismiss") return result;
   if (path === "/api/snapshots") {
     return { snapshots: (result.commits || []).map((item) => ({ id: item.id, chapter_id: item.commit?.chapter_id || "" })) };
   }
+  if (path.startsWith("/api/snapshot-diff")) return result;
   if (path === "/api/commit") {
     const commit = result.commit || {};
     return { ...commit, id: commit.id, files: 1, promoted_facts: (commit.selected_proposal_ids || []).length };
@@ -366,7 +420,10 @@ async function desktopRequest(path, options = {}) {
     return { rolled_back_to: commit.restored_from || commit.target_commit_id || "", snapshots_kept: 1, commit_id: commit.id };
   }
   if (path === "/api/export") return { files: 1, path: result.artifact?.id || "artifact", artifact_id: result.artifact?.id || null };
-  if (path === "/api/settings" || path === "/api/settings/test") return result.settings ? { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) } : result;
+  if (path === "/api/backup") return { ...result.artifact, artifact_id: result.artifact?.id || null, files: 1 };
+  if (path === "/api/backup/restore") return result.restore || result;
+  if (path === "/api/settings" || path === "/api/settings/test" || path === "/api/settings/rag" || path === "/api/settings/rag/test" || path === "/api/settings/rag/reranker/test") return result.settings ? { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) } : result;
+  if (path === "/api/rag/index" || path === "/api/rag/index/rebuild") return result.index ? { index: { ...result.index, demo_mode: Boolean(result.index.demo_mode) } } : result;
   return result;
 }
 
@@ -478,15 +535,21 @@ class HostAdapter {
       const result = await requestV1("/api/v1/audits", "POST", {
         chapter_revision_id: payload.chapter_revision_id,
         selected_proposal_ids: payload.selected_proposal_ids || [],
-        report: payload.report || { findings: [], mode: "manual_record" },
+        run_rules: payload.run_rules === true,
+        report: payload.run_rules === true ? undefined : (payload.report || { findings: [], mode: "manual_record" }),
       });
       const audit = result.audit || {};
-      return { id: audit.id, findings: audit.report?.findings || [], suppressed: 0, pending: audit.report?.mode === "manual_record" };
+      return { id: audit.id, findings: audit.report?.findings || [], proposals: audit.report?.proposals || [], suppressed: 0, pending: audit.report?.status !== "completed", status: audit.status, context_fingerprint: audit.report?.context_fingerprint, selected_proposal_ids: audit.report?.selected_proposal_ids || [] };
     }
+    if (parsed.pathname === "/api/proposals" && method === "GET") return requestV1("/api/v1/proposals");
+    if (parsed.pathname === "/api/audit/dismiss" && method === "POST") return requestV1(`/api/v1/findings/${encodeURIComponent(payload.finding_id)}/waivers`, "POST", { scope: payload.scope === "project" ? "project" : "chapter", reason: payload.reason || "作者确认" });
     if (parsed.pathname === "/api/snapshots" && method === "GET") {
       const result = await requestV1("/api/v1/versions");
       return { snapshots: (result.commits || []).map((item) => ({ id: item.id, chapter_id: item.commit?.chapter_id || "" })) };
     }
+    if (parsed.pathname === "/api/snapshot-diff" && method === "GET") return requestV1(`/api/v1/versions/${encodeURIComponent(parsed.searchParams.get("id") || "")}/diff`);
+    if (parsed.pathname === "/api/backup" && method === "POST") { const result = await requestV1("/api/v1/exports", "POST", { kind: "backup" }); return { ...result.artifact, artifact_id: result.artifact?.id || null, files: 1 }; }
+    if (parsed.pathname === "/api/backup/restore" && method === "POST") { const result = await requestV1("/api/v1/backups/restore", "POST", payload); return result.restore || result; }
     if (parsed.pathname === "/api/commit" && method === "POST") {
       const result = await requestV1("/api/v1/commits", "POST", payload);
       const commit = result.commit || {};
@@ -509,6 +572,12 @@ class HostAdapter {
     if (parsed.pathname === "/api/settings" && method === "GET") { const result = await requestV1("/api/v1/settings/model"); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
     if (parsed.pathname === "/api/settings" && method === "POST") { const result = await requestV1("/api/v1/settings/model", "PUT", payload); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
     if (parsed.pathname === "/api/settings/test" && method === "POST") return requestV1("/api/v1/settings/model/test", "POST", payload);
+    if (parsed.pathname === "/api/settings/rag" && method === "GET") { const result = await requestV1("/api/v1/settings/rag"); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
+    if (parsed.pathname === "/api/settings/rag" && method === "POST") { const result = await requestV1("/api/v1/settings/rag", "PUT", payload); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
+    if (parsed.pathname === "/api/settings/rag/test" && method === "POST") return requestV1("/api/v1/settings/rag/test", "POST", payload);
+    if (parsed.pathname === "/api/settings/rag/reranker/test" && method === "POST") return requestV1("/api/v1/settings/rag/reranker/test", "POST", payload);
+    if (parsed.pathname === "/api/rag/index" && method === "GET") return requestV1("/api/v1/rag/index");
+    if (parsed.pathname === "/api/rag/index/rebuild" && method === "POST") return requestV1("/api/v1/rag/index/rebuild", "POST", payload);
     if (parsed.pathname === "/api/health" && method === "GET") return requestV1("/api/v1/health");
     if (parsed.pathname === "/api/cards" && method === "GET") return { cards: [] };
     throw jsonError("unsupported_legacy_route", `当前引擎暂未兼容 ${parsed.pathname}`);
@@ -548,11 +617,11 @@ class HostAdapter {
   async setCardLock(cardSetId, cardId, locked) { return (await this._narrative(`/api/narrative/card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(cardId)}/lock`, "POST", { locked })).card_set; }
   async createNarrativeSession(payload) { return (await this._narrative("/api/narrative/sessions", "POST", payload)).session; }
   async getNarrativeSession(sessionId) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}`)).session; }
-  async generateDirections(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/directions`, "POST", payload)).job; }
+  async generateDirections(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/directions`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-directions-${sessionId}` })).job; }
   async chooseDirection(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/decision`, "POST", payload)).decision; }
-  async generateOutline(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/outline`, "POST", payload)).job; }
-  async generateDraft(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/draft`, "POST", payload)).job; }
-  async generateAudit(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/audit`, "POST", payload)).job; }
+  async generateOutline(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/outline`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-outline-${sessionId}` })).job; }
+  async generateDraft(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/draft`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-draft-${sessionId}` })).job; }
+  async generateAudit(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/audit`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-audit-${sessionId}` })).job; }
   async getNarrativeJob(jobId) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}`)).job; }
   async cancelNarrativeJob(jobId) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}/cancel`, "POST", {})).job; }
   async retryNarrativeJob(jobId, idempotencyKey) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}/retry`, "POST", { idempotency_key: idempotencyKey })).job; }
@@ -563,9 +632,15 @@ const host = DEMO ? new DemoAdapter() : new HostAdapter();
 
 let currentChapterId = null;
 let currentChapterRevisionId = null;
+let currentAudit = null;
 let entityNames = new Set();
 let settingsClearKey = false;
 let currentSettings = null;
+let ragSettingsClearKey = false;
+let currentRagSettings = null;
+let ragRebuildJobId = null;
+let ragRebuildRetryJobId = null;
+let ragRebuildPollToken = 0;
 let autosaveTimer = null;
 let navigationToken = 0;
 let setupTemplates = [];
@@ -584,6 +659,8 @@ let workspaceReturnFocus = null;
 const WORKSPACE_UI_STORAGE_KEY = "storyos:workspace-ui";
 let inspectorSectionState = createInspectorSectionState();
 const INSPECTOR_SECTIONS_STORAGE_KEY = "storyos:inspector-sections";
+const RAG_REBUILD_JOB_STORAGE_KEY = "storyos:rag-rebuild-job";
+const RAG_REBUILD_RETRY_STORAGE_KEY = "storyos:rag-rebuild-retry-job";
 
 const SETUP_STEPS = [
   { title: "故事种子", description: "先说清楚这是什么故事" },
@@ -773,9 +850,11 @@ function chapterSnapshot() {
 
 const editorSession = createEditorSession({
   persist: async (snapshot) => {
+    const previousRevision = currentChapterRevisionId;
     const result = await post("/api/chapter/save", snapshot);
     if (snapshot.id === currentChapterId) {
       currentChapterRevisionId = result?.id || result?.current_revision_id || result?.revision?.id || currentChapterRevisionId;
+      if (currentAudit && currentAudit.revisionId === previousRevision && currentChapterRevisionId !== previousRevision) currentAudit = null;
     }
     return result;
   },
@@ -1222,6 +1301,7 @@ async function openChapter(id) {
     setStatus("保存后又有新修改，已停留在当前章节");
     return false;
   }
+  if (currentChapterId !== ch.id) currentAudit = null;
   currentChapterId = ch.id;
   currentChapterRevisionId = ch.current_revision_id || ch.revision || null;
   $("#f-title").value = ch.title;
@@ -1252,6 +1332,7 @@ async function openChapter(id) {
     li.classList.toggle("active", li.dataset.id === id));
   loadCards().catch(() => {});
   restoreNarrativeDirector(ch).catch((error) => setStatus("叙事会话恢复失败: " + error.message));
+  loadAuditProposals(currentChapterRevisionId).catch(() => {});
   refreshGraph().catch(() => {});
   return true;
 }
@@ -1374,6 +1455,7 @@ function renderSettings(data) {
   settingsClearKey = false;
   currentSettings = { ...data };
   renderSettingsMode();
+  renderSettingsStorage(data, currentRagSettings);
   $("#settings-key-status").textContent = data.has_api_key
     ? `已保存 Key：${data.api_key_hint} · 留空可保持不变`
     : "当前未配置 Key。";
@@ -1398,15 +1480,226 @@ function renderSettingsMode() {
   $("#settings-mode").className = `settings-state${configured && !data.demo_mode ? " ready" : ""}`;
 }
 
+function renderRagSettings(data) {
+  $("#settings-rag-enabled").checked = data.enabled !== false;
+  $("#settings-rag-mode").value = data.mode || "auto";
+  $("#settings-rag-profile").value = data.profile || "local-lite";
+  $("#settings-rag-model").value = data.model || "";
+  $("#settings-rag-dimensions").value = data.dimensions || 1024;
+  $("#settings-rag-base-url").value = data.base_url || "";
+  $("#settings-rag-model-path").value = data.model_path || "";
+  $("#settings-rag-reranker").value = data.reranker_model || "";
+  $("#settings-rag-api-key").value = "";
+  ragSettingsClearKey = false;
+  currentRagSettings = { ...data };
+  renderRagSettingsMode();
+  renderSettingsStorage(currentSettings, currentRagSettings);
+  $("#settings-rag-key-status").textContent = data.has_api_key
+    ? `已保存 Key：${data.api_key_hint} · 留空可保持不变`
+    : "当前未配置 Key。";
+}
+
+function renderSettingsStorage(modelData = {}, ragData = {}) {
+  modelData = modelData || {};
+  ragData = ragData || {};
+  const modelScope = modelData.storage_scope === "project" ? "项目" : "当前进程";
+  const ragScope = ragData.storage_scope === "project" ? "项目" : "当前进程";
+  const modelSecret = modelData.secret_storage || "process-memory";
+  const ragSecret = ragData.secret_storage || "process-memory";
+  const durable = modelSecret !== "process-memory" && ragSecret !== "process-memory";
+  $("#settings-storage-summary").textContent = `非敏感模型与 RAG 设置分别保存到${modelScope}；API Key 使用本机安全存储。`;
+  $("#settings-storage-detail").textContent = durable
+    ? `模型 Key：${modelSecret} · RAG Key：${ragSecret}。Key 不会进入正典快照、导出 ZIP 或项目数据库。`
+    : `模型 Key：${modelSecret} · RAG Key：${ragSecret}。当前至少一个密钥库不可用，相关 Key 仅保留在当前进程；不会进入正典快照、导出 ZIP 或项目数据库。`;
+}
+
+function renderRagSettingsMode() {
+  const data = currentRagSettings || {};
+  const mode = data.mode === "cloud" ? "云端" : data.mode === "local" ? "本地" : "自动 · 本地优先";
+  const status = data.demo_mode
+    ? "演示模式"
+    : data.rag_status === "available"
+      ? `${mode} · 连接可用`
+      : data.rag_status === "failed"
+        ? `${mode} · 连接失败`
+        : data.rag_status === "disabled"
+          ? "已关闭"
+          : data.rag_status === "cloud_unverified"
+            ? "云端 · 未测试"
+            : data.rag_status === "unconfigured"
+              ? "云端 · 未配置"
+              : `${mode} · 未测试`;
+  $("#settings-rag-mode-status").textContent = status;
+  $("#settings-rag-mode-status").className = `settings-state${data.rag_status === "available" && !data.demo_mode ? " ready" : ""}`;
+}
+
+function renderRagIndexStatus(data) {
+  const active = data?.index?.active;
+  const building = data?.index?.building;
+  const status = $("#settings-rag-index-status");
+  if (building && active) {
+    status.textContent = `重建中 · 当前 ${active.chunk_count} 个片段可用`;
+    status.className = "settings-rag-index-status building";
+    return;
+  }
+  if (building) {
+    status.textContent = `正在重建 · 已处理 ${building.chunk_count} 个片段`;
+    status.className = "settings-rag-index-status building";
+    return;
+  }
+  if (!active) {
+    status.textContent = "尚未建立，当前使用确定性检索";
+    status.className = "settings-rag-index-status";
+    return;
+  }
+  if (active.stale) {
+    status.textContent = `需要重建 · ${active.chunk_count} 个片段 · 内容已变化`;
+    status.className = "settings-rag-index-status stale";
+    return;
+  }
+  status.textContent = `${active.chunk_count} 个片段 · ${active.model} · 已就绪`;
+  status.className = "settings-rag-index-status ready";
+}
+
+function loadRagRebuildJobId() {
+  try {
+    return globalThis.localStorage?.getItem(RAG_REBUILD_JOB_STORAGE_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function persistRagRebuildJobId(jobId) {
+  ragRebuildJobId = jobId || null;
+  try {
+    if (ragRebuildJobId) globalThis.localStorage?.setItem(RAG_REBUILD_JOB_STORAGE_KEY, ragRebuildJobId);
+    else globalThis.localStorage?.removeItem(RAG_REBUILD_JOB_STORAGE_KEY);
+  } catch (_) {
+    // Recovery is best effort; the current page still tracks the live job.
+  }
+  renderRagRebuildControls();
+}
+
+function persistRagRebuildRetryJobId(jobId) {
+  ragRebuildRetryJobId = jobId || null;
+  try {
+    if (ragRebuildRetryJobId) globalThis.localStorage?.setItem(RAG_REBUILD_RETRY_STORAGE_KEY, ragRebuildRetryJobId);
+    else globalThis.localStorage?.removeItem(RAG_REBUILD_RETRY_STORAGE_KEY);
+  } catch (_) {
+    // Recovery is best effort; the current page still tracks the retry action.
+  }
+  renderRagRebuildControls();
+}
+
+function renderRagRebuildControls() {
+  const rebuild = $("#btn-rebuild-rag-index");
+  const cancel = $("#btn-cancel-rag-index");
+  const retry = $("#btn-retry-rag-index");
+  if (!rebuild || !cancel || !retry) return;
+  const running = Boolean(ragRebuildJobId);
+  rebuild.disabled = running;
+  rebuild.textContent = running ? "重建中" : "重建索引";
+  cancel.classList.toggle("hidden", !running);
+  cancel.disabled = false;
+  retry.classList.toggle("hidden", running || !ragRebuildRetryJobId);
+  retry.disabled = false;
+}
+
+function renderRagRebuildProgress(progress) {
+  const completed = Number(progress?.completed);
+  const total = Number(progress?.total);
+  if (!Number.isFinite(completed) || !Number.isFinite(total)) return;
+  const status = $("#settings-rag-index-status");
+  if (!status) return;
+  status.textContent = `重建中 · 已处理 ${completed}/${total} 个片段`;
+  status.className = "settings-rag-index-status building";
+}
+
+async function watchRagRebuild(jobId) {
+  const pollToken = ++ragRebuildPollToken;
+  let job = null;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (attempt) await new Promise((resolve) => setTimeout(resolve, 250));
+    const jobResponse = await api(`/api/narrative/jobs/${encodeURIComponent(jobId)}`);
+    job = jobResponse.job || jobResponse;
+    if (pollToken !== ragRebuildPollToken) return job;
+    if (job?.status === "running" || job?.status === "queued") {
+      try {
+        const events = await api(`/api/narrative/jobs/${encodeURIComponent(jobId)}/events?after=0`);
+        const progress = [...(events.events || [])].reverse().find((event) => event.event_type === "progress")?.payload;
+        renderRagRebuildProgress(progress);
+      } catch (_) {
+        // A status poll remains enough to recover the task if event replay is unavailable.
+      }
+      continue;
+    }
+    break;
+  }
+  if (pollToken !== ragRebuildPollToken) return job;
+  if (!job || !["succeeded", "failed", "canceled", "outcome_unknown"].includes(job.status)) {
+    throw new Error("索引重建仍在运行；刷新设置页可继续恢复任务。");
+  }
+  persistRagRebuildJobId(null);
+  if (job.status === "succeeded") {
+    persistRagRebuildRetryJobId(null);
+    renderRagIndexStatus(await api("/api/rag/index"));
+    setSettingsFeedback("本书向量索引已重建。", "success");
+  } else if (job.status === "canceled") {
+    persistRagRebuildRetryJobId(job.id);
+    renderRagIndexStatus(await api("/api/rag/index"));
+    setSettingsFeedback("索引重建已取消，当前索引未被替换。", "warning");
+  } else {
+    persistRagRebuildRetryJobId(job.id);
+    const message = job.error?.message || `索引重建任务${job.status === "outcome_unknown" ? "结果未知，请人工确认" : "失败"}`;
+    setSettingsFeedback(`索引重建失败：${message}`, "error");
+  }
+  return job;
+}
+
+async function recoverRagRebuildJob() {
+  if (DEMO) return;
+  const storedJobId = loadRagRebuildJobId();
+  ragRebuildRetryJobId = (() => {
+    try { return globalThis.localStorage?.getItem(RAG_REBUILD_RETRY_STORAGE_KEY) || null; } catch (_) { return null; }
+  })();
+  renderRagRebuildControls();
+  if (!storedJobId) return;
+  ragRebuildJobId = storedJobId;
+  renderRagRebuildControls();
+  setSettingsFeedback("正在恢复上次未完成的索引重建任务…");
+  try {
+    const response = await api(`/api/narrative/jobs/${encodeURIComponent(storedJobId)}`);
+    const existingJob = response.job || response;
+    if (existingJob.task && existingJob.task !== "rag.index.rebuild") {
+      persistRagRebuildJobId(null);
+      setSettingsFeedback("已清理过期的索引任务记录。", "warning");
+      return;
+    }
+    await watchRagRebuild(storedJobId);
+  } catch (error) {
+    if (error.code === "not_found") {
+      persistRagRebuildJobId(null);
+      setSettingsFeedback("上次索引任务已不存在，当前索引状态保持不变。", "warning");
+    } else {
+      setSettingsFeedback(`索引重建任务仍在后台运行：${error.message}`, "warning");
+    }
+  } finally {
+    renderRagRebuildControls();
+  }
+}
+
 async function openSettings() {
-  const data = await api("/api/settings");
+  const [data, ragData, ragIndex] = await Promise.all([api("/api/settings"), api("/api/settings/rag"), api("/api/rag/index")]);
   renderSettings(data);
+  renderRagSettings(ragData);
+  renderRagIndexStatus(ragIndex);
   $("#layout").classList.add("hidden");
   $("#onboarding-view").classList.add("hidden");
   $("#settings-view").classList.remove("hidden");
   $("#btn-settings").setAttribute("aria-expanded", "true");
   $("#settings-base-url").focus();
   checkHealth().catch((error) => renderHealthError(error));
+  recoverRagRebuildJob().catch((error) => setSettingsFeedback(error.message, "error"));
 }
 
 function closeSettings() {
@@ -1426,6 +1719,21 @@ function settingsPayload() {
   };
 }
 
+function ragSettingsPayload() {
+  return {
+    enabled: $("#settings-rag-enabled").checked,
+    mode: $("#settings-rag-mode").value,
+    profile: $("#settings-rag-profile").value,
+    model: $("#settings-rag-model").value.trim(),
+    dimensions: Number($("#settings-rag-dimensions").value || 1024),
+    base_url: $("#settings-rag-base-url").value.trim(),
+    model_path: $("#settings-rag-model-path").value.trim(),
+    reranker_model: $("#settings-rag-reranker").value.trim(),
+    api_key: $("#settings-rag-api-key").value,
+    clear_api_key: ragSettingsClearKey,
+  };
+}
+
 async function saveSettings(event) {
   event?.preventDefault();
   const button = $("#btn-save-settings");
@@ -1433,8 +1741,13 @@ async function saveSettings(event) {
   button.textContent = "保存中";
   setSettingsFeedback("正在保存…");
   try {
-    const result = await post("/api/settings", settingsPayload());
+    const [result, ragResult] = await Promise.all([
+      post("/api/settings", settingsPayload()),
+      post("/api/settings/rag", ragSettingsPayload()),
+    ]);
     renderSettings(result);
+    renderRagSettings(ragResult);
+    renderRagIndexStatus(await api("/api/rag/index"));
     await refreshState();
     setSettingsFeedback(result.demo_mode ? "已保存，当前为演示模式。" : "已保存，模型配置待测试。", "success");
     setStatus(result.demo_mode ? "设置已保存 · 演示模式" : "设置已保存 · 模型配置已更新");
@@ -1443,6 +1756,102 @@ async function saveSettings(event) {
   } finally {
     button.disabled = false;
     button.textContent = "保存设置";
+  }
+}
+
+async function rebuildRagIndex() {
+  if (ragRebuildJobId) return;
+  setSettingsFeedback("正在按当前保存的 Embedding 设置重建本书索引…");
+  try {
+    const result = await post("/api/rag/index/rebuild", { idempotency_key: `rag-rebuild-${Date.now()}` });
+    if (result.job?.id) {
+      persistRagRebuildRetryJobId(null);
+      persistRagRebuildJobId(result.job.id);
+      renderRagIndexStatus(await api("/api/rag/index"));
+      setSettingsFeedback("索引重建任务已排队，正在等待本地引擎完成…");
+      await watchRagRebuild(result.job.id);
+    } else {
+      renderRagIndexStatus(result);
+      setSettingsFeedback("本书向量索引已重建。", "success");
+    }
+  } catch (error) {
+    setSettingsFeedback(`索引重建任务未完成：${error.message} 刷新设置页可继续恢复。`, "warning");
+  } finally {
+    renderRagRebuildControls();
+  }
+}
+
+async function retryRagIndexRebuild() {
+  if (ragRebuildJobId || !ragRebuildRetryJobId) return;
+  const previousJobId = ragRebuildRetryJobId;
+  const button = $("#btn-retry-rag-index");
+  button.disabled = true;
+  setSettingsFeedback("正在重新排队索引重建…");
+  try {
+    const result = await post(`/api/narrative/jobs/${encodeURIComponent(previousJobId)}/retry`, { idempotency_key: `rag-retry-${Date.now()}` });
+    const retryJob = result.job || result;
+    if (!retryJob?.id) throw new Error("重试未返回任务标识");
+    persistRagRebuildRetryJobId(null);
+    persistRagRebuildJobId(retryJob.id);
+    renderRagIndexStatus(await api("/api/rag/index"));
+    setSettingsFeedback("索引重建已重新排队，正在等待本地引擎完成…");
+    await watchRagRebuild(retryJob.id);
+  } catch (error) {
+    setSettingsFeedback(`索引重试未完成：${error.message}`, "error");
+  } finally {
+    renderRagRebuildControls();
+  }
+}
+
+async function cancelRagIndexRebuild() {
+  if (!ragRebuildJobId) return;
+  const jobId = ragRebuildJobId;
+  const button = $("#btn-cancel-rag-index");
+  button.disabled = true;
+  setSettingsFeedback("正在请求取消索引重建…");
+  try {
+    await post(`/api/narrative/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+    await watchRagRebuild(jobId);
+  } catch (error) {
+    setSettingsFeedback(`取消请求未完成：${error.message}`, "error");
+  } finally {
+    renderRagRebuildControls();
+  }
+}
+
+async function testRagSettings() {
+  const button = $("#btn-test-rag-settings");
+  button.disabled = true;
+  button.textContent = "测试中";
+  setSettingsFeedback("正在测试向量连接…");
+  try {
+    const result = await post("/api/settings/rag/test", ragSettingsPayload());
+    currentRagSettings = { ...currentRagSettings, rag_status: "available" };
+    renderRagSettingsMode();
+    setSettingsFeedback(`${result.message} · ${result.model} · ${result.dimensions} 维`, "success");
+  } catch (error) {
+    currentRagSettings = { ...currentRagSettings, rag_status: "failed" };
+    renderRagSettingsMode();
+    setSettingsFeedback(`向量连接失败：${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "测试向量连接";
+  }
+}
+
+async function testRagReranker() {
+  const button = $("#btn-test-rag-reranker");
+  button.disabled = true;
+  button.textContent = "测试中";
+  setSettingsFeedback("正在测试 Reranker 连接…");
+  try {
+    const result = await post("/api/settings/rag/reranker/test", ragSettingsPayload());
+    setSettingsFeedback(`${result.message} · ${result.model || "未返回模型名"}`, "success");
+  } catch (error) {
+    setSettingsFeedback(`Reranker 连接失败：${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "测试 Reranker";
   }
 }
 
@@ -1475,6 +1884,14 @@ function clearSavedKey() {
   settingsClearKey = true;
   $("#settings-api-key").value = "";
   $("#settings-key-status").textContent = "保存后将清除已保存 Key。";
+  setSettingsFeedback("已标记为清除，点击“保存设置”后生效。", "warning");
+}
+
+function clearSavedRagKey() {
+  if (!confirm("清除已保存的 Embedding API Key？保存设置后，云端向量连接将需要重新配置。")) return;
+  ragSettingsClearKey = true;
+  $("#settings-rag-api-key").value = "";
+  $("#settings-rag-key-status").textContent = "保存后将清除已保存 Key。";
   setSettingsFeedback("已标记为清除，点击“保存设置”后生效。", "warning");
 }
 
@@ -2013,11 +2430,22 @@ $("#btn-close-settings").onclick = closeSettings;
 $("#settings-form").addEventListener("submit", (event) => saveSettings(event));
 $("#btn-test-settings").onclick = () => testSettings().catch((e) => setSettingsFeedback(e.message, "error"));
 $("#btn-clear-key").onclick = clearSavedKey;
+$("#btn-test-rag-settings").onclick = () => testRagSettings().catch((e) => setSettingsFeedback(e.message, "error"));
+$("#btn-test-rag-reranker").onclick = () => testRagReranker().catch((e) => setSettingsFeedback(e.message, "error"));
+$("#btn-clear-rag-key").onclick = clearSavedRagKey;
+$("#btn-rebuild-rag-index").onclick = () => rebuildRagIndex().catch((e) => setSettingsFeedback(e.message, "error"));
+$("#btn-cancel-rag-index").onclick = () => cancelRagIndexRebuild().catch((e) => setSettingsFeedback(e.message, "error"));
+$("#btn-retry-rag-index").onclick = () => retryRagIndexRebuild().catch((e) => setSettingsFeedback(e.message, "error"));
 $("#btn-health").onclick = () => checkHealth().catch(() => {});
 $("#settings-api-key").addEventListener("input", () => {
   if (!$("#settings-api-key").value) return;
   settingsClearKey = false;
   $("#settings-key-status").textContent = "将使用新 Key 覆盖当前 Key。";
+});
+$("#settings-rag-api-key").addEventListener("input", () => {
+  if (!$("#settings-rag-api-key").value) return;
+  ragSettingsClearKey = false;
+  $("#settings-rag-key-status").textContent = "将使用新 Key 覆盖当前 Key。";
 });
 $("#btn-new-chapter").onclick = () => newChapter().catch((e) => setStatus("新建失败: " + e.message));
 $("#btn-new-entity").onclick = () => newEntity().catch((e) => setStatus("失败: " + e.message));
@@ -2965,18 +3393,29 @@ async function runAudit() {
   if (!currentChapterId) return;
   setStatus("Running version-bound review...");
   const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
-  const report = await post("/api/audit", {
-    chapter_id: currentChapterId,
-    chapter_revision_id: chapter.current_revision_id || chapter.revision,
-    selected_proposal_ids: [],
-    report: { findings: [], mode: "manual_record" },
-  });
-  renderFindings(report);
-  if (report.pending) {
-    setStatus("Review record saved; rule checks are not enabled yet.");
+  const proposalResult = await api("/api/proposals");
+  const revisionId = chapter.current_revision_id || chapter.revision;
+  const pending = (proposalResult.proposals || []).filter((proposal) => proposal.status === "pending" && (!proposal.input_revision || proposal.input_revision === revisionId));
+  const hadChoices = document.querySelectorAll("#audit-proposals input[data-proposal-id]").length > 0;
+  renderAuditProposals(pending);
+  if (pending.length && !hadChoices) {
+    setStatus("已加载待确认提案，请先选择要审阅的项目，再次运行审查。");
     return;
   }
-  setStatus(`Review complete: ${report.findings.length} findings` +
+  const selectedProposalIds = [...document.querySelectorAll("#audit-proposals input[data-proposal-id]:checked")].map((input) => input.dataset.proposalId);
+  const report = await post("/api/audit", {
+    chapter_id: currentChapterId,
+    chapter_revision_id: revisionId,
+    selected_proposal_ids: selectedProposalIds,
+    run_rules: true,
+  });
+  currentAudit = { ...report, revisionId, selectedProposalIds };
+  renderFindings(report);
+  if (report.pending) {
+    setStatus("服务器规则尚未完成，当前报告不能提交正典。");
+    return;
+  }
+  setStatus(`Review complete: ${report.findings.length} findings; ${selectedProposalIds.length} proposals selected` +
     (report.suppressed ? `, ${report.suppressed} waived` : "") +
     (report.demo ? " (demo mode)" : ""));
 }
@@ -3026,7 +3465,7 @@ function narrativeErrorMessage(error) {
 function renderFindings(report) {
   const ul = $("#findings");
   ul.innerHTML = "";
-  for (const f of report.findings) {
+  for (const f of (report.findings || [])) {
     const li = document.createElement("li");
     li.className = `finding sev-${f.severity}`;
     li.innerHTML =
@@ -3039,9 +3478,10 @@ function renderFindings(report) {
       const btn = document.createElement("button");
       btn.textContent = label;
       btn.onclick = async () => {
-        await post("/api/audit/dismiss", {
-          rule_key: f.rule_key, scope, chapter_id: currentChapterId,
-        });
+        const reason = prompt("填写本次豁免理由", "作者确认并接受该问题");
+        if (!reason?.trim()) return;
+        if (f.id) await post("/api/audit/dismiss", { finding_id: f.id, scope: scope === "project" ? "project" : "chapter", reason });
+        else await post("/api/audit/dismiss", { rule_key: f.rule_key, scope, chapter_id: currentChapterId, reason });
         li.remove();
         setStatus(`已豁免: ${label}`);
       };
@@ -3049,12 +3489,49 @@ function renderFindings(report) {
     }
     ul.appendChild(li);
   }
-  if (!report.findings.length) {
+  if (!(report.findings || []).length) {
     const empty = document.createElement("li");
     empty.className = "dim";
-    empty.textContent = "未发现问题";
+    empty.textContent = report.pending ? "尚未完成服务器规则审查，不能判定为无问题" : "规则已执行，未发现阻断问题";
     ul.appendChild(empty);
   }
+}
+
+function renderAuditProposals(proposals) {
+  const box = $("#audit-proposals");
+  const previousSelection = new Set([...box.querySelectorAll("input[data-proposal-id]:checked")].map((input) => input.dataset.proposalId));
+  box.textContent = "";
+  if (!proposals.length) {
+    const empty = document.createElement("span");
+    empty.className = "dim";
+    empty.textContent = "当前章节没有可供审阅的 pending 提案。";
+    box.appendChild(empty);
+    return;
+  }
+  for (const proposal of proposals) {
+    const label = document.createElement("label");
+    label.className = "audit-proposal-option";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.dataset.proposalId = proposal.id;
+    input.checked = currentAudit?.selectedProposalIds?.includes(proposal.id) || previousSelection.has(proposal.id);
+    input.onchange = () => {
+      currentAudit = null;
+      setStatus("提案选择已变化，请重新运行服务器审查。");
+    };
+    const payload = proposal.payload || {};
+    const title = proposal.proposal_type === "relation"
+      ? `${payload.from || payload.from_entity_id || "?"} → ${payload.to || payload.to_entity_id || "?"} · ${payload.type || "关系"}`
+      : `${payload.subject || "?"} · ${payload.predicate || "?"} = ${payload.object || "?"}`;
+    label.append(input, document.createTextNode(title));
+    box.appendChild(label);
+  }
+}
+
+async function loadAuditProposals(revisionId) {
+  const result = await api("/api/proposals");
+  const pending = (result.proposals || []).filter((proposal) => proposal.status === "pending" && (!proposal.input_revision || proposal.input_revision === revisionId));
+  renderAuditProposals(pending);
 }
 
 // ---------- 提交 / 回滚 / 导出 (Slice 5) ----------
@@ -3065,17 +3542,14 @@ async function commitCanon() {
   const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
   const state = await api("/api/state");
   const revisionId = chapter.current_revision_id || chapter.revision;
-  const audit = await post("/api/audit", {
-    chapter_id: currentChapterId,
-    chapter_revision_id: revisionId,
-    selected_proposal_ids: [],
-    report: { findings: [], mode: "manual_record" },
-  });
+  if (!currentAudit || currentAudit.revisionId !== revisionId || currentAudit.pending) {
+    throw jsonError("audit_required", "请先运行完成服务器规则审查，再提交正典。");
+  }
   const m = await post("/api/commit", {
     chapter_id: currentChapterId,
     chapter_revision_id: revisionId,
-    audit_id: audit.id,
-    selected_proposal_ids: [],
+    audit_id: currentAudit.id,
+    selected_proposal_ids: currentAudit.selectedProposalIds || [],
     expected_workspace_revision: state.project.workspace_revision,
     idempotency_key: `lite-commit-${currentChapterId}-${revisionId}`,
   });
@@ -3090,6 +3564,13 @@ async function rollbackCanon() {
   if (!pick) return;
   const state = await api("/api/state");
   const snapshotId = pick.trim();
+  const preview = await api(`/api/snapshot-diff?id=${encodeURIComponent(snapshotId)}`);
+  const previewText = [
+    `恢复范围：${preview.restore_scope === "full" ? "完整故事状态" : "仅章节正文（旧版本）"}`,
+    `章节变化：${(preview.chapters || []).length}`,
+    `正典/提案变化：${(preview.state_changes || []).map((item) => `${item.kind} ${item.current_count}→${item.target_count}`).join("、") || "无"}`,
+  ].join("\n");
+  if (!confirm(`${previewText}\n\n确认创建新的恢复节点？`)) return;
   const out = await post("/api/rollback", {
     snapshot_id: snapshotId,
     expected_workspace_revision: state.project.workspace_revision,
@@ -3107,6 +3588,25 @@ async function exportProject() {
     return;
   }
   setStatus(out.path?.startsWith("演示模式") ? out.path : `已生成 ${out.files} 个导出文件`);
+}
+
+async function backupProject() {
+  const out = await post("/api/backup", {});
+  if (out.artifact_id && typeof host.downloadArtifact === "function") {
+    const destination = await host.downloadArtifact(out.artifact_id);
+    setStatus(`${TAURI ? "已保存" : "已下载"} 备份 → ${destination}`);
+    return;
+  }
+  setStatus("已生成备份");
+}
+
+async function restoreBackupProject() {
+  const out = await post("/api/backup", {});
+  if (!out.artifact_id) throw jsonError("backup_missing", "备份没有返回文件标识。");
+  const targetName = prompt("输入恢复副本目录名（仅允许单层目录名）", `restored-${Date.now()}`);
+  if (!targetName) return;
+  const restored = await post("/api/backup/restore", { artifact_id: out.artifact_id, target_name: targetName.trim() });
+  setStatus(`已恢复副本 ${restored.target_name}，${restored.recovery_jobs || 0} 个任务等待人工确认`);
 }
 
 restoreWorkspaceUiState();
@@ -3153,6 +3653,8 @@ $("#btn-cards").onclick = () => drawNarrativeCards().catch(setNarrativeError);
 $("#btn-audit").onclick = () => runAudit().catch((e) => setStatus("审查失败: " + e.message));
 $("#btn-commit").onclick = () => commitCanon().catch((e) => setStatus("提交失败: " + e.message));
 $("#btn-rollback").onclick = () => rollbackCanon().catch((e) => setStatus("回滚失败: " + e.message));
+$("#btn-backup").onclick = () => backupProject().catch((e) => setStatus("备份失败: " + e.message));
+$("#btn-restore-backup").onclick = () => restoreBackupProject().catch((e) => setStatus("恢复失败: " + e.message));
 $("#btn-export").onclick = () => exportProject().catch((e) => setStatus("导出失败: " + e.message));
 
 async function desktopBoot() {

@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from storyos import project_store as ps
-from storyos import story_index as si
-from storyos import auditor, commits
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
+from storyos_legacy import auditor, commits
 
 
 @pytest.fixture
@@ -22,7 +22,7 @@ def project(tmp_path, monkeypatch):
 
 def test_commit_creates_immutable_snapshot(project):
     """提交后生成不可变快照, 含正文哈希、契约哈希和审核结果。"""
-    from storyos import cards
+    from storyos_legacy import cards
     cards.save_contract(project, chapter_id="ch-001", pov="林昭",
                         objective="建立人物", forbidden=[])
     report = auditor.audit(project, chapter_id="ch-001", use_llm=False)

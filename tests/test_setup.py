@@ -1,8 +1,8 @@
 """故事骨架向导的轻量数据与幂等物化测试。"""
 
-from storyos import project_store as ps
-from storyos import story_index as si
-from storyos import templates
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
+from storyos_legacy import templates
 
 
 def test_new_project_has_resumable_setup_draft(tmp_path):

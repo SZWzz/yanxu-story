@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def test_proposal_audit_commit_api_requires_explicit_selection(tmp_path: Path):
@@ -9,7 +9,7 @@ def test_proposal_audit_commit_api_requires_explicit_selection(tmp_path: Path):
     chapter = api_request(session, "POST", "/api/v1/chapters", {"title": "确认", "body": "正文"}).json["chapter"]
     p1 = api_request(session, "POST", "/api/v1/proposals", {"proposal_type": "fact", "payload": {"subject": "林", "predicate": "看见", "object": "门"}, "input_revision": chapter["current_revision_id"]}).json["proposal"]
     p2 = api_request(session, "POST", "/api/v1/proposals", {"proposal_type": "fact", "payload": {"subject": "周", "predicate": "喜欢", "object": "雨"}, "input_revision": chapter["current_revision_id"]}).json["proposal"]
-    audit = api_request(session, "POST", "/api/v1/audits", {"chapter_revision_id": chapter["current_revision_id"], "selected_proposal_ids": [p1["id"]], "report": {"findings": []}}).json["audit"]
+    audit = api_request(session, "POST", "/api/v1/audits", {"chapter_revision_id": chapter["current_revision_id"], "selected_proposal_ids": [p1["id"]], "run_rules": True}).json["audit"]
     project = api_request(session, "GET", "/api/v1/project").json
     commit = api_request(session, "POST", "/api/v1/commits", {"chapter_id": chapter["id"], "chapter_revision_id": chapter["current_revision_id"], "audit_id": audit["id"], "selected_proposal_ids": [p1["id"]], "expected_workspace_revision": project["workspace_revision"], "idempotency_key": "commit-1"})
     assert commit.status == 201

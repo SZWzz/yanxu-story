@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.ai.provider import FakeProvider
-from storyos_v1.jobs.service import cancel_job, claim_job, create_job, finish_job, get_job, list_events
-from storyos_v1.jobs.worker import run_once
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.ai.provider import FakeProvider
+from storyos.jobs.service import cancel_job, claim_job, create_job, finish_job, get_job, list_events
+from storyos.jobs.worker import run_once
+from storyos.storage.db import open_project
 
 
 def test_job_is_persistent_replayable_and_idempotent(tmp_path: Path):

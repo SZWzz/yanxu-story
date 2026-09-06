@@ -1,10 +1,10 @@
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.context.search import search
-from storyos_v1.manuscript.anchors import SourceRef, resolve_source
-from storyos_v1.projects.text_import import preview_text
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.context.search import search
+from storyos.manuscript.anchors import SourceRef, resolve_source
+from storyos.projects.text_import import preview_text
+from storyos.storage.db import open_project
 
 
 def test_text_preview_preserves_unicode_and_normalizes_newlines():

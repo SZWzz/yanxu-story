@@ -7,9 +7,9 @@ import pytest
 from http.server import ThreadingHTTPServer
 
 from server import make_handler
-from storyos import graph_assistant
-from storyos import project_store as ps
-from storyos import story_index as si
+from storyos_legacy import graph_assistant
+from storyos_legacy import project_store as ps
+from storyos_legacy import story_index as si
 
 
 @pytest.fixture

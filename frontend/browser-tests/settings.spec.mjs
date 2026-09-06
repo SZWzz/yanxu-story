@@ -11,6 +11,27 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 const python = process.env.STORYOS_PYTHON || "C:\\Users\\shenz\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\python\\python.exe";
 const token = "browser-settings-regression-token";
 
+test("demo settings expose local-first RAG controls without cloud defaults", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#btn-settings").click();
+  await expect(page.locator("#settings-rag-title")).toBeVisible();
+  await expect(page.locator("#settings-rag-mode")).toHaveValue("auto");
+  await expect(page.locator("#settings-rag-enabled")).toBeChecked();
+  await expect(page.locator("#settings-rag-mode-status")).toContainText("演示模式");
+  await expect(page.locator("#settings-rag-api-key")).toHaveValue("");
+  await expect(page.locator("#settings-rag-index-status")).toContainText("尚未建立");
+  await page.locator("#settings-rag-mode").selectOption("cloud");
+  await page.locator("#settings-rag-base-url").fill("https://embedding.example/v1");
+  await page.locator("#btn-test-rag-settings").click();
+  await expect(page.locator("#settings-feedback.success")).toContainText("演示向量连接可用");
+  await page.locator("#btn-test-rag-reranker").click();
+  await expect(page.locator("#settings-feedback.success")).toContainText("演示 Reranker 可用");
+  await page.locator("#btn-rebuild-rag-index").click();
+  await expect(page.locator("#settings-feedback.success")).toContainText("向量索引已重建");
+  await expect(page.locator("#settings-rag-index-status")).toContainText("2 个片段");
+});
+
 function freePort() {
   return new Promise((resolve, reject) => {
     const probe = createServer();
@@ -66,7 +87,7 @@ async function stopEngine(engine) {
 
 async function withEngine(page, project, callback) {
   const port = await freePort();
-  const engine = spawn(python, ["-m", "storyos_v1", "--project", project, "--port", String(port), "--token", token], { cwd: repoRoot, stdio: "ignore" });
+  const engine = spawn(python, ["-m", "storyos", "--project", project, "--port", String(port), "--token", token], { cwd: repoRoot, stdio: "ignore" });
   const paths = [];
   try {
     await waitForEngine(port);

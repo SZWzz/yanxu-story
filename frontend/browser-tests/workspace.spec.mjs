@@ -106,11 +106,11 @@ test("saving settings keeps the settings surface exclusive", async ({ page }) =>
   await expect(page.locator("#layout")).toBeHidden();
 });
 
-test("settings describe the process-local storage boundary", async ({ page }) => {
+test("settings describe the project and OS-secret storage boundary", async ({ page }) => {
   await page.goto("/?demo=1");
   await page.locator("#btn-settings").click();
   await expect(page.locator("#settings-storage-title").locator(".."))
-    .toContainText("当前引擎进程");
+    .toContainText("分别保存到项目");
   await expect(page.locator("#settings-storage-title").locator(".."))
     .not.toContainText(".storyos/settings.json");
 });

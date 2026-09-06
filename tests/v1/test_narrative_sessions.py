@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def _session_setup(tmp_path: Path):

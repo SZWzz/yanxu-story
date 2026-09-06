@@ -1,17 +1,18 @@
 from pathlib import Path
 from unittest.mock import patch
 
-from storyos_v1.api.http import api_request
-from storyos_v1.ai.provider import FakeProvider
-from storyos_v1.ai.settings import get_settings, update_settings
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.ai.provider import FakeProvider
+from storyos.ai.settings import get_settings, update_settings
+from storyos.storage.db import open_project
 
 
-def test_model_settings_are_process_local_and_redacted(tmp_path: Path):
+def test_model_settings_are_project_scoped_and_redacted(tmp_path: Path):
     session = open_project(tmp_path / "settings")
     saved = api_request(session, "PUT", "/api/v1/settings/model", {"base_url": "http://127.0.0.1:11434/v1", "model": "local", "api_key": "secret-key"})
     assert saved.status == 200
     assert saved.json["settings"]["has_api_key"] is True
+    assert saved.json["settings"]["storage_scope"] == "project"
     assert "secret-key" not in str(saved.json)
 
     loaded = api_request(session, "GET", "/api/v1/settings/model")
@@ -27,13 +28,13 @@ def test_model_connection_test_reuses_saved_key_when_form_key_is_blank(tmp_path:
     payload = {"base_url": "http://127.0.0.1:11434/v1", "model": "local", "api_key": "saved-secret"}
     api_request(session, "PUT", "/api/v1/settings/model", payload)
 
-    with patch("storyos_v1.api.http.provider_for_values", return_value=FakeProvider("OK")) as factory:
+    with patch("storyos.api.http.provider_for_values", return_value=FakeProvider("OK")) as factory:
         tested = api_request(session, "POST", "/api/v1/settings/model/test", {**payload, "api_key": ""})
 
     assert tested.status == 200
     assert factory.call_args.kwargs["api_key"] == "saved-secret"
 
-    with patch("storyos_v1.api.http.provider_for_values", return_value=FakeProvider("OK")) as factory:
+    with patch("storyos.api.http.provider_for_values", return_value=FakeProvider("OK")) as factory:
         tested_without_key = api_request(session, "POST", "/api/v1/settings/model/test", {**payload, "api_key": "", "clear_api_key": True})
 
     assert tested_without_key.status == 200

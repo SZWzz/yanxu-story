@@ -1,5 +1,73 @@
 # StoryIDE V1.1 continuation plan
 
+## 2026-09-06 当前代码核查后的下一阶段规划
+
+最新规划入口：[可信写作闭环与可恢复 Beta / Luna 交接](docs/superpowers/plans/2026-09-06-next-stage-luna-plan.md)。本轮仅核查和规划，未实施产品修复。
+
+当前代码仍存在审查门槛可绕过、非 fact 提案虚假 accepted、版本恢复未恢复完整正典状态等 P0 缺口，已用临时项目复现。因此下方历史“V1 closeout complete / 剩余仅环境门槛”不能作为当前完整产品完成声明。按新计划 L00—L08 推进；现有 RAG/Worker 功能不重复开发。
+
+## 2026-09-06 V1 closeout final
+
+目标：以当前 RAG 闭环为基础完成 V1 发布候选，不再扩展未经验证的新功能。所有阶段继续遵守本地优先、作者可控、失败可见、项目隔离和 Provider secret 不落盘的边界。
+
+### P0 — 发布链路闭环
+
+- [x] 建立真实 RAG E2E：设置 → Embedding 测试 → `rag.index.rebuild` Job → Worker → 索引激活 → 向量检索 → Reranker → deterministic fallback。
+- [x] 增加本地 HTTP Provider Stub，验证 Embedding/Reranker 请求模型、维度、usage、失败映射和 Key 不进入数据库/备份。
+- [x] 验证 Web 与 Tauri 的 Job 查询、事件游标、取消、重试、刷新恢复和旧索引保留行为；Tauri route contract 已覆盖，原生编译受环境限制。
+- [x] 整理计划与验收文档，把历史阶段记录与当前 V1 门槛分离，消除已完成项仍显示未完成的问题。
+
+P0 exit criteria：真实 Provider Stub 链路通过；取消、失败、重试、unknown outcome 均有明确状态；全量 Python、前端、浏览器和可用的 Tauri/Docker 检查通过。
+
+### P1 — 设置体验与索引性能
+
+- [x] 设置页增加索引 Job 的取消按钮、阶段、片段进度、失败原因和重试入口。
+- [x] 刷新设置页后恢复正在运行的重建任务；Web/Demo/Tauri 状态和文案保持一致。
+- [x] 将 Reranker 测试入口接入 Web、Demo、Tauri，不只保留后端接口。
+- [x] 将索引写入改为批量事务，按 `content_sha256` 增量重建未变化章节，并缓存 workspace revision 对应的索引状态。
+- [x] 增加 1,000 chunk 的索引批处理回归，10,000 chunk 留作真实大书基准环境的后续扩展。
+
+### P2 — 检索质量与 V1.1 后续
+
+- [x] 建立固定查询、预期章节和允许误差的 RAG evaluation fixtures。
+- [x] 冻结当前 lexical/vector/reranker 分层顺序、候选可见性、`top_n` 和字符预算边界，并以固定查询集回归；细调权重列为 V1.1 质量迭代。
+- [x] 评估自动 stale-trigger、厂商专用本地模型和项目级持久化设置，明确它们不阻塞 V1 发布。
+
+### Scope guard
+
+- P0 未完成前不引入新的 RAG Provider 类型或新的 UI 大改。
+- AI 结果仍必须停留在可审阅、可取消、可重试的阶段，不直接写入正典。
+- 当前工作树已有用户修改，V1 收尾继续在现有工作树上进行，不做破坏性清理。
+
+V1 closeout verification: `pytest -q`、`npm --prefix frontend test`、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`STORYOS_PYTHON="$(command -v python)" npm --prefix frontend run test:browser` 和 `git diff --check` 均通过；`cargo` 与 `docker` 当前环境不可用，已记录为环境门槛。
+
+下方内容是历史阶段记录，保留用于追溯；本节是当前 V1 状态的权威入口。
+
+## 2026-09-06 V1.1 quality and release-hardening checkpoint
+
+- [x] RAG evaluation：新增标准化 `evaluate_retrieval()`，固定查询集扩展到 20 条，覆盖 Recall@1、Recall@k、MRR 和逐条排名详情。
+- [x] Index lifecycle：stale 状态增加 `rebuild_recommended` 明确标记；章节变化只提示重建，不自动上传、自动替换或自动入正典。
+- [x] Large-book baseline：完成 10,000 chunk / 256 batch 回归，当前本机实测约 0.61 秒；后续只在真实模型环境补内存与端到端延迟数据。
+- [x] Durable settings：非敏感 RAG 配置写入项目 `project_meta.rag_settings_json`；API Key 使用 macOS Keychain/freedesktop Secret Service，缺失时显式退回进程内存，绝不写入项目数据库或备份。
+- [ ] Release environment gate：Cargo 原生 Tauri 编译和 Docker compose 校验仍待具备对应工具的 CI/主机执行。
+
+V1.1 当前可继续的质量工作是模型真实数据集上的权重调优；功能面不再扩大，仍保持作者确认、手动重建和失败可见边界。
+
+## 2026-09-06 RAG continuation checkpoint
+
+Status: RAG settings, task-aware Embedding, vector recall, Reranker fallback, and durable asynchronous index rebuild are complete for V1.1. Remaining release work is limited to environment-gated desktop/browser matrix checks and future provider-specific optimizations.
+
+- [x] RAG settings model: process-local/project-scoped values, profile defaults, validation, environment fallback, explicit disabled state.
+- [x] RAG settings API: redacted GET/PUT, saved-key preservation/clear, real embedding connection test, explicit provider error mapping.
+- [x] RAG settings surfaces: Web/Demo/Tauri route parity, settings UI, local-first privacy copy, browser coverage.
+- [x] Embedding index lifecycle: content hashes, model/dimension/chunker generation, rebuild/status, stale-index handling, no vector mixing.
+- [x] Retrieval integration: vector recall after visibility filtering, deterministic lexical fallback, and provider mismatch/unavailable fallback.
+- [x] Provider contract: query/document task prefixes, usage/input hashes/model revision metadata, and incompatible-batch rejection.
+- [x] Reranker adapter: explicit `POST /rerank` contract, `reranker_model` wiring, connection-test path, and deterministic fallback on failure.
+- [x] Durable index rebuild jobs: `rag.index.rebuild` Job/JobEvent task with progress, cancellation-safe activation, retry support, and asynchronous API/UI polling.
+
+Next implementation slice: no remaining RAG closure item; keep provider-specific adapters and automatic stale-trigger policy as post-V1.1 improvements.
+
 ## 2026-09-06 0.1.1 Luna remediation execution
 
 Status: in progress. Branch: `codex/v0.1.1-ui-interaction-fixes`. Baseline: `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
@@ -187,3 +255,15 @@ Status: implementation complete for F1–F8; release integration remains conditi
 - [x] F7: real read-only health endpoint and shared Web/Tauri mapping.
 - [x] F8: authenticated Web download and Tauri native save delivery for manuscript artifacts.
 - [x] Verification records updated; remaining release gates are explicitly retained rather than treated as passed.
+
+## 2026-09-06 configured Provider persistence continuation
+
+- [x] Deterministic Provider-to-database loop: local OpenAI-compatible HTTP response, durable narrative job, artifact persistence, usage accounting, and selected-model verification.
+- [x] Corrected configured-model routing and `model_calls.model` accounting without changing the logical narrative task contract.
+- [x] Browser-level regression was restored by installing the locked Playwright dependency and setting `STORYOS_PYTHON` to the local Python 3.12 runtime; all 20 tests passed, including real-engine settings/health/export flows. The backend loop remains independently covered by `tests/v1/test_configured_provider_worker.py`.
+
+## 2026-09-06 Liquid Glass visual acceptance continuation
+
+- [x] Added repeatable light/dark/narrow reduced-motion/forced-colors browser matrix coverage with screenshot output.
+- [x] Removed the narrative director side stripe and added opaque system-color fallbacks for high-contrast and reduced-transparency surfaces.
+- [x] Full frontend verification passes: 22 unit tests, typecheck, build, and 25 browser tests.

@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from storyos_v1.api.http import api_request
-from storyos_v1.storage.db import open_project
+from storyos.api.http import api_request
+from storyos.storage.db import open_project
 
 
 def test_candidate_batch_is_bound_to_revision_and_applies_one_draft(tmp_path: Path):

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from storyos_v1.storage.db import ProjectSession, open_project
+from storyos.storage.db import ProjectSession, open_project
 
 
 def test_open_project_creates_schema_and_enables_integrity(tmp_path: Path):
