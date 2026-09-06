@@ -77,3 +77,18 @@ test("narrow drawer traps focus and escape returns it to the trigger", async ({ 
   await expect(page.locator("#layout")).not.toHaveClass(/drawer-open/);
   await expect(page.locator("#btn-toggle-left")).toBeFocused();
 });
+
+test("saving a chapter title refreshes its navigation label", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#f-title").fill("审核：保存后的新标题");
+  await page.locator("#btn-save").click();
+  await expect(page.locator("#save-state")).toHaveText("已保存");
+  await expect(page.locator("#chapter-list li.active")).toContainText("审核：保存后的新标题");
+});
+
+test("the web shell uses the application icon for its brand mark and favicon", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#app-logo")).toHaveAttribute("src", "icon.png");
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "icon.png");
+});

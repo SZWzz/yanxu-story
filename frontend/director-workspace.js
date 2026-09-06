@@ -30,6 +30,9 @@ export function bindDirectorWorkspace() {
     event.preventDefault();
     closeDirectorWorkspace();
   });
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Tab" || event.key === "Escape") event.stopPropagation();
+  });
   dialog.addEventListener("click", (event) => {
     if (event.target === dialog) closeDirectorWorkspace();
   });

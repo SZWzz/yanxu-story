@@ -1233,6 +1233,13 @@ function saveChapter({ automatic = false } = {}) {
   return editorSession.flush().then(() => {
     if (editorSession.getState().chapterId === chapterId && !editorSession.getState().dirty) {
       if (autosaveTimer) clearTimeout(autosaveTimer);
+      const item = [...document.querySelectorAll("#chapter-list li")].find((entry) => entry.dataset.id === chapterId);
+      if (item) {
+        const titleNode = [...item.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+        if (titleNode) titleNode.textContent = $("#f-title").value || "未命名";
+        const statusChip = item.querySelector(".chip");
+        if (statusChip) statusChip.textContent = $("#f-status").value;
+      }
       setStatus(`${automatic ? "已自动保存" : "已保存"} ${chapterId} · ${new Date().toLocaleTimeString()}`);
     }
   });
@@ -1979,7 +1986,8 @@ document.querySelectorAll("#graph-types input").forEach((input) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#narrative-stepper")) moveNarrativeStepper(e);
-  if (isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen) && e.key === "Tab") {
+  const directorOpen = $("#director-workspace")?.open;
+  if (!directorOpen && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen) && e.key === "Tab") {
     const focusables = workspaceDrawerFocusables();
     if (focusables.length) {
       const index = focusables.indexOf(document.activeElement);
@@ -1990,7 +1998,7 @@ document.addEventListener("keydown", (e) => {
       focusables[nextIndex].focus();
     }
   }
-  if (e.key === "Escape" && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen)) {
+  if (!directorOpen && e.key === "Escape" && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen)) {
     workspaceReturnFocus = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
     updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
     setStatus("已关闭侧栏");
