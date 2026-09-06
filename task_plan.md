@@ -1,5 +1,26 @@
 # StoryIDE V1.1 continuation plan
 
+## 2026-09-06 0.1.1 Luna remediation execution
+
+Status: in progress. Branch: `codex/v0.1.1-ui-interaction-fixes`. Baseline: `bad7c99c303730b48a617616e2fa6957fa6bf7a8`.
+
+The authoritative implementation order is `docs/superpowers/plans/2026-09-06-v0.1.1-luna-remediation.md`: tasks 1 through 7, with RED/GREEN evidence for each behavior change. Historical V1.1 continuation entries below are preserved.
+
+- [x] Task 1 — Browser regression infrastructure and RED evidence
+- [ ] Task 2 — Save coordination and navigation protection (R1)
+- [ ] Task 3 — Draft review/apply boundary (R2)
+- [ ] Task 4 — Rails, breakpoints, focus, and keyboard (R3/R4/R5)
+- [ ] Task 5 — Director workspace and Liquid Glass UI (R6/R7)
+- [ ] Task 6 — End-to-end and desktop release-candidate acceptance
+- [ ] Task 7 — Independent review, records, and handoff
+
+### 0.1.1 errors encountered
+
+| Error | Attempt | Resolution |
+|---|---:|---|
+| Git worktree creation was denied by the default sandbox while locking `.git/refs` | 1 | Re-ran the user-approved `git worktree add` with elevated Git metadata permission; isolated branch created successfully |
+| System `python` is not on PATH | 1 | Confirmed bundled Python 3.12.14 at `C:\Users\shenz\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe`; use it for verification |
+
 Goal: resume the paused implementation checkpoint by integrating the typed narrative tasks with the persistent worker, then verify the safe failure/recovery behavior without weakening author control.
 
 ## Phases
@@ -132,3 +153,37 @@ The earlier blocked entries are historical snapshots from before the restored Py
 - [x] Async narrative recovery isolation: detached jobs are stored per chapter and session, and stale or cross-session results are rejected before mutation.
 - [x] Final verification: bundled Python full suite, frontend tests, syntax, typecheck, build, HTTP smoke, and Rust formatting all pass.
 - [~] External release gates: interactive browser click-through remains blocked by CUA kernel initialization; Rust compilation remains blocked by crates.io Schannel TLS credentials.
+
+## 2026-09-06 authoritative 0.1.1 Luna remediation execution
+
+- [x] Task 1: Playwright browser harness, initial RED rail regression, Chrome-channel fallback, and acceptance record.
+- [x] Task 2 / R1: versioned serialized editor saves, navigation flush protection, delayed-engine browser regression, and failure/late-callback unit coverage.
+- [x] Task 3 / R2: read-only draft comparison, dirty/saving/stale/duplicate/apply-busy guards, local apply feedback, and browser coverage.
+- [x] Task 4 / R3–R5: independent rail tracks, inert hidden surfaces, exact focus-mode restoration, narrow exclusive drawers, scrim/Escape/focus return, and browser geometry coverage.
+- [x] Task 5 / R6–R7: single native director dialog, compact launcher, author-controlled five-step workspace, cold light/system dark tokens, manuscript fallback, and reviewed 1440×900 screenshot.
+- [~] Task 6: Demo and delayed real-engine browser loops pass; PyInstaller, Rust, NSIS build/install and installed sidecar health pass. Real-provider DB loop and interactive installed GUI relaunch/exit remain unverified.
+- [~] Task 7: acceptance, progress, findings, and README records updated; independent review for this branch is still pending.
+
+Final browser regression: `npm.cmd --prefix frontend run test:browser` → 15 passed after resolving the independent review findings. The first parallel run timed out because `display:block` made the closed native dialog intercept pointer events; that earlier fix and the new nested-dialog, narrow-layout, save-label, and icon tests all pass.
+
+## 2026-09-06 independent-review remediation
+
+- [x] P1 nested director/drawer keyboard ownership: modal Tab/Shift+Tab/Escape and launcher/drawer focus restoration.
+- [x] P1 narrow director layout: mobile overrides now follow desktop dialog rules; cards/directions/draft comparison are single-column and `scrollWidth` stays within 390px.
+- [x] P2 saved chapter metadata feedback: active navigation title/status chip updates after a successful save without rebuilding the workspace.
+- [x] P2 icon quality and web branding: cleaned RGBA master, seven-size ICO, web favicon/topbar mark, and build-copy coverage.
+- [x] Task 6 fail-fast packaging: PowerShell and POSIX scripts check external exit codes, fresh sidecar source, and copied hash; contract and failure-injection checks pass.
+- [~] Remaining release gates: deterministic Provider/database browser loop, installed GUI relaunch/exit, complete visual matrix, and follow-up independent review.
+
+## 2026-09-06 follow-up review remediation
+
+Status: implementation complete for F1–F8; release integration remains conditional on the documented provider/database, installed-GUI lifecycle, and visual-matrix gates.
+
+- [x] F1: PowerShell 7-safe build variable and normal bundled-runtime/NSIS build verification.
+- [x] F2: truthful process-local settings scope without project plaintext credential storage.
+- [x] F3/F4: effective settings resolution for saved/environment Keys, blank preservation, replacement, and explicit clear; redacted API responses.
+- [x] F5: settings/editor surface mutual exclusion after save.
+- [x] F6: explicit Demo versus unconfigured/local/configured/available/failed model status.
+- [x] F7: real read-only health endpoint and shared Web/Tauri mapping.
+- [x] F8: authenticated Web download and Tauri native save delivery for manuscript artifacts.
+- [x] Verification records updated; remaining release gates are explicitly retained rather than treated as passed.

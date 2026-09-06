@@ -1,16 +1,18 @@
 {
   "name": "storyide-workbench",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "node --check build.mjs",
+    "typecheck": "node --check build.mjs && node --check app.js && node --check narrative-director.js && node --check workspace-ui.js && node --check editor-session.js && node --check director-workspace.js && node --check playwright.global.mjs && node --check ../scripts/preview.mjs",
     "test": "node --test",
+    "test:browser": "playwright test",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },
   "devDependencies": {
+    "@playwright/test": "^1.63.0",
     "@tauri-apps/cli": "^2.8.0"
   }
 }

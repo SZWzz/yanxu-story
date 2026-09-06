@@ -18,7 +18,7 @@ AI 在这里是由作者掌舵的协作者。生成内容会先经过校验，�
 
 ## 当前状态
 
-V1.1 已完成实现并通过 Windows 发布门槛验证。V1 引擎、持久化叙事 Worker、安全草稿 Apply 流程、Lite 叙事导演和 Liquid Glass 工作台外壳均已通过后端/前端测试、本地浏览器交互验收、Rust 桥接测试和 NSIS 安装包构建验证。
+0.1.1 Luna 修复已在 `codex/v0.1.1-ui-interaction-fixes` 分支实施。后端/前端测试、本地 Chrome 浏览器交互验收、Rust 桥接测试、PyInstaller 打包和 NSIS 安装包构建均已通过；安装后 GUI 重启闭环、真实 Provider 写作闭环和独立审查仍明确标为未验证。本分支是候选版本，不是已发布版本。
 
 当前 UI 方向是“安静的液态玻璃写作桌面”：半透明材质主要用于导航和功能性表面，正文保持稳定、清晰、易读的内容层。详细状态和设计依据请参阅[实施进度](docs/implementation/v1-progress.md)、[发现记录](findings.md)和 [V1 设计文档](docs/superpowers/specs/)。
 
