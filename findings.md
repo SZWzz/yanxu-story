@@ -136,3 +136,12 @@ The interaction direction is “state before spectacle”: every generated artif
 - The inherited ICO was regenerated from a clipped RGBA master at 16/24/32/48/64/128/256px. The web build now copies the PNG for the favicon and topbar mark; browser coverage verifies both references.
 - Desktop scripts now stop after failed PyInstaller/rustc/npm/Tauri commands and verify fresh sidecar provenance and copy hash. The PowerShell failure injection returns 1 before copy/bundle; normal bundled-runtime execution returns 0.
 - The review's initial “not accepted” state is superseded only for these five findings. Provider/database closure, installed GUI relaunch/exit, full visual matrix, and follow-up independent review remain open.
+
+## Follow-up review remediation (2026-09-06)
+
+- F1 was reproduced on PowerShell 7.6.5 and fixed by avoiding the case-insensitive collision with `$IsWindows`; the normal PowerShell 7 build now completes PyInstaller, Tauri compilation, and NSIS packaging.
+- F2 is intentionally a truthful session-mode downgrade for 0.1.1: settings are process-local, the UI says they are process-local, and the public API exposes `storage_scope: "process"`. Project databases/backups never receive provider secrets.
+- F3 and F4 now use the effective settings as the server-side source for connection tests and first saves. Blank Key preserves saved/env credentials, new Key replaces them, and explicit clear removes them.
+- F5–F7 now have behavior coverage: settings save preserves the settings-only surface; local no-Key configuration is not Demo and transitions to connection failure after a real failed test; workspace health reaches `/api/v1/health` and reports actual chapter count/revision integrity.
+- F8 now delivers files: the Web path downloads authenticated artifact bytes, and the Tauri path routes a fixed artifact content request through a native save dialog.
+- Follow-up verification is green: frontend 22 tests, browser 20 tests, full Python suite, Rust format plus 3 locked tests, build-script contract, and PowerShell 7 normal build. Pre-existing provider persistence, installed-GUI relaunch/exit, and full visual matrix remain release gates.

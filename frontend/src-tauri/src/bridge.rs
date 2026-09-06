@@ -43,6 +43,7 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
     let payload = &request.payload;
     let route = match request.operation.as_str() {
         "project.get" => ("GET", "/api/v1/project".to_string(), None),
+        "workspace.health" => ("GET", "/api/v1/health".to_string(), None),
         "setup.get" => ("GET", "/api/v1/setup".to_string(), None),
         "setup.update" => (
             "PUT",
@@ -350,6 +351,14 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
             ),
             None,
         ),
+        "artifact.download" => (
+            "GET",
+            format!(
+                "/api/v1/artifacts/{}",
+                query_value(&string(payload, "artifact_id")?)
+            ),
+            None,
+        ),
         "entity.references" => {
             let entity_id = query_value(&string(payload, "entity_id")?);
             let revision = payload
@@ -412,6 +421,69 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
         _ => return Err(format!("unsupported IPC operation: {}", request.operation)),
     };
     Ok(route)
+}
+
+fn raw_request(state: &EngineState, method: &str, path: &str) -> Result<(u16, Vec<u8>), String> {
+    let (token, port, _project) = token_and_endpoint(state)?;
+    let address = format!("127.0.0.1:{port}");
+    let mut stream = TcpStream::connect_timeout(
+        &address
+            .parse()
+            .map_err(|error| format!("invalid engine address: {error}"))?,
+        Duration::from_secs(5),
+    )
+    .map_err(|error| format!("engine connection failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .map_err(|error| format!("engine timeout setup failed: {error}"))?;
+    stream
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|error| format!("engine timeout setup failed: {error}"))?;
+    let request_text = format!("{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n");
+    stream
+        .write_all(request_text.as_bytes())
+        .map_err(|error| format!("engine request failed: {error}"))?;
+    stream.shutdown(Shutdown::Write).ok();
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|error| format!("engine response failed: {error}"))?;
+    let separator = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| "engine response missing headers".to_string())?;
+    let headers = String::from_utf8(response[..separator].to_vec())
+        .map_err(|error| format!("engine response headers were not UTF-8: {error}"))?;
+    let status = headers
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|value| value.parse::<u16>().ok())
+        .ok_or_else(|| "engine response missing status".to_string())?;
+    Ok((status, response[separator + 4..].to_vec()))
+}
+
+pub fn download_artifact(state: &EngineState, artifact_id: &str) -> Result<Vec<u8>, String> {
+    let request = ProtocolRequest {
+        operation: "artifact.download".into(),
+        payload: json!({"artifact_id": artifact_id}),
+    };
+    let (method, path, _body) = route(&request)?;
+    let (status, body) = raw_request(state, method, &path)?;
+    if !(200..300).contains(&status) {
+        let message = serde_json::from_slice::<Value>(&body)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| "artifact download failed".to_string());
+        return Err(message);
+    }
+    Ok(body)
 }
 
 pub fn request(state: &EngineState, protocol_request: &ProtocolRequest) -> Result<Value, String> {
@@ -658,6 +730,18 @@ mod tests {
         let (method, path, body) = route(&events).expect("job events operation");
         assert_eq!(method, "GET");
         assert_eq!(path, "/api/v1/jobs/job-1/events?after=7");
+        assert!(body.is_none());
+    }
+
+    #[test]
+    fn artifact_download_uses_the_authenticated_content_route() {
+        let request = ProtocolRequest {
+            operation: "artifact.download".into(),
+            payload: json!({"artifact_id": "artifact-1"}),
+        };
+        let (method, path, body) = route(&request).expect("artifact download operation");
+        assert_eq!(method, "GET");
+        assert_eq!(path, "/api/v1/artifacts/artifact-1");
         assert!(body.is_none());
     }
 }

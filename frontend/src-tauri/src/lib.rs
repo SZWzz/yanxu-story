@@ -59,6 +59,34 @@ async fn engine_request(
         .map_err(|error| format!("IPC worker failed: {error}"))?
 }
 
+#[tauri::command]
+async fn save_artifact(
+    app: AppHandle,
+    state: State<'_, EngineState>,
+    artifact_id: String,
+) -> Result<Option<String>, String> {
+    let destination = app
+        .dialog()
+        .file()
+        .set_file_name("storyos-manuscript.md")
+        .blocking_save_file();
+    let Some(destination) = destination else {
+        return Ok(None);
+    };
+    let destination = destination
+        .into_path()
+        .map_err(|error| format!("invalid export destination: {error}"))?;
+    let state = state.inner().clone();
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        bridge::download_artifact(&state, &artifact_id)
+    })
+    .await
+    .map_err(|error| format!("export worker failed: {error}"))??;
+    std::fs::write(&destination, bytes)
+        .map_err(|error| format!("export file write failed: {error}"))?;
+    Ok(Some(destination.to_string_lossy().into_owned()))
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(EngineState::default())
@@ -75,7 +103,8 @@ pub fn run() {
             choose_and_start_engine,
             stop_engine,
             engine_status,
-            engine_request
+            engine_request,
+            save_artifact
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { .. } = event {

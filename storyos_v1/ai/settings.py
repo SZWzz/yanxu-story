@@ -28,7 +28,8 @@ class ModelSettings:
 
     def public(self) -> dict[str, str | bool]:
         hint = f"…{self.api_key[-4:]}" if len(self.api_key) >= 4 else ""
-        return {"base_url": self.base_url, "model": self.model, "has_api_key": bool(self.api_key), "api_key_hint": hint}
+        model_status = "configured_unverified" if self.base_url and self.model else "unconfigured"
+        return {"base_url": self.base_url, "model": self.model, "has_api_key": bool(self.api_key), "api_key_hint": hint, "storage_scope": "process", "model_status": model_status}
 
 
 _LOCK = RLock()
@@ -56,11 +57,11 @@ def get_settings(project_id: str) -> ModelSettings:
 
 def update_settings(project_id: str, *, base_url: str | None = None, model: str | None = None, api_key: str | None = None, clear_api_key: bool = False) -> ModelSettings:
     with _LOCK:
-        current = _SETTINGS.get(project_id, ModelSettings())
+        current = _SETTINGS.get(project_id) or get_settings(project_id)
         next_settings = ModelSettings(
             base_url=_validate_base_url(current.base_url if base_url is None else base_url),
             model=current.model if model is None else str(model).strip(),
-            api_key="" if clear_api_key else (current.api_key if api_key is None or api_key == "" else api_key),
+            api_key="" if clear_api_key else (current.api_key if api_key is None or api_key == "" else str(api_key)),
         )
         _SETTINGS[project_id] = next_settings
         return next_settings

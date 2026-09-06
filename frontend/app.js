@@ -310,7 +310,7 @@ function desktopOperation(path, options = {}) {
   if (parsed.pathname === "/api/commit" && method === "POST") return ["commit.create", payload];
   if (parsed.pathname === "/api/rollback" && method === "POST") return ["version.restore", { ...payload, version_id: payload.snapshot_id }];
   if (parsed.pathname === "/api/export" && method === "POST") return ["export.create", { kind: "manuscript", format: "markdown" }];
-  if (parsed.pathname === "/api/health" && method === "GET") return ["project.get", {}];
+  if (parsed.pathname === "/api/health" && method === "GET") return ["workspace.health", {}];
   return null;
 }
 
@@ -365,8 +365,8 @@ async function desktopRequest(path, options = {}) {
     const commit = result.commit || {};
     return { rolled_back_to: commit.restored_from || commit.target_commit_id || "", snapshots_kept: 1, commit_id: commit.id };
   }
-  if (path === "/api/export") return { files: 1, path: result.artifact?.id || "artifact" };
-  if (path === "/api/settings" || path === "/api/settings/test") return result.settings ? { ...result.settings, demo_mode: !result.settings.has_api_key } : result;
+  if (path === "/api/export") return { files: 1, path: result.artifact?.id || "artifact", artifact_id: result.artifact?.id || null };
+  if (path === "/api/settings" || path === "/api/settings/test") return result.settings ? { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) } : result;
   return result;
 }
 
@@ -505,13 +505,39 @@ class HostAdapter {
     if (parsed.pathname === "/api/cards" && method === "POST") return { cards: [], status: "provider_unavailable" };
     if (parsed.pathname === "/api/cards/action" && method === "POST") return { ok: true, status: "manual_review" };
     if (parsed.pathname === "/api/draft" && method === "POST") return { draft: "", status: "provider_unavailable" };
-    if (parsed.pathname === "/api/export" && method === "POST") return { ...(await requestV1("/api/v1/exports", "POST", { kind: "manuscript", format: "markdown" })).artifact, files: 1, path: "artifact" };
-    if (parsed.pathname === "/api/settings" && method === "GET") { const result = await requestV1("/api/v1/settings/model"); return { ...result.settings, demo_mode: !result.settings.has_api_key }; }
-    if (parsed.pathname === "/api/settings" && method === "POST") { const result = await requestV1("/api/v1/settings/model", "PUT", payload); return { ...result.settings, demo_mode: !result.settings.has_api_key }; }
+    if (parsed.pathname === "/api/export" && method === "POST") { const result = await requestV1("/api/v1/exports", "POST", { kind: "manuscript", format: "markdown" }); return { ...result.artifact, files: 1, path: "artifact", artifact_id: result.artifact?.id || null }; }
+    if (parsed.pathname === "/api/settings" && method === "GET") { const result = await requestV1("/api/v1/settings/model"); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
+    if (parsed.pathname === "/api/settings" && method === "POST") { const result = await requestV1("/api/v1/settings/model", "PUT", payload); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
     if (parsed.pathname === "/api/settings/test" && method === "POST") return requestV1("/api/v1/settings/model/test", "POST", payload);
-    if (parsed.pathname === "/api/health" && method === "GET") return { ok: true, chapter_count: 0, checks: [{ ok: true, label: "引擎", detail: "V1 引擎已连接" }] };
+    if (parsed.pathname === "/api/health" && method === "GET") return requestV1("/api/v1/health");
     if (parsed.pathname === "/api/cards" && method === "GET") return { cards: [] };
     throw jsonError("unsupported_legacy_route", `当前引擎暂未兼容 ${parsed.pathname}`);
+  }
+  async downloadArtifact(artifactId) {
+    if (!artifactId) throw jsonError("artifact_missing", "导出未返回文件标识。");
+    if (TAURI) {
+      const destination = await desktopInvoke("save_artifact", { artifact_id: artifactId });
+      if (!destination) throw jsonError("export_canceled", "已取消导出。");
+      return destination;
+    }
+    const token = document.querySelector('meta[name="storyos-token"]')?.content;
+    const response = await fetch(`/api/v1/artifacts/${encodeURIComponent(artifactId)}`, {
+      headers: { Accept: "application/octet-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    });
+    if (!response.ok) {
+      let message = "文件下载失败";
+      try { message = (await response.json()).error?.message || message; } catch (_) { /* preserve safe fallback */ }
+      throw jsonError("artifact_download_failed", message);
+    }
+    const disposition = response.headers.get("content-disposition") || "";
+    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || `storyos-export-${Date.now()}.md`;
+    const objectUrl = URL.createObjectURL(await response.blob());
+    const anchor = document.createElement("a");
+    anchor.href = objectUrl;
+    anchor.download = filename;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
+    return filename;
   }
   async _narrative(path, method = "GET", payload = {}) {
     const result = await this.request(path, { method, body: method === "GET" ? undefined : JSON.stringify(payload) });
@@ -539,6 +565,7 @@ let currentChapterId = null;
 let currentChapterRevisionId = null;
 let entityNames = new Set();
 let settingsClearKey = false;
+let currentSettings = null;
 let autosaveTimer = null;
 let navigationToken = 0;
 let setupTemplates = [];
@@ -811,6 +838,7 @@ function setSetupFeedback(message, tone = "") {
 function showWorkspaceSurface() {
   setupActive = false;
   $("#onboarding-view").classList.add("hidden");
+  $("#settings-view").classList.add("hidden");
   $("#layout").classList.remove("hidden");
   $("#footer-actions").classList.remove("hidden");
   $("#btn-open-setup")?.classList.remove("hidden");
@@ -819,6 +847,7 @@ function showWorkspaceSurface() {
 function showOnboardingSurface() {
   setupActive = true;
   $("#onboarding-view").classList.remove("hidden");
+  $("#settings-view").classList.add("hidden");
   $("#layout").classList.add("hidden");
   $("#footer-actions").classList.add("hidden");
   $("#btn-open-setup")?.classList.add("hidden");
@@ -1119,6 +1148,7 @@ async function handleSetupBack() {
 // ---------- 状态与章节 ----------
 
 async function refreshState() {
+  const preserveSettings = !$("#settings-view").classList.contains("hidden");
   const state = await api("/api/state");
   $("#project-title").textContent = state.project.title || "StoryOS Lite";
   $("#demo-badge").classList.toggle("hidden", !state.demo_mode);
@@ -1160,7 +1190,7 @@ async function refreshState() {
   if (state.setup?.needs_onboarding) {
     await prepareOnboarding(state);
   } else {
-    showWorkspaceSurface();
+    if (!preserveSettings) showWorkspaceSurface();
     if (!currentChapterId && state.chapters.length) {
       await openChapter(state.chapters[0].id);
     }
@@ -1342,12 +1372,30 @@ function renderSettings(data) {
   $("#settings-model").value = data.model || "";
   $("#settings-api-key").value = "";
   settingsClearKey = false;
-  $("#settings-mode").textContent = data.has_api_key ? "模型已配置" : "演示模式";
-  $("#settings-mode").className = `settings-state${data.has_api_key ? " ready" : ""}`;
+  currentSettings = { ...data };
+  renderSettingsMode();
   $("#settings-key-status").textContent = data.has_api_key
     ? `已保存 Key：${data.api_key_hint} · 留空可保持不变`
     : "当前未配置 Key。";
   setSettingsFeedback("");
+}
+
+function renderSettingsMode() {
+  const data = currentSettings || {};
+  const configured = Boolean(data.base_url && data.model);
+  const status = data.demo_mode
+    ? "演示模式"
+    : data.model_status === "available"
+      ? "连接可用"
+      : data.model_status === "failed"
+        ? "连接失败"
+        : !configured
+          ? "未配置模型"
+          : data.has_api_key
+            ? "模型已配置 · 未测试"
+            : "本地模型 · 未测试";
+  $("#settings-mode").textContent = status;
+  $("#settings-mode").className = `settings-state${configured && !data.demo_mode ? " ready" : ""}`;
 }
 
 async function openSettings() {
@@ -1388,8 +1436,8 @@ async function saveSettings(event) {
     const result = await post("/api/settings", settingsPayload());
     renderSettings(result);
     await refreshState();
-    setSettingsFeedback(result.demo_mode ? "已保存，当前为演示模式。" : "已保存，模型配置立即生效。", "success");
-    setStatus(result.demo_mode ? "设置已保存 · 演示模式" : "设置已保存 · 模型已启用");
+    setSettingsFeedback(result.demo_mode ? "已保存，当前为演示模式。" : "已保存，模型配置待测试。", "success");
+    setStatus(result.demo_mode ? "设置已保存 · 演示模式" : "设置已保存 · 模型配置已更新");
   } catch (error) {
     setSettingsFeedback(error.message, "error");
   } finally {
@@ -1405,8 +1453,16 @@ async function testSettings() {
   setSettingsFeedback("正在请求模型…");
   try {
     const result = await post("/api/settings/test", settingsPayload());
+    if (!currentSettings?.demo_mode) {
+      currentSettings = { ...currentSettings, model_status: "available" };
+      renderSettingsMode();
+    }
     setSettingsFeedback(`${result.message} · ${result.model}`, "success");
   } catch (error) {
+    if (!currentSettings?.demo_mode) {
+      currentSettings = { ...currentSettings, model_status: "failed" };
+      renderSettingsMode();
+    }
     setSettingsFeedback(`连接失败：${error.message}`, "error");
   } finally {
     button.disabled = false;
@@ -1439,7 +1495,7 @@ async function checkHealth() {
   list.textContent = "";
   const loading = document.createElement("li");
   loading.className = "dim";
-  loading.textContent = "正在检查项目文件…";
+  loading.textContent = "正在检查引擎、章节记录和当前修订…";
   list.appendChild(loading);
   try {
     const result = await api("/api/health");
@@ -3045,7 +3101,12 @@ async function rollbackCanon() {
 }
 async function exportProject() {
   const out = await post("/api/export", {});
-  setStatus(`已导出 ${out.files} 个文件 → ${out.path}`);
+  if (out.artifact_id && typeof host.downloadArtifact === "function") {
+    const destination = await host.downloadArtifact(out.artifact_id);
+    setStatus(`${TAURI ? "已保存" : "已下载"} ${out.files} 个文件 → ${destination}`);
+    return;
+  }
+  setStatus(out.path?.startsWith("演示模式") ? out.path : `已生成 ${out.files} 个导出文件`);
 }
 
 restoreWorkspaceUiState();

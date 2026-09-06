@@ -9,6 +9,8 @@ test("desktop build scripts fail before copying or bundling after an external co
   const shell = await readFile(new URL("scripts/build-desktop.sh", root), "utf8");
 
   assert.ok((powershell.match(/\$LASTEXITCODE/g) || []).length >= 4);
+  assert.doesNotMatch(powershell, /\$isWindows\s*=/i);
+  assert.match(powershell, /\$platformIsWindows\s*=/);
   assert.match(powershell, /Get-FileHash/);
   assert.match(shell, /run_checked python3 -m PyInstaller/);
   assert.match(shell, /run_checked npm --prefix frontend run build/);

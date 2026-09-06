@@ -9,8 +9,8 @@ $rustInfo = if ($env:TAURI_ENV_TARGET_TRIPLE) { $null } else { & rustc -vV }
 if (-not $env:TAURI_ENV_TARGET_TRIPLE -and $LASTEXITCODE -ne 0) { throw "rustc failed with exit code $LASTEXITCODE" }
 $target = if ($env:TAURI_ENV_TARGET_TRIPLE) { $env:TAURI_ENV_TARGET_TRIPLE } else { ($rustInfo | Select-String 'host:' | ForEach-Object { ($_ -split '\s+')[-1] }) }
 if ([string]::IsNullOrWhiteSpace($target)) { throw "Could not determine the Tauri target triple" }
-$isWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
-$binary = if ($isWindows) { Join-Path (Get-Location) 'dist/storyos-engine/storyos-engine.exe' } else { Join-Path (Get-Location) 'dist/storyos-engine/storyos-engine' }
+$platformIsWindows = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
+$binary = if ($platformIsWindows) { Join-Path (Get-Location) 'dist/storyos-engine/storyos-engine.exe' } else { Join-Path (Get-Location) 'dist/storyos-engine/storyos-engine' }
 $suffix = if ($binary.EndsWith('.exe')) { '.exe' } else { '' }
 if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Fresh PyInstaller output missing: $binary" }
 $binaryInfo = Get-Item -LiteralPath $binary

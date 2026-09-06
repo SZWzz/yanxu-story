@@ -240,11 +240,11 @@
         <div class="settings-card-head">
           <div>
             <h2 id="settings-storage-title">本地保存</h2>
-            <p>设置保存到项目目录下的 `.storyos/settings.json`。</p>
+            <p>设置只保存在当前引擎进程的内存中；重启引擎后需要重新输入。</p>
           </div>
           <span class="settings-lock" aria-hidden="true">本机</span>
         </div>
-        <p>API Key 只保存在本机，不会进入正典快照或导出 ZIP。请不要手动把该文件提交到 Git，也不要把项目目录交给不可信的人。</p>
+        <p>API Key 不会进入正典快照或导出 ZIP；当前版本不会把它写入项目目录。</p>
       </section>
 
       <section class="settings-card settings-note" aria-labelledby="settings-health-title">

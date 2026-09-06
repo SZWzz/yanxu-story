@@ -92,3 +92,25 @@ test("the web shell uses the application icon for its brand mark and favicon", a
   await expect(page.locator("#app-logo")).toHaveAttribute("src", "icon.png");
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", "icon.png");
 });
+
+test("saving settings keeps the settings surface exclusive", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#btn-settings").click();
+  await expect(page.locator("#settings-view")).toBeVisible();
+  await page.locator("#settings-base-url").fill("http://127.0.0.1:11434/v1");
+  await page.locator("#settings-model").fill("local-model");
+  await page.locator("#btn-save-settings").click();
+  await expect(page.locator("#settings-feedback.success")).toBeVisible();
+  await expect(page.locator("#settings-view")).toBeVisible();
+  await expect(page.locator("#layout")).toBeHidden();
+});
+
+test("settings describe the process-local storage boundary", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await page.locator("#btn-settings").click();
+  await expect(page.locator("#settings-storage-title").locator(".."))
+    .toContainText("当前引擎进程");
+  await expect(page.locator("#settings-storage-title").locator(".."))
+    .not.toContainText(".storyos/settings.json");
+});
