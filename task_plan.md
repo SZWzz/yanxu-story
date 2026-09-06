@@ -91,3 +91,32 @@ Goal: 在现有 Lite 工作台与叙事导演功能之上，建立面向 macOS/T
 - [x] UX-02 已落地基础 Liquid Glass token、普通材质 fallback、focus ring 和 reduced-transparency fallback。
 - [~] UX-03 已落地顶部导航、左/右栏收起和专注模式；右侧各功能 section 的渐进披露与窄窗口抽屉仍待实现。
 - [~] UX-09 已有基础响应式收起和键盘 focus 支持；完整快捷键、焦点顺序、移动抽屉和视觉验收仍待实现。
+
+### 2026-09-06 continuation slices A and B
+
+- [x] UX-04/UX-05 第一段: narrative downstream invalidation, active-task duplicate protection, persisted job recovery, cancel/retry/unknown-result actions, and refresh recovery hints.
+- [x] UX-08 第一段: global and narrative status regions now use explicit `role=status` and `aria-live=polite`; local recovery actions remain adjacent to the affected task.
+- [x] UX-09 第二段: narrative stepper arrow/Home/End navigation, Escape-to-close narrow drawers, mobile scrim click-to-close, reduced-motion/transparency fallbacks, and persisted inspector disclosure state.
+- [x] Windows verification cleanup: preserve source line endings, serialize portable snapshot paths, and keep POSIX-only permission checks platform-aware.
+
+### 2026-09-06 review hardening
+
+- [x] Async narrative continuations are context-scoped; late results cannot overwrite a newly opened chapter/session.
+- [x] Card drawing and all revision-affecting narrative actions have busy/duplicate protection; recovery failures preserve storage.
+- [x] Mobile scrim focus semantics and live-region granularity are corrected; frontend contract coverage is now 15 tests.
+
+### V1.1 completion-gate status (2026-09-06)
+
+- [x] Backend full test suite and frontend contract/build checks are green in the bundled runtime.
+- [~] Browser click-through and visual Liquid Glass acceptance remain blocked by the CUA kernel initialization failure; no interactive browser pass is claimed.
+- [~] Rust transport tests remain blocked before compilation by crates.io Schannel TLS credentials; `cargo fmt --check` remains green.
+
+- [x] UX-03/UX-07 第一段：右侧图谱、关系洞察、伏笔和问题面板改为原生 details disclosure，展开状态可持久化。
+- [x] UX-09 第一段：窄窗口侧栏改为左右滑入式抽屉；移动端打开一侧时自动关闭另一侧，避免双栏重叠。
+- [x] 为检查器状态和移动抽屉规则补充 3 个前端契约测试；前端测试从 7 个增加到 10 个。
+
+## 2026-09-06 final V1.1 implementation pass
+
+- [x] Async narrative recovery isolation: detached jobs are stored per chapter and session, and stale or cross-session results are rejected before mutation.
+- [x] Final verification: bundled Python full suite, frontend tests, syntax, typecheck, build, HTTP smoke, and Rust formatting all pass.
+- [~] External release gates: interactive browser click-through remains blocked by CUA kernel initialization; Rust compilation remains blocked by crates.io Schannel TLS credentials.

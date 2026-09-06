@@ -68,3 +68,34 @@ The interaction direction is “state before spectacle”: every generated artif
 - Rail visibility is modeled as a small pure state module rather than inferred from DOM classes. This makes left/right toggles and focus mode reversible and testable, while local storage remains an optional preference layer that cannot block writing.
 - The current desktop shell can now hide either rail or both rails without changing the center editor. At narrow widths, the same state hides the corresponding stacked section instead of forcing the author to scroll past every tool panel.
 - This is intentionally a foundation, not the finished macOS treatment: visual screenshot review, window-size tuning, section-level disclosure, focus-order audit, and high-contrast testing remain open.
+
+## V1.1 continuation audit (2026-09-06)
+
+- The right inspector is still one long always-open column: narrative director, graph controls, graph view, insights, thread tracker, proposals, and findings compete for the same scroll space.
+- The existing topbar rail toggles are reversible, but narrow windows currently hide or stack a full rail instead of behaving like an explicit temporary drawer. Native disclosure sections are a good fit for graph, insight, thread, and finding groups because they provide keyboard and screen-reader semantics without a custom accordion.
+- The narrative director persists its session id per chapter and exposes cancel/retry controls, but job polling is local to the current page lifecycle. A refreshed page needs a visible recovery hint when it finds queued or running work, plus a single active-task guard to prevent duplicate generation clicks.
+- The existing global status line is shared by editor saves and inspector operations. New UI work should add local busy and feedback states while keeping the global line for cross-surface events.
+- Graph nodes and thread rows are keyboard reachable, but SVG graph circles only handle click. Enter/Space activation and a visible focus treatment are still needed for complete keyboard parity.
+
+## V1.1 continuation findings (2026-09-06)
+
+- The right inspector now uses native disclosure sections for graph, insights, threads, and findings; the narrative director remains visible as the high-priority context surface.
+- Narrow rails now behave as mutually exclusive temporary drawers with a scrim and Escape/click-to-close behavior. Rail and inspector-section preferences remain reversible and persisted.
+- Narrative jobs are persisted per chapter in session storage, recovered from the durable API after refresh, guarded against duplicate starts, and rendered with explicit cancel/retry/manual-confirmation paths. Upstream changes remove downstream artifacts and jobs instead of leaving stale results looking current.
+- The global footer status and narrative status are now explicit polite live regions. The graph SVG node implementation already includes Enter/Space activation; the earlier audit note claiming click-only nodes is superseded.
+- The full Python suite is green in the restored bundled runtime. Windows-specific fixes preserve caller-provided line endings, normalize snapshot manifest keys to POSIX paths, and avoid asserting POSIX permission bits on Windows where `os.chmod` cannot provide them.
+- Release validation still has two external blockers: CUA browser kernel initialization fails before interactive coverage, and Cargo cannot reach crates.io over Windows Schannel credentials; neither blocker is represented as a product-pass claim.
+
+## Code-review hardening (2026-09-06)
+
+- Verified and fixed late async writes by versioning the active chapter/session context and checking it before every narrative result mutation.
+- Verified and fixed duplicate card drawing and revision-affecting actions by using a shared busy state; direction invalidation now follows a successful server decision rather than preceding it.
+- Recovery keeps session/job storage on transient failures and retains a visible recovery error; terminal refresh clears stale error state.
+- Closed mobile scrims are `tabindex=-1` and `aria-hidden`; narrative polling no longer re-announces the entire director panel on every status refresh.
+- Reviewer found no Critical issues after the hardening changes; interactive browser and Rust compile coverage remain environment-blocked.
+
+## Final recovery isolation pass (2026-09-06)
+
+- Detached narrative jobs now coexist by taskKey and session_id, so a later session cannot lose its job when an earlier session is still recoverable.
+- A legacy job snapshot without session_id is not trusted by itself; restore and polling require the durable job input to identify the active generation_id.
+- The remaining acceptance gaps are environmental rather than product failures: browser CUA initialization and Cargo's crates.io Schannel TLS path.

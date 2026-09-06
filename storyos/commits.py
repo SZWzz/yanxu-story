@@ -34,7 +34,9 @@ def _hash_tree(root: Path) -> dict:
             continue
         for f in sorted(base.rglob("*")):
             if f.is_file():
-                out[str(f.relative_to(root))] = _sha256(f)
+                # Manifests are portable project data; never serialize the
+                # host OS path separator into a snapshot key.
+                out[f.relative_to(root).as_posix()] = _sha256(f)
     return out
 
 
@@ -146,5 +148,5 @@ def export_zip(root) -> dict:
             elif p.is_dir():
                 for f in sorted(p.rglob("*")):
                     if f.is_file():
-                        z.write(f, str(f.relative_to(root)))
+                        z.write(f, f.relative_to(root).as_posix())
     return {"path": str(target), "files": len(zipfile.ZipFile(target).namelist())}
