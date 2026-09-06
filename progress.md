@@ -58,3 +58,34 @@
 - Added Liquid Glass foundation tokens, translucent functional surfaces, restrained background inflections, visible `:focus-visible` rings, `prefers-reduced-transparency` fallback, unsupported-backdrop fallback, and narrow-window rail collapse behavior.
 - Added 2 workspace-state tests; the frontend suite now passes 7 tests. Typecheck, build, syntax checks, HTTP smoke checks, and `git diff --check` pass.
 - UX-01 and the initial UX-02 slice are complete; UX-03 and UX-09 remain in progress because right-side progressive disclosure, full keyboard navigation, and visual browser validation are still pending.
+
+## 2026-09-06 V1.1 continuation slice A
+
+- Converted the right inspector's graph, relationship insights, thread tracker, and findings areas to native `<details>/<summary>` disclosures with explicit labels and keyboard semantics.
+- Added persistent inspector-section state and a pure state contract for default/open sections.
+- Changed narrow-window rails from stacked page sections to slide-in drawers. Opening one drawer closes the other on narrow viewports, preventing overlapping context surfaces.
+- Added 3 frontend contract tests; the frontend suite now passes 10 tests.
+- Remaining UX work: async recovery/duplicate-action guards, full keyboard shortcut and focus-order coverage, visual browser acceptance, and final release gates.
+
+## 2026-09-06 V1.1 continuation slice B
+
+- Added persistent narrative-job recovery for refresh/reopen, a single active-task guard, explicit cancel/retry/unknown-result actions, and downstream invalidation when an upstream author choice changes.
+- Added keyboard navigation for the narrative stepper (`Arrow` keys, `Home`, `End`), Escape behavior for narrow-window drawers, focus-mode shortcuts, native inspector disclosure state persistence, and global/local `aria-live` status semantics.
+- Added a mobile drawer scrim with click-to-close behavior; narrow rails are mutually exclusive and no longer stack into the manuscript scroll.
+- Fixed Windows portability defects found by the full suite: exact newline preservation for legacy source files, POSIX paths in snapshot manifests, and a platform-aware POSIX permission assertion.
+- Frontend contract suite now passes 14 tests; frontend typecheck, build, syntax checks, and `git diff --check` pass. Full Python suite passes after the portability fixes.
+
+## 2026-09-06 review hardening
+
+- Scoped every narrative async continuation to a chapter/session context version so late results cannot overwrite a newly opened chapter or session.
+- Added busy protection to card drawing, direction selection, card locking, draft apply, cancel, retry, and status refresh; failed recovery now preserves session/job storage for a later retry.
+- Changed downstream invalidation to happen only after a successful direction decision and persist the updated job snapshot; successful unknown-result refreshes clear stale error state.
+- Made the mobile scrim dynamically non-focusable and `aria-hidden` while closed, and removed the polling-heavy full-panel live region in favor of the dedicated status live region.
+- Frontend contract suite now passes 15 tests; full Python suite remains green after the final review hardening pass.
+
+## 2026-09-06 final recovery isolation pass
+
+- Added session-bound local snapshots that preserve multiple detached jobs for the same chapter instead of collapsing them into one task slot.
+- Legacy snapshots are accepted only when the durable job proves the same generation_id; polling and retry hydration enforce the same check before any result can mutate the active narrative state.
+- Final frontend checks pass: 15 contract tests, syntax checks, typecheck, build, HTTP smoke, and cargo fmt --check; the full Python suite passes in the bundled runtime.
+- Release acceptance is still externally blocked by the unavailable browser CUA kernel and crates.io Schannel TLS credentials for Cargo compilation.

@@ -42,8 +42,8 @@ def test_import_legacy_preserves_chapters_and_reports_missing_sources(tmp_path: 
         saved = json.load(handle)
     assert saved["schema_version"] == 1
     assert saved["source_project_sha256"]
-    assert (source / "chapters" / "001.md").read_text(encoding="utf-8").endswith(
-        "第一段🙂\r\n\r\n第二段"
+    assert (source / "chapters" / "001.md").read_bytes().endswith(
+        "第一段🙂\r\n\r\n第二段".encode("utf-8")
     )
 
 

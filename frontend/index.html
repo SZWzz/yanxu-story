@@ -46,6 +46,7 @@
 </main>
 
 <main id="layout" class="hidden">
+  <button id="workspace-scrim" class="workspace-scrim" type="button" tabindex="-1" aria-hidden="true" aria-label="关闭侧栏"></button>
   <aside id="left">
     <div class="pane-title">章节</div>
     <button id="btn-new-chapter">＋ 新建章节</button>
@@ -96,62 +97,80 @@
     </div>
   </section>
 
-  <aside id="right">
+  <aside id="right" aria-label="上下文检查器">
     <section id="narrative-director" aria-labelledby="narrative-title">
       <div class="director-head">
         <div>
           <span class="director-kicker">AI narrative director</span>
           <h2 id="narrative-title">叙事导演</h2>
         </div>
-        <span id="narrative-status" class="director-status">未开始</span>
+        <span id="narrative-status" class="director-status" role="status" aria-live="polite">未开始</span>
       </div>
       <nav id="narrative-stepper" aria-label="叙事导演步骤"></nav>
-      <div id="narrative-content" aria-live="polite"></div>
+      <div id="narrative-content"></div>
     </section>
-    <div class="pane-title">局部关系图谱</div>
-    <div id="graph-controls">
-      <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>
-      <label>焦点 <input id="graph-focus" placeholder="留空=全部"></label>
-      <label>展开 <select id="graph-hops">
-        <option value="0">0 跳</option>
-        <option value="1">1 跳</option>
-        <option value="2" selected>2 跳</option>
-        <option value="3">3 跳</option>
-      </select></label>
-      <div id="graph-types" role="group" aria-label="实体类型">
-        <label><input type="checkbox" value="character" checked>人物</label>
-        <label><input type="checkbox" value="location" checked>地点</label>
-        <label><input type="checkbox" value="item" checked>道具</label>
-        <label><input type="checkbox" value="event" checked>事件</label>
-        <label><input type="checkbox" value="thread" checked>伏笔</label>
+    <details id="inspector-graph" class="inspector-section" open>
+      <summary class="inspector-summary" aria-controls="inspector-graph-body"><span>局部关系图谱</span><small>当前上下文</small></summary>
+      <div id="inspector-graph-body" class="inspector-section-body">
+        <div id="graph-controls">
+          <label>章节 <input id="graph-chapter" type="number" min="1" value="1"></label>
+          <label>焦点 <input id="graph-focus" placeholder="留空=全部"></label>
+          <label>展开 <select id="graph-hops">
+            <option value="0">0 跳</option>
+            <option value="1">1 跳</option>
+            <option value="2" selected>2 跳</option>
+            <option value="3">3 跳</option>
+          </select></label>
+          <div id="graph-types" role="group" aria-label="实体类型">
+            <label><input type="checkbox" value="character" checked>人物</label>
+            <label><input type="checkbox" value="location" checked>地点</label>
+            <label><input type="checkbox" value="item" checked>道具</label>
+            <label><input type="checkbox" value="event" checked>事件</label>
+            <label><input type="checkbox" value="thread" checked>伏笔</label>
+          </div>
+          <button id="btn-graph" class="ghost">刷新</button>
+        </div>
+        <div id="graph-question">
+          <div class="graph-question-label">直接问图谱</div>
+          <div class="graph-question-row">
+            <input id="graph-question-input" placeholder="林昭和顾宁是什么关系？" aria-label="图谱问题">
+            <button id="btn-graph-question" class="ghost" type="button">询问</button>
+          </div>
+          <div id="graph-answer" class="graph-answer" aria-live="polite"></div>
+        </div>
+        <div id="graph-legend">
+          <span><i class="dot" style="background:#8aa8ff"></i>人物</span>
+          <span><i class="dot" style="background:#8ecf8a"></i>地点</span>
+          <span><i class="dot" style="background:#e3b062"></i>道具</span>
+          <span><i class="dot" style="background:#c2a4f5"></i>事件</span>
+          <span><i class="dot" style="background:#ef7f8d"></i>伏笔</span>
+        </div>
+        <div id="graph-box"><svg id="graph" viewBox="0 0 280 280" role="img" aria-label="局部关系图谱"></svg></div>
+        <div id="graph-summary" class="graph-summary" aria-live="polite"></div>
+        <div id="node-info" class="hidden"></div>
       </div>
-      <button id="btn-graph" class="ghost">刷新</button>
-    </div>
-    <div id="graph-question">
-      <div class="graph-question-label">直接问图谱</div>
-      <div class="graph-question-row">
-        <input id="graph-question-input" placeholder="林昭和顾宁是什么关系？" aria-label="图谱问题">
-        <button id="btn-graph-question" class="ghost" type="button">询问</button>
+    </details>
+    <details id="inspector-insights" class="inspector-section">
+      <summary class="inspector-summary" aria-controls="inspector-insights-body"><span>本章关系洞察</span><small>变化与候选</small></summary>
+      <div id="inspector-insights-body" class="inspector-section-body">
+        <button id="btn-extract" class="ghost inspector-section-action">提取候选</button>
+        <ul id="graph-insights"></ul>
+        <div id="graph-proposals" class="hidden"></div>
       </div>
-      <div id="graph-answer" class="graph-answer" aria-live="polite"></div>
-    </div>
-    <div id="graph-legend">
-      <span><i class="dot" style="background:#8aa8ff"></i>人物</span>
-      <span><i class="dot" style="background:#8ecf8a"></i>地点</span>
-      <span><i class="dot" style="background:#e3b062"></i>道具</span>
-      <span><i class="dot" style="background:#c2a4f5"></i>事件</span>
-      <span><i class="dot" style="background:#ef7f8d"></i>伏笔</span>
-    </div>
-    <div id="graph-box"><svg id="graph" viewBox="0 0 280 280" role="img" aria-label="局部关系图谱"></svg></div>
-    <div id="graph-summary" class="graph-summary" aria-live="polite"></div>
-    <div id="node-info" class="hidden"></div>
-    <div class="pane-title graph-section-title">本章关系洞察 <button id="btn-extract" class="ghost">提取候选</button></div>
-    <ul id="graph-insights"></ul>
-    <div class="pane-title graph-section-title">伏笔追踪</div>
-    <ul id="thread-tracker"></ul>
-    <div id="graph-proposals" class="hidden"></div>
-    <div class="pane-title">问题面板 <button id="btn-audit" class="ghost">运行审查</button></div>
-    <ul id="findings"></ul>
+    </details>
+    <details id="inspector-threads" class="inspector-section">
+      <summary class="inspector-summary" aria-controls="inspector-threads-body"><span>伏笔追踪</span><small>跨章节线索</small></summary>
+      <div id="inspector-threads-body" class="inspector-section-body">
+        <ul id="thread-tracker"></ul>
+      </div>
+    </details>
+    <details id="inspector-findings" class="inspector-section" open>
+      <summary class="inspector-summary" aria-controls="inspector-findings-body"><span>问题面板</span><small>连续性审查</small></summary>
+      <div id="inspector-findings-body" class="inspector-section-body">
+        <button id="btn-audit" class="ghost inspector-section-action">运行审查</button>
+        <ul id="findings"></ul>
+      </div>
+    </details>
   </aside>
 </main>
 
@@ -227,7 +246,7 @@
 
 <footer id="statusbar">
   <span>
-    <span id="status">就绪</span>
+    <span id="status" role="status" aria-live="polite">就绪</span>
     <span id="save-state" class="save-state">已保存</span>
     <span id="wordcount"></span>
   </span>

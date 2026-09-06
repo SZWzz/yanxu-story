@@ -12,7 +12,7 @@ def test_restore_creates_new_head_and_preserves_target_history(tmp_path: Path):
     session = open_project(tmp_path / "book")
     chapter = create_chapter(session, title="第一章", pov="林昭")
     audit = record_audit(session, chapter["current_revision_id"], selected_proposal_ids=[])
-    first = commit_chapter(session, CommitRequest(chapter["id"], chapter["current_revision_id"], audit["id"], (), session.workspace_revision, "first"))
+    first = commit_chapter(session, CommitRequest(chapter["id"], chapter["current_revision_id"], audit["id"], (), session.refresh().workspace_revision, "first"))
     changed = save_chapter(session, chapter["id"], chapter["current_revision_id"], "草稿修改")
 
     restored = restore_checkpoint(session, first["id"], expected_workspace_revision=changed["workspace_revision"], idempotency_key="restore-1")

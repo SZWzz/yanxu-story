@@ -28,6 +28,8 @@ export function createNarrativeState(chapterId = null) {
     draft: null,
     audit: null,
     jobs: {},
+    busyTask: null,
+    recoveryNotice: null,
     status: "idle",
     error: null,
   };
@@ -61,6 +63,47 @@ export function narrativeStatusLabel(status) {
 
 export function isNarrativeJobTerminal(status) {
   return NARRATIVE_TERMINAL_STATUSES.has(status);
+}
+
+export function canStartNarrativeTask(state) {
+  if (state?.busyTask) return false;
+  return !Object.values(state?.jobs || {}).some((job) => job && !isNarrativeJobTerminal(job.status));
+}
+
+export function invalidateNarrativeDownstream(state, fromStep) {
+  const next = {
+    ...state,
+    jobs: { ...(state.jobs || {}) },
+    error: null,
+    recoveryNotice: null,
+    status: "ready",
+  };
+  if (fromStep === "cards") {
+    next.directions = [];
+    next.selectedDirectionId = null;
+  }
+  if (fromStep === "cards" || fromStep === "directions") {
+    next.decision = null;
+    next.outline = null;
+    next.draft = null;
+    next.audit = null;
+    delete next.jobs.outline;
+    delete next.jobs.draft;
+    delete next.jobs.audit;
+  } else if (fromStep === "outline") {
+    next.outline = null;
+    next.draft = null;
+    next.audit = null;
+    delete next.jobs.outline;
+    delete next.jobs.draft;
+    delete next.jobs.audit;
+  } else if (fromStep === "draft") {
+    next.draft = null;
+    next.audit = null;
+    delete next.jobs.draft;
+    delete next.jobs.audit;
+  }
+  return next;
 }
 
 export function draftPreviewBody(draft) {

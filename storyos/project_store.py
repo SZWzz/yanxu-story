@@ -91,7 +91,10 @@ def _atomic_write_text(path: Path, text: str) -> None:
     with _WRITE_LOCK:
         fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
+            # Keep caller-provided line endings intact on Windows.  The legacy
+            # importer hashes source bytes, so implicit newline translation
+            # would turn CRLF into CRCRLF and make the source unverifiable.
+            with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())

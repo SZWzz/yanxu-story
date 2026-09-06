@@ -55,7 +55,8 @@ def test_settings_defaults_persist_and_mask_key(tmp_path, clean_env):
 
     path = settings.settings_path(root)
     assert path == root / ".storyos" / "settings.json"
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def test_settings_preserve_key_and_explicit_clear(tmp_path, clean_env):

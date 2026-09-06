@@ -1,13 +1,18 @@
 import {
   NARRATIVE_STEPS,
+  canStartNarrativeTask,
   createNarrativeState,
   deriveNarrativeStep,
   draftPreviewBody,
+  invalidateNarrativeDownstream,
   isNarrativeJobTerminal,
   narrativeStatusLabel,
 } from "./narrative-director.js";
 import {
+  createInspectorSectionState,
   createWorkspaceUiState,
+  normalizeWorkspaceUiState,
+  setInspectorSectionExpanded,
   setWorkspaceFocusMode,
   toggleWorkspaceSurface,
 } from "./workspace-ui.js";
@@ -541,9 +546,12 @@ let setupProjectTitle = "";
 let setupActive = false;
 let setupSaving = false;
 let narrativeState = createNarrativeState();
-let narrativeJobHandlers = new Map();
+let narrativeContextVersion = 0;
+const narrativeContextEpoch = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
 let workspaceUiState = createWorkspaceUiState();
 const WORKSPACE_UI_STORAGE_KEY = "storyos:workspace-ui";
+let inspectorSectionState = createInspectorSectionState();
+const INSPECTOR_SECTIONS_STORAGE_KEY = "storyos:inspector-sections";
 
 const SETUP_STEPS = [
   { title: "故事种子", description: "先说清楚这是什么故事" },
@@ -583,6 +591,14 @@ function applyWorkspaceUiState() {
   layout.classList.toggle("left-rail-closed", !workspaceUiState.leftOpen);
   layout.classList.toggle("right-rail-closed", !workspaceUiState.rightOpen);
   layout.classList.toggle("focus-mode", workspaceUiState.focusMode);
+  layout.classList.toggle(
+    "drawer-open",
+    isNarrowWorkspace() && !workspaceUiState.focusMode && (workspaceUiState.leftOpen || workspaceUiState.rightOpen),
+  );
+  const drawerOpen = isNarrowWorkspace() && !workspaceUiState.focusMode && (workspaceUiState.leftOpen || workspaceUiState.rightOpen);
+  const scrim = $("#workspace-scrim");
+  scrim?.setAttribute("aria-hidden", String(!drawerOpen));
+  if (scrim) scrim.tabIndex = drawerOpen ? 0 : -1;
   document.body.classList.toggle("focus-mode", workspaceUiState.focusMode);
 
   const leftButton = $("#btn-toggle-left");
@@ -598,9 +614,50 @@ function applyWorkspaceUiState() {
 }
 
 function updateWorkspaceUiState(next) {
-  workspaceUiState = next;
+  workspaceUiState = normalizeWorkspaceUiState(next, { narrow: isNarrowWorkspace() });
   applyWorkspaceUiState();
   persistWorkspaceUiState();
+}
+
+function isNarrowWorkspace() {
+  return globalThis.matchMedia?.("(max-width: 820px)")?.matches === true;
+}
+
+function persistInspectorSectionState() {
+  try {
+    globalThis.localStorage?.setItem(INSPECTOR_SECTIONS_STORAGE_KEY, JSON.stringify(inspectorSectionState));
+  } catch (_) {
+    // Inspector preferences are optional and must not block writing.
+  }
+}
+
+function restoreInspectorSectionState() {
+  try {
+    const saved = globalThis.localStorage?.getItem(INSPECTOR_SECTIONS_STORAGE_KEY);
+    if (saved) inspectorSectionState = createInspectorSectionState(JSON.parse(saved));
+  } catch (_) {
+    inspectorSectionState = createInspectorSectionState();
+  }
+}
+
+function applyInspectorSectionState() {
+  document.querySelectorAll("#right details.inspector-section").forEach((section) => {
+    const sectionId = section.id.replace(/^inspector-/, "");
+    const expanded = inspectorSectionState[sectionId] === true;
+    section.open = expanded;
+    section.querySelector("summary")?.setAttribute("aria-expanded", String(expanded));
+  });
+}
+
+function bindInspectorSectionControls() {
+  document.querySelectorAll("#right details.inspector-section").forEach((section) => {
+    section.addEventListener("toggle", () => {
+      const sectionId = section.id.replace(/^inspector-/, "");
+      inspectorSectionState = setInspectorSectionExpanded(inspectorSectionState, sectionId, section.open);
+      section.querySelector("summary")?.setAttribute("aria-expanded", String(section.open));
+      persistInspectorSectionState();
+    });
+  });
 }
 
 function markChapterDirty() {
@@ -1834,6 +1891,21 @@ document.querySelectorAll("#graph-types input").forEach((input) => {
   input.onchange = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
 });
 document.addEventListener("keydown", (e) => {
+  if (e.target.closest?.("#narrative-stepper")) moveNarrativeStepper(e);
+  if (e.key === "Escape" && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen)) {
+    updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, focusMode: false });
+    setStatus("已关闭侧栏");
+    return;
+  }
+  if (e.key === "Escape" && workspaceUiState.focusMode) {
+    updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, false));
+    setStatus("已退出专注模式");
+  }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, !workspaceUiState.focusMode));
+    setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
+  }
   if ((e.metaKey || e.ctrlKey) && e.key === "s") {
     e.preventDefault();
     saveChapter().catch((err) => setStatus("保存失败: " + err.message));
@@ -1952,15 +2024,25 @@ function activeNarrativeJob() {
   return Object.entries(narrativeState.jobs).find(([, job]) => job && !isNarrativeJobTerminal(job.status));
 }
 
+function narrativeActionDisabled() {
+  return Boolean(narrativeState.busyTask || activeNarrativeJob());
+}
+
 function renderNarrativeJobBanner() {
   const active = activeNarrativeJob();
   const job = active?.[1];
-  const failed = Object.entries(narrativeState.jobs).find(([, item]) => item?.status === "failed");
-  const visible = job ? [active[0], job] : failed ? failed : null;
+  const terminal = Object.entries(narrativeState.jobs).find(([, item]) =>
+    item?.status === "failed" || item?.status === "outcome_unknown" || item?.status === "canceled");
+  const visible = job ? [active[0], job] : terminal || null;
   if (!visible) return "";
   const [key, current] = visible;
-  const message = current.status === "failed" ? (current.error?.message || narrativeStatusLabel(current.error?.code || "failed")) : `任务 ${current.id}`;
-  return `<div class="director-job director-job-${escapeHTML(current.status)}"><div><b>${escapeHTML(NARRATIVE_TASK_LABELS[key] || key)}</b><span>${escapeHTML(narrativeStatusLabel(current.error?.code || current.status))}</span></div><small>${escapeHTML(message)}</small><div class="director-job-actions">${current.status === "running" ? `<button class="ghost" data-director-cancel="${escapeHTML(key)}">取消</button>` : ""}${current.status === "failed" ? `<button class="ghost" data-director-retry="${escapeHTML(key)}">重试</button>` : ""}</div></div>`;
+  const message = current.error?.message || (current.status === "outcome_unknown"
+    ? "Provider 已接收请求，但结果无法确认；请先检查状态，再决定是否重新生成。"
+    : `任务 ${current.id}`);
+  const recovery = current.status === "outcome_unknown"
+    ? "结果未知不会自动重试，也不会写入正文。"
+    : narrativeState.recoveryNotice || "";
+  return `<div class="director-job director-job-${escapeHTML(current.status)}"><div><b>${escapeHTML(NARRATIVE_TASK_LABELS[key] || key)}</b><span>${escapeHTML(narrativeStatusLabel(current.error?.code || current.status))}</span></div><small>${escapeHTML(message)}</small>${recovery ? `<small class="director-job-recovery">${escapeHTML(recovery)}</small>` : ""}<div class="director-job-actions">${current.status === "queued" || current.status === "running" ? `<button class="ghost" data-director-cancel="${escapeHTML(key)}">取消</button>` : ""}${current.status === "failed" ? `<button class="ghost" data-director-retry="${escapeHTML(key)}">重试</button>` : ""}${current.status === "outcome_unknown" ? `<button class="ghost" data-director-refresh="${escapeHTML(key)}">重新检查</button>` : ""}</div></div>`;
 }
 
 function renderNarrativeDirector() {
@@ -1993,7 +2075,7 @@ function renderNarrativeCardsStep() {
     return `<div class="director-empty"><span class="director-mark">01</span><h3>先给本章一组限制</h3><p>五类卡牌只负责制造入口，不会替你写正文。抽完后，方向会绑定当前章节版本。</p><button id="btn-director-draw" type="button">抽卡</button></div>`;
   }
   const cards = narrativeState.cardSet.cards || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">卡牌已绑定</span><h3>本章的五个压力点</h3></div><span class="director-fingerprint">${escapeHTML(String(narrativeState.cardSet.input_fingerprint || "").slice(0, 8))}</span></div><div class="director-cards">${cards.map((card) => `<article class="director-card${card.locked ? " locked" : ""}"><div class="director-card-top"><span class="director-card-type">${escapeHTML(NARRATIVE_CARD_LABELS[card.type] || card.type)}</span><button type="button" class="director-icon-button" data-director-lock-card="${escapeHTML(card.id)}" aria-label="${card.locked ? "解锁" : "锁定"} ${escapeHTML(card.title)}">${card.locked ? "已锁" : "锁定"}</button></div><h4>${escapeHTML(card.title)}</h4><p>${escapeHTML(card.instruction)}</p></article>`).join("")}</div><div class="director-step-actions"><button id="btn-director-generate-directions" type="button">生成剧情方向</button></div>`;
+  return `<div class="director-step-intro"><div><span class="director-eyebrow">卡牌已绑定</span><h3>本章的五个压力点</h3></div><span class="director-fingerprint">${escapeHTML(String(narrativeState.cardSet.input_fingerprint || "").slice(0, 8))}</span></div><div class="director-cards">${cards.map((card) => `<article class="director-card${card.locked ? " locked" : ""}"><div class="director-card-top"><span class="director-card-type">${escapeHTML(NARRATIVE_CARD_LABELS[card.type] || card.type)}</span><button type="button" class="director-icon-button" data-director-lock-card="${escapeHTML(card.id)}" aria-label="${card.locked ? "解锁" : "锁定"} ${escapeHTML(card.title)}">${card.locked ? "已锁" : "锁定"}</button></div><h4>${escapeHTML(card.title)}</h4><p>${escapeHTML(card.instruction)}</p></article>`).join("")}</div><div class="director-step-actions"><button id="btn-director-generate-directions" type="button"${narrativeActionDisabled() ? " disabled" : ""}>生成剧情方向</button></div>`;
 }
 
 function renderNarrativeDirectionsStep() {
@@ -2036,6 +2118,7 @@ function renderNarrativeAuditStep() {
 }
 
 function bindNarrativeDirectorControls() {
+  const busy = narrativeActionDisabled();
   document.querySelectorAll("[data-director-step]").forEach((button) => {
     button.onclick = () => { narrativeState.activeStep = button.dataset.directorStep; renderNarrativeDirector(); };
   });
@@ -2061,6 +2144,29 @@ function bindNarrativeDirectorControls() {
   document.querySelectorAll("[data-director-retry]").forEach((button) => {
     button.onclick = () => retryNarrativeTask(button.dataset.directorRetry).catch(setNarrativeError);
   });
+  document.querySelectorAll("[data-director-refresh]").forEach((button) => {
+    button.onclick = () => refreshNarrativeTask(button.dataset.directorRefresh).catch(setNarrativeError);
+  });
+  document.querySelectorAll("#narrative-content button").forEach((button) => {
+    const recoveryAction = button.dataset.directorCancel || button.dataset.directorRetry || button.dataset.directorRefresh;
+    if (busy && !recoveryAction) button.disabled = true;
+  });
+}
+
+function moveNarrativeStepper(event) {
+  if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
+  const buttons = [...document.querySelectorAll("#narrative-stepper [data-director-step]:not(:disabled)")];
+  if (!buttons.length) return;
+  const current = document.activeElement;
+  const index = buttons.indexOf(current);
+  let nextIndex = index < 0 ? 0 : index;
+  if (event.key === "Home") nextIndex = 0;
+  else if (event.key === "End") nextIndex = buttons.length - 1;
+  else if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (index + 1) % buttons.length;
+  else nextIndex = (index - 1 + buttons.length) % buttons.length;
+  event.preventDefault();
+  buttons[nextIndex].click();
+  document.querySelector(`#narrative-stepper [data-director-step="${buttons[nextIndex].dataset.directorStep}"]`)?.focus();
 }
 
 function setNarrativeError(error) {
@@ -2071,148 +2177,438 @@ function setNarrativeError(error) {
 }
 
 function resetNarrativeDirector(chapterId, revisionId) {
+  narrativeContextVersion += 1;
   narrativeState = createNarrativeState(chapterId);
   narrativeState.chapterRevisionId = revisionId;
   renderNarrativeDirector();
 }
 
+function captureNarrativeContext() {
+  return {
+    version: narrativeContextVersion,
+    epoch: narrativeContextEpoch,
+    chapterId: narrativeState.chapterId,
+    sessionId: narrativeState.session?.id || null,
+  };
+}
+
+function narrativeOperationIsCurrent(context, { requireSession = false } = {}) {
+  if (!context || context.version !== narrativeContextVersion) return false;
+  if (context.chapterId !== narrativeState.chapterId || context.chapterId !== currentChapterId) return false;
+  return !requireSession || context.sessionId === (narrativeState.session?.id || null);
+}
+
+function narrativeJobOperationIsCurrent(context) {
+  return narrativeOperationIsCurrent(context, { requireSession: true });
+}
+
 async function restoreNarrativeDirector(chapter) {
   resetNarrativeDirector(chapter.id, chapter.current_revision_id || chapter.revision);
+  const context = captureNarrativeContext();
   let sessionId = null;
   try { sessionId = globalThis.sessionStorage?.getItem(narrativeStorageKey(chapter.id)); } catch (_) { /* ignore */ }
   if (!sessionId) return;
   try {
     const session = await host.getNarrativeSession(sessionId);
+    if (!narrativeOperationIsCurrent(context)) return;
     if (!session || session.chapter_id !== chapter.id || session.chapter_revision_id !== (chapter.current_revision_id || chapter.revision)) {
       forgetNarrativeSession(chapter.id);
       return;
     }
     const cardSet = await host.getCardSet(session.card_set_id);
-    if (!cardSet) return;
+    if (!narrativeOperationIsCurrent(context)) return;
+    if (!cardSet) {
+      narrativeState.error = Object.assign(new Error("卡牌上下文暂时无法恢复"), { code: "recovery_unavailable" });
+      narrativeState.status = "recovery_unavailable";
+      narrativeState.recoveryNotice = "卡牌上下文暂时无法恢复，已保留本地任务记录。";
+      renderNarrativeDirector();
+      return;
+    }
     const outline = [...(session.drafts || [])].reverse().find((item) => item.kind === "outline");
     const draft = [...(session.drafts || [])].reverse().find((item) => item.kind === "draft");
     narrativeState = { ...createNarrativeState(chapter.id), chapterRevisionId: session.chapter_revision_id, cardSet, session, directions: session.directions || [], selectedDirectionId: session.decision?.selected_ids?.[0] || null, lockedBeats: session.decision?.locked_beats || [], decision: session.decision || null, outline: outline || null, draft: draft || null, status: session.status || "ready", activeStep: deriveNarrativeStep({ cardSet, decision: session.decision, outline, draft }) };
+    const restoredJobs = await restoreNarrativeJobs(chapter.id, session.id);
+    if (!narrativeOperationIsCurrent(context)) return;
+    narrativeState.jobs = restoredJobs;
     renderNarrativeDirector();
-  } catch (_) {
-    forgetNarrativeSession(chapter.id);
+    const active = activeNarrativeJob();
+    if (active) {
+      narrativeState.recoveryNotice = "正在恢复任务状态…";
+      renderNarrativeDirector();
+      resumeNarrativeJob(active[0], active[1], captureNarrativeContext()).catch(setNarrativeError);
+    }
+  } catch (error) {
+    if (!narrativeOperationIsCurrent(context)) return;
+    if (error?.code === "not_found") {
+      forgetNarrativeSession(chapter.id);
+      return;
+    }
+    narrativeState.error = Object.assign(error || new Error("恢复叙事会话失败"), { code: "recovery_unavailable" });
+    narrativeState.status = "recovery_unavailable";
+    narrativeState.recoveryNotice = "暂时无法连接到本地服务，已保留会话和任务记录；稍后重新打开章节即可恢复。";
+    renderNarrativeDirector();
+    setStatus("叙事会话暂时无法恢复，记录已保留");
   }
 }
 
 async function drawNarrativeCards() {
   if (!currentChapterId) { setStatus("请先打开一个章节"); return; }
-  if (chapterDirty) await saveChapter();
-  const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
-  resetNarrativeDirector(chapter.id, chapter.current_revision_id || chapter.revision);
-  setStatus("正在为本章抽卡…");
-  const cardSet = await host.createCardSet({ chapter_id: chapter.id, expected_revision_id: chapter.current_revision_id || chapter.revision, count: 5, ...(DEMO ? { seed: 7 } : {}) });
-  const session = await host.createNarrativeSession({ chapter_id: chapter.id, card_set_id: cardSet.id });
-  narrativeState.cardSet = cardSet;
-  narrativeState.session = session;
-  narrativeState.chapterRevisionId = session.chapter_revision_id || chapter.current_revision_id || chapter.revision;
-  narrativeState.status = "ready";
-  rememberNarrativeSession(session);
+  if (narrativeActionDisabled()) { setStatus("已有叙事任务在运行，请先等待或取消"); return false; }
+  const requestedChapterId = currentChapterId;
+  let operationVersion = narrativeContextVersion;
+  narrativeState.busyTask = "cards";
   renderNarrativeDirector();
-  setStatus("抽卡完成：可以生成三条剧情方向");
+  try {
+    if (chapterDirty) await saveChapter();
+    if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
+    const chapter = await api(`/api/chapter?id=${encodeURIComponent(requestedChapterId)}`);
+    if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
+    resetNarrativeDirector(chapter.id, chapter.current_revision_id || chapter.revision);
+    operationVersion = narrativeContextVersion;
+    narrativeState.busyTask = "cards";
+    const context = captureNarrativeContext();
+    setStatus("正在为本章抽卡…");
+    const cardSet = await host.createCardSet({ chapter_id: chapter.id, expected_revision_id: chapter.current_revision_id || chapter.revision, count: 5, ...(DEMO ? { seed: 7 } : {}) });
+    if (!narrativeOperationIsCurrent(context)) return false;
+    const session = await host.createNarrativeSession({ chapter_id: chapter.id, card_set_id: cardSet.id });
+    if (!narrativeOperationIsCurrent(context)) return false;
+    narrativeState.cardSet = cardSet;
+    narrativeState.session = session;
+    narrativeState.chapterRevisionId = session.chapter_revision_id || chapter.current_revision_id || chapter.revision;
+    narrativeState.status = "ready";
+    rememberNarrativeSession(session);
+    renderNarrativeDirector();
+    setStatus("抽卡完成：可以生成三条剧情方向");
+    return true;
+  } catch (error) {
+    if (currentChapterId === requestedChapterId && narrativeContextVersion === operationVersion) throw error;
+    return false;
+  } finally {
+    if (narrativeContextVersion === operationVersion && narrativeState.busyTask === "cards") {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
 }
 
-async function runNarrativeJob(taskKey, job, onSuccess) {
+function narrativeJobsStorageKey(chapterId) {
+  return `storyos:narrative-jobs:${chapterId}`;
+}
+
+function serializeNarrativeJob(job, sessionId = null, contextVersion = null, contextEpoch = null) {
+  return {
+    id: job.id,
+    status: job.status,
+    task: job.task,
+    attempt: job.attempt,
+    error: job.error || null,
+    session_id: sessionId,
+    context_version: contextVersion,
+    context_epoch: contextEpoch,
+  };
+}
+
+function storedNarrativeJobRecords(value) {
+  if (Array.isArray(value)) return value.filter((item) => item && typeof item === "object");
+  return value && typeof value === "object" ? [value] : [];
+}
+
+function readStoredNarrativeJobs(chapterId) {
+  try {
+    const saved = JSON.parse(globalThis.sessionStorage?.getItem(narrativeJobsStorageKey(chapterId)) || "null");
+    return saved && typeof saved === "object" ? saved : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function writeStoredNarrativeJob(snapshot, taskKey, job, sessionId, contextVersion = null, contextEpoch = null) {
+  const next = serializeNarrativeJob(job, sessionId, contextVersion, contextEpoch);
+  const records = storedNarrativeJobRecords(snapshot[taskKey]);
+  const normalizedSessionId = sessionId || null;
+  const existingIndex = records.findIndex((item) => (item.session_id || null) === normalizedSessionId || item.id === job.id);
+  const existing = existingIndex >= 0 ? records[existingIndex] : null;
+  if (existing && normalizedSessionId && existing.session_id === normalizedSessionId
+      && existing.context_epoch === contextEpoch
+      && Number.isFinite(existing.context_version) && Number.isFinite(contextVersion)
+      && existing.context_version > contextVersion) return;
+  if (existingIndex >= 0) records[existingIndex] = next;
+  else records.push(next);
+  snapshot[taskKey] = records.length === 1 ? records[0] : records;
+}
+
+function persistDetachedNarrativeJob(context, taskKey, job) {
+  if (!context?.chapterId || !job?.id) return;
+  try {
+    const snapshot = readStoredNarrativeJobs(context.chapterId);
+    writeStoredNarrativeJob(snapshot, taskKey, job, context.sessionId, context.version, context.epoch);
+    globalThis.sessionStorage?.setItem(narrativeJobsStorageKey(context.chapterId), JSON.stringify(snapshot));
+  } catch (_) {
+    // Job recovery is an enhancement; private browsing may disable storage.
+  }
+}
+
+function persistNarrativeJobs() {
+  if (!narrativeState.chapterId) return;
+  try {
+    const snapshot = readStoredNarrativeJobs(narrativeState.chapterId);
+    const sessionId = narrativeState.session?.id || null;
+    Object.entries(narrativeState.jobs).forEach(([key, job]) => {
+      if (job?.id) writeStoredNarrativeJob(snapshot, key, job, sessionId, narrativeContextVersion, narrativeContextEpoch);
+    });
+    globalThis.sessionStorage?.setItem(narrativeJobsStorageKey(narrativeState.chapterId), JSON.stringify(snapshot));
+  } catch (_) {
+    // Job recovery is an enhancement; private browsing may disable storage.
+  }
+}
+
+async function restoreNarrativeJobs(chapterId, sessionId = null) {
+  if (!sessionId) return {};
+  const saved = readStoredNarrativeJobs(chapterId);
+  const entries = await Promise.all(Object.entries(saved).map(async ([key, item]) => {
+    const candidates = storedNarrativeJobRecords(item).filter((candidate) => candidate.id && (!candidate.session_id || candidate.session_id === sessionId));
+    if (!candidates.length) return null;
+    const bound = candidates.filter((candidate) => candidate.session_id === sessionId).reverse();
+    const legacy = candidates.filter((candidate) => !candidate.session_id).reverse();
+    for (const candidate of [...bound, ...legacy]) {
+      try {
+        const job = await host.getNarrativeJob(candidate.id);
+        if (narrativeJobMatchesSession(job, sessionId)) return [key, job];
+      } catch (_) {
+        // Try the next candidate; an explicitly bound fallback may still be recoverable below.
+      }
+    }
+    const fallback = bound[0];
+    if (!fallback) return null;
+    const recovered = { ...fallback };
+    if (!recovered.error && (recovered.status === "queued" || recovered.status === "running")) {
+      recovered.error = { code: "recovery_unavailable", message: "暂时无法读取任务状态。" };
+    }
+    return [key, recovered];
+  }));
+  return Object.fromEntries(entries.filter(Boolean));
+}
+
+function narrativeJobSessionId(job) {
+  return job?.input?.generation_id || job?.generation_id || null;
+}
+
+function narrativeJobMatchesSession(job, sessionId) {
+  return Boolean(job && sessionId && narrativeJobSessionId(job) === sessionId);
+}
+
+function narrativeJobRecoveryError() {
+  return Object.assign(new Error("任务不属于当前叙事会话，已拒绝结果应用。"), { code: "recovery_unavailable" });
+}
+
+function applyNarrativeJobResult(taskKey, completed) {
+  if (taskKey === "directions") {
+    narrativeState.directions = narrativeArtifact(completed, "directions") || [];
+    narrativeState.activeStep = "directions";
+  } else if (taskKey === "outline") {
+    narrativeState.outline = narrativeArtifact(completed, "draft");
+    narrativeState.activeStep = "outline";
+  } else if (taskKey === "draft") {
+    narrativeState.draft = narrativeArtifact(completed, "draft");
+    narrativeState.activeStep = "draft";
+  } else if (taskKey === "audit") {
+    narrativeState.audit = narrativeArtifact(completed, "audit");
+    narrativeState.activeStep = "audit";
+  }
+}
+
+async function runNarrativeJob(taskKey, job, context = captureNarrativeContext()) {
+  if (!narrativeJobOperationIsCurrent(context)) return false;
+  if (!narrativeJobMatchesSession(job, context.sessionId)) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(narrativeJobRecoveryError());
+    return false;
+  }
   narrativeState.jobs[taskKey] = job;
   narrativeState.status = job.status;
   narrativeState.error = null;
-  narrativeJobHandlers.set(taskKey, onSuccess);
+  persistNarrativeJobs();
   renderNarrativeDirector();
   let current = job;
   try {
     for (let attempt = 0; !isNarrativeJobTerminal(current?.status) && attempt < 90; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, DEMO ? 0 : 350));
+      if (!narrativeJobOperationIsCurrent(context)) return false;
       current = await host.getNarrativeJob(current.id);
       if (!current) throw Object.assign(new Error("任务记录不存在"), { code: "not_found" });
+      if (!narrativeJobMatchesSession(current, context.sessionId)) throw narrativeJobRecoveryError();
+      if (!narrativeJobOperationIsCurrent(context)) return false;
       narrativeState.jobs[taskKey] = current;
       narrativeState.status = current.status;
+      persistNarrativeJobs();
       renderNarrativeDirector();
     }
     if (!isNarrativeJobTerminal(current?.status)) throw Object.assign(new Error("任务等待超时"), { code: "provider_timeout" });
     if (current.status !== "succeeded") {
+      if (!narrativeJobOperationIsCurrent(context)) return false;
       const error = Object.assign(new Error(current.error?.message || narrativeStatusLabel(current.error?.code || current.status)), { code: current.error?.code || current.status });
       setNarrativeError(error);
       return false;
     }
-    await onSuccess(current);
+    if (!narrativeJobOperationIsCurrent(context)) return false;
+    applyNarrativeJobResult(taskKey, current);
     narrativeState.status = "ready";
     narrativeState.error = null;
+    narrativeState.recoveryNotice = null;
+    persistNarrativeJobs();
     renderNarrativeDirector();
     return true;
   } catch (error) {
+    if (!narrativeJobOperationIsCurrent(context)) return false;
     setNarrativeError(error);
     return false;
+  }
+}
+
+async function startNarrativeJob(taskKey, createJob) {
+  if (!canStartNarrativeTask(narrativeState)) {
+    setStatus("已有叙事任务在运行，请先等待或取消");
+    return false;
+  }
+  narrativeState.busyTask = taskKey;
+  narrativeState.recoveryNotice = null;
+  const context = captureNarrativeContext();
+  renderNarrativeDirector();
+  try {
+    const job = await createJob();
+    if (!narrativeJobOperationIsCurrent(context)) {
+      persistDetachedNarrativeJob(context, taskKey, job);
+      return false;
+    }
+    return await runNarrativeJob(taskKey, job, context);
+  } catch (error) {
+    if (!narrativeJobOperationIsCurrent(context)) return false;
+    setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context)) {
+      if (narrativeState.busyTask === taskKey) narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
+}
+
+async function resumeNarrativeJob(taskKey, job, context = captureNarrativeContext()) {
+  if (narrativeState.busyTask) return false;
+  if (!narrativeJobOperationIsCurrent(context)) return false;
+  narrativeState.busyTask = taskKey;
+  narrativeState.recoveryNotice = "刷新后已恢复追踪，任务仍由后台运行。";
+  renderNarrativeDirector();
+  try {
+    return await runNarrativeJob(taskKey, job, context);
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
   }
 }
 
 async function generateNarrativeDirections() {
   if (!narrativeState.session) return drawNarrativeCards();
   narrativeState.activeStep = "directions";
-  const job = await host.generateDirections(narrativeState.session.id, { input_fingerprint: narrativeState.session.input_fingerprint, option_count: 3 });
-  return runNarrativeJob("directions", job, async (completed) => {
-    narrativeState.directions = narrativeArtifact(completed, "directions") || [];
-    narrativeState.activeStep = "directions";
-  });
+  return startNarrativeJob("directions", () => host.generateDirections(narrativeState.session.id, { input_fingerprint: narrativeState.session.input_fingerprint, option_count: 3 }));
 }
 
 async function selectNarrativeDirection(directionId) {
   if (!narrativeState.session) return;
-  narrativeState.selectedDirectionId = directionId;
-  const decision = await host.chooseDirection(narrativeState.session.id, { selected_ids: [directionId], locked_beats: narrativeState.lockedBeats, merged_payload: null });
-  narrativeState.decision = decision;
-  narrativeState.activeStep = "outline";
-  narrativeState.status = "ready";
+  if (!canStartNarrativeTask(narrativeState)) {
+    setStatus("叙事任务运行中，请先等待或取消");
+    return;
+  }
+  const context = captureNarrativeContext();
+  const sessionId = narrativeState.session.id;
+  narrativeState.busyTask = "direction-choice";
   renderNarrativeDirector();
-  setStatus("方向已采用，仍可锁定节拍后生成大纲");
+  try {
+    const decision = await host.chooseDirection(narrativeState.session.id, { selected_ids: [directionId], locked_beats: narrativeState.lockedBeats, merged_payload: null });
+    if (!narrativeOperationIsCurrent(context) || narrativeState.session?.id !== sessionId) return false;
+    narrativeState = invalidateNarrativeDownstream(narrativeState, "directions");
+    narrativeState.selectedDirectionId = directionId;
+    narrativeState.decision = decision;
+    narrativeState.activeStep = "outline";
+    narrativeState.status = "ready";
+    persistNarrativeJobs();
+    renderNarrativeDirector();
+    setStatus("方向已采用，仍可锁定节拍后生成大纲");
+    return true;
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "direction-choice") {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
 }
 
 function toggleNarrativeBeat(key) {
+  if (!canStartNarrativeTask(narrativeState)) {
+    setStatus("叙事任务运行中，请先等待或取消");
+    return;
+  }
   const index = narrativeState.lockedBeats.findIndex((item) => item.key === key);
   if (index >= 0) narrativeState.lockedBeats.splice(index, 1);
   else narrativeState.lockedBeats.push({ key, direction_id: key.split("::")[0], beat: key.split("::").slice(1).join("::") });
-  narrativeState.decision = null;
+  narrativeState = invalidateNarrativeDownstream(narrativeState, "directions");
   narrativeState.activeStep = "directions";
+  persistNarrativeJobs();
   renderNarrativeDirector();
 }
 
 async function toggleNarrativeCard(cardId) {
   if (!narrativeState.cardSet) return;
-  const card = narrativeState.cardSet.cards.find((item) => item.id === cardId);
-  narrativeState.cardSet = await host.setCardLock(narrativeState.cardSet.id, cardId, !card?.locked);
+  if (!canStartNarrativeTask(narrativeState)) {
+    setStatus("叙事任务运行中，请先等待或取消");
+    return;
+  }
+  const context = captureNarrativeContext();
+  narrativeState.busyTask = "cards";
   renderNarrativeDirector();
+  const card = narrativeState.cardSet.cards.find((item) => item.id === cardId);
+  let cardSet;
+  try {
+    cardSet = await host.setCardLock(narrativeState.cardSet.id, cardId, !card?.locked);
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) {
+      setNarrativeError(error);
+      if (narrativeState.busyTask === "cards") narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+    return false;
+  }
+  if (!narrativeJobOperationIsCurrent(context) || narrativeState.cardSet?.id !== cardSet.id) return false;
+  narrativeState.cardSet = cardSet;
+  narrativeState = invalidateNarrativeDownstream(narrativeState, "cards");
+  persistNarrativeJobs();
+  renderNarrativeDirector();
+  if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "cards") {
+    narrativeState.busyTask = null;
+    renderNarrativeDirector();
+  }
 }
 
 async function generateNarrativeOutline() {
   if (!narrativeState.session || !narrativeState.decision) return;
   narrativeState.activeStep = "outline";
-  const job = await host.generateOutline(narrativeState.session.id, { decision_id: narrativeState.decision.id, input_fingerprint: narrativeState.session.input_fingerprint });
-  return runNarrativeJob("outline", job, async (completed) => {
-    narrativeState.outline = narrativeArtifact(completed, "draft");
-    narrativeState.activeStep = "outline";
-  });
+  return startNarrativeJob("outline", () => host.generateOutline(narrativeState.session.id, { decision_id: narrativeState.decision.id, input_fingerprint: narrativeState.session.input_fingerprint }));
 }
 
 async function generateNarrativeDraft() {
   if (!narrativeState.session || !narrativeState.outline) return;
   narrativeState.activeStep = "draft";
-  const job = await host.generateDraft(narrativeState.session.id, { draft_run_id: narrativeState.outline.id, input_fingerprint: narrativeState.session.input_fingerprint });
-  return runNarrativeJob("draft", job, async (completed) => {
-    narrativeState.draft = narrativeArtifact(completed, "draft");
-    narrativeState.activeStep = "draft";
-  });
+  return startNarrativeJob("draft", () => host.generateDraft(narrativeState.session.id, { draft_run_id: narrativeState.outline.id, input_fingerprint: narrativeState.session.input_fingerprint }));
 }
 
 async function generateNarrativeAudit() {
   if (!narrativeState.session || !narrativeState.draft) return;
   narrativeState.activeStep = "audit";
-  const job = await host.generateAudit(narrativeState.session.id, { draft_run_id: narrativeState.draft.id, input_fingerprint: narrativeState.session.input_fingerprint });
-  return runNarrativeJob("audit", job, async (completed) => {
-    narrativeState.audit = narrativeArtifact(completed, "audit");
-    narrativeState.activeStep = "audit";
-  });
+  return startNarrativeJob("audit", () => host.generateAudit(narrativeState.session.id, { draft_run_id: narrativeState.draft.id, input_fingerprint: narrativeState.session.input_fingerprint }));
 }
 
 function stageNarrativeDraft() {
@@ -2230,35 +2626,140 @@ function stageNarrativeDraft() {
 
 async function applyNarrativeDraft() {
   if (!narrativeState.draft || !narrativeState.session) return;
-  const result = await host.applyNarrativeDraft(narrativeState.draft.id, { expected_revision_id: narrativeState.session.chapter_revision_id, idempotency_key: `lite-narrative-apply-${narrativeState.draft.id}` });
-  narrativeState.draft.status = "applied";
-  narrativeState.chapterRevisionId = result.revision.id;
-  narrativeState.session.status = "stale";
-  $("#editor").value = result.revision.body;
-  chapterDirty = false;
-  setSaveState("已保存");
-  forgetNarrativeSession(narrativeState.chapterId);
-  narrativeState.activeStep = "audit";
-  narrativeState.status = "ready";
+  if (!canStartNarrativeTask(narrativeState)) {
+    setStatus("叙事任务运行中，请先等待或取消");
+    return false;
+  }
+  const context = captureNarrativeContext();
+  narrativeState.busyTask = "apply";
   renderNarrativeDirector();
-  await refreshState();
-  setStatus("草稿已写入新的工作 revision；请在底部提交正典");
+  try {
+    const result = await host.applyNarrativeDraft(narrativeState.draft.id, { expected_revision_id: narrativeState.session.chapter_revision_id, idempotency_key: `lite-narrative-apply-${narrativeState.draft.id}` });
+    if (!narrativeJobOperationIsCurrent(context)) return false;
+    narrativeState.draft.status = "applied";
+    narrativeState.chapterRevisionId = result.revision.id;
+    narrativeState.session.status = "stale";
+    $("#editor").value = result.revision.body;
+    chapterDirty = false;
+    setSaveState("已保存");
+    forgetNarrativeSession(narrativeState.chapterId);
+    narrativeState.activeStep = "audit";
+    narrativeState.status = "ready";
+    renderNarrativeDirector();
+    await refreshState();
+    setStatus("草稿已写入新的工作 revision；请在底部提交正典");
+    return true;
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "apply") {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
 }
 
 async function cancelNarrativeTask(taskKey) {
   const job = narrativeState.jobs[taskKey];
-  if (!job) return;
-  narrativeState.jobs[taskKey] = await host.cancelNarrativeJob(job.id);
-  narrativeState.status = narrativeState.jobs[taskKey].status;
+  if (!job || narrativeState.busyTask) return false;
+  const context = captureNarrativeContext();
+  narrativeState.busyTask = taskKey;
   renderNarrativeDirector();
+  try {
+    const canceled = await host.cancelNarrativeJob(job.id);
+    if (!narrativeJobOperationIsCurrent(context)) return false;
+    narrativeState.jobs[taskKey] = canceled;
+    narrativeState.status = canceled.status;
+    narrativeState.recoveryNotice = null;
+    narrativeState.error = null;
+    persistNarrativeJobs();
+    setStatus("叙事任务已取消，可以重新生成");
+    return true;
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
+}
+
+async function refreshNarrativeTask(taskKey) {
+  const job = narrativeState.jobs[taskKey];
+  if (!job || narrativeState.busyTask) return false;
+  const context = captureNarrativeContext();
+  narrativeState.busyTask = taskKey;
+  renderNarrativeDirector();
+  try {
+    const current = await host.getNarrativeJob(job.id);
+    if (!current) throw Object.assign(new Error("任务记录不存在"), { code: "not_found" });
+    if (!narrativeJobOperationIsCurrent(context)) return false;
+    narrativeState.jobs[taskKey] = current;
+    narrativeState.status = current.status;
+    narrativeState.error = null;
+    if (current.status === "succeeded") {
+      applyNarrativeJobResult(taskKey, current);
+      narrativeState.status = "ready";
+      narrativeState.recoveryNotice = null;
+      setStatus("任务已完成，结果已恢复");
+    } else {
+      narrativeState.recoveryNotice = current.status === "outcome_unknown"
+        ? "结果仍无法确认，请检查 Provider 后再决定下一步。"
+        : "状态已刷新。";
+      setStatus(`叙事任务状态：${narrativeStatusLabel(current.error?.code || current.status)}`);
+    }
+    persistNarrativeJobs();
+    return true;
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
 }
 
 async function retryNarrativeTask(taskKey) {
   const job = narrativeState.jobs[taskKey];
-  const handler = narrativeJobHandlers.get(taskKey);
-  if (!job || !handler) return;
-  const retried = await host.retryNarrativeJob(job.id, `lite-narrative-retry-${job.id}-${Date.now()}`);
-  return runNarrativeJob(taskKey, retried, handler);
+  if (!job || !canStartNarrativeTask(narrativeState)) return;
+  const context = captureNarrativeContext();
+  narrativeState.busyTask = taskKey;
+  narrativeState.recoveryNotice = null;
+  renderNarrativeDirector();
+  try {
+    const retried = await host.retryNarrativeJob(job.id, `lite-narrative-retry-${job.id}-${Date.now()}`);
+    let hydrated = retried;
+    if (!narrativeJobMatchesSession(hydrated, context.sessionId)) {
+      try {
+        hydrated = await host.getNarrativeJob(retried?.id);
+      } catch (error) {
+        if (!narrativeJobOperationIsCurrent(context)) {
+          persistDetachedNarrativeJob(context, taskKey, retried);
+          return false;
+        }
+        throw Object.assign(error || narrativeJobRecoveryError(), { code: "recovery_unavailable" });
+      }
+    }
+    if (!narrativeJobOperationIsCurrent(context)) {
+      persistDetachedNarrativeJob(context, taskKey, hydrated || retried);
+      return false;
+    }
+    if (!narrativeJobMatchesSession(hydrated, context.sessionId)) throw narrativeJobRecoveryError();
+    return await runNarrativeJob(taskKey, hydrated, context);
+  } catch (error) {
+    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
+    return false;
+  } finally {
+    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
+      narrativeState.busyTask = null;
+      renderNarrativeDirector();
+    }
+  }
 }
 
 // ---------- 审查 (Slice 4) ----------
@@ -2302,7 +2803,10 @@ function rememberNarrativeSession(session) {
 }
 
 function forgetNarrativeSession(chapterId) {
-  try { globalThis.sessionStorage?.removeItem(narrativeStorageKey(chapterId)); } catch (_) { /* ignore */ }
+  try {
+    globalThis.sessionStorage?.removeItem(narrativeStorageKey(chapterId));
+    globalThis.sessionStorage?.removeItem(narrativeJobsStorageKey(chapterId));
+  } catch (_) { /* ignore */ }
 }
 
 function narrativeArtifact(job, key) {
@@ -2316,6 +2820,10 @@ function narrativeErrorMessage(error) {
     invalid_model_output: "模型返回的结果无法通过结构校验，正文没有被改动。",
     provider_error: "模型服务返回错误，正文没有被改动。",
     generation_stale: "章节已经发生变化，这个叙事会话需要重新开始。",
+    revision_conflict: "章节版本已经变化，草稿没有被应用。请刷新正文后重新开始叙事流程。",
+    not_found: "任务记录不存在，无法恢复这次生成。",
+    canceled: "叙事任务已取消，正文没有被改动。",
+    recovery_unavailable: "暂时无法恢复叙事会话，已保留本地任务记录。",
     outcome_unknown: "模型调用结果未知，请人工确认后再决定是否重试。",
   };
   return messages[error?.code] || error?.message || "叙事任务没有完成。";
@@ -2402,19 +2910,34 @@ async function exportProject() {
 }
 
 restoreWorkspaceUiState();
+workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
 applyWorkspaceUiState();
+restoreInspectorSectionState();
+applyInspectorSectionState();
+bindInspectorSectionControls();
+$("#workspace-scrim").onclick = () => {
+  const restoreFocus = document.activeElement === $("#workspace-scrim") ? $("#btn-toggle-left") : null;
+  updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, focusMode: false });
+  restoreFocus?.focus();
+  setStatus("已关闭侧栏");
+};
 $("#btn-toggle-left").onclick = () => {
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "left"));
+  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "left", { exclusive: isNarrowWorkspace() }));
   setStatus(workspaceUiState.leftOpen ? "已显示故事导航" : "已隐藏故事导航");
 };
 $("#btn-toggle-right").onclick = () => {
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "right"));
+  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "right", { exclusive: isNarrowWorkspace() }));
   setStatus(workspaceUiState.rightOpen ? "已显示上下文检查器" : "已隐藏上下文检查器");
 };
 $("#btn-focus-mode").onclick = () => {
   updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, !workspaceUiState.focusMode));
   setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
 };
+window.addEventListener("resize", () => {
+  if (isNarrowWorkspace() && workspaceUiState.leftOpen && workspaceUiState.rightOpen) {
+    updateWorkspaceUiState({ ...workspaceUiState, rightOpen: false });
+  }
+});
 
 $("#btn-cards").textContent = "抽卡";
 $("#btn-cards").onclick = () => drawNarrativeCards().catch(setNarrativeError);
