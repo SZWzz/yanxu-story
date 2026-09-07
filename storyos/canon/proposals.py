@@ -25,16 +25,42 @@ def validate_proposal(proposal_type: str, payload: dict) -> dict:
         raise ProposalError("proposal_type and payload are required")
     normalized = dict(payload)
     if proposal_type == "fact":
-        required = ("subject", "predicate", "object")
+        required = (("subject", "subject_entity_id"), "predicate", ("object", "object_entity_id"))
     else:
-        required = ("from", "to", "type")
-    if any(not str(normalized.get(key, "")).strip() for key in required):
+        required = (("from", "from_entity_id"), ("to", "to_entity_id"), "type")
+    if any(
+        not any(str(normalized.get(option, "")).strip() for option in item) if isinstance(item, tuple) else not str(normalized.get(item, "")).strip()
+        for item in required
+    ):
         raise ProposalError(f"{proposal_type}_payload_required")
     return normalized
 
 
 def create_proposal(session: ProjectSession, *, proposal_type: str, payload: dict, input_revision: str | None = None, source: dict | None = None) -> dict:
     payload = validate_proposal(proposal_type, payload)
+    connection = session.connect()
+    try:
+        ids = []
+        for key in ("subject_entity_id", "object_entity_id") if proposal_type == "fact" else ("from_entity_id", "to_entity_id"):
+            value = str(payload.get(key, "")).strip()
+            if value:
+                ids.append(value)
+        if ids:
+            rows = connection.execute(
+                "SELECT id, name FROM entities WHERE project_id = ? AND id IN (%s)" % ",".join("?" for _ in ids),
+                (session.project_id, *ids),
+            ).fetchall()
+            names = {row[0]: row[1] for row in rows}
+            if len(names) != len(set(ids)):
+                raise ProposalError("entity_not_found")
+            if proposal_type == "fact":
+                payload["subject"] = names.get(str(payload.get("subject_entity_id", "")), payload.get("subject", ""))
+                payload["object"] = names.get(str(payload.get("object_entity_id", "")), payload.get("object", ""))
+            else:
+                payload["from"] = names.get(str(payload.get("from_entity_id", "")), payload.get("from", ""))
+                payload["to"] = names.get(str(payload.get("to_entity_id", "")), payload.get("to", ""))
+    finally:
+        connection.close()
     if input_revision:
         connection = session.connect()
         try:

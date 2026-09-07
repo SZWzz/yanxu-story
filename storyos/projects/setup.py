@@ -80,22 +80,40 @@ def _definition(character: dict[str, Any]) -> str:
     return "\n".join(f"{label}: {str(character.get(key) or '').strip()}" for label, key in labels if str(character.get(key) or '').strip())
 
 
-def _materialize(connection, session: ProjectSession, draft: dict[str, Any]) -> dict[str, int]:
-    """Upsert setup characters and idempotently add their declared relations."""
+def _materialize_characters(connection, session: ProjectSession, draft: dict[str, Any]) -> tuple[dict[str, str], int]:
+    """Upsert setup characters and write their stable IDs back to the draft."""
 
     created_characters = 0
-    saved_relations = 0
     entity_ids: dict[str, str] = {}
     for character in draft.get("characters", []):
         if not isinstance(character, dict):
             continue
         name = str(character.get("name") or "").strip()
-        if not name:
-            continue
-        row = connection.execute(
-            "SELECT id, definition FROM entities WHERE project_id = ? AND entity_type = 'character' AND name = ?",
-            (session.project_id, name),
-        ).fetchone()
+        entity_id = str(character.get("entity_id") or "").strip()
+        if entity_id:
+            row = connection.execute(
+                "SELECT id, name, definition FROM entities WHERE project_id = ? AND id = ? AND entity_type = 'character'",
+                (session.project_id, entity_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("setup_entity_not_found")
+            if not name:
+                name = row[1]
+            duplicate = connection.execute(
+                "SELECT 1 FROM entities WHERE project_id = ? AND entity_type = 'character' AND name = ? AND id <> ?",
+                (session.project_id, name, entity_id),
+            ).fetchone()
+            if duplicate is not None:
+                raise ValueError("setup_entity_name_conflict")
+            if name != row[1]:
+                connection.execute("UPDATE entities SET name = ? WHERE id = ? AND project_id = ?", (name, entity_id, session.project_id))
+        else:
+            if not name:
+                continue
+            row = connection.execute(
+                "SELECT id, name, definition FROM entities WHERE project_id = ? AND entity_type = 'character' AND name = ?",
+                (session.project_id, name),
+            ).fetchone()
         definition = _definition(character)
         if row is None:
             entity_id = f"entity-{uuid.uuid4()}"
@@ -105,20 +123,68 @@ def _materialize(connection, session: ProjectSession, draft: dict[str, Any]) -> 
             )
             created_characters += 1
         else:
-            entity_id = row[0]
-            if definition and not row[1]:
+            entity_id = row[0] if not entity_id else entity_id
+            if definition and not row[2]:
                 connection.execute("UPDATE entities SET definition = ? WHERE id = ? AND project_id = ?", (definition, entity_id, session.project_id))
+        character["entity_id"] = entity_id
         entity_ids[name] = entity_id
+    return entity_ids, created_characters
 
+
+def _resolve_setup_character(connection, session: ProjectSession, entity_ids: dict[str, str], entity_id: Any, name: Any):
+    stable_id = str(entity_id or "").strip()
+    label = str(name or "").strip()
+    if not stable_id and label:
+        stable_id = entity_ids.get(label, "")
+    if stable_id:
+        row = connection.execute(
+            "SELECT id, name, entity_type FROM entities WHERE project_id = ? AND id = ?",
+            (session.project_id, stable_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("setup_entity_not_found")
+        if row[2] != "character":
+            raise ValueError("setup_entity_invalid_type")
+        return row[0], row[1]
+    if not label:
+        return None, ""
+    row = connection.execute(
+        "SELECT id, name, entity_type FROM entities WHERE project_id = ? AND entity_type = 'character' AND name = ?",
+        (session.project_id, label),
+    ).fetchone()
+    return (row[0], row[1]) if row else (None, label)
+
+
+def _materialize(connection, session: ProjectSession, draft: dict[str, Any]) -> dict[str, int]:
+    """Upsert setup associations and persist stable IDs in the draft."""
+
+    entity_ids, created_characters = _materialize_characters(connection, session, draft)
+    first_chapter = draft.get("first_chapter")
+    if isinstance(first_chapter, dict):
+        pov_id, pov_name = _resolve_setup_character(
+            connection,
+            session,
+            entity_ids,
+            first_chapter.get("pov_entity_id"),
+            first_chapter.get("pov"),
+        )
+        if pov_id:
+            first_chapter["pov_entity_id"] = pov_id
+            first_chapter["pov"] = pov_name
+
+    saved_relations = 0
     for relation in draft.get("relations", []):
         if not isinstance(relation, dict):
             continue
-        from_name = str(relation.get("from") or "").strip()
-        to_name = str(relation.get("to") or "").strip()
+        from_id, from_name = _resolve_setup_character(connection, session, entity_ids, relation.get("from_entity_id"), relation.get("from"))
+        to_id, to_name = _resolve_setup_character(connection, session, entity_ids, relation.get("to_entity_id"), relation.get("to"))
         relation_type = str(relation.get("type") or "相关").strip()
-        from_id, to_id = entity_ids.get(from_name), entity_ids.get(to_name)
         if not from_id or not to_id or from_id == to_id:
             continue
+        relation["from_entity_id"] = from_id
+        relation["to_entity_id"] = to_id
+        relation["from"] = from_name
+        relation["to"] = to_name
         exists = connection.execute(
             "SELECT 1 FROM relations WHERE project_id = ? AND from_entity_id = ? AND to_entity_id = ? AND relation_type = ?",
             (session.project_id, from_id, to_id, relation_type),
@@ -171,8 +237,8 @@ def save_setup(
             raise ValueError("project metadata missing")
         old_title = row[0]
         next_title = str(title).strip() if title is not None and str(title).strip() else old_title
+        materialized = _materialize(connection, session, setup["draft"]) if setup["status"] in {"in_progress", "completed"} else {"characters": 0, "relations": 0}
         connection.execute("UPDATE project_meta SET title = ?, setup_json = ? WHERE project_id = ?", (next_title, json_dumps(setup), session.project_id))
-        materialized = _materialize(connection, session, setup["draft"]) if setup["status"] == "completed" else {"characters": 0, "relations": 0}
         has_existing_content = (
             connection.execute("SELECT 1 FROM chapters WHERE project_id = ? LIMIT 1", (session.project_id,)).fetchone() is not None
             or connection.execute("SELECT 1 FROM entities WHERE project_id = ? LIMIT 1", (session.project_id,)).fetchone() is not None

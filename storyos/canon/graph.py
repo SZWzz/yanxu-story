@@ -13,20 +13,20 @@ def query_graph(session: ProjectSession, *, focus_id: str | None = None, hops: i
     connection = session.connect()
     try:
         entities = {}
-        for row in connection.execute("SELECT id, entity_type, name, definition, aliases_json FROM entities WHERE project_id = ?", (session.project_id,)).fetchall():
+        for row in connection.execute("SELECT id, entity_type, name, definition, aliases_json, status, visibility FROM entities WHERE project_id = ?", (session.project_id,)).fetchall():
             try:
                 aliases = json.loads(row[4] or "[]")
             except json.JSONDecodeError:
                 aliases = []
-            entities[row[0]] = {"id": row[0], "type": row[1], "name": row[2], "definition": row[3], "aliases": aliases, "status": "canon"}
+            entities[row[0]] = {"id": row[0], "type": row[1], "name": row[2], "definition": row[3], "aliases": aliases, "status": row[5], "visibility": row[6]}
         relations = []
-        for row in connection.execute("SELECT id, from_entity_id, to_entity_id, relation_type, status, source_json, valid_from, valid_to FROM relations WHERE project_id = ?", (session.project_id,)).fetchall():
+        for row in connection.execute("SELECT id, from_entity_id, to_entity_id, relation_type, status, source_json, valid_from, valid_to, direction, visibility, source_type, confidence, revision_id FROM relations WHERE project_id = ?", (session.project_id,)).fetchall():
             try:
                 source = json.loads(row[5] or "{}")
             except json.JSONDecodeError:
                 source = {}
             source_ref = source.get("ref") or source.get("chapter_ref") or source.get("chapter_id") or source.get("kind") or ""
-            relations.append({"id": row[0], "from": row[1], "to": row[2], "type": row[3], "status": row[4], "source_ref": str(source_ref), "source_refs": [str(source_ref)] if source_ref else [], "valid_from": row[6], "valid_to": row[7]})
+            relations.append({"id": row[0], "from": row[1], "to": row[2], "type": row[3], "status": row[4], "source_ref": str(source_ref), "source_refs": [str(source_ref)] if source_ref else [], "valid_from": row[6], "valid_to": row[7], "direction": row[8], "visibility": row[9], "source_type": row[10], "confidence": row[11], "revision_id": row[12]})
     finally:
         connection.close()
     if focus_id and focus_id not in entities:

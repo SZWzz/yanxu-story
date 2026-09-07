@@ -13,6 +13,7 @@
   <span id="project-title">StoryOS Lite</span>
   <span id="demo-badge" class="hidden">演示模式 · AI 未配置</span>
   <button id="btn-open-setup" class="ghost topbar-action hidden" type="button">故事骨架</button>
+  <button id="btn-story-settings" class="ghost topbar-action" type="button" aria-controls="story-settings-view" aria-expanded="false">故事设定</button>
   <div class="topbar-spacer" aria-hidden="true"></div>
   <button id="btn-toggle-left" class="ghost topbar-action" type="button" aria-controls="left" aria-expanded="true" title="显示或隐藏故事导航">导航</button>
   <button id="btn-focus-mode" class="ghost topbar-action" type="button" aria-controls="layout" aria-pressed="false" title="隐藏侧栏，专注正文">专注</button>
@@ -49,52 +50,179 @@
 <main id="layout" class="hidden">
   <button id="workspace-scrim" class="workspace-scrim" type="button" tabindex="-1" aria-hidden="true" aria-label="关闭侧栏"></button>
   <aside id="left">
-    <div class="pane-title">章节</div>
-    <button id="btn-new-chapter">＋ 新建章节</button>
-    <ul id="chapter-list"></ul>
-    <div class="pane-title">检索</div>
-    <div id="search-box">
-      <input id="search-input" placeholder="搜正文与正典…">
-      <button id="btn-search" class="ghost">搜</button>
+    <div id="workspace-rail" class="workspace-rail" aria-label="故事空间工具栏">
+      <button id="workspace-nav-home" class="workspace-rail-button active" type="button" data-workspace-nav="home" title="故事空间" aria-label="打开故事空间">⌂</button>
+      <button id="workspace-nav-chapters" class="workspace-rail-button" type="button" data-workspace-nav="chapters" title="章节" aria-label="打开章节">≡</button>
+      <button id="workspace-nav-graph" class="workspace-rail-button" type="button" data-workspace-nav="graph" title="故事图谱" aria-label="打开故事图谱">◎</button>
+      <button id="workspace-nav-diagnostics" class="workspace-rail-button" type="button" data-workspace-nav="diagnostics" title="连续性问题" aria-label="打开连续性问题">!</button>
+      <button id="workspace-nav-settings" class="workspace-rail-button" type="button" data-workspace-nav="settings" title="故事设定" aria-label="打开故事设定">◆</button>
     </div>
-    <ul id="search-results"></ul>
-    <div class="pane-title">正典</div>
-    <button id="btn-new-entity" class="ghost">＋ 实体</button>
-    <button id="btn-new-relation" class="ghost">＋ 关系</button>
-    <ul id="entity-list"></ul>
+    <div class="workspace-sidebar">
+      <div class="workspace-sidebar-head">
+        <div>
+          <span class="workspace-kicker">Story Space</span>
+          <strong>故事空间</strong>
+        </div>
+        <button id="workspace-new-document" class="workspace-icon-button" type="button" title="创建章节" aria-label="创建章节">＋</button>
+      </div>
+      <button id="workspace-project-node" class="workspace-project-node" type="button" data-workspace-nav="home">
+        <span class="workspace-project-mark">S</span>
+        <span class="workspace-project-copy"><b id="workspace-project-label">StoryOS Lite</b><small>本地故事项目</small></span>
+        <span class="workspace-project-chevron">⌄</span>
+      </button>
+      <div class="workspace-sidebar-section">
+        <div class="workspace-section-label"><span>快速打开</span><span class="workspace-section-count">⌘K</span></div>
+        <div id="search-box">
+          <input id="search-input" placeholder="搜正文与正典…">
+          <button id="btn-search" class="ghost" type="button">搜</button>
+        </div>
+        <ul id="search-results"></ul>
+      </div>
+      <nav id="story-space-tree" class="workspace-tree" aria-label="故事资源树">
+        <div id="workspace-tree-entry" class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>入口</span><span>⌄</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="home"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">⌂</span><span>故事总览</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="chapters"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◷</span><span>当前进度</span></button>
+        </div>
+        <div id="workspace-tree-structure" class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>正文</span><span id="workspace-tree-chapter-count">0</span></button>
+          <button class="workspace-tree-node workspace-tree-node--section" type="button" data-workspace-nav="chapters"><span class="workspace-tree-chevron">⌄</span><span class="workspace-tree-icon">▤</span><b>第一卷</b><span id="workspace-tree-chapter-count-label" class="workspace-tree-count">0</span></button>
+          <button id="btn-new-chapter" class="workspace-tree-create" type="button">＋ 新建章节</button>
+          <ul id="chapter-list"></ul>
+        </div>
+        <div class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>人物与世界</span><span id="workspace-tree-entity-count">0</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="settings"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◈</span><span>故事设定</span><span class="workspace-tree-count">⌁</span></button>
+          <button class="workspace-tree-node workspace-tree-filter" type="button" data-entity-filter="character"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">●</span><span>人物</span><span id="workspace-tree-character-count" class="workspace-tree-count">0</span></button>
+          <button class="workspace-tree-node workspace-tree-filter" type="button" data-entity-filter="world"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◇</span><span>世界对象</span><span id="workspace-tree-world-count" class="workspace-tree-count">0</span></button>
+          <div class="workspace-tree-actions">
+            <button id="btn-new-entity" class="ghost" type="button">＋ 实体</button>
+            <button id="btn-new-relation" class="ghost" type="button">＋ 关系</button>
+          </div>
+          <ul id="entity-list"></ul>
+        </div>
+        <div class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>剧情结构</span><span>⌄</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="graph"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◎</span><span>故事图谱</span><span id="workspace-tree-relation-count" class="workspace-tree-count">0</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="threads"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◇</span><span>伏笔与证据</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="timeline"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">↕</span><span>时间线</span></button>
+        </div>
+        <div class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>研究资料</span><span>⌄</span></button>
+          <button class="workspace-tree-node workspace-tree-node--muted" type="button" data-workspace-nav="research"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">＋</span><span>添加资料</span></button>
+        </div>
+        <div id="workspace-tree-review" class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>审查与版本</span><span>⌄</span></button>
+          <button class="workspace-tree-node" type="button" data-workspace-nav="diagnostics"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">!</span><span>问题诊断</span><span id="workspace-tree-problem-count" class="workspace-tree-count">0</span></button>
+          <button id="workspace-nav-control" class="workspace-tree-node" type="button" data-workspace-nav="control"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">▣</span><span>Story Control</span></button>
+        </div>
+        <div class="workspace-tree-group">
+          <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>系统</span><span>⌄</span></button>
+          <button id="workspace-nav-system-settings" class="workspace-tree-node" type="button"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">⚙</span><span>模型与检索设置</span></button>
+        </div>
+      </nav>
+    </div>
   </aside>
 
   <section id="center">
-    <div id="chapter-meta" class="hidden">
-      <input id="f-title" placeholder="章节标题">
-      <input id="f-pov" placeholder="POV 角色">
-      <select id="f-status">
-        <option value="draft">draft</option>
-        <option value="done">done</option>
-      </select>
-      <button id="btn-save">保存</button>
-      <button id="btn-summary" class="ghost" type="button">生成摘要</button>
-    </div>
-    <div id="contract-bar" class="hidden">
-      <input id="c-objective" placeholder="章节目标 (如: 发现顾宁隐瞒身份)">
-      <input id="c-forbidden" placeholder="禁止事项, 逗号分隔">
-      <button id="btn-cards">抽 3 张卡</button>
-    </div>
-    <section id="summary-area" class="hidden" aria-labelledby="summary-title">
-      <div class="summary-head">
+    <nav id="document-tabs" aria-label="打开的故事文档" role="tablist">
+      <div class="document-tab-item"><button id="tab-workspace-home" class="document-tab" type="button" role="tab" data-document-view="home" aria-selected="false"><span class="document-tab-dot"></span>故事空间</button><button class="document-tab-close" type="button" data-close-document="home" aria-label="关闭故事空间">×</button></div>
+      <div class="document-tab-item"><button id="tab-current-chapter" class="document-tab active" type="button" role="tab" data-document-view="chapter" aria-selected="true"><span class="document-tab-dot document-tab-dot--chapter"></span><span id="tab-current-chapter-label">当前章节</span></button><button class="document-tab-close" type="button" data-close-document="chapter" aria-label="关闭当前章节">×</button></div>
+      <div class="document-tab-item"><button id="tab-story-settings" class="document-tab" type="button" role="tab" data-document-view="settings" aria-selected="false"><span class="document-tab-dot document-tab-dot--settings"></span>故事设定</button><button class="document-tab-close" type="button" data-close-document="settings" aria-label="关闭故事设定">×</button></div>
+      <div class="document-tab-item"><button id="tab-graph" class="document-tab" type="button" role="tab" data-document-view="graph" aria-selected="false"><span class="document-tab-dot document-tab-dot--graph"></span>故事图谱</button><button class="document-tab-close" type="button" data-close-document="graph" aria-label="关闭故事图谱">×</button></div>
+      <div class="document-tab-item"><button id="tab-diagnostics" class="document-tab" type="button" role="tab" data-document-view="diagnostics" aria-selected="false"><span class="document-tab-dot document-tab-dot--diagnostics"></span>Story Test</button><button class="document-tab-close" type="button" data-close-document="diagnostics" aria-label="关闭 Story Test">×</button></div>
+      <div class="document-tab-item"><button id="tab-control" class="document-tab" type="button" role="tab" data-document-view="control" aria-selected="false"><span class="document-tab-dot document-tab-dot--control"></span>Story Control</button><button class="document-tab-close" type="button" data-close-document="control" aria-label="关闭 Story Control">×</button></div>
+      <button id="tab-new-document" class="document-tab document-tab--new" type="button" title="新建章节" aria-label="新建章节">＋</button>
+    </nav>
+    <div id="workspace-breadcrumb" class="workspace-breadcrumb" aria-live="polite"><span>故事空间</span><span>/</span><b id="workspace-breadcrumb-current">当前章节</b></div>
+    <section id="workspace-home" class="workspace-home hidden" aria-labelledby="workspace-home-title">
+      <div class="workspace-home-heading">
         <div>
-          <span class="summary-label" id="summary-title">章节摘要</span>
-          <span id="summary-meta" class="summary-meta"></span>
+          <span class="workspace-kicker">Story Space / Overview</span>
+          <h1 id="workspace-home-title">故事空间</h1>
+          <p>从这里进入章节、设定和关系图谱。需要确认的变化仍会停留在作者可审阅的工作区里。</p>
         </div>
-        <button id="btn-summary-refresh" class="ghost" type="button">更新</button>
+        <span id="workspace-home-revision" class="workspace-home-revision">工作区修订 —</span>
       </div>
-      <p id="chapter-summary"></p>
-      <div id="summary-events" class="summary-list"></div>
-      <div id="summary-threads" class="summary-list"></div>
+      <div class="workspace-home-stats" aria-label="项目概览">
+        <div><span>章节</span><b id="workspace-home-chapter-count">0</b></div>
+        <div><span>设定对象</span><b id="workspace-home-entity-count">0</b></div>
+        <div><span>关系断言</span><b id="workspace-home-relation-count">0</b></div>
+        <div><span>当前章节</span><b id="workspace-home-active-chapter">—</b></div>
+      </div>
+      <div class="workspace-home-section-head"><div><span class="workspace-kicker">Open a surface</span><h2>继续你的故事工作</h2></div><span class="workspace-home-hint">状态会随项目刷新</span></div>
+      <div class="workspace-home-entry-list">
+        <button class="workspace-home-entry" type="button" data-workspace-action="chapter"><span class="workspace-entry-icon">▤</span><span><b>章节编辑器</b><small>进入当前章节，继续正文和章节契约。</small></span><span class="workspace-entry-arrow">→</span></button>
+        <button class="workspace-home-entry" type="button" data-workspace-action="settings"><span class="workspace-entry-icon">◈</span><span><b>故事设定</b><small>管理人物、世界对象、关系和证据。</small></span><span class="workspace-entry-arrow">→</span></button>
+        <button class="workspace-home-entry" type="button" data-workspace-action="graph"><span class="workspace-entry-icon">◎</span><span><b>关系图谱</b><small>查看当前章节附近的角色与线索连接。</small></span><span class="workspace-entry-arrow">→</span></button>
+      </div>
+      <div class="workspace-home-footer"><span class="workspace-state-dot"></span><span>本地项目 · 数据保持在当前 project_id 内</span><button id="workspace-home-new-chapter" class="ghost" type="button">＋ 新建章节</button></div>
     </section>
-    <div id="cards-area"></div>
-    <div id="editor-wrap">
-      <textarea id="editor" placeholder="从左侧选择或新建一个章节开始写作…" disabled></textarea>
+    <section id="workspace-graph-view" class="workspace-document-view hidden" aria-labelledby="workspace-graph-title">
+      <header class="workspace-document-header">
+        <div><span class="workspace-kicker">Story Graph / Context</span><h1 id="workspace-graph-title">故事图谱</h1><p>人物、关系、故事线与证据的可定位视图。当前图谱仍绑定本章和当前 project_id。</p></div>
+        <button id="workspace-graph-open-inspector" class="ghost" type="button">打开右侧上下文</button>
+      </header>
+      <div class="workspace-document-toolbar"><span>当前章节</span><b id="workspace-graph-chapter-label">—</b><span class="workspace-document-divider"></span><span id="workspace-graph-summary-label">等待图谱加载</span><button id="workspace-graph-refresh" class="ghost" type="button">刷新图谱</button></div>
+      <div id="workspace-graph-box" class="workspace-graph-box"><svg id="workspace-graph" viewBox="0 0 280 280" role="img" aria-label="故事关系图谱"></svg></div>
+      <div id="workspace-graph-summary" class="workspace-graph-summary" aria-live="polite"></div>
+      <p class="workspace-document-note">单击节点后，详细定义、关系来源和证据仍会在右侧上下文栏显示。</p>
+    </section>
+    <section id="workspace-diagnostics-view" class="workspace-document-view hidden" aria-labelledby="workspace-diagnostics-title">
+      <header class="workspace-document-header">
+        <div><span class="workspace-kicker">Story Test / Diagnostics</span><h1 id="workspace-diagnostics-title">问题诊断</h1><p>把连续性问题变成可定位、可复核的检查结果，不会自动修改正文或正典。</p></div>
+        <button id="workspace-run-audit" type="button">运行 Story Test</button>
+      </header>
+      <div class="workspace-diagnostics-summary"><span>当前章节</span><b id="workspace-diagnostics-chapter">—</b><span>问题</span><b id="workspace-diagnostics-count">0</b><span>状态</span><b id="workspace-diagnostics-status">尚未运行</b></div>
+      <div id="workspace-diagnostics-list" class="workspace-diagnostics-list"><p class="dim">运行 Story Test 后，问题和证据会显示在这里。</p></div>
+      <button id="workspace-diagnostics-open-inspector" class="ghost" type="button">在右侧查看完整问题</button>
+    </section>
+    <section id="workspace-control-view" class="workspace-document-view hidden" aria-labelledby="workspace-control-title">
+      <header class="workspace-document-header">
+        <div><span class="workspace-kicker">Story Control / Review</span><h1 id="workspace-control-title">版本与变更</h1><p>像版本控制一样观察故事变化，但由作者决定什么成为正典。</p></div>
+        <span id="workspace-control-revision" class="workspace-home-revision">工作区修订 —</span>
+      </header>
+      <div class="workspace-control-status"><span>当前工作区</span><b id="workspace-control-project">—</b><span>待确认变更</span><b id="workspace-control-pending">需作者确认</b></div>
+      <div class="workspace-control-list">
+        <div><span>正文</span><b>当前章节的保存内容</b><small>保存后产生新的 revision，提交正典前仍可回滚。</small></div>
+        <div><span>候选 / 提案</span><b>只读审阅</b><small>AI 和图谱候选不会静默写入正文或正典。</small></div>
+        <div><span>恢复</span><b>快照与备份</b><small>恢复会创建新的工作节点，不删除历史。</small></div>
+      </div>
+      <div class="workspace-control-actions"><button id="workspace-control-commit" type="button">提交正典</button><button id="workspace-control-backup" class="ghost" type="button">创建备份</button><button id="workspace-control-open-dock" class="ghost" type="button">打开底部面板</button></div>
+    </section>
+    <div id="chapter-surface">
+      <div id="chapter-meta" class="hidden">
+        <input id="f-title" placeholder="章节标题">
+        <div id="f-pov-picker" class="chapter-pov-picker" data-chapter-pov-picker aria-label="POV 角色"></div>
+        <input id="f-pov" type="hidden">
+        <select id="f-status">
+          <option value="draft">draft</option>
+          <option value="done">done</option>
+        </select>
+        <button id="btn-save">保存</button>
+        <button id="btn-summary" class="ghost" type="button">生成摘要</button>
+      </div>
+      <div id="contract-bar" class="hidden">
+        <input id="c-objective" placeholder="章节目标 (如: 发现顾宁隐瞒身份)">
+        <input id="c-forbidden" placeholder="禁止事项, 逗号分隔">
+        <button id="btn-cards">抽 3 张卡</button>
+      </div>
+      <section id="summary-area" class="hidden" aria-labelledby="summary-title">
+        <div class="summary-head">
+          <div>
+            <span class="summary-label" id="summary-title">章节摘要</span>
+            <span id="summary-meta" class="summary-meta"></span>
+          </div>
+          <button id="btn-summary-refresh" class="ghost" type="button">更新</button>
+        </div>
+        <p id="chapter-summary"></p>
+        <div id="summary-events" class="summary-list"></div>
+        <div id="summary-threads" class="summary-list"></div>
+      </section>
+      <div id="cards-area"></div>
+      <div id="editor-wrap">
+        <textarea id="editor" placeholder="从左侧选择或新建一个章节开始写作…" disabled></textarea>
+      </div>
     </div>
   </section>
 
@@ -129,6 +257,10 @@
             <label><input type="checkbox" value="item" checked>道具</label>
             <label><input type="checkbox" value="event" checked>事件</label>
             <label><input type="checkbox" value="thread" checked>伏笔</label>
+            <label><input type="checkbox" value="faction" checked>势力</label>
+            <label><input type="checkbox" value="organization" checked>组织</label>
+            <label><input type="checkbox" value="world_rule" checked>规则</label>
+            <label><input type="checkbox" value="term" checked>术语</label>
           </div>
           <button id="btn-graph" class="ghost">刷新</button>
         </div>
@@ -178,6 +310,117 @@
       </div>
     </details>
   </aside>
+</main>
+
+<section id="workspace-dock" class="workspace-dock hidden" aria-label="工作区底部面板">
+  <div id="workspace-dock-tabs" class="workspace-dock-tabs" role="tablist" aria-label="工作区面板">
+    <button id="workspace-dock-tab-problems" class="workspace-dock-tab active" type="button" role="tab" data-workspace-panel="problems" aria-selected="true">问题 <span id="dock-problem-count">0</span></button>
+    <button id="workspace-dock-tab-tasks" class="workspace-dock-tab" type="button" role="tab" data-workspace-panel="tasks" aria-selected="false">任务 <span id="dock-task-state">空闲</span></button>
+    <button id="workspace-dock-tab-output" class="workspace-dock-tab" type="button" role="tab" data-workspace-panel="output" aria-selected="false">输出</button>
+    <button id="workspace-dock-tab-control" class="workspace-dock-tab" type="button" role="tab" data-workspace-panel="control" aria-selected="false">Story Control</button>
+    <span class="workspace-dock-spacer"></span>
+    <button id="workspace-dock-close" class="workspace-dock-close ghost" type="button" aria-label="收起底部面板">⌄</button>
+  </div>
+  <div class="workspace-dock-body">
+    <section class="workspace-dock-panel" data-workspace-panel-view="problems" aria-label="问题面板">
+      <div><span class="workspace-dock-label">PROBLEMS · 当前章节</span><b id="dock-problem-summary">尚未运行连续性审查</b><small>运行 Story Test 后，问题会在这里集中显示。</small></div>
+      <button id="workspace-dock-open-problems" class="ghost" type="button">打开问题诊断</button>
+    </section>
+    <section class="workspace-dock-panel hidden" data-workspace-panel-view="tasks" aria-label="任务面板">
+      <div><span class="workspace-dock-label">TASK CENTER</span><b id="dock-task-summary">没有正在运行的任务</b><small>叙事导演和设定分析的状态会显示在这里。</small></div>
+      <button id="workspace-dock-open-tasks" class="ghost" type="button">打开叙事导演</button>
+    </section>
+    <section class="workspace-dock-panel hidden" data-workspace-panel-view="output" aria-label="输出面板">
+      <div><span class="workspace-dock-label">OUTPUT</span><b id="dock-output-summary">当前工作区输出</b><small id="dock-output-detail">运行记录、图谱结果和导出状态会保留在当前项目中。</small></div>
+      <button id="workspace-dock-open-output" class="ghost" type="button">打开故事图谱</button>
+    </section>
+    <section class="workspace-dock-panel hidden" data-workspace-panel-view="control" aria-label="故事控制面板">
+      <div><span class="workspace-dock-label">STORY CONTROL</span><b id="dock-control-summary">作者确认边界</b><small>正文、提案和审查结果需要作者确认后才会提交为正典。</small></div>
+      <div class="workspace-dock-actions"><button id="workspace-dock-commit" class="ghost" type="button">提交正典</button><button id="workspace-dock-backup" class="ghost" type="button">创建备份</button></div>
+    </section>
+  </div>
+</section>
+
+<dialog id="workspace-quick-switcher" aria-labelledby="workspace-quick-switcher-title">
+  <div class="workspace-quick-switcher-shell">
+    <div class="workspace-quick-switcher-head">
+      <span id="workspace-quick-switcher-title">快速打开</span>
+      <button id="workspace-quick-switcher-close" class="ghost" type="button" aria-label="关闭快速打开">×</button>
+    </div>
+    <input id="workspace-quick-switcher-input" type="search" autocomplete="off" placeholder="输入以切换或创建文件…" aria-label="快速打开搜索">
+    <div id="workspace-quick-switcher-list" role="listbox" aria-label="快速打开结果"></div>
+    <div class="workspace-quick-switcher-hint">↑↓ 导航 · Enter 打开 · Esc 退出</div>
+  </div>
+</dialog>
+
+<main id="story-settings-view" class="hidden" aria-labelledby="story-settings-title">
+  <div class="story-settings-shell">
+    <header class="story-settings-header">
+      <div>
+        <div class="story-settings-kicker">Story settings</div>
+        <h1 id="story-settings-title">故事设定</h1>
+        <p>把人物、世界对象和关系留在同一条可追溯的故事事实链上。</p>
+      </div>
+      <button id="btn-close-story-settings" class="ghost" type="button">返回写作</button>
+    </header>
+    <nav id="story-settings-tabs" class="story-settings-tabs" aria-label="故事设定视图">
+      <button type="button" data-story-tab="overview" aria-selected="true">总览</button>
+      <button type="button" data-story-tab="world" aria-selected="false">世界设定</button>
+      <button type="button" data-story-tab="characters" aria-selected="false">人物设定</button>
+      <button type="button" data-story-tab="relations" aria-selected="false">人物关系</button>
+    </nav>
+    <div id="story-settings-feedback" class="story-settings-feedback" aria-live="polite"></div>
+    <section id="story-settings-overview" class="story-settings-panel" data-story-panel="overview">
+      <div class="story-settings-section-head story-settings-overview-head"><div><h2>当前设定状态</h2><p>确定性检查只报告可以证明的端点、词表、时间和证据问题；不会把不确定结论写入正典。</p></div><div class="story-settings-analysis-actions"><button id="btn-run-story-analysis" type="button">运行设定检查</button><button id="btn-run-story-ai-analysis" class="ghost" type="button">提交 AI 审阅</button></div></div>
+      <div class="story-settings-overview-grid">
+        <article class="story-settings-summary"><span>设定对象</span><b id="story-settings-entity-count">0</b><small>人物、地点、势力、规则和物件</small></article>
+        <article class="story-settings-summary"><span>关系断言</span><b id="story-settings-relation-count">0</b><small>带类型、时间和证据</small></article>
+        <article class="story-settings-summary"><span>待处理状态</span><b id="story-settings-attention-count">0</b><small>归档、证据不足或待确认</small></article>
+      </div>
+      <div id="story-settings-analysis-status" class="story-settings-analysis-status" aria-live="polite"></div>
+      <div id="story-settings-analysis-findings" class="story-settings-analysis-findings" aria-live="polite"></div>
+      <div class="story-settings-columns">
+        <section class="story-settings-section">
+          <div class="story-settings-section-head"><div><h2>快速创建</h2><p>保存后立即可以在关系和引用字段中搜索。</p></div></div>
+          <form id="story-settings-entity-form" class="story-settings-form">
+            <label><span>名称</span><input id="story-settings-entity-name" required placeholder="例如：顾宁"></label>
+            <label><span>类型</span><select id="story-settings-entity-type"></select></label>
+            <label class="wide"><span>定义</span><textarea id="story-settings-entity-definition" rows="3" placeholder="一句话说明它在故事中的位置"></textarea></label>
+          <label class="wide"><span>别名</span><input id="story-settings-entity-aliases" placeholder="用逗号分隔，例如：宁姐、顾船长"></label>
+          <label class="wide"><span>结构化卡片（JSON）</span><textarea id="story-settings-entity-profile" rows="3" placeholder='例如：{"motivation":"保护妹妹","knowledge_boundary":"不知道真相"}'></textarea></label>
+            <button type="submit">保存设定对象</button>
+          </form>
+        </section>
+        <section class="story-settings-section">
+          <div class="story-settings-section-head"><div><h2>最近对象</h2><p>点击类型标签切换到对应清单。</p></div></div>
+          <ul id="story-settings-recent-entities" class="story-settings-list"></ul>
+        </section>
+      </div>
+    </section>
+    <section class="story-settings-panel hidden" data-story-panel="world">
+      <div class="story-settings-section-head"><div><h2>世界设定</h2><p>世界规则、地点、势力、术语和物件都用稳定 ID 管理，后续章节只引用对象，不复制名称。</p></div><button type="button" class="ghost" data-story-create="world_rule">新建世界规则</button></div>
+      <div id="story-settings-world-list" class="story-settings-table-wrap"></div>
+    </section>
+    <section class="story-settings-panel hidden" data-story-panel="characters">
+      <div class="story-settings-section-head"><div><h2>人物设定</h2><p>先记录作者确认的身份、动机和知识边界，AI 建议仍停留在待审阅状态。</p></div><button type="button" class="ghost" data-story-create="character">新建人物</button></div>
+      <div id="story-settings-character-list" class="story-settings-table-wrap"></div>
+    </section>
+    <section class="story-settings-panel hidden" data-story-panel="relations">
+      <div class="story-settings-section-head"><div><h2>人物关系</h2><p>关系可以跨章节变化，证据和可见性与关系本身一起保存。</p></div><span class="story-settings-revision" id="story-settings-revision"></span></div>
+      <form id="story-settings-relation-form" class="story-settings-form relation-form">
+        <label><span>主体</span><div id="story-settings-from-picker"></div></label>
+        <label><span>客体</span><div id="story-settings-to-picker"></div></label>
+        <label><span>关系类型</span><select id="story-settings-relation-type"></select></label>
+        <label><span>状态</span><select id="story-settings-relation-status"><option value="active">active · 当前</option><option value="secret">secret · 秘密</option><option value="rumored">rumored · 传闻</option><option value="ended">ended · 已结束</option><option value="disputed">disputed · 有争议</option></select></label>
+        <label><span>生效章节</span><input id="story-settings-valid-from" type="number" min="1" placeholder="例如：2"></label>
+        <label><span>结束章节</span><input id="story-settings-valid-to" type="number" min="1" placeholder="可留空"></label>
+        <label><span>可见性</span><select id="story-settings-visibility"><option value="public">public · 公开</option><option value="private">private · 私密</option><option value="pov-limited">pov-limited · POV 限定</option></select></label>
+        <label><span>证据引用</span><input id="story-settings-source-ref" placeholder="例如：chapter-2#p4"></label>
+        <button type="submit">保存关系断言</button>
+      </form>
+      <div id="story-settings-relation-list" class="story-settings-table-wrap"></div>
+    </section>
+  </div>
 </main>
 
 <dialog id="director-workspace" aria-labelledby="narrative-title">

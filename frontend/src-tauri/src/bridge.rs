@@ -250,6 +250,60 @@ fn route(request: &ProtocolRequest) -> Result<(&'static str, String, Option<Stri
             ),
             Some(payload.to_string()),
         ),
+        "entity-types.list" => ("GET", "/api/v1/entity-types".to_string(), None),
+        "entities.list" => {
+            let mut path = "/api/v1/entities".to_string();
+            for key in ["query", "types", "status", "limit", "cursor"] {
+                if let Some(value) = payload.get(key) {
+                    path.push_str(if path.contains('?') { "&" } else { "?" });
+                    path.push_str(&format!(
+                        "{key}={}",
+                        query_value(&value.to_string().trim_matches('"'))
+                    ));
+                }
+            }
+            ("GET", path, None)
+        }
+        "entity.get" => (
+            "GET",
+            format!(
+                "/api/v1/entities/{}",
+                query_value(&string(payload, "entity_id")?)
+            ),
+            None,
+        ),
+        "entity.update" => (
+            "PATCH",
+            format!(
+                "/api/v1/entities/{}",
+                query_value(&string(payload, "entity_id")?)
+            ),
+            Some(payload.to_string()),
+        ),
+        "relations.list" => {
+            let mut path = "/api/v1/relations".to_string();
+            for key in ["from_id", "to_id", "types", "revision"] {
+                if let Some(value) = payload.get(key) {
+                    path.push_str(if path.contains('?') { "&" } else { "?" });
+                    path.push_str(&format!(
+                        "{key}={}",
+                        query_value(&value.to_string().trim_matches('"'))
+                    ));
+                }
+            }
+            ("GET", path, None)
+        }
+        "story-settings.validate" => (
+            "POST",
+            "/api/v1/story-settings/validate".to_string(),
+            Some(payload.to_string()),
+        ),
+        "story-settings.analyses" => ("GET", "/api/v1/story-settings/analyses".to_string(), None),
+        "story-settings.analyze" => (
+            "POST",
+            "/api/v1/story-settings/analyses".to_string(),
+            Some(payload.to_string()),
+        ),
         "search" => {
             let mut path = format!("/api/v1/search?q={}", query_value(&string(payload, "q")?));
             for key in ["chapter_id", "scope", "limit"] {
@@ -800,7 +854,10 @@ mod tests {
             ),
         ];
         for (operation, payload, expected_method, expected_path) in cases {
-            let request = ProtocolRequest { operation: operation.into(), payload };
+            let request = ProtocolRequest {
+                operation: operation.into(),
+                payload,
+            };
             let (method, path, _) = route(&request).expect("RAG/job operation should be routable");
             assert_eq!(method, expected_method, "{operation}");
             assert_eq!(path, expected_path, "{operation}");

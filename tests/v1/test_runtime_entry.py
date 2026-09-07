@@ -22,6 +22,13 @@ def test_docker_runtime_uses_container_bind_address():
     assert '"127.0.0.1:${STORYOS_PORT:-8765}:8765"' in compose
 
 
+def test_docker_runtime_defaults_to_a_chinese_pypi_mirror_with_override():
+    root = Path(__file__).parents[2]
+    dockerfile = root.joinpath("Dockerfile").read_text(encoding="utf-8")
+    assert "ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple" in dockerfile
+    assert "ENV PIP_INDEX_URL=${PIP_INDEX_URL}" in dockerfile
+
+
 def test_stdlib_runtime_keeps_artifact_metadata_on_api_route(tmp_path):
     root = Path(__file__).parents[2]
     token = "runtime-entry-test-token-1234567890"

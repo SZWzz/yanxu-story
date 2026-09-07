@@ -87,6 +87,103 @@ test("saving a chapter title refreshes its navigation label", async ({ page }) =
   await expect(page.locator("#chapter-list li.active")).toContainText("审核：保存后的新标题");
 });
 
+test("story space navigation opens the overview and document surfaces", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#workspace-nav-home").click();
+  await expect(page.locator("#workspace-home")).toBeVisible();
+  await expect(page.locator("#workspace-home-chapter-count")).not.toHaveText("0");
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("故事空间");
+  await page.locator("#tab-current-chapter").click();
+  await expect(page.locator("#workspace-home")).toBeHidden();
+  await expect(page.locator("#editor")).toBeVisible();
+  await page.locator("#tab-graph").click();
+  await expect(page.locator("#inspector-graph")).toHaveAttribute("open", "");
+  await page.locator("#tab-story-settings").click();
+  await expect(page.locator("#story-settings-view")).toBeVisible();
+  await expect(page.locator("#layout")).toBeHidden();
+  await page.locator("#btn-close-story-settings").click();
+  await expect(page.locator("#layout")).toBeVisible();
+  await expect(page.locator("#workspace-home")).toBeHidden();
+});
+
+test("core document tabs stay open and the plus action creates a chapter", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await expect(page.locator("#tab-workspace-home")).not.toHaveAttribute("data-document-fixed", "true");
+  await expect(page.locator("#tab-current-chapter")).not.toHaveAttribute("data-document-fixed", "true");
+  await expect(page.locator("#tab-workspace-home").locator("..").locator(".document-tab-close")).toHaveCount(1);
+  await expect(page.locator("#tab-current-chapter").locator("..").locator(".document-tab-close")).toHaveCount(1);
+  await expect(page.locator(".document-tab-close")).toHaveCount(6);
+  let promptIndex = 0;
+  page.on("dialog", async (dialog) => {
+    if (dialog.type() === "prompt") {
+      await dialog.accept(promptIndex++ === 0 ? "第三章 新的开始" : "");
+    } else {
+      await dialog.dismiss();
+    }
+  });
+  await page.locator("#tab-new-document").click();
+  await expect(page.locator("#chapter-list li")).toHaveCount(3);
+  await expect(page.locator("#tab-current-chapter-label")).toHaveText("第三章 新的开始");
+});
+
+test("closable workspace tabs behave like editor tabs and keyboard shortcuts cycle them", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await page.locator("#tab-graph").click();
+  await expect(page.locator("#tab-graph")).toBeVisible();
+  await page.locator("[data-close-document='graph']").click();
+  await expect(page.locator("#tab-graph")).toBeHidden();
+  await expect(page.locator("#editor")).toBeVisible();
+
+  await page.locator("#workspace-nav-graph").click();
+  await expect(page.locator("#tab-graph")).toBeVisible();
+  await page.keyboard.press("Control+Tab");
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toHaveId("tab-diagnostics");
+  await page.keyboard.press("Control+W");
+  await expect(page.locator("#tab-diagnostics")).toBeHidden();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toHaveId("tab-current-chapter");
+});
+
+test("resource groups collapse and quick open focuses the search field", async ({ page }) => {
+  await page.goto("/?demo=1");
+  const structure = page.locator("#workspace-tree-structure");
+  await structure.locator(".workspace-tree-heading-button").click();
+  await expect(structure).toHaveClass(/is-collapsed/);
+  await expect(structure.locator("#chapter-list")).toBeHidden();
+  await page.keyboard.press("Control+K");
+  await expect(page.locator("#workspace-quick-switcher")).toBeVisible();
+  await expect(page.locator("#workspace-quick-switcher-input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#workspace-quick-switcher")).toBeHidden();
+});
+
+test("the story space exposes the 0.2 workspace tree and dock panels", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#workspace-dock")).toBeVisible();
+  await expect(page.locator("#workspace-dock-tabs")).toContainText("问题");
+  await expect(page.locator("#workspace-dock-tabs")).toContainText("任务");
+  await expect(page.locator("#workspace-dock-tabs")).toContainText("输出");
+  await expect(page.locator("#workspace-dock-tabs")).toContainText("Story Control");
+  await expect(page.locator("#workspace-tree-entry")).toBeVisible();
+  await expect(page.locator("#workspace-tree-structure")).toBeVisible();
+  await expect(page.locator("#workspace-tree-review")).toBeVisible();
+  await page.locator("[data-workspace-panel='tasks']").click();
+  await expect(page.locator("[data-workspace-panel-view='tasks']")).toBeVisible();
+});
+
+test("graph, diagnostics, and Story Control open as workspace documents", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await page.locator("#tab-graph").click();
+  await expect(page.locator("#workspace-graph-view")).toBeVisible();
+  await expect(page.locator("#workspace-graph")).toBeVisible();
+  await page.locator("#tab-diagnostics").click();
+  await expect(page.locator("#workspace-diagnostics-view")).toBeVisible();
+  await page.locator("#tab-control").click();
+  await expect(page.locator("#workspace-control-view")).toBeVisible();
+});
+
 test("the web shell uses the application icon for its brand mark and favicon", async ({ page }) => {
   await page.goto("/?demo=1");
   await expect(page.locator("#app-logo")).toHaveAttribute("src", "icon.png");

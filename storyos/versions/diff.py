@@ -57,10 +57,13 @@ def diff_version(session: ProjectSession, version_id: str, *, max_chars: int = 1
         else:
             target_snapshot = json.loads(checkpoint[0]).get("state")
         if isinstance(target_snapshot, dict):
-            table_names = ("chapters", "contract_revisions", "facts", "relations", "knowledge_assertions", "plot_threads", "proposals")
+            table_names = ("chapters", "chapter_participants", "entities", "contract_revisions", "facts", "relations", "story_analysis_runs", "story_analysis_findings", "knowledge_assertions", "plot_threads", "proposals")
             for table in table_names:
                 target_count = len(target_snapshot.get("tables", {}).get(table) or [])
-                current_count = int(connection.execute(f"SELECT COUNT(*) FROM {table}" + (" WHERE project_id = ?" if table != "findings" else ""), (session.project_id,)).fetchone()[0])
+                if table == "story_analysis_findings":
+                    current_count = int(connection.execute("SELECT COUNT(*) FROM story_analysis_findings f JOIN story_analysis_runs a ON a.id = f.analysis_id WHERE a.project_id = ?", (session.project_id,)).fetchone()[0])
+                else:
+                    current_count = int(connection.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", (session.project_id,)).fetchone()[0])
                 if target_count != current_count:
                     state_changes.append({"kind": table, "current_count": current_count, "target_count": target_count})
         return {"version_id": version_id, "restore_scope": "full" if isinstance(target_snapshot, dict) else "chapter_only_legacy", "chapters": chapters, "state_changes": state_changes, "truncated": any(len(item["unified_diff"]) >= max_chars for item in chapters)}

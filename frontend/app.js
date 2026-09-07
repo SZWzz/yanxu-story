@@ -18,6 +18,7 @@ import {
 } from "./workspace-ui.js";
 import { createEditorSession } from "./editor-session.js";
 import { bindDirectorWorkspace, closeDirectorWorkspace, openDirectorWorkspace } from "./director-workspace.js";
+import { EntityPicker } from "./entity-picker.js";
 
 /* StoryOS Lite — Slice 1 章节编辑 + Slice 2 正典/图谱/检索 */
 const $ = (sel) => document.querySelector(sel);
@@ -35,8 +36,8 @@ class DemoAdapter {
     this.project = { id: "demo-project", project_id: "demo-project", title: "雾港来信", schema_version: 1, workspace_revision: 7 };
     this.setup = { status: "skipped", current_step: 4, template_id: "mystery", draft: { story_profile: { premise: "一封迟到十年的信，把沈遥带回了雾港。" }, characters: [], world_anchor: {}, relations: [], first_chapter: {} } };
     this.chapters = [
-      { id: "ch-001", title: "第一章 雨停之前", pov: "沈遥", status: "draft", objective: "找到信的寄件人", forbidden: "沈遥不能立刻相信顾宁", body: "雨在凌晨四点停下。\n\n沈遥站在没有亮灯的码头，听见雾里传来一个十年前的名字。", revision: "demo-rev-001" },
-      { id: "ch-002", title: "第二章 回声", pov: "沈遥", status: "draft", objective: "确认旧档案仍然存在", forbidden: "不解释全部真相", body: "她把那句话写在手心，直到潮气把墨水化开。", revision: "demo-rev-002" },
+      { id: "ch-001", title: "第一章 雨停之前", pov: "沈遥", pov_entity_id: "e-shen", status: "draft", objective: "找到信的寄件人", forbidden: "沈遥不能立刻相信顾宁", body: "雨在凌晨四点停下。\n\n沈遥站在没有亮灯的码头，听见雾里传来一个十年前的名字。", revision: "demo-rev-001" },
+      { id: "ch-002", title: "第二章 回声", pov: "沈遥", pov_entity_id: "e-shen", status: "draft", objective: "确认旧档案仍然存在", forbidden: "不解释全部真相", body: "她把那句话写在手心，直到潮气把墨水化开。", revision: "demo-rev-002" },
     ];
     this.entities = [
       { id: "e-shen", name: "沈遥", type: "character", definition: "从北城回到雾港的档案修复师" },
@@ -46,9 +47,9 @@ class DemoAdapter {
       { id: "e-thread", name: "十年前的失踪案", type: "thread", definition: "仍未闭合的伏笔" },
     ];
     this.relations = [
-      { id: "r-1", from: "沈遥", to: "顾宁", type: "怀疑", source_ref: "ch-001#p1", evidence_count: 1 },
-      { id: "r-2", from: "沈遥", to: "旧码头", type: "返回", source_ref: "ch-001#p1", evidence_count: 2 },
-      { id: "r-3", from: "迟到的信", to: "十年前的失踪案", type: "指向", source_ref: "ch-001#p2", evidence_count: 1 },
+      { id: "r-1", from: "沈遥", from_entity_id: "e-shen", to: "顾宁", to_entity_id: "e-gu", type: "怀疑", source_ref: "ch-001#p1", evidence_count: 1 },
+      { id: "r-2", from: "沈遥", from_entity_id: "e-shen", to: "旧码头", to_entity_id: "e-port", type: "返回", source_ref: "ch-001#p1", evidence_count: 2 },
+      { id: "r-3", from: "迟到的信", from_entity_id: "e-letter", to: "十年前的失踪案", to_entity_id: "e-thread", type: "指向", source_ref: "ch-001#p2", evidence_count: 1 },
     ];
     this.threads = [{ id: "thread-1", name: "十年前的失踪案", status: "open", is_mentioned: true, last_seen: 1, payload: { title: "十年前的失踪案", state: "open", progress: "已出现信件线索" } }];
     this.cards = [];
@@ -57,6 +58,7 @@ class DemoAdapter {
     this.narrativeJobs = new Map();
     this.narrativeJobSequence = 0;
     this.snapshots = [];
+    this.storyAnalyses = [];
     this.settings = { base_url: "", model: "", has_api_key: false, api_key_hint: "", storage_scope: "project", secret_storage: "process-memory", model_status: "unconfigured" };
     this.ragSettings = {
       enabled: true, mode: "auto", profile: "local-lite", model: "Qwen3-Embedding-0.6B",
@@ -67,6 +69,40 @@ class DemoAdapter {
   }
   chapter(id) { return this.chapters.find((item) => item.id === id); }
   chapterView(chapter) { return { ...chapter, current_revision_id: chapter.revision }; }
+  _setupDraftWithStableReferences(rawDraft) {
+    const draft = {
+      ...(rawDraft || {}),
+      characters: Array.isArray(rawDraft?.characters) ? rawDraft.characters.map((item) => ({ ...item })) : [],
+      relations: Array.isArray(rawDraft?.relations) ? rawDraft.relations.map((item) => ({ ...item })) : [],
+      first_chapter: { ...(rawDraft?.first_chapter || {}) },
+    };
+    const byName = new Map();
+    draft.characters = draft.characters.map((character, index) => {
+      const name = String(character.name || "").trim();
+      if (!name) return character;
+      let entity = this.entities.find((item) => item.id === character.entity_id && item.type === "character");
+      if (!entity) entity = this.entities.find((item) => item.type === "character" && item.name === name);
+      if (!entity) {
+        entity = { id: `e-setup-${this.entities.length + index + 1}`, name, type: "character", definition: String(character.role || "") };
+        this.entities.push(entity);
+      }
+      byName.set(name, entity);
+      return { ...character, entity_id: entity.id };
+    });
+    const resolve = (id, name) => {
+      const label = String(name || "").trim();
+      const entity = this.entities.find((item) => item.id === id && item.type === "character") || byName.get(label);
+      return entity ? { id: entity.id, name: entity.name } : { id: "", name: label };
+    };
+    draft.relations = draft.relations.map((relation) => {
+      const from = resolve(relation.from_entity_id, relation.from);
+      const to = resolve(relation.to_entity_id, relation.to);
+      return { ...relation, from_entity_id: from.id, to_entity_id: to.id, from: from.name, to: to.name };
+    });
+    const pov = resolve(draft.first_chapter.pov_entity_id, draft.first_chapter.pov);
+    if (pov.id) draft.first_chapter = { ...draft.first_chapter, pov_entity_id: pov.id, pov: pov.name };
+    return draft;
+  }
   _narrativeJob(task, input, artifact) {
     const id = `job-demo-narrative-${++this.narrativeJobSequence}`;
     const job = {
@@ -192,6 +228,38 @@ class DemoAdapter {
     if (method === "GET" && url.pathname === "/api/settings/rag") return { ...this.ragSettings, demo_mode: true };
     if (method === "GET" && url.pathname === "/api/rag/index") return { index: { ...this.ragIndex, demo_mode: true } };
     if (method === "GET" && url.pathname === "/api/health") return { ok: true, chapter_count: this.chapters.length, checks: [{ ok: true, label: "工作区", detail: "演示工作区已就绪" }, { ok: true, label: "章节索引", detail: `${this.chapters.length} 个章节可编辑` }] };
+    if (method === "GET" && url.pathname === "/api/entity-types") return {
+      entity_types: [
+        { id: "character", label: "人物", group: "story" }, { id: "faction", label: "势力", group: "world" },
+        { id: "organization", label: "组织", group: "world" }, { id: "location", label: "地点", group: "world" },
+        { id: "item", label: "物件", group: "world" }, { id: "event", label: "事件", group: "story" },
+        { id: "thread", label: "伏笔", group: "story" }, { id: "world_rule", label: "世界规则", group: "world" },
+        { id: "term", label: "术语", group: "world" },
+      ],
+      relation_types: [
+        { id: "romantic", label: "恋爱", direction: "symmetric" }, { id: "spouse", label: "夫妻", direction: "symmetric" },
+        { id: "ex_spouse", label: "前任夫妻", direction: "symmetric" }, { id: "parent_child", label: "亲子", direction: "directed" },
+        { id: "friend", label: "朋友", direction: "symmetric" }, { id: "rival", label: "对手/敌对", direction: "directed" },
+        { id: "mentor", label: "师徒/指导", direction: "directed" }, { id: "member_of", label: "成员", direction: "directed" },
+        { id: "leader_of", label: "领导", direction: "directed" }, { id: "allied_with", label: "盟友", direction: "symmetric" },
+        { id: "hostile_to", label: "敌对", direction: "directed" }, { id: "informant_of", label: "线人", direction: "directed" },
+        { id: "returns", label: "返回", direction: "directed" }, { id: "怀疑", label: "怀疑", direction: "directed" },
+        { id: "相关", label: "相关", direction: "directed" },
+      ],
+    };
+    if (method === "GET" && url.pathname === "/api/entities") {
+      const query = (url.searchParams.get("query") || "").toLocaleLowerCase();
+      const types = new Set((url.searchParams.get("types") || "").split(",").filter(Boolean));
+      const status = url.searchParams.get("status") || "active";
+      const entities = this.entities.filter((entity) => (!types.size || types.has(entity.type)) && (status === "all" || (entity.status || "active") === status) && (!query || [entity.name, entity.definition, ...(entity.aliases || [])].some((value) => String(value).toLocaleLowerCase().includes(query)))).map((entity) => ({ ...entity, project_id: this.project.project_id, label: entity.name, aliases: entity.aliases || [], status: entity.status || "active", visibility: "public", matched_by: query && (entity.aliases || []).some((alias) => alias.toLocaleLowerCase().includes(query)) ? "alias" : query ? "label" : null }));
+      return { entities, next_cursor: null };
+    }
+    if (method === "GET" && url.pathname === "/api/relations") {
+      const fromId = url.searchParams.get("from_id");
+      const toId = url.searchParams.get("to_id");
+      return { relations: this.relations.filter((relation) => (!fromId || relation.from_entity_id === fromId || relation.from === this.entities.find((item) => item.id === fromId)?.name) && (!toId || relation.to_entity_id === toId || relation.to === this.entities.find((item) => item.id === toId)?.name)) };
+    }
+    if (method === "GET" && url.pathname === "/api/story-settings/analyses") return { analyses: this.storyAnalyses };
     if (method === "GET" && url.pathname === "/api/graph") return this.graph();
     if (method === "GET" && url.pathname === "/api/threads") return { threads: this.threads };
     if (method === "GET" && url.pathname === "/api/proposals") return { proposals: [] };
@@ -199,9 +267,9 @@ class DemoAdapter {
     if (method === "GET" && url.pathname === "/api/cards") return { cards: this.cards.filter((c) => c.chapter_id === url.searchParams.get("chapter")) };
     if (method === "GET" && url.pathname === "/api/snapshots") return { snapshots: this.snapshots };
     if (method === "GET" && url.pathname === "/api/snapshot-diff") return { restore_scope: "demo", chapters: [], state_changes: [] };
-    if (method === "POST" && url.pathname === "/api/setup") { this.setup = { ...this.setup, ...body, draft: body.draft || this.setup.draft, needs_onboarding: false }; this.project.title = body.project_title || this.project.title; return { setup: this.setup }; }
-    if (method === "POST" && url.pathname === "/api/chapter/new") { const id = `ch-${String(this.chapters.length + 1).padStart(3, "0")}`; const chapter = { id, title: body.title || `第 ${this.chapters.length + 1} 章`, pov: body.pov || "", status: "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: "", revision: `demo-rev-${Date.now()}` }; this.chapters.push(chapter); this.project.workspace_revision += 1; return this.chapterView(chapter); }
-    if (method === "POST" && url.pathname === "/api/chapter/save") { const chapter = this.chapter(body.id); if (!chapter) throw jsonError("not_found", "章节不存在"); Object.assign(chapter, { title: body.title || chapter.title, pov: body.pov || "", status: body.status || "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: body.body || "", revision: `demo-rev-${Date.now()}` }); this.project.workspace_revision += 1; return this.chapterView(chapter); }
+    if (method === "POST" && url.pathname === "/api/setup") { const draft = this._setupDraftWithStableReferences(body.draft || this.setup.draft); this.setup = { ...this.setup, ...body, draft, needs_onboarding: false }; this.project.title = body.project_title || this.project.title; return { setup: this.setup }; }
+    if (method === "POST" && url.pathname === "/api/chapter/new") { const id = `ch-${String(this.chapters.length + 1).padStart(3, "0")}`; const chapter = { id, title: body.title || `第 ${this.chapters.length + 1} 章`, pov: body.pov || "", pov_entity_id: body.pov_entity_id || null, status: "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: "", revision: `demo-rev-${Date.now()}` }; this.chapters.push(chapter); this.project.workspace_revision += 1; return this.chapterView(chapter); }
+    if (method === "POST" && url.pathname === "/api/chapter/save") { const chapter = this.chapter(body.id); if (!chapter) throw jsonError("not_found", "章节不存在"); Object.assign(chapter, { title: body.title || chapter.title, pov: body.pov || "", pov_entity_id: body.pov_entity_id ?? chapter.pov_entity_id ?? null, status: body.status || "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: body.body || "", revision: `demo-rev-${Date.now()}` }); this.project.workspace_revision += 1; return this.chapterView(chapter); }
     if (method === "POST" && url.pathname === "/api/summary") return this.summary(body.chapter_id);
     if (method === "POST" && url.pathname === "/api/settings") { this.settings = { ...this.settings, base_url: body.base_url || "", model: body.model || "", has_api_key: Boolean(body.api_key) && !body.clear_api_key, api_key_hint: body.api_key ? "••••" : this.settings.api_key_hint }; return { ...this.settings, demo_mode: true }; }
     if (method === "POST" && url.pathname === "/api/settings/test") return { ok: true, message: "演示连接可用", model: body.model || "未配置" };
@@ -232,8 +300,10 @@ class DemoAdapter {
       return { index: { ...this.ragIndex, demo_mode: true } };
     }
     if (method === "POST" && url.pathname === "/api/graph/ask") return { ok: true, answer: "演示关系：沈遥怀疑顾宁；迟到的信指向十年前的失踪案。" };
-    if (method === "POST" && url.pathname === "/api/canon/entity") { const entity = { id: `e-${Date.now()}`, name: body.name, type: body.type || "character", definition: body.definition || "" }; this.entities.push(entity); return entity; }
-    if (method === "POST" && url.pathname === "/api/canon/relation") { const relation = { id: `r-${Date.now()}`, from: body.from, to: body.to, type: body.type || "相关", source_ref: body.source_ref || "", evidence_count: 1 }; this.relations.push(relation); return relation; }
+    if (method === "POST" && url.pathname === "/api/canon/entity") { const entity = { id: `e-${Date.now()}`, name: body.name, type: body.type || "character", definition: body.definition || "", aliases: body.aliases || [], profile: body.profile || {}, status: "active" }; this.entities.push(entity); return entity; }
+    if (method === "POST" && url.pathname === "/api/canon/relation") { const from = this.entities.find((item) => item.id === body.from_entity_id) || this.entities.find((item) => item.name === body.from); const to = this.entities.find((item) => item.id === body.to_entity_id) || this.entities.find((item) => item.name === body.to); const relation = { id: `r-${Date.now()}`, from: from?.name || body.from, to: to?.name || body.to, from_entity_id: from?.id, to_entity_id: to?.id, type: body.type || "相关", direction: body.direction || "directed", status: body.status || "canon", visibility: body.visibility || "public", valid_from: body.valid_from ?? null, valid_to: body.valid_to ?? null, source_ref: body.source_ref || "", evidence_count: 1 }; this.relations.push(relation); return relation; }
+    if (method === "POST" && url.pathname === "/api/story-settings/validate") { const analysis = { id: `analysis-demo-${Date.now()}`, kind: "story-settings-deterministic", status: "completed", workspace_revision: this.project.workspace_revision, input_fingerprint: `demo-${this.project.workspace_revision}`, relation_count: this.relations.length, finding_count: 0, findings: [] }; this.storyAnalyses.unshift(analysis); return { analysis, findings: [] }; }
+    if (method === "POST" && url.pathname === "/api/story-settings/analyses") { const analysis = { id: `analysis-demo-ai-${Date.now()}`, kind: "story-settings-ai", status: "completed", workspace_revision: this.project.workspace_revision, input_fingerprint: `demo-ai-${this.project.workspace_revision}`, findings: [{ id: `finding-demo-${Date.now()}`, code: "provider_demo", severity: "info", message: "演示模式未调用外部模型。", source: {} }] }; this.storyAnalyses.unshift(analysis); return { analysis, job: { id: `job-demo-${Date.now()}`, task: "story.settings.analyze", status: "succeeded", input: {}, attempt: 1 } }; }
     if (method === "POST" && url.pathname === "/api/canon/fact") return { ok: true };
     if (method === "POST" && url.pathname === "/api/graph/extract") return { ok: true, demo: true, proposals: [{ id: "proposal-demo", type: "relation", status: "pending", payload: { from: "沈遥", to: "顾宁", type: "怀疑" } }] };
     if (method === "POST" && url.pathname === "/api/cards") { this.cards = ["观察", "升级", "反转"].map((axis, index) => ({ id: `card-${Date.now()}-${index}`, chapter_id: body.chapter_id, title: `候选 ${index + 1}`, variation_axis: axis, plot: ["沈遥先观察信封上的潮痕。", "顾宁提出一个交换条件。", "信的日期被证实是伪造的。"][index], consequences: ["线索推进"], risks: ["需要后续回收"], status: "candidate", demo: true })); return { cards: this.cards, demo: true }; }
@@ -325,6 +395,14 @@ function desktopOperation(path, options = {}) {
   if (parsed.pathname === "/api/chapter/save" && method === "POST") return ["chapter.save", { ...payload, chapter_id: payload.id, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } }];
   if (parsed.pathname === "/api/chapter/new" && method === "POST") return ["chapters.create", { ...payload, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } }];
   if (parsed.pathname === "/api/search" && method === "GET") return ["search", Object.fromEntries(parsed.searchParams.entries())];
+  if (parsed.pathname === "/api/entity-types" && method === "GET") return ["entity-types.list", {}];
+  if (parsed.pathname === "/api/entities" && method === "GET") return ["entities.list", Object.fromEntries(parsed.searchParams.entries())];
+  if (parsed.pathname.startsWith("/api/entities/") && method === "GET") return ["entity.get", { entity_id: parsed.pathname.slice("/api/entities/".length).replace(/\/$/, "") }];
+  if (parsed.pathname.startsWith("/api/entities/") && method === "PATCH") return ["entity.update", { ...payload, entity_id: parsed.pathname.slice("/api/entities/".length).replace(/\/$/, "") }];
+  if (parsed.pathname === "/api/relations" && method === "GET") return ["relations.list", Object.fromEntries(parsed.searchParams.entries())];
+  if (parsed.pathname === "/api/story-settings/validate" && method === "POST") return ["story-settings.validate", payload];
+  if (parsed.pathname === "/api/story-settings/analyses" && method === "GET") return ["story-settings.analyses", {}];
+  if (parsed.pathname === "/api/story-settings/analyses" && method === "POST") return ["story-settings.analyze", payload];
   if (parsed.pathname === "/api/graph" && method === "GET") return ["graph", Object.fromEntries(parsed.searchParams.entries())];
   if (parsed.pathname === "/api/threads" && method === "GET") return ["threads.list", {}];
   if (parsed.pathname === "/api/proposals" && method === "GET") return ["proposals.list", {}];
@@ -338,9 +416,9 @@ function desktopOperation(path, options = {}) {
     }];
     if (payload.action === "rejected") return ["candidate.reject", { candidate_id: payload.card_id, reason: "author rejected" }];
   }
-  if (parsed.pathname === "/api/canon/entity" && method === "POST") return ["entity.create", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [] }];
-  if (parsed.pathname === "/api/canon/relation" && method === "POST") return ["relation.create", { from: payload.from, to: payload.to, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref }];
-  if (parsed.pathname === "/api/canon/fact" && method === "POST") return ["fact.create", { subject: payload.subject, predicate: payload.predicate, object: payload.object, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" }];
+  if (parsed.pathname === "/api/canon/entity" && method === "POST") return ["entity.create", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [], profile: payload.profile || {} }];
+  if (parsed.pathname === "/api/canon/relation" && method === "POST") return ["relation.create", { from: payload.from, to: payload.to, from_entity_id: payload.from_entity_id, to_entity_id: payload.to_entity_id, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, direction: payload.direction, status: payload.status, visibility: payload.visibility, source_type: payload.source_type, confidence: payload.confidence }];
+  if (parsed.pathname === "/api/canon/fact" && method === "POST") return ["fact.create", { subject: payload.subject, subject_id: payload.subject_id, predicate: payload.predicate, object: payload.object, object_id: payload.object_id, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" }];
   if (parsed.pathname === "/api/settings" && method === "GET") return ["settings.get", {}];
   if (parsed.pathname === "/api/settings" && method === "POST") return ["settings.update", payload];
   if (parsed.pathname === "/api/settings/test" && method === "POST") return ["settings.test", payload];
@@ -388,6 +466,8 @@ async function desktopRequest(path, options = {}) {
   const result = await desktopInvoke("engine_request", { request: { operation: name, payload } });
   if (path.startsWith("/api/chapter?id=")) return result.chapter;
   if (path === "/api/chapter/new") return result.chapter;
+  if (path === "/api/entity-types" || path === "/api/entities" || path === "/api/relations" || path === "/api/story-settings/validate" || path === "/api/story-settings/analyses") return result;
+  if (path.startsWith("/api/entities/")) return result;
   if (path === "/api/canon/entity") return result.entity;
   if (path === "/api/canon/relation") return result.relation;
   if (path === "/api/canon/fact") return result.fact;
@@ -489,10 +569,18 @@ class HostAdapter {
     if (parsed.pathname === "/api/chapter" && method === "GET") return (await requestV1(`/api/v1/chapters/${encodeURIComponent(parsed.searchParams.get("id"))}`)).chapter;
     if (parsed.pathname === "/api/chapter/save" && method === "POST") {
       const current = await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "GET", {});
-      return (await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "PUT", { expected_revision_id: current.chapter.current_revision_id, expected_contract_revision_id: current.chapter.current_contract_revision_id || "", title: payload.title, pov: payload.pov, body: payload.body, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).revision;
+      return (await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "PUT", { expected_revision_id: current.chapter.current_revision_id, expected_contract_revision_id: current.chapter.current_contract_revision_id || "", title: payload.title, pov: payload.pov, pov_entity_id: payload.pov_entity_id, body: payload.body, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).revision;
     }
-    if (parsed.pathname === "/api/chapter/new" && method === "POST") return (await requestV1("/api/v1/chapters", "POST", { title: payload.title, pov: payload.pov, body: "", contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).chapter;
+    if (parsed.pathname === "/api/chapter/new" && method === "POST") return (await requestV1("/api/v1/chapters", "POST", { title: payload.title, pov: payload.pov, pov_entity_id: payload.pov_entity_id, body: "", contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).chapter;
     if (parsed.pathname === "/api/search" && method === "GET") return requestV1(`/api/v1/search?${parsed.searchParams.toString()}`);
+    if (parsed.pathname === "/api/entity-types" && method === "GET") return requestV1("/api/v1/entity-types");
+    if (parsed.pathname === "/api/entities" && method === "GET") return requestV1(`/api/v1/entities?${parsed.searchParams.toString()}`);
+    if (parsed.pathname.startsWith("/api/entities/") && method === "GET") return requestV1(`/api/v1/entities/${encodeURIComponent(parsed.pathname.slice("/api/entities/".length))}`);
+    if (parsed.pathname.startsWith("/api/entities/") && method === "PATCH") return requestV1(`/api/v1/entities/${encodeURIComponent(parsed.pathname.slice("/api/entities/".length))}`, "PATCH", payload);
+    if (parsed.pathname === "/api/relations" && method === "GET") return requestV1(`/api/v1/relations?${parsed.searchParams.toString()}`);
+    if (parsed.pathname === "/api/story-settings/validate" && method === "POST") return requestV1("/api/v1/story-settings/validate", "POST", payload);
+    if (parsed.pathname === "/api/story-settings/analyses" && method === "GET") return requestV1("/api/v1/story-settings/analyses");
+    if (parsed.pathname === "/api/story-settings/analyses" && method === "POST") return requestV1("/api/v1/story-settings/analyses", "POST", payload);
     if (parsed.pathname === "/api/summary" && method === "GET") {
       const chapterId = parsed.searchParams.get("id");
       const chapter = (await requestV1(`/api/v1/chapters/${encodeURIComponent(chapterId)}`)).chapter;
@@ -528,9 +616,9 @@ class HostAdapter {
       }
       return { ok: true, status: "manual_review" };
     }
-    if (parsed.pathname === "/api/canon/entity" && method === "POST") return (await requestV1("/api/v1/entities", "POST", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [] })).entity;
-    if (parsed.pathname === "/api/canon/relation" && method === "POST") return (await requestV1("/api/v1/relations", "POST", { from: payload.from, to: payload.to, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref })).relation;
-    if (parsed.pathname === "/api/canon/fact" && method === "POST") return (await requestV1("/api/v1/facts", "POST", { subject: payload.subject, predicate: payload.predicate, object: payload.object, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" })).fact;
+    if (parsed.pathname === "/api/canon/entity" && method === "POST") return (await requestV1("/api/v1/entities", "POST", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [], profile: payload.profile || {} })).entity;
+    if (parsed.pathname === "/api/canon/relation" && method === "POST") return (await requestV1("/api/v1/relations", "POST", { from: payload.from, to: payload.to, from_entity_id: payload.from_entity_id, to_entity_id: payload.to_entity_id, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, direction: payload.direction, status: payload.status, visibility: payload.visibility, source_type: payload.source_type, confidence: payload.confidence })).relation;
+    if (parsed.pathname === "/api/canon/fact" && method === "POST") return (await requestV1("/api/v1/facts", "POST", { subject: payload.subject, subject_id: payload.subject_id, predicate: payload.predicate, object: payload.object, object_id: payload.object_id, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" })).fact;
     if (parsed.pathname === "/api/audit" && method === "POST") {
       const result = await requestV1("/api/v1/audits", "POST", {
         chapter_revision_id: payload.chapter_revision_id,
@@ -632,12 +720,26 @@ const host = DEMO ? new DemoAdapter() : new HostAdapter();
 
 let currentChapterId = null;
 let currentChapterRevisionId = null;
+let currentChapterPovEntityId = null;
+let workspaceStateSnapshot = null;
+let currentDocumentView = "chapter";
+let workspaceEntityFilter = "all";
+let workspaceDockPanel = "problems";
+const WORKSPACE_DOCUMENT_VIEWS = ["home", "chapter", "settings", "graph", "diagnostics", "control"];
+const WORKSPACE_CLOSABLE_DOCUMENTS = new Set(WORKSPACE_DOCUMENT_VIEWS);
+let workspaceQuickSwitcherIndex = 0;
+let workspaceQuickSwitcherItems = [];
+let chapterPovPicker = null;
 let currentAudit = null;
 let entityNames = new Set();
 let settingsClearKey = false;
 let currentSettings = null;
 let ragSettingsClearKey = false;
 let currentRagSettings = null;
+let storySettingsState = { entityTypes: [], relationTypes: [], entities: [], relations: [], analyses: [], workspaceRevision: null };
+let storySettingsActiveTab = "overview";
+let storySettingsFromPicker = null;
+let storySettingsToPicker = null;
 let ragRebuildJobId = null;
 let ragRebuildRetryJobId = null;
 let ragRebuildPollToken = 0;
@@ -649,6 +751,7 @@ let setupDraft = null;
 let setupProjectTitle = "";
 let setupActive = false;
 let setupSaving = false;
+let setupPickers = new Map();
 let narrativeState = createNarrativeState();
 let narrativeContextVersion = 0;
 const narrativeContextEpoch = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -670,6 +773,369 @@ const SETUP_STEPS = [
 ];
 
 function setStatus(msg) { $("#status").textContent = msg; }
+
+function updateDocumentTabs() {
+  const chapter = workspaceStateSnapshot?.chapters?.find((item) => item.id === currentChapterId);
+  const chapterLabel = chapter?.title || $("#f-title")?.value || "当前章节";
+  const breadcrumb = {
+    home: "总览",
+    settings: "故事设定",
+    graph: "故事图谱",
+    diagnostics: "问题诊断",
+    control: "Story Control",
+  }[currentDocumentView] || chapterLabel;
+  const label = $("#tab-current-chapter-label");
+  if (label) label.textContent = chapterLabel;
+  const current = $("#workspace-breadcrumb-current");
+  if (current) current.textContent = breadcrumb;
+  document.querySelectorAll("[data-document-view]").forEach((tab) => {
+    const active = tab.dataset.documentView === currentDocumentView;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+  const activeRail = {
+    home: "home",
+    settings: "settings",
+    graph: "graph",
+    diagnostics: "diagnostics",
+  }[currentDocumentView] || "chapters";
+  document.querySelectorAll("[data-workspace-nav]").forEach((item) => item.classList.toggle("active", item.dataset.workspaceNav === activeRail));
+}
+
+function workspaceDocumentTabItem(view) {
+  return document.querySelector(`[data-document-view="${view}"]`)?.closest(".document-tab-item");
+}
+
+function ensureWorkspaceDocumentTab(view) {
+  if (!WORKSPACE_CLOSABLE_DOCUMENTS.has(view)) return;
+  workspaceDocumentTabItem(view)?.classList.remove("hidden");
+}
+
+function bindWorkspaceTreeGroups() {
+  document.querySelectorAll(".workspace-tree-heading-button").forEach((heading) => {
+    if (heading.dataset.bound === "true") return;
+    heading.dataset.bound = "true";
+    heading.onclick = () => {
+      const group = heading.closest(".workspace-tree-group");
+      if (!group) return;
+      const collapsed = group.classList.toggle("is-collapsed");
+      heading.setAttribute("aria-expanded", String(!collapsed));
+    };
+  });
+}
+
+function renderWorkspaceExplorer(state = workspaceStateSnapshot) {
+  if (!state) return;
+  const chapters = state.chapters || [];
+  const entities = state.entities || [];
+  const relations = state.relations || [];
+  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "world_rule", "term"]);
+  const characterCount = entities.filter((item) => item.type === "character").length;
+  const worldCount = entities.filter((item) => worldTypes.has(item.type)).length;
+  const projectTitle = state.project?.title || "StoryOS Lite";
+  $("#workspace-project-label")?.replaceChildren(document.createTextNode(projectTitle));
+  $("#workspace-tree-chapter-count") && ($("#workspace-tree-chapter-count").textContent = String(chapters.length));
+  $("#workspace-tree-chapter-count-label") && ($("#workspace-tree-chapter-count-label").textContent = String(chapters.length));
+  $("#workspace-tree-entity-count") && ($("#workspace-tree-entity-count").textContent = String(entities.length));
+  $("#workspace-tree-character-count") && ($("#workspace-tree-character-count").textContent = String(characterCount));
+  $("#workspace-tree-world-count") && ($("#workspace-tree-world-count").textContent = String(worldCount));
+  $("#workspace-tree-relation-count") && ($("#workspace-tree-relation-count").textContent = String(relations.length));
+  renderWorkspaceEntities(state);
+  renderWorkspaceDock(state);
+  document.querySelectorAll("[data-entity-filter]").forEach((item) => item.classList.toggle("active", item.dataset.entityFilter === workspaceEntityFilter));
+  updateDocumentTabs();
+}
+
+function renderWorkspaceEntities(state = workspaceStateSnapshot) {
+  const list = $("#entity-list");
+  if (!list || !state) return;
+  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "world_rule", "term"]);
+  const entities = (state.entities || []).filter((entity) => {
+    if (workspaceEntityFilter === "character") return entity.type === "character";
+    if (workspaceEntityFilter === "world") return worldTypes.has(entity.type);
+    return true;
+  });
+  list.innerHTML = "";
+  for (const entity of entities) {
+    const li = document.createElement("li");
+    const dot = document.createElement("span");
+    dot.className = "dot";
+    dot.style.backgroundColor = TYPE_COLORS[entity.type] || "#9a9ca8";
+    const name = document.createTextNode(entity.name);
+    const type = document.createElement("span");
+    type.className = "etype";
+    type.textContent = ENTITY_TYPES[entity.type] || entity.type;
+    li.append(dot, name, type);
+    li.onclick = () => { $("#graph-focus").value = entity.name; refreshGraph(); };
+    list.appendChild(li);
+  }
+  if (!entities.length) {
+    const empty = document.createElement("li");
+    empty.className = "dim workspace-tree-empty";
+    empty.textContent = workspaceEntityFilter === "character" ? "还没有人物" : workspaceEntityFilter === "world" ? "还没有世界对象" : "还没有设定对象";
+    list.appendChild(empty);
+  }
+}
+
+function renderWorkspaceDock(state = workspaceStateSnapshot) {
+  const findingCount = $("#findings")?.querySelectorAll(".finding").length || 0;
+  const revision = state?.project?.workspace_revision ?? state?.workspace_revision;
+  const taskStatus = narrativeState.busyTask ? "运行中" : narrativeState.status && narrativeState.status !== "idle" ? narrativeStatusLabel(narrativeState.status) : "空闲";
+  $("#dock-problem-count") && ($("#dock-problem-count").textContent = String(findingCount));
+  $("#workspace-tree-problem-count") && ($("#workspace-tree-problem-count").textContent = String(findingCount));
+  $("#dock-problem-summary") && ($("#dock-problem-summary").textContent = findingCount ? `${findingCount} 个问题待处理` : "尚未运行连续性审查");
+  $("#dock-task-state") && ($("#dock-task-state").textContent = taskStatus);
+  $("#dock-task-summary") && ($("#dock-task-summary").textContent = narrativeState.busyTask ? `当前任务：${narrativeState.busyTask}` : "没有正在运行的任务");
+  $("#dock-output-detail") && ($("#dock-output-detail").textContent = revision == null ? "运行记录、图谱结果和导出状态会保留在当前项目中。" : `当前工作区 revision ${revision}，输出仍绑定当前 project_id。`);
+  renderWorkspaceDiagnostics();
+  renderWorkspaceControl(state);
+}
+
+function renderWorkspaceDiagnostics() {
+  const list = $("#workspace-diagnostics-list");
+  if (!list) return;
+  const findings = [...document.querySelectorAll("#findings .finding")];
+  const count = findings.length;
+  $("#workspace-diagnostics-count") && ($("#workspace-diagnostics-count").textContent = String(count));
+  $("#workspace-diagnostics-status") && ($("#workspace-diagnostics-status").textContent = count ? "需要复核" : "尚未运行");
+  $("#workspace-diagnostics-chapter") && ($("#workspace-diagnostics-chapter").textContent = currentChapterId || "—");
+  list.innerHTML = "";
+  if (!count) {
+    const empty = document.createElement("p");
+    empty.className = "workspace-diagnostic-empty";
+    empty.textContent = "运行 Story Test 后，问题和证据会显示在这里。";
+    list.appendChild(empty);
+    return;
+  }
+  findings.forEach((finding) => {
+    const item = document.createElement("div");
+    item.className = `finding ${[...finding.classList].filter((name) => name.startsWith("sev-")).join(" ")}`;
+    item.textContent = finding.innerText;
+    list.appendChild(item);
+  });
+}
+
+function renderWorkspaceControl(state = workspaceStateSnapshot) {
+  const projectTitle = state?.project?.title || "StoryOS Lite";
+  const revision = state?.project?.workspace_revision ?? state?.workspace_revision;
+  $("#workspace-control-project") && ($("#workspace-control-project").textContent = projectTitle);
+  $("#workspace-control-revision") && ($("#workspace-control-revision").textContent = revision == null ? "工作区修订 —" : `工作区修订 ${revision}`);
+}
+
+function setWorkspaceDockPanel(panel) {
+  if (!["problems", "tasks", "output", "control"].includes(panel)) return;
+  workspaceDockPanel = panel;
+  document.querySelectorAll("[data-workspace-panel]").forEach((tab) => {
+    const active = tab.dataset.workspacePanel === panel;
+    tab.classList.toggle("active", active);
+    tab.setAttribute("aria-selected", String(active));
+  });
+  document.querySelectorAll("[data-workspace-panel-view]").forEach((view) => view.classList.toggle("hidden", view.dataset.workspacePanelView !== panel));
+}
+
+function workspaceQuickSwitcherEntries() {
+  const chapter = workspaceStateSnapshot?.chapters?.find((item) => item.id === currentChapterId);
+  const entries = [
+    { id: "workspace-home", label: "故事空间", meta: "总览", kind: "document", view: "home" },
+    { id: "current-chapter", label: chapter?.title || "当前章节", meta: "正文", kind: "document", view: "chapter" },
+    { id: "story-settings", label: "故事设定", meta: "人物、世界与关系", kind: "document", view: "settings" },
+    { id: "story-graph", label: "故事图谱", meta: "剧情结构", kind: "document", view: "graph" },
+    { id: "story-test", label: "问题诊断", meta: "审查与版本", kind: "document", view: "diagnostics" },
+    { id: "story-control", label: "Story Control", meta: "作者确认边界", kind: "document", view: "control" },
+  ];
+  (workspaceStateSnapshot?.chapters || []).forEach((item) => {
+    entries.push({ id: `chapter:${item.id}`, label: item.title || item.id, meta: `${item.id} · 正文`, kind: "chapter", chapterId: item.id });
+  });
+  return entries;
+}
+
+function renderWorkspaceQuickSwitcher(query = "") {
+  const list = $("#workspace-quick-switcher-list");
+  if (!list) return;
+  const normalized = query.trim().toLowerCase();
+  workspaceQuickSwitcherItems = workspaceQuickSwitcherEntries().filter((item) => !normalized || `${item.label} ${item.meta}`.toLowerCase().includes(normalized));
+  workspaceQuickSwitcherIndex = Math.min(workspaceQuickSwitcherIndex, Math.max(0, workspaceQuickSwitcherItems.length - 1));
+  list.innerHTML = "";
+  if (!workspaceQuickSwitcherItems.length) {
+    const empty = document.createElement("div");
+    empty.className = "workspace-quick-switcher-empty";
+    empty.textContent = "没有匹配的故事文档";
+    list.appendChild(empty);
+    return;
+  }
+  workspaceQuickSwitcherItems.forEach((item, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `workspace-quick-switcher-item${index === workspaceQuickSwitcherIndex ? " active" : ""}`;
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(index === workspaceQuickSwitcherIndex));
+    button.innerHTML = `<span>${escapeHTML(item.label)}</span><small>${escapeHTML(item.meta)}</small>`;
+    button.onclick = () => activateWorkspaceQuickSwitcherItem(index);
+    list.appendChild(button);
+  });
+}
+
+function activateWorkspaceQuickSwitcherItem(index = workspaceQuickSwitcherIndex) {
+  const item = workspaceQuickSwitcherItems[index];
+  const dialog = $("#workspace-quick-switcher");
+  if (!item) return;
+  dialog?.close();
+  if (item.kind === "chapter") {
+    openChapter(item.chapterId).catch((error) => setStatus(`打开章节失败: ${error.message}`));
+    return;
+  }
+  setDocumentView(item.view);
+}
+
+function openWorkspaceQuickSwitcher() {
+  const dialog = $("#workspace-quick-switcher");
+  const input = $("#workspace-quick-switcher-input");
+  if (!dialog || !input) return;
+  workspaceQuickSwitcherIndex = 0;
+  input.value = "";
+  renderWorkspaceQuickSwitcher();
+  if (!dialog.open) dialog.showModal();
+  requestAnimationFrame(() => input.focus());
+}
+
+function renderWorkspaceHome(state = workspaceStateSnapshot) {
+  if (!state) return;
+  const chapters = state.chapters || [];
+  const entities = state.entities || [];
+  const relations = state.relations || [];
+  const activeChapter = chapters.find((item) => item.id === currentChapterId);
+  const projectTitle = state.project?.title || "StoryOS Lite";
+  $("#workspace-home-title") && ($("#workspace-home-title").textContent = `${projectTitle} · 故事空间`);
+  $("#workspace-home-chapter-count") && ($("#workspace-home-chapter-count").textContent = String(chapters.length));
+  $("#workspace-home-entity-count") && ($("#workspace-home-entity-count").textContent = String(entities.length));
+  $("#workspace-home-relation-count") && ($("#workspace-home-relation-count").textContent = String(relations.length));
+  $("#workspace-home-active-chapter") && ($("#workspace-home-active-chapter").textContent = activeChapter?.title || activeChapter?.id || "—");
+  const revision = state.project?.workspace_revision ?? state.workspace_revision;
+  $("#workspace-home-revision") && ($("#workspace-home-revision").textContent = revision == null ? "工作区修订 —" : `工作区修订 ${revision}`);
+}
+
+function setDocumentView(view) {
+  if (!["home", "chapter", "settings", "graph", "diagnostics", "control"].includes(view)) return;
+  ensureWorkspaceDocumentTab(view);
+  currentDocumentView = view;
+  if (view === "settings") {
+    updateDocumentTabs();
+    openStorySettings("overview").catch((error) => setStatus(`故事设定加载失败: ${error.message}`));
+    return;
+  }
+  $("#workspace-home")?.classList.toggle("hidden", view !== "home");
+  $("#chapter-surface")?.classList.toggle("hidden", view !== "chapter");
+  $("#workspace-graph-view")?.classList.toggle("hidden", view !== "graph");
+  $("#workspace-diagnostics-view")?.classList.toggle("hidden", view !== "diagnostics");
+  $("#workspace-control-view")?.classList.toggle("hidden", view !== "control");
+  if (view === "home") {
+    renderWorkspaceHome();
+  }
+  if (view === "graph") {
+    workspaceUiState = normalizeWorkspaceUiState({ ...workspaceUiState, rightOpen: true, focusMode: false }, { narrow: isNarrowWorkspace() });
+    applyWorkspaceUiState();
+    const graphInspector = $("#inspector-graph");
+    if (graphInspector) graphInspector.open = true;
+    requestAnimationFrame(() => $("#inspector-graph")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }
+  if (view === "diagnostics") renderWorkspaceDiagnostics();
+  if (view === "control") renderWorkspaceControl();
+  updateDocumentTabs();
+}
+
+async function openWorkspaceDiagnostics() {
+  await openWorkspaceChapter();
+  if (!currentChapterId) return;
+  setDocumentView("diagnostics");
+  setStatus(`已打开 ${currentChapterId} 的问题诊断`);
+}
+
+async function openWorkspaceChapter() {
+  const chapterId = currentChapterId || workspaceStateSnapshot?.chapters?.[0]?.id;
+  if (!chapterId) {
+    setDocumentView("home");
+    setStatus("还没有章节，请先新建一个章节");
+    return;
+  }
+  if (chapterId === currentChapterId) setDocumentView("chapter");
+  else await openChapter(chapterId);
+}
+
+async function openWorkspaceGraph() {
+  await openWorkspaceChapter();
+  if (!currentChapterId) return;
+  setDocumentView("graph");
+  setStatus(`已打开 ${currentChapterId} 的关系图谱`);
+}
+
+function closeDocumentTab(view) {
+  if (!WORKSPACE_CLOSABLE_DOCUMENTS.has(view)) return;
+  const item = workspaceDocumentTabItem(view);
+  if (!item) return;
+  item.classList.add("hidden");
+  const label = ({ graph: "故事图谱", diagnostics: "Story Test", control: "Story Control", settings: "故事设定" })[view] || "文档";
+  const fallback = fallbackWorkspaceDocumentView(view);
+  if (view === "settings" && !$("#story-settings-view")?.classList.contains("hidden")) {
+    closeStorySettings({ fallback });
+    return;
+  }
+  if (view === currentDocumentView) setDocumentView(fallback);
+  else setStatus(`已关闭${label}标签`);
+}
+
+function openWorkspaceTabViews() {
+  return WORKSPACE_DOCUMENT_VIEWS.filter((view) => !workspaceDocumentTabItem(view)?.classList.contains("hidden"));
+}
+
+function fallbackWorkspaceDocumentView(closingView) {
+  const openViews = openWorkspaceTabViews();
+  if (closingView !== "chapter" && openViews.includes("chapter")) return "chapter";
+  if (closingView !== "home" && openViews.includes("home")) return "home";
+  return openViews[0] || "home";
+}
+
+function cycleWorkspaceDocument(direction = 1) {
+  const views = openWorkspaceTabViews();
+  const currentIndex = Math.max(0, views.indexOf(currentDocumentView));
+  const nextIndex = (currentIndex + direction + views.length) % views.length;
+  setDocumentView(views[nextIndex]);
+}
+
+async function createWorkspaceDocument() {
+  await newChapter();
+}
+
+function openWorkspaceTreeResource(resource) {
+  if (resource === "control") {
+    openWorkspaceChapter().then(() => {
+      if (!currentChapterId) return;
+      setDocumentView("control");
+      setStatus("已打开 Story Control");
+    }).catch((error) => setStatus(`Story Control 加载失败: ${error.message}`));
+    return;
+  }
+  if (resource === "threads") {
+    openWorkspaceChapter().then(() => {
+      if (!currentChapterId) return;
+      workspaceUiState = normalizeWorkspaceUiState({ ...workspaceUiState, rightOpen: true, focusMode: false }, { narrow: isNarrowWorkspace() });
+      applyWorkspaceUiState();
+      const threads = $("#inspector-threads");
+      if (threads) threads.open = true;
+      requestAnimationFrame(() => $("#inspector-threads")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      setStatus("已打开伏笔与证据");
+    }).catch((error) => setStatus(`伏笔追踪加载失败: ${error.message}`));
+    return;
+  }
+  if (resource === "timeline") {
+    setWorkspaceDockPanel("output");
+    setStatus("时间线视图已预留在输出面板，当前项目还没有可展示的时间线数据");
+    return;
+  }
+  if (resource === "research") {
+    setWorkspaceDockPanel("output");
+    setStatus("研究资料入口已打开，当前项目还没有导入资料");
+  }
+}
 
 function setSaveState(label, tone = "") {
   const indicator = $("#save-state");
@@ -841,6 +1307,7 @@ function chapterSnapshot() {
     id: currentChapterId,
     title: $("#f-title").value,
     pov: $("#f-pov").value,
+    pov_entity_id: currentChapterPovEntityId,
     status: $("#f-status").value,
     objective: $("#c-objective").value,
     forbidden: $("#c-forbidden").value,
@@ -908,6 +1375,68 @@ function setupStepHeader(number, title, description) {
   return `<div class="setup-step-header"><span class="setup-step-number">${String(number).padStart(2, "0")}</span><div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(description)}</p></div></div>`;
 }
 
+function closeSetupPickers() {
+  setupPickers.forEach((picker) => picker.close());
+  setupPickers = new Map();
+}
+
+function setupPickerValue(root) {
+  const picker = root ? setupPickers.get(root) : null;
+  const selected = picker?.selected;
+  return {
+    entity_id: selected?.id || "",
+    name: selected?.name || selected?.label || picker?.input?.value?.trim() || "",
+  };
+}
+
+function mountSetupPicker(root, selected = {}) {
+  const picker = new EntityPicker(root, {
+    types: ["character"],
+    placeholder: "搜索人物名称、别名或定义",
+    fetchOptions: async (query, types) => {
+      const params = new URLSearchParams({ query, status: "active", limit: "50" });
+      if (types?.length) params.set("types", types.join(","));
+      return api(`/api/entities?${params}`);
+    },
+  });
+  if (selected.name) picker.input.value = selected.name;
+  if (selected.entity_id) {
+    picker.choose({ id: selected.entity_id, name: selected.name, label: selected.name, type: "character" });
+  }
+  setupPickers.set(root, picker);
+  return picker;
+}
+
+function mountChapterPovPicker(selected = {}) {
+  const root = $("#f-pov-picker");
+  if (!root) return null;
+  if (!chapterPovPicker) {
+    chapterPovPicker = new EntityPicker(root, {
+      types: ["character"],
+      placeholder: "搜索 POV 人物",
+      fetchOptions: async (query, types) => {
+        const params = new URLSearchParams({ query, status: "active", limit: "50" });
+        if (types?.length) params.set("types", types.join(","));
+        return api(`/api/entities?${params}`);
+      },
+      onChange: (entity) => {
+        currentChapterPovEntityId = entity?.id || null;
+        $("#f-pov").value = entity?.name || entity?.label || "";
+        markChapterDirty();
+      },
+    });
+  }
+  chapterPovPicker.selected = selected.entity_id
+    ? { id: selected.entity_id, name: selected.name || "", label: selected.name || "", type: "character" }
+    : null;
+  chapterPovPicker.input.value = selected.name || "";
+  if (selected.entity_id) chapterPovPicker.input.dataset.entityId = selected.entity_id;
+  else delete chapterPovPicker.input.dataset.entityId;
+  currentChapterPovEntityId = selected.entity_id || null;
+  $("#f-pov").value = selected.name || "";
+  return chapterPovPicker;
+}
+
 function setSetupFeedback(message, tone = "") {
   const box = $("#setup-feedback");
   box.textContent = message;
@@ -918,18 +1447,36 @@ function showWorkspaceSurface() {
   setupActive = false;
   $("#onboarding-view").classList.add("hidden");
   $("#settings-view").classList.add("hidden");
+  $("#story-settings-view").classList.add("hidden");
   $("#layout").classList.remove("hidden");
+  $("#workspace-dock")?.classList.remove("hidden");
   $("#footer-actions").classList.remove("hidden");
   $("#btn-open-setup")?.classList.remove("hidden");
+  $("#btn-story-settings")?.setAttribute("aria-expanded", "false");
 }
 
 function showOnboardingSurface() {
   setupActive = true;
   $("#onboarding-view").classList.remove("hidden");
   $("#settings-view").classList.add("hidden");
+  $("#story-settings-view").classList.add("hidden");
   $("#layout").classList.add("hidden");
+  $("#workspace-dock")?.classList.add("hidden");
   $("#footer-actions").classList.add("hidden");
   $("#btn-open-setup")?.classList.add("hidden");
+}
+
+function showStorySettingsSurface() {
+  setupActive = false;
+  $("#onboarding-view").classList.add("hidden");
+  $("#settings-view").classList.add("hidden");
+  $("#layout").classList.add("hidden");
+  $("#story-settings-view").classList.remove("hidden");
+  $("#workspace-dock")?.classList.add("hidden");
+  $("#footer-actions").classList.add("hidden");
+  $("#btn-open-setup")?.classList.remove("hidden");
+  $("#btn-story-settings")?.setAttribute("aria-expanded", "true");
+  $("#btn-settings")?.setAttribute("aria-expanded", "false");
 }
 
 function renderSetupStepper() {
@@ -956,6 +1503,7 @@ function renderSetupStepper() {
 }
 
 function renderSetupStep() {
+  closeSetupPickers();
   renderSetupStepper();
   const content = $("#setup-step-content");
   const profile = setupDraft.story_profile;
@@ -1025,10 +1573,8 @@ function renderSetupStep() {
       `</div><p class="setup-tip">没有复杂世界观也没关系。一句话地点或一条限制，已经足够支撑第一章。</p>`;
   } else {
     if (!setupDraft.relations.length) setupDraft.relations.push({});
-    const names = setupDraft.characters.map((character) => String(character.name || "").trim()).filter(Boolean);
-    const options = (selected) => `<option value="">选择人物</option>${names.map((name) => `<option value="${escapeHTML(name)}"${name === selected ? " selected" : ""}>${escapeHTML(name)}</option>`).join("")}`;
     const relationRows = setupDraft.relations.map((relation, index) => `<div class="setup-relation-row" data-relation-index="${index}">
-      <select data-field="from" aria-label="关系起点">${options(relation.from)}</select><span class="setup-arrow">→</span><select data-field="to" aria-label="关系终点">${options(relation.to)}</select>
+      <div class="setup-entity-picker" data-setup-picker="relation-from" aria-label="关系主体"></div><span class="setup-arrow">→</span><div class="setup-entity-picker" data-setup-picker="relation-to" aria-label="关系客体"></div>
       <input data-field="type" value="${escapeHTML(relation.type || "")}" placeholder="关系类型，例如：怀疑">
       <input data-field="tension" value="${escapeHTML(relation.tension || "")}" placeholder="当前张力">
       <button type="button" class="ghost setup-remove" data-remove-relation="${index}">移除</button>
@@ -1038,12 +1584,22 @@ function renderSetupStep() {
       `<section class="setup-subsection"><div class="setup-subsection-heading"><h3>人物关系</h3><span>只记录当前有效的关系</span></div><div id="setup-relation-list">${relationRows}</div><button type="button" id="btn-add-relation" class="ghost setup-add">＋ 添加关系</button></section>` +
       `<section class="setup-subsection"><div class="setup-subsection-heading"><h3>首章契约</h3><span>写作时仍可继续修改</span></div><div class="setup-form-grid setup-form-grid--compact">` +
       setupField({ id: "setup-chapter-title", label: "章节标题", value: chapter.title, placeholder: "例如：雨夜来客" }) +
-      setupField({ id: "setup-chapter-pov", label: "本章 POV", value: chapter.pov || profile.pov, placeholder: "本章由谁感知" }) +
+      `<label class="setup-field"><span>本章 POV</span><div class="setup-entity-picker" data-setup-picker="chapter-pov" aria-label="本章 POV"></div><small>使用稳定人物引用，改名后仍指向同一对象。</small></label>` +
       setupField({ id: "setup-chapter-objective", label: "章节目标", value: chapter.objective, placeholder: "本章结束时，故事必须发生什么？", multiline: true }) +
       setupField({ id: "setup-chapter-conflict", label: "主要阻力", value: chapter.conflict, placeholder: "谁或什么在阻止他？", multiline: true }) +
       setupField({ id: "setup-chapter-forbidden", label: "禁止事项", value: chapter.forbidden, placeholder: "逗号分隔，例如：主角不能知道真相" , multiline: true }) +
       setupField({ id: "setup-chapter-exit", label: "结尾状态", value: chapter.exit_state, placeholder: "这一章结束后，局面发生什么变化？", multiline: true }) +
       `</div></section><p class="setup-tip">完成后会创建一份空白首章草稿，正文仍由你自己决定从哪里开始。</p>`;
+    content.querySelectorAll("[data-setup-picker]").forEach((root) => {
+      const row = root.closest("[data-relation-index]");
+      if (root.dataset.setupPicker === "chapter-pov") {
+        mountSetupPicker(root, { entity_id: chapter.pov_entity_id, name: chapter.pov || profile.pov });
+      } else {
+        const relation = setupDraft.relations[Number(row?.dataset.relationIndex)];
+        const key = root.dataset.setupPicker === "relation-from" ? "from" : "to";
+        mountSetupPicker(root, { entity_id: relation?.[`${key}_entity_id`], name: relation?.[key] });
+      }
+    });
     content.querySelectorAll("[data-remove-relation]").forEach((button) => {
       button.onclick = () => {
         const index = Number(button.dataset.removeRelation);
@@ -1075,7 +1631,8 @@ function readSetupForm() {
     };
   } else if (setupStep === 2) {
     setupDraft.characters = [...document.querySelectorAll("#setup-character-list .setup-character-item")].map((item) => {
-      const character = {};
+      const index = Number(item.dataset.characterIndex);
+      const character = { entity_id: setupDraft.characters[index]?.entity_id || "" };
       item.querySelectorAll("[data-field]").forEach((input) => { character[input.dataset.field] = input.value.trim(); });
       return character;
     }).filter((character) => Object.values(character).some(Boolean));
@@ -1088,10 +1645,17 @@ function readSetupForm() {
     setupDraft.relations = [...document.querySelectorAll("#setup-relation-list .setup-relation-row")].map((item) => {
       const relation = {};
       item.querySelectorAll("[data-field]").forEach((input) => { relation[input.dataset.field] = input.value.trim(); });
+      const from = setupPickerValue(item.querySelector('[data-setup-picker="relation-from"]'));
+      const to = setupPickerValue(item.querySelector('[data-setup-picker="relation-to"]'));
+      relation.from_entity_id = from.entity_id;
+      relation.to_entity_id = to.entity_id;
+      relation.from = from.name;
+      relation.to = to.name;
       return relation;
     }).filter((relation) => Object.values(relation).some(Boolean));
+    const pov = setupPickerValue(document.querySelector('[data-setup-picker="chapter-pov"]'));
     setupDraft.first_chapter = {
-      title: value("#setup-chapter-title"), pov: value("#setup-chapter-pov"),
+      title: value("#setup-chapter-title"), pov: pov.name, pov_entity_id: pov.entity_id,
       objective: value("#setup-chapter-objective"), conflict: value("#setup-chapter-conflict"),
       forbidden: value("#setup-chapter-forbidden"), exit_state: value("#setup-chapter-exit"),
     };
@@ -1154,6 +1718,7 @@ async function completeSetup() {
     const created = await post("/api/chapter/new", {
       title: chapter.title,
       pov: chapter.pov || setupDraft.story_profile.pov || setupDraft.characters[0].name,
+      pov_entity_id: chapter.pov_entity_id || setupDraft.characters.find((character) => character.entity_id)?.entity_id,
       objective: chapter.objective,
       forbidden: chapter.forbidden,
     });
@@ -1228,7 +1793,9 @@ async function handleSetupBack() {
 
 async function refreshState() {
   const preserveSettings = !$("#settings-view").classList.contains("hidden");
+  const preserveStorySettings = !$("#story-settings-view").classList.contains("hidden");
   const state = await api("/api/state");
+  workspaceStateSnapshot = state;
   $("#project-title").textContent = state.project.title || "StoryOS Lite";
   $("#demo-badge").classList.toggle("hidden", !state.demo_mode);
   entityNames = new Set(state.entities.map((entity) => entity.name));
@@ -1251,25 +1818,14 @@ async function refreshState() {
     list.appendChild(li);
   }
 
-  const elist = $("#entity-list");
-  elist.innerHTML = "";
-  for (const e of state.entities) {
-    const li = document.createElement("li");
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    dot.style.backgroundColor = TYPE_COLORS[e.type] || "#9a9ca8";
-    const name = document.createTextNode(e.name);
-    const type = document.createElement("span");
-    type.className = "etype";
-    type.textContent = ENTITY_TYPES[e.type] || e.type;
-    li.append(dot, name, type);
-    li.onclick = () => { $("#graph-focus").value = e.name; refreshGraph(); };
-    elist.appendChild(li);
-  }
+  renderWorkspaceExplorer(state);
+  renderWorkspaceHome(state);
+  updateDocumentTabs();
   if (state.setup?.needs_onboarding) {
     await prepareOnboarding(state);
   } else {
-    if (!preserveSettings) showWorkspaceSurface();
+    if (!preserveSettings && !preserveStorySettings) showWorkspaceSurface();
+    if (preserveStorySettings) loadStorySettings().catch((error) => setStorySettingsFeedback(`设定刷新失败：${error.message}`, "error"));
     if (!currentChapterId && state.chapters.length) {
       await openChapter(state.chapters[0].id);
     }
@@ -1304,8 +1860,9 @@ async function openChapter(id) {
   if (currentChapterId !== ch.id) currentAudit = null;
   currentChapterId = ch.id;
   currentChapterRevisionId = ch.current_revision_id || ch.revision || null;
+  setDocumentView("chapter");
   $("#f-title").value = ch.title;
-  $("#f-pov").value = ch.pov;
+  mountChapterPovPicker({ entity_id: ch.pov_entity_id, name: ch.pov });
   $("#f-status").value = ch.status;
   $("#c-objective").value = ch.objective || "";
   $("#c-forbidden").value = ch.forbidden || "";
@@ -1318,6 +1875,7 @@ async function openChapter(id) {
     id: ch.id,
     title: ch.title,
     pov: ch.pov,
+    pov_entity_id: ch.pov_entity_id || null,
     status: ch.status,
     objective: ch.objective || "",
     forbidden: ch.forbidden || "",
@@ -1330,6 +1888,9 @@ async function openChapter(id) {
   loadSummary().catch((error) => setStatus("摘要加载失败: " + error.message));
   document.querySelectorAll("#chapter-list li").forEach((li) =>
     li.classList.toggle("active", li.dataset.id === id));
+  renderWorkspaceExplorer(workspaceStateSnapshot);
+  renderWorkspaceHome(workspaceStateSnapshot);
+  updateDocumentTabs();
   loadCards().catch(() => {});
   restoreNarrativeDirector(ch).catch((error) => setStatus("叙事会话恢复失败: " + error.message));
   loadAuditProposals(currentChapterRevisionId).catch(() => {});
@@ -1694,8 +2255,11 @@ async function openSettings() {
   renderRagSettings(ragData);
   renderRagIndexStatus(ragIndex);
   $("#layout").classList.add("hidden");
+  $("#workspace-dock")?.classList.add("hidden");
   $("#onboarding-view").classList.add("hidden");
+  $("#story-settings-view").classList.add("hidden");
   $("#settings-view").classList.remove("hidden");
+  $("#btn-story-settings")?.setAttribute("aria-expanded", "false");
   $("#btn-settings").setAttribute("aria-expanded", "true");
   $("#settings-base-url").focus();
   checkHealth().catch((error) => renderHealthError(error));
@@ -1940,43 +2504,258 @@ async function checkHealth() {
 
 // ---------- 正典 ----------
 
-const ENTITY_TYPES = { character: "人物", location: "地点", item: "道具", event: "事件", thread: "伏笔" };
+const ENTITY_TYPES = { character: "人物", faction: "势力", organization: "组织", location: "地点", item: "道具", event: "事件", thread: "伏笔", world_rule: "世界规则", term: "术语" };
 
 async function newEntity() {
-  const name = prompt("实体名称");
-  if (!name) return;
-  const type = prompt("类型: character/location/item/event/thread", "character") || "character";
-  const definition = prompt("一句话定义 (可留空)", "") || "";
-  await post("/api/canon/entity", { name, type, definition });
-  setStatus(`已新增实体 ${name}`);
-  refreshState();
-  refreshGraph().catch(() => {});
+  await openStorySettings("overview");
+  $("#story-settings-entity-name")?.focus();
 }
 
 async function newRelation() {
-  const from = prompt("关系起点 (实体名)");
-  if (!from) return;
-  const to = prompt("关系终点 (实体名)");
-  if (!to) return;
-  const type = prompt("关系类型 (如 怀疑/同盟/效忠)", "相关") || "相关";
-  const validFrom = parseInt(prompt("生效章节号", "1") || "1", 10);
-  const validToRaw = prompt("失效章节号 (留空=持续有效)", "") || "";
-  const sourceRef = prompt("来源引用 (如 ch-003#p4, 可留空)", "") || "";
-  await post("/api/canon/relation", {
-    from, to, type, valid_from: validFrom,
-    valid_to: validToRaw ? parseInt(validToRaw, 10) : null,
-    source_ref: sourceRef,
-  });
-  setStatus(`已新增关系 ${from} → ${to}`);
-  refreshState();
-  refreshGraph().catch(() => {});
+  await openStorySettings("relations");
+  $("#story-settings-from-picker input")?.focus();
+}
+
+const STORY_ENTITY_LABELS = {
+  character: "人物", faction: "势力", organization: "组织", location: "地点", item: "物件",
+  event: "事件", thread: "伏笔", world_rule: "世界规则", term: "术语",
+};
+
+function storySettingsTypeLabel(type) {
+  return storySettingsState.entityTypes.find((item) => item.id === type)?.label || STORY_ENTITY_LABELS[type] || type || "未分类";
+}
+
+function setStorySettingsFeedback(message, tone = "") {
+  const box = $("#story-settings-feedback");
+  if (!box) return;
+  box.textContent = message;
+  box.className = `story-settings-feedback${tone ? ` ${tone}` : ""}`;
+}
+
+async function loadStorySettings() {
+  const [catalog, entities, relations, analyses, state] = await Promise.all([
+    api("/api/entity-types"),
+    api("/api/entities?status=all&limit=100"),
+    api("/api/relations"),
+    api("/api/story-settings/analyses"),
+    api("/api/state"),
+  ]);
+  storySettingsState = {
+    entityTypes: catalog.entity_types || [],
+    relationTypes: catalog.relation_types || [],
+    entities: entities.entities || [],
+    relations: relations.relations || [],
+    analyses: analyses.analyses || [],
+    workspaceRevision: state.project?.workspace_revision ?? null,
+  };
+  renderStorySettings();
+}
+
+function renderStorySettings() {
+  const state = storySettingsState;
+  $("#story-settings-entity-count").textContent = String(state.entities.filter((item) => item.status !== "archived").length);
+  $("#story-settings-relation-count").textContent = String(state.relations.length);
+  $("#story-settings-attention-count").textContent = String(state.entities.filter((item) => item.status === "archived").length + state.relations.filter((item) => ["rumored", "disputed"].includes(item.status)).length);
+  $("#story-settings-revision").textContent = state.workspaceRevision == null ? "" : `工作区修订 ${state.workspaceRevision}`;
+  const latestAnalysis = state.analyses[0];
+  $("#story-settings-analysis-status").textContent = latestAnalysis
+    ? latestAnalysis.status === "stale" ? "最近检查：结果已过期，需要重新运行" : latestAnalysis.status === "failed" || latestAnalysis.status === "outcome_unknown" ? `最近审阅：${latestAnalysis.error?.code || latestAnalysis.status}，请检查任务并重试` : latestAnalysis.status === "queued" || latestAnalysis.status === "running" ? `最近审阅：${latestAnalysis.status === "queued" ? "等待执行" : "执行中"}` : `最近检查：已完成，${latestAnalysis.finding_count ?? latestAnalysis.findings?.length ?? 0} 条待处理发现`
+    : "尚未运行设定检查。保存关系后可以手动检查端点、词表、时间和证据。";
+  const findingsBox = $("#story-settings-analysis-findings");
+  const findings = latestAnalysis?.findings || [];
+  findingsBox.innerHTML = findings.slice(0, 8).map((finding) => `<div class="story-settings-finding story-settings-finding-${escapeHTML(finding.severity || "warning")}"><b>${escapeHTML(finding.code || "finding")}</b><span>${escapeHTML(finding.message || "未提供说明")}</span>${finding.source?.chapter_id ? `<small>章节 ${escapeHTML(finding.source.chapter_id)}</small>` : ""}</div>`).join("");
+
+  const entityType = $("#story-settings-entity-type");
+  if (entityType && !entityType.options.length) {
+    entityType.innerHTML = state.entityTypes.map((item) => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}</option>`).join("");
+  }
+  const relationType = $("#story-settings-relation-type");
+  if (relationType && !relationType.options.length) {
+    relationType.innerHTML = state.relationTypes.map((item) => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}${item.legacy ? " · 兼容" : ""}</option>`).join("");
+  }
+
+  const recent = $("#story-settings-recent-entities");
+  recent.innerHTML = "";
+  const recentEntities = [...state.entities].reverse().slice(0, 8);
+  if (!recentEntities.length) {
+    recent.innerHTML = '<li class="story-settings-empty">还没有设定对象。先保存一个人物或世界规则。</li>';
+  } else {
+    recentEntities.forEach((entity) => {
+      const item = document.createElement("li");
+      item.innerHTML = `<span class="story-settings-type">${escapeHTML(storySettingsTypeLabel(entity.type))}</span><div class="entity-list-copy"><b>${escapeHTML(entity.name)}</b><small>${escapeHTML(entity.definition || "尚未填写定义")} · ${escapeHTML(entity.id)}</small></div>`;
+      recent.appendChild(item);
+    });
+  }
+
+  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "thread", "world_rule", "term"]);
+  renderStoryEntityTable($("#story-settings-world-list"), state.entities.filter((item) => worldTypes.has(item.type)), "暂时没有世界设定对象。");
+  renderStoryEntityTable($("#story-settings-character-list"), state.entities.filter((item) => item.type === "character"), "还没有人物设定。");
+  renderStoryRelationTable();
+  document.querySelectorAll("[data-story-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.storyPanel !== storySettingsActiveTab));
+  document.querySelectorAll("[data-story-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.storyTab === storySettingsActiveTab)));
+  mountStorySettingsPickers();
+}
+
+function renderStoryEntityTable(target, entities, emptyMessage) {
+  if (!target) return;
+  if (!entities.length) {
+    target.innerHTML = `<div class="story-settings-empty">${escapeHTML(emptyMessage)}</div>`;
+    return;
+  }
+  target.innerHTML = `<table class="story-settings-table"><thead><tr><th>名称</th><th>类型</th><th>别名、定义与卡片</th><th>状态</th><th>稳定 ID</th></tr></thead><tbody>${entities.map((entity) => { const profile = Object.entries(entity.profile || {}).filter(([, value]) => value !== "" && value != null).map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`).join(" · "); return `<tr><td><b>${escapeHTML(entity.name)}</b></td><td>${escapeHTML(storySettingsTypeLabel(entity.type))}</td><td>${escapeHTML((entity.aliases || []).join("、") || "无别名")}<br><span class="dim">${escapeHTML(entity.definition || "未填写定义")}</span>${profile ? `<br><span class="dim">${escapeHTML(profile)}</span>` : ""}</td><td>${escapeHTML(entity.status || "active")}</td><td><code>${escapeHTML(entity.id)}</code></td></tr>`; }).join("")}</tbody></table>`;
+}
+
+function renderStoryRelationTable() {
+  const target = $("#story-settings-relation-list");
+  if (!target) return;
+  if (!storySettingsState.relations.length) {
+    target.innerHTML = '<div class="story-settings-empty">还没有关系断言。选择两个对象后保存第一条关系。</div>';
+    return;
+  }
+  const endpoint = (value, fallback) => typeof value === "object" ? (value.name || value.id) : (value || fallback);
+  target.innerHTML = `<table class="story-settings-table"><thead><tr><th>主体</th><th>关系</th><th>客体</th><th>状态 / 时间</th><th>证据</th></tr></thead><tbody>${storySettingsState.relations.map((relation) => `<tr><td>${escapeHTML(endpoint(relation.from, relation.from_entity_id))}</td><td><b>${escapeHTML(storySettingsState.relationTypes.find((item) => item.id === relation.type)?.label || relation.type)}</b><br><span class="dim">${escapeHTML(relation.direction || "directed")}</span></td><td>${escapeHTML(endpoint(relation.to, relation.to_entity_id))}</td><td>${escapeHTML(relation.status || "active")} · ${escapeHTML(relation.valid_from ?? "")}${relation.valid_to == null ? " →" : ` → ${escapeHTML(relation.valid_to)}`}</td><td>${escapeHTML(relation.source?.ref || relation.source_ref || "证据不足")}</td></tr>`).join("")}</tbody></table>`;
+}
+
+function mountStorySettingsPickers() {
+  if (storySettingsActiveTab !== "relations") return;
+  const fetchOptions = async (query, types) => {
+    const params = new URLSearchParams({ query, status: "active", limit: "50" });
+    if (types?.length) params.set("types", types.join(","));
+    return api(`/api/entities?${params}`);
+  };
+  storySettingsFromPicker = new EntityPicker($("#story-settings-from-picker"), { fetchOptions, placeholder: "搜索主体名称、别名或定义" });
+  storySettingsToPicker = new EntityPicker($("#story-settings-to-picker"), { fetchOptions, placeholder: "搜索客体名称、别名或定义" });
+}
+
+async function openStorySettings(tab = "overview") {
+  storySettingsActiveTab = tab;
+  showStorySettingsSurface();
+  setStorySettingsFeedback("正在读取当前项目的设定对象…");
+  try {
+    await loadStorySettings();
+    setStorySettingsFeedback("");
+  } catch (error) {
+    setStorySettingsFeedback(`读取失败：${error.message}`, "error");
+    throw error;
+  }
+}
+
+function closeStorySettings({ fallback = "chapter" } = {}) {
+  if (storySettingsFromPicker) storySettingsFromPicker.close();
+  if (storySettingsToPicker) storySettingsToPicker.close();
+  showWorkspaceSurface();
+  $("#btn-story-settings")?.setAttribute("aria-expanded", "false");
+  setDocumentView(fallback);
+  setStatus("已返回编辑器");
+}
+
+async function saveStoryEntity(event) {
+  event.preventDefault();
+  const name = $("#story-settings-entity-name").value.trim();
+  if (!name) return setStorySettingsFeedback("请填写设定对象名称。", "warning");
+  let profile = {};
+  const profileText = $("#story-settings-entity-profile").value.trim();
+  if (profileText) {
+    try {
+      profile = JSON.parse(profileText);
+      if (!profile || Array.isArray(profile) || typeof profile !== "object") throw new Error("必须是 JSON 对象");
+    } catch (error) {
+      return setStorySettingsFeedback(`结构化卡片不是有效 JSON：${error.message}`, "warning");
+    }
+  }
+  try {
+    await post("/api/canon/entity", {
+      name,
+      type: $("#story-settings-entity-type").value,
+      definition: $("#story-settings-entity-definition").value.trim(),
+      aliases: $("#story-settings-entity-aliases").value.split(/[，,]/).map((item) => item.trim()).filter(Boolean),
+      profile,
+    });
+    $("#story-settings-entity-form").reset();
+    setStorySettingsFeedback(`已保存“${name}”，现在可以用稳定 ID 选择它。`, "success");
+    await loadStorySettings();
+    refreshState().catch(() => {});
+    refreshGraph().catch(() => {});
+  } catch (error) {
+    setStorySettingsFeedback(`保存失败：${error.message}`, "error");
+  }
+}
+
+async function saveStoryRelation(event) {
+  event.preventDefault();
+  const fromId = storySettingsFromPicker?.value();
+  const toId = storySettingsToPicker?.value();
+  if (!fromId || !toId) return setStorySettingsFeedback("请选择主体和客体，关系不会接受手写名称。", "warning");
+  const relationType = $("#story-settings-relation-type").value;
+  const selectedType = storySettingsState.relationTypes.find((item) => item.id === relationType);
+  const validFrom = $("#story-settings-valid-from").value;
+  const validTo = $("#story-settings-valid-to").value;
+  if (validFrom && validTo && Number(validFrom) > Number(validTo)) return setStorySettingsFeedback("结束章节不能早于生效章节。", "warning");
+  try {
+    await post("/api/canon/relation", {
+      from_entity_id: fromId,
+      to_entity_id: toId,
+      type: relationType,
+      direction: selectedType?.direction || "directed",
+      status: $("#story-settings-relation-status").value,
+      visibility: $("#story-settings-visibility").value,
+      valid_from: validFrom ? Number(validFrom) : null,
+      valid_to: validTo ? Number(validTo) : null,
+      source_ref: $("#story-settings-source-ref").value.trim(),
+      source_type: "author",
+      confidence: "confirmed",
+    });
+    $("#story-settings-relation-form").reset();
+    setStorySettingsFeedback("关系已保存，正文和图谱可以继续引用这两个稳定对象。", "success");
+    await loadStorySettings();
+    refreshState().catch(() => {});
+    refreshGraph().catch(() => {});
+  } catch (error) {
+    setStorySettingsFeedback(`关系保存失败：${error.message}`, "error");
+  }
+}
+
+async function runStoryAnalysis() {
+  const button = $("#btn-run-story-analysis");
+  button.disabled = true;
+  button.textContent = "检查中";
+  setStorySettingsFeedback("正在检查当前项目的关系端点、类型、时间和证据…");
+  try {
+    const result = await post("/api/story-settings/validate", {});
+    const findingCount = result.findings?.length || 0;
+    setStorySettingsFeedback(findingCount ? `检查完成：发现 ${findingCount} 项需要处理。` : "检查完成：当前关系没有确定性错误。", findingCount ? "warning" : "success");
+    await loadStorySettings();
+  } catch (error) {
+    setStorySettingsFeedback(`检查失败：${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "运行设定检查";
+  }
+}
+
+async function runStoryAiAnalysis() {
+  const button = $("#btn-run-story-ai-analysis");
+  button.disabled = true;
+  button.textContent = "提交中";
+  setStorySettingsFeedback("正在提交设定审阅任务；模型不可用时会保留明确的失败状态。", "");
+  try {
+    const result = await post("/api/story-settings/analyses", { idempotency_key: `story-settings-ai-${Date.now()}` });
+    setStorySettingsFeedback(`AI 审阅已入队：${result.job?.status || "queued"}。结果会保留在分析记录中，不会直接改正典。`, "success");
+    await loadStorySettings();
+  } catch (error) {
+    setStorySettingsFeedback(`AI 审阅提交失败：${error.message}`, "error");
+  } finally {
+    button.disabled = false;
+    button.textContent = "提交 AI 审阅";
+  }
 }
 
 // ---------- 图谱 (SVG, 稳定环形布局 + 规则洞察) ----------
 
 const TYPE_COLORS = {
   character: "#8aa8ff", location: "#8ecf8a", item: "#e3b062",
-  event: "#c2a4f5", thread: "#ef7f8d",
+  event: "#c2a4f5", thread: "#ef7f8d", faction: "#78c8c0", organization: "#7fb6d9",
+  world_rule: "#d39bce", term: "#b8c184",
 };
 
 async function refreshGraph() {
@@ -2057,6 +2836,7 @@ function renderGraph(g) {
     circle.setAttribute("r", n.name === g.focus ? nodeRadius + 2 : nodeRadius);
     circle.setAttribute("fill", TYPE_COLORS[n.type] || "#8a8b95");
     circle.setAttribute("class", "node");
+    circle.setAttribute("data-node-name", n.name);
     circle.setAttribute("tabindex", "0");
     circle.setAttribute("role", "button");
     circle.setAttribute("aria-label", `${n.name}，${ENTITY_TYPES[n.type] || n.type}，关系 ${n.degree} 条`);
@@ -2084,6 +2864,22 @@ function renderGraph(g) {
   svg.setAttribute("aria-label", g.nodes.length
     ? `第 ${g.chapter_no} 章关系图，${g.stats.node_count} 个实体，${g.stats.edge_count} 条关系`
     : "当前章节暂无可显示的关系节点");
+  const workspaceSvg = $("#workspace-graph");
+  if (workspaceSvg) {
+    workspaceSvg.innerHTML = svg.innerHTML;
+    workspaceSvg.setAttribute("aria-label", svg.getAttribute("aria-label"));
+    workspaceSvg.querySelectorAll(".node").forEach((circle) => {
+      const node = g.nodes.find((candidate) => candidate.name === circle.dataset.nodeName);
+      if (!node) return;
+      circle.onclick = () => showNodeInfo(node, g);
+      circle.onkeydown = (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          showNodeInfo(node, g);
+        }
+      };
+    });
+  }
 }
 
 function showNodeInfo(node, g) {
@@ -2131,8 +2927,6 @@ function showNodeInfo(node, g) {
 }
 
 function renderGraphSummary(stats) {
-  const summary = $("#graph-summary");
-  summary.textContent = "";
   const values = [
     ["实体", stats?.node_count ?? 0],
     ["关系", stats?.edge_count ?? 0],
@@ -2141,12 +2935,17 @@ function renderGraphSummary(stats) {
     ["有来源", stats?.supported_edge_count ?? 0],
     ["多来源", stats?.strong_edge_count ?? 0],
   ];
-  for (const [label, value] of values) {
-    const item = document.createElement("span");
-    item.className = "summary-item";
-    item.textContent = `${label} ${value}`;
-    summary.appendChild(item);
-  }
+  [$("#graph-summary"), $("#workspace-graph-summary")].filter(Boolean).forEach((summary) => {
+    summary.textContent = "";
+    values.forEach(([label, value]) => {
+      const item = document.createElement("span");
+      item.className = "summary-item";
+      item.textContent = `${label} ${value}`;
+      summary.appendChild(item);
+    });
+  });
+  $("#workspace-graph-summary-label") && ($("#workspace-graph-summary-label").textContent = `${values[0][1]} 个实体 · ${values[1][1]} 条关系`);
+  $("#workspace-graph-chapter-label") && ($("#workspace-graph-chapter-label").textContent = currentChapterId || "当前章节");
 }
 
 async function askGraph() {
@@ -2422,6 +3221,116 @@ $("#btn-save").onclick = () => saveChapter().catch((e) => setStatus("保存失�
 $("#btn-summary").onclick = () => generateSummary().catch((e) => setStatus("摘要失败: " + e.message));
 $("#btn-summary-refresh").onclick = () => generateSummary().catch((e) => setStatus("摘要失败: " + e.message));
 $("#btn-settings").onclick = () => openSettings().catch((e) => setStatus("设置加载失败: " + e.message));
+$("#btn-story-settings").onclick = () => setDocumentView("settings");
+$("#btn-close-story-settings").onclick = closeStorySettings;
+document.querySelectorAll("[data-document-view]").forEach((tab) => {
+  tab.onclick = () => setDocumentView(tab.dataset.documentView);
+});
+document.querySelectorAll("[data-close-document]").forEach((button) => {
+  button.onclick = (event) => {
+    event.stopPropagation();
+    closeDocumentTab(button.dataset.closeDocument);
+  };
+});
+$("#workspace-project-node").onclick = () => setDocumentView("home");
+$("#workspace-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
+$("#tab-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
+document.querySelectorAll("[data-workspace-action]").forEach((action) => {
+  action.onclick = () => {
+    const intent = action.dataset.workspaceAction;
+    if (intent === "chapter") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
+    if (intent === "settings") return setDocumentView("settings");
+    if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
+  };
+});
+$("#workspace-home-new-chapter").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
+document.querySelectorAll("[data-entity-filter]").forEach((button) => {
+  button.onclick = () => {
+    workspaceEntityFilter = button.dataset.entityFilter === workspaceEntityFilter ? "all" : button.dataset.entityFilter;
+    renderWorkspaceEntities();
+    document.querySelectorAll("[data-entity-filter]").forEach((item) => item.classList.toggle("active", item.dataset.entityFilter === workspaceEntityFilter));
+    setStatus(workspaceEntityFilter === "all" ? "已显示全部设定对象" : `已筛选${workspaceEntityFilter === "character" ? "人物" : "世界对象"}`);
+  };
+});
+document.querySelectorAll("[data-workspace-panel]").forEach((tab) => {
+  tab.onclick = () => setWorkspaceDockPanel(tab.dataset.workspacePanel);
+});
+$("#workspace-dock-close").onclick = () => $("#workspace-dock").classList.toggle("collapsed");
+$("#workspace-dock-open-problems").onclick = () => document.querySelector("[data-workspace-nav='diagnostics']")?.click();
+$("#workspace-dock-open-tasks").onclick = () => $("#btn-open-director").click();
+$("#workspace-dock-open-output").onclick = () => openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
+$("#workspace-dock-commit").onclick = () => $("#btn-commit").click();
+$("#workspace-dock-backup").onclick = () => $("#btn-backup").click();
+$("#workspace-graph-refresh").onclick = () => refreshGraph().catch((error) => setStatus(`图谱失败: ${error.message}`));
+$("#workspace-graph-open-inspector").onclick = () => {
+  workspaceUiState = normalizeWorkspaceUiState({ ...workspaceUiState, rightOpen: true, focusMode: false }, { narrow: isNarrowWorkspace() });
+  applyWorkspaceUiState();
+  $("#inspector-graph").open = true;
+};
+$("#workspace-run-audit").onclick = () => $("#btn-audit").click();
+$("#workspace-diagnostics-open-inspector").onclick = () => {
+  setDocumentView("chapter");
+  document.querySelector("[data-workspace-nav='diagnostics']")?.click();
+};
+$("#workspace-control-commit").onclick = () => $("#btn-commit").click();
+$("#workspace-control-backup").onclick = () => $("#btn-backup").click();
+$("#workspace-control-open-dock").onclick = () => {
+  $("#workspace-dock").classList.remove("collapsed");
+  setWorkspaceDockPanel("control");
+};
+$("#workspace-nav-system-settings").onclick = () => openSettings().catch((error) => setStatus(`设置加载失败: ${error.message}`));
+document.querySelectorAll("[data-workspace-nav]").forEach((item) => {
+  item.onclick = () => {
+    const intent = item.dataset.workspaceNav;
+    if (intent === "home") return setDocumentView("home");
+    if (intent === "chapters") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
+    if (intent === "settings") return setDocumentView("settings");
+    if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
+    if (["control", "threads", "timeline", "research"].includes(intent)) return openWorkspaceTreeResource(intent);
+    if (intent === "diagnostics") return openWorkspaceDiagnostics().catch((error) => setStatus(`问题面板加载失败: ${error.message}`));
+  };
+});
+bindWorkspaceTreeGroups();
+$("#workspace-quick-switcher-close").onclick = () => $("#workspace-quick-switcher")?.close();
+$("#workspace-quick-switcher-input").addEventListener("input", (event) => {
+  workspaceQuickSwitcherIndex = 0;
+  renderWorkspaceQuickSwitcher(event.target.value);
+});
+$("#workspace-quick-switcher-input").addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const step = event.key === "ArrowDown" ? 1 : -1;
+    workspaceQuickSwitcherIndex = workspaceQuickSwitcherItems.length
+      ? (workspaceQuickSwitcherIndex + step + workspaceQuickSwitcherItems.length) % workspaceQuickSwitcherItems.length
+      : 0;
+    renderWorkspaceQuickSwitcher(event.currentTarget.value);
+  } else if (event.key === "Enter") {
+    event.preventDefault();
+    activateWorkspaceQuickSwitcherItem();
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    $("#workspace-quick-switcher")?.close();
+  }
+});
+document.querySelectorAll("[data-story-tab]").forEach((tab) => {
+  tab.onclick = () => {
+    storySettingsActiveTab = tab.dataset.storyTab;
+    renderStorySettings();
+  };
+});
+$("#story-settings-entity-form").addEventListener("submit", (event) => saveStoryEntity(event));
+$("#story-settings-relation-form").addEventListener("submit", (event) => saveStoryRelation(event));
+$("#btn-run-story-analysis").onclick = () => runStoryAnalysis().catch((error) => setStorySettingsFeedback(error.message, "error"));
+$("#btn-run-story-ai-analysis").onclick = () => runStoryAiAnalysis().catch((error) => setStorySettingsFeedback(error.message, "error"));
+document.querySelectorAll("[data-story-create]").forEach((button) => {
+  button.onclick = () => {
+    storySettingsActiveTab = "overview";
+    renderStorySettings();
+    $("#story-settings-entity-type").value = button.dataset.storyCreate;
+    $("#story-settings-entity-name").focus();
+  };
+});
 $("#btn-open-setup").onclick = () => openSetup().catch((e) => setStatus("故事骨架加载失败: " + e.message));
 $("#btn-setup-next").onclick = () => handleSetupNext().catch((e) => setSetupFeedback(e.message, "error"));
 $("#btn-setup-back").onclick = () => handleSetupBack().catch((e) => setSetupFeedback(e.message, "error"));
@@ -2471,6 +3380,22 @@ document.querySelectorAll("#graph-types input").forEach((input) => {
 document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#narrative-stepper")) moveNarrativeStepper(e);
   const directorOpen = $("#director-workspace")?.open;
+  if (!directorOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    if ($("#workspace-quick-switcher")?.open) $("#workspace-quick-switcher")?.close();
+    else openWorkspaceQuickSwitcher();
+    return;
+  }
+  if (!directorOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w" && WORKSPACE_CLOSABLE_DOCUMENTS.has(currentDocumentView)) {
+    e.preventDefault();
+    closeDocumentTab(currentDocumentView);
+    return;
+  }
+  if (!directorOpen && (e.ctrlKey || e.metaKey) && e.key === "Tab") {
+    e.preventDefault();
+    cycleWorkspaceDocument(e.shiftKey ? -1 : 1);
+    return;
+  }
   if (!directorOpen && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen) && e.key === "Tab") {
     const focusables = workspaceDrawerFocusables();
     if (focusables.length) {
@@ -2681,6 +3606,7 @@ function renderNarrativeDirector() {
   if (activeStep === "audit") panel = renderNarrativeAuditStep();
   content.innerHTML = renderNarrativeJobBanner() + (narrativeState.error ? `<div class="director-error">${escapeHTML(narrativeErrorMessage(narrativeState.error))}</div>` : "") + panel;
   bindNarrativeDirectorControls();
+  renderWorkspaceDock();
 }
 
 function renderNarrativeCardsStep() {
@@ -3495,6 +4421,7 @@ function renderFindings(report) {
     empty.textContent = report.pending ? "尚未完成服务器规则审查，不能判定为无问题" : "规则已执行，未发现阻断问题";
     ul.appendChild(empty);
   }
+  renderWorkspaceDock();
 }
 
 function renderAuditProposals(proposals) {

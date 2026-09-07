@@ -18,14 +18,16 @@ AI is an author-controlled collaborator. Generated content is validated and kept
 
 ## Current status
 
-The 0.1.1 Luna remediation and the next-stage Luna closeout are implemented
-in the current worktree. The verified local scope is a Beta candidate: backend
-and frontend suites, a real local HTTP Provider writing journey, browser
-acceptance, and the review/documentation handoff pass. Installed-app relaunch,
-Cargo/Docker gates on this host, authorized online model quality, and external
-author trials remain explicitly unverified; this is not a published release.
+The current worktree is the 0.2.0 Beta line. Story Settings now provides
+stable entity IDs, searchable EntityPicker references, typed relationships,
+chapter POV/participant references, deterministic checks, and durable AI
+analysis records that never write canon directly. The verified local scope is
+the Python suite, frontend suite/build, browser acceptance, Rust tests, the
+macOS arm64 desktop package, and Docker arm64 start/health smoke. Cross-platform
+packaging, authorized online model quality, and external author trials remain
+explicitly unverified; this is a candidate, not a published release.
 
-The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [implementation progress](docs/implementation/v1-progress.md), [findings log](findings.md), and [V1 design documents](docs/superpowers/specs/) for the detailed status and rationale.
+The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [0.2.0 implementation progress](docs/implementation/v0.2.0-progress.md), [findings log](findings.md), and [release roadmap](docs/superpowers/plans/2026-09-07-release-roadmap-0.2.0-0.3.0.md) for the detailed status and rationale.
 
 ## Run locally
 
@@ -64,6 +66,8 @@ docker compose up -d --build
 ```
 
 Open `http://127.0.0.1:8765`. To use another port, set `STORYOS_PORT` before starting Compose.
+The image defaults to the Tsinghua PyPI mirror for container dependency
+installation; override it with `docker compose build --build-arg PIP_INDEX_URL=https://pypi.org/simple` when needed.
 
 ### Lite demo preview
 
@@ -125,9 +129,11 @@ npm --prefix frontend run typecheck
 npm --prefix frontend run build
 docker compose config --quiet
 cargo fmt --check
+cargo test --manifest-path frontend/src-tauri/Cargo.toml --locked
 ```
 
-The Rust test suite and desktop packaging depend on locally available Cargo and Tauri dependencies. The completed V1.1 verification record is kept in `progress.md`, `findings.md`, and `task_plan.md`.
+The detailed 0.2.0 evidence record, including desktop and Docker smoke results,
+is kept in [`docs/implementation/v0.2.0-progress.md`](docs/implementation/v0.2.0-progress.md).
 
 ## Architecture
 

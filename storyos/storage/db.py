@@ -13,11 +13,12 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import sqlite3
+import shutil
 from typing import Iterator
 import uuid
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 4
 
 
 class StorageError(RuntimeError):
@@ -46,10 +47,23 @@ CREATE TABLE IF NOT EXISTS chapters (
     display_order INTEGER NOT NULL,
     title TEXT NOT NULL DEFAULT '',
     pov TEXT NOT NULL DEFAULT '',
+    pov_entity_id TEXT,
     status TEXT NOT NULL DEFAULT 'draft',
     current_revision_id TEXT,
     current_contract_revision_id TEXT,
     UNIQUE(project_id, display_order)
+);
+
+CREATE TABLE IF NOT EXISTS chapter_participants (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    chapter_id TEXT NOT NULL REFERENCES chapters(id) ON DELETE CASCADE,
+    entity_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'participant',
+    status TEXT NOT NULL DEFAULT 'active',
+    source_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(project_id, chapter_id, entity_id, role)
 );
 
 CREATE TABLE IF NOT EXISTS chapter_revisions (
@@ -79,19 +93,33 @@ CREATE TABLE IF NOT EXISTS entities (
     name TEXT NOT NULL,
     definition TEXT NOT NULL DEFAULT '',
     aliases_json TEXT NOT NULL DEFAULT '[]',
+    profile_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active',
+    visibility TEXT NOT NULL DEFAULT 'public',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(project_id, name, entity_type)
 );
 
 CREATE TABLE IF NOT EXISTS facts (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    subject_entity_id TEXT,
     subject TEXT NOT NULL,
     predicate TEXT NOT NULL,
+    object_entity_id TEXT,
     object TEXT NOT NULL,
     valid_from TEXT,
     valid_to TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
-    source_json TEXT NOT NULL DEFAULT '{}'
+    source_json TEXT NOT NULL DEFAULT '{}',
+    direction TEXT NOT NULL DEFAULT 'directed',
+    visibility TEXT NOT NULL DEFAULT 'public',
+    source_type TEXT NOT NULL DEFAULT 'author',
+    confidence TEXT NOT NULL DEFAULT 'confirmed',
+    revision_id TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS relations (
@@ -282,6 +310,28 @@ CREATE TABLE IF NOT EXISTS audit_reports (
     status TEXT NOT NULL DEFAULT 'complete'
 );
 
+CREATE TABLE IF NOT EXISTS story_analysis_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES project_meta(project_id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    workspace_revision INTEGER NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    scope_json TEXT NOT NULL DEFAULT '{}',
+    error_json TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS story_analysis_findings (
+    id TEXT PRIMARY KEY,
+    analysis_id TEXT NOT NULL REFERENCES story_analysis_runs(id) ON DELETE CASCADE,
+    code TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source_json TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE TABLE IF NOT EXISTS findings (
     id TEXT PRIMARY KEY,
     audit_id TEXT NOT NULL REFERENCES audit_reports(id) ON DELETE CASCADE,
@@ -460,6 +510,14 @@ def _ensure_compatible_columns(connection: sqlite3.Connection) -> None:
     """Apply additive migrations needed by early T00 databases."""
 
     columns = {row[1] for row in connection.execute("PRAGMA table_info(project_meta)")}
+    if "title" not in columns:
+        connection.execute("ALTER TABLE project_meta ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+    if "workspace_revision" not in columns:
+        connection.execute("ALTER TABLE project_meta ADD COLUMN workspace_revision INTEGER NOT NULL DEFAULT 0")
+    if "created_at" not in columns:
+        connection.execute("ALTER TABLE project_meta ADD COLUMN created_at TEXT")
+    if "updated_at" not in columns:
+        connection.execute("ALTER TABLE project_meta ADD COLUMN updated_at TEXT")
     if "setup_json" not in columns:
         connection.execute("ALTER TABLE project_meta ADD COLUMN setup_json TEXT NOT NULL DEFAULT '{}'")
     if "rag_settings_json" not in columns:
@@ -469,6 +527,8 @@ def _ensure_compatible_columns(connection: sqlite3.Connection) -> None:
     if "head_commit_id" not in columns:
         connection.execute("ALTER TABLE project_meta ADD COLUMN head_commit_id TEXT")
     chapter_columns = {row[1] for row in connection.execute("PRAGMA table_info(chapters)")}
+    if "pov_entity_id" not in chapter_columns:
+        connection.execute("ALTER TABLE chapters ADD COLUMN pov_entity_id TEXT")
     if "current_contract_revision_id" not in chapter_columns:
         connection.execute("ALTER TABLE chapters ADD COLUMN current_contract_revision_id TEXT")
     job_columns = {row[1] for row in connection.execute("PRAGMA table_info(jobs)")}
@@ -495,6 +555,43 @@ def _ensure_compatible_columns(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE embedding_indexes ADD COLUMN status TEXT NOT NULL DEFAULT 'ready'")
     if "activated" not in index_columns:
         connection.execute("ALTER TABLE embedding_indexes ADD COLUMN activated INTEGER NOT NULL DEFAULT 0")
+    fact_columns = {row[1] for row in connection.execute("PRAGMA table_info(facts)")}
+    if "subject_entity_id" not in fact_columns:
+        connection.execute("ALTER TABLE facts ADD COLUMN subject_entity_id TEXT")
+    if "object_entity_id" not in fact_columns:
+        connection.execute("ALTER TABLE facts ADD COLUMN object_entity_id TEXT")
+    entity_columns = {row[1] for row in connection.execute("PRAGMA table_info(entities)")}
+    if "status" not in entity_columns:
+        connection.execute("ALTER TABLE entities ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+    if "visibility" not in entity_columns:
+        connection.execute("ALTER TABLE entities ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
+    if "created_at" not in entity_columns:
+        connection.execute("ALTER TABLE entities ADD COLUMN created_at TEXT")
+    if "updated_at" not in entity_columns:
+        connection.execute("ALTER TABLE entities ADD COLUMN updated_at TEXT")
+    if "profile_json" not in entity_columns:
+        connection.execute("ALTER TABLE entities ADD COLUMN profile_json TEXT NOT NULL DEFAULT '{}'")
+    analysis_columns = {row[1] for row in connection.execute("PRAGMA table_info(story_analysis_runs)")}
+    if "error_json" not in analysis_columns:
+        connection.execute("ALTER TABLE story_analysis_runs ADD COLUMN error_json TEXT")
+    relation_columns = {row[1] for row in connection.execute("PRAGMA table_info(relations)")}
+    if "direction" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN direction TEXT NOT NULL DEFAULT 'directed'")
+    if "visibility" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN visibility TEXT NOT NULL DEFAULT 'public'")
+    if "source_type" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN source_type TEXT NOT NULL DEFAULT 'author'")
+    if "confidence" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN confidence TEXT NOT NULL DEFAULT 'confirmed'")
+    if "revision_id" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN revision_id TEXT")
+    if "created_at" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN created_at TEXT")
+    if "updated_at" not in relation_columns:
+        connection.execute("ALTER TABLE relations ADD COLUMN updated_at TEXT")
+    connection.execute("UPDATE project_meta SET created_at = COALESCE(created_at, CURRENT_TIMESTAMP), updated_at = COALESCE(updated_at, CURRENT_TIMESTAMP)")
+    connection.execute("UPDATE entities SET created_at = COALESCE(created_at, CURRENT_TIMESTAMP), updated_at = COALESCE(updated_at, CURRENT_TIMESTAMP)")
+    connection.execute("UPDATE relations SET created_at = COALESCE(created_at, CURRENT_TIMESTAMP), updated_at = COALESCE(updated_at, CURRENT_TIMESTAMP)")
 
 
 def open_project(path: str | Path, *, title: str = "未命名小说") -> ProjectSession:
@@ -503,6 +600,19 @@ def open_project(path: str | Path, *, title: str = "未命名小说") -> Project
     root = Path(path).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     database_path = root / "storyos.db"
+    if database_path.exists():
+        legacy_connection = sqlite3.connect(database_path, timeout=10)
+        try:
+            legacy_row = legacy_connection.execute("SELECT schema_version FROM project_meta LIMIT 1").fetchone()
+        except sqlite3.DatabaseError:
+            legacy_row = None
+        finally:
+            legacy_connection.close()
+        if legacy_row is not None and int(legacy_row[0]) < SCHEMA_VERSION:
+            backup_dir = root / "migration-backups"
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            backup_path = backup_dir / f"storyos-schema-{int(legacy_row[0])}-to-{SCHEMA_VERSION}-{uuid.uuid4().hex[:10]}.db"
+            shutil.copy2(database_path, backup_path)
     connection = sqlite3.connect(database_path, timeout=10)
     try:
         _configure_database(connection)
@@ -520,10 +630,16 @@ def open_project(path: str | Path, *, title: str = "未命名小说") -> Project
             revision = 0
         else:
             project_id, schema_version, revision = row
-            if int(schema_version) != SCHEMA_VERSION:
+            if int(schema_version) > SCHEMA_VERSION:
                 raise StorageError(
                     f"unsupported project schema {schema_version}; expected {SCHEMA_VERSION}"
                 )
+            if int(schema_version) < SCHEMA_VERSION:
+                connection.execute(
+                    "UPDATE project_meta SET schema_version = ?, updated_at = CURRENT_TIMESTAMP WHERE project_id = ?",
+                    (SCHEMA_VERSION, project_id),
+                )
+                schema_version = SCHEMA_VERSION
         connection.commit()
     finally:
         connection.close()
