@@ -107,7 +107,10 @@ UI 文案优先使用“故事空间”“章节”“人物”“关系”“�
 │   │   └── 第 02 章 · 旧仓库
 │   └── 第二卷
 ├── 02 人物与世界
-│   ├── 人物
+│   ├── 故事设定
+│   │   ├── 世界设定
+│   │   ├── 人物设定
+│   │   └── 人物关系
 │   ├── 地点
 │   ├── 道具
 │   ├── 势力
@@ -144,13 +147,52 @@ UI 文案优先使用“故事空间”“章节”“人物”“关系”“�
 1. 故事空间树
 2. 全局搜索
 3. 故事图谱
-4. 故事时间线
-5. 叙事导演
-6. 审查与 Story Test
-7. 版本与备份
-8. 工作区设置
+4. 故事设定
+5. 故事时间线
+6. 叙事导演
+7. 审查与 Story Test
+8. 版本与备份
+9. 工作区设置
 
 Ribbon 只切换侧栏内容或打开一个工作标签，不负责承载复杂表单。图标必须同时提供 tooltip、键盘焦点和 aria-label；不能只用颜色区分当前状态。
+
+### 4.4 故事设定侧栏
+
+“故事设定”是独立的一级工作区，不是人物列表或图谱的附属卡片。它在 Ribbon 中有固定入口，在主侧栏中提供三个可切换子视图：
+
+```text
+故事设定
+├── 总览
+├── 世界设定
+│   ├── 世界规则
+│   ├── 地点与时代
+│   ├── 势力与组织
+│   ├── 术语与物件
+│   └── 设定冲突
+├── 人物设定
+│   ├── 人物卡
+│   ├── 动机与目标
+│   ├── 知识边界
+│   ├── 别名与身份
+│   └── 人物一致性
+└── 人物关系
+    ├── 人 ↔ 人
+    ├── 人 ↔ 派系/组织
+    ├── 关系时间线
+    └── 关系分析
+```
+
+子视图规则：
+
+- 世界设定、人物设定和人物关系都可以在中央以独立标签打开；侧栏用于导航和快速过滤，不在侧栏里塞完整编辑表单。
+- 人物关系必须同时提供关系图和表格视图。图用于发现结构，表用于确认类型、方向、时间和证据。
+- 关系不是单一的“连接线”：至少记录关系类型、方向、状态、起止时间、来源章节、可见 POV 和作者确认状态。
+- 人与人的关系类型至少覆盖：恋爱、夫妻、订婚、前任、亲子、兄弟姐妹、朋友、对立、师徒、同事/上下级、秘密关系。
+- 人与派系/组织的关系至少覆盖：成员、领导、代表、盟友、敌对、雇佣、 informant/线人、前成员和目标对象。界面使用中文文案，内部枚举保持稳定英文 ID。
+- 恋爱、夫妻、前任等关系可以在不同时间区间并存或先后变化，不能用一个枚举字段覆盖全部历史。
+- “AI 分析是否正确”在 UI 中必须拆成“与当前正典一致”“存在冲突”“证据不足”“无法判断”，不能把模型判断直接显示为事实。
+
+故事设定的 AI 分析使用持久任务：保存后可按用户设置延迟分析，也可手动运行或在正典提交前运行；不在每次击键时调用模型。结果必须绑定 `project_id`、设定/关系 revision、canon commit、规则版本和模型输入 fingerprint。结果过期后标记 `stale`，不能继续作为提交依据。
 
 ## 5. 主工作区布局
 
@@ -190,8 +232,9 @@ Ribbon 只切换侧栏内容或打开一个工作标签，不负责承载复杂�
 ```ts
  type DocumentRef = {
    projectId: string;
-   kind: "chapter" | "scene" | "entity" | "thread" | "graph" |
-         "timeline" | "audit" | "version-diff" | "director" | "settings";
+   kind: "chapter" | "scene" | "entity" | "character" | "relation" |
+         "world-setting" | "thread" | "graph" | "timeline" | "audit" |
+         "version-diff" | "director" | "story-settings" | "settings";
    id?: string;
    revisionId?: string;
  };
@@ -388,7 +431,7 @@ type WorkspaceState = {
   openDocuments: DocumentRef[];
   activeDocumentIndex: number;
   pinnedDocuments: string[];
-  leftSidebar: "explorer" | "search" | "outline" | null;
+  leftSidebar: "explorer" | "search" | "outline" | "story-settings" | null;
   rightSidebar: "context" | "backlinks" | "graph" | "threads" | "findings" | null;
   splitMode: "single" | "vertical"; // 第一阶段固定 single
   focusMode: boolean;
@@ -462,6 +505,7 @@ frontend/
     command-palette.js       # 命令搜索和快捷键
     quick-switcher.js        # 文档快速切换
     context-sidebar.js       # 当前上下文、反向引用、任务摘要
+    story-settings.js        # 世界设定、人物设定、人物关系入口与过滤
     document-registry.js     # DocumentRef → 文档渲染器
   documents/
     chapter-document.js
@@ -507,6 +551,9 @@ frontend/
 ### Phase 2：文档与链接
 
 - 章节、人物、地点、伏笔、关系成为可打开文档。
+- 增加故事设定侧栏：世界设定、人物设定、人物关系以独立子视图和中央文档打开。
+- 关系编辑同时提供图/表两种视图，支持恋爱、夫妻、前任、亲子、成员/派系等类型、时间区间和证据来源。
+- 故事设定分析先接入确定性规则和持久 AI 分析任务，结果进入问题面板/Story Control，不自动修改设定或正典。
 - 增加 `[[...]]` 快速链接、悬停预览、反向引用和来源跳转。
 - 图谱、时间线和版本差异提供中央文档视图。
 - 处理未解析链接和跨项目隔离，不自动写入正典。
