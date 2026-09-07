@@ -5,6 +5,7 @@
 - 版本号：暂不锁定，建议作为 Beta candidate 之后的独立大功能包
 - 关联设计：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
 - 关联概念图：[`UI concept gallery`](../../design/ui-concepts/README.md)
+- 下下版本：[`Story Language Service 与语义编辑器`](./2026-09-07-semantic-story-editor-next-next-version-plan.md)
 
 ## 1. 目标
 
