@@ -34,6 +34,19 @@ StoryIDE 的正文不应只是一个普通 `textarea`。当故事规模变大后
 
 如果上述依赖没有完成，语义高亮只能制造漂亮但不可靠的假象，不进入实现。
 
+## 2.1 与 AI 叙事协作工作区的边界
+
+0.3.0 除了 Story Language Service，还承接叙事导演的工作区化，但不把正文语义编辑器和多 Agent 编排绑定成一个不可回退的大改动：
+
+- 完整聊天、消息恢复、选中文本上下文和结构化快捷动作在中央 `director` 标签或可停靠工作区中提供；
+- 聊天仍由单一 Story Director 驱动，方向、大纲、草稿和审计继续使用固定类型化阶段；
+- 提供手动/自动卡片模式：手动模式由作者锁卡，自动模式由 Story Director 统一选卡并创建运行级 Card Contract；
+- 聊天生成的结果只能成为候选、草稿或 proposal，不能直接写入正文或正典；
+- 语义编辑器的批量修改、重命名和合并预览必须生成 Story Control ChangeSet，不能绕过版本历史直接覆盖工作区；
+- 多 Agent 只在 0.4.0 作为独立的受控运行模式评估，不能成为语义编辑器的前置依赖。
+
+详细的 Card Contract、多轮聊天和多 Agent 方案见 [`AI 叙事协作与 Agent 编排路线`](./2026-09-07-ai-narrative-collaboration-roadmap.md)。
+
 ## 3. 当前编辑器基线与差距
 
 当前 `frontend/index.html` 使用 `<textarea id="editor">` 作为正文编辑器，`frontend/editor-session.js` 管理 dirty/saving/flush 状态。这保留了写作稳定性，但目前没有：
