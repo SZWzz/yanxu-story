@@ -1,5 +1,10 @@
 import { test, expect } from "@playwright/test";
 
+async function openDirectorFromTools(page) {
+  await page.locator("#workspace-nav-settings").click();
+  await page.locator("#btn-open-director").click();
+}
+
 test("director workspace opens as one dialog and restores focus on close", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?demo=1");
@@ -7,7 +12,7 @@ test("director workspace opens as one dialog and restores focus on close", async
   const before = await page.locator("#editor").inputValue();
   const trigger = page.locator("#btn-open-director");
 
-  await trigger.click();
+  await openDirectorFromTools(page);
   await expect(page.locator("#director-workspace")).toHaveAttribute("open", "");
   await expect(page.locator("#narrative-stepper")).toHaveCount(1);
   await expect(page.locator("#narrative-content")).toHaveCount(1);
@@ -24,11 +29,11 @@ test("director workspace opens as one dialog and restores focus on close", async
 test("closing the director does not cancel a running narrative task", async ({ page }) => {
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
-  await page.locator("#btn-open-director").click();
+  await openDirectorFromTools(page);
   await page.locator("#btn-director-draw").click();
   await expect(page.locator("#director-workspace")).toBeVisible();
   await page.locator("#btn-close-director").click();
-  await page.locator("#btn-open-director").click();
+  await openDirectorFromTools(page);
   await expect(page.locator("#narrative-stepper")).toContainText("抽卡");
 });
 
@@ -37,7 +42,7 @@ test("the director document stays switchable from the narrow story drawer", asyn
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
   await page.locator("#btn-toggle-left").click();
-  await page.locator("#btn-open-director").click();
+  await openDirectorFromTools(page);
   await expect(page.locator("#director-workspace")).toHaveAttribute("open", "");
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("叙事导演");
   await page.locator("#tab-current-chapter").click();
@@ -50,7 +55,7 @@ test("closing the director from a narrow drawer restores the rail trigger", asyn
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
   await page.locator("#btn-toggle-left").click();
-  await page.locator("#btn-open-director").click();
+  await openDirectorFromTools(page);
   await page.keyboard.press("Escape");
 
   await expect(page.locator("#director-workspace")).not.toHaveAttribute("open", "");
@@ -66,7 +71,7 @@ test("director cards stay inside the narrow viewport", async ({ page }) => {
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
   await page.locator("#btn-toggle-left").click();
-  await page.locator("#btn-open-director").click();
+  await openDirectorFromTools(page);
   await page.locator("#btn-director-draw").click();
   await expect(page.locator(".director-card")).toHaveCount(5);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

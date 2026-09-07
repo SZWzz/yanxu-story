@@ -344,3 +344,19 @@ full Python suite passes 180/180, and the serial browser suite passes 27/27.
   `npm --prefix frontend run build` → PASS;
   `npx playwright test browser-tests/workspace.spec.mjs --workers=1` → 21 passed;
   `git diff --check` → PASS.
+
+## L13 — 0.3.0 Tolaria-inspired icon rail and contextual resource panes
+
+- 将左侧工作区改为稳定的窄图标轨道 + 单一上下文资源面板：默认只显示章节，
+  人物与世界、剧情结构、辅助工具、研究资料、审查与版本分别由图标切换，
+  不再让所有辅助入口同时占据写作空间。
+- 新增人物、审查与版本、研究资料、收起资源面板和新建章节的图标入口；收起
+  资源面板后仍保留图标轨道，重新点击图标即可恢复。树节点的真实打开逻辑和
+  DocumentRef 标签逻辑保持不变，切换侧栏不会离开中心工作台。
+- 这是自主实现的 DOM/CSS/JS 交互层，没有复制 Tolaria 源码；保留现有真实
+  HostAdapter、DemoAdapter、保存竞态保护、移动端抽屉和键盘快捷键。
+- Verification: `npm --prefix frontend test` → 36 passed;
+  `npm --prefix frontend run typecheck && npm --prefix frontend run build` → PASS;
+  `npm --prefix frontend run test:browser -- browser-tests/workspace.spec.mjs browser-tests/story-settings.spec.mjs`
+  → 23 passed; `npm --prefix frontend run test:browser -- --workers=1` → 38 passed,
+  4 skipped; `git diff --check` → PASS.

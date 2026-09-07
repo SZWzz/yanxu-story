@@ -117,7 +117,35 @@ test("Homepage starts as a compact MOC with only the active writing documents", 
   await page.locator("#workspace-nav-home").click();
   await expect(page.locator("#workspace-home-stats")).toBeHidden();
   await expect(page.locator(".workspace-home-entry")).toHaveCount(3);
+  await expect(page.locator("#workspace-tree-tools")).toBeHidden();
+});
+
+test("the left icon rail switches one contextual pane without leaving the workbench", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+
+  await expect(page.locator("#workspace-tree-structure")).toBeVisible();
+  await expect(page.locator("#workspace-tree-tools")).toBeHidden();
+  await expect(page.locator("#workspace-rail")).toBeVisible();
+
+  await page.locator("#workspace-nav-settings").click();
   await expect(page.locator("#workspace-tree-tools")).toBeVisible();
+  await expect(page.locator("#workspace-tree-structure")).toBeHidden();
+  await expect(page.locator("#workspace-rail")).toBeVisible();
+  await expect(page.locator("#workspace-nav-settings")).toHaveClass(/active/);
+
+  await page.locator("#workspace-nav-chapters").click();
+  await expect(page.locator("#workspace-tree-structure")).toBeVisible();
+  await expect(page.locator("#workspace-tree-tools")).toBeHidden();
+  await expect(page.locator("#editor")).toBeVisible();
+
+  await page.locator("#workspace-pane-close").click();
+  await expect(page.locator(".workspace-sidebar")).toBeHidden();
+  await expect(page.locator("#workspace-rail")).toBeVisible();
+  await page.locator("#workspace-nav-graph").click();
+  await expect(page.locator(".workspace-sidebar")).toBeVisible();
+  await expect(page.locator("#workspace-tree-graph")).toBeVisible();
 });
 
 test("story space navigation opens the overview and document surfaces", async ({ page }) => {
@@ -134,7 +162,7 @@ test("story space navigation opens the overview and document surfaces", async ({
   await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#tab-graph")).toBeVisible();
   await expect(page.locator("#inspector-graph")).toHaveAttribute("open", "");
-  await page.locator("#workspace-tree-tools [data-workspace-nav='settings']").click();
+  await page.locator("#workspace-nav-settings").click();
   await expect(page.locator("#tab-story-settings")).toBeVisible();
   await page.locator("#tab-story-settings").click();
   await expect(page.locator("#story-settings-view")).toBeVisible();
@@ -158,12 +186,14 @@ test("chapter and canon resources keep independent document refs in one workspac
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("第一章 雨停之前");
   await expect(page.locator("#editor")).toHaveValue(/雨在凌晨四点停下/);
 
+  await page.locator("#workspace-nav-entities").click();
   await page.locator("#entity-list li").first().click();
   await expect(page.locator("#layout")).toBeVisible();
   await expect(page.locator("#story-settings-view")).toBeVisible();
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("沈遥");
   await expect(page.locator(".story-settings-focused")).toHaveCount(1);
 
+  await page.locator("#workspace-nav-settings").click();
   await page.locator("#btn-open-director").click();
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("叙事导演");
   await page.locator("#tab-current-chapter").click();
@@ -176,11 +206,12 @@ test("resource tree opens timeline and research as their own document refs", asy
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
 
+  await page.locator("#workspace-nav-graph").click();
   await page.locator("[data-workspace-nav='timeline']").click();
   await expect(page.locator("#workspace-timeline-view")).toBeVisible();
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("时间线");
 
-  await page.locator("[data-workspace-nav='research']").click();
+  await page.locator("#workspace-nav-research").click();
   await expect(page.locator("#workspace-research-view")).toBeVisible();
   await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("研究资料");
   await page.locator("#workspace-research-add").click();
@@ -277,7 +308,7 @@ test("closable workspace tabs behave like editor tabs and keyboard shortcuts cyc
 
   await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#tab-graph")).toBeVisible();
-  await page.locator("#workspace-tree-tools [data-workspace-nav='diagnostics']").click();
+  await page.locator("#workspace-nav-diagnostics").click();
   await expect(page.locator("#tab-diagnostics")).toBeVisible();
   await page.locator("#tab-graph").click();
   await page.keyboard.press("Control+Tab");
@@ -307,8 +338,10 @@ test("the story space exposes the 0.2 workspace tree and dock panels", async ({ 
   await expect(page.locator("#workspace-dock-tabs")).toContainText("任务");
   await expect(page.locator("#workspace-dock-tabs")).toContainText("输出");
   await expect(page.locator("#workspace-dock-tabs")).toContainText("Story Control");
-  await expect(page.locator("#workspace-tree-entry")).toBeVisible();
+  await expect(page.locator("#workspace-tree-entry")).toBeHidden();
   await expect(page.locator("#workspace-tree-structure")).toBeVisible();
+  await expect(page.locator("#workspace-tree-review")).toBeHidden();
+  await page.locator("#workspace-nav-control-rail").click();
   await expect(page.locator("#workspace-tree-review")).toBeVisible();
   await page.locator("[data-workspace-panel='tasks']").click();
   await expect(page.locator("[data-workspace-panel-view='tasks']")).toBeVisible();
@@ -319,9 +352,9 @@ test("graph, diagnostics, and Story Control open as workspace documents", async 
   await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#workspace-graph-view")).toBeVisible();
   await expect(page.locator("#workspace-graph")).toBeVisible();
-  await page.locator("#workspace-tree-tools [data-workspace-nav='diagnostics']").click();
+  await page.locator("#workspace-nav-diagnostics").click();
   await expect(page.locator("#workspace-diagnostics-view")).toBeVisible();
-  await page.locator("#workspace-nav-control").click();
+  await page.locator("#workspace-nav-control-rail").click();
   await expect(page.locator("#workspace-control-view")).toBeVisible();
 });
 

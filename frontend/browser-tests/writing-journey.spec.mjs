@@ -112,6 +112,7 @@ test("real browser journey reaches the provider, canon gate and backup restore",
     await expect(page.locator("#settings-feedback.success")).toBeVisible();
     await page.locator("#btn-close-settings").click();
 
+    await page.locator("#workspace-nav-settings").click();
     await page.locator("#btn-open-director").click();
     await page.locator("#btn-director-draw").click();
     await page.locator("#btn-director-generate-directions").click();
