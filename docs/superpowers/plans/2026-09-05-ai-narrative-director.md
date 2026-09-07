@@ -20,7 +20,7 @@
 - 生成结果绑定 `project_id`、`chapter_revision_id`、`workspace_revision`、`context_fingerprint` 和 `input_fingerprint`；指纹变化必须返回 stale。
 - JSON 任务与正文 text 任务分别校验；未知 Provider 结果不自动重发。
 - 沿用现有幂等键、任务取消/重试、SSE/IPC 事件回放和费用脱敏规则。
-- 不引入可配置多 Agent 平台、自动连写整本书、多人协作、模型市场或云端长任务编排。
+- 0.1.1/0.2.0 保持手动卡片模式，不引入多 Agent 平台、自动连写整本书、多人协作、模型市场或云端长任务编排；0.3.0 引入单一 Story Director 的自动卡片模式，受控多 Agent 作为 0.4.0 的独立路线评估，外层仍复用 StoryOS Native Narrative Harness。详见 [`AI 叙事协作与 Agent 编排路线`](./2026-09-07-ai-narrative-collaboration-roadmap.md)。
 
 ---
 
