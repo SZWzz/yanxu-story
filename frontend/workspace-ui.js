@@ -1,6 +1,6 @@
 const DEFAULT_WORKSPACE_UI_STATE = Object.freeze({
   leftOpen: true,
-  rightOpen: true,
+  rightOpen: false,
   focusMode: false,
 });
 
@@ -11,21 +11,69 @@ const DEFAULT_INSPECTOR_SECTION_STATE = Object.freeze({
   findings: true,
 });
 
+export function createDocumentRef({ id, kind, label, chapterId = null, entityId = null, closable = true } = {}) {
+  if (!id || !kind) throw new Error("DocumentRef requires an id and kind");
+  return {
+    id: String(id),
+    kind: String(kind),
+    label: String(label || id),
+    chapterId: chapterId || null,
+    entityId: entityId || null,
+    closable: closable !== false,
+    active: false,
+  };
+}
+
+export function upsertDocumentRef(documents, raw) {
+  const next = Array.isArray(documents) ? documents.map((document) => ({ ...document })) : [];
+  const ref = createDocumentRef(raw);
+  const index = next.findIndex((document) => document.id === ref.id);
+  if (index === -1) next.push(ref);
+  else next[index] = { ...next[index], ...ref, active: next[index].active === true };
+  return next;
+}
+
+export function activateDocumentRef(documents, id) {
+  return (Array.isArray(documents) ? documents : []).map((document) => ({
+    ...document,
+    active: document.id === id,
+  }));
+}
+
+export function closeDocumentRef(documents, id) {
+  const source = Array.isArray(documents) ? documents : [];
+  const index = source.findIndex((document) => document.id === id);
+  if (index === -1 || source[index].closable === false) {
+    return { documents: source.map((document) => ({ ...document })), activeId: source.find((document) => document.active)?.id || null };
+  }
+  const next = source.filter((document) => document.id !== id).map((document) => ({ ...document, active: false }));
+  const fallback = source[index - 1] || source[index + 1] || next[0];
+  if (fallback) {
+    const replacement = next.find((document) => document.id === fallback.id);
+    if (replacement) replacement.active = true;
+  }
+  return { documents: next, activeId: replacementId(next) };
+}
+
+function replacementId(documents) {
+  return documents.find((document) => document.active)?.id || null;
+}
+
 export const INSPECTOR_SECTION_IDS = Object.freeze(Object.keys(DEFAULT_INSPECTOR_SECTION_STATE));
 
 export function createWorkspaceUiState(raw = {}) {
   const source = raw && typeof raw === "object" ? raw : {};
   const desktopLeftOpen = source.desktopLeftOpen === undefined ? source.leftOpen !== false : source.desktopLeftOpen === true;
-  const desktopRightOpen = source.desktopRightOpen === undefined ? source.rightOpen !== false : source.desktopRightOpen === true;
+  const desktopRightOpen = source.desktopRightOpen === undefined ? source.rightOpen === true : source.desktopRightOpen === true;
   const state = {
     leftOpen: source.leftOpen !== false,
-    rightOpen: source.rightOpen !== false,
+    rightOpen: source.rightOpen === true,
     focusMode: source.focusMode === true,
     desktopLeftOpen,
     desktopRightOpen,
     narrowSurface: ["left", "right"].includes(source.narrowSurface) ? source.narrowSurface : null,
     focusRestore: source.focusRestore && typeof source.focusRestore === "object"
-      ? { leftOpen: source.focusRestore.leftOpen !== false, rightOpen: source.focusRestore.rightOpen !== false }
+      ? { leftOpen: source.focusRestore.leftOpen !== false, rightOpen: source.focusRestore.rightOpen === true }
       : null,
   };
   if (state.focusMode) {
@@ -81,13 +129,13 @@ export function setWorkspaceFocusMode(state, enabled) {
       focusMode: true,
       focusRestore: {
         leftOpen: state.desktopLeftOpen === undefined ? state.leftOpen !== false : state.desktopLeftOpen,
-        rightOpen: state.desktopRightOpen === undefined ? state.rightOpen !== false : state.desktopRightOpen,
+        rightOpen: state.desktopRightOpen === undefined ? state.rightOpen === true : state.desktopRightOpen,
       },
     };
   }
   const restore = state.focusRestore || {
     leftOpen: state.desktopLeftOpen === undefined ? true : state.desktopLeftOpen,
-    rightOpen: state.desktopRightOpen === undefined ? true : state.desktopRightOpen,
+    rightOpen: state.desktopRightOpen === undefined ? false : state.desktopRightOpen,
   };
   return {
     ...state,

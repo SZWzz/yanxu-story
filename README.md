@@ -29,6 +29,14 @@ explicitly unverified; this is a candidate, not a published release.
 
 The current UI direction is a quiet glass writing desk: translucent materials are reserved for navigation and functional surfaces, while the manuscript remains a stable, readable content layer. See the [0.2.0 implementation progress](docs/implementation/v0.2.0-progress.md), [findings log](findings.md), and [release roadmap](docs/superpowers/plans/2026-09-07-release-roadmap-0.2.0-0.3.0.md) for the detailed status and rationale.
 
+The 0.3.0 editor track has now started from that baseline. Each chapter keeps its
+own `DocumentRef` draft and selection/scroll state; the native editor is wrapped by
+an `EditorDocumentStore`/adapter, and the first non-destructive Story Language
+Service layer resolves explicit `[[type/object]]` links against the real current
+project entity catalog. Full semantic highlighting, navigation, references, and
+safe refactoring remain in progress; ordinary matching text is never silently
+bound to canon.
+
 ## Run locally
 
 ### Requirements

@@ -126,7 +126,7 @@ test("the workspace shell follows the story-space design with a resource rail an
 });
 
 test("workspace surface state is reversible and focus mode closes both rails", () => {
-  let state = createWorkspaceUiState();
+  let state = createWorkspaceUiState({ rightOpen: true });
   state = toggleWorkspaceSurface(state, "left");
   assert.equal(state.leftOpen, false);
   state = toggleWorkspaceSurface(state, "left");
