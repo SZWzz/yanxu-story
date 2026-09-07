@@ -258,3 +258,89 @@ package is `storyos_legacy`. All executable references, Docker/PyInstaller
 inputs, sidecar launch commands, browser fixtures, and tests use the new names.
 The focused namespace regression passes 4/4, the V1 suite passes 124/124, the
 full Python suite passes 180/180, and the serial browser suite passes 27/27.
+
+## L09 — document workspace continuity and left auxiliary rail
+
+- Replaced the fixed view-button behavior with per-document `DocumentRef` state:
+  chapters, canon entities, timeline, research, graph, diagnostics, control and
+  director keep independent tabs, labels, active state and closable lifecycle.
+- Kept Story Settings and the narrative director inside the center workspace;
+  moved the auxiliary entry group to the left resource tree and removed duplicate
+  settings/diagnostics shortcuts. The right rail is reserved for current-document
+  context, and narrow mode closes temporary rails before opening the director document.
+- Unified resource opening through `openWorkspaceResource`, including keyboard
+  activation for entity rows, saved chapter scroll positions, dirty indicators,
+  and author-confirmed save guards. Added explicit empty states for timeline and
+  research instead of routing either resource to an unrelated surface.
+- The Obsidian Homepage repository was used as an information-architecture
+  reference for map-of-contents navigation and lightweight entry tabs; no
+  Obsidian plugin/API dependency was added to StoryIDE.
+- Verification: `npm --prefix frontend test` → 30 passed;
+  `npm --prefix frontend run typecheck` → PASS;
+  `npm --prefix frontend run build` → PASS;
+  focused workspace/director/settings browser tests → 23 passed;
+  full browser suite → 33 passed, 4 skipped. The skipped tests require the
+  unavailable bundled Python/local engine on this host.
+
+## L10 — Homepage MOC 极简工作区
+
+- 根据 [Obsidian-Homepage](https://github.com/Rainbell129/Obsidian-Homepage)
+  的实际信息架构收敛工作区：左栏使用“分类标题 + 轻量链接”的 MOC 目录，
+  中心 Homepage 使用少量入口链接，不再以指标卡作为默认首页组件。
+- 首次进入只创建 Homepage 和当前章节两个 DocumentRef；故事设定、图谱、
+  问题诊断、Story Control、叙事导演、时间线和研究资料在用户打开时再创建
+  标签，保留多文档身份、关闭、切换和恢复状态。
+- 右侧当前文档上下文默认收起，底部 Dock 默认折叠；章节正文只保留标题、
+  POV、状态、保存和“章节信息”，约束与摘要通过 Progressive Disclosure 按需显示。
+  辅助工具继续位于左侧资源树，不再通过跳页或常驻模态夺走写作位置。
+- 为新层补充 Light/Dark semantic tokens，并保持移动端抽屉、Reduced Motion、
+  High Contrast 和无插件/无本地引擎时的降级路径。
+- Verification: `npm --prefix frontend test` → 31 passed;
+  `npm --prefix frontend run typecheck` → PASS;
+  `npm --prefix frontend run build` → PASS;
+  `npm --prefix frontend run test:browser` → 35 passed, 4 skipped;
+  visual Light/Dark/Reduced Motion/High Contrast → 4 passed;
+  `git diff --check` → PASS. Skipped browser tests remain dependent on the
+  unavailable bundled Python/local engine.
+
+## L11 — 自主编辑器底层与 Tolaria-inspired UI 接入
+
+- 没有复制 Tolaria 源码；仅提取其 Document/Tab 边界、编辑器工具栏、
+  Breadcrumb、按需上下文和状态恢复等交互原则，使用 StoryIDE 自己的
+  DOM/状态实现，并继续通过现有 HostAdapter 访问真实 StoryOS 后端。
+- 新增 `frontend/editor-document.js`：`EditorDocumentStore` 保存每个章节
+  DocumentRef 的 draft、committed snapshot、revision、dirty/saving 状态、
+  光标选区、滚动位置和 IME composition 状态；`createTextEditorAdapter`
+  将 textarea 的 DOM 事件与状态层隔离。
+- 章节打开流程优先恢复本地 DocumentRef 缓冲区，只有无缓存或已确认的源
+  revision 变化时才替换内容；保存完成只会确认对应版本，不会覆盖更新后的
+  草稿。辅助工具入口在左侧 MOC 中靠前呈现，编辑正文只显示标题、Markdown
+  工具栏和正文，章节约束/摘要仍按需展开。
+- 新增编辑器底层单元测试与浏览器选区恢复测试。
+- Verification: `npm --prefix frontend test` → 33 passed;
+  `npm --prefix frontend run typecheck` → PASS;
+  `npm --prefix frontend run build` → PASS;
+  `STORYOS_PYTHON="$(command -v python)" npm --prefix frontend run test:browser -- --workers=1`
+  → 40 passed;
+  `git diff --check` → PASS.
+
+## L12 — 0.3.0 alpha Story Language Service 基线
+
+- 以 L11 的 `EditorDocumentStore`、native `createTextEditorAdapter`、独立章节
+  `DocumentRef` 和左侧辅助菜单为基线，启动 0.3.0 的第一块语义协议实现；不
+  引入 CodeMirror/Monaco，也不复制 Tolaria 源码。
+- 新增 `frontend/story-language-service.js`：按当前项目实体目录解析 Markdown
+  headings、`[[人物/顾宁]]`、`[[人物/entity-id|顾宁]]` 等作者明确写入的
+  StoryLink，返回 `SemanticSnapshot`、reference/token 坐标和
+  unresolved/ambiguous/stale/type mismatch diagnostics。
+- 普通文本同名词不自动绑定；跨项目对象不通过解析层泄露；归档对象和类型前缀
+  冲突只进入待复核状态。解析结果绑定 `documentRevision`、`canonCommitId`、
+  `symbolIndexVersion`、`rulesVersion` 和 `inputFingerprint`，不会写入正文、
+  实体、关系或正典。
+- 章节工具条只提供一个可展开的语义状态摘要，正文仍优先，完整 overlay、
+  gutter、跳转、反向引用、后端全局索引和安全重构留在后续 SLS 包。
+- Verification: `npm --prefix frontend test` → 36 passed;
+  `npm --prefix frontend run typecheck` → PASS;
+  `npm --prefix frontend run build` → PASS;
+  `npx playwright test browser-tests/workspace.spec.mjs --workers=1` → 21 passed;
+  `git diff --check` → PASS.

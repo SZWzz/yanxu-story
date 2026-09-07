@@ -1,12 +1,33 @@
 # StoryIDE 0.3.0 计划：Story Language Service 与语义编辑器
 
-- 日期：2026-09-07
-- 状态：0.3.0 详细规划；不在 0.2.0 实施
+- 日期：2026-09-07；实施基线更新：2026-09-08
+- 状态：0.3.0 实施中（alpha 协议层）；完整语义编辑器尚未完成
 - 版本号：0.3.0
 - 版本定位：编辑器和语义能力大改，不是 0.2.0 的小修补
 - 前置路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - 前置计划：[`故事设定与关系智能闭环`](./2026-09-07-story-settings-relationship-intelligence-plan.md)
 - UI 基线：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
+
+## 0.1 当前实现基线（2026-09-08）
+
+当前 0.3.0 不从空白编辑器开始，而是建立在已验证的 0.2.0 工作区之上：
+
+- `DocumentRef` 为章节、故事设定、图谱、诊断、Story Control、导演和实体保留
+  独立标签身份；辅助菜单在左侧 MOC 资源树内，切换资源不会离开工作区。
+- `EditorDocumentStore` 按文档保存独立 snapshot、committed snapshot、source
+  revision、dirty/saving/error 和 selection/scroll；旧章节的保存回调不能清空
+  新章节草稿。
+- `createTextEditorAdapter` 负责 native `textarea` 的输入、选择、滚动、粘贴、
+  composition/IME 和写入，后续 overlay 或其他内核只能通过这个边界接入。
+- `story-language-service.js` 已实现第一版纯函数解析：输入真实 `/api/state`
+  提供的项目实体目录和当前正文，识别 Markdown headings、显式
+  `[[类型/对象]]`、`[[类型/stable-id|显示名]]`，输出
+  `SemanticSnapshot`、references、tokens 和 diagnostics。plain text 同名词不
+  自动绑定，跨项目对象不通过解析层泄露。
+
+这只是 SLS-01/SLS-03 的 alpha 基础设施，不是完整 semantic editor：当前还没有
+overlay token 渲染、gutter、跳到定义、反向引用、后端全局 Symbol Index、AI 候选
+或 ChangeSet 重构应用。后续包仍必须以真实后端 revision 和作者确认边界为准。
 
 ## 1. 目标
 
@@ -49,14 +70,21 @@ StoryIDE 的正文不应只是一个普通 `textarea`。当故事规模变大后
 
 ## 3. 当前编辑器基线与差距
 
-当前 `frontend/index.html` 使用 `<textarea id="editor">` 作为正文编辑器，`frontend/editor-session.js` 管理 dirty/saving/flush 状态。这保留了写作稳定性，但目前没有：
+当前 `frontend/index.html` 使用 `<textarea id="editor">` 作为正文编辑器，
+`frontend/editor-session.js` 与 `frontend/editor-document.js` 共同管理
+dirty/saving/flush、文档缓存和 view state。这保留了写作稳定性；alpha 解析层已
+开始提供显式 StoryLink 结果，但目前仍没有：
 
-- 语义 token、对象 span 和符号索引；
+- 可渲染到编辑器的语义 token、对象 span 和完整符号索引；
 - 已确认引用与候选引用的区分；
 - 跳到定义、查找引用和悬停定义卡；
 - 关系/事实/知识边界的编辑器级诊断；
 - 基于稳定 ID 的安全重命名；
 - 解析结果与正文 revision 的绑定。
+
+其中“解析结果与正文 revision 的绑定”已由 alpha `SemanticSnapshot` 开始实现；
+alpha 解析结果中的 token 目前只作为协议输出和状态摘要，完整可渲染 token、对象
+span 及其余能力仍按 SLS-02 到 SLS-06 推进。
 
 因此实现顺序应是“协议和索引先行，编辑器内核后决定”，而不是直接把 `textarea` 替换成 Monaco/CodeMirror。
 
@@ -293,12 +321,15 @@ AI 不可以：
 
 出口：没有未分类的可关联对象；同名、别名、关系表达和未知对象都有处理策略。
 
-### SLS-01：Symbol Model 与解析协议
+### SLS-01：Symbol Model 与解析协议（进行中）
 
 - 定义 `Symbol`、`ReferenceSpan`、`SemanticToken`、`Diagnostic`、`SemanticSnapshot`。
 - 建立实体定义、正文引用、关系边、证据范围和 revision 的统一坐标系统。
 - 解析器先支持标题、场景锚点、显式 StoryLink 和已确认 span；不先做不可控的全自动 NLP。
 - 为范围漂移、Unicode、中文标点和多字节光标建立测试。
+- 当前已落地 `story-language-service.js` 的 heading/StoryLink 坐标、stable ID、
+  类型前缀、项目过滤、同名歧义、归档 stale 和 input fingerprint 测试；下一步
+  冻结后端 symbol payload 与共享坐标契约。
 
 ### SLS-02：Symbol Index 与 Resolver
 
@@ -307,12 +338,14 @@ AI 不可以：
 - 提供同名候选、类型不兼容、归档和跨项目诊断。
 - 结果按 document revision 和 canon commit 缓存，变化后 stale。
 
-### SLS-03：Editor Adapter 与低干扰高亮
+### SLS-03：Editor Adapter 与低干扰高亮（基础已开始）
 
 - 在现有 `textarea` 周围先实现可验证的 overlay/adapter 原型。
 - 验证输入、滚动、选择、撤销、IME、粘贴和大文本性能。
 - 实现 token、hover、gutter、折叠/场景锚点和专注模式。
 - 只有 adapter 满足性能和可访问性验收，才评估更换编辑器内核。
+- 当前已完成 `EditorDocumentStore` + native text adapter 的输入/保存/selection/
+  scroll/IME 边界；overlay、gutter 和 hover 仍必须先做性能 fixture 再进入 UI。
 
 ### SLS-04：IDE 导航与安全重构
 
@@ -413,4 +446,3 @@ AI 不可以：
 5. 大文本、中文输入法、窄窗口、主题和专注模式通过验收；
 6. 没有任何静默写入正典或跨项目引用；
 7. 是否替换 `textarea` 由性能和可靠性证据决定，而不是由视觉偏好决定。
-

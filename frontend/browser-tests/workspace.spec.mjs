@@ -4,6 +4,7 @@ test("closing both rails gives the editor the workspace width", async ({ page })
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#btn-toggle-right").click();
   await page.locator("#btn-toggle-left").click();
   await page.locator("#btn-toggle-right").click();
   const workspace = await page.locator("#layout").boundingBox();
@@ -16,6 +17,7 @@ test("each desktop rail combination removes only its closed track", async ({ pag
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#btn-toggle-right").click();
 
   const readLayout = () => page.evaluate(() => {
     const layout = document.querySelector("#layout");
@@ -55,6 +57,7 @@ test("focus mode restores the previous desktop rail combination", async ({ page 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
+  await page.locator("#btn-toggle-right").click();
   await page.locator("#btn-toggle-left").click();
   await page.locator("#btn-focus-mode").click();
   await expect(page.locator("#layout")).toHaveClass(/focus-mode/);
@@ -87,6 +90,36 @@ test("saving a chapter title refreshes its navigation label", async ({ page }) =
   await expect(page.locator("#chapter-list li.active")).toContainText("审核：保存后的新标题");
 });
 
+test("chapter context stays collapsed until the author asks for it", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await expect(page.locator("#contract-bar")).toBeHidden();
+  await expect(page.locator("#summary-area")).toBeHidden();
+  await expect(page.locator("#btn-toggle-chapter-context")).toHaveAttribute("aria-expanded", "false");
+
+  await page.locator("#btn-toggle-chapter-context").click();
+  await expect(page.locator("#contract-bar")).toBeVisible();
+  await expect(page.locator("#summary-area")).toBeVisible();
+  await expect(page.locator("#btn-toggle-chapter-context")).toHaveAttribute("aria-expanded", "true");
+
+  await page.locator("#btn-toggle-chapter-context").click();
+  await expect(page.locator("#contract-bar")).toBeHidden();
+  await expect(page.locator("#summary-area")).toBeHidden();
+});
+
+test("Homepage starts as a compact MOC with only the active writing documents", async ({ page }) => {
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  await expect(page.locator(".document-tab:not(.document-tab--new)")).toHaveCount(2);
+  await expect(page.locator("#layout")).toHaveClass(/right-rail-closed/);
+  await expect(page.locator("#workspace-dock")).toHaveClass(/collapsed/);
+
+  await page.locator("#workspace-nav-home").click();
+  await expect(page.locator("#workspace-home-stats")).toBeHidden();
+  await expect(page.locator(".workspace-home-entry")).toHaveCount(3);
+  await expect(page.locator("#workspace-tree-tools")).toBeVisible();
+});
+
 test("story space navigation opens the overview and document surfaces", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/?demo=1");
@@ -98,14 +131,119 @@ test("story space navigation opens the overview and document surfaces", async ({
   await page.locator("#tab-current-chapter").click();
   await expect(page.locator("#workspace-home")).toBeHidden();
   await expect(page.locator("#editor")).toBeVisible();
-  await page.locator("#tab-graph").click();
+  await page.locator("#workspace-nav-graph").click();
+  await expect(page.locator("#tab-graph")).toBeVisible();
   await expect(page.locator("#inspector-graph")).toHaveAttribute("open", "");
+  await page.locator("#workspace-tree-tools [data-workspace-nav='settings']").click();
+  await expect(page.locator("#tab-story-settings")).toBeVisible();
   await page.locator("#tab-story-settings").click();
   await expect(page.locator("#story-settings-view")).toBeVisible();
-  await expect(page.locator("#layout")).toBeHidden();
+  await expect(page.locator("#layout")).toBeVisible();
   await page.locator("#btn-close-story-settings").click();
   await expect(page.locator("#layout")).toBeVisible();
   await expect(page.locator("#workspace-home")).toBeHidden();
+});
+
+test("chapter and canon resources keep independent document refs in one workspace", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+
+  await page.locator("#chapter-list li").nth(1).click();
+  await expect(page.locator(".document-tab[data-document-id='chapter:ch-002']")).toContainText("第二章 回声");
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("第二章 回声");
+  await expect(page.locator("#editor")).toHaveValue("她把那句话写在手心，直到潮气把墨水化开。");
+
+  await page.locator(".document-tab[data-document-id='chapter:ch-001']").click();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("第一章 雨停之前");
+  await expect(page.locator("#editor")).toHaveValue(/雨在凌晨四点停下/);
+
+  await page.locator("#entity-list li").first().click();
+  await expect(page.locator("#layout")).toBeVisible();
+  await expect(page.locator("#story-settings-view")).toBeVisible();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("沈遥");
+  await expect(page.locator(".story-settings-focused")).toHaveCount(1);
+
+  await page.locator("#btn-open-director").click();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("叙事导演");
+  await page.locator("#tab-current-chapter").click();
+  await expect(page.locator("#editor")).toBeVisible();
+  await expect(page.locator("#workspace-tree-tools")).toBeVisible();
+});
+
+test("resource tree opens timeline and research as their own document refs", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+
+  await page.locator("[data-workspace-nav='timeline']").click();
+  await expect(page.locator("#workspace-timeline-view")).toBeVisible();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("时间线");
+
+  await page.locator("[data-workspace-nav='research']").click();
+  await expect(page.locator("#workspace-research-view")).toBeVisible();
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("研究资料");
+  await page.locator("#workspace-research-add").click();
+  await expect(page.locator("#status")).toContainText("研究资料导入暂未配置");
+});
+
+test("chapter document refs restore saved editor position and clean state", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  await expect(page.locator("#editor")).toBeEnabled();
+  const editor = page.locator("#editor");
+  const longText = Array.from({ length: 90 }, (_, index) => `第${index + 1}行：雨后的街道仍然保留着这段叙事。`).join("\n");
+  await editor.fill(longText);
+  await page.locator("#btn-save").click();
+  await expect(page.locator("#save-state")).toHaveText("已保存");
+  const savedScrollTop = await editor.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    return element.scrollTop;
+  });
+  expect(savedScrollTop).toBeGreaterThan(0);
+
+  await page.locator("#chapter-list li").nth(1).click();
+  await page.locator(".document-tab[data-document-id='chapter:ch-001']").click();
+  await expect(editor).toHaveValue(longText);
+  await expect(page.locator(".document-tab[data-document-id='chapter:ch-001'] .document-tab-dirty")).toHaveCount(0);
+  await expect.poll(() => editor.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+});
+
+test("the editor document restores its selection and exposes a writing-first toolbar", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/?demo=1");
+  const editor = page.locator("#editor");
+  await expect(editor).toBeEnabled();
+  await expect(page.locator("#editor-toolbar")).toBeVisible();
+  await expect(page.locator("#editor-toolbar-mode")).toHaveText("Markdown");
+
+  await editor.fill("第一章的本地草稿，返回时仍应保持当前编辑位置。" );
+  const selection = await editor.evaluate((element) => {
+    element.setSelectionRange(5, 10);
+    return { start: element.selectionStart, end: element.selectionEnd };
+  });
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.locator("#chapter-list li").nth(1).click();
+  await expect(editor).toHaveValue("她把那句话写在手心，直到潮气把墨水化开。");
+
+  await page.locator(".document-tab[data-document-id='chapter:ch-001']").click();
+  await expect(editor).toHaveValue("第一章的本地草稿，返回时仍应保持当前编辑位置。" );
+  await expect.poll(() => editor.evaluate((element) => ({ start: element.selectionStart, end: element.selectionEnd }))).toEqual(selection);
+});
+
+test("the writing surface reports explicit StoryLinks without binding plain text", async ({ page }) => {
+  await page.goto("/?demo=1");
+  const editor = page.locator("#editor");
+  await expect(editor).toBeEnabled();
+
+  await editor.fill("[[人物/e-shen|沈遥]] 站在旧码头边。\n普通文本中的顾宁不会被自动绑定。");
+  await expect.poll(() => page.locator("#editor-semantic-status").textContent()).toContain("1 个已确认链接");
+  await page.locator("#editor-semantic-status").click();
+  await expect(page.locator("#editor-semantic-details")).toContainText("1 个显式 StoryLink");
+
+  await editor.fill("[[人物/不存在]]");
+  await expect.poll(() => page.locator("#editor-semantic-status").textContent()).toContain("1 个链接问题");
+  await expect(page.locator("#editor-semantic-details")).toContainText("找不到");
 });
 
 test("core document tabs stay open and the plus action creates a chapter", async ({ page }) => {
@@ -115,7 +253,7 @@ test("core document tabs stay open and the plus action creates a chapter", async
   await expect(page.locator("#tab-current-chapter")).not.toHaveAttribute("data-document-fixed", "true");
   await expect(page.locator("#tab-workspace-home").locator("..").locator(".document-tab-close")).toHaveCount(1);
   await expect(page.locator("#tab-current-chapter").locator("..").locator(".document-tab-close")).toHaveCount(1);
-  await expect(page.locator(".document-tab-close")).toHaveCount(6);
+  await expect(page.locator(".document-tab-close")).toHaveCount(2);
   let promptIndex = 0;
   page.on("dialog", async (dialog) => {
     if (dialog.type() === "prompt") {
@@ -126,23 +264,26 @@ test("core document tabs stay open and the plus action creates a chapter", async
   });
   await page.locator("#tab-new-document").click();
   await expect(page.locator("#chapter-list li")).toHaveCount(3);
-  await expect(page.locator("#tab-current-chapter-label")).toHaveText("第三章 新的开始");
+  await expect(page.locator("#document-tabs [aria-selected='true']")).toContainText("第三章 新的开始");
 });
 
 test("closable workspace tabs behave like editor tabs and keyboard shortcuts cycle them", async ({ page }) => {
   await page.goto("/?demo=1");
-  await page.locator("#tab-graph").click();
+  await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#tab-graph")).toBeVisible();
   await page.locator("[data-close-document='graph']").click();
-  await expect(page.locator("#tab-graph")).toBeHidden();
+  await expect(page.locator("#tab-graph")).toHaveCount(0);
   await expect(page.locator("#editor")).toBeVisible();
 
   await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#tab-graph")).toBeVisible();
+  await page.locator("#workspace-tree-tools [data-workspace-nav='diagnostics']").click();
+  await expect(page.locator("#tab-diagnostics")).toBeVisible();
+  await page.locator("#tab-graph").click();
   await page.keyboard.press("Control+Tab");
   await expect(page.locator("#document-tabs [aria-selected='true']")).toHaveId("tab-diagnostics");
   await page.keyboard.press("Control+W");
-  await expect(page.locator("#tab-diagnostics")).toBeHidden();
+  await expect(page.locator("#tab-diagnostics")).toHaveCount(0);
   await expect(page.locator("#document-tabs [aria-selected='true']")).toHaveId("tab-current-chapter");
 });
 
@@ -175,12 +316,12 @@ test("the story space exposes the 0.2 workspace tree and dock panels", async ({ 
 
 test("graph, diagnostics, and Story Control open as workspace documents", async ({ page }) => {
   await page.goto("/?demo=1");
-  await page.locator("#tab-graph").click();
+  await page.locator("#workspace-nav-graph").click();
   await expect(page.locator("#workspace-graph-view")).toBeVisible();
   await expect(page.locator("#workspace-graph")).toBeVisible();
-  await page.locator("#tab-diagnostics").click();
+  await page.locator("#workspace-tree-tools [data-workspace-nav='diagnostics']").click();
   await expect(page.locator("#workspace-diagnostics-view")).toBeVisible();
-  await page.locator("#tab-control").click();
+  await page.locator("#workspace-nav-control").click();
   await expect(page.locator("#workspace-control-view")).toBeVisible();
 });
 

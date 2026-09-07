@@ -1,8 +1,8 @@
 # StoryIDE 0.2.0 / 0.3.0 发布路线图
 
-- 日期：2026-09-07
-- 状态：提案，作为 Beta candidate 之后的主路线
-- 当前基线：0.1.1 Luna Beta candidate
+- 日期：2026-09-07；基线更新：2026-09-08
+- 状态：0.2.0 本地功能范围已收口；0.3.0 已进入实施
+- 当前基线：0.2.0 Beta candidate worktree（外部发布门槛仍开放）
 - 目标：把 0.2.0 做成可用的故事设定与关系工作台，把 0.3.0 留给编辑器和语义 IDE 大改
 - 相关计划：
   - [`0.2.0 故事设定与关系智能闭环`](./2026-09-07-story-settings-relationship-intelligence-plan.md)
@@ -12,9 +12,30 @@
   - [`用户模式与独立服务端平台路线`](./2026-09-07-user-mode-server-platform-long-term-roadmap.md)
   - [`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
 
+## 0. 基线更新（2026-09-08）
+
+0.2.0 的领域闭环和工作区结构已经成为当前基线：章节、故事设定、图谱、
+诊断、Story Control 和叙事导演都以独立 `DocumentRef` 进入同一个工作区；
+辅助菜单固定在左侧 MOC 资源树，进入设定或导演不会把作者带离标签和正文位置。
+章节正文继续使用 native `textarea`，但已经由 `EditorDocumentStore` 和
+`createTextEditorAdapter` 管理每个文档的草稿、保存状态、selection、scroll 和
+IME 边界。
+
+因此版本边界从“0.3.0 尚未开始”更新为：0.2.0 的发布功能不包含完整语义编辑器，
+但 0.3.0 的协议和适配器工作已经在当前 worktree 启动。第一块实现是
+`story-language-service.js`：消费真实 `/api/state` 的当前项目实体目录，解析
+作者明确写入的 `[[类型/对象]]` 和稳定 ID StoryLink，返回带 revision、canon
+commit 和 input fingerprint 的语义快照；它不把普通同名文本自动升级成正典引用。
+
+0.2.0 的外部 Provider、跨平台包、签名和作者试用仍是发布证据门槛；它们不会被
+误报为 0.3.0 语义能力，也不阻塞本地低干扰解析层继续推进。
+
 ## 1. 版本判断
 
-当前 0.1.1 是 Beta candidate，不是正式可用的 0.2.0。现有代码已经具备章节编辑、正典提案、关系/事实、审查门槛、持久任务、RAG、备份恢复和浏览器验收骨架，但仍存在三个产品级问题：
+原始路线图记录的 0.1.1 是 Beta candidate；截至 2026-09-08，当前工作树已
+完成 0.2.0 的本地功能范围并进入 0.3.0 alpha 实施。现有代码具备章节编辑、
+正典提案、关系/事实、审查门槛、持久任务、RAG、备份恢复、DocumentRef 工作区
+和浏览器验收骨架；跨平台发布、外部 Provider 质量和作者试用仍是开放门槛：
 
 1. 作者创建人物、地点、道具等对象后，不能在其他模块可靠地选择和复用它们。
 2. 故事设定、人物设定、人物关系还没有成为一个完整的一等工作区。
@@ -30,7 +51,7 @@
 
 | 能力 | 0.1.1 Beta candidate | 0.2.0 | 0.3.0 |
 |---|---|---|---|
-| 章节正文编辑 | 现有编辑器 | 保持 textarea/现有编辑器，做稳定性和工作区接入 | 语义编辑器、token、gutter、符号导航 |
+| 章节正文编辑 | 现有编辑器 | native textarea + `EditorDocumentStore`/adapter、稳定性和工作区接入 | 语义解析、token、gutter、符号导航 |
 | Obsidian 式工作区 | 概念/部分已有 | 完成故事资源管理器、侧栏、标签、任务/问题面板 | 与语义编辑器深度联动 |
 | 故事设定 | 零散实体/设置 | 世界设定、人物设定、人物关系正式上线 | 设定对象进入符号索引 |
 | 实体关联 | 部分名称输入/接口 | 全局 `EntityPicker`、稳定 ID、类型过滤、缓存刷新 | 正文中的对象引用和安全重构 |
@@ -263,7 +284,8 @@ GET /api/v1/relations?from_id=&to_id=&types=&revision=
 4. 事实、知识断言、伏笔、证据和提案；
 5. 导入向导和叙事任务输入。
 
-现有 textarea 正文保留，不在 R03 引入语义高亮或编辑器替换。
+现有 textarea 正文保留，不在 R03 引入完整语义高亮或编辑器替换；当前工作树中
+新增的 0.3.0 解析协议不回写正文，也不改变 0.2.0 发布范围。
 
 ### R04 — 确定性关系检查和 AI 分析
 
@@ -299,7 +321,9 @@ AI 后台分析：
 - 右侧上下文栏显示关系证据、当前任务和引用；
 - 底部 Problems/Tasks/Output/Story Control 面板接入真实状态；
 - 空状态、加载状态、错误状态、stale 状态和权限/项目隔离状态；
-- 0.2.0 只做工作区层的 IDE 体验，不做 0.3.0 的正文语义高亮。
+- 0.2.0 只做工作区层的 IDE 体验；完整正文语义高亮仍属于 0.3.0。当前
+  `story-language-service` 的低干扰状态提示属于 0.3.0 alpha 基础设施，不宣称
+  已完成 overlay 或 IDE 导航。
 
 ### R06 — 恢复、迁移、性能和错误闭环
 
@@ -391,7 +415,8 @@ AI 后台分析：
 
 ## 7. 0.3.0 入口条件
 
-0.3.0 不按日历自动开始，必须满足以下 0.2.0 出口：
+0.3.0 不按日历自动发布；本地实施已在满足数据契约和编辑器可靠性出口后开始，
+以下外部证据仍是完整版本验收条件：
 
 1. 所有关联字段已接入稳定 ID 和 EntityPicker；
 2. 实体、关系、证据、revision 和 project_id 的数据契约稳定；
@@ -400,7 +425,23 @@ AI 后台分析：
 5. 0.2.0 的编辑器仍能稳定写作，不能为了试验语义高亮破坏输入/保存；
 6. 已决定 Story Language Service 先走 overlay/editor adapter 还是更换编辑器内核，并有性能基线。
 
-满足后，进入 0.3.0 的 SLS-00 → SLS-06：语义对象、解析器、Symbol Index、Resolver、token、诊断、导航、重构和 AI 候选。
+满足后，进入 0.3.0 的 SLS-00 → SLS-06：语义对象、解析器、Symbol Index、Resolver、token、诊断、导航、重构和 AI 候选。当前已完成的是其中的文档/适配器基线和显式 StoryLink alpha 解析，尚未完成全局索引或安全重构。
+
+## 7.1 0.3.0 当前实施队列
+
+| 包 | 当前状态 | 下一出口 |
+|---|---|---|
+| SLS-00 语义对象与语料审计 | 基线完成 | 冻结 StoryLink 类型前缀、stable ID 表示和中文/同名 fixture |
+| SLS-01 Symbol Model 与解析协议 | **进行中** | 将 `SemanticSnapshot`、reference/token/diagnostic 坐标和 stale 规则固化为共享契约 |
+| SLS-02 Symbol Index 与 Resolver | 待开始 | 由真实后端实体/关系数据构建项目隔离的增量索引和反向引用 |
+| SLS-03 Editor Adapter 与低干扰高亮 | **基础已开始** | 在不破坏 native textarea、撤销、滚动和 IME 的前提下验证 overlay/gutter 原型 |
+| SLS-04 IDE 导航与安全重构 | 待开始 | 跳转、查引用、hover 和 ChangeSet 预览/取消 |
+| SLS-05 诊断、Story Test 与 AI 候选 | 待开始 | 接入 Problems，保持候选、Finding、proposal 和作者确认边界 |
+| SLS-06 全端验收与主题可访问性 | 待开始 | 中文长篇、窄窗口、Light/Dark、专注模式和性能证据 |
+
+本轮已验证的 0.3.0 alpha 出口：36 个 frontend unit tests、21 个 workspace
+browser tests、typecheck、build 和 `git diff --check` 均通过。下一包必须继续
+采用 RED → GREEN，不能以 UI 颜色替代解析契约。
 
 ## 8. 发布策略和回滚
 
