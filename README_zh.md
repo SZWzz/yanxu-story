@@ -18,9 +18,9 @@ AI 在这里是由作者掌舵的协作者。生成内容会先经过校验，�
 
 ## 当前状态
 
-0.1.1 Luna 修复已在 `codex/v0.1.1-ui-interaction-fixes` 分支实施。后端/前端测试、本地 Chrome 浏览器交互验收、Rust 桥接测试、PyInstaller 打包和 NSIS 安装包构建均已通过；安装后 GUI 重启闭环、真实 Provider 写作闭环和独立审查仍明确标为未验证。本分支是候选版本，不是已发布版本。
+当前工作区已进入 0.2.0 Beta 线。故事设定工作台已经支持稳定实体 ID、可搜索的 EntityPicker、类型化关系、章节 POV/参与者引用、确定性检查和可恢复的 AI 审阅任务；AI 结果不会直接写入正典。当前已验证 Python 全套、前端单测/构建、浏览器验收、Rust 测试、macOS arm64 桌面打包，以及 Docker arm64 启动/健康检查；跨平台打包、在线模型质量和外部作者试用仍未验证，因此仍是候选版本，不是已发布版本。
 
-当前 UI 方向是“安静的液态玻璃写作桌面”：半透明材质主要用于导航和功能性表面，正文保持稳定、清晰、易读的内容层。详细状态和设计依据请参阅[实施进度](docs/implementation/v1-progress.md)、[发现记录](findings.md)和 [V1 设计文档](docs/superpowers/specs/)。
+当前 UI 方向是“安静的液态玻璃写作桌面”：半透明材质主要用于导航和功能性表面，正文保持稳定、清晰、易读的内容层。详细状态和设计依据请参阅 [0.2.0 实施进度](docs/implementation/v0.2.0-progress.md)、[发现记录](findings.md) 和 [发布路线图](docs/superpowers/plans/2026-09-07-release-roadmap-0.2.0-0.3.0.md)。
 
 ## 本地运行
 
@@ -59,6 +59,8 @@ docker compose up -d --build
 ```
 
 打开 `http://127.0.0.1:8765`。如需更换端口，可在启动 Compose 前设置 `STORYOS_PORT`。
+镜像默认使用清华 PyPI 镜像安装容器依赖；如需切换，可使用
+`docker compose build --build-arg PIP_INDEX_URL=https://pypi.org/simple`。
 
 ### Lite 演示预览
 
@@ -113,9 +115,11 @@ npm --prefix frontend run typecheck
 npm --prefix frontend run build
 docker compose config --quiet
 cargo fmt --check
+cargo test --manifest-path frontend/src-tauri/Cargo.toml --locked
 ```
 
-Rust 测试和桌面打包依赖本机可用的 Cargo 与 Tauri 依赖。完整的 V1.1 验证记录见 `progress.md`、`findings.md` 和 `task_plan.md`。
+完整的 0.2.0 验证记录（包括桌面端和 Docker smoke）见
+[`docs/implementation/v0.2.0-progress.md`](docs/implementation/v0.2.0-progress.md)。
 
 ## 架构
 

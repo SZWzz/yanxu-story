@@ -40,6 +40,43 @@ def test_setup_is_persisted_and_materializes_initial_canon(tmp_path: Path):
     assert len(graph["edges"]) == 1
 
 
+def test_setup_associations_keep_stable_entity_ids_across_draft_and_completion(tmp_path: Path):
+    session = open_project(tmp_path / "stable-setup", title="Untitled")
+    draft = {
+        "story_profile": {"premise": "A late letter", "pov": "Lin"},
+        "characters": [
+            {"name": "Lin", "role": "protagonist"},
+            {"name": "Gu", "role": "opponent"},
+        ],
+        "relations": [],
+        "world_anchor": {},
+        "first_chapter": {"title": "The Letter", "objective": "find sender"},
+    }
+
+    staged = api_request(session, "PUT", "/api/v1/setup", {"current_step": 2, "draft": draft})
+
+    assert staged.status == 200
+    staged_characters = staged.json["setup"]["draft"]["characters"]
+    ids = {character["name"]: character["entity_id"] for character in staged_characters}
+    assert all(ids.values())
+
+    reloaded = api_request(session, "GET", "/api/v1/setup")
+    reloaded_characters = reloaded.json["setup"]["draft"]["characters"]
+    assert {character["name"]: character["entity_id"] for character in reloaded_characters} == ids
+
+    completed_draft = staged.json["setup"]["draft"]
+    completed_draft["relations"] = [{"from_entity_id": ids["Lin"], "to_entity_id": ids["Gu"], "type": "suspects"}]
+    completed_draft["first_chapter"] = {"title": "The Letter", "objective": "find sender", "pov_entity_id": ids["Lin"]}
+    completed = api_request(session, "PUT", "/api/v1/setup", {"current_step": 4, "status": "completed", "draft": completed_draft})
+
+    assert completed.status == 200
+    saved_relation = completed.json["setup"]["draft"]["relations"][0]
+    assert saved_relation["from_entity_id"] == ids["Lin"]
+    assert saved_relation["to_entity_id"] == ids["Gu"]
+    assert completed.json["setup"]["draft"]["first_chapter"]["pov_entity_id"] == ids["Lin"]
+    assert completed.json["materialized"] == {"characters": 0, "relations": 1}
+
+
 def test_setup_rejects_unknown_template_without_mutating_project(tmp_path: Path):
     session = open_project(tmp_path / "book", title="Original")
 

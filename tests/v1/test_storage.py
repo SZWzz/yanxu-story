@@ -21,7 +21,7 @@ def test_open_project_creates_schema_and_enables_integrity(tmp_path: Path):
         assert connection.execute(
             "SELECT schema_version FROM project_meta WHERE project_id = ?",
             (session.project_id,),
-        ).fetchone()[0] == 1
+            ).fetchone()[0] == 4
     finally:
         connection.close()
 

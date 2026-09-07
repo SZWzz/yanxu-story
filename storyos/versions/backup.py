@@ -33,6 +33,9 @@ class VerificationReport:
     schema_version: int
     chapters: int
     facts: int
+    entities: int
+    relations: int
+    analyses: int
     jobs: int
 
 
@@ -71,7 +74,7 @@ def restore_project_backup(session: ProjectSession, *, artifact_id: str, target_
                WHERE status IN ('queued', 'running', 'leased', 'retryable')""",
             (json.dumps({"code": "recovery_required", "message": "备份恢复后需作者确认，不会自动重试模型请求"}, ensure_ascii=False),),
         )
-    return {"target_name": target_name, "target_path": str(target), "project_id": report.project_id, "schema_version": report.schema_version, "chapters": report.chapters, "facts": report.facts, "jobs": report.jobs, "recovery_jobs": recovery_jobs}
+    return {"target_name": target_name, "target_path": str(target), "project_id": report.project_id, "schema_version": report.schema_version, "chapters": report.chapters, "facts": report.facts, "entities": report.entities, "relations": report.relations, "analyses": report.analyses, "jobs": report.jobs, "recovery_jobs": recovery_jobs}
 
 
 def _digest(path: Path) -> str:
@@ -139,7 +142,7 @@ def restore_backup(artifact: Path | str, new_directory: Path | str) -> Verificat
             connection = session.connect()
             try:
                 row = connection.execute("SELECT project_id, schema_version FROM project_meta LIMIT 1").fetchone()
-                counts = {name: int(connection.execute(f"SELECT COUNT(*) FROM {name} WHERE project_id = ?", (session.project_id,)).fetchone()[0]) for name in ("chapters", "facts", "jobs")}
+                counts = {name: int(connection.execute(f"SELECT COUNT(*) FROM {name} WHERE project_id = ?", (session.project_id,)).fetchone()[0]) for name in ("chapters", "facts", "entities", "relations", "story_analysis_runs", "jobs")}
             finally:
                 connection.close()
         except (sqlite3.DatabaseError, StorageError, OSError) as exc:
@@ -155,7 +158,7 @@ def restore_backup(artifact: Path | str, new_directory: Path | str) -> Verificat
             target.rmdir()
         staging.replace(target)
         published = True
-        return VerificationReport(str(row[0]), int(row[1]), counts["chapters"], counts["facts"], counts["jobs"])
+        return VerificationReport(str(row[0]), int(row[1]), counts["chapters"], counts["facts"], counts["entities"], counts["relations"], counts["story_analysis_runs"], counts["jobs"])
     finally:
         if not published:
             shutil.rmtree(staging, ignore_errors=True)

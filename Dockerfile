@@ -7,6 +7,8 @@ COPY frontend/ ./
 RUN npm run build
 
 FROM python:3.12-slim AS runtime
+ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 STORYOS_PROJECT_ROOT=/data/projects/default
 WORKDIR /app
 RUN addgroup --system storyos && adduser --system --ingroup storyos storyos

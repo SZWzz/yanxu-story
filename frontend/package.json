@@ -1,11 +1,11 @@
 {
   "name": "storyide-workbench",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "node --check build.mjs && node --check app.js && node --check narrative-director.js && node --check workspace-ui.js && node --check editor-session.js && node --check director-workspace.js && node --check playwright.global.mjs && node --check ../scripts/preview.mjs",
+    "typecheck": "node --check build.mjs && node --check app.js && node --check narrative-director.js && node --check workspace-ui.js && node --check editor-session.js && node --check director-workspace.js && node --check entity-picker.js && node --check playwright.global.mjs && node --check ../scripts/preview.mjs",
     "test": "node --test",
     "test:browser": "playwright test",
     "tauri:dev": "tauri dev",

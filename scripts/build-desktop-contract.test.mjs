@@ -17,3 +17,15 @@ test("desktop build scripts fail before copying or bundling after an external co
   assert.match(shell, /run_checked npm --prefix frontend run tauri:build/);
   assert.match(shell, /cmp -s \"\$binary\" \"\$destination\"/);
 });
+
+test("PyInstaller onedir spec keeps the executable separate for COLLECT", async () => {
+  const spec = await readFile(new URL("packaging/storyos-engine.spec", root), "utf8");
+
+  assert.match(spec, /exclude_binaries\s*=\s*True/);
+});
+
+test("macOS bundle identifier does not collide with the .app bundle suffix", async () => {
+  const config = JSON.parse(await readFile(new URL("frontend/src-tauri/tauri.conf.json", root), "utf8"));
+
+  assert.doesNotMatch(config.identifier, /\.app$/);
+});

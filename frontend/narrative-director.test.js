@@ -111,6 +111,20 @@ test("the workspace shell exposes glass surfaces and author-controlled rail togg
   assert.match(app, /workspaceUiState\.focusMode/);
 });
 
+test("the workspace shell follows the story-space design with a resource rail and document tabs", async () => {
+  const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
+  const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
+  const app = await readFile(new URL("./app.js", import.meta.url), "utf8");
+  assert.match(html, /id="workspace-rail"/);
+  assert.match(html, /id="story-space-tree"/);
+  assert.match(html, /id="document-tabs"/);
+  assert.match(html, /id="workspace-home"/);
+  assert.match(css, /\.workspace-rail/);
+  assert.match(css, /#document-tabs/);
+  assert.match(app, /function renderWorkspaceExplorer\(/);
+  assert.match(app, /function setDocumentView\(/);
+});
+
 test("workspace surface state is reversible and focus mode closes both rails", () => {
   let state = createWorkspaceUiState();
   state = toggleWorkspaceSurface(state, "left");

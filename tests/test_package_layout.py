@@ -5,7 +5,7 @@ def test_storyos_is_the_current_engine_package():
     import storyos
     from storyos.storage.db import open_project
 
-    assert storyos.__version__ == "0.1.1"
+    assert storyos.__version__ == "0.2.0"
     assert callable(open_project)
 
 

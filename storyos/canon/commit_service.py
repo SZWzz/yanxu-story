@@ -107,9 +107,25 @@ def _apply_proposal(connection, session: ProjectSession, proposal_id: str, propo
     source = json.loads(source_json or "{}")
     source = {**source, "proposal_id": proposal_id}
     if proposal_type == "fact":
+        subject_entity_id = str(payload.get("subject_entity_id", "")).strip() or None
+        object_entity_id = str(payload.get("object_entity_id", "")).strip() or None
+        if subject_entity_id or object_entity_id:
+            entity_ids = [value for value in (subject_entity_id, object_entity_id) if value]
+            rows = connection.execute(
+                "SELECT id, name FROM entities WHERE project_id = ? AND id IN (%s)" % ",".join("?" for _ in entity_ids),
+                (session.project_id, *entity_ids),
+            ).fetchall()
+            by_id = {row[0]: row[1] for row in rows}
+            if len(by_id) != len(set(entity_ids)):
+                raise CommitError(f"fact_entity_not_found: {proposal_id}")
+            subject = by_id.get(subject_entity_id, str(payload["subject"]).strip())
+            object_value = by_id.get(object_entity_id, str(payload["object"]).strip())
+        else:
+            subject = str(payload["subject"]).strip()
+            object_value = str(payload["object"]).strip()
         connection.execute(
-            "INSERT INTO facts (id, project_id, subject, predicate, object, status, source_json) VALUES (?, ?, ?, ?, ?, 'canon', ?)",
-            (f"fact-{proposal_id}", session.project_id, str(payload["subject"]).strip(), str(payload["predicate"]).strip(), str(payload["object"]).strip(), json_dumps(source)),
+            "INSERT INTO facts (id, project_id, subject_entity_id, subject, predicate, object_entity_id, object, status, source_json) VALUES (?, ?, ?, ?, ?, ?, ?, 'canon', ?)",
+            (f"fact-{proposal_id}", session.project_id, subject_entity_id, subject, str(payload["predicate"]).strip(), object_entity_id, object_value, json_dumps(source)),
         )
         return
     from_entity_id = str(payload.get("from_entity_id", "")).strip()

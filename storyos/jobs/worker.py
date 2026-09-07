@@ -21,6 +21,7 @@ from ..ai.settings import provider_for
 from ..context.embeddings import EmbeddingServiceError, EmbeddingUnavailable
 from ..context.rag import IndexRebuildCanceled, rebuild_embedding_index
 from ..context.settings import provider_for as rag_provider_for
+from ..canon.validation import mark_story_analysis_failed, persist_story_analysis_result
 from ..storage.db import ProjectSession
 from .service import JobError, claim_job, finish_job, get_job, heartbeat, record_event
 
@@ -32,6 +33,7 @@ NARRATIVE_TASKS = {
     "chapter.continuity.audit",
 }
 RAG_TASKS = {"rag.index.rebuild"}
+STORY_ANALYSIS_TASKS = {"story.settings.analyze"}
 
 
 def _narrative_request(task: str, payload: dict) -> ModelRequest:
@@ -47,6 +49,14 @@ def _narrative_request(task: str, payload: dict) -> ModelRequest:
 
 
 def _request_for_job(task: str, payload: dict) -> ModelRequest:
+    if task in STORY_ANALYSIS_TASKS:
+        return ModelRequest(
+            prompt=str(payload["prompt"]),
+            output_mode="json",
+            model=str(payload.get("model", "story-settings")),
+            max_tokens=payload.get("max_tokens"),
+            metadata={"analysis_id": str(payload.get("analysis_id", "")), "input_fingerprint": str(payload.get("input_fingerprint", ""))},
+        )
     return _narrative_request(task, payload) if task in NARRATIVE_TASKS else ModelRequest(**payload)
 
 
@@ -83,6 +93,8 @@ def _finish_model_call(session: ProjectSession, call_id: str, *, status: str, us
 
 
 def _persist_narrative_result(session: ProjectSession, task: str, payload: dict, request: ModelRequest, result: ModelResult, model_call_id: str) -> dict:
+    if task in STORY_ANALYSIS_TASKS:
+        return {"analysis": persist_story_analysis_result(session, str(payload.get("analysis_id", "")), result.output)}
     generation_id = str(payload.get("generation_id", ""))
     if not generation_id:
         raise ValueError("generation_id is required")
@@ -168,6 +180,8 @@ def run_once(session: ProjectSession, *, worker_id: str, provider: Provider) -> 
     try:
         request = _request_for_job(job.task, job.input)
     except (KeyError, TypeError, ValueError) as exc:
+        if job.task in STORY_ANALYSIS_TASKS:
+            mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="invalid_task_input", message=str(exc))
         _finish_job_if_active(session, job.id, lease_token, error={"code": "invalid_task_input", "message": str(exc)}, status="failed")
         return True
     model_call_id = _start_model_call(session, job.id, request, provider)
@@ -178,33 +192,47 @@ def run_once(session: ProjectSession, *, worker_id: str, provider: Provider) -> 
             raise InvalidModelOutput("provider result is invalid")
     except ProviderUnavailable as exc:
         _finish_model_call(session, model_call_id, status="failed", usage=None, duration_ms=int((time.perf_counter() - started) * 1000))
+        if job.task in STORY_ANALYSIS_TASKS:
+            mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="provider_unavailable", message=str(exc))
         _finish_job_if_active(session, job.id, lease_token, error={"code": "provider_unavailable", "message": str(exc)}, status="failed")
     except TimeoutError as exc:
         _finish_model_call(session, model_call_id, status="failed", usage=None, duration_ms=int((time.perf_counter() - started) * 1000))
+        if job.task in STORY_ANALYSIS_TASKS:
+            mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="provider_timeout", message=str(exc) or "provider timed out")
         _finish_job_if_active(session, job.id, lease_token, error={"code": "provider_timeout", "message": str(exc) or "provider timed out"}, status="failed")
     except (InvalidModelOutput, ModelServiceError) as exc:
         _finish_model_call(session, model_call_id, status="failed", usage=None, duration_ms=int((time.perf_counter() - started) * 1000))
+        if job.task in STORY_ANALYSIS_TASKS:
+            mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="invalid_model_output" if isinstance(exc, InvalidModelOutput) else "provider_error", message=str(exc))
         _finish_job_if_active(session, job.id, lease_token, error={"code": "invalid_model_output" if isinstance(exc, InvalidModelOutput) else "provider_error", "message": str(exc)}, status="failed")
     except Exception as exc:  # An interrupted/unknown provider call is never auto-retried.
         _finish_model_call(session, model_call_id, status="outcome_unknown", usage=None, duration_ms=int((time.perf_counter() - started) * 1000))
+        if job.task in STORY_ANALYSIS_TASKS:
+            mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="outcome_unknown", message=str(exc), status="outcome_unknown")
         _finish_job_if_active(session, job.id, lease_token, error={"code": "outcome_unknown", "message": str(exc)}, status="outcome_unknown")
     else:
         duration_ms = int((time.perf_counter() - started) * 1000)
         current = get_job(session, job.id)
         if current is not None and current.status == "canceled":
             _finish_model_call(session, model_call_id, status="canceled", usage=result.usage, duration_ms=duration_ms)
+            if job.task in STORY_ANALYSIS_TASKS:
+                mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="canceled", message="分析任务已取消", status="canceled")
             return True
         try:
-            artifact = _persist_narrative_result(session, job.task, job.input, request, result, model_call_id) if job.task in NARRATIVE_TASKS else None
+            artifact = _persist_narrative_result(session, job.task, job.input, request, result, model_call_id) if job.task in NARRATIVE_TASKS | STORY_ANALYSIS_TASKS else None
         except NarrativeError as exc:
             _finish_model_call(session, model_call_id, status="failed", usage=result.usage, duration_ms=duration_ms)
             code = "generation_stale" if str(exc) == "generation_stale" else "narrative_task_invalid"
             _finish_job_if_active(session, job.id, lease_token, error={"code": code, "message": str(exc)}, status="failed")
         except (InvalidModelOutput, KeyError, TypeError, ValueError) as exc:
             _finish_model_call(session, model_call_id, status="failed", usage=result.usage, duration_ms=duration_ms)
+            if job.task in STORY_ANALYSIS_TASKS:
+                mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="invalid_model_output" if isinstance(exc, InvalidModelOutput) else "invalid_task_input", message=str(exc))
             _finish_job_if_active(session, job.id, lease_token, error={"code": "invalid_model_output" if isinstance(exc, InvalidModelOutput) else "invalid_task_input", "message": str(exc)}, status="failed")
         except Exception as exc:
             _finish_model_call(session, model_call_id, status="outcome_unknown", usage=result.usage, duration_ms=duration_ms)
+            if job.task in STORY_ANALYSIS_TASKS:
+                mark_story_analysis_failed(session, str(job.input.get("analysis_id", "")), code="outcome_unknown", message=str(exc), status="outcome_unknown")
             _finish_job_if_active(session, job.id, lease_token, error={"code": "outcome_unknown", "message": str(exc)}, status="outcome_unknown")
         else:
             _finish_model_call(session, model_call_id, status="succeeded", usage=result.usage, duration_ms=duration_ms)

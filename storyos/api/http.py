@@ -26,13 +26,15 @@ from ..diagnostics.service import DiagnosticError, add_waiver, create_finding, r
 from ..canon.commit_service import AuditStaleError, CommitError, CommitRequest, commit_chapter, record_audit
 from ..canon.proposals import ProposalError, create_proposal, list_proposals, reject_proposal
 from ..canon.graph import query_graph
-from ..canon.manual import ManualCanonError, create_entity, create_fact, create_relation
+from ..canon.catalog import entity_type_catalog, relation_type_catalog
+from ..canon.manual import ManualCanonError, create_entity, create_fact, create_relation, update_entity
 from ..canon.threads import create_thread, list_threads
+from ..canon.validation import enqueue_story_analysis, list_story_analyses, validate_story_settings
 from ..jobs.service import JobError, cancel_job, create_job, get_job, list_events, retry_job
-from ..manuscript.service import ManuscriptError, create_chapter, get_contract, save_chapter, save_contract
+from ..manuscript.service import ManuscriptError, add_chapter_participant, create_chapter, get_contract, list_chapter_participants, save_chapter, save_contract
 from ..projects.text_import import TextImportError, apply_preview, preview_text, record_preview
 from ..projects.setup import get_setup, save_setup
-from ..storage.db import ProjectSession
+from ..storage.db import SCHEMA_VERSION, ProjectSession
 from ..writing.candidates import CandidateError, apply_candidate, create_candidate_batch, list_candidates, reject_candidate
 from ..writing.cards import CardError, draw_card_set, get_card_set, replace_card, set_card_lock
 from ..writing.narrative_apply import NarrativeApplyError, apply_narrative_draft, enqueue_audit_job, enqueue_direction_job, enqueue_draft_job, enqueue_outline_job
@@ -56,7 +58,7 @@ def _chapter(session: ProjectSession, chapter_id: str) -> dict[str, Any] | None:
     connection = session.connect()
     try:
         row = connection.execute(
-            """SELECT c.id, c.title, c.pov, c.status, c.current_revision_id,
+            """SELECT c.id, c.title, c.pov, c.pov_entity_id, c.status, c.current_revision_id,
                       c.current_contract_revision_id, r.body, r.body_sha256, r.created_at,
                       cr.contract_json
                FROM chapters c JOIN chapter_revisions r ON r.id = c.current_revision_id
@@ -79,14 +81,14 @@ def _chapter(session: ProjectSession, chapter_id: str) -> dict[str, Any] | None:
 def _entity_references(session: ProjectSession, entity_id: str, chapter_revision_id: str | None = None) -> dict[str, Any] | None:
     connection = session.connect()
     try:
-        entity = connection.execute("SELECT id, entity_type, name, definition, aliases_json FROM entities WHERE id = ? AND project_id = ?", (entity_id, session.project_id)).fetchone()
+        entity = connection.execute("SELECT id, entity_type, name, definition, aliases_json, profile_json FROM entities WHERE id = ? AND project_id = ?", (entity_id, session.project_id)).fetchone()
         if entity is None:
             return None
         target_chapter_id = None
         if chapter_revision_id:
             revision = connection.execute("SELECT chapter_id FROM chapter_revisions WHERE id = ? AND project_id = ?", (chapter_revision_id, session.project_id)).fetchone()
             if revision is None:
-                return {"entity": {"id": entity[0], "type": entity[1], "name": entity[2], "definition": entity[3], "aliases": json.loads(entity[4])}, "references": [], "knowledge": [], "chapter_revision_id": chapter_revision_id}
+                return {"entity": {"id": entity[0], "type": entity[1], "name": entity[2], "definition": entity[3], "aliases": json.loads(entity[4]), "profile": json.loads(entity[5] or "{}")}, "references": [], "knowledge": [], "chapter_revision_id": chapter_revision_id}
             target_chapter_id = revision[0]
 
         def source_applies(raw: str) -> tuple[bool, dict[str, Any]]:
@@ -106,10 +108,10 @@ def _entity_references(session: ProjectSession, entity_id: str, chapter_revision
 
         name = entity[2]
         references: list[dict[str, Any]] = []
-        for row in connection.execute("SELECT id, subject, predicate, object, valid_from, valid_to, status, source_json FROM facts WHERE project_id = ? AND (subject = ? OR object = ?)", (session.project_id, name, name)).fetchall():
-            applies, source = source_applies(row[7])
+        for row in connection.execute("SELECT id, subject_entity_id, subject, predicate, object_entity_id, object, valid_from, valid_to, status, source_json FROM facts WHERE project_id = ? AND (subject_entity_id = ? OR object_entity_id = ? OR subject = ? OR object = ?)", (session.project_id, entity_id, entity_id, name, name)).fetchall():
+            applies, source = source_applies(row[9])
             if applies:
-                references.append({"kind": "fact", "id": row[0], "label": f"{row[1]} · {row[2]} = {row[3]}", "valid_from": row[4], "valid_to": row[5], "status": row[6], "source": source})
+                references.append({"kind": "fact", "id": row[0], "label": f"{row[2]} · {row[3]} = {row[5]}", "valid_from": row[6], "valid_to": row[7], "status": row[8], "source": source})
         for row in connection.execute("""SELECT r.id, e1.name, e2.name, r.relation_type, r.valid_from, r.valid_to, r.status, r.source_json
           FROM relations r LEFT JOIN entities e1 ON e1.id = r.from_entity_id LEFT JOIN entities e2 ON e2.id = r.to_entity_id
           WHERE r.project_id = ? AND (r.from_entity_id = ? OR r.to_entity_id = ?)""", (session.project_id, entity_id, entity_id)).fetchall():
@@ -124,7 +126,121 @@ def _entity_references(session: ProjectSession, entity_id: str, chapter_revision
         applies, source = source_applies(item.pop("source_json"))
         if applies:
             filtered_knowledge.append({**item, "source": source})
-    return {"entity": {"id": entity[0], "type": entity[1], "name": entity[2], "definition": entity[3], "aliases": json.loads(entity[4])}, "references": references, "knowledge": filtered_knowledge, "chapter_revision_id": chapter_revision_id}
+    return {"entity": {"id": entity[0], "type": entity[1], "name": entity[2], "definition": entity[3], "aliases": json.loads(entity[4]), "profile": json.loads(entity[5] or "{}")}, "references": references, "knowledge": filtered_knowledge, "chapter_revision_id": chapter_revision_id}
+
+
+def _entity_payload(row: Any, *, matched_by: str | None = None) -> dict[str, Any]:
+    try:
+        aliases = json.loads(row[5] or "[]")
+    except (TypeError, json.JSONDecodeError):
+        aliases = []
+    return {
+        "id": row[0],
+        "project_id": row[1],
+        "type": row[2],
+        "name": row[3],
+        "label": row[3],
+        "definition": row[4],
+        "aliases": aliases,
+        "status": row[6] if len(row) > 6 else "active",
+        "visibility": row[7] if len(row) > 7 else "public",
+        "profile": json.loads(row[8] or "{}") if len(row) > 8 else {},
+        "matched_by": matched_by,
+    }
+
+
+def _query_entities(session: ProjectSession, query: dict[str, str]) -> dict[str, Any]:
+    text = str(query.get("query", "")).strip()
+    types = {item.strip() for item in str(query.get("types", "")).split(",") if item.strip()}
+    status = str(query.get("status", "active")).strip() or "active"
+    try:
+        limit = max(1, min(100, int(query.get("limit", "50"))))
+        offset = max(0, int(query.get("cursor", "0") or "0"))
+    except ValueError as exc:
+        raise ValueError("limit and cursor must be integers") from exc
+    clauses = ["project_id = ?"]
+    params: list[Any] = [session.project_id]
+    if types:
+        clauses.append("entity_type IN (%s)" % ",".join("?" for _ in types))
+        params.extend(sorted(types))
+    if status != "all":
+        clauses.append("status = ?")
+        params.append(status)
+    if text:
+        needle = f"%{text}%"
+        clauses.append("(name LIKE ? COLLATE NOCASE OR aliases_json LIKE ? COLLATE NOCASE OR definition LIKE ? COLLATE NOCASE)")
+        params.extend([needle, needle, needle])
+    connection = session.connect()
+    try:
+        rows = connection.execute(
+            "SELECT id, project_id, entity_type, name, definition, aliases_json, status, visibility, profile_json FROM entities WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY name COLLATE NOCASE, id LIMIT ? OFFSET ?",
+            (*params, limit + 1, offset),
+        ).fetchall()
+    finally:
+        connection.close()
+    has_more = len(rows) > limit
+    rows = rows[:limit]
+    entities = []
+    for row in rows:
+        matched_by = None
+        if text:
+            lowered = text.casefold()
+            aliases = json.loads(row[5] or "[]")
+            if lowered in str(row[3]).casefold() or str(row[3]).casefold().startswith(lowered):
+                matched_by = "label"
+            elif any(lowered in str(alias).casefold() for alias in aliases):
+                matched_by = "alias"
+            elif lowered in str(row[4]).casefold():
+                matched_by = "definition"
+        entities.append(_entity_payload(row, matched_by=matched_by))
+    return {"entities": entities, "next_cursor": str(offset + limit) if has_more else None}
+
+
+def _query_relations(session: ProjectSession, query: dict[str, str]) -> dict[str, Any]:
+    types = {item.strip() for item in str(query.get("types", "")).split(",") if item.strip()}
+    clauses = ["r.project_id = ?"]
+    params: list[Any] = [session.project_id]
+    for key, column in (("from_id", "r.from_entity_id"), ("to_id", "r.to_entity_id"), ("revision", "r.revision_id")):
+        value = str(query.get(key, "")).strip()
+        if value:
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    if types:
+        clauses.append("r.relation_type IN (%s)" % ",".join("?" for _ in types))
+        params.extend(sorted(types))
+    connection = session.connect()
+    try:
+        rows = connection.execute(
+            """SELECT r.id, r.project_id, r.from_entity_id, r.to_entity_id, r.relation_type,
+                      r.valid_from, r.valid_to, r.status, r.source_json, r.direction,
+                      r.visibility, r.source_type, r.confidence, r.revision_id,
+                      e1.entity_type, e1.name, e1.aliases_json,
+                      e2.entity_type, e2.name, e2.aliases_json
+               FROM relations r
+               LEFT JOIN entities e1 ON e1.id = r.from_entity_id AND e1.project_id = r.project_id
+               LEFT JOIN entities e2 ON e2.id = r.to_entity_id AND e2.project_id = r.project_id
+               WHERE """ + " AND ".join(clauses) + " ORDER BY r.updated_at DESC, r.id",
+            params,
+        ).fetchall()
+    finally:
+        connection.close()
+    result = []
+    for row in rows:
+        try:
+            source = json.loads(row[8] or "{}")
+        except json.JSONDecodeError:
+            source = {"raw": row[8]}
+        result.append({
+            "id": row[0], "project_id": row[1], "from_entity_id": row[2], "to_entity_id": row[3],
+            "type": row[4], "valid_from": row[5], "valid_to": row[6], "status": row[7],
+            "source": source, "direction": row[9], "visibility": row[10], "source_type": row[11],
+            "confidence": row[12], "revision_id": row[13],
+            "from": {"id": row[2], "type": row[14], "name": row[15], "aliases": json.loads(row[16] or "[]")} if row[2] else None,
+            "to": {"id": row[3], "type": row[17], "name": row[18], "aliases": json.loads(row[19] or "[]")} if row[3] else None,
+        })
+    return {"relations": result}
 
 def api_request(session: ProjectSession, method: str, path: str, payload: dict[str, Any] | None = None) -> ApiResponse:
     """Execute one API operation without starting a server (testable core)."""
@@ -141,7 +257,7 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
             row = connection.execute("SELECT title, head_commit_id FROM project_meta WHERE project_id = ?", (current.project_id,)).fetchone()
         finally:
             connection.close()
-        return ApiResponse(200, {"project_id": current.project_id, "title": row[0] if row else "", "head_commit_id": row[1] if row else None, "workspace_revision": current.workspace_revision, "schema_version": 1})
+        return ApiResponse(200, {"project_id": current.project_id, "title": row[0] if row else "", "head_commit_id": row[1] if row else None, "workspace_revision": current.workspace_revision, "schema_version": SCHEMA_VERSION})
     if path == "/api/v1/setup" and method == "GET":
         try:
             result = get_setup(session)
@@ -184,6 +300,13 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
             {"ok": missing_revisions == 0, "label": "当前修订", "detail": "所有章节均有当前修订" if missing_revisions == 0 else f"{missing_revisions} 个章节缺少当前修订"},
         ]
         return ApiResponse(200, {"ok": all(check["ok"] for check in checks), "chapter_count": chapter_count, "checks": checks})
+    if path == "/api/v1/entity-types" and method == "GET":
+        return ApiResponse(200, {"entity_types": entity_type_catalog(), "relation_types": relation_type_catalog()})
+    if path == "/api/v1/entities" and method == "GET":
+        try:
+            return ApiResponse(200, _query_entities(session, query))
+        except ValueError as exc:
+            return _error(422, "invalid_payload", str(exc))
     if path == "/api/v1/entities" and method == "POST":
         try:
             entity = create_entity(
@@ -192,26 +315,80 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                 entity_type=str(payload.get("type", payload.get("entity_type", "character"))),
                 definition=str(payload.get("definition", "")),
                 aliases=list(payload.get("aliases", [])),
+                profile=payload.get("profile"),
             )
         except (ManualCanonError, TypeError, ValueError) as exc:
             message = str(exc)
             return _error(409 if message == "entity_exists" else 422, "revision_conflict" if message == "entity_exists" else "invalid_payload", message)
         return ApiResponse(201, {"entity": entity})
+    if path.startswith("/api/v1/entities/") and "/references" not in path and method in {"GET", "PATCH"}:
+        entity_id = path[len("/api/v1/entities/"):].rstrip("/")
+        if not entity_id or "/" in entity_id:
+            return _error(404, "not_found", "entity route not found")
+        if method == "GET":
+            connection = session.connect()
+            try:
+                row = connection.execute("SELECT id, project_id, entity_type, name, definition, aliases_json, status, visibility, profile_json FROM entities WHERE id = ? AND project_id = ?", (entity_id, session.project_id)).fetchone()
+            finally:
+                connection.close()
+            if row is None:
+                return _error(404, "not_found", f"entity not found: {entity_id}")
+            return ApiResponse(200, {"entity": _entity_payload(row)})
+        try:
+            entity = update_entity(
+                session,
+                entity_id,
+                name=payload.get("name"),
+                definition=payload.get("definition"),
+                aliases=payload.get("aliases") if "aliases" in payload else None,
+                profile=payload.get("profile") if "profile" in payload else None,
+                status=payload.get("status"),
+            )
+        except ManualCanonError as exc:
+            message = str(exc)
+            code = "not_found" if message == "entity_not_found" else ("revision_conflict" if message == "entity_exists" else "invalid_payload")
+            return _error(404 if code == "not_found" else (409 if code == "revision_conflict" else 422), code, message)
+        return ApiResponse(200, {"entity": entity})
+    if path == "/api/v1/relations" and method == "GET":
+        return ApiResponse(200, _query_relations(session, query))
     if path == "/api/v1/relations" and method == "POST":
         try:
             relation = create_relation(
                 session,
-                from_name=str(payload.get("from", payload.get("from_name", ""))),
-                to_name=str(payload.get("to", payload.get("to_name", ""))),
+                from_name=payload.get("from", payload.get("from_name")),
+                to_name=payload.get("to", payload.get("to_name")),
+                from_entity_id=payload.get("from_entity_id", payload.get("subject_id")),
+                to_entity_id=payload.get("to_entity_id", payload.get("object_id")),
                 relation_type=str(payload.get("type", payload.get("relation_type", ""))),
                 valid_from=payload.get("valid_from"),
                 valid_to=payload.get("valid_to"),
                 source_ref=payload.get("source_ref"),
+                direction=payload.get("direction"),
+                status=str(payload.get("status", "canon")),
+                visibility=str(payload.get("visibility", "public")),
+                source_type=str(payload.get("source_type", "author")),
+                confidence=str(payload.get("confidence", "confirmed")),
             )
         except ManualCanonError as exc:
             message = str(exc)
-            return _error(404 if message == "entity_not_found" else 422, "not_found" if message == "entity_not_found" else "invalid_payload", message)
+            code = "not_found" if message == "entity_not_found" else ("revision_conflict" if message == "ambiguous_entity" else "invalid_payload")
+            return _error(404 if code == "not_found" else (409 if code == "revision_conflict" else 422), code, message)
         return ApiResponse(201, {"relation": relation})
+    if path == "/api/v1/story-settings/validate" and method == "POST":
+        try:
+            result = validate_story_settings(session, relation_ids=payload.get("relation_ids"))
+        except (TypeError, ValueError) as exc:
+            return _error(422, "invalid_payload", str(exc))
+        return ApiResponse(200, result)
+    if path == "/api/v1/story-settings/analyses" and method == "GET":
+        return ApiResponse(200, {"analyses": list_story_analyses(session)})
+    if path == "/api/v1/story-settings/analyses" and method == "POST":
+        try:
+            analysis, job = enqueue_story_analysis(session, idempotency_key=str(payload.get("idempotency_key", "")))
+        except JobError as exc:
+            code = "revision_conflict" if str(exc) == "idempotency_conflict" else "invalid_payload"
+            return _error(409 if code == "revision_conflict" else 422, code, str(exc))
+        return ApiResponse(202, {"analysis": analysis, "job": job})
     if path == "/api/v1/facts" and method == "POST":
         try:
             fact = create_fact(
@@ -219,13 +396,16 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                 subject=str(payload.get("subject", "")),
                 predicate=str(payload.get("predicate", "")),
                 object_value=str(payload.get("object", "")),
+                subject_entity_id=payload.get("subject_id", payload.get("subject_entity_id")),
+                object_entity_id=payload.get("object_id", payload.get("object_entity_id")),
                 valid_from=payload.get("valid_from"),
                 valid_to=payload.get("valid_to"),
                 source_ref=payload.get("source_ref"),
                 status=str(payload.get("status", "proposed")),
             )
         except ManualCanonError as exc:
-            return _error(422, "invalid_payload", str(exc))
+            code = "not_found" if str(exc) == "entity_not_found" else "invalid_payload"
+            return _error(404 if code == "not_found" else 422, code, str(exc))
         return ApiResponse(201, {"fact": fact})
     if path == "/api/v1/settings/model" and method == "GET":
         try:
@@ -343,7 +523,7 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
     if path == "/api/v1/chapters" and method == "GET":
         connection = session.connect()
         try:
-            rows = connection.execute("SELECT id, title, pov, status, current_revision_id, display_order FROM chapters WHERE project_id = ? ORDER BY display_order", (session.project_id,)).fetchall()
+            rows = connection.execute("SELECT id, title, pov, pov_entity_id, status, current_revision_id, display_order FROM chapters WHERE project_id = ? ORDER BY display_order", (session.project_id,)).fetchall()
         finally:
             connection.close()
         return ApiResponse(200, {"chapters": [dict(row) for row in rows]})
@@ -355,10 +535,31 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
         if contract is None and any(key in payload for key in ("objective", "forbidden", "exit_state")):
             contract = {key: str(payload.get(key, "")) for key in ("objective", "forbidden", "exit_state")}
         try:
-            chapter = create_chapter(session, title=title, pov=str(payload.get("pov", "")), body=str(payload.get("body", "")), contract=contract)
+            chapter = create_chapter(session, title=title, pov=str(payload.get("pov", "")), pov_entity_id=payload.get("pov_entity_id"), body=str(payload.get("body", "")), contract=contract)
         except ManuscriptError as exc:
-            return _error(422, "invalid_payload", str(exc))
+            code = "not_found" if str(exc) == "pov_entity_not_found" else "invalid_payload"
+            return _error(404 if code == "not_found" else 422, code, str(exc))
         return ApiResponse(201, {"chapter": chapter})
+    if path.startswith("/api/v1/chapters/") and path.endswith("/participants"):
+        chapter_id = path[len("/api/v1/chapters/"):-len("/participants")].rstrip("/")
+        if method == "GET":
+            return ApiResponse(200, {"participants": list_chapter_participants(session, chapter_id)})
+        if method == "POST":
+            try:
+                participant = add_chapter_participant(
+                    session,
+                    chapter_id,
+                    entity_id=str(payload.get("entity_id", "")),
+                    role=str(payload.get("role", "participant")),
+                    status=str(payload.get("status", "active")),
+                    source_ref=payload.get("source_ref"),
+                )
+            except ManuscriptError as exc:
+                message = str(exc)
+                code = "not_found" if message in {"chapter_not_found", "participant_entity_not_found"} else ("revision_conflict" if message == "participant_exists" else "invalid_payload")
+                return _error(404 if code == "not_found" else (409 if code == "revision_conflict" else 422), code, message)
+            return ApiResponse(201, {"participant": participant})
+        return _error(405, "method_not_allowed", "participants route only supports GET and POST")
     if path == "/api/v1/imports/preview" and method == "POST":
         try:
             if "content_base64" in payload:
@@ -434,6 +635,8 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                 return _error(422, "unsupported_proposal_type", message)
             if message == "input_revision_not_found":
                 return _error(409, "proposal_stale", message)
+            if message == "entity_not_found":
+                return _error(404, "not_found", message)
             return _error(422, "invalid_payload", message)
         return ApiResponse(201, {"proposal": proposal})
     if path.startswith("/api/v1/proposals/") and path.endswith("/reject") and method == "POST":
@@ -563,7 +766,11 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
     if path == "/api/v1/threads" and method == "POST":
         if not isinstance(payload.get("payload"), dict):
             return _error(422, "invalid_payload", "payload is required")
-        return ApiResponse(201, {"thread": create_thread(session, payload["payload"])})
+        try:
+            thread = create_thread(session, payload["payload"])
+        except ValueError as exc:
+            return _error(404 if str(exc) == "thread_entity_not_found" else 422, "not_found" if str(exc) == "thread_entity_not_found" else "invalid_payload", str(exc))
+        return ApiResponse(201, {"thread": thread})
     if path == "/api/v1/narrative/sessions" and method == "POST":
         try:
             generation = create_generation_session(
@@ -823,6 +1030,7 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                     str(payload.get("body", "")),
                     title=payload.get("title"),
                     pov=payload.get("pov"),
+                    pov_entity_id=payload.get("pov_entity_id") if "pov_entity_id" in payload else None,
                     contract=payload.get("contract"),
                     expected_contract_revision_id=payload.get("expected_contract_revision_id"),
                 )
@@ -831,6 +1039,8 @@ def api_request(session: ProjectSession, method: str, path: str, payload: dict[s
                     return _error(409, "revision_conflict", str(exc))
                 if str(exc).startswith("contract_revision_conflict"):
                     return _error(409, "contract_revision_conflict", str(exc))
+                if str(exc) in {"pov_entity_not_found", "pov_entity_invalid_type"}:
+                    return _error(404 if str(exc) == "pov_entity_not_found" else 422, "not_found" if str(exc) == "pov_entity_not_found" else "invalid_payload", str(exc))
                 return _error(422, "invalid_payload", str(exc))
             return ApiResponse(200, {"revision": revision})
     return _error(404, "not_found", "route not found")
