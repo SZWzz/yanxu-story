@@ -50,13 +50,26 @@
   <button id="workspace-scrim" class="workspace-scrim" type="button" tabindex="-1" aria-hidden="true" aria-label="关闭侧栏"></button>
   <aside id="left">
     <div id="workspace-rail" class="workspace-rail" aria-label="故事空间工具栏">
-      <button id="workspace-nav-home" class="workspace-rail-button active" type="button" data-workspace-nav="home" title="故事空间" aria-label="打开故事空间">⌂</button>
-      <button id="workspace-nav-chapters" class="workspace-rail-button" type="button" data-workspace-nav="chapters" title="章节" aria-label="打开章节">≡</button>
-      <button id="workspace-nav-graph" class="workspace-rail-button" type="button" data-workspace-nav="graph" title="故事图谱" aria-label="打开故事图谱">◎</button>
-      <button id="workspace-nav-diagnostics" class="workspace-rail-button" type="button" data-workspace-nav="diagnostics" title="连续性问题" aria-label="打开连续性问题">!</button>
-      <button id="workspace-nav-settings" class="workspace-rail-button" type="button" data-workspace-nav="settings" title="故事设定" aria-label="打开故事设定">◆</button>
+      <button id="workspace-nav-home" class="workspace-rail-button active" type="button" data-workspace-nav="home" data-workspace-pane="overview" title="故事空间" aria-label="打开故事空间"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7"/><path d="M5.5 9.5V21h13V9.5"/><path d="M9.5 21v-6h5v6"/></svg></button>
+      <button id="workspace-nav-chapters" class="workspace-rail-button" type="button" data-workspace-nav="chapters" data-workspace-pane="chapters" title="章节" aria-label="打开章节"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h14"/></svg></button>
+      <button id="workspace-nav-entities" class="workspace-rail-button" type="button" data-workspace-nav="entities" data-workspace-pane="entities" title="人物与世界" aria-label="打开人物与世界"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="3"/><path d="M5 21a7 7 0 0 1 14 0"/></svg></button>
+      <button id="workspace-nav-graph" class="workspace-rail-button" type="button" data-workspace-nav="graph" data-workspace-pane="graph" title="故事图谱" aria-label="打开故事图谱"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="6" cy="6" r="2"/><path d="m7.5 7.5 3 3M17 7l-3 3M17 17l-3-3"/></svg></button>
+      <button id="workspace-nav-diagnostics" class="workspace-rail-button" type="button" data-workspace-nav="diagnostics" data-workspace-pane="tools" title="连续性问题" aria-label="打开连续性问题"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v9"/><circle cx="12" cy="18" r="1"/></svg></button>
+      <button id="workspace-nav-settings" class="workspace-rail-button" type="button" data-workspace-nav="settings" data-workspace-pane="tools" title="辅助工具与故事设定" aria-label="打开辅助工具与故事设定"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19 15.5a2 2 0 0 0 .4 2.2l.1.1-1.8 1.8-.1-.1a2 2 0 0 0-2.2-.4 2 2 0 0 0-1.2 1.8v.1h-2.5v-.1a2 2 0 0 0-1.2-1.8 2 2 0 0 0-2.2.4l-.1.1-1.8-1.8.1-.1a2 2 0 0 0 .4-2.2 2 2 0 0 0-1.8-1.2h-.1v-2.5h.1a2 2 0 0 0 1.8-1.2 2 2 0 0 0-.4-2.2l-.1-.1 1.8-1.8.1.1a2 2 0 0 0 2.2.4 2 2 0 0 0 1.2-1.8V5h2.5v.1a2 2 0 0 0 1.2 1.8 2 2 0 0 0 2.2-.4l.1-.1 1.8 1.8-.1.1a2 2 0 0 0-.4 2.2 2 2 0 0 0 1.8 1.2h.1v2.5h-.1a2 2 0 0 0-1.8 1.3Z"/></svg></button>
+      <button id="workspace-nav-control-rail" class="workspace-rail-button" type="button" data-workspace-nav="control" data-workspace-pane="review" title="审查与版本" aria-label="打开审查与版本"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 2.5 2.5L16 9"/></svg></button>
+      <button id="workspace-nav-research" class="workspace-rail-button" type="button" data-workspace-nav="research" data-workspace-pane="research" title="研究资料" aria-label="打开研究资料"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg></button>
+      <span class="workspace-rail-spacer" aria-hidden="true"></span>
+      <button id="workspace-rail-new-document" class="workspace-rail-button" type="button" title="新建章节" aria-label="新建章节"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button id="workspace-rail-toggle" class="workspace-rail-button" type="button" title="隐藏故事导航" aria-label="隐藏故事导航"><svg class="workspace-rail-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg></button>
     </div>
-    <div class="workspace-sidebar">
+    <div class="workspace-sidebar" data-active-pane="chapters">
+      <div id="workspace-pane-header" class="workspace-pane-header">
+        <div>
+          <span class="workspace-kicker">当前工作区</span>
+          <strong id="workspace-pane-title">章节</strong>
+        </div>
+        <button id="workspace-pane-close" class="workspace-icon-button" type="button" title="收起资源面板" aria-label="收起资源面板">×</button>
+      </div>
       <div class="workspace-sidebar-head">
         <div>
           <span class="workspace-kicker">Story Space</span>
@@ -78,18 +91,18 @@
         <ul id="search-results"></ul>
       </div>
       <nav id="story-space-tree" class="workspace-tree" aria-label="故事资源树">
-        <div id="workspace-tree-entry" class="workspace-tree-group">
+        <div id="workspace-tree-entry" class="workspace-tree-group hidden" data-workspace-pane="overview">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>入口</span><span>⌄</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="home"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">⌂</span><span>故事总览</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="chapters"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◷</span><span>当前进度</span></button>
         </div>
-        <div id="workspace-tree-structure" class="workspace-tree-group">
+        <div id="workspace-tree-structure" class="workspace-tree-group" data-workspace-pane="chapters">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>正文</span><span id="workspace-tree-chapter-count">0</span></button>
           <button class="workspace-tree-node workspace-tree-node--section" type="button" data-workspace-nav="chapters"><span class="workspace-tree-chevron">⌄</span><span class="workspace-tree-icon">▤</span><b>第一卷</b><span id="workspace-tree-chapter-count-label" class="workspace-tree-count">0</span></button>
           <button id="btn-new-chapter" class="workspace-tree-create" type="button">＋ 新建章节</button>
           <ul id="chapter-list"></ul>
         </div>
-        <div class="workspace-tree-group">
+        <div id="workspace-tree-entities" class="workspace-tree-group hidden" data-workspace-pane="entities">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>人物与世界</span><span id="workspace-tree-entity-count">0</span></button>
           <button class="workspace-tree-node workspace-tree-filter" type="button" data-entity-filter="character"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">●</span><span>人物</span><span id="workspace-tree-character-count" class="workspace-tree-count">0</span></button>
           <button class="workspace-tree-node workspace-tree-filter" type="button" data-entity-filter="world"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◇</span><span>世界对象</span><span id="workspace-tree-world-count" class="workspace-tree-count">0</span></button>
@@ -99,27 +112,27 @@
           </div>
           <ul id="entity-list"></ul>
         </div>
-        <div class="workspace-tree-group">
+        <div id="workspace-tree-graph" class="workspace-tree-group hidden" data-workspace-pane="graph">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>剧情结构</span><span>⌄</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="graph"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◎</span><span>故事图谱</span><span id="workspace-tree-relation-count" class="workspace-tree-count">0</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="threads"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◇</span><span>伏笔与证据</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="timeline"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">↕</span><span>时间线</span></button>
         </div>
-        <div id="workspace-tree-tools" class="workspace-tree-group">
+        <div id="workspace-tree-tools" class="workspace-tree-group hidden" data-workspace-pane="tools">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>辅助工具</span><span>⌄</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="settings"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">◈</span><span>故事设定</span></button>
           <button class="workspace-tree-node" type="button" data-workspace-nav="diagnostics"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">!</span><span>问题诊断</span><span id="workspace-tree-tool-problem-count" class="workspace-tree-count">0</span></button>
           <button id="btn-open-director" class="workspace-tree-node" type="button" data-workspace-nav="director"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">✦</span><span>叙事导演</span><span id="workspace-tree-director-state" class="workspace-tree-count">空闲</span></button>
         </div>
-        <div class="workspace-tree-group">
+        <div id="workspace-tree-research" class="workspace-tree-group hidden" data-workspace-pane="research">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>研究资料</span><span>⌄</span></button>
           <button class="workspace-tree-node workspace-tree-node--muted" type="button" data-workspace-nav="research"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">＋</span><span>添加资料</span></button>
         </div>
-        <div id="workspace-tree-review" class="workspace-tree-group">
+        <div id="workspace-tree-review" class="workspace-tree-group hidden" data-workspace-pane="review">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>审查与版本</span><span>⌄</span></button>
           <button id="workspace-nav-control" class="workspace-tree-node" type="button" data-workspace-nav="control"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">▣</span><span>Story Control</span></button>
         </div>
-        <div class="workspace-tree-group">
+        <div id="workspace-tree-system" class="workspace-tree-group hidden" data-workspace-pane="system">
           <button class="workspace-tree-heading workspace-tree-heading-button" type="button" aria-expanded="true"><span>系统</span><span>⌄</span></button>
           <button id="workspace-nav-system-settings" class="workspace-tree-node" type="button"><span class="workspace-tree-chevron">›</span><span class="workspace-tree-icon">⚙</span><span>模型与检索设置</span></button>
         </div>

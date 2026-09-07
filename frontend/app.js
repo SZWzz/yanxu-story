@@ -777,6 +777,8 @@ let narrativeApplyBusy = false;
 let narrativeApplyMessage = "";
 let workspaceUiState = createWorkspaceUiState();
 let workspaceReturnFocus = null;
+let workspacePane = "chapters";
+let workspaceSidebarOpen = true;
 const WORKSPACE_UI_STORAGE_KEY = "storyos:workspace-ui";
 let inspectorSectionState = createInspectorSectionState();
 const INSPECTOR_SECTIONS_STORAGE_KEY = "storyos:inspector-sections";
@@ -802,6 +804,41 @@ const BASE_DOCUMENT_REFS = [
 
 // Homepage 只把 MOC 入口作为初始文档；其余工具在用户打开时才生成 DocumentRef。
 const INITIAL_DOCUMENT_REFS = BASE_DOCUMENT_REFS.filter((ref) => ref.id === "home");
+
+const WORKSPACE_PANES = Object.freeze({
+  overview: "故事空间",
+  chapters: "章节",
+  entities: "人物与世界",
+  graph: "剧情结构",
+  tools: "辅助工具",
+  research: "研究资料",
+  review: "审查与版本",
+  system: "系统",
+});
+
+const WORKSPACE_PANE_BY_NAVIGATION = Object.freeze({
+  home: "overview",
+  chapters: "chapters",
+  entities: "entities",
+  settings: "tools",
+  graph: "graph",
+  diagnostics: "tools",
+  director: "tools",
+  control: "review",
+  threads: "graph",
+  timeline: "graph",
+  research: "research",
+});
+
+const WORKSPACE_PANE_PRIMARY_RAIL = Object.freeze({
+  overview: "workspace-nav-home",
+  chapters: "workspace-nav-chapters",
+  entities: "workspace-nav-entities",
+  graph: "workspace-nav-graph",
+  tools: "workspace-nav-settings",
+  review: "workspace-nav-control-rail",
+  research: "workspace-nav-research",
+});
 
 function mountWorkspaceDocuments() {
   const center = $("#center");
@@ -907,6 +944,38 @@ function renderDocumentTabs() {
   });
 }
 
+function setWorkspacePane(pane, { open = true } = {}) {
+  if (!Object.hasOwn(WORKSPACE_PANES, pane)) return false;
+  workspacePane = pane;
+  if (open) workspaceSidebarOpen = true;
+  const sidebar = $(".workspace-sidebar");
+  const layout = $("#layout");
+  if (sidebar) {
+    sidebar.dataset.activePane = pane;
+    sidebar.setAttribute("aria-label", `${WORKSPACE_PANES[pane]}资源面板`);
+  }
+  $("#workspace-pane-title")?.replaceChildren(document.createTextNode(WORKSPACE_PANES[pane]));
+  $("#workspace-pane-close")?.setAttribute("aria-expanded", String(workspaceSidebarOpen));
+  document.querySelectorAll("#story-space-tree > .workspace-tree-group[data-workspace-pane]").forEach((group) => {
+    const active = group.dataset.workspacePane === pane;
+    group.classList.toggle("hidden", !active);
+    group.setAttribute("aria-hidden", String(!active));
+  });
+  document.querySelectorAll("#workspace-rail [data-workspace-pane]").forEach((button) => {
+    const active = button.id === WORKSPACE_PANE_PRIMARY_RAIL[pane];
+    button.classList.toggle("pane-active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  layout?.classList.toggle("workspace-sidebar-collapsed", !workspaceSidebarOpen);
+  return true;
+}
+
+function closeWorkspacePane() {
+  workspaceSidebarOpen = false;
+  setWorkspacePane(workspacePane, { open: false });
+}
+
 function updateDocumentTabs() {
   const activeRef = documentRefForId(activeDocumentId);
   const chapter = workspaceStateSnapshot?.chapters?.find((item) => item.id === currentChapterId);
@@ -923,8 +992,17 @@ function updateDocumentTabs() {
     thread: "graph",
     graph: "graph",
     diagnostics: "diagnostics",
+    timeline: "graph",
+    research: "research",
+    control: "review",
   }[activeRef?.kind] || "chapters";
-  document.querySelectorAll("[data-workspace-nav]").forEach((item) => item.classList.toggle("active", item.dataset.workspaceNav === activeRail));
+  document.querySelectorAll("#workspace-rail [data-workspace-nav]").forEach((item) => {
+    item.classList.toggle("active", item.dataset.workspaceNav === activeRail);
+  });
+  document.querySelectorAll("#story-space-tree [data-workspace-nav]").forEach((item) => {
+    item.classList.toggle("active", item.dataset.workspaceNav === activeRail);
+  });
+  setWorkspacePane(workspacePane, { open: workspaceSidebarOpen });
 }
 
 function renderEditorToolbar() {
@@ -1361,9 +1439,11 @@ function openDirectorDocument(trigger = $("#btn-open-director")) {
 function openWorkspaceResource(resource) {
   const kind = typeof resource === "string" ? resource : resource?.kind;
   if (kind === "chapter") {
+    setWorkspacePane("chapters");
     return openChapter(resource.chapterId);
   }
   if (kind === "entity") {
+    setWorkspacePane("entities");
     const entity = resource.entity || workspaceStateSnapshot?.entities?.find((item) => item.id === resource.entityId);
     if (!entity) return Promise.resolve(false);
     const ref = ensureWorkspaceDocumentRef({ id: `entity:${entity.id}`, kind: "entity", entityId: entity.id, label: entity.name });
@@ -1374,11 +1454,13 @@ function openWorkspaceResource(resource) {
     });
   }
   if (kind === "control") {
+    setWorkspacePane("review");
     setDocumentView("control");
     setStatus("已打开 Story Control");
     return Promise.resolve(true);
   }
   if (kind === "threads") {
+    setWorkspacePane("graph");
     const ref = ensureWorkspaceDocumentRef({ id: "threads", kind: "thread", label: "伏笔与证据" });
     activateWorkspaceDocument(ref);
     const threads = $("#inspector-threads");
@@ -1388,12 +1470,14 @@ function openWorkspaceResource(resource) {
     return Promise.resolve(true);
   }
   if (kind === "timeline") {
+    setWorkspacePane("graph");
     const ref = ensureWorkspaceDocumentRef({ id: "timeline", kind: "timeline", label: "时间线" });
     activateWorkspaceDocument(ref);
     setStatus("时间线已打开，当前项目还没有可展示的时间线数据");
     return Promise.resolve(true);
   }
   if (kind === "research") {
+    setWorkspacePane("research");
     const ref = ensureWorkspaceDocumentRef({ id: "research", kind: "research", label: "研究资料" });
     activateWorkspaceDocument(ref);
     setStatus("研究资料入口已打开，当前项目还没有导入资料");
@@ -3620,15 +3704,33 @@ $("#document-tabs").addEventListener("click", (event) => {
     openStorySettings(ref.kind === "entity" ? "characters" : "overview", { ref }).catch((error) => setStatus(`故事设定加载失败: ${error.message}`));
   } else activateWorkspaceDocument(ref);
 });
-$("#workspace-project-node").onclick = () => setDocumentView("home");
+$("#workspace-project-node").onclick = () => {
+  setWorkspacePane("overview");
+  setDocumentView("home");
+};
 $("#workspace-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
 $("#tab-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
+$("#workspace-rail-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
+$("#workspace-rail-toggle").onclick = () => $("#btn-toggle-left")?.click();
+$("#workspace-pane-close").onclick = () => {
+  closeWorkspacePane();
+  setStatus("资源面板已收起，可从左侧图标重新打开");
+};
 document.querySelectorAll("[data-workspace-action]").forEach((action) => {
   action.onclick = () => {
     const intent = action.dataset.workspaceAction;
-    if (intent === "chapter") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
-    if (intent === "settings") return setDocumentView("settings");
-    if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
+    if (intent === "chapter") {
+      setWorkspacePane("chapters");
+      return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
+    }
+    if (intent === "settings") {
+      setWorkspacePane("tools");
+      return setDocumentView("settings");
+    }
+    if (intent === "graph") {
+      setWorkspacePane("graph");
+      return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
+    }
   };
 });
 $("#workspace-home-new-chapter").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
@@ -3676,8 +3778,11 @@ $("#workspace-nav-system-settings").onclick = () => openSettings().catch((error)
 document.querySelectorAll("[data-workspace-nav]").forEach((item) => {
   item.onclick = () => {
     const intent = item.dataset.workspaceNav;
+    const pane = item.dataset.workspacePane || WORKSPACE_PANE_BY_NAVIGATION[intent];
+    if (pane) setWorkspacePane(pane);
     if (intent === "home") return setDocumentView("home");
     if (intent === "chapters") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
+    if (intent === "entities") return setDocumentView("settings");
     if (intent === "settings") return setDocumentView("settings");
     if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
     if (intent === "director") return openDirectorDocument(item);
@@ -4967,6 +5072,7 @@ async function restoreBackupProject() {
 }
 
 mountWorkspaceDocuments();
+setWorkspacePane(workspacePane);
 restoreWorkspaceUiState();
 workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
 applyWorkspaceUiState();

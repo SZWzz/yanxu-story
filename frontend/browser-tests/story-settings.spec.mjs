@@ -5,7 +5,7 @@ test("story settings reuses stable entities when creating a relationship", async
   await page.goto("/?demo=1");
   await expect(page.locator("#editor")).toBeEnabled();
 
-  await page.locator("#workspace-tree-tools [data-workspace-nav='settings']").click();
+  await page.locator("#workspace-nav-settings").click();
   await expect(page.locator("#story-settings-view")).toBeVisible();
   await expect(page.locator("#story-settings-entity-count")).toHaveText("5");
   await page.locator('[data-story-tab="relations"]').click();
