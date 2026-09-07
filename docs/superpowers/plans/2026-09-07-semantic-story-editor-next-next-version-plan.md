@@ -1,8 +1,10 @@
-# StoryIDE 下下版本计划：Story Language Service 与语义编辑器
+# StoryIDE 0.3.0 计划：Story Language Service 与语义编辑器
 
 - 日期：2026-09-07
-- 状态：提案，下一重要版本之后的大改进；当前不实施
-- 代号：Semantic Story Editor
+- 状态：0.3.0 详细规划；不在 0.2.0 实施
+- 版本号：0.3.0
+- 版本定位：编辑器和语义能力大改，不是 0.2.0 的小修补
+- 前置路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - 前置计划：[`故事设定与关系智能闭环`](./2026-09-07-story-settings-relationship-intelligence-plan.md)
 - UI 基线：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
 

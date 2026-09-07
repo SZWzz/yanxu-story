@@ -2,7 +2,7 @@
 
 - 日期：2026-09-07
 - 状态：提案，作为下一阶段 UI 重构基线；本版补充 IDE 化工作流
-- 适用版本：StoryIDE Beta candidate → 后续 V1.1/V1.2
+- 适用版本：0.2.0 工作区/故事设定 UI → 0.3.0 语义编辑器大改
 - 参考：用户提供的 Obsidian 工作区截图、现有 `frontend/index.html`、`frontend/styles.css`、`frontend/workspace-ui.js`
 
 ## 1. 设计结论

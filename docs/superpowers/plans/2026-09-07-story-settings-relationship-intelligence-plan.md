@@ -1,8 +1,10 @@
-# StoryIDE 下一重要版本计划：故事设定与关系智能闭环
+# StoryIDE 0.2.0 计划：故事设定与关系智能闭环
 
 - 日期：2026-09-07
-- 状态：提案，下一重要版本试点计划；不代表当前 Beta 已实现
-- 版本号：暂不锁定，建议作为 Beta candidate 之后的独立大功能包
+- 状态：0.2.0 详细实施计划；不代表当前 Beta 已实现
+- 版本号：0.2.0
+- 版本定位：从 Beta candidate 走向可用的单用户、本地优先故事工作台
+- 关联路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - 关联设计：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
 - 关联概念图：[`UI concept gallery`](../../design/ui-concepts/README.md)
 - 下下版本：[`Story Language Service 与语义编辑器`](./2026-09-07-semantic-story-editor-next-next-version-plan.md)
