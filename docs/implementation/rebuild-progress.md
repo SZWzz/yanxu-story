@@ -55,18 +55,27 @@
 - 原生 textarea 继续作为唯一编辑器；语义 gutter、overlay、高亮、hover、跳转定义、查找引用和诊断均为增量层。
 - ChangeSet 重构先生成 preview，应用时校验 revision/fingerprint，并由 `ChapterDocumentAdapter` 生成新章节 revision；取消/过期预览不写文件。
 
+### 0.2.2–0.3.0 前端同步与统一创建入口：完成
+
+- 中央 Story 工作区已接入模型设置/测试、CJK RAG、durable jobs、审计与 finding 豁免、review commit、ZIP 备份恢复、事实/故事线/图谱/搜索入口；操作结果继续以当前项目为边界并保留作者确认门槛。
+- 无项目首屏不再展示 `Untitled Story` 或伪造的故事数量；故事上下文栏只做项目检测、摘要和快捷入口，无项目时保留兜底创建入口。
+- 文件侧栏“新建”已统一为“故事入口”（新建章节、新建项目、新建绘图）和“文档入口”（新建笔记、新建文件夹、从模板新建）；新建项目复用中央项目表单，新建章节在已有项目时定位到章节表单，无项目时先完成项目创建。
+- 前端缓存键与 Service Worker 预缓存键已更新到 `ui=3`，避免独立前端继续命中旧版脚本。
+- 详细方案与验收标准见 [`2026-09-09-frontend-sync-project-entry-spec.md`](../superpowers/specs/2026-09-09-frontend-sync-project-entry-spec.md) 和 [`2026-09-09-frontend-sync-project-entry-plan.md`](../superpowers/plans/2026-09-09-frontend-sync-project-entry-plan.md)。
+
 ## RED → GREEN / 回归记录
 
 | Gate | 命令 | 结果 |
 | --- | --- | --- |
 | Python focused | `python -m pytest -q tests/test_base_contract.py tests/test_chapters.py tests/test_canon_extensions.py tests/test_ai_jobs_rag.py tests/test_review_backup.py tests/test_semantics.py` | 通过 |
-| Python full | `python -m compileall -q backend && python -m pytest -q` | **49 passed**, 16 个 httpx deprecation warnings |
+| Python full | `python -m pytest -q` | **52 passed**, 18 个 httpx deprecation warnings |
 | Frontend install | `npm ci --prefix frontend` | 通过，0 vulnerabilities |
 | Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
 | Frontend unit | `npm --prefix frontend test` | **3 passed** |
 | Frontend build | `npm --prefix frontend run build` | 通过，生成 `frontend/dist/` |
-| Browser | `npm --prefix frontend run test:browser` | **1 passed**，单 worker、临时数据目录、真实 FastAPI |
+| Browser | `npm --prefix frontend run test:browser` | **2 passed**，单 worker、临时数据目录、真实 FastAPI |
 | Compose config | `docker compose config --quiet` | 通过 |
+| Story entry/UI focused | `python -m pytest -q tests/test_project_entry.py tests/test_story_api.py tests/test_story_ui.py` | **14 passed**，11 个既有 httpx deprecation warnings |
 | Brand/i18n | `python -m pytest -q tests/test_021_branding.py tests/test_story_ui.py` | 通过 |
 
 ## 环境阻塞与边界

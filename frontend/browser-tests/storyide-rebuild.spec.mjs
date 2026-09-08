@@ -1,5 +1,22 @@
 import { test, expect } from "@playwright/test";
 
+test("全局新建菜单统一故事入口并复用项目创建工作区", async ({ page }) => {
+  await page.goto("/");
+  const newButton = page.locator("#global-new-button");
+  await expect(newButton).toBeVisible();
+  await newButton.click();
+
+  await expect(page.locator("#story-new-story-actions")).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "新建章节" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "新建项目" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "新建绘图" })).toBeVisible();
+
+  await page.getByRole("menuitem", { name: "新建项目" }).click();
+  await expect(page.locator("#story-project-setup")).toBeVisible();
+  await expect(page.locator("#story-project-setup-id")).toBeVisible();
+  await expect(page.locator("#story-workspace-tools")).toBeHidden();
+});
+
 test("中文章节在当前原生编辑器内完成语义识别与安全重构", async ({ page, request }) => {
   const suffix = `${Date.now()}`;
   const projectId = "default";

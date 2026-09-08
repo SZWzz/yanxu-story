@@ -1610,13 +1610,53 @@
         >
             <header class="flex items-center justify-between gap-3 px-5 py-3 flex-shrink-0" style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
                 <div>
-                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.title')"></div>
-                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyProject.name"></h1>
+                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? t('story.new_project') : t('story.title')"></div>
+                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? t('story.project_entry_title') : storyProject.name"></h1>
                 </div>
-                <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspace()" x-text="t('story.back_to_document')"></button>
+                <div class="flex items-center gap-2">
+                    <button
+                        id="story-workspace-tools"
+                        type="button"
+                        class="rounded px-3 py-2 text-sm"
+                        style="color: var(--accent-primary); border: 1px solid var(--accent-primary);"
+                        x-show="storyProjectReady() && storyWorkspaceView !== 'project-setup'"
+                        x-cloak
+                        @click="openStoryTools('ai')"
+                        x-text="t('story.open_tools')"
+                    ></button>
+                    <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspace()" x-text="t('story.back_to_document')"></button>
+                </div>
             </header>
-            <div class="flex-1 overflow-y-auto custom-scrollbar px-5 py-5">
-                <div class="max-w-5xl mx-auto space-y-5">
+            <div id="story-project-setup" x-show="storyWorkspaceView === 'project-setup'" x-cloak class="flex-1 overflow-y-auto custom-scrollbar px-5 py-5">
+                <div class="max-w-2xl mx-auto py-8">
+                    <div class="mb-6">
+                        <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.project_entry_heading')"></div>
+                        <p class="mt-2 text-sm leading-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>
+                    </div>
+                    <form class="rounded border p-5 space-y-4" style="background: var(--bg-secondary); border-color: var(--border-primary);" @submit.prevent="createStoryProject()">
+                        <div>
+                            <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-id" x-text="t('story.project_id')"></label>
+                            <input id="story-project-setup-id" x-model="storyNewProjectDraft.project_id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_id_hint')" :aria-label="t('story.project_id')">
+                            <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.project_id_help')"></p>
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-name" x-text="t('story.new_project_name')"></label>
+                            <input id="story-project-setup-name" x-model="storyNewProjectDraft.name" required class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_name_hint')" :aria-label="t('story.new_project_name')">
+                        </div>
+                        <div>
+                            <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-description" x-text="t('story.description_optional')"></label>
+                            <textarea id="story-project-setup-description" x-model="storyNewProjectDraft.description" rows="3" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_description_hint')" :aria-label="t('story.description_optional')"></textarea>
+                        </div>
+                        <div x-show="storyError" x-cloak class="text-sm" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>
+                        <div class="flex items-center justify-end gap-2 pt-2">
+                            <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspace()" x-text="t('common.cancel')"></button>
+                            <button type="submit" class="rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" x-text="t('story.create_open_project')"></button>
+                        </div>
+                    </form>
+                </div>
+            </div>
+            <div class="flex-1 overflow-y-auto custom-scrollbar px-5 py-5" x-show="storyWorkspaceView !== 'project-setup'" x-cloak>
+                <div class="max-w-5xl mx-auto space-y-5" x-show="storyWorkspaceView === 'overview'" x-cloak>
                     <div class="flex flex-wrap items-center gap-3 text-sm" style="color: var(--text-secondary);">
                         <span x-text="t('story.settings_count', { count: storyEntities.length })"></span>
                         <span x-text="t('story.chapters_count', { count: storyChapters.length })"></span>
@@ -1639,7 +1679,7 @@
                         </div>
                         <form class="p-4 grid gap-2 sm:grid-cols-[1.2fr_1fr_9rem_auto]" @submit.prevent="createStoryChapter()">
                             <input x-model="storyChapterDraft.note_path" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_path')" :aria-label="t('story.chapter_path')">
-                            <input x-model="storyChapterDraft.title" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_title')" :aria-label="t('story.chapter_title')">
+                            <input id="story-chapter-title" x-model="storyChapterDraft.title" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_title')" :aria-label="t('story.chapter_title')">
                             <select x-model="storyChapterDraft.status" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.chapter_status')">
                                 <option value="planned" x-text="t('story.chapter_status_planned')"></option>
                                 <option value="drafting" x-text="t('story.chapter_status_drafting')"></option>
@@ -1876,6 +1916,217 @@
                         </div>
                     </section>
                 </div>
+
+                <!-- Independent Story tools. These panels expose the 0.2.2–0.3.0
+                     service contracts without moving author-owned content out of
+                     the existing Story workspace. -->
+                <div id="story-tools" class="max-w-5xl mx-auto space-y-5" x-show="storyWorkspaceView === 'tools'" x-cloak>
+                    <header class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.tools')"></div>
+                                <h2 class="mt-1 text-lg font-semibold" style="color: var(--text-primary);" x-text="t('story.tools_description')"></h2>
+                            </div>
+                            <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceView = 'overview'" x-text="t('story.back_to_story')"></button>
+                        </div>
+                        <nav class="mt-4 flex flex-wrap gap-2" role="tablist" :aria-label="t('story.tools')">
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'ai' ? 'font-semibold' : ''" :style="storyToolView === 'ai' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'ai'" @click="storyToolView = 'ai'; loadStoryToolView('ai')" x-text="t('story.tool_ai')"></button>
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'rag' ? 'font-semibold' : ''" :style="storyToolView === 'rag' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'rag'" @click="storyToolView = 'rag'; loadStoryToolView('rag')" x-text="t('story.tool_rag')"></button>
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'jobs' ? 'font-semibold' : ''" :style="storyToolView === 'jobs' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'jobs'" @click="storyToolView = 'jobs'; loadStoryToolView('jobs')" x-text="t('story.tool_jobs')"></button>
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'review' ? 'font-semibold' : ''" :style="storyToolView === 'review' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'review'" @click="storyToolView = 'review'; loadStoryToolView('review')" x-text="t('story.tool_review')"></button>
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'backup' ? 'font-semibold' : ''" :style="storyToolView === 'backup' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'backup'" @click="storyToolView = 'backup'; loadStoryToolView('backup')" x-text="t('story.tool_backup')"></button>
+                            <button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'data' ? 'font-semibold' : ''" :style="storyToolView === 'data' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-secondary); border: 1px solid var(--border-primary);'" :aria-selected="storyToolView === 'data'" @click="storyToolView = 'data'; loadStoryToolView('data')" x-text="t('story.tool_data')"></button>
+                        </nav>
+                    </header>
+
+                    <div x-show="storyError" x-cloak class="rounded px-4 py-3 text-sm" style="background: var(--bg-secondary); color: var(--error, #b91c1c); border: 1px solid var(--error, #b91c1c);" role="alert" x-text="storyError"></div>
+
+                    <section id="story-tool-ai" role="tabpanel" x-show="storyToolView === 'ai'" x-cloak class="space-y-5">
+                        <div class="grid gap-5 lg:grid-cols-2">
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);">
+                                    <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.model_settings')"></h3>
+                                    <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.model_settings_description')"></p>
+                                </div>
+                                <form class="p-4 space-y-3" @submit.prevent="saveStoryModelSettings()">
+                                    <div>
+                                        <label class="block text-sm font-medium mb-1" for="story-model-provider" x-text="t('story.model_provider')"></label>
+                                        <select id="story-model-provider" x-model="storyModelDraft.provider" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                            <option value="offline" x-text="t('story.provider_offline')"></option>
+                                            <option value="fake" x-text="t('story.provider_fake')"></option>
+                                            <option value="openai-compatible" x-text="t('story.provider_openai_compatible')"></option>
+                                        </select>
+                                    </div>
+                                    <div class="grid gap-3 sm:grid-cols-2">
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-model-base-url" x-text="t('story.model_base_url')"></label>
+                                            <input id="story-model-base-url" x-model="storyModelDraft.base_url" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" placeholder="https://…">
+                                        </div>
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-model-name" x-text="t('story.model_name')"></label>
+                                            <input id="story-model-name" x-model="storyModelDraft.model" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" placeholder="model-name">
+                                        </div>
+                                    </div>
+                                    <div class="grid gap-3 sm:grid-cols-2">
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-model-timeout" x-text="t('story.model_timeout')"></label>
+                                            <input id="story-model-timeout" type="number" min="1" max="600" x-model.number="storyModelDraft.timeout_seconds" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                        </div>
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-model-api-key" x-text="t('story.api_key')"></label>
+                                            <input id="story-model-api-key" type="password" autocomplete="new-password" x-model="storyModelDraft.api_key" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="storyModelSettings.has_api_key ? t('story.api_key_set') : t('story.api_key')">
+                                            <label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyModelDraft.clear_api_key"> <span x-text="t('story.clear_api_key')"></span></label>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);">
+                                        <span x-text="t('story.model_status') + ': ' + (storyModelSettings.status || storyModelSettings.provider)"></span>
+                                        <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyModelBusy" x-text="storyModelBusy ? t('common.saving') : t('story.save_model_settings')"></button>
+                                    </div>
+                                </form>
+                            </section>
+
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);">
+                                    <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.test_provider')"></h3>
+                                    <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.test_provider_description')"></p>
+                                </div>
+                                <form class="p-4 space-y-3" @submit.prevent="testStoryProvider()">
+                                    <div class="grid gap-3 sm:grid-cols-2">
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-ai-task" x-text="t('story.test_task')"></label>
+                                            <select id="story-ai-task" x-model="storyModelTestDraft.task" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                                <option value="direction" x-text="t('story.task_direction')"></option>
+                                                <option value="outline" x-text="t('story.task_outline')"></option>
+                                                <option value="draft" x-text="t('story.task_draft')"></option>
+                                                <option value="review" x-text="t('story.task_review')"></option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label class="block text-sm font-medium mb-1" for="story-ai-output-mode" x-text="t('story.test_output_mode')"></label>
+                                            <select id="story-ai-output-mode" x-model="storyModelTestDraft.output_mode" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                                <option value="json">JSON</option>
+                                                <option value="text">Text</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div>
+                                        <label class="block text-sm font-medium mb-1" for="story-ai-prompt" x-text="t('story.test_prompt')"></label>
+                                        <textarea id="story-ai-prompt" x-model="storyModelTestDraft.prompt" rows="5" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.test_prompt_hint')"></textarea>
+                                    </div>
+                                    <div>
+                                        <label class="block text-sm font-medium mb-1" for="story-ai-fake-response" x-text="t('story.fake_response')"></label>
+                                        <textarea id="story-ai-fake-response" x-model="storyModelTestDraft.fake_response" rows="3" class="w-full rounded px-3 py-2 text-sm font-mono resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"></textarea>
+                                    </div>
+                                    <button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyModelBusy" x-text="storyModelBusy ? t('common.loading') : t('story.test_provider')"></button>
+                                    <pre x-show="storyModelTestResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap overflow-auto" style="background: var(--bg-primary); color: var(--text-secondary);" aria-live="polite" x-text="storyModelTestResult ? JSON.stringify(storyModelTestResult, null, 2) : ''"></pre>
+                                </form>
+                            </section>
+                        </div>
+                    </section>
+
+                    <section id="story-tool-rag" role="tabpanel" x-show="storyToolView === 'rag'" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);">
+                            <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.rag_title')"></h3>
+                            <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.rag_description')"></p>
+                        </div>
+                        <form class="p-4 flex flex-col gap-2 sm:flex-row" @submit.prevent="searchStoryRag()">
+                            <input x-model="storyRagQuery" class="flex-1 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.rag_query')" :aria-label="t('story.rag_query')">
+                            <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyRagBusy" x-text="storyRagBusy ? t('common.loading') : t('story.rag_search')"></button>
+                        </form>
+                        <div class="px-4 pb-4 flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);">
+                            <span x-show="storyRagStatus" x-text="t('story.rag_provider_status') + ': ' + storyRagStatus"></span>
+                            <span x-show="storyRagResults.length" x-text="t('story.rag_result_count', { count: storyRagResults.length })"></span>
+                        </div>
+                        <div class="px-4 pb-4 space-y-2">
+                            <template x-if="storyRagQuery && !storyRagBusy && storyRagResults.length === 0">
+                                <p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.rag_no_results')"></p>
+                            </template>
+                            <template x-for="(result, index) in storyRagResults" :key="result.id || result.path || index">
+                                <article class="rounded p-3" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);"><span x-text="result.path || result.source || t('story.rag_source')"></span><span x-show="result.score !== undefined" x-text="result.score"></span></div>
+                                    <p class="mt-2 text-sm whitespace-pre-wrap" style="color: var(--text-secondary);" x-text="result.excerpt || result.text || result.content || ''"></p>
+                                </article>
+                            </template>
+                        </div>
+                    </section>
+
+                    <section id="story-tool-jobs" role="tabpanel" x-show="storyToolView === 'jobs'" x-cloak class="space-y-5">
+                        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.jobs_title')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.jobs_description')"></p></div>
+                                <form class="p-4 space-y-3" @submit.prevent="createStoryJob()">
+                                    <div class="grid gap-3 sm:grid-cols-2">
+                                        <div><label class="block text-sm font-medium mb-1" for="story-job-task" x-text="t('story.job_task')"></label><select id="story-job-task" x-model="storyJobDraft.task" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="story.direction" x-text="t('story.task_direction')"></option><option value="story.outline" x-text="t('story.task_outline')"></option><option value="story.draft" x-text="t('story.task_draft')"></option><option value="story.review" x-text="t('story.task_review')"></option></select></div>
+                                        <div><label class="block text-sm font-medium mb-1" for="story-job-output-mode" x-text="t('story.job_output_mode')"></label><select id="story-job-output-mode" x-model="storyJobDraft.output_mode" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="json">JSON</option><option value="text">Text</option></select></div>
+                                    </div>
+                                    <textarea x-model="storyJobDraft.prompt" rows="7" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.job_prompt')" :aria-label="t('story.job_prompt')"></textarea>
+                                    <input x-model="storyJobDraft.idempotency_key" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.idempotency_key_optional')" :aria-label="t('story.idempotency_key_optional')">
+                                    <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyJobBusyId === 'new'" x-text="storyJobBusyId === 'new' ? t('common.loading') : t('story.create_job')"></button>
+                                </form>
+                            </section>
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.jobs_title')"></h3><button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="loadStoryJobs()" x-text="t('story.refresh_jobs')"></button></div>
+                                <div class="p-4 space-y-2 max-h-[28rem] overflow-y-auto custom-scrollbar">
+                                    <template x-if="storyJobs.length === 0"><p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.job_queue_empty')"></p></template>
+                                    <template x-for="job in storyJobs" :key="job.id">
+                                        <div role="button" tabindex="0" class="w-full rounded p-3 text-left" :class="storySelectedJobId === job.id ? 'ring-1 ring-[var(--accent-primary)]' : ''" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click="selectStoryJob(job)" @keydown.enter="selectStoryJob(job)" @keydown.space.prevent="selectStoryJob(job)">
+                                            <div class="flex items-center justify-between gap-3"><span class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="job.task"></span><span class="shrink-0 text-xs" style="color: var(--text-tertiary);" x-text="storyJobStatusLabel(job.status)"></span></div>
+                                            <div class="mt-1 text-xs truncate" style="color: var(--text-secondary);" x-text="job.id"></div>
+                                            <div class="mt-2 flex flex-wrap gap-2" @click.stop>
+                                                <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'queued'" @click="runStoryJob(job)" x-text="t('story.job_run')"></button>
+                                                <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" x-show="job.status === 'queued' || job.status === 'running'" @click="cancelStoryJob(job)" x-text="t('story.job_cancel')"></button>
+                                                <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'failed' || job.status === 'canceled' || job.status === 'stale'" @click="retryStoryJob(job)" x-text="t('story.job_retry')"></button>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </section>
+                        </div>
+                        <section x-show="storySelectedJob" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                            <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.job_events')"></h3></div>
+                            <div class="p-4 grid gap-5 lg:grid-cols-2">
+                                <div><div class="text-xs mb-2" style="color: var(--text-tertiary);" x-text="storySelectedJob?.id"></div><pre class="rounded p-3 text-xs whitespace-pre-wrap overflow-auto" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="storySelectedJob ? (storyJobResultText(storySelectedJob) || storyJobErrorText(storySelectedJob) || t('story.no_job_result')) : ''"></pre></div>
+                                <div class="space-y-2"><template x-for="event in storyJobEvents" :key="event.seq"><div class="rounded p-2 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary);"><div class="flex justify-between gap-2"><span style="color: var(--text-primary);" x-text="event.event_type"></span><span style="color: var(--text-tertiary);" x-text="event.created_at"></span></div><pre class="mt-1 whitespace-pre-wrap" style="color: var(--text-secondary);" x-text="JSON.stringify(event.payload || {}, null, 2)"></pre></div></template></div>
+                            </div>
+                        </section>
+                    </section>
+
+                    <section id="story-tool-review" role="tabpanel" x-show="storyToolView === 'review'" x-cloak class="space-y-5">
+                        <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.review_title')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.review_description')"></p></div>
+                                <form class="p-4 space-y-3" @submit.prevent="createStoryAudit()">
+                                    <label class="block text-sm font-medium mb-1" for="story-audit-chapter" x-text="t('story.select_chapter')"></label>
+                                    <select id="story-audit-chapter" x-model="storyAuditDraft.chapter_id" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="" x-text="t('story.select_chapter')"></option><template x-for="chapter in storyChapters" :key="'audit-' + chapter.id"><option :value="chapter.id" x-text="chapter.title"></option></template></select>
+                                    <label class="flex items-center gap-2 text-sm" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyAuditDraft.run_rules"><span x-text="t('story.run_rules')"></span></label>
+                                    <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyReviewBusy" x-text="storyReviewBusy ? t('common.loading') : t('story.create_audit')"></button>
+                                </form>
+                                <div class="px-4 pb-4 space-y-2"><template x-if="storyAudits.length === 0"><p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.audit_no_results')"></p></template><template x-for="audit in storyAudits" :key="audit.id"><button type="button" class="w-full rounded p-3 text-left" :class="storyActiveAudit?.id === audit.id ? 'ring-1 ring-[var(--accent-primary)]' : ''" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click="selectStoryAudit(audit)"><div class="flex justify-between gap-3 text-sm"><span style="color: var(--text-primary);" x-text="audit.chapter_id"></span><span class="text-xs" style="color: var(--text-tertiary);" x-text="audit.status"></span></div><div class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="audit.created_at"></div></button></template></div>
+                            </section>
+                            <section x-show="storyActiveAudit" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                                <div class="px-4 py-3 flex justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);"><div><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.audit_findings')"></h3><div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="storyActiveAudit?.chapter_revision_id"></div></div><span class="text-xs" style="color: var(--text-tertiary);" x-text="storyActiveAudit?.status"></span></div>
+                                <div class="p-4 space-y-3"><template x-if="!(storyActiveAudit?.findings || []).length"><p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.audit_no_findings')"></p></template><template x-for="finding in (storyActiveAudit?.findings || [])" :key="finding.id"><div class="rounded p-3" style="background: var(--bg-primary); border: 1px solid var(--border-primary);"><div class="flex items-start justify-between gap-3"><div class="text-sm" style="color: var(--text-primary);" x-text="finding.message"></div><span class="text-xs shrink-0" style="color: var(--text-tertiary);" x-text="finding.severity"></span></div><div class="mt-2 flex flex-wrap gap-2"><button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="storyWaiverDraft.finding_id = finding.id; waiveStoryFinding(finding)" x-show="finding.status === 'active'" x-text="t('story.finding_waive')"></button><span x-show="finding.status !== 'active'" class="text-xs" style="color: var(--text-tertiary);" x-text="finding.status"></span></div></div></template>
+                                    <div x-show="(storyActiveAudit?.findings || []).length" class="pt-2" style="border-top: 1px solid var(--border-primary);"><label class="block text-sm font-medium mb-1" for="story-waiver-reason" x-text="t('story.waiver_reason')"></label><textarea id="story-waiver-reason" x-model="storyWaiverDraft.reason" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.waiver_reason')"></textarea><select x-model="storyWaiverDraft.scope" class="mt-2 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.waiver_scope')"><option value="chapter" x-text="t('story.waiver_scope_chapter')"></option><option value="project" x-text="t('story.waiver_scope_project')"></option></select></div>
+                                </div>
+                            </section>
+                        </div>
+                        <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.review_commit')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.review_commit_description')"></p></div><form class="p-4 space-y-3" @submit.prevent="commitStoryReview()"><input x-model="storyReviewCommitDraft.message" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.review_commit_message')" :aria-label="t('story.review_commit_message')"><div class="space-y-2"><template x-for="proposal in storyProposals" :key="'review-proposal-' + proposal.id"><label class="flex items-start gap-2 rounded p-2 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary);"><input type="checkbox" x-model="storyReviewCommitDraft.selected_proposal_ids" :value="proposal.id"><span style="color: var(--text-secondary);" x-text="proposal.kind + ' · ' + proposal.id"></span></label></template></div><button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyReviewBusy" x-text="storyReviewBusy ? t('common.loading') : t('story.review_commit')"></button><pre x-show="storyReviewCommitResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="storyReviewCommitResult ? JSON.stringify(storyReviewCommitResult, null, 2) : ''"></pre></form></section>
+                    </section>
+
+                    <section id="story-tool-backup" role="tabpanel" x-show="storyToolView === 'backup'" x-cloak class="grid gap-5 lg:grid-cols-2">
+                        <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.backup_title')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.backup_description')"></p></div><form class="p-4 space-y-3" @submit.prevent="createStoryBackup()"><label class="block text-sm font-medium mb-1" for="story-backup-path" x-text="t('story.backup_path')"></label><input id="story-backup-path" x-model="storyBackupDraft.path" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.backup_path_help')"><button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyBackupBusy" x-text="storyBackupBusy ? t('common.loading') : t('story.create_backup')"></button><pre x-show="storyBackupResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="storyBackupResult ? JSON.stringify(storyBackupResult, null, 2) : ''"></pre></form></section>
+                        <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.restore_title')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.restore_description')"></p></div><form class="p-4 space-y-3" @submit.prevent="restoreStoryBackup()"><input x-model="storyRestoreDraft.path" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.restore_path')" :aria-label="t('story.restore_path')"><input x-model="storyRestoreDraft.target_name" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.restore_target')" :aria-label="t('story.restore_target')"><button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyBackupBusy" x-text="t('story.restore_backup')"></button><pre x-show="storyRestoreResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="storyRestoreResult ? JSON.stringify(storyRestoreResult, null, 2) : ''"></pre></form></section>
+                    </section>
+
+                    <section id="story-tool-data" role="tabpanel" x-show="storyToolView === 'data'" x-cloak class="space-y-5">
+                        <div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.data_title')"></h3><p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.data_description')"></p><form class="mt-3 flex gap-2" @submit.prevent="searchStoryData()"><input x-model="storySearchQuery" class="flex-1 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.story_search_placeholder')" :aria-label="t('story.story_search')"><button type="submit" class="rounded px-3 py-2 text-sm" style="background: var(--accent-light); color: var(--accent-primary);" x-text="t('story.story_search')"></button></form><div class="mt-3 space-y-1"><template x-for="(result, index) in storySearchResults" :key="result.id || index"><div class="rounded px-3 py-2 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="JSON.stringify(result)"></div></template><p x-show="storySearchQuery && !storySearchResults.length" x-cloak class="mt-2 text-sm" style="color: var(--text-tertiary);" x-text="t('story.no_story_search_results')"></p></div></div>
+                        <div class="grid gap-5 lg:grid-cols-2">
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.facts')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryFact()"><select x-model="storyDataDraft.subject_entity_id" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.fact_subject')"><option value="" x-text="t('story.fact_subject')"></option><template x-for="entity in storyEntities" :key="'fact-subject-' + entity.id"><option :value="entity.id" x-text="entity.name"></option></template></select><input x-model="storyDataDraft.predicate" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_predicate')"><select x-model="storyDataDraft.object_entity_id" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="" x-text="t('story.fact_object_entity')"></option><template x-for="entity in storyEntities" :key="'fact-object-' + entity.id"><option :value="entity.id" x-text="entity.name"></option></template></select><input x-model="storyDataDraft.object_value" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_object_value')"><textarea x-model="storyDataDraft.notes" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_notes')"></textarea><button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyDataBusy" x-text="t('story.create_fact')"></button></form><div class="px-4 pb-4 space-y-2"><template x-for="fact in storyFacts" :key="fact.id"><div class="rounded p-2 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="fact.predicate + ' · ' + (fact.object_value || fact.object_entity_id || '')"></div></template></div></section>
+                            <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.threads')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryThread()"><input x-model="storyThreadDraft.title" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.thread_title')"><textarea x-model="storyThreadDraft.summary" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.thread_summary')"></textarea><select x-model="storyThreadDraft.status" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="open" x-text="t('story.thread_status_open')"></option><option value="closed" x-text="t('story.thread_status_closed')"></option></select><button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyDataBusy" x-text="t('story.create_thread')"></button></form><div class="px-4 pb-4 space-y-2"><template x-for="thread in storyThreads" :key="thread.id"><div class="rounded p-2" style="background: var(--bg-primary);"><div class="text-sm" style="color: var(--text-primary);" x-text="thread.title"></div><div class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="thread.summary"></div></div></template></div></section>
+                        </div>
+                        <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.story_graph')"></h3></div><div class="p-4 text-sm" style="color: var(--text-secondary);" x-text="t('story.graph_nodes', { count: (storyGraph.nodes || []).length }) + ' · ' + t('story.graph_edges', { count: (storyGraph.edges || []).length })"></div></section>
+                    </section>
+                </div>
             </div>
         </section>
 
@@ -1916,10 +2167,10 @@
             <div class="flex items-center justify-between gap-2 px-3 py-3 flex-shrink-0" style="border-bottom: 1px solid var(--border-primary);">
                 <div class="min-w-0">
                     <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.context')"></div>
-                    <div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyProject.name"></div>
+                    <div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyProjectReady() ? storyProject.name : t('story.project_entry_title')"></div>
                 </div>
                 <div class="flex items-center gap-1">
-                    <button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" @click="openStoryWorkspace()" x-text="t('story.open_workspace')"></button>
+                    <button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" x-cloak x-show="storyProjectReady()" @click="openStoryWorkspace()" x-text="t('story.open_workspace')"></button>
                     <button
                         type="button"
                         class="p-1.5 rounded"
@@ -1937,6 +2188,25 @@
                 <div x-show="storyLoading" class="px-3 py-3 text-sm" style="color: var(--text-secondary);" role="status" x-text="t('story.loading_context')"></div>
                 <div x-show="storyError" x-cloak class="mx-3 mt-3 px-3 py-2 rounded text-sm" style="background: var(--bg-primary); color: var(--error); border: 1px solid var(--error);" role="alert" x-text="storyError"></div>
 
+                <template x-if="!storyProjectReady()">
+                    <section id="story-project-gate" class="story-context-section px-3 py-5" aria-live="polite">
+                        <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.new_project')"></div>
+                        <h2 class="mt-2 text-base font-semibold" style="color: var(--text-primary);" x-text="t('story.project_entry_heading')"></h2>
+                        <p class="mt-2 text-sm leading-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>
+                        <button type="button" class="mt-4 w-full rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>
+                        <template x-if="storyProjects.length">
+                            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border-primary);">
+                                <label class="block text-xs font-semibold mb-2" style="color: var(--text-tertiary);" for="story-project-gate-select" x-text="t('story.open_project')"></label>
+                                <select id="story-project-gate-select" x-model="storyProjectId" @change="openStoryProject($event.target.value)" class="w-full rounded px-2 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                    <option value="" x-text="t('story.choose_project')"></option>
+                                    <template x-for="project in storyProjects" :key="'gate-' + project.id"><option :value="project.id" x-text="project.name + ' · ' + project.id"></option></template>
+                                </select>
+                            </div>
+                        </template>
+                    </section>
+                </template>
+
+                <div x-show="storyProjectReady()" x-cloak>
                 <details class="story-context-section" open>
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.project')"></span>
@@ -1952,18 +2222,25 @@
                         <textarea x-model="storyProjectDraft.description" rows="2" class="w-full rounded px-2 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_description')" :aria-label="t('story.project_description')"></textarea>
                         <button type="submit" class="w-full rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" x-text="t('story.save_project')"></button>
                     </form>
-                    <div class="px-3 pb-3 space-y-2" style="border-top: 1px solid var(--border-primary);">
-                        <div class="pt-3 text-xs font-semibold" style="color: var(--text-secondary);" x-text="t('story.new_project')"></div>
-                        <div class="grid grid-cols-2 gap-2">
-                            <input x-model="storyNewProjectDraft.project_id" class="w-full rounded px-2 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_id')" :aria-label="t('story.project_id')">
-                            <input x-model="storyNewProjectDraft.name" class="w-full rounded px-2 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.new_project_name')" :aria-label="t('story.new_project_name')">
-                        </div>
-                        <input x-model="storyNewProjectDraft.description" class="w-full rounded px-2 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.description_optional')" :aria-label="t('story.description_optional')">
-                        <button type="button" class="w-full rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" @click="createStoryProject()" x-text="t('story.create_open_project')"></button>
-                    </div>
                 </details>
 
-                <details class="story-context-section" open>
+                <section class="story-context-section px-3 py-3" style="border-top: 1px solid var(--border-primary);">
+                    <div class="flex items-center justify-between gap-2">
+                        <div>
+                            <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.tools')"></div>
+                            <div class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.tools_short_description')"></div>
+                        </div>
+                        <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryTools('ai')" x-text="t('story.open_tools')"></button>
+                    </div>
+                    <div class="mt-3 grid grid-cols-2 gap-2">
+                        <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.tool_rag')"></button>
+                        <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('story.tool_jobs')"></button>
+                        <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('review')" x-text="t('story.tool_review')"></button>
+                        <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('backup')" x-text="t('story.tool_backup')"></button>
+                    </div>
+                </section>
+
+                <details class="story-context-section">
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.title')"></span>
                         <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyEntities.length"></span>
@@ -2006,7 +2283,7 @@
                     </div>
                 </details>
 
-                <details class="story-context-section" open>
+                <details class="story-context-section">
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.relationships')"></span>
                         <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyRelationships.length"></span>
@@ -2097,7 +2374,7 @@
                     </div>
                 </details>
 
-                <details class="story-context-section" open>
+                <details class="story-context-section">
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.deterministic_checks')"></span>
                         <span class="text-xs" style="color: var(--text-tertiary);" x-text="(storyDiagnostics || []).length"></span>
@@ -2119,7 +2396,7 @@
                     </div>
                 </details>
 
-                <details class="story-context-section" open>
+                <details class="story-context-section">
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.pending_review')"></span>
                         <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyProposals.length"></span>
@@ -2142,6 +2419,7 @@
                 </details>
 
                 <div class="px-3 py-3 text-xs" style="color: var(--text-tertiary);" x-text="t('story.staged_note')"></div>
+                </div>
             </div>
         </aside>
 
@@ -2431,7 +2709,12 @@
                     <div class="flex-shrink-0 px-2 py-2 border-b flex items-center justify-between" style="border-color: var(--border-primary);">
                         <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('sidebar.files')"></span>
                 <button 
+                    id="global-new-button"
+                    type="button"
                     @click="dropdownTargetFolder = ''; toggleNewDropdown($event)"
+                    :aria-expanded="showNewDropdown.toString()"
+                    aria-haspopup="menu"
+                    :aria-label="t('sidebar.new_button')"
                             class="px-2 py-1 text-xs font-medium text-white rounded focus:outline-none flex items-center gap-1"
                     style="background-color: var(--accent-primary);"
                     onmouseover="this.style.backgroundColor='var(--accent-hover)'"
@@ -2440,7 +2723,7 @@
                             <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path>
                     </svg>
-                            New
+                            <span x-text="t('sidebar.new_button')"></span>
                 </button>
             </div>
             
@@ -3187,7 +3470,7 @@
 
             <!-- Story task dock: review, checks and checkpoint status stay
                  reachable without making the right context rail grow forever. -->
-            <section id="story-task-dock" class="story-task-dock zen-hide" x-cloak :aria-label="t('story.task_dock')">
+            <section id="story-task-dock" class="story-task-dock zen-hide" x-show="storyProjectReady()" x-cloak :aria-label="t('story.task_dock')">
                 <div class="flex items-center gap-2 px-3 py-2">
                     <div class="min-w-0 flex-1">
                         <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.task_dock')"></div>
@@ -3206,7 +3489,7 @@
                     </button>
                 </div>
                 <div x-show="storyTaskDockOpen" x-cloak class="px-3 pb-3 space-y-3" style="border-top: 1px solid var(--border-primary);">
-                    <div class="grid gap-2 sm:grid-cols-3 pt-3">
+                    <div class="grid gap-2 sm:grid-cols-4 pt-3">
                         <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
                             <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.pending_review')"></span>
                             <span style="color: var(--text-secondary);" x-text="storyProposals.length ? t('story.staged_proposals', { count: storyProposals.length }) : t('story.no_staged_proposals')"></span>
@@ -3218,6 +3501,10 @@
                         <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
                             <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.story_control')"></span>
                             <span style="color: var(--text-secondary);" x-text="storyCommits.length ? t('story.checkpoint_count', { count: storyCommits.length }) : t('story.create_checkpoint_short')"></span>
+                        </button>
+                        <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryTools('jobs')">
+                            <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.tool_jobs')"></span>
+                            <span style="color: var(--text-secondary);" x-text="storyJobs.length ? t('story.jobs_count_short', { count: storyJobs.length }) : t('story.open_tools')"></span>
                         </button>
                     </div>
                     <div x-show="storyProposals.length || storyDiagnostics.length" class="text-xs" style="color: var(--text-tertiary);">
@@ -4338,8 +4625,49 @@
         :style="`position: fixed; top: ${dropdownPosition.top}px; left: ${dropdownPosition.left}px; z-index: 1000; background-color: var(--bg-secondary); border: 1px solid var(--border-primary); min-width: 200px;`"
         x-cloak
     >
-        <div class="py-1">
+        <div class="py-1" role="menu" :aria-label="t('sidebar.new_button')">
+            <div id="story-new-story-actions" class="px-2 pb-2 mb-1" style="border-bottom: 1px solid var(--border-primary);">
+                <div class="px-2 pt-1 pb-2 text-[10px] font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.new_story_items')"></div>
+                <button
+                    type="button"
+                    role="menuitem"
+                    @click="openStoryChapterCreator()"
+                    class="w-full px-2 py-2 text-sm text-left flex items-center gap-3 rounded transition-colors"
+                    style="color: var(--text-primary);"
+                    onmouseover="this.style.backgroundColor='var(--bg-hover)'"
+                    onmouseout="this.style.backgroundColor='transparent'"
+                >
+                    <span class="text-lg" aria-hidden="true">📖</span>
+                    <span x-text="t('story.new_chapter')"></span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    @click="openStoryProjectCreator()"
+                    class="w-full px-2 py-2 text-sm text-left flex items-center gap-3 rounded transition-colors"
+                    style="color: var(--text-primary);"
+                    onmouseover="this.style.backgroundColor='var(--bg-hover)'"
+                    onmouseout="this.style.backgroundColor='transparent'"
+                >
+                    <span class="text-lg" aria-hidden="true">🌐</span>
+                    <span x-text="t('story.new_project')"></span>
+                </button>
+                <button
+                    type="button"
+                    role="menuitem"
+                    @click="createNewDrawing()"
+                    class="w-full px-2 py-2 text-sm text-left flex items-center gap-3 rounded transition-colors"
+                    style="color: var(--text-primary);"
+                    onmouseover="this.style.backgroundColor='var(--bg-hover)'"
+                    onmouseout="this.style.backgroundColor='transparent'"
+                >
+                    <span class="text-lg" aria-hidden="true">✏️</span>
+                    <span x-text="t('sidebar.new_drawing')"></span>
+                </button>
+            </div>
+            <div class="px-2 pt-1 pb-1 text-[10px] font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.new_document_items')"></div>
             <button 
+                role="menuitem"
                 @click="createNote()"
                 class="w-full px-4 py-2.5 text-sm text-left flex items-center gap-3 transition-colors"
                 style="color: var(--text-primary);"
@@ -4350,6 +4678,7 @@
                 <span x-text="t('sidebar.new_note')"></span>
             </button>
             <button 
+                role="menuitem"
                 @click="createFolder()"
                 class="w-full px-4 py-2.5 text-sm text-left flex items-center gap-3 transition-colors"
                 style="color: var(--text-primary);"
@@ -4360,6 +4689,7 @@
                 <span x-text="t('sidebar.new_folder')"></span>
             </button>
             <button 
+                role="menuitem"
                 @click.stop="openTemplateModal()"
                 class="w-full px-4 py-2.5 text-sm text-left flex items-center gap-3 transition-colors"
                 style="color: var(--text-primary);"
@@ -4368,16 +4698,6 @@
             >
                 <span class="text-lg">📄</span>
                 <span x-text="t('sidebar.new_from_template')"></span>
-            </button>
-            <button 
-                @click="createNewDrawing()"
-                class="w-full px-4 py-2.5 text-sm text-left flex items-center gap-3 transition-colors"
-                style="color: var(--text-primary);"
-                onmouseover="this.style.backgroundColor='var(--bg-hover)'"
-                onmouseout="this.style.backgroundColor='transparent'"
-            >
-                <span class="text-lg">✏️</span>
-                <span x-text="t('sidebar.new_drawing')"></span>
             </button>
         </div>
     </div>
@@ -4936,7 +5256,7 @@
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=3"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

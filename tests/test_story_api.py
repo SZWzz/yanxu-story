@@ -206,7 +206,9 @@ def test_story_api_can_create_and_open_a_project(monkeypatch, tmp_path):
     )
     assert created.status_code == 200
     assert created.json()["id"] == "alpha"
-    assert {project["id"] for project in client.get("/api/story/projects").json()["projects"]} == {"default", "alpha"}
+    # Project discovery is now read-only: creating alpha must not manufacture
+    # the legacy default placeholder as a second visible project.
+    assert {project["id"] for project in client.get("/api/story/projects").json()["projects"]} == {"alpha"}
 
     luna = client.post(
         "/api/story/entities?project_id=alpha",

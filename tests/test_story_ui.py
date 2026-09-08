@@ -18,7 +18,7 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert ':aria-label="t(\'story.workspace_aria\')"' in index
     assert '@click="openStoryWorkspace()"' in index
     assert ':aria-label="t(\'story.open_project\')"' in index
-    assert '@click="createStoryProject()"' in index
+    assert '@click="openStoryProjectCreator()"' in index
     assert '@click="diffStoryCommit(commit)"' in index
     assert "t('story.compare_checkpoint')" in index
     assert 'x-model="storyEntityQuery"' in index
@@ -56,6 +56,57 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert "syncCurrentStoryChapter" in app
     assert 'id="story-chapters"' in index
     assert 'x-for="chapter in storyChapters"' in index
+
+
+def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="story-project-gate"' in index
+    assert 'openStoryProjectCreator()' in index
+    assert 'storyProjectReady()' in index
+    assert 'x-show="storyProjectReady()" @click="openStoryWorkspace()"' in index
+    assert 'storyWorkspaceView' in index
+    assert 'id="story-workspace-tools"' in index
+    assert 'storyProjectReady() && storyWorkspaceView !== \'project-setup\'' in index
+    assert 'id="story-new-story-actions"' in index
+    assert '@click="openStoryChapterCreator()"' in index
+    assert '@click="openStoryProjectCreator()"' in index
+    assert '@click="createNewDrawing()"' in index
+    assert "openStoryChapterCreator" in app
+    assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
+    assert 'dropdownHeight = 330' in app
+    assert '/static/app.js?v=__APP_VERSION__&ui=3' in index
+    for path in (
+        "model-settings",
+        "ai/test",
+        "rag/search",
+        "jobs",
+        "audits",
+        "findings/",
+        "review/commit",
+        "backups",
+        "backups/restore",
+        "facts",
+        "threads",
+        "graph",
+        "search",
+    ):
+        assert path in app
+    for method in (
+        "loadStoryTools",
+        "saveStoryModelSettings",
+        "testStoryProvider",
+        "searchStoryRag",
+        "createStoryJob",
+        "runStoryJob",
+        "createStoryAudit",
+        "waiveStoryFinding",
+        "commitStoryReview",
+        "createStoryBackup",
+        "restoreStoryBackup",
+    ):
+        assert method in app
 
 
 def test_simplified_chinese_covers_story_surfaces_and_runtime_fallback():
