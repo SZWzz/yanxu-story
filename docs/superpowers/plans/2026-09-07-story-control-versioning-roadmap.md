@@ -5,7 +5,7 @@
 - 版本定位：面向故事事实、正文、AI 结果和正典的语义版本控制
 - 总路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - AI 路线：[`AI 叙事协作与 Agent 编排路线`](./2026-09-07-ai-narrative-collaboration-roadmap.md)
-- UI 基线：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
+- UI 基线：[`StoryIDE 重建项目规划`](../../PROJECT_PLAN.md)；按 现有工作区与左右折叠栏决策执行
 
 ## 1. 结论
 

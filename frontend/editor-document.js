@@ -22,7 +22,9 @@ export function createEditorDocument({
   sourceRevision = null,
   viewState = {},
 } = {}) {
-  if (!documentRefId || !chapterId) throw new Error("EditorDocument requires a documentRefId and chapterId");
+  if (!documentRefId || !chapterId) {
+    throw new Error("EditorDocument requires a documentRefId and chapterId");
+  }
   const initial = clone(snapshot);
   return {
     documentRefId: String(documentRefId),
@@ -93,10 +95,10 @@ export function beginEditorDocumentSave(documentState) {
 }
 
 export function completeEditorDocumentSave(documentState, request, sourceRevision = documentState.sourceRevision) {
-  // A save result is only authoritative for the exact draft it captured.
+  // A save result is authoritative only for the exact draft it captured.
   if (
-    request?.documentRefId !== documentState.documentRefId ||
-    request?.editVersion !== documentState.editVersion
+    request?.documentRefId !== documentState.documentRefId
+    || request?.editVersion !== documentState.editVersion
   ) {
     return documentState;
   }
@@ -179,10 +181,7 @@ export function createEditorDocumentStore() {
   };
 }
 
-/**
- * Small DOM adapter used by the current shell. It keeps DOM details out of
- * navigation and persistence code, while leaving room for a richer adapter.
- */
+/** DOM adapter for the current textarea editor; persistence stays in app.js. */
 export function createTextEditorAdapter(element, handlers = {}) {
   if (!element) throw new Error("Text editor element is required");
   let suppress = false;
