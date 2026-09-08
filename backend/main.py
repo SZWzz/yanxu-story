@@ -878,7 +878,19 @@ async def get_config():
 @api_router.get("/story/projects", tags=["Story"])
 async def list_story_projects():
     try:
-        return {"projects": get_story_store().list_projects()}
+        catalog = get_story_store()
+        projects = catalog.list_projects(ensure_default=False)
+        visible = []
+        for project in projects:
+            is_legacy_placeholder = (
+                project["id"] == _story_project_id
+                and project.get("name") == "Untitled Story"
+                and not str(project.get("description") or "").strip()
+                and not catalog.project_has_story_data(project["id"])
+            )
+            if not is_legacy_placeholder:
+                visible.append(project)
+        return {"projects": visible}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -990,6 +1002,18 @@ async def create_story_audit(data: dict, project_id: str | None = None):
             run_rules=bool(data.get("run_rules", True)),
             report=data.get("report"),
         )
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/audits", tags=["Story"])
+async def list_story_audits(
+    chapter_id: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {"audits": get_story_review(project_id).list_audits(chapter_id=chapter_id, limit=limit)}
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -3349,7 +3373,7 @@ def _warmup_note_index() -> None:
 def _recover_story_jobs() -> None:
     """Mark abandoned leases unknown before the first request after restart."""
     try:
-        projects = get_story_store().list_projects()
+        projects = get_story_store().list_projects(ensure_default=False)
         for project in projects:
             try:
                 recovered = get_story_jobs(project["id"]).recover_expired()

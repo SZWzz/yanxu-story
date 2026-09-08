@@ -61,7 +61,7 @@ const LOCAL_SETTINGS = {
     sidebarPanelCollapsed: { key: 'sidebarPanelCollapsed', type: 'boolean', default: false },
     storyContextOpen: { key: 'storyContextOpen', type: 'boolean', default: false },
     storyTaskDockOpen: { key: 'storyTaskDockOpen', type: 'boolean', default: false },
-    storyProjectId: { key: 'storyProjectId', type: 'string', default: 'default' },
+    storyProjectId: { key: 'storyProjectId', type: 'string', default: '' },
     autoFillNoteTitle: { key: 'autoFillNoteTitle', type: 'boolean', default: false },
     // Landmark-anchored editor/preview scroll sync. Off by default: percentage sync
     // is cheaper and adequate for plain prose, while anchoring earns its cost on
@@ -452,11 +452,53 @@ function noteApp() {
         storyWorkspaceOpen: false,
         storyLoading: false,
         storyError: '',
-        storyProjectId: 'default',
-        storyProject: { id: 'default', name: 'Untitled Story', description: '' },
+        // A story project is deliberately empty until the author creates or
+        // selects one. The legacy `default` id remains an API compatibility
+        // value, not a visible first-run project.
+        storyProjectId: '',
+        storyProject: { id: '', name: '', description: '' },
         storyProjectDraft: { name: '', description: '' },
         storyProjects: [],
         storyNewProjectDraft: { project_id: '', name: '', description: '' },
+        storyWorkspaceView: 'overview',
+        storyPendingCreateAction: '',
+        storyToolView: 'ai',
+        storyModelSettings: { provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
+        storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 },
+        storyModelTestDraft: { task: 'direction', prompt: '', output_mode: 'json', fake_response: '{"status":"preview"}' },
+        storyModelTestResult: null,
+        storyModelBusy: false,
+        storyRagQuery: '',
+        storyRagResults: [],
+        storyRagStatus: '',
+        storyRagBusy: false,
+        storyJobs: [],
+        storyJobsFilter: '',
+        storySelectedJobId: '',
+        storySelectedJob: null,
+        storyJobEvents: [],
+        storyJobDraft: { task: 'story.direction', prompt: '', output_mode: 'json', idempotency_key: '' },
+        storyJobBusyId: '',
+        storyAudits: [],
+        storyActiveAudit: null,
+        storyAuditDraft: { chapter_id: '', chapter_revision_id: '', run_rules: true },
+        storyWaiverDraft: { finding_id: '', reason: '', scope: 'chapter' },
+        storyReviewCommitDraft: { message: '', idempotency_key: '', selected_proposal_ids: [] },
+        storyReviewCommitResult: null,
+        storyReviewBusy: false,
+        storyBackupDraft: { path: '' },
+        storyBackupResult: null,
+        storyRestoreDraft: { path: '', target_name: '' },
+        storyRestoreResult: null,
+        storyBackupBusy: false,
+        storyFacts: [],
+        storyThreads: [],
+        storyGraph: { nodes: [], edges: [] },
+        storySearchQuery: '',
+        storySearchResults: [],
+        storyDataDraft: { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' },
+        storyThreadDraft: { title: '', summary: '', status: 'open' },
+        storyDataBusy: false,
         storyChapters: [],
         storyCurrentChapterId: '',
         storyChapterDraft: { note_path: '', title: '', status: 'planned' },
@@ -789,11 +831,10 @@ function noteApp() {
             
             await this.loadConfig();
             this.loadLocalSettings();
-            if (!localStorage.getItem('storyProjectId') && this.storyDefaultProjectId) {
-                this.storyProjectId = this.storyDefaultProjectId;
-            }
             await this.loadStoryProjects();
-            await this.loadStoryState();
+            if (this.storyProjectReady()) {
+                await this.loadStoryState();
+            }
             await this.loadThemes();
             await this.initTheme();
             await this.loadAvailableLocales();
@@ -1138,6 +1179,66 @@ function noteApp() {
             return this.t(`story.${key}`, params);
         },
 
+        storyProjectReady() {
+            return Boolean(
+                this.storyProjectId
+                && this.storyProject
+                && this.storyProject.id === this.storyProjectId
+                && this.storyProjects.some(project => project.id === this.storyProjectId)
+            );
+        },
+
+        resetStoryProjectState() {
+            this.storyProjectId = '';
+            this.storyProject = { id: '', name: '', description: '' };
+            this.storyProjectDraft = { name: '', description: '' };
+            this.storyCurrentChapterId = '';
+            this.storySelectedEntityId = '';
+            this.storyChapters = [];
+            this.storyEntities = [];
+            this.storyRelationships = [];
+            this.storyRelationTypes = [];
+            this.storyProposals = [];
+            this.storyDiagnostics = [];
+            this.storyCommits = [];
+            this.storyCommitDiff = null;
+            this.storySemanticAnalysis = null;
+            this.storySemanticError = '';
+            this.storySemanticFoundReferences = [];
+            this.storyModelSettings = { provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' };
+            this.storyModelDraft = { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 };
+            this.storyModelTestResult = null;
+            this.storyRagQuery = '';
+            this.storyRagResults = [];
+            this.storyRagStatus = '';
+            this.storyJobs = [];
+            this.storySelectedJobId = '';
+            this.storySelectedJob = null;
+            this.storyJobEvents = [];
+            this.storyAudits = [];
+            this.storyActiveAudit = null;
+            this.storyReviewCommitResult = null;
+            this.storyBackupResult = null;
+            this.storyRestoreResult = null;
+            this.storyFacts = [];
+            this.storyThreads = [];
+            this.storyGraph = { nodes: [], edges: [] };
+            this.storySearchResults = [];
+        },
+
+        clearCurrentDocumentForStoryProject() {
+            this.currentNote = '';
+            this.currentNoteName = '';
+            this.noteContent = '';
+            this.currentMedia = '';
+            this.storyCurrentChapterId = '';
+            this.storySemanticAnalysis = null;
+            if (window.location.pathname !== '/') {
+                window.history.replaceState({ homepageFolder: '' }, '', '/');
+            }
+            document.title = this.appName;
+        },
+
         storyKindLabel(kind) {
             const value = this.storyLabel(`kind_${kind}`);
             return value === `story.kind_${kind}` ? kind : value;
@@ -1223,6 +1324,9 @@ function noteApp() {
         async storyRequest(path, options = {}) {
             const [resource, query = ''] = path.split('?');
             const projectScoped = resource !== 'projects';
+            if (projectScoped && !this.storyProjectId) {
+                throw new Error(this.storyLabel('project_required'));
+            }
             const projectQuery = projectScoped && this.storyProjectId
                 ? `${query ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`
                 : '';
@@ -1251,10 +1355,22 @@ function noteApp() {
             try {
                 const result = await this.storyRequest('projects');
                 this.storyProjects = result?.projects || [];
-                if (!this.storyProjects.some(project => project.id === this.storyProjectId)) {
-                    this.storyProjectId = this.storyProjects[0]?.id || this.storyDefaultProjectId || 'default';
-                    localStorage.setItem('storyProjectId', this.storyProjectId);
+                const storedProjectId = localStorage.getItem('storyProjectId') || '';
+                const selected = this.storyProjects.find(project => project.id === storedProjectId)
+                    || this.storyProjects[0]
+                    || null;
+                if (!selected) {
+                    this.resetStoryProjectState();
+                    localStorage.removeItem('storyProjectId');
+                    return;
                 }
+                this.storyProjectId = selected.id;
+                this.storyProject = selected;
+                this.storyProjectDraft = {
+                    name: selected.name || '',
+                    description: selected.description || ''
+                };
+                localStorage.setItem('storyProjectId', selected.id);
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_load_projects');
                 console.error('Failed to load story projects:', error);
@@ -1262,6 +1378,10 @@ function noteApp() {
         },
 
         async loadStoryState(notify = false) {
+            if (!this.storyProjectReady()) {
+                this.resetStoryProjectState();
+                return;
+            }
             this.storyLoading = true;
             this.storyError = '';
             try {
@@ -1298,18 +1418,41 @@ function noteApp() {
         },
 
         async openStoryProject(projectId) {
-            if (!projectId || projectId === this.storyProjectId) return;
+            if (!projectId) return;
+            if (projectId === this.storyProjectId && this.storyProjectReady()) return;
+            const pendingAction = this.storyPendingCreateAction;
             this.storyProjectId = projectId;
             localStorage.setItem('storyProjectId', projectId);
+            const selected = this.storyProjects.find(project => project.id === projectId);
+            if (selected) this.storyProject = selected;
             this.storySelectedEntityId = '';
             this.storyCurrentChapterId = '';
             this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
             this.storySemanticAnalysis = null;
             this.storySemanticError = '';
             this.storySemanticFoundReferences = [];
+            this.storyModelTestResult = null;
+            this.storyRagResults = [];
+            this.storyJobs = [];
+            this.storySelectedJobId = '';
+            this.storySelectedJob = null;
+            this.storyJobEvents = [];
+            this.storyAudits = [];
+            this.storyActiveAudit = null;
+            this.storyReviewCommitResult = null;
+            this.storyBackupResult = null;
+            this.storyRestoreResult = null;
+            this.storyFacts = [];
+            this.storyThreads = [];
+            this.storyGraph = { nodes: [], edges: [] };
+            this.storySearchResults = [];
             this.cancelEditingStoryRelationship();
+            this.clearCurrentDocumentForStoryProject();
             await this.loadStoryState(true);
             await this.loadNotes({ silent: true });
+            this.storyWorkspaceView = 'overview';
+            this.storyPendingCreateAction = '';
+            if (pendingAction === 'chapter') this.focusStoryChapterCreator();
         },
 
         async createStoryProject() {
@@ -1319,6 +1462,7 @@ function noteApp() {
                 return;
             }
             try {
+                const pendingAction = this.storyPendingCreateAction;
                 const project = await this.storyRequest('projects', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -1331,10 +1475,16 @@ function noteApp() {
                     .sort((a, b) => a.name.localeCompare(b.name));
                 this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
                 this.storyProjectId = project.id;
+                this.storyProject = project;
                 localStorage.setItem('storyProjectId', project.id);
+                this.clearCurrentDocumentForStoryProject();
                 await this.loadStoryState();
+                await this.loadNotes({ silent: true });
+                this.storyWorkspaceView = 'overview';
+                this.storyPendingCreateAction = '';
                 this.storyError = '';
                 this.toast(this.storyLabel('project_created'), { type: 'success' });
+                if (pendingAction === 'chapter') this.focusStoryChapterCreator();
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_create_project');
                 this.toast(this.storyError, { type: 'error' });
@@ -1354,8 +1504,39 @@ function noteApp() {
             localStorage.setItem('storyContextOpen', 'false');
         },
 
+        openStoryProjectCreator(pendingAction = '') {
+            this.closeDropdown();
+            this.storyPendingCreateAction = pendingAction;
+            this.storyWorkspaceView = 'project-setup';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+        },
+
+        focusStoryChapterCreator() {
+            this.storyWorkspaceView = 'overview';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+            this.$nextTick(() => {
+                const section = document.getElementById('story-chapters');
+                if (section) section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                const title = document.getElementById('story-chapter-title');
+                if (title) title.focus();
+            });
+        },
+
+        openStoryChapterCreator() {
+            this.closeDropdown();
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator('chapter');
+                return;
+            }
+            this.storyPendingCreateAction = '';
+            this.focusStoryChapterCreator();
+        },
+
         storyTaskDockCount() {
-            return this.storyProposals.length + this.storyDiagnostics.length;
+            const activeJobs = this.storyJobs.filter(job => ['queued', 'running', 'failed', 'outcome_unknown'].includes(job.status)).length;
+            return this.storyProposals.length + this.storyDiagnostics.length + activeJobs;
         },
 
         toggleStoryTaskDock() {
@@ -1368,12 +1549,505 @@ function noteApp() {
         },
 
         openStoryWorkspace() {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.storyWorkspaceView = 'overview';
             this.storyWorkspaceOpen = true;
             this.storyContextOpen = true;
         },
 
         closeStoryWorkspace() {
             this.storyWorkspaceOpen = false;
+            this.storyWorkspaceView = this.storyProjectReady() ? 'overview' : 'project-setup';
+            this.storyPendingCreateAction = '';
+        },
+
+        async openStoryTools(view = 'ai') {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.storyToolView = view;
+            this.storyWorkspaceView = 'tools';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+            await this.loadStoryToolView(view);
+        },
+
+        async loadStoryToolView(view = this.storyToolView) {
+            if (!this.storyProjectReady()) return;
+            try {
+                if (view === 'ai') await this.loadStoryModelSettings();
+                if (view === 'rag') return;
+                if (view === 'jobs') await this.loadStoryJobs();
+                if (view === 'review') await this.loadStoryAudits();
+                if (view === 'data') await this.loadStoryData();
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_tools');
+            }
+        },
+
+        // Keep a single entry point for callers that want to open or refresh
+        // the independent Story tool surface without knowing its tab names.
+        async loadStoryTools(view = this.storyToolView) {
+            return this.loadStoryToolView(view);
+        },
+
+        async loadStoryModelSettings() {
+            const result = await this.storyRequest('model-settings');
+            this.storyModelSettings = result || this.storyModelSettings;
+            this.storyModelDraft = {
+                provider: result?.provider || 'offline',
+                base_url: result?.base_url || '',
+                model: result?.model || '',
+                api_key: '',
+                clear_api_key: false,
+                timeout_seconds: result?.timeout_seconds || 30
+            };
+        },
+
+        async saveStoryModelSettings() {
+            if (this.storyModelBusy) return;
+            this.storyModelBusy = true;
+            try {
+                const draft = this.storyModelDraft;
+                const payload = {
+                    provider: draft.provider,
+                    base_url: draft.base_url.trim(),
+                    model: draft.model.trim(),
+                    timeout_seconds: Number(draft.timeout_seconds) || 30,
+                    clear_api_key: Boolean(draft.clear_api_key)
+                };
+                if (draft.api_key.trim()) payload.api_key = draft.api_key.trim();
+                const result = await this.storyRequest('model-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify(payload)
+                });
+                this.storyModelSettings = result;
+                this.storyModelDraft.api_key = '';
+                this.storyModelDraft.clear_api_key = false;
+                this.storyError = '';
+                this.toast(this.storyLabel('model_settings_saved'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_save_model_settings');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyModelBusy = false;
+            }
+        },
+
+        async testStoryProvider() {
+            if (this.storyModelBusy) return;
+            const draft = this.storyModelTestDraft;
+            if (!draft.prompt.trim()) {
+                this.storyError = this.storyLabel('ai_prompt_required');
+                return;
+            }
+            this.storyModelBusy = true;
+            this.storyModelTestResult = null;
+            try {
+                this.storyModelTestResult = await this.storyRequest('ai/test', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        task: draft.task,
+                        prompt: draft.prompt.trim(),
+                        output_mode: draft.output_mode,
+                        model: this.storyModelDraft.model.trim(),
+                        input_fingerprint: `ui-test-${Date.now()}`,
+                        fake_response: draft.fake_response
+                    })
+                });
+                this.storyError = '';
+            } catch (error) {
+                this.storyModelTestResult = { status: 'failed', code: 'request_failed', message: error.message };
+                this.storyError = error.message || this.storyLabel('error_test_provider');
+            } finally {
+                this.storyModelBusy = false;
+            }
+        },
+
+        async searchStoryRag() {
+            const query = this.storyRagQuery.trim();
+            if (!query || this.storyRagBusy) return;
+            this.storyRagBusy = true;
+            try {
+                const result = await this.storyRequest(`rag/search?q=${encodeURIComponent(query)}&limit=20`);
+                this.storyRagResults = result?.results || [];
+                this.storyRagStatus = result?.provider_status || 'offline';
+                this.storyError = '';
+            } catch (error) {
+                this.storyRagResults = [];
+                this.storyRagStatus = '';
+                this.storyError = error.message || this.storyLabel('error_rag_search');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyRagBusy = false;
+            }
+        },
+
+        storyJobStatusLabel(status) {
+            const value = this.storyLabel(`job_status_${status}`);
+            return value === `story.job_status_${status}` ? status : value;
+        },
+
+        storyJobResultText(job) {
+            if (!job?.result) return '';
+            try { return JSON.stringify(job.result, null, 2); } catch (_) { return String(job.result); }
+        },
+
+        storyJobErrorText(job) {
+            if (!job?.error) return '';
+            return job.error.message || job.error.code || String(job.error);
+        },
+
+        async loadStoryJobs() {
+            const result = await this.storyRequest('jobs?limit=50');
+            this.storyJobs = result?.jobs || [];
+            if (this.storySelectedJobId && !this.storyJobs.some(job => job.id === this.storySelectedJobId)) {
+                this.storySelectedJobId = '';
+                this.storySelectedJob = null;
+                this.storyJobEvents = [];
+            }
+        },
+
+        async createStoryJob() {
+            const draft = this.storyJobDraft;
+            if (!draft.prompt.trim()) {
+                this.storyError = this.storyLabel('ai_prompt_required');
+                return;
+            }
+            this.storyJobBusyId = 'new';
+            try {
+                const chapter = this.storyCurrentChapter();
+                const idempotencyKey = draft.idempotency_key.trim() || `${draft.task}:${Date.now()}`;
+                const job = await this.storyRequest('jobs', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        task: draft.task,
+                        input: { prompt: draft.prompt.trim(), output_mode: draft.output_mode },
+                        idempotency_key: idempotencyKey,
+                        input_fingerprint: `ui-job-${Date.now()}`,
+                        chapter_id: chapter?.id,
+                        chapter_revision_id: chapter?.current_revision_id,
+                        story_commit_id: this.storyCommits[0]?.id
+                    })
+                });
+                this.storyJobDraft.idempotency_key = idempotencyKey;
+                this.storyJobDraft.prompt = '';
+                await this.loadStoryJobs();
+                await this.selectStoryJob(job);
+                this.storyError = '';
+                this.toast(this.storyLabel('job_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async selectStoryJob(job) {
+            if (!job?.id) return;
+            this.storySelectedJobId = job.id;
+            try {
+                const [detail, events] = await Promise.all([
+                    this.storyRequest(`jobs/${encodeURIComponent(job.id)}`),
+                    this.storyRequest(`jobs/${encodeURIComponent(job.id)}/events`)
+                ]);
+                this.storySelectedJob = detail;
+                this.storyJobEvents = events?.events || [];
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_job');
+            }
+        },
+
+        async runStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId) return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/run`, {
+                    method: 'POST',
+                    body: JSON.stringify({ worker_id: 'storyide-ui' })
+                });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_run_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async cancelStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId) return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST', body: JSON.stringify({}) });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_cancel_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async retryStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId || job.status === 'outcome_unknown') return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/retry`, {
+                    method: 'POST',
+                    body: JSON.stringify({ idempotency_key: `${job.task}:retry:${Date.now()}` })
+                });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_retry_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async loadStoryAudits() {
+            const result = await this.storyRequest('audits?limit=50');
+            this.storyAudits = result?.audits || [];
+            if (this.storyActiveAudit?.id) {
+                await this.selectStoryAudit(this.storyActiveAudit);
+            }
+        },
+
+        async selectStoryAudit(audit) {
+            if (!audit?.id) return;
+            try {
+                const result = await this.storyRequest(`audits/${encodeURIComponent(audit.id)}`);
+                this.storyActiveAudit = result;
+                this.storyAuditDraft = {
+                    chapter_id: result.chapter_id || '',
+                    chapter_revision_id: result.chapter_revision_id || '',
+                    run_rules: true
+                };
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_audit');
+            }
+        },
+
+        async createStoryAudit() {
+            const chapter = this.storyChapters.find(item => item.id === this.storyAuditDraft.chapter_id)
+                || this.storyCurrentChapter()
+                || this.storyChapters[0];
+            if (!chapter) {
+                this.storyError = this.storyLabel('chapter_required_for_audit');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                const result = await this.storyRequest('audits', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        chapter_id: chapter.id,
+                        chapter_revision_id: chapter.current_revision_id,
+                        run_rules: Boolean(this.storyAuditDraft.run_rules)
+                    })
+                });
+                this.storyActiveAudit = result;
+                this.storyAudits = [result, ...this.storyAudits.filter(item => item.id !== result.id)];
+                this.storyAuditDraft.chapter_id = chapter.id;
+                this.storyAuditDraft.chapter_revision_id = chapter.current_revision_id;
+                this.storyWaiverDraft = { finding_id: '', reason: '', scope: 'chapter' };
+                this.storyError = '';
+                this.toast(this.storyLabel('audit_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_audit');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async waiveStoryFinding(finding) {
+            const reason = this.storyWaiverDraft.reason.trim();
+            if (!finding?.id || !reason) {
+                this.storyError = this.storyLabel('waiver_reason_required');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                await this.storyRequest(`findings/${encodeURIComponent(finding.id)}/waive`, {
+                    method: 'POST',
+                    body: JSON.stringify({ reason, scope: this.storyWaiverDraft.scope })
+                });
+                await this.selectStoryAudit(this.storyActiveAudit);
+                this.storyWaiverDraft = { finding_id: '', reason: '', scope: 'chapter' };
+                this.storyError = '';
+                this.toast(this.storyLabel('finding_waived'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_waive_finding');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async commitStoryReview() {
+            const audit = this.storyActiveAudit;
+            const draft = this.storyReviewCommitDraft;
+            if (!audit?.id || !draft.message.trim()) {
+                this.storyError = this.storyLabel('review_commit_required');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                const idempotencyKey = draft.idempotency_key.trim() || `review:${audit.id}:${Date.now()}`;
+                const result = await this.storyRequest('review/commit', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        audit_id: audit.id,
+                        message: draft.message.trim(),
+                        idempotency_key: idempotencyKey,
+                        selected_proposal_ids: draft.selected_proposal_ids || [],
+                        author: 'author'
+                    })
+                });
+                this.storyReviewCommitResult = result;
+                this.storyReviewCommitDraft = { message: '', idempotency_key: idempotencyKey, selected_proposal_ids: [] };
+                await this.loadStoryState();
+                await this.loadStoryAudits();
+                this.storyError = '';
+                this.toast(this.storyLabel('review_commit_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_review_commit');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async createStoryBackup() {
+            if (this.storyBackupBusy) return;
+            this.storyBackupBusy = true;
+            try {
+                this.storyBackupResult = await this.storyRequest('backups', {
+                    method: 'POST',
+                    body: JSON.stringify({ path: this.storyBackupDraft.path.trim() })
+                });
+                this.storyError = '';
+                this.toast(this.storyLabel('backup_created'), { type: 'success' });
+            } catch (error) {
+                this.storyBackupResult = null;
+                this.storyError = error.message || this.storyLabel('error_create_backup');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyBackupBusy = false;
+            }
+        },
+
+        async restoreStoryBackup() {
+            const draft = this.storyRestoreDraft;
+            if (!draft.path.trim() || !draft.target_name.trim()) {
+                this.storyError = this.storyLabel('restore_fields_required');
+                return;
+            }
+            if (this.storyBackupBusy) return;
+            this.storyBackupBusy = true;
+            try {
+                this.storyRestoreResult = await this.storyRequest('backups/restore', {
+                    method: 'POST',
+                    body: JSON.stringify({ path: draft.path.trim(), target_name: draft.target_name.trim() })
+                });
+                this.storyError = '';
+                this.toast(this.storyLabel('backup_restored'), { type: 'success' });
+            } catch (error) {
+                this.storyRestoreResult = null;
+                this.storyError = error.message || this.storyLabel('error_restore_backup');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyBackupBusy = false;
+            }
+        },
+
+        async loadStoryData() {
+            const [facts, threads, graph] = await Promise.all([
+                this.storyRequest('facts'),
+                this.storyRequest('threads'),
+                this.storyRequest('graph')
+            ]);
+            this.storyFacts = facts?.facts || [];
+            this.storyThreads = threads?.threads || [];
+            this.storyGraph = graph || { nodes: [], edges: [] };
+        },
+
+        async createStoryFact() {
+            const draft = this.storyDataDraft;
+            if (!draft.subject_entity_id || !draft.predicate.trim() || (!draft.object_entity_id && !draft.object_value.trim())) {
+                this.storyError = this.storyLabel('fact_fields_required');
+                return;
+            }
+            this.storyDataBusy = true;
+            try {
+                const fact = await this.storyRequest('facts', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        subject_entity_id: draft.subject_entity_id,
+                        predicate: draft.predicate.trim(),
+                        object_entity_id: draft.object_entity_id || null,
+                        object_value: draft.object_value.trim() || null,
+                        notes: draft.notes.trim()
+                    })
+                });
+                this.storyFacts = [...this.storyFacts, fact];
+                this.storyDataDraft = { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' };
+                this.storyError = '';
+                this.toast(this.storyLabel('fact_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_fact');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDataBusy = false;
+            }
+        },
+
+        async createStoryThread() {
+            const draft = this.storyThreadDraft;
+            if (!draft.title.trim()) {
+                this.storyError = this.storyLabel('thread_title_required');
+                return;
+            }
+            this.storyDataBusy = true;
+            try {
+                const thread = await this.storyRequest('threads', {
+                    method: 'POST',
+                    body: JSON.stringify({ title: draft.title.trim(), summary: draft.summary.trim(), status: draft.status })
+                });
+                this.storyThreads = [...this.storyThreads, thread];
+                this.storyThreadDraft = { title: '', summary: '', status: 'open' };
+                this.storyError = '';
+                this.toast(this.storyLabel('thread_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_thread');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDataBusy = false;
+            }
+        },
+
+        async searchStoryData() {
+            const query = this.storySearchQuery.trim();
+            if (!query) {
+                this.storySearchResults = [];
+                return;
+            }
+            try {
+                const result = await this.storyRequest(`search?q=${encodeURIComponent(query)}&limit=50`);
+                this.storySearchResults = result?.results || [];
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_story_search');
+            }
         },
 
         async createStoryChapter() {
@@ -5947,7 +6621,7 @@ function noteApp() {
                 let left = rect.left;
                 
                 const dropdownWidth = 200;
-                const dropdownHeight = 150;
+                const dropdownHeight = 330;
                 if (left + dropdownWidth > window.innerWidth) {
                     left = rect.right - dropdownWidth;
                 }

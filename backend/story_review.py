@@ -284,6 +284,28 @@ class ReviewService:
             ).fetchone()
         return self._audit(row) if row else None
 
+    def list_audits(
+        self,
+        *,
+        chapter_id: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise ReviewError("limit must be between 1 and 200")
+        clauses = ["project_id = ?"]
+        params: list[Any] = [self.store.project_id]
+        if chapter_id:
+            clauses.append("chapter_id = ?")
+            params.append(str(chapter_id))
+        params.append(limit)
+        with self.store._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM story_audits WHERE {' AND '.join(clauses)} "
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._audit(row) for row in rows]
+
     def list_findings(self, *, audit_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.store.project_id]

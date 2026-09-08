@@ -377,14 +377,47 @@ class StoryStateStore:
             )
         return project_id
 
-    def list_projects(self) -> list[dict[str, Any]]:
-        """List the project catalog without exposing another project's state."""
-        self.get_project()
+    def list_projects(self, *, ensure_default: bool = True) -> list[dict[str, Any]]:
+        """List the project catalog without exposing another project's state.
+
+        Direct callers keep the legacy ``ensure_default`` behavior by default.
+        HTTP discovery and startup recovery pass ``False`` so a read-only
+        first run does not manufacture ``default / Untitled Story``.
+        """
+        if ensure_default:
+            self.get_project()
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM projects ORDER BY lower(name), id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def project_has_story_data(self, project_id: str | None = None) -> bool:
+        """Return whether a project contains intentional Story state.
+
+        This lets the HTTP catalog hide a stale legacy placeholder while still
+        exposing an explicitly named project, including an explicitly created
+        project whose id happens to be ``default``.
+        """
+        target = self._validate_project_id(project_id or self.project_id)
+        tables = (
+            "chapters",
+            "entities",
+            "facts",
+            "threads",
+            "relationships",
+            "proposals",
+            "story_commits",
+        )
+        with self._connect() as connection:
+            return any(
+                connection.execute(
+                    f"SELECT 1 FROM {table} WHERE project_id = ? LIMIT 1",
+                    (target,),
+                ).fetchone()
+                is not None
+                for table in tables
+            )
 
     def create_project(
         self,
