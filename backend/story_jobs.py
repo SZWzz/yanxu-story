@@ -1,0 +1,443 @@
+"""Durable project-scoped jobs for the current FastAPI process.
+
+Jobs are stored in the existing Story SQLite database.  The service supplies
+the queue/lease/event contract; an app lifespan worker may claim and execute a
+job, while a restart can safely recover expired leases as outcome_unknown.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import uuid
+from typing import Any, Mapping
+
+
+JOB_STATUSES = {
+    "queued",
+    "running",
+    "succeeded",
+    "failed",
+    "canceled",
+    "outcome_unknown",
+    "stale",
+}
+
+
+class JobError(RuntimeError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _parse(value: str | None, default: Any) -> Any:
+    if not value:
+        return default
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return default
+    return parsed
+
+
+class DurableJobService:
+    def __init__(self, store: Any) -> None:
+        self.store = store
+        self._ensure_tables()
+
+    def _ensure_tables(self) -> None:
+        with self.store._connect() as connection:
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS story_jobs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    task TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    input_json TEXT NOT NULL,
+                    input_fingerprint TEXT NOT NULL DEFAULT '',
+                    chapter_id TEXT,
+                    chapter_revision_id TEXT,
+                    story_commit_id TEXT,
+                    attempt INTEGER NOT NULL DEFAULT 1,
+                    worker_id TEXT,
+                    lease_token TEXT,
+                    lease_expires_at TEXT,
+                    result_json TEXT,
+                    error_json TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS story_job_events (
+                    job_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    project_id TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(job_id, seq)
+                );
+                CREATE TABLE IF NOT EXISTS story_job_idempotency (
+                    project_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    payload_sha256 TEXT NOT NULL,
+                    job_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY(project_id, idempotency_key)
+                );
+                CREATE INDEX IF NOT EXISTS idx_story_jobs_project_status
+                    ON story_jobs(project_id, status, created_at, id);
+                CREATE INDEX IF NOT EXISTS idx_story_job_events_project_job
+                    ON story_job_events(project_id, job_id, seq);
+                """
+            )
+
+    @staticmethod
+    def _row(row: Any) -> dict[str, Any]:
+        if row is None:
+            return {}
+        item = dict(row)
+        item["input"] = _parse(item.pop("input_json", None), {})
+        item["result"] = _parse(item.pop("result_json", None), None)
+        item["error"] = _parse(item.pop("error_json", None), None)
+        return item
+
+    def _append_event(self, connection: Any, job_id: str, event_type: str, payload: Mapping[str, Any] | None = None) -> None:
+        if not str(event_type).strip():
+            raise JobError("event_type is required")
+        seq = int(
+            connection.execute(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM story_job_events WHERE job_id = ? AND project_id = ?",
+                (job_id, self.store.project_id),
+            ).fetchone()[0]
+        )
+        connection.execute(
+            """
+            INSERT INTO story_job_events
+            (job_id, seq, project_id, event_type, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (job_id, seq, self.store.project_id, event_type, _json(dict(payload or {})), _now()),
+        )
+
+    def enqueue(
+        self,
+        *,
+        task: str,
+        input: Mapping[str, Any],
+        idempotency_key: str,
+        input_fingerprint: str = "",
+        chapter_id: str | None = None,
+        chapter_revision_id: str | None = None,
+        story_commit_id: str | None = None,
+        attempt: int = 1,
+    ) -> dict[str, Any]:
+        task = str(task or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        if not task or not idempotency_key:
+            raise JobError("task and idempotency_key are required")
+        if not isinstance(input, Mapping):
+            raise JobError("input must be an object")
+        if not isinstance(attempt, int) or attempt < 1:
+            raise JobError("attempt must be a positive integer")
+        input_dict = dict(input)
+        if not input_fingerprint:
+            input_fingerprint = hashlib.sha256(_json(input_dict).encode("utf-8")).hexdigest()
+        payload_hash = hashlib.sha256(
+            _json(
+                {
+                    "task": task,
+                    "input": input_dict,
+                    "input_fingerprint": input_fingerprint,
+                    "chapter_id": chapter_id,
+                    "chapter_revision_id": chapter_revision_id,
+                    "story_commit_id": story_commit_id,
+                }
+            ).encode("utf-8")
+        ).hexdigest()
+        now = _now()
+        with self.store._connect() as connection:
+            previous = connection.execute(
+                "SELECT payload_sha256, job_id FROM story_job_idempotency WHERE project_id = ? AND idempotency_key = ?",
+                (self.store.project_id, idempotency_key),
+            ).fetchone()
+            if previous:
+                if previous["payload_sha256"] != payload_hash:
+                    raise JobError("idempotency_conflict")
+                row = connection.execute(
+                    "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                    (previous["job_id"], self.store.project_id),
+                ).fetchone()
+                if row is not None:
+                    return self._row(row)
+            job_id = f"job_{uuid.uuid4().hex}"
+            connection.execute(
+                """
+                INSERT INTO story_jobs
+                (id, project_id, task, status, input_json, input_fingerprint, chapter_id,
+                 chapter_revision_id, story_commit_id, attempt, created_at, updated_at)
+                VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    self.store.project_id,
+                    task,
+                    _json(input_dict),
+                    input_fingerprint,
+                    chapter_id,
+                    chapter_revision_id,
+                    story_commit_id,
+                    attempt,
+                    now,
+                    now,
+                ),
+            )
+            self._append_event(connection, job_id, "queued", {"attempt": attempt})
+            connection.execute(
+                """
+                INSERT INTO story_job_idempotency
+                (project_id, idempotency_key, payload_sha256, job_id, created_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (self.store.project_id, idempotency_key, payload_hash, job_id, now),
+            )
+            row = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row(row)
+
+    def get(self, job_id: str) -> dict[str, Any] | None:
+        with self.store._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                (job_id, self.store.project_id),
+            ).fetchone()
+        return self._row(row) if row else None
+
+    def list(self, *, status: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        if not isinstance(limit, int) or not 1 <= limit <= 200:
+            raise JobError("limit must be between 1 and 200")
+        clauses = ["project_id = ?"]
+        params: list[Any] = [self.store.project_id]
+        if status:
+            if status not in JOB_STATUSES:
+                raise JobError(f"unsupported job status: {status}")
+            clauses.append("status = ?")
+            params.append(status)
+        params.append(limit)
+        with self.store._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM story_jobs WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row(row) for row in rows]
+
+    def events(self, job_id: str, *, after: int = 0) -> list[dict[str, Any]]:
+        if self.get(job_id) is None:
+            raise JobError("job_not_found")
+        with self.store._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT seq, event_type, payload_json, created_at
+                FROM story_job_events
+                WHERE job_id = ? AND project_id = ? AND seq > ?
+                ORDER BY seq
+                """,
+                (job_id, self.store.project_id, after),
+            ).fetchall()
+        return [
+            {
+                "seq": int(row["seq"]),
+                "event_type": row["event_type"],
+                "payload": _parse(row["payload_json"], {}),
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def _recover_expired(self, connection: Any, now: str) -> list[str]:
+        rows = connection.execute(
+            """
+            SELECT id, attempt FROM story_jobs
+            WHERE project_id = ? AND status = 'running'
+              AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
+            """,
+            (self.store.project_id, now),
+        ).fetchall()
+        recovered: list[str] = []
+        for row in rows:
+            error = {"code": "outcome_unknown", "reason": "lease_expired", "attempt": row["attempt"]}
+            connection.execute(
+                """
+                UPDATE story_jobs
+                SET status = 'outcome_unknown', worker_id = NULL, lease_token = NULL,
+                    lease_expires_at = NULL, error_json = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND status = 'running'
+                """,
+                (_json(error), now, row["id"], self.store.project_id),
+            )
+            self._append_event(connection, row["id"], "outcome_unknown", error)
+            recovered.append(row["id"])
+        return recovered
+
+    def recover_expired(self, *, now: str | None = None) -> list[str]:
+        with self.store._connect() as connection:
+            return self._recover_expired(connection, now or _now())
+
+    def claim(
+        self,
+        *,
+        worker_id: str,
+        lease_seconds: int = 60,
+        job_id: str | None = None,
+    ) -> tuple[dict[str, Any], str] | None:
+        worker_id = str(worker_id or "").strip()
+        if not worker_id:
+            raise JobError("worker_id is required")
+        lease_seconds = max(1, int(lease_seconds))
+        now = datetime.now(timezone.utc)
+        now_text = now.isoformat(timespec="microseconds")
+        expires = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
+        with self.store._connect() as connection:
+            self._recover_expired(connection, now_text)
+            if job_id:
+                row = connection.execute(
+                    """
+                    SELECT * FROM story_jobs
+                    WHERE project_id = ? AND id = ? AND status = 'queued'
+                    """,
+                    (self.store.project_id, job_id),
+                ).fetchone()
+            else:
+                row = connection.execute(
+                    """
+                    SELECT * FROM story_jobs
+                    WHERE project_id = ? AND status = 'queued'
+                    ORDER BY created_at, id LIMIT 1
+                    """,
+                    (self.store.project_id,),
+                ).fetchone()
+            if row is None:
+                return None
+            token = uuid.uuid4().hex
+            connection.execute(
+                """
+                UPDATE story_jobs
+                SET status = 'running', worker_id = ?, lease_token = ?,
+                    lease_expires_at = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND status = 'queued'
+                """,
+                (worker_id, token, expires, now_text, row["id"], self.store.project_id),
+            )
+            self._append_event(connection, row["id"], "running", {"worker_id": worker_id, "attempt": row["attempt"]})
+            fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (row["id"],)).fetchone()
+        return self._row(fresh), token
+
+    def heartbeat(self, job_id: str, lease_token: str, *, lease_seconds: int = 60) -> bool:
+        expires = (datetime.now(timezone.utc) + timedelta(seconds=max(1, int(lease_seconds)))).isoformat(timespec="microseconds")
+        with self.store._connect() as connection:
+            result = connection.execute(
+                """
+                UPDATE story_jobs SET lease_expires_at = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+                """,
+                (expires, _now(), job_id, self.store.project_id, lease_token),
+            )
+        return result.rowcount == 1
+
+    def finish(
+        self,
+        job_id: str,
+        lease_token: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error: Mapping[str, Any] | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        final_status = status or ("failed" if error else "succeeded")
+        if final_status not in {"succeeded", "failed", "outcome_unknown"}:
+            raise JobError("invalid final status")
+        now = _now()
+        with self.store._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM story_jobs
+                WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+                """,
+                (job_id, self.store.project_id, lease_token),
+            ).fetchone()
+            if row is None:
+                raise JobError("lease_invalid")
+            connection.execute(
+                """
+                UPDATE story_jobs
+                SET status = ?, result_json = ?, error_json = ?, lease_token = NULL,
+                    lease_expires_at = NULL, worker_id = NULL, updated_at = ?
+                WHERE id = ? AND project_id = ?
+                """,
+                (
+                    final_status,
+                    _json(dict(result)) if result is not None else None,
+                    _json(dict(error)) if error is not None else None,
+                    now,
+                    job_id,
+                    self.store.project_id,
+                ),
+            )
+            self._append_event(connection, job_id, final_status, {"result": result, "error": error})
+            fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row(fresh)
+
+    def cancel(self, job_id: str) -> dict[str, Any]:
+        now = _now()
+        with self.store._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                (job_id, self.store.project_id),
+            ).fetchone()
+            if row is None:
+                raise JobError("job_not_found")
+            if row["status"] in {"queued", "running"}:
+                connection.execute(
+                    """
+                    UPDATE story_jobs
+                    SET status = 'canceled', lease_token = NULL, lease_expires_at = NULL,
+                        worker_id = NULL, updated_at = ?
+                    WHERE id = ? AND project_id = ?
+                    """,
+                    (now, job_id, self.store.project_id),
+                )
+                self._append_event(connection, job_id, "canceled", {})
+            fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
+        return self._row(fresh)
+
+    def retry(self, job_id: str, *, idempotency_key: str) -> dict[str, Any]:
+        idempotency_key = str(idempotency_key or "").strip()
+        if not idempotency_key:
+            raise JobError("idempotency_key is required")
+        with self.store._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                (job_id, self.store.project_id),
+            ).fetchone()
+            if row is None:
+                raise JobError("job_not_found")
+            if row["status"] == "outcome_unknown":
+                raise JobError("outcome_unknown_requires_manual_review")
+            if row["status"] not in {"failed", "canceled"}:
+                raise JobError("job_not_retryable")
+        return self.enqueue(
+            task=row["task"],
+            input=_parse(row["input_json"], {}),
+            idempotency_key=idempotency_key,
+            input_fingerprint=row["input_fingerprint"],
+            chapter_id=row["chapter_id"],
+            chapter_revision_id=row["chapter_revision_id"],
+            story_commit_id=row["story_commit_id"],
+            attempt=int(row["attempt"]) + 1,
+        )

@@ -1,0 +1,60 @@
+import { test, expect } from "@playwright/test";
+
+test("中文章节在当前原生编辑器内完成语义识别与安全重构", async ({ page, request }) => {
+  const suffix = `${Date.now()}`;
+  const projectId = "default";
+  const entityName = `顾宁${suffix}`;
+  const notePath = `章节-${suffix}.md`;
+  const content = `# 第一章\n[[${entityName}|${entityName}]] 站在潮湿的码头边。\n普通文本中的${entityName}不会自动变成链接。`;
+
+  const entityResponse = await request.post(`/api/story/entities?project_id=${projectId}`, {
+    data: { kind: "character", name: entityName },
+  });
+  expect(entityResponse.ok()).toBeTruthy();
+  const entity = await entityResponse.json();
+
+  const noteResponse = await request.post(
+    `/api/notes/${encodeURIComponent(notePath)}?project_id=${projectId}`,
+    { data: { content } },
+  );
+  expect(noteResponse.ok()).toBeTruthy();
+
+  const chapterResponse = await request.post(`/api/story/chapters?project_id=${projectId}`, {
+    data: { note_path: notePath, title: `第一章 ${suffix}`, content },
+  });
+  expect(chapterResponse.ok()).toBeTruthy();
+
+  const noteUrl = `/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`;
+  await page.goto(noteUrl);
+  await expect(page).toHaveTitle(new RegExp("StoryIDE"));
+  await expect(page.locator("#note-editor")).toHaveValue(content);
+
+  await page.locator('button[aria-label="故事设定"]').click();
+  await expect(page.locator("#story-workspace")).toBeVisible();
+  await expect(page.locator("#story-chapters")).toContainText(`第一章 ${suffix}`);
+  const chapterRow = page
+    .locator("#story-chapters div.flex.items-center.justify-between")
+    .filter({ hasText: `第一章 ${suffix}` });
+  await expect(chapterRow).toHaveCount(1);
+  await chapterRow.getByRole("button", { name: "打开正文" }).click();
+
+  await expect(page.locator(".editor-semantic-gutter")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.$root.storySemanticAnalysis?.references?.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.$root.storySemanticAnalysis?.diagnostics?.length)).toBe(0);
+
+  await page.locator('button[aria-label="故事设定"]').click();
+  await expect(page.locator("#story-workspace")).toBeVisible();
+  const refactor = page.locator('#story-workspace select[aria-label="选择设定"]');
+  await refactor.selectOption(entity.id);
+  await page.locator('#story-workspace input[aria-label="新显示名"]').fill("宁宁");
+  await page.getByRole("button", { name: "生成预览" }).click();
+  await expect(page.locator("#story-workspace")).toContainText("1 项变更");
+  await page.getByRole("button", { name: /确认并生成/ }).click();
+
+  await expect(page.locator("#note-editor")).toHaveValue(
+    content.replace(`|${entityName}]]`, "|宁宁]]"),
+  );
+  await expect.poll(() => page.evaluate(() => window.$root.storyCurrentChapter()?.current_revision_id)).not.toBe(
+    "",
+  );
+});

@@ -1,25 +1,96 @@
-# syntax=docker/dockerfile:1.7
-FROM node:22-alpine AS web-build
-WORKDIR /src
-COPY frontend/package.json frontend/package-lock.json* ./
-RUN npm install --omit=dev --ignore-scripts
-COPY frontend/ ./
-RUN npm run build
+# Stage 1: Minify frontend assets
+FROM node:20-alpine AS minifier
 
-FROM python:3.12-slim AS runtime
-ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
-ENV PIP_INDEX_URL=${PIP_INDEX_URL}
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 STORYOS_PROJECT_ROOT=/data/projects/default
+WORKDIR /build
+
+# Install minification tools (esbuild for JS, html-minifier-terser for HTML)
+RUN npm install -g esbuild html-minifier-terser
+
+# Copy frontend files
+COPY frontend/ ./frontend/
+
+# Minify JavaScript (esbuild is ~100x faster than terser)
+RUN esbuild frontend/app.js --minify --outfile=frontend/app.js --allow-overwrite && \
+    esbuild frontend/sw.js --minify --outfile=frontend/sw.js --allow-overwrite
+
+# Minify HTML files (handles inline CSS and JS too)
+RUN html-minifier-terser \
+    --collapse-whitespace \
+    --remove-comments \
+    --remove-redundant-attributes \
+    --minify-css true \
+    --minify-js true \
+    -o frontend/index.html \
+    frontend/index.html && \
+    html-minifier-terser \
+    --collapse-whitespace \
+    --remove-comments \
+    --minify-css true \
+    --minify-js true \
+    -o frontend/login.html \
+    frontend/login.html
+
+# Stage 2: Download browser libraries so the runtime needs no CDN
+FROM python:3.11-slim AS vendor
+
+WORKDIR /build
+
+COPY scripts/vendor_assets.py scripts/vendor_lock.json ./scripts/
+RUN python scripts/vendor_assets.py --dest /vendor
+
+# Stage 3: Install Python dependencies
+FROM python:3.11-slim AS builder
+
 WORKDIR /app
-RUN addgroup --system storyos && adduser --system --ingroup storyos storyos
-COPY pyproject.toml ./
-COPY storyos ./storyos
-COPY storyos_legacy ./storyos_legacy
-COPY --from=web-build /src/dist ./frontend/dist
-RUN pip install --no-cache-dir --disable-pip-version-check .
-RUN mkdir -p /data/projects /data/backups /data/config && chown -R storyos:storyos /data /app
-USER storyos
-EXPOSE 8765
-VOLUME ["/data"]
-HEALTHCHECK --interval=10s --timeout=3s --retries=6 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=2)"
-CMD ["python", "-m", "storyos", "--project", "/data/projects/default", "--host", "0.0.0.0", "--port", "8765"]
+
+# Install Python packages
+COPY requirements.txt .
+RUN pip install --no-cache-dir --upgrade pip
+RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
+# Clean up unnecessary files to reduce image size (failures here are non-fatal)
+RUN find /install -type d -name __pycache__ -exec rm -rf {} + 2>/dev/null || true && \
+    find /install -type f -name "*.pyc" -delete 2>/dev/null || true && \
+    find /install -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true && \
+    find /install -type d -name "*.dist-info" -exec rm -rf {}/RECORD {} + 2>/dev/null || true
+
+# Stage 4: Final minimal image
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Copy only installed packages (no pip cache, no build artifacts)
+COPY --from=builder /install /usr/local
+
+# Copy minified frontend from minifier stage
+COPY --from=minifier /build/frontend ./frontend
+
+# Browser libraries, with their licence texts and notices
+COPY --from=vendor /vendor ./frontend/vendor
+
+# Copy application files
+COPY backend ./backend
+COPY mcp_server ./mcp_server
+COPY config.yaml .
+COPY VERSION .
+COPY run.py .
+COPY pyproject.toml .
+COPY plugins ./plugins
+COPY themes ./themes
+COPY locales ./locales
+
+# Create data directory
+RUN mkdir -p data
+
+# Expose port (default, can be overridden)
+EXPOSE 8000
+
+# Set default port (can be overridden via environment variable)
+ENV PORT=8000
+
+# Health check (uses PORT env var)
+HEALTHCHECK --interval=60s --timeout=3s --start-period=5s --retries=3 \
+    CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://localhost:{os.getenv(\"PORT\", \"8000\")}/health')"
+
+# Run the application (shell form to allow environment variable expansion)
+# Use exec to replace shell with uvicorn (receives SIGTERM directly for graceful shutdown)
+CMD exec uvicorn backend.main:app --host 0.0.0.0 --port $PORT --timeout-graceful-shutdown 2

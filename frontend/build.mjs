@@ -1,14 +1,27 @@
-import { copyFile, mkdir } from "node:fs/promises";
+import { copyFile, mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
 
-await mkdir("dist", { recursive: true });
-await copyFile("index.html", "dist/index.html");
-await copyFile("app.js", "dist/app.js");
-await copyFile("narrative-director.js", "dist/narrative-director.js");
-await copyFile("workspace-ui.js", "dist/workspace-ui.js");
-await copyFile("editor-session.js", "dist/editor-session.js");
-await copyFile("editor-document.js", "dist/editor-document.js");
-await copyFile("story-language-service.js", "dist/story-language-service.js");
-await copyFile("director-workspace.js", "dist/director-workspace.js");
-await copyFile("entity-picker.js", "dist/entity-picker.js");
-await copyFile("src-tauri/icons/icon.png", "dist/icon.png");
-await copyFile("styles.css", "dist/styles.css");
+const root = new URL(".", import.meta.url);
+const dist = new URL("./dist/", root);
+const files = [
+  "index.html",
+  "app.js",
+  "editor-markdown-continue.js",
+  "story-entity-picker.js",
+  "story-language-runtime.js",
+  "story-language-service.js",
+  "editor-document.js",
+  "host-adapter.js",
+  "favicon.svg",
+  "logo.svg",
+  "manifest.json",
+  "sw.js",
+];
+
+await rm(dist, { recursive: true, force: true });
+await mkdir(dist, { recursive: true });
+for (const file of files) {
+  await copyFile(new URL(file, root), new URL(file, dist));
+}
+
+console.log(`StoryIDE frontend built from the current note shell: ${join("dist", "index.html")}`);
