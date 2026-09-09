@@ -71,7 +71,7 @@ const LOCAL_SETTINGS = {
     sortMode: { key: 'sortMode', type: 'string', default: 'a-z' },
     newButtonAction: {
         key: 'newButtonAction', type: 'string', default: 'chooser',
-        valid: ['chooser', 'note', 'folder', 'template', 'drawing']
+        valid: ['chooser', 'chapter', 'project', 'note', 'folder', 'template', 'drawing']
     },
     lastUsedTemplate: { key: 'lastUsedTemplate', type: 'string', default: '' },
     // Number settings with validation
@@ -468,8 +468,10 @@ function noteApp() {
         storyProject: { id: '', name: '', description: '' },
         storyProjectDraft: { name: '', description: '' },
         storyProjects: [],
+        storyUnclaimedProjects: [],
         storyDefaultProjectId: 'default',
         storyNewProjectDraft: { project_id: '', name: '', description: '' },
+        storyProjectClaimId: '',
         storyWorkspaceView: 'overview',
         storyPendingCreateAction: '',
         pendingProjectAction: '',
@@ -1268,6 +1270,7 @@ function noteApp() {
             this.storyProjectId = '';
             this.storyProject = { id: '', name: '', description: '' };
             this.storyProjectDraft = { name: '', description: '' };
+            this.storyProjectClaimId = '';
             this.storyCurrentChapterId = '';
             this.storySelectedEntityId = '';
             this.storyChapters = [];
@@ -1377,6 +1380,36 @@ function noteApp() {
             return value === `story.status_${status}` ? status : value;
         },
 
+        storyModelStatusLabel(status) {
+            const key = `model_status_${String(status || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyModelProviderLabel(provider) {
+            const key = `provider_${String(provider || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagModeLabel(mode) {
+            const key = `rag_mode_${String(mode || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagScopeLabel(scope) {
+            const key = `rag_scope_${String(scope || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagStatusLabel(status) {
+            const key = `rag_status_${String(status || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
         storyRelationStatusLabel(status) {
             const value = this.storyLabel(`relation_status_${status}`);
             return value === `story.relation_status_${status}` ? status : value;
@@ -1451,7 +1484,7 @@ function noteApp() {
 
         async storyRequest(path, options = {}) {
             const [resource, query = ''] = path.split('?');
-            const projectScoped = resource !== 'projects';
+            const projectScoped = !resource.startsWith('projects');
             if (projectScoped && !this.storyProjectId) {
                 throw new Error(this.storyLabel('project_required'));
             }
@@ -1550,6 +1583,7 @@ function noteApp() {
             try {
                 const result = await this.storyRequest('projects');
                 this.storyProjects = result?.projects || [];
+                this.storyUnclaimedProjects = result?.unclaimed_projects || [];
                 const storedProjectId = localStorage.getItem('storyProjectId') || '';
                 const preferredProjectId = storedProjectId || this.storyDefaultProjectId || '';
                 const selected = this.storyProjects.find(project => project.id === preferredProjectId)
@@ -1662,6 +1696,9 @@ function noteApp() {
         },
 
         async createStoryProject() {
+            if (this.storyProjectClaimId) {
+                return this.claimStoryProject();
+            }
             const draft = this.storyNewProjectDraft;
             if (!draft.project_id.trim() || !draft.name.trim()) {
                 this.storyError = this.storyLabel('required_project_id_name');
@@ -1715,6 +1752,9 @@ function noteApp() {
 
         openStoryProjectCreator(pendingAction = '') {
             this.closeDropdown();
+            this.storyProjectClaimId = '';
+            this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+            if (!pendingAction) this.pendingProjectAction = '';
             if (pendingAction === 'chapter') {
                 this.storyPendingCreateAction = pendingAction;
             } else if (['note', 'folder', 'template', 'drawing'].includes(pendingAction)) {
@@ -1723,6 +1763,46 @@ function noteApp() {
             this.storyWorkspaceView = 'project-setup';
             this.storyWorkspaceOpen = true;
             this.storyContextOpen = true;
+        },
+
+        openStoryProjectClaimCreator(projectId) {
+            const unclaimed = this.storyUnclaimedProjects.find(project => project.id === projectId);
+            if (!unclaimed) return;
+            this.closeDropdown();
+            this.storyProjectClaimId = projectId;
+            this.storyNewProjectDraft = { project_id: projectId, name: '', description: '' };
+            this.storyWorkspaceView = 'project-setup';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+        },
+
+        async claimStoryProject() {
+            const claimId = this.storyProjectClaimId;
+            const draft = this.storyNewProjectDraft;
+            if (!claimId || !draft.name.trim()) {
+                this.storyError = this.storyLabel('required_project_name');
+                return;
+            }
+            try {
+                const project = await this.storyRequest(`projects/${encodeURIComponent(claimId)}/claim`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        name: draft.name.trim(),
+                        description: draft.description.trim()
+                    })
+                });
+                this.storyProjects = [...this.storyProjects, project]
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                this.storyUnclaimedProjects = this.storyUnclaimedProjects
+                    .filter(item => item.id !== claimId);
+                this.storyProjectClaimId = '';
+                this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+                await this.openStoryProject(project.id);
+                this.toast(this.storyLabel('project_claimed'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_claim_project');
+                this.toast(this.storyError, { type: 'error' });
+            }
         },
 
         requireProjectForDocumentAction(action = '') {
@@ -1800,6 +1880,7 @@ function noteApp() {
             this.storyWorkspaceView = this.storyProjectReady() ? 'overview' : 'project-setup';
             this.storyPendingCreateAction = '';
             this.pendingProjectAction = '';
+            this.storyProjectClaimId = '';
         },
 
         async openStoryTools(view = 'ai') {
@@ -3340,6 +3421,8 @@ function noteApp() {
                 
                 // Set data attribute for theme-specific selectors
                 document.documentElement.setAttribute('data-theme', themeId);
+                const themeType = /@theme-type:\s*(light|dark)/i.exec(data.css)?.[1] || 'dark';
+                document.documentElement.setAttribute('data-theme-type', themeType.toLowerCase());
                 
                 // Load appropriate Highlight.js theme for code syntax highlighting
                 const highlightTheme = document.getElementById('highlight-theme');
@@ -3388,7 +3471,7 @@ function noteApp() {
                 if (themeColorMeta) {
                     // Get the accent color from CSS variables
                     const accentColor = getComputedStyle(document.documentElement)
-                        .getPropertyValue('--accent-primary').trim() || '#667eea';
+                        .getPropertyValue('--accent-primary').trim() || '#2563EB';
                     themeColorMeta.setAttribute('content', accentColor);
                 }
             } catch (error) {
@@ -6989,6 +7072,8 @@ function noteApp() {
             }
             
             switch (this.newButtonAction) {
+                case 'chapter':  this.openStoryChapterCreator(); break;
+                case 'project':  this.openStoryProjectCreator(); break;
                 case 'note':     this.createNote();         break;
                 case 'folder':   this.createFolder();       break;
                 case 'template': this.openTemplateModal();  break;

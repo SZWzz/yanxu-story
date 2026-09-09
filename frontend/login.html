@@ -5,10 +5,16 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login - __APP_NAME__</title>
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
     
     <!-- PWA Manifest (served from root so the service worker does not cache a stale app name) -->
     <link rel="manifest" href="/manifest.json">
-    <meta name="theme-color" content="#667eea">
+    <meta name="application-name" content="__APP_NAME__">
+    <meta name="description" content="A local-first workspace for long-form writing">
+    <meta name="theme-color" content="#2563EB">
+    <meta name="msapplication-TileColor" content="#2563EB">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="__APP_NAME__">
@@ -69,6 +75,8 @@
                 
                 // Set data attribute for theme-specific selectors
                 document.documentElement.setAttribute('data-theme', savedTheme);
+                const themeType = /@theme-type:\s*(light|dark)/i.exec(data.css)?.[1] || 'dark';
+                document.documentElement.setAttribute('data-theme-type', themeType.toLowerCase());
             } catch (error) {
                 console.error('Failed to load theme:', error);
             }
@@ -108,7 +116,38 @@
         .logo {
             width: 64px;
             height: 64px;
-            margin: 0 auto 1.5rem;
+            margin: 0 auto 1.25rem;
+        }
+
+        .brand-wordmark {
+            display: block;
+            width: min(210px, 78vw);
+            height: auto;
+            margin: 0 auto 0.85rem;
+        }
+
+        .brand-wordmark-reversed {
+            display: none;
+        }
+
+        :root[data-theme-type="dark"] .brand-wordmark-light {
+            display: none;
+        }
+
+        :root[data-theme-type="dark"] .brand-wordmark-reversed {
+            display: block;
+        }
+
+        .visually-hidden {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
         }
         
         h1 {
@@ -235,7 +274,11 @@
 <body>
     <div class="login-container">
         <img src="/static/logo.svg" alt="__APP_NAME__" class="logo">
-        <h1>__APP_NAME__</h1>
+        <div class="brand-wordmark-wrap" aria-hidden="true">
+            <img src="/static/wordmark.svg" alt="" class="brand-wordmark brand-wordmark-light">
+            <img src="/static/wordmark-reversed.svg" alt="" class="brand-wordmark brand-wordmark-reversed">
+        </div>
+        <h1 class="visually-hidden">__APP_NAME__</h1>
         <p class="tagline" id="tagline"></p>
         
         <form method="post" action="/login">

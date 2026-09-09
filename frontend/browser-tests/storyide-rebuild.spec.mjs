@@ -1,5 +1,37 @@
 import { test, expect } from "@playwright/test";
 
+test("StoryIDE brand assets and PWA metadata are served from the current workspace", async ({ page }) => {
+  await page.goto("/");
+
+  await expect(page).toHaveTitle("StoryIDE");
+  await expect(page.locator('.icon-rail-logo')).toHaveAttribute("alt", "StoryIDE");
+  await expect(page.locator('link[rel="icon"][type="image/svg+xml"]')).toHaveAttribute(
+    "href",
+    "/static/favicon.svg",
+  );
+  await expect(page.locator('link[rel="icon"][type="image/png"][sizes="32x32"]')).toHaveAttribute(
+    "href",
+    "/static/favicon-32.png",
+  );
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute(
+    "href",
+    "/static/apple-touch-icon.png",
+  );
+  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=6/);
+
+  const manifestResponse = await page.request.get("/manifest.json");
+  expect(manifestResponse.ok()).toBeTruthy();
+  const manifest = await manifestResponse.json();
+  expect(manifest.name).toBe("StoryIDE");
+  expect(manifest.short_name).toBe("StoryIDE");
+  expect(manifest.id).toBe("/?source=pwa");
+  expect(manifest.theme_color).toBe("#2563EB");
+  expect(manifest.icons).toEqual(expect.arrayContaining([
+    expect.objectContaining({ src: "/static/icon-192.png", type: "image/png", sizes: "192x192" }),
+    expect.objectContaining({ src: "/static/icon-512.png", type: "image/png", sizes: "512x512" }),
+  ]));
+});
+
 test("全局新建菜单统一故事入口并复用项目创建工作区", async ({ page }) => {
   await page.goto("/");
   const newButton = page.locator("#global-new-button");
@@ -40,10 +72,15 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
 
 test("中文章节在当前原生编辑器内完成语义识别与安全重构", async ({ page, request }) => {
   const suffix = `${Date.now()}`;
-  const projectId = "default";
+  const projectId = `story${suffix}`;
   const entityName = `顾宁${suffix}`;
   const notePath = `章节-${suffix}.md`;
   const content = `# 第一章\n[[${entityName}|${entityName}]] 站在潮湿的码头边。\n普通文本中的${entityName}不会自动变成链接。`;
+
+  const projectResponse = await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `浏览器故事 ${suffix}` },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
 
   const entityResponse = await request.post(`/api/story/entities?project_id=${projectId}`, {
     data: { kind: "character", name: entityName },
@@ -62,6 +99,7 @@ test("中文章节在当前原生编辑器内完成语义识别与安全重构",
   });
   expect(chapterResponse.ok()).toBeTruthy();
 
+  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
   const noteUrl = `/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`;
   await page.goto(noteUrl);
   await expect(page).toHaveTitle(new RegExp("StoryIDE"));

@@ -5,7 +5,7 @@
     "flag": "🇬🇧"
   },
   "app": {
-    "tagline": "Your Self-Hosted Knowledge Base"
+    "tagline": "A local-first workspace for long-form writing"
   },
   "common": {
     "save": "Save",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Login",
-    "tagline": "Your Self-Hosted Knowledge Base",
+    "tagline": "A local-first workspace for long-form writing",
     "password_placeholder": "Enter your password",
     "unlock_button": "🔓 Unlock",
-    "footer": "🔒 Secure & Self-Hosted",
+    "footer": "🔒 Runs in your environment",
     "error_incorrect_password": "Incorrect password. Please try again."
   },
   "drawing": {

@@ -7,22 +7,23 @@
     
     <!-- Favicon -->
     <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.svg">
-    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon.svg">
-    <link rel="apple-touch-icon" href="/static/logo.svg">
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
     
     <!-- PWA Manifest (served from root so the service worker does not cache a stale app name) -->
     <link rel="manifest" href="/manifest.json">
     
     <!-- PWA Meta Tags -->
     <meta name="application-name" content="__APP_NAME__">
+    <meta name="description" content="A local-first workspace for long-form writing">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="__APP_NAME__">
     <meta name="mobile-web-app-capable" content="yes">
     <!-- Theme color: initial value, updated dynamically by app.js when theme changes -->
-    <meta name="theme-color" content="#667eea">
-    <meta name="msapplication-TileColor" content="#667eea">
+    <meta name="theme-color" content="#2563EB">
+    <meta name="msapplication-TileColor" content="#2563EB">
     <meta name="msapplication-tap-highlight" content="no">
     
     <!-- Libraries in /static/vendor/ are downloaded by scripts/vendor_assets.py -->
@@ -990,6 +991,43 @@
         .icon-rail-logo:hover {
             opacity: 1;
         }
+
+        /* StoryIDE Line Sans proportions for the in-workspace brand heading. */
+        .storyide-wordmark-text {
+            letter-spacing: -0.035em;
+            font-weight: 700;
+            text-wrap: balance;
+        }
+
+        .storyide-wordmark-heading {
+            display: block;
+            width: min(220px, 78vw);
+            height: auto;
+        }
+
+        .storyide-wordmark-heading-reversed {
+            display: none;
+        }
+
+        :root[data-theme-type="dark"] .storyide-wordmark-heading-light {
+            display: none;
+        }
+
+        :root[data-theme-type="dark"] .storyide-wordmark-heading-reversed {
+            display: block;
+        }
+
+        .storyide-visually-hidden {
+            position: absolute;
+            width: 1px;
+            height: 1px;
+            padding: 0;
+            margin: -1px;
+            overflow: hidden;
+            clip: rect(0, 0, 0, 0);
+            white-space: nowrap;
+            border: 0;
+        }
         
         /* Sidebar panel (content area next to icon rail) */
         .sidebar-panel {
@@ -1610,8 +1648,8 @@
         >
             <header class="flex items-center justify-between gap-3 px-5 py-3 flex-shrink-0" style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
                 <div>
-                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? t('story.new_project') : t('story.title')"></div>
-                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? t('story.project_entry_title') : storyProject.name"></h1>
+                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.new_project')) : t('story.title')"></div>
+                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.project_entry_title')) : storyProject.name"></h1>
                 </div>
                 <div class="flex items-center gap-2">
                     <button
@@ -1631,12 +1669,12 @@
                 <div class="max-w-2xl mx-auto py-8">
                     <div class="mb-6">
                         <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.project_entry_heading')"></div>
-                        <p class="mt-2 text-sm leading-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>
+                        <p class="mt-2 text-sm leading-6" style="color: var(--text-secondary);" x-text="storyProjectClaimId ? t('story.claim_project_description') : t('story.project_entry_description')"></p>
                     </div>
                     <form class="rounded border p-5 space-y-4" style="background: var(--bg-secondary); border-color: var(--border-primary);" @submit.prevent="createStoryProject()">
                         <div>
                             <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-id" x-text="t('story.project_id')"></label>
-                            <input id="story-project-setup-id" x-model="storyNewProjectDraft.project_id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_id_hint')" :aria-label="t('story.project_id')">
+                            <input id="story-project-setup-id" x-model="storyNewProjectDraft.project_id" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,63}" :readonly="Boolean(storyProjectClaimId)" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_id_hint')" :aria-label="t('story.project_id')">
                             <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.project_id_help')"></p>
                         </div>
                         <div>
@@ -1650,7 +1688,7 @@
                         <div x-show="storyError" x-cloak class="text-sm" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>
                         <div class="flex items-center justify-end gap-2 pt-2">
                             <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspace()" x-text="t('common.cancel')"></button>
-                            <button type="submit" class="rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" x-text="t('story.create_open_project')"></button>
+                            <button type="submit" class="rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" x-text="storyProjectClaimId ? t('story.claim_open_project') : t('story.create_open_project')"></button>
                         </div>
                     </form>
                 </div>
@@ -1980,7 +2018,7 @@
                                         </div>
                                     </div>
                                     <div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);">
-                                        <span x-text="t('story.model_status') + ': ' + (storyModelSettings.status || storyModelSettings.provider)"></span>
+                                        <span x-text="t('story.model_status') + ': ' + storyModelStatusLabel(storyModelSettings.status)"></span>
                                         <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyModelBusy" x-text="storyModelBusy ? t('common.saving') : t('story.save_model_settings')"></button>
                                     </div>
                                 </form>
@@ -2036,7 +2074,7 @@
                             <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyRagBusy" x-text="storyRagBusy ? t('common.loading') : t('story.rag_search')"></button>
                         </form>
                         <div class="px-4 pb-4 flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);">
-                            <span x-show="storyRagStatus" x-text="t('story.rag_provider_status') + ': ' + storyRagStatus"></span>
+                            <span x-show="storyRagStatus" x-text="t('story.rag_provider_status') + ': ' + storyRagStatusLabel(storyRagStatus)"></span>
                             <span x-show="storyRagResults.length" x-text="t('story.rag_result_count', { count: storyRagResults.length })"></span>
                         </div>
                         <div class="px-4 pb-4 space-y-2">
@@ -2059,7 +2097,7 @@
                                 <form class="p-4 space-y-3" @submit.prevent="createStoryJob()">
                                     <div class="grid gap-3 sm:grid-cols-2">
                                         <div><label class="block text-sm font-medium mb-1" for="story-job-task" x-text="t('story.job_task')"></label><select id="story-job-task" x-model="storyJobDraft.task" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="story.direction" x-text="t('story.task_direction')"></option><option value="story.outline" x-text="t('story.task_outline')"></option><option value="story.draft" x-text="t('story.task_draft')"></option><option value="story.review" x-text="t('story.task_review')"></option></select></div>
-                                        <div><label class="block text-sm font-medium mb-1" for="story-job-output-mode" x-text="t('story.job_output_mode')"></label><select id="story-job-output-mode" x-model="storyJobDraft.output_mode" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="json">JSON</option><option value="text">Text</option></select></div>
+                                        <div><label class="block text-sm font-medium mb-1" for="story-job-output-mode" x-text="t('story.job_output_mode')"></label><select id="story-job-output-mode" x-model="storyJobDraft.output_mode" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="json" x-text="t('story.output_json')"></option><option value="text" x-text="t('story.output_text')"></option></select></div>
                                     </div>
                                     <textarea x-model="storyJobDraft.prompt" rows="7" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.job_prompt')" :aria-label="t('story.job_prompt')"></textarea>
                                     <input x-model="storyJobDraft.idempotency_key" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.idempotency_key_optional')" :aria-label="t('story.idempotency_key_optional')">
@@ -2203,6 +2241,18 @@
                                     <option value="" x-text="t('story.choose_project')"></option>
                                     <template x-for="project in storyProjects" :key="'gate-' + project.id"><option :value="project.id" x-text="project.name + ' · ' + project.id"></option></template>
                                 </select>
+                            </div>
+                        </template>
+                        <template x-if="storyUnclaimedProjects.length">
+                            <div class="mt-4 pt-4" style="border-top: 1px solid var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.unclaimed_project_title')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.unclaimed_project_desc')"></p>
+                                <template x-for="project in storyUnclaimedProjects" :key="'unclaimed-' + project.id">
+                                    <button type="button" class="mt-2 w-full rounded px-2 py-2 text-left text-xs" style="background: var(--bg-primary); color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryProjectClaimCreator(project.id)">
+                                        <span x-text="project.id"></span>
+                                        <span class="block mt-1" style="color: var(--text-secondary);" x-text="t('story.unclaimed_project_action')"></span>
+                                    </button>
+                                </template>
                             </div>
                         </template>
                     </section>
@@ -3382,8 +3432,8 @@
                                                 </span>
                                             </label>
                                             <dl class="space-y-1.5 rounded-md p-2 text-[11px]" style="background: var(--bg-primary); border: 1px solid var(--border-secondary);">
-                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_retrieval_mode')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.retrieval_mode || t('settings.status_unknown')"></dd></div>
-                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_index_scope')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.index_scope || t('settings.status_unknown')"></dd></div>
+                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_retrieval_mode')"></dt><dd style="color: var(--text-primary);" x-text="storyRagModeLabel(storyRagSettings.retrieval_mode)"></dd></div>
+                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_index_scope')"></dt><dd style="color: var(--text-primary);" x-text="storyRagScopeLabel(storyRagSettings.index_scope)"></dd></div>
                                                 <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_cjk_support')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.cjk_support ? t('settings.status_enabled') : t('settings.status_disabled')"></dd></div>
                                             </dl>
                                             <div class="flex justify-end">
@@ -3423,7 +3473,7 @@
                                         style="background-color: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary); cursor: pointer;"
                                     >
                                         <template x-for="loc in availableLocales" :key="loc.code">
-                                            <option :value="loc.code" :selected="loc.code === currentLocale" x-text="loc.flag + ' ' + loc.name"></option>
+                                            <option :value="loc.code" :selected="loc.code === currentLocale" x-text="loc.flag + ' ' + loc.name + (loc.storyide_ready ? '' : ' · ' + t('language.fallback_label'))"></option>
                                         </template>
                                     </select>
                                 </div>
@@ -3541,6 +3591,8 @@
                                         style="background-color: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border-primary);"
                                     >
                                         <option value="chooser"  x-text="t('settings.new_button_option_chooser')"></option>
+                                        <option value="chapter"  x-text="t('settings.new_button_option_chapter')"></option>
+                                        <option value="project"  x-text="t('settings.new_button_option_project')"></option>
                                         <option value="note"     x-text="t('settings.new_button_option_note')"></option>
                                         <option value="folder"   x-text="t('settings.new_button_option_folder')"></option>
                                         <option value="template" x-text="t('settings.new_button_option_template')"></option>
@@ -3822,7 +3874,11 @@
                         <div class="max-w-7xl mx-auto p-6 md:p-8">
                             <!-- Header -->
                             <div class="mb-6">
-                                <h1 class="text-3xl font-bold mb-2" style="color: var(--text-primary);" x-text="appName"></h1>
+                                <div class="mb-2" x-show="appName === 'StoryIDE'" aria-hidden="true">
+                                    <img src="/static/wordmark.svg" alt="" class="storyide-wordmark-heading storyide-wordmark-heading-light">
+                                    <img src="/static/wordmark-reversed.svg" alt="" class="storyide-wordmark-heading storyide-wordmark-heading-reversed">
+                                </div>
+                                <h1 class="text-3xl font-bold mb-2 storyide-wordmark-text" :class="{'storyide-visually-hidden': appName === 'StoryIDE'}" style="color: var(--text-primary);" x-text="appName"></h1>
                                 <p class="text-lg" style="color: var(--text-secondary);" x-text="t('app.tagline')"></p>
                                 <!-- Demo Mode Warning Banner -->
                                 <div x-show="demoMode" class="mt-4 flex items-center px-4 py-2.5 text-sm rounded-lg" style="background: linear-gradient(135deg, #ff6b6b 0%, #ff8e53 100%); color: white; font-weight: 500;">
@@ -5492,7 +5548,7 @@
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__&ui=5"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=6"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

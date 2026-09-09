@@ -3,7 +3,7 @@
 - 执行分支：`rebuild/0.2.1`
 - 基线：本地当前笔记工作区；远端 `origin/0.3.0` 仅作为能力盘点
 - 目标：在同一 `backend.main:app`、同一项目目录/SQLite 和同一 `/` 工作区内完成 `0.2.2 → 0.3.0`
-- 当前版本：`0.3.1`（项目基座、设置页与全局 AI/RAG 配置完成）
+- 当前版本：`0.3.2`（项目基座、设置页、全局 AI/RAG 配置与 StoryIDE 品牌系统完成）
 - 当前基座：`backend.main:app`、`.storyide/story.sqlite3`、`frontend/index.html` + `app.js`
 
 ## 版本完成情况
@@ -74,6 +74,52 @@
 - 设置开关改为可访问的命名操作，保留既有 localStorage 兼容键；编辑器仍是当前 Markdown textarea，未引入第二个编辑器或运行时。
 - 前端缓存键与 Service Worker 预缓存键升级为 `ui=5`，发布标识统一为 `0.3.1`；本次全局配置修正会让已有浏览器重新获取最新脚本。
 - 详细计划与 Spec：[`2026-09-09-0.3.1-project-base-settings-redesign.md`](../superpowers/plans/2026-09-09-0.3.1-project-base-settings-redesign.md)、[`2026-09-09-0.3.1-project-base-settings-redesign-spec.md`](../superpowers/specs/2026-09-09-0.3.1-project-base-settings-redesign-spec.md)。
+
+### 0.3.2 StoryIDE 品牌系统：完成
+
+- 默认产品身份、首页/登录页元信息、PWA manifest、启动日志和当前发布文档统一为 StoryIDE；默认版本为 `0.3.2`。
+- 主 mark 改为“页面/正文承载体 + 连续故事线”，移除旧放大镜、铅笔叠加和紫色渐变语义；图标栏继续使用现有 `/static/logo.svg` URL，不破坏已有部署引用。
+- 新增 StoryIDE Line Sans 自制 SVG path 字标，提供浅色 `wordmark.svg` 与深色 `wordmark-reversed.svg`；不加载外部字体，登录页保留语义 `h1` 和主题感知的反色切换。
+- 首页与登录页副标题改为“本地优先的故事创作工作台”，英文同步为 `A local-first workspace for long-form writing`，不再把产品描述为通用知识库。
+- 新增真实 PNG favicon、Apple touch icon、192/512 PWA 图标；修正 HTML 中 SVG/PNG MIME 与路径不一致的问题；生产 dist 已包含所有品牌资产。
+- service worker、首页脚本和前端包版本同步为 `0.3.2` / `ui=6`；后端仍以 `VERSION` 为版本单一来源，未新增第二个运行时。
+- 兼容 `APP_NAME`、旧主题 localStorage、旧 MCP 环境变量、client alias 和 archive 前缀继续保留；它们不进入新的用户可见品牌或新状态写入。
+- 品牌规范记录在 [`docs/brand-guidelines.md`](../brand-guidelines.md)，实施计划和 Spec 见 [`2026-09-09-0.3.2-storyide-brand-refresh-plan.md`](../superpowers/plans/2026-09-09-0.3.2-storyide-brand-refresh-plan.md) 与 [`2026-09-09-0.3.2-storyide-brand-refresh-spec.md`](../superpowers/specs/2026-09-09-0.3.2-storyide-brand-refresh-spec.md)。
+
+## 0.3.2 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Branding focused | `python -m pytest -q tests/test_021_branding.py tests/test_032_branding.py tests/test_delivery.py tests/test_story_ui.py` | **13 passed** |
+| Python full | `python -m pytest -q` | **60 passed**, 19 个既有 httpx deprecation warnings |
+| Frontend install | `npm ci --prefix frontend` | 通过，0 vulnerabilities |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend build | `npm --prefix frontend run build` | 通过，dist 包含 5 个 PNG 与 4 个 SVG 品牌资源 |
+| Browser | `npm --prefix frontend run test:browser` | **4 passed**，真实 FastAPI、单 worker |
+| Runtime brand smoke | Playwright against `127.0.0.1:8765` and auth-enabled login fixture | 通过：首页/登录标题、Logo alt、深色反色字标、manifest、MIME 和 0.3.2/ui=6 |
+| Compose config | `docker compose config --quiet` | 通过 |
+| Diff check | `git diff --check` | 通过 |
+
+## 1–7 收口验证（0.3.2 基座）
+
+- 旧默认故事项目增加 `is_implicit` 标记：保留原有 SQLite/故事数据，但不再把 `Untitled Story` 当作作者创建的项目；有故事数据时只在项目入口提供“认领并打开”，认领后才进入正式项目目录与列表。
+- `/api/locales` 对 `settings`/`story` 的英文基线缺口提供 `storyide_ready`/`storyide_fallback` 元数据；中文与英文完整，其他未完成语言在选择器中明确显示 Story 功能使用英文，并由现有 `t()` 逐项回退。
+- 文件侧栏新建配置与故事上下文共用同一入口：新建章节、新建项目、新建绘图归入故事入口，文档/文件夹/模板继续兼容；无项目时创建后自动继续原动作。
+- 设置页的 AI API/RAG 配置保持全局作用域，故事工作区的检索和正典操作保持 `project_id` 隔离；模型状态、Provider、RAG 模式/范围/状态均通过本地化标签显示，不再直接暴露枚举值。
+- 主中文/英文产品文案、MCP 工具说明和包元数据改为 StoryIDE 写作工作区/项目文档语义；保留旧 API 名称与迁移别名，不新增旧品牌输出。
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| 收口 RED → GREEN | `python -m pytest -q tests/test_032_branding.py tests/test_story_api.py` | RED 复现 4 项后修复；GREEN **19 passed** |
+| Python full | `python -m pytest -q` | **66 passed**，21 个既有 httpx deprecation warnings |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend build | `npm --prefix frontend run build` | 通过 |
+| Browser | `npm --prefix frontend run test:browser` | **4 passed**，真实 FastAPI、显式项目夹具 |
+| Compose config | `docker compose config --quiet` | 通过 |
+| Diff check | `git diff --check` | 通过 |
+| Rust format | `cargo fmt --check` from `frontend/src-tauri` | 未执行：当前基座不存在 `frontend/src-tauri`，工具返回 `No such file or directory` |
 
 ## RED → GREEN / 回归记录
 

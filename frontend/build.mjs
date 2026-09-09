@@ -14,6 +14,13 @@ const files = [
   "host-adapter.js",
   "favicon.svg",
   "logo.svg",
+  "wordmark.svg",
+  "wordmark-reversed.svg",
+  "favicon-16.png",
+  "favicon-32.png",
+  "apple-touch-icon.png",
+  "icon-192.png",
+  "icon-512.png",
   "manifest.json",
   "sw.js",
 ];

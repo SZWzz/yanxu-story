@@ -5,7 +5,7 @@
     "flag": "🇭🇺"
   },
   "app": {
-    "tagline": "A Saját, Önálló Tudásbázisod"
+    "tagline": "Helyi, hosszú történetekhez készült írói munkatér"
   },
   "common": {
     "save": "Mentés",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Bejelentkezés",
-    "tagline": "A Saját, Önálló Tudásbázisod",
+    "tagline": "Helyi, hosszú történetekhez készült írói munkatér",
     "password_placeholder": "Add meg a jelszavad",
     "unlock_button": "🔓 Kinyit",
-    "footer": "🔒 Biztonságos & Saját Kiszolgálású",
+    "footer": "🔒 A saját környezetedben fut",
     "error_incorrect_password": "Helytelen jelszó. Próbáld újra."
   },
   "drawing": {

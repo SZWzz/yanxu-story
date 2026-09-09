@@ -220,16 +220,16 @@ _project_contexts = ProjectContextRegistry(default_project_id=_story_project_id)
 
 # OpenAPI tag metadata for grouping endpoints in Swagger UI
 tags_metadata = [
-    {"name": "Notes", "description": "Create, read, update, delete notes"},
+    {"name": "Notes", "description": "Create, read, update, and delete workspace documents"},
     {"name": "Folders", "description": "Folder management"},
     {"name": "Media", "description": "Media files (images, audio, video, PDF)"},
     {"name": "Search", "description": "Full-text search"},
-    {"name": "Sharing", "description": "Public note sharing via tokens"},
+    {"name": "Sharing", "description": "Public document sharing via tokens"},
     {"name": "Tags", "description": "Tag-based organization"},
-    {"name": "Templates", "description": "Note templates"},
+    {"name": "Templates", "description": "Workspace document templates"},
     {"name": "Themes", "description": "UI theme management"},
     {"name": "Locales", "description": "Internationalization (i18n)"},
-    {"name": "Graph", "description": "Note relationship graph"},
+    {"name": "Graph", "description": "Document relationship graph"},
     {"name": "Story", "description": "Project-scoped story settings and reviewable proposals"},
     {"name": "Plugins", "description": "Plugin management"},
     {"name": "System", "description": "Health checks and configuration"},
@@ -891,16 +891,14 @@ async def list_story_projects():
         catalog = get_story_store()
         projects = catalog.list_projects(ensure_default=False)
         visible = []
+        unclaimed = []
         for project in projects:
-            is_legacy_placeholder = (
-                project["id"] == _story_project_id
-                and project.get("name") == "Untitled Story"
-                and not str(project.get("description") or "").strip()
-                and not catalog.project_has_story_data(project["id"])
-            )
-            if not is_legacy_placeholder:
-                visible.append(project)
-        return {"projects": visible}
+            if bool(project.get("is_implicit")):
+                if catalog.project_has_story_data(project["id"]):
+                    unclaimed.append({"id": project["id"], "has_story_data": True})
+                continue
+            visible.append(project)
+        return {"projects": visible, "unclaimed_projects": unclaimed}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -910,6 +908,19 @@ async def create_story_project(data: dict):
     try:
         project = get_story_store().create_project(
             project_id=data.get("project_id", data.get("id", "")),
+            name=data.get("name", ""),
+            description=data.get("description", ""),
+        )
+        get_project_notes_dir(project["id"], create=True)
+        return project
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/projects/{project_id}/claim", tags=["Story"])
+async def claim_story_project(project_id: str, data: dict):
+    try:
+        project = get_story_store(project_id).claim_project(
             name=data.get("name", ""),
             description=data.get("description", ""),
         )
@@ -1860,12 +1871,41 @@ async def get_theme(theme_id: str):
 
 
 # Locales endpoints (unauthenticated - needed for login page and initial load)
+def _locale_leaf_keys(value, prefix=""):
+    if not isinstance(value, dict):
+        return {prefix}
+    keys = set()
+    for key, child in value.items():
+        child_prefix = f"{prefix}.{key}" if prefix else key
+        if isinstance(child, dict):
+            keys.update(_locale_leaf_keys(child, child_prefix))
+        else:
+            keys.add(child_prefix)
+    return keys
+
+
+def _storyide_locale_missing_keys(data, baseline):
+    missing = set()
+    for section in ("settings", "story"):
+        required = _locale_leaf_keys(baseline.get(section, {}), section)
+        available = _locale_leaf_keys(data.get(section, {}), section)
+        missing.update(required - available)
+    return missing
+
+
 @app.get("/api/locales", tags=["Locales"])
 async def get_available_locales():
     """Get list of available locales"""
     import json
     locales_dir = Path(__file__).parent.parent / "locales"
     locales = []
+    baseline = {}
+    baseline_path = locales_dir / "en-US.json"
+    try:
+        with open(baseline_path, "r", encoding="utf-8") as f:
+            baseline = json.load(f)
+    except (json.JSONDecodeError, IOError):
+        baseline = {}
     
     if locales_dir.exists():
         for file in sorted(locales_dir.glob("*.json")):
@@ -1873,10 +1913,13 @@ async def get_available_locales():
                 with open(file, 'r', encoding='utf-8') as f:
                     data = json.load(f)
                     meta = data.get('_meta', {})
+                    missing = _storyide_locale_missing_keys(data, baseline)
                     locales.append({
                         "code": meta.get('code', file.stem),
                         "name": meta.get('name', file.stem),
-                        "flag": meta.get('flag', '🌐')
+                        "flag": meta.get('flag', '🌐'),
+                        "storyide_ready": not missing,
+                        "storyide_fallback": bool(missing),
                     })
             except (json.JSONDecodeError, IOError):
                 # Skip invalid locale files

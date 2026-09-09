@@ -5,7 +5,7 @@
     "flag": "🇯🇵"
   },
   "app": {
-    "tagline": "セルフホスト型ナレッジベース"
+    "tagline": "長編執筆のためのローカル優先ワークスペース"
   },
   "common": {
     "save": "保存",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "ログイン",
-    "tagline": "セルフホスト型ナレッジベース",
+    "tagline": "長編執筆のためのローカル優先ワークスペース",
     "password_placeholder": "パスワードを入力",
     "unlock_button": "🔓 ロック解除",
-    "footer": "🔒 安全なセルフホスト",
+    "footer": "🔒 お使いの環境で実行",
     "error_incorrect_password": "パスワードが正しくありません。もう一度お試しください。"
   },
   "drawing": {

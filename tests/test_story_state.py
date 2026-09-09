@@ -1,3 +1,5 @@
+import sqlite3
+
 from backend.story_state import StoryStateStore
 
 
@@ -283,6 +285,30 @@ def test_project_catalog_can_create_and_open_isolated_projects(tmp_path):
         assert "already exists" in str(error)
     else:
         raise AssertionError("duplicate project was accepted")
+
+
+def test_legacy_marker_only_marks_the_configured_implicit_project(tmp_path):
+    state_dir = tmp_path / ".storyide"
+    state_dir.mkdir()
+    db_path = state_dir / "story.sqlite3"
+    with sqlite3.connect(db_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            INSERT INTO projects (id, name, description, created_at, updated_at)
+            VALUES ('alpha', 'Untitled Story', '', '2026-01-01', '2026-01-01');
+            """
+        )
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    assert store.get_project()["is_implicit"] == 0
 
 
 def test_story_commit_diff_compares_a_checkpoint_with_current_state(tmp_path):

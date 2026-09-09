@@ -136,7 +136,7 @@ class StoryIDEClient:
         )
     
     # =========================================================================
-    # Notes API
+    # Workspace Documents API
     # =========================================================================
     
     def list_notes(
@@ -145,11 +145,11 @@ class StoryIDEClient:
         offset: int = 0
     ) -> APIResponse:
         """
-        List all notes with metadata.
+        List all workspace documents with metadata.
         
         Args:
-            limit: Maximum number of notes to return (None = no limit)
-            offset: Number of notes to skip (default: 0)
+            limit: Maximum number of documents to return (None = no limit)
+            offset: Number of documents to skip (default: 0)
         
         Returns:
             APIResponse with notes and folders data
@@ -162,16 +162,16 @@ class StoryIDEClient:
     
     def get_note(self, path: str) -> APIResponse:
         """
-        Get a specific note's content.
+        Get a specific document's content.
 
         Args:
-            path: Note path (e.g., "folder/note.md")
+            path: Document path (e.g., "chapters/opening.md")
 
         Returns:
-            APIResponse with note content and metadata
+            APIResponse with document content and metadata
         """
         # /api/notes/{path} defaults to include_backlinks=True server-side,
-        # which scans every note in the vault. The MCP get_note tool only
+        # which scans every document in the workspace. The MCP get_note tool only
         # surfaces content + metadata, so we skip the backlinks computation.
         # Backlinks are still available via the dedicated get_backlinks method.
         encoded_path = urllib.parse.quote(path, safe="")
@@ -183,10 +183,10 @@ class StoryIDEClient:
     
     def create_note(self, path: str, content: str) -> APIResponse:
         """
-        Create or update a note.
+        Create or update a document.
         
         Args:
-            path: Note path
+            path: Document path
             content: Markdown content
             
         Returns:
@@ -197,10 +197,10 @@ class StoryIDEClient:
     
     def delete_note(self, path: str) -> APIResponse:
         """
-        Delete a note.
+        Delete a document.
         
         Args:
-            path: Note path
+            path: Document path
             
         Returns:
             APIResponse with deletion result
@@ -210,10 +210,10 @@ class StoryIDEClient:
     
     def append_to_note(self, path: str, content: str, add_timestamp: bool = False) -> APIResponse:
         """
-        Append content to an existing note.
+        Append content to an existing document.
         
         Args:
-            path: Note path
+            path: Document path
             content: Content to append
             add_timestamp: Whether to add a timestamp header
             
@@ -229,11 +229,11 @@ class StoryIDEClient:
     
     def move_note(self, old_path: str, new_path: str) -> APIResponse:
         """
-        Move or rename a note.
+        Move or rename a document.
         
         Args:
-            old_path: Current note path
-            new_path: New note path
+            old_path: Current document path
+            new_path: New document path
             
         Returns:
             APIResponse with move result
@@ -250,7 +250,7 @@ class StoryIDEClient:
         note_path: str,
     ) -> APIResponse:
         """
-        Create a note from a template.
+        Create a document from a template.
 
         Built-in placeholders ({{title}}, {{date}}, {{datetime}},
         {{folder}}, {{date:FMT}}, etc.) are substituted server-side
@@ -259,7 +259,7 @@ class StoryIDEClient:
 
         Args:
             template_name: Name of the template
-            note_path: Path for the new note
+            note_path: Path for the new document
 
         Returns:
             APIResponse with creation result
@@ -282,7 +282,7 @@ class StoryIDEClient:
         offset: int = 0
     ) -> APIResponse:
         """
-        Search notes by query.
+        Search documents by query.
         
         Args:
             query: Search query string
@@ -304,7 +304,7 @@ class StoryIDEClient:
     
     def list_tags(self) -> APIResponse:
         """
-        List all tags with note counts.
+        List all tags with document counts.
         
         Returns:
             APIResponse with tags data
@@ -318,12 +318,12 @@ class StoryIDEClient:
         offset: int = 0
     ) -> APIResponse:
         """
-        Get notes with a specific tag.
+        Get documents with a specific tag.
         
         Args:
             tag: Tag name
-            limit: Maximum number of notes to return (None = no limit)
-            offset: Number of notes to skip (default: 0)
+            limit: Maximum number of documents to return (None = no limit)
+            offset: Number of documents to skip (default: 0)
             
         Returns:
             APIResponse with matching notes
@@ -361,7 +361,7 @@ class StoryIDEClient:
     
     def get_graph(self) -> APIResponse:
         """
-        Get note relationship graph data.
+        Get document relationship graph data.
 
         Returns:
             APIResponse with graph nodes and links
@@ -370,13 +370,13 @@ class StoryIDEClient:
 
     def get_backlinks(self, path: str) -> APIResponse:
         """
-        Get backlinks (reverse links) for a specific note.
+        Get backlinks (reverse links) for a specific document.
 
         Args:
-            path: Note path (e.g., "folder/note.md")
+            path: Document path (e.g., "chapters/opening.md")
 
         Returns:
-            APIResponse with note info and backlinks
+            APIResponse with document info and backlinks
         """
         encoded_path = urllib.parse.quote(path, safe="")
         return self._request("GET", f"/api/notes/{encoded_path}", params={"include_backlinks": "true"})
@@ -387,7 +387,7 @@ class StoryIDEClient:
     
     def list_templates(self) -> APIResponse:
         """
-        List available note templates.
+        List available document templates.
         
         Returns:
             APIResponse with templates list

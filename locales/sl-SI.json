@@ -5,7 +5,7 @@
     "flag": "🇸🇮"
   },
   "app": {
-    "tagline": "Vaša lastna baza znanja"
+    "tagline": "Lokalni delovni prostor za daljše zgodbe"
   },
   "common": {
     "save": "Shrani",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Prijava",
-    "tagline": "Vaša lastna baza znanja",
+    "tagline": "Lokalni delovni prostor za daljše zgodbe",
     "password_placeholder": "Vnesite geslo",
     "unlock_button": "🔓 Odkleni",
-    "footer": "🔒 Varno in samostojno gostovano",
+    "footer": "🔒 Deluje v vašem okolju",
     "error_incorrect_password": "Napačno geslo. Prosimo, poskusite znova."
   },
   "drawing": {

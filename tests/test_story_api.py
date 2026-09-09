@@ -220,6 +220,53 @@ def test_story_api_can_create_and_open_a_project(monkeypatch, tmp_path):
     assert client.get("/api/story/entities?project_id=alpha").json()["entities"][0]["name"] == "Luna"
 
 
+def test_story_project_catalog_keeps_implicit_default_unclaimed_until_author_claims_it(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    # Legacy callers can still materialize the compatibility default, but the
+    # project catalog must not present it as an author-created project.
+    legacy_default = client.get("/api/story/project")
+    assert legacy_default.status_code == 200
+    assert legacy_default.json()["id"] == "default"
+    created = client.post(
+        "/api/story/entities",
+        json={"kind": "character", "name": "Legacy character"},
+    )
+    assert created.status_code == 200
+
+    catalog = client.get("/api/story/projects")
+    assert catalog.status_code == 200
+    assert catalog.json()["projects"] == []
+    assert [item["id"] for item in catalog.json()["unclaimed_projects"]] == ["default"]
+
+    claimed = client.post(
+        "/api/story/projects/default/claim",
+        json={"name": "灯塔之后", "description": "认领旧故事数据"},
+    )
+    assert claimed.status_code == 200
+    assert claimed.json()["name"] == "灯塔之后"
+    assert claimed.json()["is_implicit"] in (False, 0)
+
+    catalog = client.get("/api/story/projects").json()
+    assert [item["id"] for item in catalog["projects"]] == ["default"]
+    assert catalog["unclaimed_projects"] == []
+
+
+def test_locale_catalog_marks_storyide_fallback_surfaces():
+    client = TestClient(main.app)
+
+    response = client.get("/api/locales")
+    assert response.status_code == 200
+    locales = {locale["code"]: locale for locale in response.json()["locales"]}
+    assert locales["en-US"]["storyide_ready"] is True
+    assert locales["en-US"]["storyide_fallback"] is False
+    assert locales["zh-CN"]["storyide_ready"] is True
+    assert locales["zh-CN"]["storyide_fallback"] is False
+    assert locales["de-DE"]["storyide_ready"] is False
+    assert locales["de-DE"]["storyide_fallback"] is True
+
+
 def test_story_api_exposes_read_only_checkpoint_diff(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)

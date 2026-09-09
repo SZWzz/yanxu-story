@@ -5,7 +5,7 @@
     "flag": "🇫🇷"
   },
   "app": {
-    "tagline": "Votre Base de Connaissances Auto-Hébergée"
+    "tagline": "Un espace d’écriture local pour les récits au long cours"
   },
   "common": {
     "save": "Enregistrer",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Connexion",
-    "tagline": "Votre Base de Connaissances Auto-Hébergée",
+    "tagline": "Un espace d’écriture local pour les récits au long cours",
     "password_placeholder": "Entrez votre mot de passe",
     "unlock_button": "🔓 Déverrouiller",
-    "footer": "🔒 Sécurisé et Auto-Hébergé",
+    "footer": "🔒 Fonctionne dans votre environnement",
     "error_incorrect_password": "Mot de passe incorrect. Veuillez réessayer."
   },
   "drawing": {
