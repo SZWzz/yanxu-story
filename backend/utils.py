@@ -6,6 +6,7 @@ to the in-memory index in note_index.py.
 """
 
 import logging
+import json
 import os
 import re
 import shutil
@@ -914,14 +915,24 @@ def parse_tags(content: str) -> List[str]:
             if stripped.startswith('tags:'):
                 rest = stripped[5:].strip()
                 if rest.startswith('[') and rest.endswith(']'):
-                    # Parse inline array
-                    tags_str = rest[1:-1]  # Remove [ and ]
-                    raw_tags = [t.strip() for t in tags_str.split(',')]
-                    tags.extend([t.lower() for t in raw_tags if t])
+                    # Parse JSON-compatible inline arrays first. The tag
+                    # service writes this form so quoted CJK tags remain
+                    # round-trippable; retain the simple comma fallback for
+                    # legacy YAML such as [python, tutorial].
+                    try:
+                        parsed = json.loads(rest)
+                    except (TypeError, ValueError):
+                        parsed = None
+                    if isinstance(parsed, list):
+                        tags.extend([str(tag).strip().lower() for tag in parsed if str(tag).strip()])
+                    else:
+                        tags_str = rest[1:-1]  # Remove [ and ]
+                        raw_tags = [t.strip().strip('"\'') for t in tags_str.split(',')]
+                        tags.extend([t.lower() for t in raw_tags if t])
                     break
                 elif rest:
                     # Single tag without brackets
-                    tags.append(rest.lower())
+                    tags.append(rest.strip().strip('"\'').lower())
                     break
                 else:
                     # Multi-line list format

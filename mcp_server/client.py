@@ -44,6 +44,10 @@ class StoryIDEClient:
         self.base_url = config.base_url
         self.headers = config.headers
         self.timeout = config.timeout
+        # Set temporarily by MCPServer for each project-scoped call. Keeping
+        # this on the client lets legacy document methods share one isolation
+        # boundary without changing every public method signature.
+        self.active_project_id: str | None = None
     
     def _request(
         self,
@@ -51,6 +55,7 @@ class StoryIDEClient:
         endpoint: str,
         params: Optional[dict[str, str]] = None,
         data: Optional[dict[str, Any]] = None,
+        project_id: str | None = None,
     ) -> APIResponse:
         """
         Make an HTTP request to the API.
@@ -64,10 +69,17 @@ class StoryIDEClient:
         Returns:
             APIResponse with success status and data/error
         """
+        # All project APIs receive the active context unless a method passed
+        # an explicit project ID. Health and server metadata stay global.
+        request_params = dict(params or {})
+        selected_project_id = project_id or self.active_project_id
+        if selected_project_id and endpoint.startswith("/api/"):
+            request_params.setdefault("project_id", selected_project_id)
+
         # Build URL with query parameters
         url = f"{self.base_url}{endpoint}"
-        if params:
-            query_string = urllib.parse.urlencode(params)
+        if request_params:
+            query_string = urllib.parse.urlencode(request_params)
             url = f"{url}?{query_string}"
         
         # Prepare request body
@@ -380,6 +392,82 @@ class StoryIDEClient:
         """
         encoded_path = urllib.parse.quote(path, safe="")
         return self._request("GET", f"/api/notes/{encoded_path}", params={"include_backlinks": "true"})
+
+    # =========================================================================
+    # Story knowledge API
+    # =========================================================================
+
+    def search_story(
+        self,
+        query: str,
+        limit: int = 50,
+        project_id: str | None = None,
+    ) -> APIResponse:
+        """Search confirmed story objects inside one project."""
+        return self._request(
+            "GET",
+            "/api/story/search",
+            params={"q": query, "limit": str(limit)},
+            project_id=project_id,
+        )
+
+    def get_unified_graph(
+        self,
+        view: str = "unified",
+        query: str = "",
+        tag: str = "",
+        root: str = "",
+        depth: int = 1,
+        limit: int = 500,
+        project_id: str | None = None,
+    ) -> APIResponse:
+        """Read the project-scoped document/story knowledge graph."""
+        params: dict[str, str] = {
+            "view": view,
+            "depth": str(depth),
+            "limit": str(limit),
+        }
+        if query:
+            params["q"] = query
+        if tag:
+            params["tag"] = tag
+        if root:
+            params["root"] = root
+        return self._request(
+            "GET",
+            "/api/graph",
+            params=params,
+            project_id=project_id,
+        )
+
+    def preview_story_context(
+        self,
+        scene: str,
+        chapter_id: str | None = None,
+        query: str = "",
+        tag_filters: list[str] | None = None,
+        source_ids: list[str] | None = None,
+        max_chars: int = 12000,
+        scope: str = "pov",
+        project_id: str | None = None,
+    ) -> APIResponse:
+        """Build a reviewable, bounded context bundle without model calls."""
+        data: dict[str, Any] = {
+            "scene": scene,
+            "query": query,
+            "tag_filters": tag_filters or [],
+            "source_ids": source_ids or [],
+            "max_chars": max_chars,
+            "scope": scope,
+        }
+        if chapter_id:
+            data["chapter_id"] = chapter_id
+        return self._request(
+            "POST",
+            "/api/story/context/preview",
+            data=data,
+            project_id=project_id,
+        )
     
     # =========================================================================
     # Templates API

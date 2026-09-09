@@ -85,6 +85,13 @@ class ProjectContextRegistry:
         with self._lock:
             self._contexts.clear()
 
+    def discard(self, vault_root: str | Path, project_id: str) -> None:
+        """Forget one deleted project context without disturbing other projects."""
+        root = Path(vault_root).expanduser().resolve()
+        normalized_project_id = StoryStateStore._validate_project_id(project_id)
+        with self._lock:
+            self._contexts.pop((root, normalized_project_id), None)
+
     def __len__(self) -> int:
         with self._lock:
             return len(self._contexts)

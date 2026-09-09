@@ -316,6 +316,107 @@ TOOLS: list[dict[str, Any]] = [
 ]
 
 
+# Every document or Story operation must identify the project it is allowed
+# to read or mutate. Health and server metadata are intentionally global.
+PROJECT_SCOPED_TOOLS = {
+    "search_notes",
+    "list_notes",
+    "get_note",
+    "list_tags",
+    "get_notes_by_tag",
+    "get_graph",
+    "get_backlinks",
+    "create_note",
+    "delete_note",
+    "create_folder",
+    "append_to_note",
+    "move_note",
+    "get_recent_notes",
+    "create_note_from_template",
+    "list_templates",
+    "get_template",
+    "search_story",
+    "get_unified_graph",
+    "preview_story_context",
+}
+
+
+TOOLS.extend([
+    {
+        "name": "search_story",
+        "description": "Search confirmed StoryIDE story objects in one project. This is read-only and returns stable entity, chapter, fact, or thread references.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "StoryIDE project ID. Required to prevent cross-project reads."},
+                "query": {"type": "string", "description": "Text to search in story objects."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Maximum results."},
+            },
+            "required": ["project_id", "query"],
+        },
+    },
+    {
+        "name": "get_unified_graph",
+        "description": "Read the project-scoped StoryIDE graph combining documents, tags, chapters, entities, facts, relationships, threads, and optional RAG neighborhoods.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "StoryIDE project ID."},
+                "view": {"type": "string", "enum": ["documents", "story", "unified", "rag"], "description": "Graph projection to return."},
+                "query": {"type": "string", "description": "Optional label or RAG query."},
+                "tag": {"type": "string", "description": "Optional tag filter."},
+                "root": {"type": "string", "description": "Optional node ID or note path to focus."},
+                "depth": {"type": "integer", "minimum": 0, "maximum": 8, "description": "Neighborhood depth when root is supplied."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Maximum nodes."},
+            },
+            "required": ["project_id"],
+        },
+    },
+    {
+        "name": "preview_story_context",
+        "description": "Build a bounded, source-traceable StoryIDE context bundle for review. It never changes notes or canon and does not call an AI provider.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "StoryIDE project ID."},
+                "scene": {"type": "string", "enum": ["chapter_generation", "relationship_analysis", "continuity_review", "outline_direction"], "description": "Context assembly scene."},
+                "chapter_id": {"type": "string", "description": "Optional current chapter stable ID."},
+                "query": {"type": "string", "description": "Optional lexical/RAG query."},
+                "tag_filters": {"type": "array", "items": {"type": "string"}, "description": "Optional source tags."},
+                "source_ids": {"type": "array", "items": {"type": "string"}, "description": "Optional author-pinned source IDs."},
+                "max_chars": {"type": "integer", "minimum": 128, "maximum": 50000, "description": "Context character budget."},
+                "scope": {"type": "string", "enum": ["pov", "author", "project"], "description": "Visibility scope."},
+            },
+            "required": ["project_id", "scene"],
+        },
+    },
+])
+
+
+for _tool in TOOLS:
+    _name = _tool.get("name")
+    if _name in PROJECT_SCOPED_TOOLS:
+        _properties = _tool.setdefault("inputSchema", {}).setdefault("properties", {})
+        _properties.setdefault(
+            "project_id",
+            {
+                "type": "string",
+                "description": "StoryIDE project ID. Required to prevent cross-project reads or writes.",
+            },
+        )
+        _required = _tool["inputSchema"].setdefault("required", [])
+        if "project_id" not in _required:
+            _required.append("project_id")
+
+if (delete_tool := next((item for item in TOOLS if item.get("name") == "delete_note"), None)):
+    delete_tool["inputSchema"].setdefault("properties", {})["confirm"] = {
+        "type": "boolean",
+        "description": "Must be true to authorize permanent deletion of the document.",
+    }
+    if "confirm" not in delete_tool["inputSchema"].setdefault("required", []):
+        delete_tool["inputSchema"]["required"].append("confirm")
+
+
 def get_tool_names() -> list[str]:
     """Get list of all tool names."""
     return [tool["name"] for tool in TOOLS]

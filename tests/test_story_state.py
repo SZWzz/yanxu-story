@@ -287,6 +287,29 @@ def test_project_catalog_can_create_and_open_isolated_projects(tmp_path):
         raise AssertionError("duplicate project was accepted")
 
 
+def test_project_catalog_can_delete_named_project_without_touching_default(tmp_path):
+    catalog = StoryStateStore(tmp_path, project_id="default")
+    catalog.get_project()
+    catalog.create_project(project_id="alpha", name="Alpha story")
+    alpha = StoryStateStore(tmp_path, project_id="alpha")
+    alpha.create_entity(kind="character", name="Luna")
+    alpha.create_thread(title="Open thread")
+
+    deleted = catalog.delete_project("alpha")
+
+    assert deleted["id"] == "alpha"
+    assert {project["id"] for project in catalog.list_projects()} == {"default"}
+    assert not alpha.project_has_story_data("alpha")
+    assert StoryStateStore(tmp_path, project_id="default").get_project()["id"] == "default"
+
+    try:
+        catalog.delete_project("default")
+    except ValueError as error:
+        assert "default project" in str(error)
+    else:
+        raise AssertionError("the default project was deleted")
+
+
 def test_legacy_marker_only_marks_the_configured_implicit_project(tmp_path):
     state_dir = tmp_path / ".storyide"
     state_dir.mkdir()
