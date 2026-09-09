@@ -154,4 +154,33 @@ def test_031_project_session_and_settings_surface_are_explicit():
     assert "retrySettingsBackend" in settings
     assert "localStorage.setItem(" not in settings
     assert "story.open_workspace" in settings or "openStoryWorkspace()" in settings
-    assert "story.model_settings" not in settings
+    assert 'id="settings-ai-api"' in settings
+    assert 'id="settings-rag"' in settings
+    assert "storyModelDraft.provider" in settings
+    assert "storyRagDraft.max_results" in settings
+
+
+def test_031_settings_exposes_global_ai_and_rag_configuration():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    settings_start = index.index("<!-- ==================== SETTINGS PANEL ==================== -->")
+    settings_end = index.index("<!-- END SETTINGS PANEL -->", settings_start)
+    settings = index[settings_start:settings_end]
+
+    assert 'id="settings-ai-api"' in settings
+    assert 'id="settings-rag"' in settings
+    assert 'x-model="storyModelDraft.provider"' in settings
+    assert 'x-model="storyRagDraft.max_results"' in settings or 'x-model.number="storyRagDraft.max_results"' in settings
+    assert '@submit.prevent="saveStoryModelSettings()"' in settings
+    assert '@submit.prevent="saveStoryRagSettings()"' in settings
+    assert "loadSettingsPageConfiguration" in app
+    assert "loadStoryRagSettings" in app
+    assert "saveStoryRagSettings" in app
+    assert "globalStoryRequest" in app
+    assert "settingsGlobalConfigLoading" in app
+    assert "settingsGlobalConfigError" in app
+    assert "settingsProjectConfig" not in app
+    assert "rag-settings" in app
+    assert "global_config_scope" in settings
+    assert "project_config_requires_project" not in settings

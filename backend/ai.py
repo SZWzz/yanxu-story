@@ -1,8 +1,9 @@
 """Provider-neutral AI contracts for the current StoryIDE runtime.
 
 The module intentionally keeps provider secrets out of the project database.
-Connection metadata is project-scoped in SQLite, while API keys live only in
-process memory (or are supplied by the process environment at startup).
+Connection metadata is global within the current vault's shared SQLite store,
+while API keys live only in process memory (or are supplied by the process
+environment at startup). Story requests still carry their own project scope.
 """
 
 from __future__ import annotations
@@ -253,10 +254,11 @@ def _validate_base_url(value: str) -> str:
 
 _SETTINGS_LOCK = RLock()
 _SECRET_VALUES: dict[tuple[str, str], str] = {}
+_GLOBAL_SCOPE_ID = "__global__"
 
 
 def _settings_key(store: Any) -> tuple[str, str]:
-    return str(store.db_path.resolve()), str(store.project_id)
+    return str(store.db_path.resolve()), _GLOBAL_SCOPE_ID
 
 
 def _ensure_settings_table(store: Any) -> None:
@@ -280,12 +282,49 @@ def _settings_values(store: Any) -> dict[str, Any]:
     with store._connect() as connection:
         row = connection.execute(
             "SELECT * FROM story_model_settings WHERE project_id = ?",
-            (store.project_id,),
+            (_GLOBAL_SCOPE_ID,),
         ).fetchone()
+        if row is None:
+            # 0.3.1 briefly wrote model settings by project. Promote the most
+            # recently changed legacy row once so an upgrade does not lose the
+            # author's existing connection configuration.
+            legacy_row = connection.execute(
+                """
+                SELECT * FROM story_model_settings
+                WHERE project_id <> ?
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (_GLOBAL_SCOPE_ID,),
+            ).fetchone()
+            if legacy_row:
+                legacy_values = dict(legacy_row)
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO story_model_settings
+                    (project_id, provider, base_url, model, timeout_seconds, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        _GLOBAL_SCOPE_ID,
+                        legacy_values["provider"],
+                        legacy_values["base_url"],
+                        legacy_values["model"],
+                        legacy_values["timeout_seconds"],
+                        legacy_values["updated_at"],
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM story_model_settings WHERE project_id = ?",
+                    (_GLOBAL_SCOPE_ID,),
+                ).fetchone()
+                legacy_key = (str(store.db_path.resolve()), str(legacy_values["project_id"]))
+                if legacy_key in _SECRET_VALUES and _settings_key(store) not in _SECRET_VALUES:
+                    _SECRET_VALUES[_settings_key(store)] = _SECRET_VALUES[legacy_key]
     if row:
         return dict(row)
     return {
-        "project_id": store.project_id,
+        "project_id": _GLOBAL_SCOPE_ID,
         "provider": os.getenv("STORYIDE_PROVIDER", "offline").strip() or "offline",
         "base_url": os.getenv("STORYIDE_BASE_URL", "").strip(),
         "model": os.getenv("STORYIDE_MODEL", "").strip(),
@@ -294,8 +333,6 @@ def _settings_values(store: Any) -> dict[str, Any]:
 
 
 def _public_settings(values: Mapping[str, Any], *, has_api_key: bool) -> dict[str, Any]:
-    api_key = _SECRET_VALUES.get((str(values.get("_db_path", "")), str(values.get("project_id", ""))), "")
-    hint = f"…{api_key[-4:]}" if len(api_key) >= 4 else ""
     provider = str(values.get("provider") or "offline")
     configured = provider == "offline" or bool(values.get("base_url") and values.get("model"))
     return {
@@ -304,9 +341,9 @@ def _public_settings(values: Mapping[str, Any], *, has_api_key: bool) -> dict[st
         "model": str(values.get("model") or ""),
         "timeout_seconds": float(values.get("timeout_seconds") or 30),
         "has_api_key": bool(has_api_key),
-        "api_key_hint": hint,
         "status": "configured_unverified" if configured and provider != "offline" else "offline",
         "secret_storage": "process-memory",
+        "scope": "global",
     }
 
 
@@ -359,7 +396,7 @@ def update_model_settings(
                     timeout_seconds = excluded.timeout_seconds,
                     updated_at = excluded.updated_at
                 """,
-                (store.project_id, next_provider, next_base_url, next_model, next_timeout),
+                (_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout),
             )
         values.update(
             provider=next_provider,

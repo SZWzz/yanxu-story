@@ -19,6 +19,147 @@ from .utils import validate_path_security
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_\-]+", re.UNICODE)
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
+RAG_RETRIEVAL_MODE = "lexical"
+RAG_INDEX_SCOPE = "project_notes"
+RAG_DEFAULT_MAX_RESULTS = 20
+RAG_MAX_RESULTS = 100
+RAG_GLOBAL_SCOPE_ID = "__global__"
+
+
+def _ensure_rag_settings_table(store: StoryStateStore) -> None:
+    """Create the global RAG settings table on first use.
+
+    RAG settings intentionally live beside the existing Story state database,
+    while the retrieval implementation remains a standard-library lexical
+    index.  Creating this small table lazily keeps existing project databases
+    backward compatible without introducing a second settings store.
+    """
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS story_rag_settings (
+                project_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                max_results INTEGER NOT NULL DEFAULT 20,
+                include_story_data INTEGER NOT NULL DEFAULT 1,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+def _rag_values(store: StoryStateStore) -> dict[str, Any]:
+    _ensure_rag_settings_table(store)
+    with store._connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM story_rag_settings WHERE project_id = ?",
+            (RAG_GLOBAL_SCOPE_ID,),
+        ).fetchone()
+        if row is None:
+            # A prior development build stored this configuration per project.
+            # Promote the latest row so upgrading keeps one global preference
+            # without introducing a second settings database.
+            legacy_row = connection.execute(
+                """
+                SELECT * FROM story_rag_settings
+                WHERE project_id <> ?
+                ORDER BY updated_at DESC
+                LIMIT 1
+                """,
+                (RAG_GLOBAL_SCOPE_ID,),
+            ).fetchone()
+            if legacy_row:
+                legacy_values = dict(legacy_row)
+                connection.execute(
+                    """
+                    INSERT OR IGNORE INTO story_rag_settings
+                    (project_id, enabled, max_results, include_story_data, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        RAG_GLOBAL_SCOPE_ID,
+                        legacy_values["enabled"],
+                        legacy_values["max_results"],
+                        legacy_values["include_story_data"],
+                        legacy_values["updated_at"],
+                    ),
+                )
+                row = connection.execute(
+                    "SELECT * FROM story_rag_settings WHERE project_id = ?",
+                    (RAG_GLOBAL_SCOPE_ID,),
+                ).fetchone()
+    if row:
+        return dict(row)
+    return {
+        "project_id": RAG_GLOBAL_SCOPE_ID,
+        "enabled": 1,
+        "max_results": RAG_DEFAULT_MAX_RESULTS,
+        "include_story_data": 1,
+    }
+
+
+def _public_rag_settings(values: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "scope": "global",
+        "enabled": bool(values["enabled"]),
+        "max_results": int(values["max_results"]),
+        "include_story_data": bool(values["include_story_data"]),
+        "retrieval_mode": RAG_RETRIEVAL_MODE,
+        "index_scope": RAG_INDEX_SCOPE,
+        "cjk_support": True,
+    }
+
+
+def get_rag_settings(store: StoryStateStore) -> dict[str, Any]:
+    """Return safe, global RAG settings for the UI."""
+
+    return _public_rag_settings(_rag_values(store))
+
+
+def update_rag_settings(
+    store: StoryStateStore,
+    *,
+    enabled: bool | None = None,
+    max_results: int | None = None,
+    include_story_data: bool | None = None,
+) -> dict[str, Any]:
+    """Persist validated RAG settings without accepting provider secrets."""
+
+    values = _rag_values(store)
+    next_enabled = values["enabled"] if enabled is None else enabled
+    next_max_results = values["max_results"] if max_results is None else max_results
+    next_include_story_data = values["include_story_data"] if include_story_data is None else include_story_data
+
+    if not isinstance(next_enabled, bool):
+        raise ValueError("enabled must be a boolean")
+    if isinstance(next_max_results, bool) or not isinstance(next_max_results, int):
+        raise ValueError("max_results must be an integer")
+    if not 1 <= next_max_results <= RAG_MAX_RESULTS:
+        raise ValueError(f"max_results must be between 1 and {RAG_MAX_RESULTS}")
+    if not isinstance(next_include_story_data, bool):
+        raise ValueError("include_story_data must be a boolean")
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO story_rag_settings
+            (project_id, enabled, max_results, include_story_data, updated_at)
+            VALUES (?, ?, ?, ?, datetime('now'))
+            ON CONFLICT(project_id) DO UPDATE SET
+                enabled = excluded.enabled,
+                max_results = excluded.max_results,
+                include_story_data = excluded.include_story_data,
+                updated_at = excluded.updated_at
+            """,
+            (
+                RAG_GLOBAL_SCOPE_ID,
+                int(next_enabled),
+                next_max_results,
+                int(next_include_story_data),
+            ),
+        )
+    return get_rag_settings(store)
 
 
 def cjk_tokens(value: str) -> set[str]:
@@ -90,9 +231,10 @@ def retrieve_story_context(
     query: str,
     *,
     limit: int = 20,
+    include_story_data: bool = True,
 ) -> dict[str, Any]:
     notes = lexical_search(notes_root, query, limit=limit)
-    structured = store.search_story(query, limit=limit)
+    structured = store.search_story(query, limit=limit) if include_story_data else []
     fingerprint = hashlib.sha256(
         (store.project_id + "\0" + str(query) + "\0" + repr(notes) + "\0" + repr(structured)).encode("utf-8")
     ).hexdigest()
