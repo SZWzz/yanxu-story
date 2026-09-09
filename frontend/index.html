@@ -2729,6 +2729,15 @@
             
                     <!-- Folder Tree -->
                     <div class="flex-1 overflow-y-auto custom-scrollbar p-2">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3 mt-1" style="background-color: var(--bg-tertiary); border: 1px dashed var(--border-primary);" role="status">
+                                <div class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.project_entry_description')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>
+                            </div>
+                        </template>
+
+                        <div x-show="storyProjectReady()">
                         
                         <!-- Favorites Section -->
                         <div x-show="favoriteNotes.length > 0" class="mb-3">
@@ -2896,6 +2905,7 @@
                                 <span x-text="t('sidebar.create_first')"></span>
                             </div>
                         </template>
+                        </div>
                     </div>
                 </div>
                 <!-- END FILES PANEL -->
@@ -3247,6 +3257,41 @@
                         <!-- Scrollable content -->
                         <div class="flex-1 overflow-y-auto custom-scrollbar">
                             <div class="p-3">
+                                <section id="settings-workspace-card" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-tertiary); border: 1px solid var(--border-primary);" aria-live="polite">
+                                    <div class="flex items-start gap-2">
+                                        <span class="text-base" aria-hidden="true">🧭</span>
+                                        <div class="min-w-0">
+                                            <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.workspace_title')"></h2>
+                                            <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.workspace_description')"></p>
+                                        </div>
+                                    </div>
+                                    <template x-if="storyProjectReady()">
+                                        <div class="mt-3 rounded-md p-2" style="background-color: var(--bg-primary); border: 1px solid var(--border-secondary);">
+                                            <div class="flex items-center justify-between gap-2">
+                                                <span class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="storyProject.name"></span>
+                                                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded" style="color: var(--text-tertiary); background-color: var(--bg-hover);" x-text="storyProject.id"></span>
+                                            </div>
+                                            <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('settings.workspace_document_count', { count: notes.length })"></p>
+                                            <div class="mt-2 flex flex-wrap gap-2">
+                                                <button type="button" class="rounded px-2 py-1 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryWorkspace()" x-text="t('settings.open_story_workspace')"></button>
+                                                <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('ai')" x-text="t('settings.open_story_tools')"></button>
+                                            </div>
+                                        </div>
+                                    </template>
+                                    <template x-if="!storyProjectReady()">
+                                        <div class="mt-3 rounded-md p-2" style="background-color: var(--bg-primary); border: 1px dashed var(--border-primary);">
+                                            <p class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('settings.no_workspace_project')"></p>
+                                            <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.no_workspace_project_desc')"></p>
+                                            <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryProjectCreator()" x-text="t('settings.create_workspace_project')"></button>
+                                        </div>
+                                    </template>
+                                </section>
+
+                                <section id="settings-device-preferences" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="mb-3">
+                                        <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.device_title')"></h2>
+                                        <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.device_description')"></p>
+                                    </div>
                                 <!-- Theme -->
                                 <div class="mb-4">
                                     <label class="block text-xs font-medium mb-2" style="color: var(--text-secondary);" x-text="t('theme.title')">Theme</label>
@@ -3283,6 +3328,12 @@
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('syntax_highlight.title')"></span>
                                         <div 
                                             @click="toggleSyntaxHighlight()"
+                                            @keydown.enter.prevent="toggleSyntaxHighlight()"
+                                            @keydown.space.prevent="toggleSyntaxHighlight()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="syntaxHighlightEnabled"
+                                            :aria-label="t('syntax_highlight.title')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="syntaxHighlightEnabled ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3301,6 +3352,12 @@
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('settings.readable_line_length')"></span>
                                         <div 
                                             @click="toggleReadableLineLength()"
+                                            @keydown.enter.prevent="toggleReadableLineLength()"
+                                            @keydown.space.prevent="toggleReadableLineLength()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="readableLineLength"
+                                            :aria-label="t('settings.readable_line_length')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="readableLineLength ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3319,6 +3376,12 @@
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('settings.hide_underscore_folders')"></span>
                                         <div 
                                             @click="toggleHideUnderscoreFolders()"
+                                            @keydown.enter.prevent="toggleHideUnderscoreFolders()"
+                                            @keydown.space.prevent="toggleHideUnderscoreFolders()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="hideUnderscoreFolders"
+                                            :aria-label="t('settings.hide_underscore_folders')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="hideUnderscoreFolders ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3337,6 +3400,12 @@
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('settings.tab_inserts_tab')"></span>
                                         <div 
                                             @click="toggleTabInsertsTab()"
+                                            @keydown.enter.prevent="toggleTabInsertsTab()"
+                                            @keydown.space.prevent="toggleTabInsertsTab()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="tabInsertsTab"
+                                            :aria-label="t('settings.tab_inserts_tab')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="tabInsertsTab ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3349,11 +3418,19 @@
                                     <p class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('settings.tab_inserts_tab_desc')"></p>
                                 </div>
 
+                                </section>
+
+                                <section id="settings-creation-preferences" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="mb-3">
+                                        <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.creation_title')"></h2>
+                                        <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.creation_description')"></p>
+                                    </div>
+
                                 <div class="mb-4">
                                     <label class="block text-xs font-medium mb-2" style="color: var(--text-secondary);" x-text="t('settings.new_button_action')"></label>
                                     <select
                                         x-model="newButtonAction"
-                                        @change="localStorage.setItem('newButtonAction', newButtonAction)"
+                                        @change="setNewButtonAction(newButtonAction)"
                                         class="w-full px-3 py-2 rounded border text-sm"
                                         style="background-color: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border-primary);"
                                     >
@@ -3370,7 +3447,13 @@
                                     <label class="flex items-center justify-between gap-3 cursor-pointer">
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('settings.auto_fill_note_title')"></span>
                                         <div
-                                            @click="autoFillNoteTitle = !autoFillNoteTitle; localStorage.setItem('autoFillNoteTitle', autoFillNoteTitle)"
+                                            @click="toggleAutoFillNoteTitle()"
+                                            @keydown.enter.prevent="toggleAutoFillNoteTitle()"
+                                            @keydown.space.prevent="toggleAutoFillNoteTitle()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="autoFillNoteTitle"
+                                            :aria-label="t('settings.auto_fill_note_title')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="autoFillNoteTitle ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3387,7 +3470,13 @@
                                     <label class="flex items-center justify-between gap-3 cursor-pointer">
                                         <span class="text-xs font-medium flex-1 min-w-0" style="color: var(--text-secondary);" x-text="t('settings.smart_scroll_sync')"></span>
                                         <div
-                                            @click="smartScrollSync = !smartScrollSync; localStorage.setItem('smartScrollSync', smartScrollSync)"
+                                            @click="toggleSmartScrollSync()"
+                                            @keydown.enter.prevent="toggleSmartScrollSync()"
+                                            @keydown.space.prevent="toggleSmartScrollSync()"
+                                            role="switch"
+                                            tabindex="0"
+                                            :aria-checked="smartScrollSync"
+                                            :aria-label="t('settings.smart_scroll_sync')"
                                             class="relative w-10 h-5 rounded-full transition-colors cursor-pointer flex-shrink-0"
                                             :style="smartScrollSync ? 'background-color: var(--accent-primary)' : 'background-color: var(--bg-tertiary)'"
                                         >
@@ -3399,6 +3488,37 @@
                                     </label>
                                     <p class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('settings.smart_scroll_sync_desc')"></p>
                                 </div>
+
+                                </section>
+
+                                <section id="settings-backend-status" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-secondary); border: 1px solid var(--border-primary);" aria-live="polite">
+                                    <div class="flex items-start justify-between gap-2 mb-3">
+                                        <div>
+                                            <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.backend_title')"></h2>
+                                            <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.backend_description')"></p>
+                                        </div>
+                                        <span class="text-[10px] uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="settingsBackendState === 'ready' ? t('settings.backend_ready') : (settingsBackendState === 'loading' ? t('settings.backend_loading') : t('settings.backend_error'))"></span>
+                                    </div>
+                                    <template x-if="settingsBackendState === 'loading'">
+                                        <p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.backend_loading_desc')"></p>
+                                    </template>
+                                    <template x-if="settingsBackendState === 'error'">
+                                        <div role="alert">
+                                            <p class="text-xs leading-5" style="color: var(--error);" x-text="settingsBackendError || t('settings.backend_unavailable')"></p>
+                                            <button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="retrySettingsBackend()" x-text="t('settings.retry_backend')"></button>
+                                        </div>
+                                    </template>
+                                    <template x-if="settingsBackendState === 'ready'">
+                                        <dl class="space-y-2 text-xs">
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_version')"></dt><dd class="font-mono" style="color: var(--text-primary);" x-text="settingsBackendValue(backendConfig && backendConfig.version)"></dd></div>
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_search')"></dt><dd style="color: var(--text-primary);" x-text="settingsBackendBoolean(backendConfig && backendConfig.searchEnabled)"></dd></div>
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_autosave')"></dt><dd style="color: var(--text-primary);" x-text="settingsBackendValue(backendConfig && backendConfig.autosaveDelayMs, ' ms')"></dd></div>
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_upload')"></dt><dd style="color: var(--text-primary);" x-text="settingsBackendValue(backendConfig && backendConfig.uploadMaxNoteMb, ' MB')"></dd></div>
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_auth')"></dt><dd style="color: var(--text-primary);" x-text="settingsBackendBoolean(backendConfig && backendConfig.authentication && backendConfig.authentication.enabled)"></dd></div>
+                                            <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_plugins')"></dt><dd style="color: var(--text-primary);" x-text="settingsPluginSummary()"></dd></div>
+                                        </dl>
+                                    </template>
+                                </section>
                                 
                                 <!-- Logout (if auth enabled) - uses authEnabled from main app state -->
                                 <div x-show="authEnabled" class="mb-4">
@@ -3561,8 +3681,18 @@
                         </button>
                     </div>
                     
-                    <!-- Welcome Hero - Show when app is empty (but not while still loading) -->
-                    <template x-if="!notesLoading && isAppEmpty">
+                    <!-- No project state: the document workspace has no implicit default project. -->
+                    <template x-if="!storyProjectReady()">
+                        <div class="flex flex-col items-center justify-center h-full px-6 py-16 text-center">
+                            <div class="flex items-center justify-center w-16 h-16 mb-4 rounded-2xl" style="background-color: var(--accent-light); color: var(--accent-primary);" aria-hidden="true">🧭</div>
+                            <h1 class="text-2xl font-bold mb-2" style="color: var(--text-primary);" x-text="t('story.project_required')"></h1>
+                            <p class="max-w-md mb-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>
+                            <button type="button" class="px-5 py-2.5 text-sm font-medium text-white rounded-lg" style="background-color: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>
+                        </div>
+                    </template>
+
+                    <!-- Welcome Hero - Show when an active project is empty (but not while still loading) -->
+                    <template x-if="storyProjectReady() && !notesLoading && isAppEmpty">
                         <div class="flex flex-col items-center justify-center h-full py-16 text-center">
                         <svg class="mx-auto h-24 w-24 mb-4" style="color: var(--text-tertiary); opacity: 0.5;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
@@ -3582,7 +3712,7 @@
                     </template>
                     
                     <!-- Grid View - Show when app has content -->
-                    <template x-if="!isAppEmpty">
+                    <template x-if="storyProjectReady() && !isAppEmpty">
                         <div class="max-w-7xl mx-auto p-6 md:p-8">
                             <!-- Header -->
                             <div class="mb-6">
@@ -3644,7 +3774,7 @@
                             </template>
                             
                             <!-- Empty State (for folder view) -->
-                            <template x-if="homepageNotes().length === 0 && homepageFolders().length === 0">
+                            <template x-if="storyProjectReady() && homepageNotes().length === 0 && homepageFolders().length === 0">
                                 <div class="flex flex-col items-center justify-center py-16 text-center">
                                     <svg class="mx-auto h-24 w-24 mb-4" style="color: var(--text-tertiary); opacity: 0.5;" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
@@ -5256,7 +5386,7 @@
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__&ui=3"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=4"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

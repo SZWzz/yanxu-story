@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_current_base_has_rebuild_delivery_contract():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.3.0"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.3.1"
     package_path = ROOT / "frontend" / "package.json"
     assert package_path.is_file()
     package = json.loads(package_path.read_text(encoding="utf-8"))

@@ -11,7 +11,7 @@ const CACHE_NAME = 'storyide-__APP_VERSION__';
 const PRECACHE_ASSETS = [
   '/static/logo.svg',
   '/static/favicon.svg',
-  '/static/app.js?v=__APP_VERSION__&ui=3'
+  '/static/app.js?v=__APP_VERSION__&ui=4'
 ];
 
 // Install event - cache essential assets
