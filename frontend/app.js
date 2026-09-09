@@ -294,6 +294,12 @@ function noteApp() {
         autosaveDelayMs: CONFIG.AUTOSAVE_DELAY,  // hydrated from /api/config in loadConfig()
         defaultTheme: CONFIG.DEFAULT_THEME,      // hydrated from /api/config in loadConfig()
         uploadMaxNoteMb: CONFIG.UPLOAD_MAX_NOTE_MB, // hydrated from /api/config in loadConfig()
+        backendConfig: null,
+        backendConfigError: '',
+        backendPlugins: [],
+        backendPluginsError: '',
+        settingsBackendState: 'loading',
+        settingsBackendError: '',
         // Optional public origin for share links; empty keeps window.location.origin.
         sharePublicOrigin: '',
         notes: [],
@@ -459,9 +465,14 @@ function noteApp() {
         storyProject: { id: '', name: '', description: '' },
         storyProjectDraft: { name: '', description: '' },
         storyProjects: [],
+        storyDefaultProjectId: 'default',
         storyNewProjectDraft: { project_id: '', name: '', description: '' },
         storyWorkspaceView: 'overview',
         storyPendingCreateAction: '',
+        pendingProjectAction: '',
+        projectWorkspaceLoading: false,
+        projectWorkspaceError: '',
+        _projectWorkspaceRequestSeq: 0,
         storyToolView: 'ai',
         storyModelSettings: { provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
         storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 },
@@ -834,15 +845,15 @@ function noteApp() {
             await this.loadStoryProjects();
             if (this.storyProjectReady()) {
                 await this.loadStoryState();
+                await this.refreshProjectWorkspace({ preserveUrl: true });
+            } else {
+                this.clearProjectDocumentState();
             }
             await this.loadThemes();
             await this.initTheme();
             await this.loadAvailableLocales();
             // Note: Translations are preloaded synchronously before Alpine init (see index.html)
             // loadLocale() is only called when user changes language from settings
-            await this.loadNotes();
-            await this.loadSharedNotePaths();
-            await this.loadTemplates();
             await this.checkStatsPlugin();
             // Parse URL and load specific note if provided
             this.loadItemFromURL();
@@ -1146,9 +1157,14 @@ function noteApp() {
         
         // Load app configuration
         async loadConfig() {
+            this.settingsBackendState = 'loading';
+            this.settingsBackendError = '';
             try {
                 const response = await fetch('/api/config');
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const config = await response.json();
+                this.backendConfig = config;
+                this.backendConfigError = '';
                 this.appName = config.name;
                 this.appVersion = config.version || '0.0.0';
                 this.authEnabled = config.authentication?.enabled || false;
@@ -1168,9 +1184,55 @@ function noteApp() {
                     this.sharePublicOrigin = config.sharePublicOrigin;
                 }
                 this.storyDefaultProjectId = config.story?.projectId || 'default';
+                this.settingsBackendState = 'ready';
+                return true;
             } catch (error) {
+                this.backendConfig = null;
+                this.backendConfigError = error.message || 'config unavailable';
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendConfigError;
                 console.error('Failed to load config:', error);
+                return false;
             }
+        },
+
+        async retrySettingsBackend() {
+            this.settingsBackendState = 'loading';
+            this.settingsBackendError = '';
+            const [configReady, pluginsReady] = await Promise.all([
+                this.loadConfig(),
+                this.checkStatsPlugin()
+            ]);
+            await Promise.all([this.loadThemes(), this.loadAvailableLocales()]);
+            if (configReady && pluginsReady) {
+                this.settingsBackendState = 'ready';
+                this.settingsBackendError = '';
+            } else {
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendConfigError
+                    || this.backendPluginsError
+                    || this.t('settings.backend_unavailable');
+            }
+        },
+
+        settingsBackendValue(value, suffix = '') {
+            if (value === undefined || value === null || value === '' || !this.backendConfig) {
+                return this.t('settings.status_unknown');
+            }
+            return `${value}${suffix}`;
+        },
+
+        settingsBackendBoolean(value) {
+            if (typeof value !== 'boolean' || !this.backendConfig) {
+                return this.t('settings.status_unknown');
+            }
+            return value ? this.t('settings.status_enabled') : this.t('settings.status_disabled');
+        },
+
+        settingsPluginSummary() {
+            if (!this.backendConfig || this.backendPluginsError) return this.t('settings.status_unknown');
+            const enabled = this.backendPlugins.filter(plugin => plugin.enabled).length;
+            return this.t('settings.plugins_summary', { enabled, total: this.backendPlugins.length });
         },
 
         // ==================== STORY CONTEXT ====================
@@ -1189,6 +1251,7 @@ function noteApp() {
         },
 
         resetStoryProjectState() {
+            this.clearProjectDocumentState();
             this.storyProjectId = '';
             this.storyProject = { id: '', name: '', description: '' };
             this.storyProjectDraft = { name: '', description: '' };
@@ -1226,14 +1289,68 @@ function noteApp() {
             this.storySearchResults = [];
         },
 
-        clearCurrentDocumentForStoryProject() {
+        /**
+         * Clear every document-shaped value before a project is changed or
+         * when the catalog has no project. This is deliberately separate from
+         * resetStoryProjectState(): the story rail and the document workspace
+         * are different surfaces, but they share the same project boundary.
+         */
+        clearProjectDocumentState({ preserveUrl = false } = {}) {
+            this.notes = [];
+            this.buildNoteLookupMaps();
+            this.allFolders = [];
+            this.folderTree = [];
+            this.expandedFolders = new Set();
+            this.allTags = {};
+            this.selectedTags = [];
+            this.availableTemplates = [];
+            this.selectedTemplate = '';
+            this._sharedNotePaths = new Set();
+            this._sharedNotePathsList = [];
+            this.noteStats = null;
+            this.statsExpanded = false;
+            this.showGraph = false;
+            this.graphData = null;
+            this.showTemplateModal = false;
+            this.showCreateNameModal = false;
+            this.createNameModalInput = '';
+            this.showRenameFolderModal = false;
+            this.renameFolderPath = '';
+            this.renameFolderOldName = '';
+            this.renameFolderInput = '';
+            this.confirmModalCancel();
+            this.closeShareModal();
+            this.searchQuery = '';
+            this.searchResults = [];
+            this.backlinks = [];
+            this.outline = [];
+            this.selectedHomepageFolder = '';
+            this._homepageCache = { folderPath: null, notes: null, folders: null, breadcrumb: null };
+            this.noteScrollPositions = {};
+            this.projectWorkspaceError = '';
+            this.notesLoading = false;
+            this.notesLoadingShowOverlay = false;
+            this.clearCurrentDocumentForStoryProject({ updateUrl: !preserveUrl });
+        },
+
+        clearCurrentDocumentForStoryProject({ updateUrl = true } = {}) {
+            if (this.currentMediaType === 'drawing' && this._drawingCancelAutosave) {
+                this._drawingCancelAutosave();
+            }
             this.currentNote = '';
             this.currentNoteName = '';
             this.noteContent = '';
-            this.currentMedia = '';
+            this.closeMediaViewer();
             this.storyCurrentChapterId = '';
             this.storySemanticAnalysis = null;
-            if (window.location.pathname !== '/') {
+            this.noteMetadata = null;
+            this._lastFrontmatter = null;
+            this.outline = [];
+            this.backlinks = [];
+            this.undoHistory = [];
+            this.redoHistory = [];
+            this.hasPendingHistoryChanges = false;
+            if (updateUrl && window.location.pathname !== '/') {
                 window.history.replaceState({ homepageFolder: '' }, '', '/');
             }
             document.title = this.appName;
@@ -1346,9 +1463,59 @@ function noteApp() {
             return payload;
         },
 
-        projectApiUrl(path) {
-            if (!this.storyProjectId || /(?:^|[?&])project_id=/.test(path)) return path;
-            return `${path}${path.includes('?') ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`;
+        projectApiUrl(path, projectId = this.storyProjectId) {
+            if (!projectId) throw new Error(this.storyLabel('project_required'));
+            if (/(?:^|[?&])project_id=/.test(path)) return path;
+            return `${path}${path.includes('?') ? '&' : '?'}project_id=${encodeURIComponent(projectId)}`;
+        },
+
+        projectSessionIsActive(projectId, requestSeq = null) {
+            return this.storyProjectReady()
+                && this.storyProjectId === projectId
+                && (requestSeq === null || requestSeq === this._projectWorkspaceRequestSeq);
+        },
+
+        /**
+         * Load all document resources for one project. Every request captures
+         * the project id so a late response from a previous project cannot
+         * repopulate the current workspace.
+         */
+        async refreshProjectWorkspace({ preserveUrl = false } = {}) {
+            const projectId = this.storyProjectId;
+            const requestSeq = ++this._projectWorkspaceRequestSeq;
+            this.projectWorkspaceError = '';
+
+            if (!this.storyProjectReady()) {
+                this.clearProjectDocumentState({ preserveUrl });
+                this.projectWorkspaceLoading = false;
+                return false;
+            }
+
+            this.projectWorkspaceLoading = true;
+            this.clearProjectDocumentState({ preserveUrl });
+            try {
+                const [notesLoaded, templatesLoaded, sharedLoaded] = await Promise.all([
+                    this.loadNotes({ silent: true, projectId, requestSeq }),
+                    this.loadTemplates({ projectId, requestSeq }),
+                    this.loadSharedNotePaths({ projectId, requestSeq })
+                ]);
+                await this.checkStatsPlugin();
+                if (!this.projectSessionIsActive(projectId, requestSeq)) return false;
+                if (![notesLoaded, templatesLoaded, sharedLoaded].every(Boolean)) {
+                    this.projectWorkspaceError = this.t('settings.workspace_load_error');
+                    return false;
+                }
+                return true;
+            } catch (error) {
+                if (this.projectSessionIsActive(projectId, requestSeq)) {
+                    this.projectWorkspaceError = error.message || this.t('settings.workspace_load_error');
+                }
+                return false;
+            } finally {
+                if (requestSeq === this._projectWorkspaceRequestSeq) {
+                    this.projectWorkspaceLoading = false;
+                }
+            }
         },
 
         async loadStoryProjects() {
@@ -1356,7 +1523,8 @@ function noteApp() {
                 const result = await this.storyRequest('projects');
                 this.storyProjects = result?.projects || [];
                 const storedProjectId = localStorage.getItem('storyProjectId') || '';
-                const selected = this.storyProjects.find(project => project.id === storedProjectId)
+                const preferredProjectId = storedProjectId || this.storyDefaultProjectId || '';
+                const selected = this.storyProjects.find(project => project.id === preferredProjectId)
                     || this.storyProjects[0]
                     || null;
                 if (!selected) {
@@ -1372,6 +1540,7 @@ function noteApp() {
                 };
                 localStorage.setItem('storyProjectId', selected.id);
             } catch (error) {
+                this.resetStoryProjectState();
                 this.storyError = error.message || this.storyLabel('error_load_projects');
                 console.error('Failed to load story projects:', error);
             }
@@ -1419,12 +1588,20 @@ function noteApp() {
 
         async openStoryProject(projectId) {
             if (!projectId) return;
-            if (projectId === this.storyProjectId && this.storyProjectReady()) return;
+            const selected = this.storyProjects.find(project => project.id === projectId);
+            if (!selected) {
+                this.storyError = this.storyLabel('error_load_projects');
+                return;
+            }
+            if (projectId === this.storyProjectId && this.storyProjectReady()) {
+                if (this.pendingProjectAction) await this.resumePendingProjectAction();
+                return;
+            }
             const pendingAction = this.storyPendingCreateAction;
+            const pendingProjectAction = this.pendingProjectAction;
             this.storyProjectId = projectId;
             localStorage.setItem('storyProjectId', projectId);
-            const selected = this.storyProjects.find(project => project.id === projectId);
-            if (selected) this.storyProject = selected;
+            this.storyProject = selected;
             this.storySelectedEntityId = '';
             this.storyCurrentChapterId = '';
             this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
@@ -1447,12 +1624,13 @@ function noteApp() {
             this.storyGraph = { nodes: [], edges: [] };
             this.storySearchResults = [];
             this.cancelEditingStoryRelationship();
-            this.clearCurrentDocumentForStoryProject();
+            this.clearProjectDocumentState();
             await this.loadStoryState(true);
-            await this.loadNotes({ silent: true });
+            await this.refreshProjectWorkspace();
             this.storyWorkspaceView = 'overview';
             this.storyPendingCreateAction = '';
             if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+            if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
         },
 
         async createStoryProject() {
@@ -1463,6 +1641,7 @@ function noteApp() {
             }
             try {
                 const pendingAction = this.storyPendingCreateAction;
+                const pendingProjectAction = this.pendingProjectAction;
                 const project = await this.storyRequest('projects', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -1477,14 +1656,16 @@ function noteApp() {
                 this.storyProjectId = project.id;
                 this.storyProject = project;
                 localStorage.setItem('storyProjectId', project.id);
-                this.clearCurrentDocumentForStoryProject();
+                this.clearProjectDocumentState();
                 await this.loadStoryState();
-                await this.loadNotes({ silent: true });
+                await this.refreshProjectWorkspace();
                 this.storyWorkspaceView = 'overview';
                 this.storyPendingCreateAction = '';
+                this.pendingProjectAction = '';
                 this.storyError = '';
                 this.toast(this.storyLabel('project_created'), { type: 'success' });
                 if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+                if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_create_project');
                 this.toast(this.storyError, { type: 'error' });
@@ -1506,10 +1687,38 @@ function noteApp() {
 
         openStoryProjectCreator(pendingAction = '') {
             this.closeDropdown();
-            this.storyPendingCreateAction = pendingAction;
+            if (pendingAction === 'chapter') {
+                this.storyPendingCreateAction = pendingAction;
+            } else if (['note', 'folder', 'template', 'drawing'].includes(pendingAction)) {
+                this.pendingProjectAction = pendingAction;
+            }
             this.storyWorkspaceView = 'project-setup';
             this.storyWorkspaceOpen = true;
             this.storyContextOpen = true;
+        },
+
+        requireProjectForDocumentAction(action = '') {
+            if (this.storyProjectReady()) return true;
+            if (action) this.pendingProjectAction = action;
+            this.openStoryProjectCreator();
+            this.toast(this.storyLabel('project_required'), { type: 'warning' });
+            return false;
+        },
+
+        async resumePendingProjectAction(action = this.pendingProjectAction) {
+            this.pendingProjectAction = '';
+            switch (action) {
+                case 'note':
+                    return this.createNote();
+                case 'folder':
+                    return this.createFolder();
+                case 'template':
+                    return this.openTemplateModal();
+                case 'drawing':
+                    return this.createNewDrawing();
+                default:
+                    return undefined;
+            }
         },
 
         focusStoryChapterCreator() {
@@ -1562,6 +1771,7 @@ function noteApp() {
             this.storyWorkspaceOpen = false;
             this.storyWorkspaceView = this.storyProjectReady() ? 'overview' : 'project-setup';
             this.storyPendingCreateAction = '';
+            this.pendingProjectAction = '';
         },
 
         async openStoryTools(view = 'ai') {
@@ -2666,14 +2876,34 @@ function noteApp() {
         // Set and apply theme
         async setTheme(themeId) {
             this.currentTheme = themeId;
-            localStorage.setItem('storyIDETheme', themeId);
+            this.setLocalPreference('storyIDETheme', themeId);
             await this.applyTheme(themeId);
+        },
+
+        setLocalPreference(key, value) {
+            localStorage.setItem(key, typeof value === 'string' ? value : String(value));
+        },
+
+        setNewButtonAction(action) {
+            const config = LOCAL_SETTINGS.newButtonAction;
+            this.newButtonAction = config.valid.includes(action) ? action : config.default;
+            this.setLocalPreference(config.key, this.newButtonAction);
+        },
+
+        toggleAutoFillNoteTitle() {
+            this.autoFillNoteTitle = !this.autoFillNoteTitle;
+            this.setLocalPreference('autoFillNoteTitle', this.autoFillNoteTitle);
+        },
+
+        toggleSmartScrollSync() {
+            this.smartScrollSync = !this.smartScrollSync;
+            this.setLocalPreference('smartScrollSync', this.smartScrollSync);
         },
         
         // Syntax highlighting toggle
         toggleSyntaxHighlight() {
             this.syntaxHighlightEnabled = !this.syntaxHighlightEnabled;
-            localStorage.setItem('syntaxHighlightEnabled', this.syntaxHighlightEnabled);
+            this.setLocalPreference('syntaxHighlightEnabled', this.syntaxHighlightEnabled);
             if (this.syntaxHighlightEnabled) {
                 this.updateSyntaxHighlight();
             }
@@ -2723,19 +2953,19 @@ function noteApp() {
         // Readable line length toggle (for preview max-width)
         toggleReadableLineLength() {
             this.readableLineLength = !this.readableLineLength;
-            localStorage.setItem('readableLineLength', this.readableLineLength);
+            this.setLocalPreference('readableLineLength', this.readableLineLength);
         },
         
         // Hide underscore folders toggle (hides _attachments, _templates, etc. from sidebar)
         toggleHideUnderscoreFolders() {
             this.hideUnderscoreFolders = !this.hideUnderscoreFolders;
-            localStorage.setItem('hideUnderscoreFolders', this.hideUnderscoreFolders);
+            this.setLocalPreference('hideUnderscoreFolders', this.hideUnderscoreFolders);
         },
 
         // Tab inserts tab toggle (Tab key inserts tab character instead of changing focus)
         toggleTabInsertsTab() {
             this.tabInsertsTab = !this.tabInsertsTab;
-            localStorage.setItem('tabInsertsTab', this.tabInsertsTab);
+            this.setLocalPreference('tabInsertsTab', this.tabInsertsTab);
         },
 
         // Hide / show only the sidebar PANEL (files, search, outline, etc.); the icon rail
@@ -2744,7 +2974,7 @@ function noteApp() {
         // user's custom drag-resized width is restored automatically on expand.
         toggleSidebarPanel() {
             this.sidebarPanelCollapsed = !this.sidebarPanelCollapsed;
-            localStorage.setItem('sidebarPanelCollapsed', this.sidebarPanelCollapsed);
+            this.setLocalPreference('sidebarPanelCollapsed', this.sidebarPanelCollapsed);
         },
 
         // Switch the active sidebar panel (Files / Search / Tags / Outline / Backlinks / Shared
@@ -3184,7 +3414,7 @@ function noteApp() {
                 if (response.ok) {
                     this.translations = await response.json();
                     this.currentLocale = targetLocale;
-                    localStorage.setItem('locale', targetLocale);
+                    this.setLocalPreference('locale', targetLocale);
                     window.__preloadedTranslations = this.translations;
                     document.documentElement.lang = targetLocale.split('-')[0];
                     window.dispatchEvent(new CustomEvent('storyide-locale-changed', {
@@ -3212,7 +3442,14 @@ function noteApp() {
         
         // Load all notes. Pass {silent: true} from error-recovery paths so the
         // 800ms loading overlay never appears on background re-syncs.
-        async loadNotes({ silent = false } = {}) {
+        async loadNotes({ silent = false, projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.clearProjectDocumentState();
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
             this.notesLoading = true;
             clearTimeout(this._notesLoadingOverlayTimer);
             if (!silent) {
@@ -3223,19 +3460,24 @@ function noteApp() {
                 }, 800);
             }
             try {
-                const response = await fetch(this.projectApiUrl('/api/notes'));
+                const response = await fetch(this.projectApiUrl('/api/notes', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
                 this.notes = data.notes;
                 this.allFolders = data.folders || [];
                 this.buildNoteLookupMaps();
                 this.buildFolderTree();
-                await this.loadTags();
+                return await this.loadTags({ projectId, requestSeq: effectiveRequestSeq });
             } catch (error) {
                 ErrorHandler.handle('load notes', error);
+                return false;
             } finally {
-                clearTimeout(this._notesLoadingOverlayTimer);
-                this.notesLoading = false;
-                this.notesLoadingShowOverlay = false;
+                if (this.projectSessionIsActive(projectId, effectiveRequestSeq)) {
+                    clearTimeout(this._notesLoadingOverlayTimer);
+                    this.notesLoading = false;
+                    this.notesLoadingShowOverlay = false;
+                }
             }
         },
         
@@ -3371,13 +3613,24 @@ function noteApp() {
         },
         
         // Load all tags
-        async loadTags() {
+        async loadTags({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.allTags = {};
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
             try {
-                const response = await fetch(this.projectApiUrl('/api/tags'));
+                const response = await fetch(this.projectApiUrl('/api/tags', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
                 this.allTags = data.tags || {};
+                return true;
             } catch (error) {
                 ErrorHandler.handle('load tags', error, false); // Optional: no toast
+                return false;
             }
         },
         
@@ -3412,20 +3665,32 @@ function noteApp() {
         // ========================================================================
         
         // Load available templates from _templates folder
-        async loadTemplates() {
+        async loadTemplates({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.availableTemplates = [];
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
             try {
-                const response = await fetch(this.projectApiUrl('/api/templates'));
+                const response = await fetch(this.projectApiUrl('/api/templates', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
                 this.availableTemplates = data.templates || [];
+                return true;
             } catch (error) {
                 ErrorHandler.handle('load templates', error, false); // Optional: no toast
+                return false;
             }
         },
         
         // Create a new note from a template
         async createNoteFromTemplate() {
+            if (!this.requireProjectForDocumentAction('template')) return false;
             if (!this.selectedTemplate || !this.newTemplateNoteName.trim()) {
-                return;
+                return false;
             }
             
             try {
@@ -3637,6 +3902,11 @@ function noteApp() {
         
         // Unified filtering logic combining tags and text search
         async applyFilters() {
+            if (!this.storyProjectReady()) {
+                this.isSearching = false;
+                this.searchResults = [];
+                return;
+            }
             const hasTextSearch = this.isSearchable();
             const hasTagFilter = this.selectedTags.length > 0;
             
@@ -4641,7 +4911,7 @@ function noteApp() {
          * file.text() would otherwise OOM the browser on a huge drop.
          */
         async importMarkdownFile(file, cursorPos) {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             const maxBytes = this.uploadMaxNoteMb * 1024 * 1024;
             if (file.size > maxBytes) {
@@ -4701,6 +4971,9 @@ function noteApp() {
         // Upload a media file (image, audio, video, PDF)
         // Use options.nextToNotes + options.contentFolder to save a new drawing PNG next to .md files (not in _attachments).
         async uploadMedia(file, notePath, options = {}) {
+            if (!this.requireProjectForDocumentAction()) {
+                throw new Error(this.storyLabel('project_required'));
+            }
             const { nextToNotes, contentFolder } = options;
             const formData = new FormData();
             formData.append('file', file);
@@ -4818,6 +5091,7 @@ function noteApp() {
         
         // Open a note or media file (unified handler for sidebar/homepage clicks)
         openItem(path, type = 'note', searchHighlight = '') {
+            if (!this.requireProjectForDocumentAction()) return;
             this.showGraph = false;
             // Check if it's a media file by type or extension
             const mediaType = type !== 'note' ? type : this.getMediaType(path);
@@ -4841,6 +5115,7 @@ function noteApp() {
         
         // View a media file (image, audio, video, PDF) in the main pane
         viewMedia(mediaPath, mediaType = null, updateHistory = true) {
+            if (!this.requireProjectForDocumentAction()) return;
             if (this.currentMediaType === 'drawing') {
                 this._drawingDisconnectResizeObserver();
                 this._drawingCancelAutosave();
@@ -4890,6 +5165,7 @@ function noteApp() {
         
         // Delete a media file (image, audio, video, PDF)
         async deleteMedia(mediaPath) {
+            if (!this.requireProjectForDocumentAction()) return;
             const filename = mediaPath.split('/').pop();
             const ok = await this.confirmModalAsk({
                 message: this.t('media.confirm_delete', { name: filename }),
@@ -4917,6 +5193,7 @@ function noteApp() {
          * @param {{docW?: number, docH?: number}} [opts] Intrinsic size in document px.
          */
         async createNewDrawing(opts = {}) {
+            if (!this.requireProjectForDocumentAction('drawing')) return false;
             const targetFolder = this.inferredNewItemTargetFolder();
             this.closeDropdown();
             const w = this._drawingClampDim(opts.docW, CONFIG.DRAWING_DEFAULT_DOC_W);
@@ -6104,6 +6381,7 @@ function noteApp() {
             if (this.dropTarget === 'editor') {
                 return;
             }
+            if (!this.requireProjectForDocumentAction()) return;
             
             // Capture dragged item info immediately (ondragend may clear it)
             if (!this.draggedItem) return;
@@ -6219,6 +6497,7 @@ function noteApp() {
         
         // Load a specific note
         async loadNote(notePath, updateHistory = true, searchQuery = '') {
+            if (!this.requireProjectForDocumentAction()) return;
             try {
                 // Close mobile sidebar when a note is selected
                 this.mobileSidebarOpen = false;
@@ -6351,6 +6630,12 @@ function noteApp() {
         
         // Load item (note or media) from URL path
         loadItemFromURL() {
+            if (!this.storyProjectReady()) {
+                if (window.location.pathname !== '/') {
+                    window.history.replaceState({ homepageFolder: '' }, '', '/');
+                }
+                return;
+            }
             // Get path from URL (e.g., /folder/note or /folder/image.png)
             let path = window.location.pathname;
             
@@ -6634,6 +6919,7 @@ function noteApp() {
         },
         
         openTemplateModal() {
+            if (!this.requireProjectForDocumentAction('template')) return;
             this.showNewDropdown = false;
             this.mobileSidebarOpen = false;
             const hasLastUsed = !!this.lastUsedTemplate &&
@@ -6688,6 +6974,7 @@ function noteApp() {
         },
         
         async createNote(folderPath = null, directPath = null) {
+            if (!this.requireProjectForDocumentAction('note')) return false;
             if (directPath) {
                 const notePath = directPath.endsWith('.md') ? directPath : `${directPath}.md`;
                 const existingNote = this.notes.find(note => note.path === notePath);
@@ -6707,6 +6994,7 @@ function noteApp() {
          * @param {string|undefined} explicitTargetFolder - if set, use as parent folder context ("" = root)
          */
         openCreateNameModal(kind, explicitTargetFolder = undefined) {
+            if (!this.requireProjectForDocumentAction(kind)) return false;
             const targetFolder =
                 explicitTargetFolder !== undefined ? explicitTargetFolder : this.inferredNewItemTargetFolder();
             this.closeDropdown();
@@ -6723,6 +7011,7 @@ function noteApp() {
                     el.select();
                 }
             });
+            return true;
         },
         
         // Zettelkasten-style yyyymmddHHMMSS in local time.
@@ -6863,11 +7152,13 @@ function noteApp() {
         },
         
         async createFolder(parentPath = null) {
+            if (!this.requireProjectForDocumentAction('folder')) return false;
             const explicitTarget = parentPath !== null && parentPath !== undefined ? parentPath : undefined;
             this.openCreateNameModal('folder', explicitTarget);
         },
         
         renameFolder(folderPath, currentName) {
+            if (!this.requireProjectForDocumentAction()) return;
             this.renameFolderPath = folderPath;
             this.renameFolderOldName = currentName;
             this.renameFolderInput = currentName;
@@ -6995,6 +7286,7 @@ function noteApp() {
         
         // Delete folder (cascade: every nested folder + note)
         async deleteFolder(folderPath, folderName) {
+            if (!this.requireProjectForDocumentAction()) return;
             const ok = await this.confirmModalAsk({
                 message: this.t('folders.confirm_delete', { name: folderName }),
             });
@@ -7389,7 +7681,7 @@ function noteApp() {
         
         // Save current note
         async saveNote() {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             this.isSaving = true;
             
@@ -7444,7 +7736,7 @@ function noteApp() {
         
         // Rename current note
         async renameNote() {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             const oldPath = this.currentNote;
             const newName = this.currentNoteName.trim();
@@ -7514,6 +7806,7 @@ function noteApp() {
         
         // Delete any note from sidebar
         async deleteNote(notePath, noteName) {
+            if (!this.requireProjectForDocumentAction()) return;
             const ok = await this.confirmModalAsk({
                 message: this.t('notes.confirm_delete', { name: noteName }),
             });
@@ -9124,17 +9417,30 @@ function noteApp() {
         async checkStatsPlugin() {
             try {
                 const response = await fetch('/api/plugins');
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
-                const statsPlugin = data.plugins.find(p => p.id === 'note_stats');
+                this.backendPlugins = data.plugins || [];
+                this.backendPluginsError = '';
+                const statsPlugin = this.backendPlugins.find(p => p.id === 'note_stats');
                 this.statsPluginEnabled = statsPlugin && statsPlugin.enabled;
                 
                 // Calculate stats for current note if enabled
                 if (this.statsPluginEnabled && this.noteContent) {
                     this.calculateStats();
                 }
+                if (this.backendConfig && !this.backendConfigError) {
+                    this.settingsBackendState = 'ready';
+                    this.settingsBackendError = '';
+                }
+                return true;
             } catch (error) {
                 console.error('Failed to check stats plugin:', error);
+                this.backendPlugins = [];
+                this.backendPluginsError = error.message || 'plugins unavailable';
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendPluginsError;
                 this.statsPluginEnabled = false;
+                return false;
             }
         },
         
@@ -9694,7 +10000,7 @@ function noteApp() {
         
         // Export current note as HTML via backend API
         async exportToHTML() {
-            if (!this.currentNote || !this.noteContent) {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.noteContent) {
                 this.toast(this.t('notes.no_content'), { type: 'info' });
                 return;
             }
@@ -9743,7 +10049,7 @@ function noteApp() {
         
         // Open print preview in new window
         printPreview() {
-            if (!this.currentNote || !this.noteContent) {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.noteContent) {
                 this.toast(this.t('notes.no_content'), { type: 'info' });
                 return;
             }
@@ -9790,18 +10096,31 @@ function noteApp() {
         // ============================================================================
         
         // Load list of shared note paths (for visual indicators and Shared sidebar panel)
-        async loadSharedNotePaths() {
+        async loadSharedNotePaths({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this._sharedNotePaths = new Set();
+                this._sharedNotePathsList = [];
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
             try {
-                const response = await fetch(this.projectApiUrl('/api/shared-notes'));
+                const response = await fetch(this.projectApiUrl('/api/shared-notes', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 if (response.ok) {
                     const data = await response.json();
+                    if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
                     this._sharedNotePaths = new Set(data.paths || []);
                     this._syncSharedNotePathsList();
+                    return true;
                 }
+                return false;
             } catch (error) {
                 console.error('Failed to load shared note paths:', error);
                 this._sharedNotePaths = new Set();
                 this._sharedNotePathsList = [];
+                return false;
             }
         },
 
@@ -10085,6 +10404,7 @@ function noteApp() {
          * so a failed check leaves the field neutral instead of blocking the button.
          */
         async _checkShareSlug(slug) {
+            if (!this.storyProjectReady()) return;
             try {
                 const params = new URLSearchParams({ slug });
                 if (this.currentNote) {
@@ -10154,7 +10474,7 @@ function noteApp() {
 
         // Open share modal and fetch current share status
         async openShareModal() {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             clearTimeout(this._shareResetTid);
             // Reset state BEFORE showing modal to prevent flicker
@@ -10189,7 +10509,7 @@ function noteApp() {
         
         // Create a share link for the current note (with current theme)
         async createShareLink() {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             this.shareLoading = true;
             
@@ -10235,7 +10555,7 @@ function noteApp() {
          * resolving the moment the new one starts.
          */
         async updateShareLinkSlug() {
-            if (!this.currentNote || !this.shareSlugChanged() || !this.canSubmitShareLink()) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.shareSlugChanged() || !this.canSubmitShareLink()) return;
             
             const ok = await this.confirmModalAsk({
                 message: this.t('share.confirm_slug_change'),
@@ -10302,7 +10622,7 @@ function noteApp() {
         
         // Revoke share link
         async revokeShareLink() {
-            if (!this.currentNote) return;
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             const ok = await this.confirmModalAsk({
                 message: this.t('share.confirm_revoke'),
@@ -10466,6 +10786,7 @@ function noteApp() {
         
         // Initialize the graph visualization
         async initGraph() {
+            if (!this.requireProjectForDocumentAction()) return;
             // Check if vis is loaded
             if (typeof vis === 'undefined') {
                 console.error('vis-network library not loaded');

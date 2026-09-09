@@ -34,7 +34,7 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert "openStoryProject" in app
     assert "storyProjectId" in app
     assert "projectApiUrl" in app
-    assert "this.projectApiUrl('/api/notes')" in app
+    assert "this.projectApiUrl('/api/notes', projectId)" in app
     assert "this.projectApiUrl(`/api/search" in app
     assert "diffStoryCommit" in app
     assert "filteredStoryEntities" in app
@@ -76,7 +76,7 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=3' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=4' in index
     for path in (
         "model-settings",
         "ai/test",
@@ -132,3 +132,26 @@ def test_simplified_chinese_covers_story_surfaces_and_runtime_fallback():
     assert "document.documentElement.lang" in app
     assert "t('story.title')" in index
     assert "_translate('story.search_setting'" in picker
+
+
+def test_031_project_session_and_settings_surface_are_explicit():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    settings_start = index.index("<!-- ==================== SETTINGS PANEL ==================== -->")
+    settings_end = index.index("<!-- END SETTINGS PANEL -->", settings_start)
+    settings = index[settings_start:settings_end]
+
+    assert "refreshProjectWorkspace" in app
+    assert "clearProjectDocumentState" in app
+    assert "pendingProjectAction" in app
+    assert "projectWorkspaceLoading" in app
+    assert "if (!this.storyProjectReady() || !projectId)" in app[app.index("async loadNotes"):app.index("// Build lookup maps")]
+    assert 'id="settings-workspace-card"' in settings
+    assert 'id="settings-device-preferences"' in settings
+    assert 'id="settings-creation-preferences"' in settings
+    assert 'id="settings-backend-status"' in settings
+    assert "retrySettingsBackend" in settings
+    assert "localStorage.setItem(" not in settings
+    assert "story.open_workspace" in settings or "openStoryWorkspace()" in settings
+    assert "story.model_settings" not in settings

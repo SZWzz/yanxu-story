@@ -17,6 +17,19 @@ test("全局新建菜单统一故事入口并复用项目创建工作区", async
   await expect(page.locator("#story-workspace-tools")).toBeHidden();
 });
 
+test("设置页按工作区、设备偏好和后端状态分组呈现", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "设置" }).first().click();
+
+  await expect(page.locator("#settings-workspace-card")).toBeVisible();
+  await expect(page.locator("#settings-device-preferences")).toBeVisible();
+  await expect(page.locator("#settings-creation-preferences")).toBeVisible();
+  await expect(page.locator("#settings-backend-status")).toBeVisible();
+  await expect(page.locator("#settings-backend-status")).toContainText("后端与功能状态");
+  await expect(page.locator("#settings-backend-status")).toContainText(/已连接|连接异常|读取中/);
+  await expect(page.locator("#settings-workspace-card")).toContainText(/当前工作区|尚未选择故事项目/);
+});
+
 test("中文章节在当前原生编辑器内完成语义识别与安全重构", async ({ page, request }) => {
   const suffix = `${Date.now()}`;
   const projectId = "default";

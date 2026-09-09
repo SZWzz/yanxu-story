@@ -3,7 +3,7 @@
 - 执行分支：`rebuild/0.2.1`
 - 基线：本地当前笔记工作区；远端 `origin/0.3.0` 仅作为能力盘点
 - 目标：在同一 `backend.main:app`、同一项目目录/SQLite 和同一 `/` 工作区内完成 `0.2.2 → 0.3.0`
-- 当前版本：`0.3.0`（核心垂直切片完成）
+- 当前版本：`0.3.1`（项目基座与设置页改造完成）
 - 当前基座：`backend.main:app`、`.storyide/story.sqlite3`、`frontend/index.html` + `app.js`
 
 ## 版本完成情况
@@ -63,6 +63,17 @@
 - 前端缓存键与 Service Worker 预缓存键已更新到 `ui=3`，避免独立前端继续命中旧版脚本。
 - 详细方案与验收标准见 [`2026-09-09-frontend-sync-project-entry-spec.md`](../superpowers/specs/2026-09-09-frontend-sync-project-entry-spec.md) 和 [`2026-09-09-frontend-sync-project-entry-plan.md`](../superpowers/plans/2026-09-09-frontend-sync-project-entry-plan.md)。
 
+### 0.3.1 项目基座与设置页改造：完成
+
+- 普通文件工作区统一服从当前 `storyProjectId` 会话；初始化、项目切换和新建项目均先清理旧项目的笔记、目录、标签、模板、共享路径、统计、当前文档和 URL，再按新项目加载。
+- 无项目是明确的空状态：文件区与中央区不展示默认项目、旧笔记或 `Untitled Story`；文档类新建、打开、绘图、搜索、分享、导出和写入操作都会要求先创建/选择项目，并在创建成功后继续待执行动作。
+- 所有普通文档/模板/搜索/分享/图谱/媒体请求通过当前项目 ID 生成 URL；项目切换期间的过期响应会被丢弃，不能回填新项目。
+- 原有设置页完成分组改造：当前工作区、设备偏好、创建与阅读行为、后端与功能状态、账户与关于。设置页接入 `/api/config`、主题/语言目录、项目目录和插件状态，读取失败显示真实错误与重试，不展示 secret、路径或伪造的 fallback 值。
+- 故事上下文仍负责项目入口、世界设定、章节、正典和故事模型设置；本次是设置页改造，不把故事内容迁移或复制到普通设置。
+- 设置开关改为可访问的命名操作，保留既有 localStorage 兼容键；编辑器仍是当前 Markdown textarea，未引入第二个编辑器或运行时。
+- 前端缓存键与 Service Worker 预缓存键升级为 `ui=4`，发布标识统一为 `0.3.1`。
+- 详细计划与 Spec：[`2026-09-09-0.3.1-project-base-settings-redesign.md`](../superpowers/plans/2026-09-09-0.3.1-project-base-settings-redesign.md)、[`2026-09-09-0.3.1-project-base-settings-redesign-spec.md`](../superpowers/specs/2026-09-09-0.3.1-project-base-settings-redesign-spec.md)。
+
 ## RED → GREEN / 回归记录
 
 | Gate | 命令 | 结果 |
@@ -77,6 +88,11 @@
 | Compose config | `docker compose config --quiet` | 通过 |
 | Story entry/UI focused | `python -m pytest -q tests/test_project_entry.py tests/test_story_api.py tests/test_story_ui.py` | **14 passed**，11 个既有 httpx deprecation warnings |
 | Brand/i18n | `python -m pytest -q tests/test_021_branding.py tests/test_story_ui.py` | 通过 |
+| 0.3.1 Python full | `python -m pytest -q` | **53 passed**, 18 个 httpx deprecation warnings |
+| 0.3.1 Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | typecheck 通过；**3 passed**；构建通过 |
+| 0.3.1 Browser existing data | `npm --prefix frontend run test:browser` | **3 passed**，真实 FastAPI、单 worker |
+| 0.3.1 Browser clean data | `STORYIDE_BROWSER_URL=http://127.0.0.1:8771 npm --prefix frontend run test:browser` | **3 passed**，全新空数据目录与创建项目流程 |
+| 0.3.1 Compose config | `docker compose config --quiet` | 通过 |
 
 ## 环境阻塞与边界
 
