@@ -1,4 +1,4 @@
-# Product
+# StoryIDE Product Context
 
 ## Register
 
@@ -6,28 +6,36 @@ product
 
 ## Users
 
-单人小说作者，在桌面浏览器中边写章节、边维护正典，使用关系图和连续性审查减少记忆负担。产品首先服务中文长篇写作的本地、低干扰工作流。
+StoryIDE is for individual long-form authors working locally on a novel or other sustained narrative project. The author moves between chapter writing, reference notes, story settings, relationships, continuity checks, and version recovery. The primary task is to keep writing in one document-centered workspace while making story state inspectable and recoverable.
 
 ## Product Purpose
 
-StoryOS Lite 用本地 Markdown/JSON 保存小说事实源，把章节契约、候选剧情、正典、关系图谱和连续性审查串成一条可反复使用的写作闭环。成功标准不是功能数量，而是作者能在不离开写作状态的情况下理解关系、发现风险、做出选择，并安全地把确认内容提交为正典。
+StoryIDE is a local-first narrative writing workspace. It keeps Markdown as the readable source for chapters and materials, while maintaining explicit structured state for characters, settings, facts, relationships, threads, revisions, proposals, and commits. It should help an author establish a story, write chapters, inspect supporting evidence, find continuity problems, review AI suggestions, commit intentional changes, and recover earlier story states without losing work.
+
+The product has one document-centered workspace: Markdown documents in the center, a collapsible resource rail on the left, and a collapsible context rail on the right. AI output is always staged for author review and never silently changes prose, canon, project settings, or history.
 
 ## Brand Personality
 
-专注、安静、可信。界面像写作桌面旁的一块清晰的研究便签，提供判断依据，不打断作者，也不把模型猜测伪装成事实。
+Focused, calm, accountable.
+
+The interface should reduce interruption while writing, make evidence and state visible when needed, and communicate failures honestly. It should feel like a dependable writing instrument rather than a dashboard or an autonomous co-author.
 
 ## Anti-references
 
-避免游戏化的彩色任务面板、信息拥挤的全书毛线球图、为了展示 AI 而生成的无来源结论，以及任何未经作者确认就写入正典的自动化行为。
+- No second visual system or competing workspace layered on top of the writing surface.
+- No Obsidian/IDE concept gallery, second SPA, second editor, or `/story` workspace.
+- No SaaS dashboard pattern, decorative metrics, excessive cards, or full-screen workflow theater.
+- No autonomous AI behavior that writes prose, canon, settings, or commits without explicit author action.
+- No permanent right-side junk drawer; contextual tools belong in the collapsible right rail and longer-running work belongs in the collapsible task dock.
 
 ## Design Principles
 
-1. 写作优先：辅助信息围绕当前章节出现，不抢正文的注意力。
-2. 证据优先：关系和审查提示尽量显示来源、章节和可解释理由。
-3. 渐进披露：先给结论，点击后再展开细节，不要求作者一次理解整张图。
-4. 作者掌舵：模型只能提出候选，正典变化必须由作者确认。
-5. 本地可恢复：正文、正典和快照可读取、可导出、可回滚。
+1. Preserve the writing surface: the center document editor remains the stable place for prose, notes, preview, and chapter work.
+2. Reveal context on demand: the left and right rails are useful, independently collapsible support surfaces, not competing workspaces.
+3. Make state accountable: revisions, evidence, task status, failures, and pending AI proposals must be visible and attributable.
+4. Prefer familiar controls: reuse the existing navigation, themes, Markdown rendering, Alpine state conventions, and responsive behavior before adding new interaction patterns.
+5. Author confirmation is a boundary: generated directions, drafts, diagnostics, and relationship candidates remain staged until the author explicitly applies them.
 
 ## Accessibility & Inclusion
 
-以 WCAG AA 为目标，正文与辅助文字保持可读对比度；颜色不作为唯一状态信号；图谱节点和关系同时提供文字信息；支持键盘操作和减少动效偏好；模型未配置或调用失败时提供明确的非模型路径。
+Target a keyboard-complete, high-contrast product experience. Rail toggles and disclosure groups must expose `aria-expanded` and `aria-controls`; focus must remain predictable when drawers open; color cannot be the only state signal; reduced motion and reduced transparency preferences must be respected; narrow screens must keep the editor usable rather than stacking an unreadable three-column page. Error, loading, empty, canceled, and unknown-outcome states must be communicated in text as well as styling.

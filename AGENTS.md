@@ -1,14 +1,15 @@
 # StoryIDE agent instructions
 
-@RTK.md
-
 ## Repository scope
 
-StoryIDE is a local-first narrative writing workspace. The Python package under `storyos/` is the current engine and HTTP/runtime boundary; `storyos_legacy/` is the Lite compatibility package; `frontend/` contains the Tauri desktop shell and browser UI; `web/` is the lightweight legacy surface; `tests/` contains the regression suites.
+StoryIDE is a local-first narrative writing workspace. The current rebuild base is
+`backend/` behind the single `backend.main:app` entry point; `frontend/` is the
+single `/` browser workspace; `tests/` contains the current regression suites.
+Remote `storyos/`, `storyos_legacy/`, `web/` and deleted design files are capability
+references only and must not be restored as parallel runtimes.
 
 ## Working agreements
 
-- Read `RTK.md` before making repository changes.
 - Preserve existing user changes and do not use destructive Git commands such as `git reset --hard` or `git checkout --` without explicit authorization.
 - For feature or behavior changes, write a focused failing test first, verify the failure, then implement the smallest change and rerun the relevant suite.
 - Keep AI operations author-controlled: generated directions, outlines, drafts, audits, and canon changes must remain staged/reviewable until the author explicitly commits them.
@@ -19,10 +20,11 @@ StoryIDE is a local-first narrative writing workspace. The Python package under 
 
 ## Verification commands
 
-- Python focused suite: `pytest tests/v1 -q`
-- Full Python suite: `pytest -q`
-- Frontend typecheck/build: `npm.cmd --prefix frontend run typecheck`, `npm.cmd --prefix frontend run build`
-- Frontend tests: `npm.cmd --prefix frontend test`
+- Python focused suite: `python -m pytest -q tests/test_story_state.py tests/test_story_api.py`
+- Full Python suite: `python -m pytest -q`
+- Frontend typecheck/build: `npm --prefix frontend run typecheck`, `npm --prefix frontend run build`
+- Frontend tests: `npm --prefix frontend test`
+- Frontend browser gate: `npm --prefix frontend run test:browser`
 - Docker configuration: `docker compose config --quiet`
 - Rust formatting: `cargo fmt --check` from `frontend/src-tauri`
 

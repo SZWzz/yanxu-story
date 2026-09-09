@@ -1,16 +1,17 @@
-# StoryIDE 0.2.0 / 0.3.0 发布路线图
+# StoryIDE 0.2.0 / 0.2.2 → 0.3.0 发布路线图
 
 - 日期：2026-09-07；基线更新：2026-09-08
-- 状态：0.2.0 本地功能范围已收口；0.3.0 已进入实施
+- 状态：0.2.0 原始路线保留为历史输入；当前重建直接迭代为 0.2.2 → 0.3.0
 - 当前基线：0.2.0 Beta candidate worktree（外部发布门槛仍开放）
 - 目标：把 0.2.0 做成可用的故事设定与关系工作台，把 0.3.0 留给编辑器和语义 IDE 大改
+- 当前重建计划：[`0.2.2 → 0.3.0 重建版直接迭代计划`](./2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)
 - 相关计划：
   - [`0.2.0 故事设定与关系智能闭环`](./2026-09-07-story-settings-relationship-intelligence-plan.md)
   - [`0.3.0 Story Language Service 与语义编辑器`](./2026-09-07-semantic-story-editor-next-next-version-plan.md)
   - [`AI 叙事协作与 Agent 编排路线`](./2026-09-07-ai-narrative-collaboration-roadmap.md)
   - [`Story Control / 版本控制路线`](./2026-09-07-story-control-versioning-roadmap.md)
   - [`用户模式与独立服务端平台路线`](./2026-09-07-user-mode-server-platform-long-term-roadmap.md)
-  - [`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
+  - [`StoryIDE 重建项目规划`](../../PROJECT_PLAN.md)（现有工作区与左右折叠栏 UI 基线）
 
 ## 0. 基线更新（2026-09-08）
 
@@ -52,7 +53,7 @@ commit 和 input fingerprint 的语义快照；它不把普通同名文本自动
 | 能力 | 0.1.1 Beta candidate | 0.2.0 | 0.3.0 |
 |---|---|---|---|
 | 章节正文编辑 | 现有编辑器 | native textarea + `EditorDocumentStore`/adapter、稳定性和工作区接入 | 语义解析、token、gutter、符号导航 |
-| Obsidian 式工作区 | 概念/部分已有 | 完成故事资源管理器、侧栏、标签、任务/问题面板 | 与语义编辑器深度联动 |
+| 现有工作区 | 复制基座 | 完成故事资源管理器、左右折叠栏、标签、任务/问题面板 | 与语义编辑器深度联动 |
 | 故事设定 | 零散实体/设置 | 世界设定、人物设定、人物关系正式上线 | 设定对象进入符号索引 |
 | 实体关联 | 部分名称输入/接口 | 全局 `EntityPicker`、稳定 ID、类型过滤、缓存刷新 | 正文中的对象引用和安全重构 |
 | 人物/派系关系 | 基础关系表和图谱 | 关系类型、时间、状态、证据、规则和 AI 分析 | 正文关系表达的语义诊断 |
@@ -69,7 +70,7 @@ commit 和 input fingerprint 的语义快照；它不把普通同名文本自动
 
 ### 3.1 故事设定工作区
 
-在现有 Obsidian + IDE 工作区中新增一级“故事设定”入口，包含：
+在 现有工作区中新增一级“故事设定”入口，包含：
 
 - 世界设定：世界规则、时代、地点、势力/组织、术语、物件；
 - 人物设定：基本身份、别名、动机、目标、知识边界、状态和人物弧；

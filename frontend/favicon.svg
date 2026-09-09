@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="storyide-favicon-title">
+  <title id="storyide-favicon-title">StoryIDE</title>
+
+  <!-- Simplified mark for a 16px browser tab. -->
+  <rect x="4" y="4" width="92" height="92" rx="23" fill="#2563EB"/>
+  <path d="M30 22h27l14 14v43H30z" fill="#F8FAFC"/>
+  <path d="M57 22v15h14" fill="none" stroke="#2563EB" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M40 50h20M40 61h22M40 72c6-5 12-5 18 0s11 5 16 0" fill="none" stroke="#2563EB" stroke-width="4" stroke-linecap="round"/>
+</svg>

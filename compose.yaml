@@ -1,16 +1,17 @@
 services:
-  storyos:
-    image: ${STORYOS_IMAGE:-storyos:local}
+  storyide:
     build:
       context: .
-      platforms:
-        - ${BUILDPLATFORM:-linux/amd64}
+    image: ${STORYIDE_IMAGE:-storyide:local}
+    environment:
+      PORT: 8000
+      NOTES_DIR: /data
     ports:
-      - "127.0.0.1:${STORYOS_PORT:-8765}:8765"
+      - "127.0.0.1:${STORYIDE_PORT:-8765}:8000"
     volumes:
-      - storyos-data:/data
+      - storyide-data:/data
     restart: unless-stopped
     stop_grace_period: 30s
 
 volumes:
-  storyos-data:
+  storyide-data:

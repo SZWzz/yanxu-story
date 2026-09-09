@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 338 72" role="img" aria-labelledby="storyide-wordmark-title">
+  <title id="storyide-wordmark-title">StoryIDE</title>
+
+  <!-- StoryIDE Line Sans: a custom rounded monoline wordmark. -->
+  <g fill="none" stroke="#0F172A" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">
+    <!-- S -->
+    <path d="M35 20c-5-5-13-6-20-3-8 3-9 11-2 15l18 7c8 3 9 11 2 15-8 5-18 4-24-1"/>
+    <!-- t -->
+    <path d="M55 16v33c0 6 4 8 10 7M47 30h20"/>
+    <!-- o -->
+    <path d="M79 42c0-9 6-13 14-13s14 4 14 13-6 14-14 14-14-5-14-14z"/>
+    <!-- r -->
+    <path d="M121 56V30M121 38c4-7 10-9 17-8"/>
+    <!-- y -->
+    <path d="M151 30l12 25c2 5 7 5 9 0l11-25M163 55l-5 13"/>
+  </g>
+
+  <!-- IDE uses the same geometry with one solid blue emphasis. -->
+  <g fill="none" stroke="#2563EB" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" shape-rendering="geometricPrecision">
+    <!-- I -->
+    <path d="M201 17h14M208 17v39M201 56h14"/>
+    <!-- D -->
+    <path d="M231 17v39h12c13 0 21-7 21-19.5S256 17 243 17z"/>
+    <!-- E -->
+    <path d="M291 17h29M291 17v39h31M291 36h24"/>
+  </g>
+</svg>

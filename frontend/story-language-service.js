@@ -6,8 +6,9 @@ const STORY_TYPE_ALIASES = Object.freeze({
   faction: "faction",
   组织: "organization",
   organization: "organization",
-  地点: "location",
-  location: "location",
+  地点: "place",
+  location: "place",
+  place: "place",
   道具: "item",
   物件: "item",
   item: "item",
@@ -30,7 +31,7 @@ const TYPE_LABELS = Object.freeze({
   character: "人物",
   faction: "势力",
   organization: "组织",
-  location: "地点",
+  place: "地点",
   item: "物件",
   event: "事件",
   thread: "伏笔",
@@ -39,8 +40,7 @@ const TYPE_LABELS = Object.freeze({
 });
 
 function stableHash(value) {
-  // A deterministic non-cryptographic fingerprint is sufficient for local
-  // cache invalidation. It is never used as an authorization token.
+  // This fingerprint is only a local cache key, never an authorization token.
   const input = String(value);
   let hash = 2166136261;
   for (let index = 0; index < input.length; index += 1) {
@@ -63,9 +63,12 @@ function normalizeEntity(entity = {}) {
   return {
     id: normalizeText(entity.id),
     projectId: normalizeText(entity.project_id ?? entity.projectId),
-    type: normalizeType(entity.type ?? entity.entity_type) || normalizeText(entity.type ?? entity.entity_type),
+    type: normalizeType(entity.type ?? entity.kind ?? entity.entity_type)
+      || normalizeText(entity.type ?? entity.kind ?? entity.entity_type),
     name: normalizeText(entity.name ?? entity.label),
-    aliases: Array.isArray(entity.aliases) ? entity.aliases.map(normalizeText).filter(Boolean) : [],
+    aliases: Array.isArray(entity.aliases)
+      ? entity.aliases.map(normalizeText).filter(Boolean)
+      : [],
     status: normalizeText(entity.status) || "active",
   };
 }
@@ -113,14 +116,22 @@ function resolveStoryLink(parsed, entities, projectId) {
       return {
         state: "invalid",
         entity: byId,
-        diagnostic: ["type_mismatch", `链接类型为${parsed.typeLabel || "未指定"}，但对象是${TYPE_LABELS[byId.type] || byId.type}。`, "error"],
+        diagnostic: [
+          "type_mismatch",
+          `链接类型为${parsed.typeLabel || "未指定"}，但对象是${TYPE_LABELS[byId.type] || byId.type}。`,
+          "error",
+        ],
       };
     }
     if (byId.status === "archived") {
       return {
         state: "stale",
         entity: byId,
-        diagnostic: ["stale_reference", `链接目标“${byId.name}”已归档，当前引用需要复核。`, "warning"],
+        diagnostic: [
+          "stale_reference",
+          `链接目标“${byId.name}”已归档，当前引用需要复核。`,
+          "warning",
+        ],
       };
     }
     return { state: "confirmed", entity: byId };
@@ -135,7 +146,11 @@ function resolveStoryLink(parsed, entities, projectId) {
       state: "ambiguous",
       entity: null,
       candidates,
-      diagnostic: ["ambiguous_reference", `“${parsed.identifier}”匹配多个${parsed.typeLabel || "故事对象"}，请选择稳定 ID。`, "warning"],
+      diagnostic: [
+        "ambiguous_reference",
+        `“${parsed.identifier}”匹配多个${parsed.typeLabel || "故事对象"}，请选择稳定 ID。`,
+        "warning",
+      ],
     };
   }
   if (candidates.length === 1) {
@@ -144,7 +159,11 @@ function resolveStoryLink(parsed, entities, projectId) {
       return {
         state: "stale",
         entity,
-        diagnostic: ["stale_reference", `链接目标“${entity.name}”已归档，当前引用需要复核。`, "warning"],
+        diagnostic: [
+          "stale_reference",
+          `链接目标“${entity.name}”已归档，当前引用需要复核。`,
+          "warning",
+        ],
       };
     }
     return { state: "confirmed", entity };
@@ -153,7 +172,11 @@ function resolveStoryLink(parsed, entities, projectId) {
   return {
     state: "unresolved",
     entity: null,
-    diagnostic: ["unresolved_reference", `找不到当前项目中的对象“${parsed.identifier}”，链接仍保持待确认。`, "warning"],
+    diagnostic: [
+      "unresolved_reference",
+      `找不到当前项目中的对象“${parsed.identifier}”，链接仍保持待确认。`,
+      "warning",
+    ],
   };
 }
 
@@ -205,7 +228,15 @@ function semanticFingerprint({ text, projectId, documentId, documentRevision, ca
     .sort((left, right) => String(left[0]).localeCompare(String(right[0])))
     .map((entry) => JSON.stringify(entry))
     .join("|");
-  return stableHash([STORY_LANGUAGE_SERVICE_VERSION, projectId, documentId, documentRevision, canonCommitId, text, entityInput].join("\u001f"));
+  return stableHash([
+    STORY_LANGUAGE_SERVICE_VERSION,
+    projectId,
+    documentId,
+    documentRevision,
+    canonCommitId,
+    text,
+    entityInput,
+  ].join("\u001f"));
 }
 
 export function createSemanticSnapshot({
@@ -229,9 +260,8 @@ export function createSemanticSnapshot({
 }
 
 /**
- * Analyze only author-authored `[[...]]` links and Markdown headings for now.
- * Plain names are deliberately not auto-bound: a future candidate layer can
- * add low-confidence mentions without changing the confirmed-link contract.
+ * Analyze only author-authored `[[...]]` links and Markdown headings.
+ * Plain names deliberately remain plain text until the author links them.
  */
 export function analyzeSemanticDocument({
   projectId = "",
@@ -245,7 +275,9 @@ export function analyzeSemanticDocument({
 } = {}) {
   const normalizedText = String(text ?? "");
   const normalizedProjectId = normalizeText(projectId);
-  const normalizedEntities = (Array.isArray(entities) ? entities : []).map(normalizeEntity).filter((entity) => entity.id && entity.name);
+  const normalizedEntities = (Array.isArray(entities) ? entities : [])
+    .map(normalizeEntity)
+    .filter((entity) => entity.id && entity.name);
   const references = [];
   const diagnostics = [];
   const linkPattern = /\[\[([^\]\n]+)\]\]/g;

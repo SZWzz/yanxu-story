@@ -6,7 +6,7 @@
 - 前置路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - 前置实现：[`AI 叙事导演`](./2026-09-05-ai-narrative-director.md)
 - 版本控制：[`Story Control / 版本控制路线`](./2026-09-07-story-control-versioning-roadmap.md)
-- 相关 UI：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
+- UI 基线：[`StoryIDE 重建项目规划`](../../PROJECT_PLAN.md)；按 现有工作区与左右折叠栏决策执行
 
 ## 1. 定案
 
