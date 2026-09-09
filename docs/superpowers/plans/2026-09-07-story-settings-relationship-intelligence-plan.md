@@ -5,8 +5,7 @@
 - 版本号：0.2.0
 - 版本定位：从 Beta candidate 走向可用的单用户、本地优先故事工作台
 - 关联路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
-- 关联设计：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
-- 关联概念图：[`UI concept gallery`](../../design/ui-concepts/README.md)
+- UI 基线：[`StoryIDE 重建项目规划`](../../PROJECT_PLAN.md)；按 现有工作区与左右折叠栏决策执行
 - 下下版本：[`Story Language Service 与语义编辑器`](./2026-09-07-semantic-story-editor-next-next-version-plan.md)
 
 ## 1. 目标

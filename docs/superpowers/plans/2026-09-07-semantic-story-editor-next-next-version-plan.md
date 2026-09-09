@@ -6,7 +6,7 @@
 - 版本定位：编辑器和语义能力大改，不是 0.2.0 的小修补
 - 前置路线：[`0.2.0 / 0.3.0 发布路线图`](./2026-09-07-release-roadmap-0.2.0-0.3.0.md)
 - 前置计划：[`故事设定与关系智能闭环`](./2026-09-07-story-settings-relationship-intelligence-plan.md)
-- UI 基线：[`Obsidian + IDE 工作台 UI 设计`](../specs/2026-09-07-obsidian-inspired-workspace-ui-design.md)
+- UI 基线：[`StoryIDE 重建项目规划`](../../PROJECT_PLAN.md)；按 现有工作区与左右折叠栏决策执行
 
 ## 0.1 当前实现基线（2026-09-08）
 

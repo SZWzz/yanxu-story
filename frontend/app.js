@@ -1,5043 +1,11264 @@
-import {
-  NARRATIVE_STEPS,
-  canStartNarrativeTask,
-  createNarrativeState,
-  deriveNarrativeStep,
-  draftPreviewBody,
-  invalidateNarrativeDownstream,
-  isNarrativeJobTerminal,
-  narrativeStatusLabel,
-} from "./narrative-director.js";
-import {
-  createInspectorSectionState,
-  createWorkspaceUiState,
-  activateDocumentRef,
-  closeDocumentRef,
-  createDocumentRef,
-  normalizeWorkspaceUiState,
-  setInspectorSectionExpanded,
-  setWorkspaceFocusMode,
-  toggleWorkspaceSurface,
-  upsertDocumentRef,
-} from "./workspace-ui.js";
-import { createEditorSession } from "./editor-session.js";
-import {
-  createEditorDocumentStore,
-  createTextEditorAdapter,
-} from "./editor-document.js";
-import { analyzeSemanticDocument } from "./story-language-service.js";
-import { bindDirectorWorkspace, closeDirectorWorkspace, openDirectorWorkspace } from "./director-workspace.js";
-import { EntityPicker } from "./entity-picker.js";
-
-/* StoryOS Lite — Slice 1 章节编辑 + Slice 2 正典/图谱/检索 */
-const $ = (sel) => document.querySelector(sel);
-
-const DEMO = new URLSearchParams(globalThis.location.search).get("demo") === "1";
-
-function jsonError(code, message) {
-  const error = new Error(message);
-  error.code = code;
-  return error;
-}
-
-class DemoAdapter {
-  constructor() {
-    this.project = { id: "demo-project", project_id: "demo-project", title: "雾港来信", schema_version: 1, workspace_revision: 7 };
-    this.setup = { status: "skipped", current_step: 4, template_id: "mystery", draft: { story_profile: { premise: "一封迟到十年的信，把沈遥带回了雾港。" }, characters: [], world_anchor: {}, relations: [], first_chapter: {} } };
-    this.chapters = [
-      { id: "ch-001", title: "第一章 雨停之前", pov: "沈遥", pov_entity_id: "e-shen", status: "draft", objective: "找到信的寄件人", forbidden: "沈遥不能立刻相信顾宁", body: "雨在凌晨四点停下。\n\n沈遥站在没有亮灯的码头，听见雾里传来一个十年前的名字。", revision: "demo-rev-001" },
-      { id: "ch-002", title: "第二章 回声", pov: "沈遥", pov_entity_id: "e-shen", status: "draft", objective: "确认旧档案仍然存在", forbidden: "不解释全部真相", body: "她把那句话写在手心，直到潮气把墨水化开。", revision: "demo-rev-002" },
-    ];
-    this.entities = [
-      { id: "e-shen", name: "沈遥", type: "character", definition: "从北城回到雾港的档案修复师" },
-      { id: "e-gu", name: "顾宁", type: "character", definition: "掌管旧码头的船务人" },
-      { id: "e-port", name: "旧码头", type: "location", definition: "潮汐会带走秘密的地方" },
-      { id: "e-letter", name: "迟到的信", type: "item", definition: "落款来自十年前" },
-      { id: "e-thread", name: "十年前的失踪案", type: "thread", definition: "仍未闭合的伏笔" },
-    ];
-    this.relations = [
-      { id: "r-1", from: "沈遥", from_entity_id: "e-shen", to: "顾宁", to_entity_id: "e-gu", type: "怀疑", source_ref: "ch-001#p1", evidence_count: 1 },
-      { id: "r-2", from: "沈遥", from_entity_id: "e-shen", to: "旧码头", to_entity_id: "e-port", type: "返回", source_ref: "ch-001#p1", evidence_count: 2 },
-      { id: "r-3", from: "迟到的信", from_entity_id: "e-letter", to: "十年前的失踪案", to_entity_id: "e-thread", type: "指向", source_ref: "ch-001#p2", evidence_count: 1 },
-    ];
-    this.threads = [{ id: "thread-1", name: "十年前的失踪案", status: "open", is_mentioned: true, last_seen: 1, payload: { title: "十年前的失踪案", state: "open", progress: "已出现信件线索" } }];
-    this.cards = [];
-    this.narrativeCardSets = [];
-    this.narrativeSessions = [];
-    this.narrativeJobs = new Map();
-    this.narrativeJobSequence = 0;
-    this.snapshots = [];
-    this.storyAnalyses = [];
-    this.settings = { base_url: "", model: "", has_api_key: false, api_key_hint: "", storage_scope: "project", secret_storage: "process-memory", model_status: "unconfigured" };
-    this.ragSettings = {
-      enabled: true, mode: "auto", profile: "local-lite", model: "Qwen3-Embedding-0.6B",
-      dimensions: 1024, base_url: "", model_path: "", reranker_model: "",
-      has_api_key: false, api_key_hint: "", rag_status: "local_first_unverified", storage_scope: "project", secret_storage: "process-memory",
-    };
-    this.ragIndex = { active: null, indexes: [] };
-  }
-  chapter(id) { return this.chapters.find((item) => item.id === id); }
-  chapterView(chapter) { return { ...chapter, current_revision_id: chapter.revision }; }
-  _setupDraftWithStableReferences(rawDraft) {
-    const draft = {
-      ...(rawDraft || {}),
-      characters: Array.isArray(rawDraft?.characters) ? rawDraft.characters.map((item) => ({ ...item })) : [],
-      relations: Array.isArray(rawDraft?.relations) ? rawDraft.relations.map((item) => ({ ...item })) : [],
-      first_chapter: { ...(rawDraft?.first_chapter || {}) },
-    };
-    const byName = new Map();
-    draft.characters = draft.characters.map((character, index) => {
-      const name = String(character.name || "").trim();
-      if (!name) return character;
-      let entity = this.entities.find((item) => item.id === character.entity_id && item.type === "character");
-      if (!entity) entity = this.entities.find((item) => item.type === "character" && item.name === name);
-      if (!entity) {
-        entity = { id: `e-setup-${this.entities.length + index + 1}`, name, type: "character", definition: String(character.role || "") };
-        this.entities.push(entity);
-      }
-      byName.set(name, entity);
-      return { ...character, entity_id: entity.id };
-    });
-    const resolve = (id, name) => {
-      const label = String(name || "").trim();
-      const entity = this.entities.find((item) => item.id === id && item.type === "character") || byName.get(label);
-      return entity ? { id: entity.id, name: entity.name } : { id: "", name: label };
-    };
-    draft.relations = draft.relations.map((relation) => {
-      const from = resolve(relation.from_entity_id, relation.from);
-      const to = resolve(relation.to_entity_id, relation.to);
-      return { ...relation, from_entity_id: from.id, to_entity_id: to.id, from: from.name, to: to.name };
-    });
-    const pov = resolve(draft.first_chapter.pov_entity_id, draft.first_chapter.pov);
-    if (pov.id) draft.first_chapter = { ...draft.first_chapter, pov_entity_id: pov.id, pov: pov.name };
-    return draft;
-  }
-  _narrativeJob(task, input, artifact) {
-    const id = `job-demo-narrative-${++this.narrativeJobSequence}`;
-    const job = {
-      id, task, status: "succeeded", input, attempt: 1,
-      result: { task, artifact, provider: "demo", model: "demo-narrative", usage: { total_tokens: 0 } },
-      error: null,
-    };
-    this.narrativeJobs.set(id, job);
-    return job;
-  }
-  _narrativeSession(id) { return this.narrativeSessions.find((item) => item.id === id); }
-  _narrativeDraft(session, kind, result) {
-    const draft = { id: `draft-demo-${session.drafts.length + 1}`, generation_id: session.id, kind, input_fingerprint: `demo-${kind}-${session.drafts.length + 1}`, result, model_call_id: null, status: "ready", created_at: new Date().toISOString() };
-    session.drafts.push(draft);
-    return draft;
-  }
-  async createCardSet(payload) {
-    const chapter = this.chapter(payload.chapter_id);
-    if (!chapter || chapter.revision !== payload.expected_revision_id) throw jsonError("card_stale", "章节已经变化，请重新抽卡。");
-    const library = [
-      { type: "event", title: "突发事件", instruction: "让一个外部事件打破当前平衡。" },
-      { type: "conflict", title: "正面冲突", instruction: "让章节目标与阻力立刻相撞。" },
-      { type: "revelation", title: "揭示", instruction: "揭开一条改变判断、但保留悬念的信息。" },
-      { type: "cost", title: "必须付出的代价", instruction: "让推进目标消耗资源、关系或安全感。" },
-      { type: "image", title: "回响意象", instruction: "用一个具体意象承载主题，并在结尾留下回声。" },
-    ];
-    const count = Math.max(1, Math.min(5, Number(payload.count || 5)));
-    const cards = library.slice(0, count).map((item, position) => ({ ...item, id: `card-demo-${Date.now()}-${position}`, position, locked: false, status: "ready" }));
-    const cardSet = { id: `card-set-demo-${Date.now()}`, chapter_id: chapter.id, input_fingerprint: `demo-card-${chapter.revision}-${count}`, input: { chapter_revision_id: chapter.revision, contract_revision_id: null, head_commit_id: null, seed: payload.seed ?? 7, count, card_types: library.map((item) => item.type) }, status: "ready", created_at: new Date().toISOString(), cards };
-    this.narrativeCardSets.push(cardSet);
-    return cardSet;
-  }
-  async getCardSet(cardSetId) { return this.narrativeCardSets.find((item) => item.id === cardSetId) || null; }
-  async setCardLock(cardSetId, cardId, locked) {
-    const cardSet = await this.getCardSet(cardSetId);
-    const card = cardSet?.cards.find((item) => item.id === cardId);
-    if (!card) throw jsonError("not_found", "卡牌不存在。");
-    card.locked = Boolean(locked);
-    return cardSet;
-  }
-  async createNarrativeSession(payload) {
-    const cardSet = await this.getCardSet(payload.card_set_id);
-    const chapter = this.chapter(payload.chapter_id);
-    if (!cardSet || !chapter || cardSet.chapter_id !== chapter.id) throw jsonError("not_found", "叙事会话不存在。");
-    const session = { id: `generation-demo-${Date.now()}`, chapter_id: chapter.id, card_set_id: cardSet.id, mode: "direction", status: "ready", chapter_revision_id: chapter.revision, contract_revision_id: null, head_commit_id: null, workspace_revision: this.project.workspace_revision, card_set_fingerprint: cardSet.input_fingerprint, context: { manifest: { chapters: [chapter.id], cards: cardSet.cards.map((card) => card.id) }, visible_sources: [], model_input: `${chapter.title}\n${chapter.body}` }, context_fingerprint: `demo-context-${chapter.revision}`, input_fingerprint: `demo-generation-${chapter.revision}`, directions: [], decision: null, drafts: [], audit: null };
-    this.narrativeSessions.push(session);
-    return session;
-  }
-  async getNarrativeSession(sessionId) { return this._narrativeSession(sessionId) || null; }
-  async generateDirections(sessionId, payload = {}) {
-    const session = this._narrativeSession(sessionId);
-    if (!session) throw jsonError("not_found", "叙事会话不存在。");
-    session.directions = [
-      { id: "direction-demo-1", position: 0, title: "先拆信封", logline: "沈遥不读内容，先追查一枚已经停用的邮戳。", beats: ["在码头确认邮戳来源", "顾宁提出交换条件", "线索指向旧档案室"], character_impacts: ["沈遥暂时夺回主动权"], thread_impacts: ["失踪案出现可验证的入口"], risks: ["可能错过信中的时效信息"], canon_proposals: [], next_hook: "旧档案室今晚会被清空。", status: "ready" },
-      { id: "direction-demo-2", position: 1, title: "逼顾宁开口", logline: "沈遥把信作为筹码，逼顾宁承认自己见过寄件人。", beats: ["当面展示信封", "提出无法回避的问题", "得到一段被删掉的地址"], character_impacts: ["顾宁被迫暴露立场"], thread_impacts: ["顾宁与失踪案的关联加深"], risks: ["关系破裂后将失去码头线人"], canon_proposals: [], next_hook: "顾宁给出的地址属于一个不存在的门牌。", status: "ready" },
-      { id: "direction-demo-3", position: 2, title: "让日期说谎", logline: "沈遥证明信上的日期是伪造的，而伪造者知道她会回来。", beats: ["比对邮戳与潮汐记录", "发现纸张来自旧档案室", "决定在夜里回到封存库"], character_impacts: ["沈遥承认自己也是被等待的人"], thread_impacts: ["失踪案从过去回到现在"], risks: ["行动会触发封存库的警报"], canon_proposals: [], next_hook: "封存库里有一封写给沈遥的空白信。", status: "ready" },
-    ];
-    session.status = "ready";
-    return this._narrativeJob("chapter.direction.generate", { ...payload, generation_id: sessionId }, { directions: session.directions });
-  }
-  async chooseDirection(sessionId, payload) {
-    const session = this._narrativeSession(sessionId);
-    if (!session || !payload.selected_ids?.length) throw jsonError("invalid_payload", "请选择一条剧情方向。");
-    session.decision = { id: `decision-demo-${Date.now()}`, selected_ids: payload.selected_ids, locked_beats: payload.locked_beats || [], merged_payload: payload.merged_payload || null, decision_fingerprint: `demo-decision-${payload.selected_ids.join("-")}`, created_at: new Date().toISOString() };
-    return session.decision;
-  }
-  async generateOutline(sessionId, payload = {}) {
-    const decisionId = payload.decision_id;
-    const session = this._narrativeSession(sessionId);
-    if (!session?.decision || session.decision.id !== decisionId) throw jsonError("invalid_payload", "请先选择剧情方向。");
-    const outline = { beats: [{ title: "邮戳与潮汐", purpose: "让线索获得可验证的证据" }, { title: "交换条件", purpose: "让顾宁把关系变成选择" }, { title: "封存库的门", purpose: "把章节推向下一章的行动" }], exit_state: "沈遥决定在夜里进入封存库。", proposals: [] };
-    const draft = this._narrativeDraft(session, "outline", outline);
-    return this._narrativeJob("chapter.outline.generate", { ...payload, generation_id: sessionId, decision_id: decisionId }, { draft });
-  }
-  async generateDraft(sessionId, payload = {}) {
-    const outlineId = payload.draft_run_id;
-    const session = this._narrativeSession(sessionId);
-    const outline = session?.drafts.find((item) => item.id === outlineId && item.kind === "outline");
-    if (!outline) throw jsonError("not_found", "大纲不存在。");
-    const draft = this._narrativeDraft(session, "draft", "她没有拆信，只把信封翻到背面，确认那枚已经停用的邮戳。顾宁站在雾里，没有问她从哪里回来。\n\n沈遥把邮戳的日期和潮汐表放在一起，终于看见那场失踪从未真正结束。今晚，封存库的门会为她打开。");
-    return this._narrativeJob("chapter.draft.generate", { ...payload, generation_id: sessionId, outline_id: outlineId }, { draft });
-  }
-  async generateAudit(sessionId, payload = {}) {
-    const draftId = payload.draft_run_id;
-    const session = this._narrativeSession(sessionId);
-    const draft = session?.drafts.find((item) => item.id === draftId && item.kind === "draft");
-    if (!draft) throw jsonError("not_found", "草稿不存在。");
-    const audit = { findings: [{ rule_id: "continuity.timeline", severity: "warning", message: "封存库的开放时间尚未在正典中确认。", source_refs: [] }], proposals: [{ proposal_type: "fact", payload: { subject: "封存库", predicate: "opens_at", object: "午夜" }, source_refs: [] }] };
-    session.audit = audit;
-    return this._narrativeJob("chapter.continuity.audit", { ...payload, generation_id: sessionId, draft_id: draftId }, { audit });
-  }
-  async getNarrativeJob(jobId) { return this.narrativeJobs.get(jobId) || null; }
-  async cancelNarrativeJob(jobId) { const job = await this.getNarrativeJob(jobId); if (job) job.status = "canceled"; return job; }
-  async retryNarrativeJob(jobId) { return this.getNarrativeJob(jobId); }
-  async applyNarrativeDraft(draftId, payload) {
-    const session = this.narrativeSessions.find((item) => item.drafts.some((draft) => draft.id === draftId));
-    const draft = session?.drafts.find((item) => item.id === draftId);
-    const chapter = session && this.chapter(session.chapter_id);
-    if (!draft || draft.kind !== "draft" || !chapter || chapter.revision !== payload.expected_revision_id) throw jsonError("generation_stale", "章节已经变化，请重新生成。");
-    if (draft.status !== "applied") {
-      chapter.body = draft.result;
-      chapter.revision = `demo-rev-${Date.now()}`;
-      draft.status = "applied";
-      this.project.workspace_revision += 1;
-    }
-    return { revision: { id: chapter.revision, chapter_id: chapter.id, body: chapter.body, workspace_revision: this.project.workspace_revision }, draft_run_id: draftId, proposals: [] };
-  }
-  graph() {
-    const degree = Object.fromEntries(this.entities.map((e) => [e.name, 0]));
-    this.relations.forEach((edge) => { degree[edge.from] = (degree[edge.from] || 0) + 1; degree[edge.to] = (degree[edge.to] || 0) + 1; });
-    return { nodes: this.entities.map((e) => ({ ...e, degree: degree[e.name] || 0, mention_count: e.name === "沈遥" ? 4 : 1, last_seen: 1, is_mentioned: true, aliases: [] })), edges: this.relations, focus: null, chapter_no: 1, stats: { node_count: this.entities.length, edge_count: this.relations.length, mentioned_count: this.entities.length, unreferenced_edge_count: 0, supported_edge_count: this.relations.length, strong_edge_count: 1 }, insights: [{ severity: "change", title: "关系出现新证据", message: "沈遥与顾宁的关系在本章首次进入正文。" }] };
-  }
-  summary(chapterId) { const chapter = this.chapter(chapterId); return { chapter_id: chapterId, summary: chapter?.body?.split(/\n+/).filter(Boolean).slice(0, 2).join(" ") || "尚无正文摘要。", key_events: ["沈遥回到旧码头", "迟到的信出现"], open_threads: ["十年前的失踪案"], demo: true }; }
-  async request(path, options = {}) {
-    const method = (options.method || "GET").toUpperCase();
-    const body = options.body ? JSON.parse(options.body) : {};
-    const url = new URL(path, globalThis.location.origin);
-    if (method === "GET" && url.pathname === "/api/state") return { project: this.project, chapters: this.chapters.map((c, i) => ({ ...this.chapterView(c), display_order: i + 1 })), entities: this.entities, relations: this.relations, setup: { ...this.setup, needs_onboarding: false }, demo_mode: true };
-    if (method === "GET" && url.pathname === "/api/templates") return { templates: [{ id: "mystery", name: "悬疑调查", label: "线索", description: "从一个不该出现的证据开始。", focus: ["证据", "关系", "代价"] }, { id: "literary", name: "人物关系", label: "人物", description: "先让人物的选择推动故事。", focus: ["欲望", "缺口", "张力"] }, { id: "fantasy", name: "规则奇幻", label: "世界", description: "从一条必须遵守的规则开始。", focus: ["规则", "阵营", "禁忌"] }, { id: "light-novel", name: "轻小说", label: "节奏", description: "快速建立角色和首章冲突。", focus: ["角色", "冲突", "钩子"] }] };
-    if (method === "GET" && url.pathname === "/api/chapter") { const chapter = this.chapter(url.searchParams.get("id")); if (!chapter) throw jsonError("not_found", "章节不存在"); return this.chapterView(chapter); }
-    if (method === "GET" && url.pathname === "/api/summary") return this.summary(url.searchParams.get("id"));
-    if (method === "GET" && url.pathname === "/api/settings") return { ...this.settings, demo_mode: true };
-    if (method === "GET" && url.pathname === "/api/settings/rag") return { ...this.ragSettings, demo_mode: true };
-    if (method === "GET" && url.pathname === "/api/rag/index") return { index: { ...this.ragIndex, demo_mode: true } };
-    if (method === "GET" && url.pathname === "/api/health") return { ok: true, chapter_count: this.chapters.length, checks: [{ ok: true, label: "工作区", detail: "演示工作区已就绪" }, { ok: true, label: "章节索引", detail: `${this.chapters.length} 个章节可编辑` }] };
-    if (method === "GET" && url.pathname === "/api/entity-types") return {
-      entity_types: [
-        { id: "character", label: "人物", group: "story" }, { id: "faction", label: "势力", group: "world" },
-        { id: "organization", label: "组织", group: "world" }, { id: "location", label: "地点", group: "world" },
-        { id: "item", label: "物件", group: "world" }, { id: "event", label: "事件", group: "story" },
-        { id: "thread", label: "伏笔", group: "story" }, { id: "world_rule", label: "世界规则", group: "world" },
-        { id: "term", label: "术语", group: "world" },
-      ],
-      relation_types: [
-        { id: "romantic", label: "恋爱", direction: "symmetric" }, { id: "spouse", label: "夫妻", direction: "symmetric" },
-        { id: "ex_spouse", label: "前任夫妻", direction: "symmetric" }, { id: "parent_child", label: "亲子", direction: "directed" },
-        { id: "friend", label: "朋友", direction: "symmetric" }, { id: "rival", label: "对手/敌对", direction: "directed" },
-        { id: "mentor", label: "师徒/指导", direction: "directed" }, { id: "member_of", label: "成员", direction: "directed" },
-        { id: "leader_of", label: "领导", direction: "directed" }, { id: "allied_with", label: "盟友", direction: "symmetric" },
-        { id: "hostile_to", label: "敌对", direction: "directed" }, { id: "informant_of", label: "线人", direction: "directed" },
-        { id: "returns", label: "返回", direction: "directed" }, { id: "怀疑", label: "怀疑", direction: "directed" },
-        { id: "相关", label: "相关", direction: "directed" },
-      ],
-    };
-    if (method === "GET" && url.pathname === "/api/entities") {
-      const query = (url.searchParams.get("query") || "").toLocaleLowerCase();
-      const types = new Set((url.searchParams.get("types") || "").split(",").filter(Boolean));
-      const status = url.searchParams.get("status") || "active";
-      const entities = this.entities.filter((entity) => (!types.size || types.has(entity.type)) && (status === "all" || (entity.status || "active") === status) && (!query || [entity.name, entity.definition, ...(entity.aliases || [])].some((value) => String(value).toLocaleLowerCase().includes(query)))).map((entity) => ({ ...entity, project_id: this.project.project_id, label: entity.name, aliases: entity.aliases || [], status: entity.status || "active", visibility: "public", matched_by: query && (entity.aliases || []).some((alias) => alias.toLocaleLowerCase().includes(query)) ? "alias" : query ? "label" : null }));
-      return { entities, next_cursor: null };
-    }
-    if (method === "GET" && url.pathname === "/api/relations") {
-      const fromId = url.searchParams.get("from_id");
-      const toId = url.searchParams.get("to_id");
-      return { relations: this.relations.filter((relation) => (!fromId || relation.from_entity_id === fromId || relation.from === this.entities.find((item) => item.id === fromId)?.name) && (!toId || relation.to_entity_id === toId || relation.to === this.entities.find((item) => item.id === toId)?.name)) };
-    }
-    if (method === "GET" && url.pathname === "/api/story-settings/analyses") return { analyses: this.storyAnalyses };
-    if (method === "GET" && url.pathname === "/api/graph") return this.graph();
-    if (method === "GET" && url.pathname === "/api/threads") return { threads: this.threads };
-    if (method === "GET" && url.pathname === "/api/proposals") return { proposals: [] };
-    if (method === "GET" && url.pathname === "/api/search") { const q = url.searchParams.get("q") || ""; const hits = this.chapters.flatMap((c) => c.body.includes(q) || c.title.includes(q) ? [{ source: c.id, score: 1, snippet: c.body.slice(0, 100) }] : []); return { hits }; }
-    if (method === "GET" && url.pathname === "/api/cards") return { cards: this.cards.filter((c) => c.chapter_id === url.searchParams.get("chapter")) };
-    if (method === "GET" && url.pathname === "/api/snapshots") return { snapshots: this.snapshots };
-    if (method === "GET" && url.pathname === "/api/snapshot-diff") return { restore_scope: "demo", chapters: [], state_changes: [] };
-    if (method === "POST" && url.pathname === "/api/setup") { const draft = this._setupDraftWithStableReferences(body.draft || this.setup.draft); this.setup = { ...this.setup, ...body, draft, needs_onboarding: false }; this.project.title = body.project_title || this.project.title; return { setup: this.setup }; }
-    if (method === "POST" && url.pathname === "/api/chapter/new") { const id = `ch-${String(this.chapters.length + 1).padStart(3, "0")}`; const chapter = { id, title: body.title || `第 ${this.chapters.length + 1} 章`, pov: body.pov || "", pov_entity_id: body.pov_entity_id || null, status: "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: "", revision: `demo-rev-${Date.now()}` }; this.chapters.push(chapter); this.project.workspace_revision += 1; return this.chapterView(chapter); }
-    if (method === "POST" && url.pathname === "/api/chapter/save") { const chapter = this.chapter(body.id); if (!chapter) throw jsonError("not_found", "章节不存在"); Object.assign(chapter, { title: body.title || chapter.title, pov: body.pov || "", pov_entity_id: body.pov_entity_id ?? chapter.pov_entity_id ?? null, status: body.status || "draft", objective: body.objective || "", forbidden: body.forbidden || "", body: body.body || "", revision: `demo-rev-${Date.now()}` }); this.project.workspace_revision += 1; return this.chapterView(chapter); }
-    if (method === "POST" && url.pathname === "/api/summary") return this.summary(body.chapter_id);
-    if (method === "POST" && url.pathname === "/api/settings") { this.settings = { ...this.settings, base_url: body.base_url || "", model: body.model || "", has_api_key: Boolean(body.api_key) && !body.clear_api_key, api_key_hint: body.api_key ? "••••" : this.settings.api_key_hint }; return { ...this.settings, demo_mode: true }; }
-    if (method === "POST" && url.pathname === "/api/settings/test") return { ok: true, message: "演示连接可用", model: body.model || "未配置" };
-    if (method === "POST" && url.pathname === "/api/settings/rag") {
-      this.ragSettings = {
-        ...this.ragSettings,
-        ...body,
-        enabled: body.enabled !== undefined ? Boolean(body.enabled) : this.ragSettings.enabled,
-        dimensions: Number(body.dimensions || this.ragSettings.dimensions),
-        has_api_key: Boolean(body.api_key) && !body.clear_api_key ? true : (body.clear_api_key ? false : this.ragSettings.has_api_key),
-        api_key_hint: body.api_key ? "••••" : (body.clear_api_key ? "" : this.ragSettings.api_key_hint),
-        rag_status: body.enabled === false ? "disabled" : (body.mode === "cloud" ? "cloud_unverified" : "local_first_unverified"),
-      };
-      delete this.ragSettings.api_key;
-      delete this.ragSettings.clear_api_key;
-      return { ...this.ragSettings, demo_mode: true };
-    }
-    if (method === "POST" && url.pathname === "/api/settings/rag/test") return { ok: true, message: "演示向量连接可用", provider: "demo", model: body.model || this.ragSettings.model, dimensions: Number(body.dimensions || this.ragSettings.dimensions) };
-    if (method === "POST" && url.pathname === "/api/settings/rag/reranker/test") return { ok: true, message: "演示 Reranker 可用", provider: "demo", model: body.reranker_model || this.ragSettings.reranker_model || "demo-reranker" };
-    if (method === "POST" && url.pathname === "/api/rag/index/rebuild") {
-      const active = {
-        index_generation: `demo-rag-${Date.now()}`, provider: "demo", model: body.model || this.ragSettings.model,
-        dimensions: Number(body.dimensions || this.ragSettings.dimensions), normalization: "none",
-        content_sha256: "demo-content", model_revision: "demo", chunker_version: body.chunker_version || "v1",
-        status: "ready", activated: true, stale: false, chunk_count: this.chapters.length,
-      };
-      this.ragIndex = { active, indexes: [active] };
-      return { index: { ...this.ragIndex, demo_mode: true } };
-    }
-    if (method === "POST" && url.pathname === "/api/graph/ask") return { ok: true, answer: "演示关系：沈遥怀疑顾宁；迟到的信指向十年前的失踪案。" };
-    if (method === "POST" && url.pathname === "/api/canon/entity") { const entity = { id: `e-${Date.now()}`, name: body.name, type: body.type || "character", definition: body.definition || "", aliases: body.aliases || [], profile: body.profile || {}, status: "active" }; this.entities.push(entity); return entity; }
-    if (method === "POST" && url.pathname === "/api/canon/relation") { const from = this.entities.find((item) => item.id === body.from_entity_id) || this.entities.find((item) => item.name === body.from); const to = this.entities.find((item) => item.id === body.to_entity_id) || this.entities.find((item) => item.name === body.to); const relation = { id: `r-${Date.now()}`, from: from?.name || body.from, to: to?.name || body.to, from_entity_id: from?.id, to_entity_id: to?.id, type: body.type || "相关", direction: body.direction || "directed", status: body.status || "canon", visibility: body.visibility || "public", valid_from: body.valid_from ?? null, valid_to: body.valid_to ?? null, source_ref: body.source_ref || "", evidence_count: 1 }; this.relations.push(relation); return relation; }
-    if (method === "POST" && url.pathname === "/api/story-settings/validate") { const analysis = { id: `analysis-demo-${Date.now()}`, kind: "story-settings-deterministic", status: "completed", workspace_revision: this.project.workspace_revision, input_fingerprint: `demo-${this.project.workspace_revision}`, relation_count: this.relations.length, finding_count: 0, findings: [] }; this.storyAnalyses.unshift(analysis); return { analysis, findings: [] }; }
-    if (method === "POST" && url.pathname === "/api/story-settings/analyses") { const analysis = { id: `analysis-demo-ai-${Date.now()}`, kind: "story-settings-ai", status: "completed", workspace_revision: this.project.workspace_revision, input_fingerprint: `demo-ai-${this.project.workspace_revision}`, findings: [{ id: `finding-demo-${Date.now()}`, code: "provider_demo", severity: "info", message: "演示模式未调用外部模型。", source: {} }] }; this.storyAnalyses.unshift(analysis); return { analysis, job: { id: `job-demo-${Date.now()}`, task: "story.settings.analyze", status: "succeeded", input: {}, attempt: 1 } }; }
-    if (method === "POST" && url.pathname === "/api/canon/fact") return { ok: true };
-    if (method === "POST" && url.pathname === "/api/graph/extract") return { ok: true, demo: true, proposals: [{ id: "proposal-demo", type: "relation", status: "pending", payload: { from: "沈遥", to: "顾宁", type: "怀疑" } }] };
-    if (method === "POST" && url.pathname === "/api/cards") { this.cards = ["观察", "升级", "反转"].map((axis, index) => ({ id: `card-${Date.now()}-${index}`, chapter_id: body.chapter_id, title: `候选 ${index + 1}`, variation_axis: axis, plot: ["沈遥先观察信封上的潮痕。", "顾宁提出一个交换条件。", "信的日期被证实是伪造的。"][index], consequences: ["线索推进"], risks: ["需要后续回收"], status: "candidate", demo: true })); return { cards: this.cards, demo: true }; }
-    if (method === "POST" && url.pathname === "/api/cards/action") { const card = this.cards.find((c) => c.id === body.card_id); if (card) card.status = body.action; return { ok: true }; }
-    if (method === "POST" && url.pathname === "/api/draft") return { draft: "她没有拆信，只把信封翻到背面，确认那枚已经停用的邮戳。", demo: true };
-    if (method === "POST" && url.pathname === "/api/audit") return { id: `audit-${Date.now()}`, findings: [{ rule_key: "demo.source", severity: "warning", message: "“迟到的信”尚未绑定正典来源。", source_span: "迟到的信", suggestion: "确认信件的来源章节。" }], suppressed: 0, demo: true, pending: true, status: "unverified" };
-    if (method === "POST" && url.pathname === "/api/audit/dismiss") return { ok: true };
-    if (method === "POST" && url.pathname === "/api/commit") { const snapshot = { id: `snapshot-${Date.now()}`, chapter_id: body.chapter_id, created_at: new Date().toISOString() }; this.snapshots.push(snapshot); return { id: snapshot.id, files: 1, promoted_facts: 0 }; }
-    if (method === "POST" && url.pathname === "/api/rollback") return { rolled_back_to: body.snapshot_id, snapshots_kept: this.snapshots.length };
-    if (method === "POST" && url.pathname === "/api/export") return { files: this.chapters.length, path: "演示模式：未写入磁盘" };
-    if (method === "POST" && url.pathname === "/api/backup") return { files: 0, path: "演示模式：未写入磁盘", demo: true };
-    if (method === "POST" && url.pathname === "/api/backup/restore") return { target_name: body.target_name, recovery_jobs: 0, demo: true };
-    throw jsonError("not_found", `演示适配器未实现 ${method} ${url.pathname}`);
-  }
-}
-
-const TAURI = Boolean(globalThis.__TAURI__?.core?.invoke);
-
-function candidateToCard(candidate) {
-  const payload = candidate.payload || {};
-  return {
-    ...payload,
-    id: candidate.id,
-    status: candidate.status,
-    title: payload.title || `Candidate ${candidate.id}`,
-    variation_axis: payload.variation_axis || payload.axis || "candidate",
-    plot: payload.plot || payload.body || "",
-    consequences: Array.isArray(payload.consequences) ? payload.consequences : [],
-    risks: Array.isArray(payload.risks) ? payload.risks : [],
-  };
-}
-
-function desktopInvoke(command, args) {
-  const invoke = globalThis.__TAURI__?.core?.invoke;
-  if (!invoke) throw jsonError("desktop_unavailable", "桌面宿主尚未加载");
-  return invoke(command, args);
-}
-
-function desktopOperation(path, options = {}) {
-  const parsed = new URL(path, globalThis.location.origin);
-  const method = (options.method || "GET").toUpperCase();
-  const payload = options.body ? JSON.parse(options.body) : {};
-  if (parsed.pathname === "/api/narrative/card-sets" && method === "POST") return ["card_set.create", payload];
-  if (parsed.pathname.startsWith("/api/narrative/card-sets/")) {
-    const tail = parsed.pathname.slice("/api/narrative/card-sets/".length).replace(/\/$/, "");
-    if (method === "GET" && tail && !tail.includes("/")) return ["card_set.get", { card_set_id: tail }];
-    if (method === "POST" && tail.endsWith("/lock")) {
-      const cardPath = tail.slice(0, -"/lock".length).replace(/\/$/, "");
-      const [cardSetId, cardId] = cardPath.split("/cards/");
-      return ["card.lock", { ...payload, card_set_id: cardSetId, card_id: cardId }];
-    }
-    if (method === "POST" && tail.endsWith("/replace")) {
-      const cardPath = tail.slice(0, -"/replace".length).replace(/\/$/, "");
-      const [cardSetId, cardId] = cardPath.split("/cards/");
-      return ["card.replace", { ...payload, card_set_id: cardSetId, card_id: cardId }];
-    }
-  }
-  if (parsed.pathname === "/api/narrative/sessions" && method === "POST") return ["narrative.session.create", payload];
-  if (parsed.pathname.startsWith("/api/narrative/sessions/")) {
-    const tail = parsed.pathname.slice("/api/narrative/sessions/".length).replace(/\/$/, "");
-    const [generationId, action] = tail.split("/");
-    if (method === "GET" && generationId && !action) return ["narrative.session.get", { generation_id: generationId }];
-    if (method === "POST" && action && ["directions", "decision", "outline", "draft", "audit"].includes(action)) return [`narrative.${action === "directions" ? "directions.generate" : action === "decision" ? "direction.decide" : `${action}.generate`}`, { ...payload, generation_id: generationId }];
-  }
-  if (parsed.pathname.startsWith("/api/narrative/drafts/") && parsed.pathname.endsWith("/apply") && method === "POST") {
-    const draftId = parsed.pathname.slice("/api/narrative/drafts/".length, -"/apply".length).replace(/\/$/, "");
-    return ["narrative.draft.apply", { ...payload, draft_run_id: draftId }];
-  }
-  if (parsed.pathname.startsWith("/api/narrative/jobs/")) {
-    const tail = parsed.pathname.slice("/api/narrative/jobs/".length).replace(/\/$/, "");
-    if (tail.endsWith("/cancel") && method === "POST") return ["job.cancel", { ...payload, job_id: tail.slice(0, -"/cancel".length) }];
-    if (tail.endsWith("/retry") && method === "POST") return ["job.retry", { ...payload, job_id: tail.slice(0, -"/retry".length) }];
-    if (tail.endsWith("/events") && method === "GET") return ["job.events", { job_id: tail.slice(0, -"/events".length), after: parsed.searchParams.get("after") || "0" }];
-    if (method === "GET") return ["job.get", { job_id: tail }];
-  }
-  if (parsed.pathname === "/api/state" && method === "GET") return ["workspace.state", {}];
-  if (parsed.pathname === "/api/templates" && method === "GET") return ["templates.list", {}];
-  if (parsed.pathname === "/api/setup" && method === "POST") return ["setup.update", payload];
-  if (parsed.pathname === "/api/imports/preview" && method === "POST") return ["import.preview", payload];
-  if (parsed.pathname.startsWith("/api/imports/") && method === "GET") {
-    const importId = parsed.pathname.slice("/api/imports/".length).replace(/\/$/, "");
-    return ["import.get", { import_id: importId }];
-  }
-  if (parsed.pathname.startsWith("/api/imports/") && parsed.pathname.endsWith("/apply") && method === "POST") {
-    const importId = parsed.pathname.slice("/api/imports/".length, -"/apply".length).replace(/\/$/, "");
-    return ["import.apply", { ...payload, import_id: importId }];
-  }
-  if (parsed.pathname === "/api/chapter" && method === "GET") return ["chapter.get", { chapter_id: parsed.searchParams.get("id") }];
-  if (parsed.pathname === "/api/chapter/save" && method === "POST") return ["chapter.save", { ...payload, chapter_id: payload.id, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } }];
-  if (parsed.pathname === "/api/chapter/new" && method === "POST") return ["chapters.create", { ...payload, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } }];
-  if (parsed.pathname === "/api/search" && method === "GET") return ["search", Object.fromEntries(parsed.searchParams.entries())];
-  if (parsed.pathname === "/api/entity-types" && method === "GET") return ["entity-types.list", {}];
-  if (parsed.pathname === "/api/entities" && method === "GET") return ["entities.list", Object.fromEntries(parsed.searchParams.entries())];
-  if (parsed.pathname.startsWith("/api/entities/") && method === "GET") return ["entity.get", { entity_id: parsed.pathname.slice("/api/entities/".length).replace(/\/$/, "") }];
-  if (parsed.pathname.startsWith("/api/entities/") && method === "PATCH") return ["entity.update", { ...payload, entity_id: parsed.pathname.slice("/api/entities/".length).replace(/\/$/, "") }];
-  if (parsed.pathname === "/api/relations" && method === "GET") return ["relations.list", Object.fromEntries(parsed.searchParams.entries())];
-  if (parsed.pathname === "/api/story-settings/validate" && method === "POST") return ["story-settings.validate", payload];
-  if (parsed.pathname === "/api/story-settings/analyses" && method === "GET") return ["story-settings.analyses", {}];
-  if (parsed.pathname === "/api/story-settings/analyses" && method === "POST") return ["story-settings.analyze", payload];
-  if (parsed.pathname === "/api/graph" && method === "GET") return ["graph", Object.fromEntries(parsed.searchParams.entries())];
-  if (parsed.pathname === "/api/threads" && method === "GET") return ["threads.list", {}];
-  if (parsed.pathname === "/api/proposals" && method === "GET") return ["proposals.list", {}];
-  if (parsed.pathname === "/api/cards" && method === "GET") return ["candidates.list", { chapter_id: parsed.searchParams.get("chapter") }];
-  if (parsed.pathname === "/api/cards/action" && method === "POST") {
-    if (payload.action === "accepted") return ["candidate.apply", {
-      candidate_id: payload.card_id,
-      expected_revision_id: payload.chapter_revision_id,
-      selection: { body: payload.body || "" },
-      idempotency_key: `lite-card-${payload.card_id}-accepted`,
-    }];
-    if (payload.action === "rejected") return ["candidate.reject", { candidate_id: payload.card_id, reason: "author rejected" }];
-  }
-  if (parsed.pathname === "/api/canon/entity" && method === "POST") return ["entity.create", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [], profile: payload.profile || {} }];
-  if (parsed.pathname === "/api/canon/relation" && method === "POST") return ["relation.create", { from: payload.from, to: payload.to, from_entity_id: payload.from_entity_id, to_entity_id: payload.to_entity_id, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, direction: payload.direction, status: payload.status, visibility: payload.visibility, source_type: payload.source_type, confidence: payload.confidence }];
-  if (parsed.pathname === "/api/canon/fact" && method === "POST") return ["fact.create", { subject: payload.subject, subject_id: payload.subject_id, predicate: payload.predicate, object: payload.object, object_id: payload.object_id, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" }];
-  if (parsed.pathname === "/api/settings" && method === "GET") return ["settings.get", {}];
-  if (parsed.pathname === "/api/settings" && method === "POST") return ["settings.update", payload];
-  if (parsed.pathname === "/api/settings/test" && method === "POST") return ["settings.test", payload];
-  if (parsed.pathname === "/api/settings/rag" && method === "GET") return ["rag.settings.get", {}];
-  if (parsed.pathname === "/api/settings/rag" && method === "POST") return ["rag.settings.update", payload];
-  if (parsed.pathname === "/api/settings/rag/test" && method === "POST") return ["rag.settings.test", payload];
-  if (parsed.pathname === "/api/settings/rag/reranker/test" && method === "POST") return ["rag.settings.reranker.test", payload];
-  if (parsed.pathname === "/api/rag/index" && method === "GET") return ["rag.index.status", {}];
-  if (parsed.pathname === "/api/rag/index/rebuild" && method === "POST") return ["rag.index.rebuild", payload];
-  if (parsed.pathname === "/api/audit" && method === "POST") return ["audit.create", payload];
-  if (parsed.pathname === "/api/audit/dismiss" && method === "POST") return ["finding.waive", payload];
-  if (parsed.pathname === "/api/snapshots" && method === "GET") return ["versions.list", {}];
-  if (parsed.pathname === "/api/snapshot-diff" && method === "GET") return ["version.diff", { version_id: parsed.searchParams.get("id") }];
-  if (parsed.pathname === "/api/backup" && method === "POST") return ["backup.create", {}];
-  if (parsed.pathname === "/api/backup/restore" && method === "POST") return ["backup.restore", payload];
-  if (parsed.pathname === "/api/commit" && method === "POST") return ["commit.create", payload];
-  if (parsed.pathname === "/api/rollback" && method === "POST") return ["version.restore", { ...payload, version_id: payload.snapshot_id }];
-  if (parsed.pathname === "/api/export" && method === "POST") return ["export.create", { kind: "manuscript", format: "markdown" }];
-  if (parsed.pathname === "/api/health" && method === "GET") return ["workspace.health", {}];
-  return null;
-}
-
-async function desktopRequest(path, options = {}) {
-  const operation = desktopOperation(path, options);
-  const method = (options.method || "GET").toUpperCase();
-  if (!operation) {
-    if (path.startsWith("/api/summary") && method === "GET") {
-      const id = new URL(path, globalThis.location.origin).searchParams.get("id");
-      const result = await desktopInvoke("engine_request", { request: { operation: "chapter.get", payload: { chapter_id: id } } });
-      const body = result.chapter?.body || "";
-      return { chapter_id: id, summary: body.split(/\n+/).filter(Boolean).slice(0, 2).join(" "), key_events: [], open_threads: [], demo: false };
-    }
-    if (path === "/api/summary" && method === "POST") return { chapter_id: JSON.parse(options.body || "{}").chapter_id, summary: "摘要将在任务完成后更新。", key_events: [], open_threads: [], demo: false };
-    if (path === "/api/settings" || path === "/api/settings/test") return path.endsWith("test") ? { ok: true, message: "引擎已连接", model: "" } : { base_url: "", model: "", has_api_key: false, demo_mode: false };
-    if (path === "/api/settings/rag" || path === "/api/settings/rag/test" || path === "/api/settings/rag/reranker/test") return path.endsWith("/reranker/test") ? { ok: true, message: "引擎已连接", model: "", provider: "", dimensions: 0 } : path.endsWith("/test") ? { ok: true, message: "引擎已连接", model: "", dimensions: 1024 } : { enabled: true, mode: "auto", profile: "local-lite", model: "Qwen3-Embedding-0.6B", dimensions: 1024, base_url: "", model_path: "", reranker_model: "", has_api_key: false, demo_mode: false };
-    if (path === "/api/rag/index" || path === "/api/rag/index/rebuild") return { index: { active: null, indexes: [] } };
-    if (path === "/api/cards" && method === "GET") return { cards: [] };
-    if (path === "/api/cards" && method === "POST") return { cards: [], status: "provider_unavailable" };
-    if (path === "/api/graph/ask" && method === "POST") return { ok: false, status: "provider_unavailable", answer: "Model provider is not configured." };
-    if (path === "/api/graph/extract" && method === "POST") return { ok: false, status: "provider_unavailable", proposals: { facts: [], relations: [], threads: [] } };
-    if (path === "/api/draft" && method === "POST") return { draft: "", status: "provider_unavailable" };
-    throw jsonError("unsupported_legacy_route", `Desktop bridge route is not implemented: ${path}`);
-  }
-  const [name, payload] = operation;
-  const result = await desktopInvoke("engine_request", { request: { operation: name, payload } });
-  if (path.startsWith("/api/chapter?id=")) return result.chapter;
-  if (path === "/api/chapter/new") return result.chapter;
-  if (path === "/api/entity-types" || path === "/api/entities" || path === "/api/relations" || path === "/api/story-settings/validate" || path === "/api/story-settings/analyses") return result;
-  if (path.startsWith("/api/entities/")) return result;
-  if (path === "/api/canon/entity") return result.entity;
-  if (path === "/api/canon/relation") return result.relation;
-  if (path === "/api/canon/fact") return result.fact;
-  if (path === "/api/graph") {
-    const nodes = result.nodes || [];
-    const names = new Map(nodes.map((node) => [node.id, node.name]));
-    const edges = (result.edges || []).map((edge) => ({ ...edge, from: names.get(edge.from) || edge.from, to: names.get(edge.to) || edge.to }));
-    return { ...result, edges, stats: { node_count: nodes.length, edge_count: edges.length, mentioned_count: nodes.filter((node) => node.is_mentioned).length, unreferenced_edge_count: edges.filter((edge) => !edge.source_ref).length, supported_edge_count: edges.filter((edge) => edge.source_ref).length, strong_edge_count: edges.filter((edge) => edge.evidence_count > 1).length }, insights: [] };
-  }
-  if (path === "/api/threads") return { threads: (result.threads || []).map((thread) => ({ id: thread.id, name: thread.payload?.title || thread.payload?.name || thread.id, is_mentioned: false, last_seen: null })) };
-  if (path.startsWith("/api/cards?")) return { cards: (result.candidates || []).map(candidateToCard) };
-  if (path === "/api/templates") return result;
-  if (path === "/api/imports/preview" || path.startsWith("/api/imports/")) return result;
-  if (path === "/api/audit") {
-    const audit = result.audit || {};
-    return { id: audit.id, findings: audit.report?.findings || [], proposals: audit.report?.proposals || [], suppressed: 0, pending: audit.report?.status !== "completed", status: audit.status, context_fingerprint: audit.report?.context_fingerprint, selected_proposal_ids: audit.report?.selected_proposal_ids || [] };
-  }
-  if (path === "/api/proposals") return result;
-  if (path === "/api/audit/dismiss") return result;
-  if (path === "/api/snapshots") {
-    return { snapshots: (result.commits || []).map((item) => ({ id: item.id, chapter_id: item.commit?.chapter_id || "" })) };
-  }
-  if (path.startsWith("/api/snapshot-diff")) return result;
-  if (path === "/api/commit") {
-    const commit = result.commit || {};
-    return { ...commit, id: commit.id, files: 1, promoted_facts: (commit.selected_proposal_ids || []).length };
-  }
-  if (path === "/api/rollback") {
-    const commit = result.commit || {};
-    return { rolled_back_to: commit.restored_from || commit.target_commit_id || "", snapshots_kept: 1, commit_id: commit.id };
-  }
-  if (path === "/api/export") return { files: 1, path: result.artifact?.id || "artifact", artifact_id: result.artifact?.id || null };
-  if (path === "/api/backup") return { ...result.artifact, artifact_id: result.artifact?.id || null, files: 1 };
-  if (path === "/api/backup/restore") return result.restore || result;
-  if (path === "/api/settings" || path === "/api/settings/test" || path === "/api/settings/rag" || path === "/api/settings/rag/test" || path === "/api/settings/rag/reranker/test") return result.settings ? { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) } : result;
-  if (path === "/api/rag/index" || path === "/api/rag/index/rebuild") return result.index ? { index: { ...result.index, demo_mode: Boolean(result.index.demo_mode) } } : result;
-  return result;
-}
-
-class HostAdapter {
-  async request(path, options = {}) {
-    if (TAURI) return desktopRequest(path, options);
-    const parsed = new URL(path, globalThis.location.origin);
-    const method = (options.method || "GET").toUpperCase();
-    const payload = options.body ? JSON.parse(options.body) : {};
-    const token = document.querySelector('meta[name="storyos-token"]')?.content;
-    const requestV1 = async (v1Path, v1Method = method, v1Payload = payload) => {
-      const response = await fetch(v1Path, { method: v1Method, headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(v1Method !== "GET" ? { "Content-Type": "application/json" } : {}) }, body: v1Method !== "GET" ? JSON.stringify(v1Payload) : undefined });
-      const json = await response.json();
-      if (!response.ok) throw jsonError(json.error?.code || "request_failed", json.error?.message || "请求失败");
-      return json;
-    };
-    if (parsed.pathname === "/api/narrative/card-sets" && method === "POST") return requestV1("/api/v1/card-sets", "POST", payload);
-    if (parsed.pathname.startsWith("/api/narrative/card-sets/") && method === "GET") {
-      const cardSetId = parsed.pathname.slice("/api/narrative/card-sets/".length).replace(/\/$/, "");
-      return requestV1(`/api/v1/card-sets/${encodeURIComponent(cardSetId)}`);
-    }
-    if (parsed.pathname.startsWith("/api/narrative/card-sets/") && method === "POST") {
-      const tail = parsed.pathname.slice("/api/narrative/card-sets/".length).replace(/\/$/, "");
-      if (tail.endsWith("/lock")) {
-        const cardPath = tail.slice(0, -"/lock".length).replace(/\/$/, "");
-        const [cardSetId, cardId] = cardPath.split("/cards/");
-        return requestV1(`/api/v1/card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(cardId)}/lock`, "POST", payload);
-      }
-    }
-    if (parsed.pathname === "/api/narrative/sessions" && method === "POST") return requestV1("/api/v1/narrative/sessions", "POST", payload);
-    if (parsed.pathname.startsWith("/api/narrative/sessions/")) {
-      const tail = parsed.pathname.slice("/api/narrative/sessions/".length).replace(/\/$/, "");
-      const [sessionId, action] = tail.split("/");
-      if (method === "GET" && sessionId && !action) return requestV1(`/api/v1/narrative/sessions/${encodeURIComponent(sessionId)}`);
-      if (method === "POST" && action && ["directions", "decision", "outline", "draft", "audit"].includes(action)) return requestV1(`/api/v1/narrative/sessions/${encodeURIComponent(sessionId)}/${action}`, "POST", payload);
-    }
-    if (parsed.pathname.startsWith("/api/narrative/drafts/") && parsed.pathname.endsWith("/apply") && method === "POST") {
-      const draftId = parsed.pathname.slice("/api/narrative/drafts/".length, -"/apply".length).replace(/\/$/, "");
-      return requestV1(`/api/v1/narrative/drafts/${encodeURIComponent(draftId)}/apply`, "POST", payload);
-    }
-    if (parsed.pathname.startsWith("/api/narrative/jobs/")) {
-      const tail = parsed.pathname.slice("/api/narrative/jobs/".length).replace(/\/$/, "");
-      if (tail.endsWith("/cancel") && method === "POST") return requestV1(`/api/v1/jobs/${encodeURIComponent(tail.slice(0, -"/cancel".length))}/cancel`, "POST", payload);
-      if (tail.endsWith("/retry") && method === "POST") return requestV1(`/api/v1/jobs/${encodeURIComponent(tail.slice(0, -"/retry".length))}/retry`, "POST", payload);
-      if (tail.endsWith("/events") && method === "GET") return requestV1(`/api/v1/jobs/${encodeURIComponent(tail.slice(0, -"/events".length))}/events?after=${encodeURIComponent(parsed.searchParams.get("after") || "0")}`);
-      if (method === "GET") return requestV1(`/api/v1/jobs/${encodeURIComponent(tail)}`);
-    }
-    if (parsed.pathname === "/api/state" && method === "GET") {
-      const [project, chapters, graph, threads, setup] = await Promise.all([requestV1("/api/v1/project"), requestV1("/api/v1/chapters"), requestV1("/api/v1/graph"), requestV1("/api/v1/threads"), requestV1("/api/v1/setup")]);
-      return { project, chapters: chapters.chapters, entities: graph.nodes, relations: graph.edges, setup: setup.setup, demo_mode: false, threads: threads.threads };
-    }
-    if (parsed.pathname === "/api/templates") return requestV1("/api/v1/templates");
-    if (parsed.pathname === "/api/setup" && method === "POST") return requestV1("/api/v1/setup", "PUT", payload);
-    if (parsed.pathname === "/api/imports/preview" && method === "POST") return requestV1("/api/v1/imports/preview", "POST", payload);
-    if (parsed.pathname.startsWith("/api/imports/") && method === "GET") {
-      const importId = parsed.pathname.slice("/api/imports/".length).replace(/\/$/, "");
-      return requestV1(`/api/v1/imports/${encodeURIComponent(importId)}`);
-    }
-    if (parsed.pathname.startsWith("/api/imports/") && parsed.pathname.endsWith("/apply") && method === "POST") {
-      const importId = parsed.pathname.slice("/api/imports/".length, -"/apply".length).replace(/\/$/, "");
-      return requestV1(`/api/v1/imports/${encodeURIComponent(importId)}/apply`, "POST", payload);
-    }
-    if (parsed.pathname === "/api/chapter" && method === "GET") return (await requestV1(`/api/v1/chapters/${encodeURIComponent(parsed.searchParams.get("id"))}`)).chapter;
-    if (parsed.pathname === "/api/chapter/save" && method === "POST") {
-      const current = await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "GET", {});
-      return (await requestV1(`/api/v1/chapters/${encodeURIComponent(payload.id)}`, "PUT", { expected_revision_id: current.chapter.current_revision_id, expected_contract_revision_id: current.chapter.current_contract_revision_id || "", title: payload.title, pov: payload.pov, pov_entity_id: payload.pov_entity_id, body: payload.body, contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).revision;
-    }
-    if (parsed.pathname === "/api/chapter/new" && method === "POST") return (await requestV1("/api/v1/chapters", "POST", { title: payload.title, pov: payload.pov, pov_entity_id: payload.pov_entity_id, body: "", contract: payload.contract || { objective: payload.objective || "", forbidden: payload.forbidden || "", exit_state: payload.exit_state || "" } })).chapter;
-    if (parsed.pathname === "/api/search" && method === "GET") return requestV1(`/api/v1/search?${parsed.searchParams.toString()}`);
-    if (parsed.pathname === "/api/entity-types" && method === "GET") return requestV1("/api/v1/entity-types");
-    if (parsed.pathname === "/api/entities" && method === "GET") return requestV1(`/api/v1/entities?${parsed.searchParams.toString()}`);
-    if (parsed.pathname.startsWith("/api/entities/") && method === "GET") return requestV1(`/api/v1/entities/${encodeURIComponent(parsed.pathname.slice("/api/entities/".length))}`);
-    if (parsed.pathname.startsWith("/api/entities/") && method === "PATCH") return requestV1(`/api/v1/entities/${encodeURIComponent(parsed.pathname.slice("/api/entities/".length))}`, "PATCH", payload);
-    if (parsed.pathname === "/api/relations" && method === "GET") return requestV1(`/api/v1/relations?${parsed.searchParams.toString()}`);
-    if (parsed.pathname === "/api/story-settings/validate" && method === "POST") return requestV1("/api/v1/story-settings/validate", "POST", payload);
-    if (parsed.pathname === "/api/story-settings/analyses" && method === "GET") return requestV1("/api/v1/story-settings/analyses");
-    if (parsed.pathname === "/api/story-settings/analyses" && method === "POST") return requestV1("/api/v1/story-settings/analyses", "POST", payload);
-    if (parsed.pathname === "/api/summary" && method === "GET") {
-      const chapterId = parsed.searchParams.get("id");
-      const chapter = (await requestV1(`/api/v1/chapters/${encodeURIComponent(chapterId)}`)).chapter;
-      const lines = String(chapter.body || "").split(/\n+/).filter(Boolean);
-      return { chapter_id: chapterId, summary: lines.slice(0, 2).join(" ") || "尚无正文摘要。", key_events: [], open_threads: [], demo: false };
-    }
-    if (parsed.pathname === "/api/summary" && method === "POST") return { chapter_id: payload.chapter_id, summary: "摘要将在模型任务完成后更新。", key_events: [], open_threads: [], demo: false };
-    if (parsed.pathname === "/api/graph" && method === "GET") {
-      const graph = await requestV1(`/api/v1/graph?hops=${parsed.searchParams.get("hops") || "2"}`);
-      const nodes = (graph.nodes || []).map((node) => ({ ...node, mention_count: node.mention_count || 0, degree: node.degree || 0, is_mentioned: Boolean(node.is_mentioned), aliases: node.aliases || [] }));
-      const names = new Map(nodes.map((node) => [node.id, node.name]));
-      const edges = (graph.edges || []).map((edge) => ({ ...edge, from: names.get(edge.from) || edge.from, to: names.get(edge.to) || edge.to, source_ref: edge.source_ref || "", source_refs: edge.source_refs || [], evidence_count: edge.evidence_count || 0 }));
-      return { nodes, edges, focus: null, chapter_no: Number(parsed.searchParams.get("chapter") || 1), stats: { node_count: nodes.length, edge_count: edges.length, mentioned_count: nodes.filter((node) => node.is_mentioned).length, unreferenced_edge_count: edges.filter((edge) => !edge.source_ref).length, supported_edge_count: edges.filter((edge) => edge.source_ref).length, strong_edge_count: edges.filter((edge) => (edge.evidence_count || 0) > 1).length }, insights: [] };
-    }
-    if (parsed.pathname === "/api/threads" && method === "GET") {
-      const result = await requestV1("/api/v1/threads");
-      return { threads: (result.threads || []).map((thread) => ({ id: thread.id, name: thread.payload?.title || thread.payload?.name || thread.id, is_mentioned: false, last_seen: null })) };
-    }
-    if (parsed.pathname === "/api/cards" && method === "GET") {
-      const result = await requestV1(`/api/v1/candidates?chapter_id=${encodeURIComponent(parsed.searchParams.get("chapter") || "")}`);
-      return { cards: (result.candidates || []).map(candidateToCard) };
-    }
-    if (parsed.pathname === "/api/cards/action" && method === "POST") {
-      if (payload.action === "accepted") {
-        return requestV1(`/api/v1/candidates/${encodeURIComponent(payload.card_id)}/apply`, "POST", {
-          expected_revision_id: payload.chapter_revision_id,
-          selection: { body: payload.body || "" },
-          idempotency_key: `lite-card-${payload.card_id}-accepted`,
-        });
-      }
-      if (payload.action === "rejected") {
-        return requestV1(`/api/v1/candidates/${encodeURIComponent(payload.card_id)}/reject`, "POST", { reason: "author rejected" });
-      }
-      return { ok: true, status: "manual_review" };
-    }
-    if (parsed.pathname === "/api/canon/entity" && method === "POST") return (await requestV1("/api/v1/entities", "POST", { name: payload.name, type: payload.type, definition: payload.definition, aliases: payload.aliases || [], profile: payload.profile || {} })).entity;
-    if (parsed.pathname === "/api/canon/relation" && method === "POST") return (await requestV1("/api/v1/relations", "POST", { from: payload.from, to: payload.to, from_entity_id: payload.from_entity_id, to_entity_id: payload.to_entity_id, type: payload.type, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, direction: payload.direction, status: payload.status, visibility: payload.visibility, source_type: payload.source_type, confidence: payload.confidence })).relation;
-    if (parsed.pathname === "/api/canon/fact" && method === "POST") return (await requestV1("/api/v1/facts", "POST", { subject: payload.subject, subject_id: payload.subject_id, predicate: payload.predicate, object: payload.object, object_id: payload.object_id, valid_from: payload.valid_from, valid_to: payload.valid_to, source_ref: payload.source_ref, status: payload.status || "proposed" })).fact;
-    if (parsed.pathname === "/api/audit" && method === "POST") {
-      const result = await requestV1("/api/v1/audits", "POST", {
-        chapter_revision_id: payload.chapter_revision_id,
-        selected_proposal_ids: payload.selected_proposal_ids || [],
-        run_rules: payload.run_rules === true,
-        report: payload.run_rules === true ? undefined : (payload.report || { findings: [], mode: "manual_record" }),
-      });
-      const audit = result.audit || {};
-      return { id: audit.id, findings: audit.report?.findings || [], proposals: audit.report?.proposals || [], suppressed: 0, pending: audit.report?.status !== "completed", status: audit.status, context_fingerprint: audit.report?.context_fingerprint, selected_proposal_ids: audit.report?.selected_proposal_ids || [] };
-    }
-    if (parsed.pathname === "/api/proposals" && method === "GET") return requestV1("/api/v1/proposals");
-    if (parsed.pathname === "/api/audit/dismiss" && method === "POST") return requestV1(`/api/v1/findings/${encodeURIComponent(payload.finding_id)}/waivers`, "POST", { scope: payload.scope === "project" ? "project" : "chapter", reason: payload.reason || "作者确认" });
-    if (parsed.pathname === "/api/snapshots" && method === "GET") {
-      const result = await requestV1("/api/v1/versions");
-      return { snapshots: (result.commits || []).map((item) => ({ id: item.id, chapter_id: item.commit?.chapter_id || "" })) };
-    }
-    if (parsed.pathname === "/api/snapshot-diff" && method === "GET") return requestV1(`/api/v1/versions/${encodeURIComponent(parsed.searchParams.get("id") || "")}/diff`);
-    if (parsed.pathname === "/api/backup" && method === "POST") { const result = await requestV1("/api/v1/exports", "POST", { kind: "backup" }); return { ...result.artifact, artifact_id: result.artifact?.id || null, files: 1 }; }
-    if (parsed.pathname === "/api/backup/restore" && method === "POST") { const result = await requestV1("/api/v1/backups/restore", "POST", payload); return result.restore || result; }
-    if (parsed.pathname === "/api/commit" && method === "POST") {
-      const result = await requestV1("/api/v1/commits", "POST", payload);
-      const commit = result.commit || {};
-      return { ...commit, id: commit.id, files: 1, promoted_facts: (commit.selected_proposal_ids || []).length };
-    }
-    if (parsed.pathname === "/api/rollback" && method === "POST") {
-      const result = await requestV1(`/api/v1/versions/${encodeURIComponent(payload.snapshot_id)}/restore`, "POST", {
-        expected_workspace_revision: payload.expected_workspace_revision,
-        idempotency_key: payload.idempotency_key,
-      });
-      const commit = result.commit || {};
-      return { rolled_back_to: commit.restored_from || commit.target_commit_id || "", snapshots_kept: 1, commit_id: commit.id };
-    }
-    if (parsed.pathname === "/api/graph/ask" && method === "POST") return { ok: false, status: "provider_unavailable", answer: "Model provider is not configured." };
-    if (parsed.pathname === "/api/graph/extract" && method === "POST") return { ok: false, status: "provider_unavailable", demo: false, proposals: { facts: [], relations: [], threads: [] } };
-    if (parsed.pathname === "/api/cards" && method === "POST") return { cards: [], status: "provider_unavailable" };
-    if (parsed.pathname === "/api/cards/action" && method === "POST") return { ok: true, status: "manual_review" };
-    if (parsed.pathname === "/api/draft" && method === "POST") return { draft: "", status: "provider_unavailable" };
-    if (parsed.pathname === "/api/export" && method === "POST") { const result = await requestV1("/api/v1/exports", "POST", { kind: "manuscript", format: "markdown" }); return { ...result.artifact, files: 1, path: "artifact", artifact_id: result.artifact?.id || null }; }
-    if (parsed.pathname === "/api/settings" && method === "GET") { const result = await requestV1("/api/v1/settings/model"); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
-    if (parsed.pathname === "/api/settings" && method === "POST") { const result = await requestV1("/api/v1/settings/model", "PUT", payload); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
-    if (parsed.pathname === "/api/settings/test" && method === "POST") return requestV1("/api/v1/settings/model/test", "POST", payload);
-    if (parsed.pathname === "/api/settings/rag" && method === "GET") { const result = await requestV1("/api/v1/settings/rag"); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
-    if (parsed.pathname === "/api/settings/rag" && method === "POST") { const result = await requestV1("/api/v1/settings/rag", "PUT", payload); return { ...result.settings, demo_mode: Boolean(result.settings.demo_mode) }; }
-    if (parsed.pathname === "/api/settings/rag/test" && method === "POST") return requestV1("/api/v1/settings/rag/test", "POST", payload);
-    if (parsed.pathname === "/api/settings/rag/reranker/test" && method === "POST") return requestV1("/api/v1/settings/rag/reranker/test", "POST", payload);
-    if (parsed.pathname === "/api/rag/index" && method === "GET") return requestV1("/api/v1/rag/index");
-    if (parsed.pathname === "/api/rag/index/rebuild" && method === "POST") return requestV1("/api/v1/rag/index/rebuild", "POST", payload);
-    if (parsed.pathname === "/api/health" && method === "GET") return requestV1("/api/v1/health");
-    if (parsed.pathname === "/api/cards" && method === "GET") return { cards: [] };
-    throw jsonError("unsupported_legacy_route", `当前引擎暂未兼容 ${parsed.pathname}`);
-  }
-  async downloadArtifact(artifactId) {
-    if (!artifactId) throw jsonError("artifact_missing", "导出未返回文件标识。");
-    if (TAURI) {
-      const destination = await desktopInvoke("save_artifact", { artifact_id: artifactId });
-      if (!destination) throw jsonError("export_canceled", "已取消导出。");
-      return destination;
-    }
-    const token = document.querySelector('meta[name="storyos-token"]')?.content;
-    const response = await fetch(`/api/v1/artifacts/${encodeURIComponent(artifactId)}`, {
-      headers: { Accept: "application/octet-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    });
-    if (!response.ok) {
-      let message = "文件下载失败";
-      try { message = (await response.json()).error?.message || message; } catch (_) { /* preserve safe fallback */ }
-      throw jsonError("artifact_download_failed", message);
-    }
-    const disposition = response.headers.get("content-disposition") || "";
-    const filename = disposition.match(/filename="([^"]+)"/i)?.[1] || `storyos-export-${Date.now()}.md`;
-    const objectUrl = URL.createObjectURL(await response.blob());
-    const anchor = document.createElement("a");
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
-    return filename;
-  }
-  async _narrative(path, method = "GET", payload = {}) {
-    const result = await this.request(path, { method, body: method === "GET" ? undefined : JSON.stringify(payload) });
-    return result;
-  }
-  async createCardSet(payload) { return (await this._narrative("/api/narrative/card-sets", "POST", payload)).card_set; }
-  async getCardSet(cardSetId) { return (await this._narrative(`/api/narrative/card-sets/${encodeURIComponent(cardSetId)}`)).card_set; }
-  async setCardLock(cardSetId, cardId, locked) { return (await this._narrative(`/api/narrative/card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(cardId)}/lock`, "POST", { locked })).card_set; }
-  async createNarrativeSession(payload) { return (await this._narrative("/api/narrative/sessions", "POST", payload)).session; }
-  async getNarrativeSession(sessionId) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}`)).session; }
-  async generateDirections(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/directions`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-directions-${sessionId}` })).job; }
-  async chooseDirection(sessionId, payload) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/decision`, "POST", payload)).decision; }
-  async generateOutline(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/outline`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-outline-${sessionId}` })).job; }
-  async generateDraft(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/draft`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-draft-${sessionId}` })).job; }
-  async generateAudit(sessionId, payload = {}) { return (await this._narrative(`/api/narrative/sessions/${encodeURIComponent(sessionId)}/audit`, "POST", { ...payload, idempotency_key: payload.idempotency_key || `narrative-audit-${sessionId}` })).job; }
-  async getNarrativeJob(jobId) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}`)).job; }
-  async cancelNarrativeJob(jobId) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}/cancel`, "POST", {})).job; }
-  async retryNarrativeJob(jobId, idempotencyKey) { return (await this._narrative(`/api/narrative/jobs/${encodeURIComponent(jobId)}/retry`, "POST", { idempotency_key: idempotencyKey })).job; }
-  async applyNarrativeDraft(draftId, payload) { return this._narrative(`/api/narrative/drafts/${encodeURIComponent(draftId)}/apply`, "POST", payload); }
-}
-
-const host = DEMO ? new DemoAdapter() : new HostAdapter();
-
-let currentChapterId = null;
-let currentChapterRevisionId = null;
-let currentChapterPovEntityId = null;
-let workspaceStateSnapshot = null;
-let currentDocumentView = "chapter";
-let activeDocumentId = null;
-let workspaceDocuments = [];
-const workspaceDocumentState = new Map();
-const editorDocumentStore = createEditorDocumentStore();
-let editorAdapter = null;
-let editorCompositionActive = false;
-let semanticDocumentState = null;
-let semanticAnalysisFrame = null;
-let workspaceEntityFilter = "all";
-let workspaceDockPanel = "problems";
-const WORKSPACE_DOCUMENT_VIEWS = ["home", "chapter", "settings", "graph", "diagnostics", "control", "director", "entity"];
-const WORKSPACE_CLOSABLE_DOCUMENTS = new Set(WORKSPACE_DOCUMENT_VIEWS);
-let workspaceQuickSwitcherIndex = 0;
-let workspaceQuickSwitcherItems = [];
-let chapterPovPicker = null;
-let currentAudit = null;
-let entityNames = new Set();
-let settingsClearKey = false;
-let currentSettings = null;
-let ragSettingsClearKey = false;
-let currentRagSettings = null;
-let storySettingsState = { entityTypes: [], relationTypes: [], entities: [], relations: [], analyses: [], workspaceRevision: null };
-let storySettingsActiveTab = "overview";
-let storySettingsFocusEntityId = null;
-let storySettingsFromPicker = null;
-let storySettingsToPicker = null;
-let ragRebuildJobId = null;
-let ragRebuildRetryJobId = null;
-let ragRebuildPollToken = 0;
-let autosaveTimer = null;
-let navigationToken = 0;
-let setupTemplates = [];
-let setupStep = 1;
-let setupDraft = null;
-let setupProjectTitle = "";
-let setupActive = false;
-let setupSaving = false;
-let setupPickers = new Map();
-let narrativeState = createNarrativeState();
-let narrativeContextVersion = 0;
-const narrativeContextEpoch = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random()}`;
-let narrativeApplyBusy = false;
-let narrativeApplyMessage = "";
-let workspaceUiState = createWorkspaceUiState();
-let workspaceReturnFocus = null;
-const WORKSPACE_UI_STORAGE_KEY = "storyos:workspace-ui";
-let inspectorSectionState = createInspectorSectionState();
-const INSPECTOR_SECTIONS_STORAGE_KEY = "storyos:inspector-sections";
-const RAG_REBUILD_JOB_STORAGE_KEY = "storyos:rag-rebuild-job";
-const RAG_REBUILD_RETRY_STORAGE_KEY = "storyos:rag-rebuild-retry-job";
-
-const SETUP_STEPS = [
-  { title: "故事种子", description: "先说清楚这是什么故事" },
-  { title: "核心人物", description: "让主线从人物选择开始" },
-  { title: "世界锚点", description: "只固定当前需要的规则" },
-  { title: "关系与首章", description: "准备第一次真正写作" },
-];
-
-function setStatus(msg) { $("#status").textContent = msg; }
-
-const BASE_DOCUMENT_REFS = [
-  { id: "home", kind: "home", label: "故事空间" },
-  { id: "settings", kind: "settings", label: "故事设定" },
-  { id: "graph", kind: "graph", label: "故事图谱" },
-  { id: "diagnostics", kind: "diagnostics", label: "Story Test" },
-  { id: "control", kind: "control", label: "Story Control" },
-];
-
-// Homepage 只把 MOC 入口作为初始文档；其余工具在用户打开时才生成 DocumentRef。
-const INITIAL_DOCUMENT_REFS = BASE_DOCUMENT_REFS.filter((ref) => ref.id === "home");
-
-function mountWorkspaceDocuments() {
-  const center = $("#center");
-  if (!center) return;
-  ["#story-settings-view", "#director-workspace"].forEach((selector) => {
-    const surface = $(selector);
-    if (surface && surface.parentElement !== center) center.appendChild(surface);
-  });
-}
-
-function documentRefForId(id) {
-  return workspaceDocuments.find((document) => document.id === id) || null;
-}
-
-function documentRefIdForChapter(chapterId) {
-  return `chapter:${chapterId}`;
-}
-
-function documentRefForView(view, options = {}) {
-  if (view === "chapter") {
-    const chapterId = options.chapterId || currentChapterId;
-    return chapterId ? { id: documentRefIdForChapter(chapterId), kind: "chapter", chapterId } : null;
-  }
-  if (view === "entity") {
-    const entityId = options.entityId;
-    return entityId ? { id: `entity:${entityId}`, kind: "entity", entityId, label: options.label } : null;
-  }
-  return BASE_DOCUMENT_REFS.find((document) => document.kind === view)
-    || (view === "director" ? { id: "director", kind: "director", label: "叙事导演" } : null);
-}
-
-function ensureWorkspaceDocumentRef(raw) {
-  workspaceDocuments = upsertDocumentRef(workspaceDocuments, raw);
-  const baseOrder = new Map(BASE_DOCUMENT_REFS.map((document, index) => [document.id, index]));
-  workspaceDocuments.sort((left, right) => {
-    const leftRank = baseOrder.has(left.id) ? baseOrder.get(left.id) : BASE_DOCUMENT_REFS.length + 1;
-    const rightRank = baseOrder.has(right.id) ? baseOrder.get(right.id) : BASE_DOCUMENT_REFS.length + 1;
-    return leftRank - rightRank;
-  });
-  return documentRefForId(raw.id);
-}
-
-function documentTabId(ref) {
-  if (ref.id === "home") return "tab-workspace-home";
-  if (ref.id === "settings") return "tab-story-settings";
-  if (ref.id === "graph") return "tab-graph";
-  if (ref.id === "diagnostics") return "tab-diagnostics";
-  if (ref.id === "control") return "tab-control";
-  if (ref.id === "director") return "tab-director";
-  if (ref.kind === "chapter") return ref.chapterId === workspaceStateSnapshot?.chapters?.[0]?.id ? "tab-current-chapter" : `tab-${ref.id}`;
-  return `tab-${ref.id}`;
-}
-
-function documentDotClass(ref) {
-  return ref.kind === "chapter" ? "document-tab-dot--chapter"
-    : ref.kind === "settings" || ref.kind === "entity" ? "document-tab-dot--settings"
-      : ref.kind === "graph" ? "document-tab-dot--graph"
-        : ref.kind === "diagnostics" ? "document-tab-dot--diagnostics"
-          : ref.kind === "control" || ref.kind === "director" ? "document-tab-dot--control" : "";
-}
-
-function renderDocumentTabs() {
-  const list = $("#document-tab-list");
-  if (!list) return;
-  list.textContent = "";
-  workspaceDocuments.forEach((ref) => {
-    const item = document.createElement("div");
-    item.className = `document-tab-item${ref.id === activeDocumentId ? " active" : ""}`;
-    item.dataset.documentId = ref.id;
-    const tab = document.createElement("button");
-    tab.type = "button";
-    tab.id = documentTabId(ref);
-    tab.className = `document-tab${ref.id === activeDocumentId ? " active" : ""}`;
-    tab.setAttribute("role", "tab");
-    tab.dataset.documentId = ref.id;
-    tab.dataset.documentView = ref.kind;
-    tab.setAttribute("aria-selected", String(ref.id === activeDocumentId));
-    const dot = document.createElement("span");
-    dot.className = `document-tab-dot ${documentDotClass(ref)}`.trim();
-    const label = document.createElement("span");
-    label.className = "document-tab-label";
-    if (ref.kind === "chapter" && ref.chapterId === workspaceStateSnapshot?.chapters?.[0]?.id) label.id = "tab-current-chapter-label";
-    label.textContent = ref.label;
-    tab.append(dot, label);
-    if (ref.kind === "chapter" && workspaceDocumentState.get(ref.id)?.dirty) {
-      const dirty = document.createElement("span");
-      dirty.className = "document-tab-dirty";
-      dirty.title = "有未保存内容";
-      dirty.textContent = "•";
-      tab.appendChild(dirty);
-    }
-    item.appendChild(tab);
-    if (ref.closable !== false) {
-      const close = document.createElement("button");
-      close.type = "button";
-      close.className = "document-tab-close";
-      close.dataset.closeDocument = ref.id;
-      close.setAttribute("aria-label", `关闭${ref.label}`);
-      close.textContent = "×";
-      item.appendChild(close);
-    }
-    list.appendChild(item);
-  });
-}
-
-function updateDocumentTabs() {
-  const activeRef = documentRefForId(activeDocumentId);
-  const chapter = workspaceStateSnapshot?.chapters?.find((item) => item.id === currentChapterId);
-  const breadcrumb = activeRef?.label || chapter?.title || $("#f-title")?.value || "当前章节";
-  const current = $("#workspace-breadcrumb-current");
-  if (current) current.textContent = breadcrumb;
-  renderEditorToolbar();
-  renderDocumentTabs();
-  const activeRail = {
-    home: "home",
-    settings: "settings",
-    entity: "settings",
-    director: "settings",
-    thread: "graph",
-    graph: "graph",
-    diagnostics: "diagnostics",
-  }[activeRef?.kind] || "chapters";
-  document.querySelectorAll("[data-workspace-nav]").forEach((item) => item.classList.toggle("active", item.dataset.workspaceNav === activeRail));
-}
-
-function renderEditorToolbar() {
-  const title = $("#editor-toolbar-title");
-  const status = $("#editor-selection-status");
-  if (!title || !status) return;
-  title.textContent = $("#f-title")?.value || "正文";
-  const viewState = editorAdapter?.getViewState?.();
-  const start = viewState?.selectionStart || 0;
-  const end = viewState?.selectionEnd || start;
-  status.textContent = end > start ? `选中 ${end - start} 字` : `${(editorAdapter?.getText?.() || "").length} 字`;
-  renderSemanticStatus();
-}
-
-function renderSemanticStatus() {
-  const status = $("#editor-semantic-status");
-  const details = $("#editor-semantic-details");
-  if (!status || !details) return;
-  if (!semanticDocumentState) {
-    status.textContent = "语义检查";
-    status.className = "editor-semantic-status";
-    details.textContent = "输入显式 [[对象]] 链接后，这里会显示当前项目的解析结果。";
-    return;
-  }
-  const { references, diagnostics, snapshot } = semanticDocumentState;
-  const confirmed = references.filter((reference) => reference.state === "confirmed").length;
-  const issueCount = diagnostics.length;
-  status.textContent = issueCount ? `${issueCount} 个链接问题` : `${confirmed} 个已确认链接`;
-  status.className = `editor-semantic-status${issueCount ? " has-warning" : ""}`;
-  details.textContent = issueCount
-    ? diagnostics.map((diagnostic) => diagnostic.message).join(" ")
-    : `${references.length} 个显式 StoryLink · revision ${snapshot.documentRevision || "草稿"}`;
-  status.title = details.textContent;
-}
-
-function analyzeCurrentChapterSemantics() {
-  if (!currentChapterId || !workspaceStateSnapshot) {
-    semanticDocumentState = null;
-    renderSemanticStatus();
-    return null;
-  }
-  const project = workspaceStateSnapshot.project || {};
-  semanticDocumentState = analyzeSemanticDocument({
-    projectId: project.id || project.project_id || workspaceStateSnapshot.project_id || "local-project",
-    documentId: documentRefIdForChapter(currentChapterId),
-    documentRevision: currentChapterRevisionId || "draft",
-    canonCommitId: project.canon_commit_id || workspaceStateSnapshot.canon_commit_id || "working",
-    text: chapterSnapshot().body,
-    entities: workspaceStateSnapshot.entities || [],
-  });
-  renderSemanticStatus();
-  return semanticDocumentState;
-}
-
-function scheduleSemanticAnalysis() {
-  if (semanticAnalysisFrame != null) cancelAnimationFrame(semanticAnalysisFrame);
-  semanticAnalysisFrame = requestAnimationFrame(() => {
-    semanticAnalysisFrame = null;
-    analyzeCurrentChapterSemantics();
-  });
-}
-
-function workspaceDocumentTabItem(id) {
-  return document.querySelector(`[data-document-id="${CSS.escape(id)}"]`)?.closest(".document-tab-item");
-}
-
-function ensureWorkspaceDocumentTab(view) {
-  const ref = typeof view === "string" ? documentRefForView(view) : view;
-  if (ref) ensureWorkspaceDocumentRef({ ...ref, label: ref.label || ref.kind });
-}
-
-function bindWorkspaceTreeGroups() {
-  document.querySelectorAll(".workspace-tree-heading-button").forEach((heading) => {
-    if (heading.dataset.bound === "true") return;
-    heading.dataset.bound = "true";
-    heading.onclick = () => {
-      const group = heading.closest(".workspace-tree-group");
-      if (!group) return;
-      const collapsed = group.classList.toggle("is-collapsed");
-      heading.setAttribute("aria-expanded", String(!collapsed));
-    };
-  });
-}
-
-function renderWorkspaceExplorer(state = workspaceStateSnapshot) {
-  if (!state) return;
-  const chapters = state.chapters || [];
-  const entities = state.entities || [];
-  const relations = state.relations || [];
-  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "world_rule", "term"]);
-  const characterCount = entities.filter((item) => item.type === "character").length;
-  const worldCount = entities.filter((item) => worldTypes.has(item.type)).length;
-  const projectTitle = state.project?.title || "StoryOS Lite";
-  $("#workspace-project-label")?.replaceChildren(document.createTextNode(projectTitle));
-  $("#workspace-tree-chapter-count") && ($("#workspace-tree-chapter-count").textContent = String(chapters.length));
-  $("#workspace-tree-chapter-count-label") && ($("#workspace-tree-chapter-count-label").textContent = String(chapters.length));
-  $("#workspace-tree-entity-count") && ($("#workspace-tree-entity-count").textContent = String(entities.length));
-  $("#workspace-tree-character-count") && ($("#workspace-tree-character-count").textContent = String(characterCount));
-  $("#workspace-tree-world-count") && ($("#workspace-tree-world-count").textContent = String(worldCount));
-  $("#workspace-tree-relation-count") && ($("#workspace-tree-relation-count").textContent = String(relations.length));
-  renderWorkspaceEntities(state);
-  renderWorkspaceDock(state);
-  document.querySelectorAll("[data-entity-filter]").forEach((item) => item.classList.toggle("active", item.dataset.entityFilter === workspaceEntityFilter));
-  updateDocumentTabs();
-}
-
-function renderWorkspaceEntities(state = workspaceStateSnapshot) {
-  const list = $("#entity-list");
-  if (!list || !state) return;
-  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "world_rule", "term"]);
-  const entities = (state.entities || []).filter((entity) => {
-    if (workspaceEntityFilter === "character") return entity.type === "character";
-    if (workspaceEntityFilter === "world") return worldTypes.has(entity.type);
-    return true;
-  });
-  list.innerHTML = "";
-  for (const entity of entities) {
-    const li = document.createElement("li");
-    li.tabIndex = 0;
-    li.role = "button";
-    li.setAttribute("aria-label", `打开${ENTITY_TYPES[entity.type] || "设定对象"} ${entity.name}`);
-    const dot = document.createElement("span");
-    dot.className = "dot";
-    dot.style.backgroundColor = TYPE_COLORS[entity.type] || "#9a9ca8";
-    const name = document.createTextNode(entity.name);
-    const type = document.createElement("span");
-    type.className = "etype";
-    type.textContent = ENTITY_TYPES[entity.type] || entity.type;
-    li.append(dot, name, type);
-    li.onclick = () => openWorkspaceResource({ kind: "entity", entity });
-    li.onkeydown = (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        li.click();
-      }
-    };
-    list.appendChild(li);
-  }
-  if (!entities.length) {
-    const empty = document.createElement("li");
-    empty.className = "dim workspace-tree-empty";
-    empty.textContent = workspaceEntityFilter === "character" ? "还没有人物" : workspaceEntityFilter === "world" ? "还没有世界对象" : "还没有设定对象";
-    list.appendChild(empty);
-  }
-}
-
-function renderWorkspaceDock(state = workspaceStateSnapshot) {
-  const findingCount = $("#findings")?.querySelectorAll(".finding").length || 0;
-  const revision = state?.project?.workspace_revision ?? state?.workspace_revision;
-  const taskStatus = narrativeState.busyTask ? "运行中" : narrativeState.status && narrativeState.status !== "idle" ? narrativeStatusLabel(narrativeState.status) : "空闲";
-  $("#dock-problem-count") && ($("#dock-problem-count").textContent = String(findingCount));
-  $("#workspace-tree-problem-count") && ($("#workspace-tree-problem-count").textContent = String(findingCount));
-  $("#workspace-tree-tool-problem-count") && ($("#workspace-tree-tool-problem-count").textContent = String(findingCount));
-  $("#dock-problem-summary") && ($("#dock-problem-summary").textContent = findingCount ? `${findingCount} 个问题待处理` : "尚未运行连续性审查");
-  $("#dock-task-state") && ($("#dock-task-state").textContent = taskStatus);
-  $("#workspace-tree-director-state") && ($("#workspace-tree-director-state").textContent = taskStatus);
-  $("#dock-task-summary") && ($("#dock-task-summary").textContent = narrativeState.busyTask ? `当前任务：${narrativeState.busyTask}` : "没有正在运行的任务");
-  $("#dock-output-detail") && ($("#dock-output-detail").textContent = revision == null ? "运行记录、图谱结果和导出状态会保留在当前项目中。" : `当前工作区 revision ${revision}，输出仍绑定当前 project_id。`);
-  renderWorkspaceDiagnostics();
-  renderWorkspaceControl(state);
-}
-
-function renderWorkspaceDiagnostics() {
-  const list = $("#workspace-diagnostics-list");
-  if (!list) return;
-  const findings = [...document.querySelectorAll("#findings .finding")];
-  const count = findings.length;
-  $("#workspace-diagnostics-count") && ($("#workspace-diagnostics-count").textContent = String(count));
-  $("#workspace-diagnostics-status") && ($("#workspace-diagnostics-status").textContent = count ? "需要复核" : "尚未运行");
-  $("#workspace-diagnostics-chapter") && ($("#workspace-diagnostics-chapter").textContent = currentChapterId || "—");
-  list.innerHTML = "";
-  if (!count) {
-    const empty = document.createElement("p");
-    empty.className = "workspace-diagnostic-empty";
-    empty.textContent = "运行 Story Test 后，问题和证据会显示在这里。";
-    list.appendChild(empty);
-    return;
-  }
-  findings.forEach((finding) => {
-    const item = document.createElement("div");
-    item.className = `finding ${[...finding.classList].filter((name) => name.startsWith("sev-")).join(" ")}`;
-    item.textContent = finding.innerText;
-    list.appendChild(item);
-  });
-}
-
-function renderWorkspaceControl(state = workspaceStateSnapshot) {
-  const projectTitle = state?.project?.title || "StoryOS Lite";
-  const revision = state?.project?.workspace_revision ?? state?.workspace_revision;
-  $("#workspace-control-project") && ($("#workspace-control-project").textContent = projectTitle);
-  $("#workspace-control-revision") && ($("#workspace-control-revision").textContent = revision == null ? "工作区修订 —" : `工作区修订 ${revision}`);
-}
-
-function setWorkspaceDockPanel(panel) {
-  if (!["problems", "tasks", "output", "control"].includes(panel)) return;
-  workspaceDockPanel = panel;
-  document.querySelectorAll("[data-workspace-panel]").forEach((tab) => {
-    const active = tab.dataset.workspacePanel === panel;
-    tab.classList.toggle("active", active);
-    tab.setAttribute("aria-selected", String(active));
-  });
-  document.querySelectorAll("[data-workspace-panel-view]").forEach((view) => view.classList.toggle("hidden", view.dataset.workspacePanelView !== panel));
-}
-
-function workspaceQuickSwitcherEntries() {
-  const chapter = workspaceStateSnapshot?.chapters?.find((item) => item.id === currentChapterId);
-  const entries = [
-    { id: "workspace-home", label: "故事空间", meta: "总览", kind: "document", view: "home" },
-    { id: "current-chapter", label: chapter?.title || "当前章节", meta: "正文", kind: "document", view: "chapter" },
-    { id: "story-settings", label: "故事设定", meta: "人物、世界与关系", kind: "document", view: "settings" },
-    { id: "story-graph", label: "故事图谱", meta: "剧情结构", kind: "document", view: "graph" },
-    { id: "story-test", label: "问题诊断", meta: "审查与版本", kind: "document", view: "diagnostics" },
-    { id: "story-control", label: "Story Control", meta: "作者确认边界", kind: "document", view: "control" },
-  ];
-  (workspaceStateSnapshot?.chapters || []).forEach((item) => {
-    entries.push({ id: `chapter:${item.id}`, label: item.title || item.id, meta: `${item.id} · 正文`, kind: "chapter", chapterId: item.id });
-  });
-  return entries;
-}
-
-function renderWorkspaceQuickSwitcher(query = "") {
-  const list = $("#workspace-quick-switcher-list");
-  if (!list) return;
-  const normalized = query.trim().toLowerCase();
-  workspaceQuickSwitcherItems = workspaceQuickSwitcherEntries().filter((item) => !normalized || `${item.label} ${item.meta}`.toLowerCase().includes(normalized));
-  workspaceQuickSwitcherIndex = Math.min(workspaceQuickSwitcherIndex, Math.max(0, workspaceQuickSwitcherItems.length - 1));
-  list.innerHTML = "";
-  if (!workspaceQuickSwitcherItems.length) {
-    const empty = document.createElement("div");
-    empty.className = "workspace-quick-switcher-empty";
-    empty.textContent = "没有匹配的故事文档";
-    list.appendChild(empty);
-    return;
-  }
-  workspaceQuickSwitcherItems.forEach((item, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `workspace-quick-switcher-item${index === workspaceQuickSwitcherIndex ? " active" : ""}`;
-    button.setAttribute("role", "option");
-    button.setAttribute("aria-selected", String(index === workspaceQuickSwitcherIndex));
-    button.innerHTML = `<span>${escapeHTML(item.label)}</span><small>${escapeHTML(item.meta)}</small>`;
-    button.onclick = () => activateWorkspaceQuickSwitcherItem(index);
-    list.appendChild(button);
-  });
-}
-
-function activateWorkspaceQuickSwitcherItem(index = workspaceQuickSwitcherIndex) {
-  const item = workspaceQuickSwitcherItems[index];
-  const dialog = $("#workspace-quick-switcher");
-  if (!item) return;
-  dialog?.close();
-  if (item.kind === "chapter") {
-    openChapter(item.chapterId).catch((error) => setStatus(`打开章节失败: ${error.message}`));
-    return;
-  }
-  setDocumentView(item.view);
-}
-
-function openWorkspaceQuickSwitcher() {
-  const dialog = $("#workspace-quick-switcher");
-  const input = $("#workspace-quick-switcher-input");
-  if (!dialog || !input) return;
-  workspaceQuickSwitcherIndex = 0;
-  input.value = "";
-  renderWorkspaceQuickSwitcher();
-  if (!dialog.open) dialog.showModal();
-  requestAnimationFrame(() => input.focus());
-}
-
-function renderWorkspaceHome(state = workspaceStateSnapshot) {
-  if (!state) return;
-  const chapters = state.chapters || [];
-  const entities = state.entities || [];
-  const relations = state.relations || [];
-  const activeChapter = chapters.find((item) => item.id === currentChapterId);
-  const projectTitle = state.project?.title || "StoryOS Lite";
-  $("#workspace-home-title") && ($("#workspace-home-title").textContent = `${projectTitle} · 故事空间`);
-  $("#workspace-home-chapter-count") && ($("#workspace-home-chapter-count").textContent = String(chapters.length));
-  $("#workspace-home-entity-count") && ($("#workspace-home-entity-count").textContent = String(entities.length));
-  $("#workspace-home-relation-count") && ($("#workspace-home-relation-count").textContent = String(relations.length));
-  $("#workspace-home-active-chapter") && ($("#workspace-home-active-chapter").textContent = activeChapter?.title || activeChapter?.id || "—");
-  const revision = state.project?.workspace_revision ?? state.workspace_revision;
-  $("#workspace-home-revision") && ($("#workspace-home-revision").textContent = revision == null ? "工作区修订 —" : `工作区修订 ${revision}`);
-}
-
-function workspaceSurfaceKind(ref) {
-  if (!ref) return null;
-  if (ref.kind === "entity") return "settings";
-  if (ref.kind === "thread") return "graph";
-  return ref.kind;
-}
-
-function setDocumentSurfaces(kind) {
-  const surfaces = {
-    home: "#workspace-home",
-    chapter: "#chapter-surface",
-    settings: "#story-settings-view",
-    graph: "#workspace-graph-view",
-    timeline: "#workspace-timeline-view",
-    research: "#workspace-research-view",
-    diagnostics: "#workspace-diagnostics-view",
-    control: "#workspace-control-view",
-    director: "#director-workspace",
-  };
-  Object.entries(surfaces).forEach(([surfaceKind, selector]) => {
-    $(selector)?.classList.toggle("hidden", surfaceKind !== kind);
-  });
-}
-
-function activateWorkspaceDocument(ref) {
-  if (!ref) return false;
-  workspaceDocuments = activateDocumentRef(workspaceDocuments, ref.id);
-  activeDocumentId = ref.id;
-  currentDocumentView = ref.kind;
-  const surfaceKind = workspaceSurfaceKind(ref);
-  setDocumentSurfaces(surfaceKind);
-  if (surfaceKind !== "chapter") {
-    semanticDocumentState = null;
-    renderSemanticStatus();
-  }
-  if (surfaceKind === "home") renderWorkspaceHome();
-  if (surfaceKind === "graph") {
-    workspaceUiState = normalizeWorkspaceUiState({ ...workspaceUiState, rightOpen: true, focusMode: false }, { narrow: isNarrowWorkspace() });
-    applyWorkspaceUiState();
-    const graphInspector = $("#inspector-graph");
-    if (graphInspector) graphInspector.open = true;
-  }
-  if (surfaceKind === "research") setWorkspaceDockPanel("output");
-  if (surfaceKind === "diagnostics") renderWorkspaceDiagnostics();
-  if (surfaceKind === "control") renderWorkspaceControl();
-  updateDocumentTabs();
-  return true;
-}
-
-function setDocumentView(view, options = {}) {
-  const raw = documentRefForView(view, options);
-  if (!raw) return false;
-  const ref = ensureWorkspaceDocumentRef({
-    ...raw,
-    label: raw.label || (view === "chapter" ? workspaceStateSnapshot?.chapters?.find((item) => item.id === raw.chapterId)?.title : view),
-  });
-  activateWorkspaceDocument(ref);
-  if (view === "chapter" && currentChapterId) analyzeCurrentChapterSemantics();
-  if (view === "settings") {
-    openStorySettings("overview").catch((error) => setStatus(`故事设定加载失败: ${error.message}`));
-  }
-  return true;
-}
-
-function setChapterContextExpanded(expanded) {
-  const surface = $("#chapter-surface");
-  const button = $("#btn-toggle-chapter-context");
-  if (!surface || !button) return;
-  const next = expanded === true;
-  surface.classList.toggle("chapter-context-expanded", next);
-  button.setAttribute("aria-expanded", String(next));
-  button.textContent = next ? "收起信息" : "章节信息";
-}
-
-async function openWorkspaceDiagnostics() {
-  await openWorkspaceChapter();
-  if (!currentChapterId) return;
-  setDocumentView("diagnostics");
-  setStatus(`已打开 ${currentChapterId} 的问题诊断`);
-}
-
-async function openWorkspaceChapter() {
-  const chapterId = currentChapterId || workspaceStateSnapshot?.chapters?.[0]?.id;
-  if (!chapterId) {
-    setDocumentView("home");
-    setStatus("还没有章节，请先新建一个章节");
-    return;
-  }
-  if (chapterId === currentChapterId) setDocumentView("chapter");
-  else await openChapter(chapterId);
-}
-
-async function openWorkspaceGraph() {
-  await openWorkspaceChapter();
-  if (!currentChapterId) return;
-  setDocumentView("graph");
-  setStatus(`已打开 ${currentChapterId} 的关系图谱`);
-}
-
-function closeDocumentTab(documentId) {
-  const target = documentRefForId(documentId);
-  if (!target || target.closable === false) return;
-  const result = closeDocumentRef(workspaceDocuments, documentId);
-  workspaceDocuments = result.documents;
-  if (documentId === activeDocumentId && result.activeId) {
-    const fallback = fallbackWorkspaceDocumentView(documentId) || documentRefForId(result.activeId);
-    activateWorkspaceDocument(fallback);
-  } else {
-    updateDocumentTabs();
-    setStatus(`已关闭${target.label}标签`);
-  }
-}
-
-function openWorkspaceTabViews() {
-  return workspaceDocuments.map((document) => document.id);
-}
-
-function fallbackWorkspaceDocumentView(closingId) {
-  const openIds = openWorkspaceTabViews().filter((id) => id !== closingId);
-  const preferred = openIds.find((id) => id.startsWith("chapter:")) || openIds.find((id) => id === "home") || openIds[0];
-  return documentRefForId(preferred);
-}
-
-function cycleWorkspaceDocument(direction = 1) {
-  const ids = openWorkspaceTabViews();
-  if (!ids.length) return;
-  const currentIndex = Math.max(0, ids.indexOf(activeDocumentId));
-  const nextIndex = (currentIndex + direction + ids.length) % ids.length;
-  const ref = documentRefForId(ids[nextIndex]);
-  if (ref?.kind === "chapter") openChapter(ref.chapterId).catch((error) => setStatus(`打开章节失败: ${error.message}`));
-  else if (ref) activateWorkspaceDocument(ref);
-}
-
-async function createWorkspaceDocument() {
-  await newChapter();
-}
-
-function openDirectorDocument(trigger = $("#btn-open-director")) {
-  const returnFocus = isNarrowWorkspace() ? $("#btn-toggle-left") : trigger;
-  if (isNarrowWorkspace()) {
-    workspaceReturnFocus = returnFocus;
-    updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
-  }
-  setDocumentView("director");
-  openDirectorWorkspace({ returnFocus });
-  if (isNarrowWorkspace()) requestAnimationFrame(() => { $("#layout").scrollLeft = 0; });
-}
-
-function openWorkspaceResource(resource) {
-  const kind = typeof resource === "string" ? resource : resource?.kind;
-  if (kind === "chapter") {
-    return openChapter(resource.chapterId);
-  }
-  if (kind === "entity") {
-    const entity = resource.entity || workspaceStateSnapshot?.entities?.find((item) => item.id === resource.entityId);
-    if (!entity) return Promise.resolve(false);
-    const ref = ensureWorkspaceDocumentRef({ id: `entity:${entity.id}`, kind: "entity", entityId: entity.id, label: entity.name });
-    storySettingsFocusEntityId = entity.id;
-    return openStorySettings("characters", { ref }).then(() => {
-      setStatus(`已打开人物：${entity.name}`);
-      return true;
-    });
-  }
-  if (kind === "control") {
-    setDocumentView("control");
-    setStatus("已打开 Story Control");
-    return Promise.resolve(true);
-  }
-  if (kind === "threads") {
-    const ref = ensureWorkspaceDocumentRef({ id: "threads", kind: "thread", label: "伏笔与证据" });
-    activateWorkspaceDocument(ref);
-    const threads = $("#inspector-threads");
-    if (threads) threads.open = true;
-    requestAnimationFrame(() => $("#inspector-threads")?.scrollIntoView({ behavior: "smooth", block: "start" }));
-    setStatus("已打开伏笔与证据");
-    return Promise.resolve(true);
-  }
-  if (kind === "timeline") {
-    const ref = ensureWorkspaceDocumentRef({ id: "timeline", kind: "timeline", label: "时间线" });
-    activateWorkspaceDocument(ref);
-    setStatus("时间线已打开，当前项目还没有可展示的时间线数据");
-    return Promise.resolve(true);
-  }
-  if (kind === "research") {
-    const ref = ensureWorkspaceDocumentRef({ id: "research", kind: "research", label: "研究资料" });
-    activateWorkspaceDocument(ref);
-    setStatus("研究资料入口已打开，当前项目还没有导入资料");
-    return Promise.resolve(true);
-  }
-  return Promise.resolve(false);
-}
-
-function openWorkspaceTreeResource(resource) {
-  return openWorkspaceResource(resource).catch((error) => setStatus(`打开资源失败: ${error.message}`));
-}
-
-function setSaveState(label, tone = "") {
-  const indicator = $("#save-state");
-  indicator.textContent = label;
-  indicator.className = `save-state${tone ? ` ${tone}` : ""}`;
-}
-
-function persistWorkspaceUiState() {
-  try {
-    globalThis.localStorage?.setItem(WORKSPACE_UI_STORAGE_KEY, JSON.stringify(workspaceUiState));
-  } catch (_) {
-    // Layout preferences are optional and must not block writing.
-  }
-}
-
-function restoreWorkspaceUiState() {
-  try {
-    const saved = globalThis.localStorage?.getItem(WORKSPACE_UI_STORAGE_KEY);
-    if (saved) workspaceUiState = createWorkspaceUiState(JSON.parse(saved));
-  } catch (_) {
-    workspaceUiState = createWorkspaceUiState();
-  }
-}
-
-function applyWorkspaceUiState() {
-  const layout = $("#layout");
-  if (!layout) return;
-  layout.classList.toggle("left-rail-closed", !workspaceUiState.leftOpen);
-  layout.classList.toggle("right-rail-closed", !workspaceUiState.rightOpen);
-  layout.classList.toggle("focus-mode", workspaceUiState.focusMode);
-  layout.classList.toggle(
-    "drawer-open",
-    isNarrowWorkspace() && !workspaceUiState.focusMode && (workspaceUiState.leftOpen || workspaceUiState.rightOpen),
-  );
-  const drawerOpen = isNarrowWorkspace() && !workspaceUiState.focusMode && (workspaceUiState.leftOpen || workspaceUiState.rightOpen);
-  const scrim = $("#workspace-scrim");
-  scrim?.setAttribute("aria-hidden", String(!drawerOpen));
-  if (scrim) scrim.tabIndex = drawerOpen ? 0 : -1;
-  document.body.classList.toggle("focus-mode", workspaceUiState.focusMode);
-
-  const left = $("#left");
-  const right = $("#right");
-  const leftHidden = !workspaceUiState.leftOpen;
-  const rightHidden = !workspaceUiState.rightOpen;
-  const syncRail = (rail, hidden, trigger) => {
-    if (!rail) return;
-    if (hidden && rail.contains(document.activeElement)) trigger?.focus();
-    rail.inert = hidden;
-    rail.setAttribute("aria-hidden", String(hidden));
-  };
-  syncRail(left, leftHidden, $("#btn-toggle-left"));
-  syncRail(right, rightHidden, $("#btn-toggle-right"));
-  const center = $("#center");
-  if (center) center.inert = drawerOpen;
-  if (drawerOpen) {
-    const activeRail = workspaceUiState.leftOpen ? left : right;
-    const firstFocusable = activeRail?.querySelector("button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])");
-    if (activeRail && !activeRail.contains(document.activeElement)) firstFocusable?.focus();
-  } else if (workspaceReturnFocus && document.contains(workspaceReturnFocus)) {
-    workspaceReturnFocus.focus();
-    workspaceReturnFocus = null;
-  }
-
-  const leftButton = $("#btn-toggle-left");
-  const rightButton = $("#btn-toggle-right");
-  const focusButton = $("#btn-focus-mode");
-  leftButton?.setAttribute("aria-expanded", String(workspaceUiState.leftOpen));
-  leftButton?.setAttribute("aria-label", workspaceUiState.leftOpen ? "隐藏故事导航" : "显示故事导航");
-  rightButton?.setAttribute("aria-expanded", String(workspaceUiState.rightOpen));
-  rightButton?.setAttribute("aria-label", workspaceUiState.rightOpen ? "隐藏上下文检查器" : "显示上下文检查器");
-  focusButton?.setAttribute("aria-pressed", String(workspaceUiState.focusMode));
-  focusButton?.setAttribute("aria-label", workspaceUiState.focusMode ? "退出专注模式" : "进入专注模式");
-  if (focusButton) focusButton.textContent = workspaceUiState.focusMode ? "退出专注" : "专注";
-}
-
-function updateWorkspaceUiState(next) {
-  workspaceUiState = normalizeWorkspaceUiState(next, { narrow: isNarrowWorkspace() });
-  applyWorkspaceUiState();
-  persistWorkspaceUiState();
-}
-
-function workspaceDrawerFocusables() {
-  const rail = workspaceUiState.leftOpen ? $("#left") : workspaceUiState.rightOpen ? $("#right") : null;
-  if (!rail) return [];
-  const trigger = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
-  return [
-    ...rail.querySelectorAll("button:not([disabled]), a[href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex='-1'])"),
-    trigger,
-  ].filter(Boolean);
-}
-
-function isNarrowWorkspace() {
-  return globalThis.matchMedia?.("(max-width: 820px)")?.matches === true;
-}
-
-function persistInspectorSectionState() {
-  try {
-    globalThis.localStorage?.setItem(INSPECTOR_SECTIONS_STORAGE_KEY, JSON.stringify(inspectorSectionState));
-  } catch (_) {
-    // Inspector preferences are optional and must not block writing.
-  }
-}
-
-function restoreInspectorSectionState() {
-  try {
-    const saved = globalThis.localStorage?.getItem(INSPECTOR_SECTIONS_STORAGE_KEY);
-    if (saved) inspectorSectionState = createInspectorSectionState(JSON.parse(saved));
-  } catch (_) {
-    inspectorSectionState = createInspectorSectionState();
-  }
-}
-
-function applyInspectorSectionState() {
-  document.querySelectorAll("#right details.inspector-section").forEach((section) => {
-    const sectionId = section.id.replace(/^inspector-/, "");
-    const expanded = inspectorSectionState[sectionId] === true;
-    section.open = expanded;
-    section.querySelector("summary")?.setAttribute("aria-expanded", String(expanded));
-  });
-}
-
-function bindInspectorSectionControls() {
-  document.querySelectorAll("#right details.inspector-section").forEach((section) => {
-    section.addEventListener("toggle", () => {
-      const sectionId = section.id.replace(/^inspector-/, "");
-      inspectorSectionState = setInspectorSectionExpanded(inspectorSectionState, sectionId, section.open);
-      section.querySelector("summary")?.setAttribute("aria-expanded", String(section.open));
-      persistInspectorSectionState();
-    });
-  });
-}
-
-function syncWorkspaceDocumentState(documentRefId) {
-  const documentState = editorDocumentStore.get(documentRefId);
-  if (!documentState) return;
-  workspaceDocumentState.set(documentRefId, {
-    ...(workspaceDocumentState.get(documentRefId) || {}),
-    dirty: documentState.dirty || documentState.saving,
-    saving: documentState.saving,
-    error: documentState.saveError,
-    selectionStart: documentState.viewState.selectionStart,
-    selectionEnd: documentState.viewState.selectionEnd,
-    scrollTop: documentState.viewState.scrollTop,
-  });
-  updateDocumentTabs();
-}
-
-function rememberEditorViewState(viewState = editorAdapter?.getViewState?.()) {
-  if (!currentChapterId || !viewState) return;
-  const refId = documentRefIdForChapter(currentChapterId);
-  if (editorDocumentStore.has(refId)) editorDocumentStore.setViewState(refId, viewState);
-  syncWorkspaceDocumentState(refId);
-  renderEditorToolbar();
-}
-
-function cacheCurrentChapterSnapshot(viewState = editorAdapter?.getViewState?.()) {
-  if (!currentChapterId) return null;
-  const refId = documentRefIdForChapter(currentChapterId);
-  const snapshot = chapterSnapshot();
-  if (!editorDocumentStore.has(refId)) {
-    editorDocumentStore.open({
-      documentRefId: refId,
-      chapterId: currentChapterId,
-      snapshot,
-      sourceRevision: currentChapterRevisionId,
-      viewState,
-    });
-  } else {
-    const current = editorDocumentStore.get(refId);
-    if (JSON.stringify(current.snapshot) !== JSON.stringify(snapshot)) {
-      editorDocumentStore.update(refId, snapshot, viewState, { compositionActive: editorCompositionActive });
-    } else {
-      editorDocumentStore.setViewState(refId, viewState);
-    }
-  }
-  syncWorkspaceDocumentState(refId);
-  return editorDocumentStore.get(refId);
-}
-
-function markChapterDirty({ viewState } = {}) {
-  if (!currentChapterId || narrativeApplyBusy) return;
-  cacheCurrentChapterSnapshot(viewState);
-  editorSession.edit(chapterSnapshot());
-  if (autosaveTimer) clearTimeout(autosaveTimer);
-  if (editorCompositionActive) return;
-  autosaveTimer = setTimeout(() => {
-    saveChapter({ automatic: true }).catch((error) => {
-      setStatus("自动保存失败: " + error.message);
-    });
-  }, 1400);
-}
-
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[char]));
-}
-
-async function api(path, options) {
-  try {
-    return await host.request(path, options);
-  } catch (error) {
-    if (error?.code) throw error;
-    throw new Error(`无法连接本地服务：${error.message}`);
-  }
-}
-
-function post(path, body) {
-  return api(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
-
-function chapterSnapshot() {
-  return {
-    id: currentChapterId,
-    title: $("#f-title").value,
-    pov: $("#f-pov").value,
-    pov_entity_id: currentChapterPovEntityId,
-    status: $("#f-status").value,
-    objective: $("#c-objective").value,
-    forbidden: $("#c-forbidden").value,
-    body: editorAdapter?.getText?.() ?? $("#editor").value,
-  };
-}
-
-const editorSession = createEditorSession({
-  persist: async (snapshot) => {
-    const previousRevision = currentChapterRevisionId;
-    const result = await post("/api/chapter/save", snapshot);
-    if (snapshot.id === currentChapterId) {
-      currentChapterRevisionId = result?.id || result?.current_revision_id || result?.revision?.id || currentChapterRevisionId;
-      if (currentAudit && currentAudit.revisionId === previousRevision && currentChapterRevisionId !== previousRevision) currentAudit = null;
-      scheduleSemanticAnalysis();
-    }
-    return result;
-  },
-  onState: (state) => {
-    if (state.saving) setSaveState("保存中");
-    else if (state.error) setSaveState("保存失败", "error");
-    else if (state.dirty) setSaveState("未保存", "dirty");
-    else if (state.chapterId) setSaveState("已保存");
-    if (state.chapterId) {
-      const id = documentRefIdForChapter(state.chapterId);
-      const documentState = editorDocumentStore.get(id);
-      if (documentState) {
-        const clean = !state.dirty && !state.saving;
-        editorDocumentStore.set(id, {
-          ...documentState,
-          dirty: state.dirty || state.saving,
-          saving: state.saving,
-          saveError: state.error,
-          committedSnapshot: clean ? documentState.snapshot : documentState.committedSnapshot,
-          savedVersion: clean ? documentState.editVersion : documentState.savedVersion,
-          sourceRevision: clean ? currentChapterRevisionId || documentState.sourceRevision : documentState.sourceRevision,
-        });
-      }
-      syncWorkspaceDocumentState(id);
-    }
-  },
-});
-
-function editorIsDirty() {
-  const state = editorSession.getState();
-  return state.dirty || state.saving;
-}
-
-// ---------- 故事骨架向导 ----------
-
-function emptySetupDraft() {
-  return {
-    story_profile: { genre: "", tone: "", pov: "", premise: "" },
-    characters: [],
-    world_anchor: { time_place: "", rules: "", factions: "", taboos_costs: "" },
-    relations: [],
-    first_chapter: {
-      title: "", pov: "", objective: "", conflict: "", forbidden: "", exit_state: "",
-    },
-  };
-}
-
-function normalizeSetupDraft(raw) {
-  const base = emptySetupDraft();
-  const source = raw && typeof raw === "object" ? raw : {};
-  return {
-    story_profile: { ...base.story_profile, ...(source.story_profile || {}) },
-    characters: Array.isArray(source.characters) ? source.characters.map((item) => ({ ...item })) : [],
-    world_anchor: { ...base.world_anchor, ...(source.world_anchor || {}) },
-    relations: Array.isArray(source.relations) ? source.relations.map((item) => ({ ...item })) : [],
-    first_chapter: { ...base.first_chapter, ...(source.first_chapter || {}) },
-  };
-}
-
-function setupField({ id, label, value = "", placeholder = "", multiline = false, help = "" }) {
-  const control = multiline
-    ? `<textarea id="${id}" rows="3" placeholder="${escapeHTML(placeholder)}">${escapeHTML(value)}</textarea>`
-    : `<input id="${id}" value="${escapeHTML(value)}" placeholder="${escapeHTML(placeholder)}">`;
-  return `<label class="setup-field"><span>${escapeHTML(label)}</span>${control}${help ? `<small>${escapeHTML(help)}</small>` : ""}</label>`;
-}
-
-function setupStepHeader(number, title, description) {
-  return `<div class="setup-step-header"><span class="setup-step-number">${String(number).padStart(2, "0")}</span><div><h2>${escapeHTML(title)}</h2><p>${escapeHTML(description)}</p></div></div>`;
-}
-
-function closeSetupPickers() {
-  setupPickers.forEach((picker) => picker.close());
-  setupPickers = new Map();
-}
-
-function setupPickerValue(root) {
-  const picker = root ? setupPickers.get(root) : null;
-  const selected = picker?.selected;
-  return {
-    entity_id: selected?.id || "",
-    name: selected?.name || selected?.label || picker?.input?.value?.trim() || "",
-  };
-}
-
-function mountSetupPicker(root, selected = {}) {
-  const picker = new EntityPicker(root, {
-    types: ["character"],
-    placeholder: "搜索人物名称、别名或定义",
-    fetchOptions: async (query, types) => {
-      const params = new URLSearchParams({ query, status: "active", limit: "50" });
-      if (types?.length) params.set("types", types.join(","));
-      return api(`/api/entities?${params}`);
-    },
-  });
-  if (selected.name) picker.input.value = selected.name;
-  if (selected.entity_id) {
-    picker.choose({ id: selected.entity_id, name: selected.name, label: selected.name, type: "character" });
-  }
-  setupPickers.set(root, picker);
-  return picker;
-}
-
-function mountChapterPovPicker(selected = {}) {
-  const root = $("#f-pov-picker");
-  if (!root) return null;
-  if (!chapterPovPicker) {
-    chapterPovPicker = new EntityPicker(root, {
-      types: ["character"],
-      placeholder: "搜索 POV 人物",
-      fetchOptions: async (query, types) => {
-        const params = new URLSearchParams({ query, status: "active", limit: "50" });
-        if (types?.length) params.set("types", types.join(","));
-        return api(`/api/entities?${params}`);
-      },
-      onChange: (entity) => {
-        currentChapterPovEntityId = entity?.id || null;
-        $("#f-pov").value = entity?.name || entity?.label || "";
-        markChapterDirty();
-      },
-    });
-  }
-  chapterPovPicker.selected = selected.entity_id
-    ? { id: selected.entity_id, name: selected.name || "", label: selected.name || "", type: "character" }
-    : null;
-  chapterPovPicker.input.value = selected.name || "";
-  if (selected.entity_id) chapterPovPicker.input.dataset.entityId = selected.entity_id;
-  else delete chapterPovPicker.input.dataset.entityId;
-  currentChapterPovEntityId = selected.entity_id || null;
-  $("#f-pov").value = selected.name || "";
-  return chapterPovPicker;
-}
-
-function setSetupFeedback(message, tone = "") {
-  const box = $("#setup-feedback");
-  box.textContent = message;
-  box.className = `setup-feedback${tone ? ` ${tone}` : ""}`;
-}
-
-function showWorkspaceSurface() {
-  setupActive = false;
-  $("#onboarding-view").classList.add("hidden");
-  $("#settings-view").classList.add("hidden");
-  $("#layout").classList.remove("hidden");
-  $("#workspace-dock")?.classList.remove("hidden");
-  $("#footer-actions").classList.remove("hidden");
-  $("#btn-open-setup")?.classList.remove("hidden");
-}
-
-function showOnboardingSurface() {
-  setupActive = true;
-  $("#onboarding-view").classList.remove("hidden");
-  $("#settings-view").classList.add("hidden");
-  $("#story-settings-view").classList.add("hidden");
-  $("#layout").classList.add("hidden");
-  $("#workspace-dock")?.classList.add("hidden");
-  $("#footer-actions").classList.add("hidden");
-  $("#btn-open-setup")?.classList.add("hidden");
-}
-
-function showStorySettingsSurface() {
-  showWorkspaceSurface();
-  $("#story-settings-view").classList.remove("hidden");
-  $("#btn-settings")?.setAttribute("aria-expanded", "false");
-}
-
-function renderSetupStepper() {
-  $("#project-title").textContent = setupProjectTitle || "StoryOS Lite";
-  const nav = $("#setup-stepper");
-  nav.innerHTML = "";
-  SETUP_STEPS.forEach((step, index) => {
-    const number = index + 1;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = `setup-step${number === setupStep ? " active" : ""}${number < setupStep ? " complete" : ""}`;
-    button.innerHTML = `<span class="setup-step-dot">${number < setupStep ? "✓" : number}</span><span><b>${escapeHTML(step.title)}</b><small>${escapeHTML(step.description)}</small></span>`;
-    button.onclick = () => goSetupStep(number).catch((error) => setSetupFeedback(error.message, "error"));
-    nav.appendChild(button);
-    if (number < SETUP_STEPS.length) {
-      const line = document.createElement("span");
-      line.className = `setup-step-line${number < setupStep ? " complete" : ""}`;
-      nav.appendChild(line);
-    }
-  });
-  $("#setup-progress-label").textContent = `第 ${setupStep} 步 / ${SETUP_STEPS.length}`;
-  const selected = setupTemplates.find((item) => item.id === setupDraft.template_id);
-  $("#setup-template-label").textContent = selected ? `模板 · ${selected.name}` : "";
-}
-
-function renderSetupStep() {
-  closeSetupPickers();
-  renderSetupStepper();
-  const content = $("#setup-step-content");
-  const profile = setupDraft.story_profile;
-  if (setupStep === 1) {
-    const cards = setupTemplates.map((template) => {
-      const selected = template.id === setupDraft.template_id ? " selected" : "";
-      const focus = (template.focus || []).map(escapeHTML).join(" · ");
-      return `<button type="button" class="setup-template${selected}" data-template-id="${escapeHTML(template.id)}"><span class="setup-template-top"><b>${escapeHTML(template.name)}</b><i>${escapeHTML(template.label || "")}</i></span><span class="setup-template-description">${escapeHTML(template.description)}</span><span class="setup-template-focus">${focus}</span></button>`;
-    }).join("");
-    content.innerHTML = setupStepHeader(1, "先选一个起点", "模板只决定提问重点，不会替你写死故事。") +
-      `<div class="setup-template-grid">${cards}</div>` +
-      `<div class="setup-divider"></div><div class="setup-form-grid">` +
-      setupField({ id: "setup-project-title", label: "项目名称", value: setupProjectTitle, placeholder: "例如：雨夜来客" }) +
-      setupField({ id: "setup-premise", label: "一句话故事种子", value: profile.premise, placeholder: "谁在什么处境下，必须做什么？", multiline: true, help: "先写一个能推动人物行动的句子，后面可以继续改。" }) +
-      setupField({ id: "setup-genre", label: "类型", value: profile.genre, placeholder: "例如：悬疑、都市、奇幻" }) +
-      setupField({ id: "setup-tone", label: "基调", value: profile.tone, placeholder: "例如：克制、紧张、轻盈" }) +
-      setupField({ id: "setup-pov", label: "默认视角", value: profile.pov, placeholder: "例如：林昭 / 第一人称" }) +
-      `</div><p class="setup-tip">建议先完成项目名和故事种子，其他内容可以在写作过程中补齐。</p>`;
-    content.querySelectorAll("[data-template-id]").forEach((button) => {
-      button.onclick = () => {
-        readSetupForm();
-        setupDraft.template_id = button.dataset.templateId;
-        renderSetupStep();
-        setSetupFeedback("已选择模板，下一步建立核心人物。");
-      };
-    });
-  } else if (setupStep === 2) {
-    if (!setupDraft.characters.length) setupDraft.characters.push({ role: "主角" });
-    const rows = setupDraft.characters.map((character, index) => `<article class="setup-character-item" data-character-index="${index}">
-      <div class="setup-item-heading"><span class="setup-item-number">${String(index + 1).padStart(2, "0")}</span><strong>${index === 0 ? "主角 / 核心人物" : "关键人物"}</strong><button type="button" class="ghost setup-remove" data-remove-character="${index}">移除</button></div>
-      <div class="setup-form-grid setup-form-grid--compact">
-        <label class="setup-field"><span>姓名</span><input data-field="name" value="${escapeHTML(character.name || "")}" placeholder="例如：林昭"></label>
-        <label class="setup-field"><span>角色定位</span><input data-field="role" value="${escapeHTML(character.role || "")}" placeholder="主角、对立者、引路人"></label>
-        <label class="setup-field"><span>核心欲望</span><textarea data-field="want" rows="2" placeholder="他现在最想得到什么？">${escapeHTML(character.want || "")}</textarea></label>
-        <label class="setup-field"><span>内在缺口</span><textarea data-field="need" rows="2" placeholder="他真正缺少或不愿面对什么？">${escapeHTML(character.need || "")}</textarea></label>
-        <label class="setup-field"><span>信念 / 缺陷</span><textarea data-field="belief" rows="2" placeholder="什么原则会推动或限制他？">${escapeHTML(character.belief || "")}</textarea></label>
-        <label class="setup-field"><span>公开人设</span><textarea data-field="public_profile" rows="2" placeholder="别人眼中的他">${escapeHTML(character.public_profile || "")}</textarea></label>
-        <label class="setup-field"><span>隐藏秘密</span><textarea data-field="secret" rows="2" placeholder="可留空，写作中再决定">${escapeHTML(character.secret || "")}</textarea></label>
-        <label class="setup-field"><span>声线标记</span><input data-field="voice" value="${escapeHTML(character.voice || "")}" placeholder="口头禅、节奏或动作"></label>
-      </div>
-    </article>`).join("");
-    content.innerHTML = setupStepHeader(2, "先把人立住", "不用写完整人物小传，只记录会影响行动和对白的锚点。") +
-      `<div id="setup-character-list">${rows}</div><button type="button" id="btn-add-character" class="ghost setup-add">＋ 添加关键人物</button><p class="setup-tip">至少保留一个人物即可继续。关系会在下一步和首章中变得具体。</p>`;
-    content.querySelectorAll("[data-remove-character]").forEach((button) => {
-      button.onclick = () => {
-        const index = Number(button.dataset.removeCharacter);
-        readSetupForm();
-        setupDraft.characters.splice(index, 1);
-        renderSetupStep();
-      };
-    });
-    $("#btn-add-character").onclick = () => {
-      readSetupForm();
-      setupDraft.characters.push({ role: "关键人物" });
-      renderSetupStep();
-      const first = $("#setup-character-list article:last-child input");
-      first?.focus();
-    };
-  } else if (setupStep === 3) {
-    const world = setupDraft.world_anchor;
-    content.innerHTML = setupStepHeader(3, "只固定必要的世界", "先写会影响当前故事的规则，百科全书可以以后再建。") +
-      `<div class="setup-form-stack">` +
-      setupField({ id: "setup-time-place", label: "时间与地点", value: world.time_place, placeholder: "故事从什么时代、什么地方开始？", multiline: true }) +
-      setupField({ id: "setup-rules", label: "关键规则", value: world.rules, placeholder: "人物必须遵守什么？能力、技术或社会规则是什么？", multiline: true }) +
-      setupField({ id: "setup-factions", label: "阵营 / 组织", value: world.factions, placeholder: "哪些人或组织拥有不同利益？", multiline: true }) +
-      setupField({ id: "setup-taboos-costs", label: "禁忌与代价", value: world.taboos_costs, placeholder: "做出选择会付出什么代价？有什么不能碰的线？", multiline: true }) +
-      `</div><p class="setup-tip">没有复杂世界观也没关系。一句话地点或一条限制，已经足够支撑第一章。</p>`;
-  } else {
-    if (!setupDraft.relations.length) setupDraft.relations.push({});
-    const relationRows = setupDraft.relations.map((relation, index) => `<div class="setup-relation-row" data-relation-index="${index}">
-      <div class="setup-entity-picker" data-setup-picker="relation-from" aria-label="关系主体"></div><span class="setup-arrow">→</span><div class="setup-entity-picker" data-setup-picker="relation-to" aria-label="关系客体"></div>
-      <input data-field="type" value="${escapeHTML(relation.type || "")}" placeholder="关系类型，例如：怀疑">
-      <input data-field="tension" value="${escapeHTML(relation.tension || "")}" placeholder="当前张力">
-      <button type="button" class="ghost setup-remove" data-remove-relation="${index}">移除</button>
-    </div>`).join("");
-    const chapter = setupDraft.first_chapter;
-    content.innerHTML = setupStepHeader(4, "准备第一次写作", "关系给出张力，首章契约给出方向。") +
-      `<section class="setup-subsection"><div class="setup-subsection-heading"><h3>人物关系</h3><span>只记录当前有效的关系</span></div><div id="setup-relation-list">${relationRows}</div><button type="button" id="btn-add-relation" class="ghost setup-add">＋ 添加关系</button></section>` +
-      `<section class="setup-subsection"><div class="setup-subsection-heading"><h3>首章契约</h3><span>写作时仍可继续修改</span></div><div class="setup-form-grid setup-form-grid--compact">` +
-      setupField({ id: "setup-chapter-title", label: "章节标题", value: chapter.title, placeholder: "例如：雨夜来客" }) +
-      `<label class="setup-field"><span>本章 POV</span><div class="setup-entity-picker" data-setup-picker="chapter-pov" aria-label="本章 POV"></div><small>使用稳定人物引用，改名后仍指向同一对象。</small></label>` +
-      setupField({ id: "setup-chapter-objective", label: "章节目标", value: chapter.objective, placeholder: "本章结束时，故事必须发生什么？", multiline: true }) +
-      setupField({ id: "setup-chapter-conflict", label: "主要阻力", value: chapter.conflict, placeholder: "谁或什么在阻止他？", multiline: true }) +
-      setupField({ id: "setup-chapter-forbidden", label: "禁止事项", value: chapter.forbidden, placeholder: "逗号分隔，例如：主角不能知道真相" , multiline: true }) +
-      setupField({ id: "setup-chapter-exit", label: "结尾状态", value: chapter.exit_state, placeholder: "这一章结束后，局面发生什么变化？", multiline: true }) +
-      `</div></section><p class="setup-tip">完成后会创建一份空白首章草稿，正文仍由你自己决定从哪里开始。</p>`;
-    content.querySelectorAll("[data-setup-picker]").forEach((root) => {
-      const row = root.closest("[data-relation-index]");
-      if (root.dataset.setupPicker === "chapter-pov") {
-        mountSetupPicker(root, { entity_id: chapter.pov_entity_id, name: chapter.pov || profile.pov });
-      } else {
-        const relation = setupDraft.relations[Number(row?.dataset.relationIndex)];
-        const key = root.dataset.setupPicker === "relation-from" ? "from" : "to";
-        mountSetupPicker(root, { entity_id: relation?.[`${key}_entity_id`], name: relation?.[key] });
-      }
-    });
-    content.querySelectorAll("[data-remove-relation]").forEach((button) => {
-      button.onclick = () => {
-        const index = Number(button.dataset.removeRelation);
-        readSetupForm();
-        setupDraft.relations.splice(index, 1);
-        renderSetupStep();
-      };
-    });
-    $("#btn-add-relation").onclick = () => {
-      readSetupForm();
-      setupDraft.relations.push({});
-      renderSetupStep();
-    };
-  }
-  $("#btn-setup-back").disabled = setupStep === 1 || setupSaving;
-  $("#btn-setup-next").disabled = setupSaving;
-  $("#btn-setup-next").textContent = setupStep === SETUP_STEPS.length ? "完成设定并进入首章" : "保存并继续";
-}
-
-function readSetupForm() {
-  if (!setupDraft) return;
-  const value = (id) => ($(id)?.value || "").trim();
-  if (setupStep === 1) {
-    setupProjectTitle = value("#setup-project-title") || setupProjectTitle;
-    setupDraft.story_profile = {
-      ...setupDraft.story_profile,
-      premise: value("#setup-premise"), genre: value("#setup-genre"),
-      tone: value("#setup-tone"), pov: value("#setup-pov"),
-    };
-  } else if (setupStep === 2) {
-    setupDraft.characters = [...document.querySelectorAll("#setup-character-list .setup-character-item")].map((item) => {
-      const index = Number(item.dataset.characterIndex);
-      const character = { entity_id: setupDraft.characters[index]?.entity_id || "" };
-      item.querySelectorAll("[data-field]").forEach((input) => { character[input.dataset.field] = input.value.trim(); });
-      return character;
-    }).filter((character) => Object.values(character).some(Boolean));
-  } else if (setupStep === 3) {
-    setupDraft.world_anchor = {
-      time_place: value("#setup-time-place"), rules: value("#setup-rules"),
-      factions: value("#setup-factions"), taboos_costs: value("#setup-taboos-costs"),
-    };
-  } else if (setupStep === 4) {
-    setupDraft.relations = [...document.querySelectorAll("#setup-relation-list .setup-relation-row")].map((item) => {
-      const relation = {};
-      item.querySelectorAll("[data-field]").forEach((input) => { relation[input.dataset.field] = input.value.trim(); });
-      const from = setupPickerValue(item.querySelector('[data-setup-picker="relation-from"]'));
-      const to = setupPickerValue(item.querySelector('[data-setup-picker="relation-to"]'));
-      relation.from_entity_id = from.entity_id;
-      relation.to_entity_id = to.entity_id;
-      relation.from = from.name;
-      relation.to = to.name;
-      return relation;
-    }).filter((relation) => Object.values(relation).some(Boolean));
-    const pov = setupPickerValue(document.querySelector('[data-setup-picker="chapter-pov"]'));
-    setupDraft.first_chapter = {
-      title: value("#setup-chapter-title"), pov: pov.name, pov_entity_id: pov.entity_id,
-      objective: value("#setup-chapter-objective"), conflict: value("#setup-chapter-conflict"),
-      forbidden: value("#setup-chapter-forbidden"), exit_state: value("#setup-chapter-exit"),
-    };
-  }
-}
-
-async function persistSetup(status = "in_progress", step = setupStep) {
-  if (setupSaving) return null;
-  setupSaving = true;
-  $("#btn-setup-next").disabled = true;
-  $("#btn-setup-back").disabled = true;
-  try {
-    const result = await post("/api/setup", {
-      project_title: setupProjectTitle,
-      template_id: setupDraft.template_id || "light-novel",
-      current_step: Math.min(4, Math.max(1, step)),
-      status,
-      draft: setupDraft,
-    });
-    setupDraft = normalizeSetupDraft(result.setup?.draft || setupDraft);
-    if (result.setup?.template_id) setupDraft.template_id = result.setup.template_id;
-    setSetupFeedback(status === "completed" ? "故事骨架已保存" : "已保存，可随时继续。");
-    return result;
-  } finally {
-    setupSaving = false;
-    renderSetupStep();
-  }
-}
-
-async function goSetupStep(target) {
-  if (target === setupStep || setupSaving) return;
-  readSetupForm();
-  await persistSetup("in_progress", setupStep);
-  setupStep = Math.min(SETUP_STEPS.length, Math.max(1, target));
-  setSetupFeedback("");
-  renderSetupStep();
-}
-
-function validateSetup() {
-  const errors = [];
-  if (!setupProjectTitle.trim()) errors.push("项目名称");
-  if (!setupDraft.story_profile.premise.trim()) errors.push("一句话故事种子");
-  if (!setupDraft.characters.some((character) => String(character.name || "").trim())) errors.push("至少一个人物姓名");
-  if (!setupDraft.first_chapter.title.trim()) errors.push("首章标题");
-  if (!setupDraft.first_chapter.objective.trim()) errors.push("首章目标");
-  return errors;
-}
-
-async function completeSetup() {
-  readSetupForm();
-  const missing = validateSetup();
-  if (missing.length) {
-    setSetupFeedback(`还需要填写：${missing.join("、")}`, "warning");
-    return;
-  }
-  setSetupFeedback("正在保存故事骨架并准备首章…");
-  const result = await persistSetup("completed", SETUP_STEPS.length);
-  const chapter = setupDraft.first_chapter;
-  try {
-    const created = await post("/api/chapter/new", {
-      title: chapter.title,
-      pov: chapter.pov || setupDraft.story_profile.pov || setupDraft.characters[0].name,
-      pov_entity_id: chapter.pov_entity_id || setupDraft.characters.find((character) => character.entity_id)?.entity_id,
-      objective: chapter.objective,
-      forbidden: chapter.forbidden,
-    });
-    showWorkspaceSurface();
-    await refreshState();
-    await openChapter(created.id);
-    setStatus(`已创建 ${created.id}，开始写作吧`);
-  } catch (error) {
-    showWorkspaceSurface();
-    await refreshState();
-    setStatus(`故事骨架已保存，但首章创建失败：${error.message}`);
-  }
-  return result;
-}
-
-async function skipSetup() {
-  if (!confirm("先进入编辑器？之后可以从顶栏“故事骨架”继续补齐。")) return;
-  readSetupForm();
-  await persistSetup("skipped", setupStep);
-  showWorkspaceSurface();
-  await refreshState();
-  setStatus("已跳过故事骨架向导");
-}
-
-async function openSetup() {
-  const state = await api("/api/state");
-  if (!setupTemplates.length) {
-    setupTemplates = (await api("/api/templates")).templates || [];
-  }
-  setupDraft = normalizeSetupDraft(state.setup?.draft);
-  setupDraft.template_id = state.setup?.template_id || setupDraft.template_id || "light-novel";
-  setupProjectTitle = state.project.title || "";
-  setupStep = Math.min(4, Math.max(1, Number(state.setup?.current_step || 1)));
-  showOnboardingSurface();
-  renderSetupStep();
-  setSetupFeedback("");
-}
-
-async function prepareOnboarding(state) {
-  if (!setupTemplates.length) setupTemplates = (await api("/api/templates")).templates || [];
-  setupDraft = normalizeSetupDraft(state.setup?.draft);
-  setupDraft.template_id = state.setup?.template_id || setupDraft.template_id || "light-novel";
-  setupProjectTitle = state.project.title || "";
-  setupStep = Math.min(4, Math.max(1, Number(state.setup?.current_step || 1)));
-  showOnboardingSurface();
-  renderSetupStep();
-  setSetupFeedback("");
-}
-
-async function handleSetupNext() {
-  if (setupStep === SETUP_STEPS.length) {
-    await completeSetup();
-    return;
-  }
-  readSetupForm();
-  await persistSetup("in_progress", setupStep);
-  setupStep += 1;
-  setSetupFeedback("");
-  renderSetupStep();
-}
-
-async function handleSetupBack() {
-  if (setupStep <= 1 || setupSaving) return;
-  readSetupForm();
-  await persistSetup("in_progress", setupStep);
-  setupStep -= 1;
-  setSetupFeedback("");
-  renderSetupStep();
-}
-
-// ---------- 状态与章节 ----------
-
-async function refreshState() {
-  const preserveSettings = !$("#settings-view").classList.contains("hidden");
-  const preserveStorySettings = !$("#story-settings-view").classList.contains("hidden");
-  const state = await api("/api/state");
-  workspaceStateSnapshot = state;
-  INITIAL_DOCUMENT_REFS.forEach((ref) => ensureWorkspaceDocumentRef(ref));
-  (state.chapters || []).forEach((chapter) => {
-    const existing = documentRefForId(documentRefIdForChapter(chapter.id));
-    if (existing) {
-      workspaceDocuments = upsertDocumentRef(workspaceDocuments, { ...existing, label: chapter.title || chapter.id });
-    }
-  });
-  $("#project-title").textContent = state.project.title || "StoryOS Lite";
-  $("#demo-badge").classList.toggle("hidden", !state.demo_mode);
-  entityNames = new Set(state.entities.map((entity) => entity.name));
-
-  const list = $("#chapter-list");
-  list.innerHTML = "";
-  for (const ch of state.chapters) {
-    const li = document.createElement("li");
-    li.dataset.id = ch.id;
-    if (ch.id === currentChapterId) li.classList.add("active");
-    const cid = document.createElement("span");
-    cid.className = "cid";
-    cid.textContent = ch.id;
-    const title = document.createTextNode(ch.title || "未命名");
-    const chip = document.createElement("span");
-    chip.className = `chip ${ch.status}`;
-    chip.textContent = ch.status;
-    li.append(cid, title, chip);
-    li.onclick = () => openWorkspaceResource({ kind: "chapter", chapterId: ch.id });
-    list.appendChild(li);
-  }
-
-  renderWorkspaceExplorer(state);
-  renderWorkspaceHome(state);
-  updateDocumentTabs();
-  if (currentChapterId) scheduleSemanticAnalysis();
-  if (state.setup?.needs_onboarding) {
-    await prepareOnboarding(state);
-  } else {
-    if (!preserveSettings && !preserveStorySettings) showWorkspaceSurface();
-    if (preserveStorySettings) loadStorySettings().catch((error) => setStorySettingsFeedback(`设定刷新失败：${error.message}`, "error"));
-    if (!currentChapterId && state.chapters.length) {
-      await openChapter(state.chapters[0].id);
-    }
-  }
-}
-
-async function openChapter(id) {
-  if (narrativeApplyBusy) {
-    showApplyMessage("正在接受草稿，请等待本章更新完成后再切换章节。");
-    return false;
-  }
-  const token = ++navigationToken;
-  const before = editorSession.getState();
-  const originChapterId = currentChapterId;
-  if (currentChapterId) {
-    cacheCurrentChapterSnapshot(editorAdapter?.getViewState?.());
-  }
-  if (currentChapterId && (currentChapterId !== id || before.dirty || before.saving)) {
-    if (before.dirty && !confirm("当前章节有未保存内容，先保存后再切换？")) return false;
-    try {
-      await editorSession.flush();
-    } catch (error) {
-      setStatus(`保存失败，未切换章节：${error.message}`);
-      return false;
-    }
-  }
-  const stableVersion = editorSession.getState().editVersion;
-  const ch = await api(`/api/chapter?id=${encodeURIComponent(id)}`);
-  if (token !== navigationToken) return false;
-  const after = editorSession.getState();
-  if (originChapterId === currentChapterId && (after.dirty || after.editVersion !== stableVersion)) {
-    setStatus("保存后又有新修改，已停留在当前章节");
-    return false;
-  }
-  if (currentChapterId !== ch.id) currentAudit = null;
-  currentChapterId = ch.id;
-  currentChapterRevisionId = ch.current_revision_id || ch.revision || null;
-  const chapterRef = ensureWorkspaceDocumentRef({
-    id: documentRefIdForChapter(ch.id),
-    kind: "chapter",
-    chapterId: ch.id,
-    label: ch.title || ch.id,
-  });
-  const serverSnapshot = {
-    id: ch.id,
-    title: ch.title,
-    pov: ch.pov,
-    pov_entity_id: ch.pov_entity_id || null,
-    status: ch.status,
-    objective: ch.objective || "",
-    forbidden: ch.forbidden || "",
-    body: ch.body || "",
-  };
-  let documentState = editorDocumentStore.get(chapterRef.id);
-  if (!documentState) {
-    documentState = editorDocumentStore.open({
-      documentRefId: chapterRef.id,
-      chapterId: ch.id,
-      snapshot: serverSnapshot,
-      sourceRevision: currentChapterRevisionId,
-    });
-  } else if (!documentState.dirty && documentState.sourceRevision !== currentChapterRevisionId) {
-    documentState = editorDocumentStore.replace(chapterRef.id, serverSnapshot, { sourceRevision: currentChapterRevisionId });
-  }
-  activateWorkspaceDocument(chapterRef);
-  const snapshot = documentState.snapshot;
-  $("#f-title").value = snapshot.title || "";
-  mountChapterPovPicker({ entity_id: snapshot.pov_entity_id, name: snapshot.pov });
-  $("#f-status").value = snapshot.status || "draft";
-  $("#c-objective").value = snapshot.objective || "";
-  $("#c-forbidden").value = snapshot.forbidden || "";
-  editorAdapter?.setDocument(snapshot, documentState.viewState);
-  editorAdapter?.setDisabled(false);
-  $("#chapter-meta").classList.remove("hidden");
-  $("#editor-toolbar").classList.remove("hidden");
-  $("#contract-bar").classList.remove("hidden");
-  setChapterContextExpanded(false);
-  if (autosaveTimer) clearTimeout(autosaveTimer);
-  editorCompositionActive = false;
-  editorSession.replaceContext(ch.id, snapshot);
-  if (documentState.dirty) editorSession.edit(snapshot);
-  semanticDocumentState = null;
-  analyzeCurrentChapterSemantics();
-  syncWorkspaceDocumentState(chapterRef.id);
-  const no = parseInt(id.split("-")[1], 10);
-  if (!Number.isNaN(no)) $("#graph-chapter").value = no;
-  setStatus(`已打开 ${ch.id}`);
-  updateWordCount();
-  loadSummary().catch((error) => setStatus("摘要加载失败: " + error.message));
-  document.querySelectorAll("#chapter-list li").forEach((li) =>
-    li.classList.toggle("active", li.dataset.id === id));
-  renderWorkspaceExplorer(workspaceStateSnapshot);
-  renderWorkspaceHome(workspaceStateSnapshot);
-  updateDocumentTabs();
-  requestAnimationFrame(() => editorAdapter?.setDocument(snapshot, documentState.viewState));
-  loadCards().catch(() => {});
-  restoreNarrativeDirector(ch).catch((error) => setStatus("叙事会话恢复失败: " + error.message));
-  loadAuditProposals(currentChapterRevisionId).catch(() => {});
-  refreshGraph().catch(() => {});
-  return true;
-}
-
-function saveChapter({ automatic = false } = {}) {
-  const state = editorSession.getState();
-  if (!currentChapterId || (automatic && !state.dirty)) return Promise.resolve();
-  const chapterId = currentChapterId;
-  return editorSession.flush().then(() => {
-    if (editorSession.getState().chapterId === chapterId && !editorSession.getState().dirty) {
-      if (autosaveTimer) clearTimeout(autosaveTimer);
-      const item = [...document.querySelectorAll("#chapter-list li")].find((entry) => entry.dataset.id === chapterId);
-      if (item) {
-        const titleNode = [...item.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
-        if (titleNode) titleNode.textContent = $("#f-title").value || "未命名";
-        const statusChip = item.querySelector(".chip");
-        if (statusChip) statusChip.textContent = $("#f-status").value;
-      }
-      const documentRef = documentRefForId(documentRefIdForChapter(chapterId));
-      if (documentRef) {
-        workspaceDocuments = upsertDocumentRef(workspaceDocuments, {
-          ...documentRef,
-          label: $("#f-title").value || "未命名",
-        });
-      }
-      updateDocumentTabs();
-      setStatus(`${automatic ? "已自动保存" : "已保存"} ${chapterId} · ${new Date().toLocaleTimeString()}`);
-    }
-  });
-}
-
-async function newChapter() {
-  if (narrativeApplyBusy) {
-    showApplyMessage("正在接受草稿，请等待本章更新完成后再新建章节。");
-    return false;
-  }
-  if (editorIsDirty()) await saveChapter();
-  const title = prompt("章节标题", "未命名章节");
-  if (title === null) return;
-  const pov = prompt("POV 角色 (可留空)", "") || "";
-  const ch = await post("/api/chapter/new", { title, pov });
-  await refreshState();
-  await openChapter(ch.id);
-}
-
-// ---------- 章节摘要 ----------
-
-function renderSummary(data) {
-  const area = $("#summary-area");
-  area.classList.remove("hidden");
-  $("#chapter-summary").textContent = data.summary || "尚未生成摘要。";
-  const meta = [];
-  if (data.demo) meta.push("本地摘要");
-  if (data.fallback) meta.push("模型失败后降级");
-  if (data.created_at) meta.push(new Date(data.created_at * 1000).toLocaleTimeString());
-  $("#summary-meta").textContent = meta.length ? ` · ${meta.join(" · ")}` : "";
-
-  const eventBox = $("#summary-events");
-  eventBox.textContent = "";
-  if (data.key_events?.length) {
-    const title = document.createElement("span");
-    title.className = "summary-list-title";
-    title.textContent = "关键事件";
-    eventBox.appendChild(title);
-    for (const event of data.key_events) {
-      const item = document.createElement("span");
-      item.className = "summary-tag";
-      item.textContent = event;
-      eventBox.appendChild(item);
-    }
-  }
-
-  const threadBox = $("#summary-threads");
-  threadBox.textContent = "";
-  if (data.open_threads?.length) {
-    const title = document.createElement("span");
-    title.className = "summary-list-title";
-    title.textContent = "未完线索";
-    threadBox.appendChild(title);
-    for (const thread of data.open_threads) {
-      const item = document.createElement("span");
-      item.className = "summary-tag thread";
-      item.textContent = thread;
-      threadBox.appendChild(item);
-    }
-  }
-}
-
-async function loadSummary() {
-  if (!currentChapterId) {
-    $("#summary-area").classList.add("hidden");
-    return;
-  }
-  const data = await api(`/api/summary?id=${encodeURIComponent(currentChapterId)}`);
-  renderSummary(data);
-}
-
-async function generateSummary() {
-  if (!currentChapterId) return;
-  const buttons = [$("#btn-summary"), $("#btn-summary-refresh")];
-  buttons.forEach((button) => { button.disabled = true; button.textContent = "生成中"; });
-  setStatus("正在生成章节摘要…");
-  try {
-    const result = await post("/api/summary", { chapter_id: currentChapterId });
-    renderSummary(result);
-    setStatus(result.fallback ? "模型不可用，已生成本地摘要" :
-      (result.demo ? "已生成本地摘要" : "章节摘要已更新"));
-  } finally {
-    buttons.forEach((button, index) => {
-      button.disabled = false;
-      button.textContent = index === 0 ? "生成摘要" : "更新";
-    });
-  }
-}
-
-// ---------- 设置 ----------
-
-function setSettingsFeedback(message, tone = "") {
-  const feedback = $("#settings-feedback");
-  feedback.textContent = message;
-  feedback.className = `settings-feedback${tone ? ` ${tone}` : ""}`;
-}
-
-function renderSettings(data) {
-  $("#settings-base-url").value = data.base_url || "";
-  $("#settings-model").value = data.model || "";
-  $("#settings-api-key").value = "";
-  settingsClearKey = false;
-  currentSettings = { ...data };
-  renderSettingsMode();
-  renderSettingsStorage(data, currentRagSettings);
-  $("#settings-key-status").textContent = data.has_api_key
-    ? `已保存 Key：${data.api_key_hint} · 留空可保持不变`
-    : "当前未配置 Key。";
-  setSettingsFeedback("");
-}
-
-function renderSettingsMode() {
-  const data = currentSettings || {};
-  const configured = Boolean(data.base_url && data.model);
-  const status = data.demo_mode
-    ? "演示模式"
-    : data.model_status === "available"
-      ? "连接可用"
-      : data.model_status === "failed"
-        ? "连接失败"
-        : !configured
-          ? "未配置模型"
-          : data.has_api_key
-            ? "模型已配置 · 未测试"
-            : "本地模型 · 未测试";
-  $("#settings-mode").textContent = status;
-  $("#settings-mode").className = `settings-state${configured && !data.demo_mode ? " ready" : ""}`;
-}
-
-function renderRagSettings(data) {
-  $("#settings-rag-enabled").checked = data.enabled !== false;
-  $("#settings-rag-mode").value = data.mode || "auto";
-  $("#settings-rag-profile").value = data.profile || "local-lite";
-  $("#settings-rag-model").value = data.model || "";
-  $("#settings-rag-dimensions").value = data.dimensions || 1024;
-  $("#settings-rag-base-url").value = data.base_url || "";
-  $("#settings-rag-model-path").value = data.model_path || "";
-  $("#settings-rag-reranker").value = data.reranker_model || "";
-  $("#settings-rag-api-key").value = "";
-  ragSettingsClearKey = false;
-  currentRagSettings = { ...data };
-  renderRagSettingsMode();
-  renderSettingsStorage(currentSettings, currentRagSettings);
-  $("#settings-rag-key-status").textContent = data.has_api_key
-    ? `已保存 Key：${data.api_key_hint} · 留空可保持不变`
-    : "当前未配置 Key。";
-}
-
-function renderSettingsStorage(modelData = {}, ragData = {}) {
-  modelData = modelData || {};
-  ragData = ragData || {};
-  const modelScope = modelData.storage_scope === "project" ? "项目" : "当前进程";
-  const ragScope = ragData.storage_scope === "project" ? "项目" : "当前进程";
-  const modelSecret = modelData.secret_storage || "process-memory";
-  const ragSecret = ragData.secret_storage || "process-memory";
-  const durable = modelSecret !== "process-memory" && ragSecret !== "process-memory";
-  $("#settings-storage-summary").textContent = `非敏感模型与 RAG 设置分别保存到${modelScope}；API Key 使用本机安全存储。`;
-  $("#settings-storage-detail").textContent = durable
-    ? `模型 Key：${modelSecret} · RAG Key：${ragSecret}。Key 不会进入正典快照、导出 ZIP 或项目数据库。`
-    : `模型 Key：${modelSecret} · RAG Key：${ragSecret}。当前至少一个密钥库不可用，相关 Key 仅保留在当前进程；不会进入正典快照、导出 ZIP 或项目数据库。`;
-}
-
-function renderRagSettingsMode() {
-  const data = currentRagSettings || {};
-  const mode = data.mode === "cloud" ? "云端" : data.mode === "local" ? "本地" : "自动 · 本地优先";
-  const status = data.demo_mode
-    ? "演示模式"
-    : data.rag_status === "available"
-      ? `${mode} · 连接可用`
-      : data.rag_status === "failed"
-        ? `${mode} · 连接失败`
-        : data.rag_status === "disabled"
-          ? "已关闭"
-          : data.rag_status === "cloud_unverified"
-            ? "云端 · 未测试"
-            : data.rag_status === "unconfigured"
-              ? "云端 · 未配置"
-              : `${mode} · 未测试`;
-  $("#settings-rag-mode-status").textContent = status;
-  $("#settings-rag-mode-status").className = `settings-state${data.rag_status === "available" && !data.demo_mode ? " ready" : ""}`;
-}
-
-function renderRagIndexStatus(data) {
-  const active = data?.index?.active;
-  const building = data?.index?.building;
-  const status = $("#settings-rag-index-status");
-  if (building && active) {
-    status.textContent = `重建中 · 当前 ${active.chunk_count} 个片段可用`;
-    status.className = "settings-rag-index-status building";
-    return;
-  }
-  if (building) {
-    status.textContent = `正在重建 · 已处理 ${building.chunk_count} 个片段`;
-    status.className = "settings-rag-index-status building";
-    return;
-  }
-  if (!active) {
-    status.textContent = "尚未建立，当前使用确定性检索";
-    status.className = "settings-rag-index-status";
-    return;
-  }
-  if (active.stale) {
-    status.textContent = `需要重建 · ${active.chunk_count} 个片段 · 内容已变化`;
-    status.className = "settings-rag-index-status stale";
-    return;
-  }
-  status.textContent = `${active.chunk_count} 个片段 · ${active.model} · 已就绪`;
-  status.className = "settings-rag-index-status ready";
-}
-
-function loadRagRebuildJobId() {
-  try {
-    return globalThis.localStorage?.getItem(RAG_REBUILD_JOB_STORAGE_KEY) || "";
-  } catch (_) {
-    return "";
-  }
-}
-
-function persistRagRebuildJobId(jobId) {
-  ragRebuildJobId = jobId || null;
-  try {
-    if (ragRebuildJobId) globalThis.localStorage?.setItem(RAG_REBUILD_JOB_STORAGE_KEY, ragRebuildJobId);
-    else globalThis.localStorage?.removeItem(RAG_REBUILD_JOB_STORAGE_KEY);
-  } catch (_) {
-    // Recovery is best effort; the current page still tracks the live job.
-  }
-  renderRagRebuildControls();
-}
-
-function persistRagRebuildRetryJobId(jobId) {
-  ragRebuildRetryJobId = jobId || null;
-  try {
-    if (ragRebuildRetryJobId) globalThis.localStorage?.setItem(RAG_REBUILD_RETRY_STORAGE_KEY, ragRebuildRetryJobId);
-    else globalThis.localStorage?.removeItem(RAG_REBUILD_RETRY_STORAGE_KEY);
-  } catch (_) {
-    // Recovery is best effort; the current page still tracks the retry action.
-  }
-  renderRagRebuildControls();
-}
-
-function renderRagRebuildControls() {
-  const rebuild = $("#btn-rebuild-rag-index");
-  const cancel = $("#btn-cancel-rag-index");
-  const retry = $("#btn-retry-rag-index");
-  if (!rebuild || !cancel || !retry) return;
-  const running = Boolean(ragRebuildJobId);
-  rebuild.disabled = running;
-  rebuild.textContent = running ? "重建中" : "重建索引";
-  cancel.classList.toggle("hidden", !running);
-  cancel.disabled = false;
-  retry.classList.toggle("hidden", running || !ragRebuildRetryJobId);
-  retry.disabled = false;
-}
-
-function renderRagRebuildProgress(progress) {
-  const completed = Number(progress?.completed);
-  const total = Number(progress?.total);
-  if (!Number.isFinite(completed) || !Number.isFinite(total)) return;
-  const status = $("#settings-rag-index-status");
-  if (!status) return;
-  status.textContent = `重建中 · 已处理 ${completed}/${total} 个片段`;
-  status.className = "settings-rag-index-status building";
-}
-
-async function watchRagRebuild(jobId) {
-  const pollToken = ++ragRebuildPollToken;
-  let job = null;
-  for (let attempt = 0; attempt < 120; attempt += 1) {
-    if (attempt) await new Promise((resolve) => setTimeout(resolve, 250));
-    const jobResponse = await api(`/api/narrative/jobs/${encodeURIComponent(jobId)}`);
-    job = jobResponse.job || jobResponse;
-    if (pollToken !== ragRebuildPollToken) return job;
-    if (job?.status === "running" || job?.status === "queued") {
-      try {
-        const events = await api(`/api/narrative/jobs/${encodeURIComponent(jobId)}/events?after=0`);
-        const progress = [...(events.events || [])].reverse().find((event) => event.event_type === "progress")?.payload;
-        renderRagRebuildProgress(progress);
-      } catch (_) {
-        // A status poll remains enough to recover the task if event replay is unavailable.
-      }
-      continue;
-    }
-    break;
-  }
-  if (pollToken !== ragRebuildPollToken) return job;
-  if (!job || !["succeeded", "failed", "canceled", "outcome_unknown"].includes(job.status)) {
-    throw new Error("索引重建仍在运行；刷新设置页可继续恢复任务。");
-  }
-  persistRagRebuildJobId(null);
-  if (job.status === "succeeded") {
-    persistRagRebuildRetryJobId(null);
-    renderRagIndexStatus(await api("/api/rag/index"));
-    setSettingsFeedback("本书向量索引已重建。", "success");
-  } else if (job.status === "canceled") {
-    persistRagRebuildRetryJobId(job.id);
-    renderRagIndexStatus(await api("/api/rag/index"));
-    setSettingsFeedback("索引重建已取消，当前索引未被替换。", "warning");
-  } else {
-    persistRagRebuildRetryJobId(job.id);
-    const message = job.error?.message || `索引重建任务${job.status === "outcome_unknown" ? "结果未知，请人工确认" : "失败"}`;
-    setSettingsFeedback(`索引重建失败：${message}`, "error");
-  }
-  return job;
-}
-
-async function recoverRagRebuildJob() {
-  if (DEMO) return;
-  const storedJobId = loadRagRebuildJobId();
-  ragRebuildRetryJobId = (() => {
-    try { return globalThis.localStorage?.getItem(RAG_REBUILD_RETRY_STORAGE_KEY) || null; } catch (_) { return null; }
-  })();
-  renderRagRebuildControls();
-  if (!storedJobId) return;
-  ragRebuildJobId = storedJobId;
-  renderRagRebuildControls();
-  setSettingsFeedback("正在恢复上次未完成的索引重建任务…");
-  try {
-    const response = await api(`/api/narrative/jobs/${encodeURIComponent(storedJobId)}`);
-    const existingJob = response.job || response;
-    if (existingJob.task && existingJob.task !== "rag.index.rebuild") {
-      persistRagRebuildJobId(null);
-      setSettingsFeedback("已清理过期的索引任务记录。", "warning");
-      return;
-    }
-    await watchRagRebuild(storedJobId);
-  } catch (error) {
-    if (error.code === "not_found") {
-      persistRagRebuildJobId(null);
-      setSettingsFeedback("上次索引任务已不存在，当前索引状态保持不变。", "warning");
-    } else {
-      setSettingsFeedback(`索引重建任务仍在后台运行：${error.message}`, "warning");
-    }
-  } finally {
-    renderRagRebuildControls();
-  }
-}
-
-async function openSettings() {
-  const [data, ragData, ragIndex] = await Promise.all([api("/api/settings"), api("/api/settings/rag"), api("/api/rag/index")]);
-  renderSettings(data);
-  renderRagSettings(ragData);
-  renderRagIndexStatus(ragIndex);
-  $("#layout").classList.add("hidden");
-  $("#workspace-dock")?.classList.add("hidden");
-  $("#onboarding-view").classList.add("hidden");
-  $("#story-settings-view").classList.add("hidden");
-  $("#settings-view").classList.remove("hidden");
-  $("#btn-settings").setAttribute("aria-expanded", "true");
-  $("#settings-base-url").focus();
-  checkHealth().catch((error) => renderHealthError(error));
-  recoverRagRebuildJob().catch((error) => setSettingsFeedback(error.message, "error"));
-}
-
-function closeSettings() {
-  $("#settings-view").classList.add("hidden");
-  if (setupActive) showOnboardingSurface();
-  else showWorkspaceSurface();
-  $("#btn-settings").setAttribute("aria-expanded", "false");
-  setStatus("已返回编辑器");
-}
-
-function settingsPayload() {
-  return {
-    base_url: $("#settings-base-url").value.trim(),
-    model: $("#settings-model").value.trim(),
-    api_key: $("#settings-api-key").value,
-    clear_api_key: settingsClearKey,
-  };
-}
-
-function ragSettingsPayload() {
-  return {
-    enabled: $("#settings-rag-enabled").checked,
-    mode: $("#settings-rag-mode").value,
-    profile: $("#settings-rag-profile").value,
-    model: $("#settings-rag-model").value.trim(),
-    dimensions: Number($("#settings-rag-dimensions").value || 1024),
-    base_url: $("#settings-rag-base-url").value.trim(),
-    model_path: $("#settings-rag-model-path").value.trim(),
-    reranker_model: $("#settings-rag-reranker").value.trim(),
-    api_key: $("#settings-rag-api-key").value,
-    clear_api_key: ragSettingsClearKey,
-  };
-}
-
-async function saveSettings(event) {
-  event?.preventDefault();
-  const button = $("#btn-save-settings");
-  button.disabled = true;
-  button.textContent = "保存中";
-  setSettingsFeedback("正在保存…");
-  try {
-    const [result, ragResult] = await Promise.all([
-      post("/api/settings", settingsPayload()),
-      post("/api/settings/rag", ragSettingsPayload()),
-    ]);
-    renderSettings(result);
-    renderRagSettings(ragResult);
-    renderRagIndexStatus(await api("/api/rag/index"));
-    await refreshState();
-    setSettingsFeedback(result.demo_mode ? "已保存，当前为演示模式。" : "已保存，模型配置待测试。", "success");
-    setStatus(result.demo_mode ? "设置已保存 · 演示模式" : "设置已保存 · 模型配置已更新");
-  } catch (error) {
-    setSettingsFeedback(error.message, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "保存设置";
-  }
-}
-
-async function rebuildRagIndex() {
-  if (ragRebuildJobId) return;
-  setSettingsFeedback("正在按当前保存的 Embedding 设置重建本书索引…");
-  try {
-    const result = await post("/api/rag/index/rebuild", { idempotency_key: `rag-rebuild-${Date.now()}` });
-    if (result.job?.id) {
-      persistRagRebuildRetryJobId(null);
-      persistRagRebuildJobId(result.job.id);
-      renderRagIndexStatus(await api("/api/rag/index"));
-      setSettingsFeedback("索引重建任务已排队，正在等待本地引擎完成…");
-      await watchRagRebuild(result.job.id);
-    } else {
-      renderRagIndexStatus(result);
-      setSettingsFeedback("本书向量索引已重建。", "success");
-    }
-  } catch (error) {
-    setSettingsFeedback(`索引重建任务未完成：${error.message} 刷新设置页可继续恢复。`, "warning");
-  } finally {
-    renderRagRebuildControls();
-  }
-}
-
-async function retryRagIndexRebuild() {
-  if (ragRebuildJobId || !ragRebuildRetryJobId) return;
-  const previousJobId = ragRebuildRetryJobId;
-  const button = $("#btn-retry-rag-index");
-  button.disabled = true;
-  setSettingsFeedback("正在重新排队索引重建…");
-  try {
-    const result = await post(`/api/narrative/jobs/${encodeURIComponent(previousJobId)}/retry`, { idempotency_key: `rag-retry-${Date.now()}` });
-    const retryJob = result.job || result;
-    if (!retryJob?.id) throw new Error("重试未返回任务标识");
-    persistRagRebuildRetryJobId(null);
-    persistRagRebuildJobId(retryJob.id);
-    renderRagIndexStatus(await api("/api/rag/index"));
-    setSettingsFeedback("索引重建已重新排队，正在等待本地引擎完成…");
-    await watchRagRebuild(retryJob.id);
-  } catch (error) {
-    setSettingsFeedback(`索引重试未完成：${error.message}`, "error");
-  } finally {
-    renderRagRebuildControls();
-  }
-}
-
-async function cancelRagIndexRebuild() {
-  if (!ragRebuildJobId) return;
-  const jobId = ragRebuildJobId;
-  const button = $("#btn-cancel-rag-index");
-  button.disabled = true;
-  setSettingsFeedback("正在请求取消索引重建…");
-  try {
-    await post(`/api/narrative/jobs/${encodeURIComponent(jobId)}/cancel`, {});
-    await watchRagRebuild(jobId);
-  } catch (error) {
-    setSettingsFeedback(`取消请求未完成：${error.message}`, "error");
-  } finally {
-    renderRagRebuildControls();
-  }
-}
-
-async function testRagSettings() {
-  const button = $("#btn-test-rag-settings");
-  button.disabled = true;
-  button.textContent = "测试中";
-  setSettingsFeedback("正在测试向量连接…");
-  try {
-    const result = await post("/api/settings/rag/test", ragSettingsPayload());
-    currentRagSettings = { ...currentRagSettings, rag_status: "available" };
-    renderRagSettingsMode();
-    setSettingsFeedback(`${result.message} · ${result.model} · ${result.dimensions} 维`, "success");
-  } catch (error) {
-    currentRagSettings = { ...currentRagSettings, rag_status: "failed" };
-    renderRagSettingsMode();
-    setSettingsFeedback(`向量连接失败：${error.message}`, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "测试向量连接";
-  }
-}
-
-async function testRagReranker() {
-  const button = $("#btn-test-rag-reranker");
-  button.disabled = true;
-  button.textContent = "测试中";
-  setSettingsFeedback("正在测试 Reranker 连接…");
-  try {
-    const result = await post("/api/settings/rag/reranker/test", ragSettingsPayload());
-    setSettingsFeedback(`${result.message} · ${result.model || "未返回模型名"}`, "success");
-  } catch (error) {
-    setSettingsFeedback(`Reranker 连接失败：${error.message}`, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "测试 Reranker";
-  }
-}
-
-async function testSettings() {
-  const button = $("#btn-test-settings");
-  button.disabled = true;
-  button.textContent = "测试中";
-  setSettingsFeedback("正在请求模型…");
-  try {
-    const result = await post("/api/settings/test", settingsPayload());
-    if (!currentSettings?.demo_mode) {
-      currentSettings = { ...currentSettings, model_status: "available" };
-      renderSettingsMode();
-    }
-    setSettingsFeedback(`${result.message} · ${result.model}`, "success");
-  } catch (error) {
-    if (!currentSettings?.demo_mode) {
-      currentSettings = { ...currentSettings, model_status: "failed" };
-      renderSettingsMode();
-    }
-    setSettingsFeedback(`连接失败：${error.message}`, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "测试连接";
-  }
-}
-
-function clearSavedKey() {
-  if (!confirm("清除已保存的 API Key？保存设置后，模型将回到演示模式。")) return;
-  settingsClearKey = true;
-  $("#settings-api-key").value = "";
-  $("#settings-key-status").textContent = "保存后将清除已保存 Key。";
-  setSettingsFeedback("已标记为清除，点击“保存设置”后生效。", "warning");
-}
-
-function clearSavedRagKey() {
-  if (!confirm("清除已保存的 Embedding API Key？保存设置后，云端向量连接将需要重新配置。")) return;
-  ragSettingsClearKey = true;
-  $("#settings-rag-api-key").value = "";
-  $("#settings-rag-key-status").textContent = "保存后将清除已保存 Key。";
-  setSettingsFeedback("已标记为清除，点击“保存设置”后生效。", "warning");
-}
-
-function renderHealthError(error) {
-  const list = $("#health-results");
-  list.textContent = "";
-  const item = document.createElement("li");
-  item.className = "health-item error";
-  item.textContent = `检查失败：${error.message}`;
-  list.appendChild(item);
-}
-
-async function checkHealth() {
-  const button = $("#btn-health");
-  button.disabled = true;
-  button.textContent = "检查中";
-  const list = $("#health-results");
-  list.textContent = "";
-  const loading = document.createElement("li");
-  loading.className = "dim";
-  loading.textContent = "正在检查引擎、章节记录和当前修订…";
-  list.appendChild(loading);
-  try {
-    const result = await api("/api/health");
-    list.textContent = "";
-    const summary = document.createElement("li");
-    summary.className = `health-item ${result.ok ? "success" : "error"}`;
-    summary.textContent = result.ok
-      ? `工作区正常 · ${result.chapter_count} 个章节`
-      : "发现需要处理的问题";
-    list.appendChild(summary);
-    for (const check of result.checks) {
-      const item = document.createElement("li");
-      item.className = `health-check ${check.ok ? "ok" : "error"}`;
-      item.textContent = `${check.ok ? "✓" : "!"} ${check.label}：${check.detail}`;
-      list.appendChild(item);
-    }
-  } catch (error) {
-    renderHealthError(error);
-    throw error;
-  } finally {
-    button.disabled = false;
-    button.textContent = "检查工作区";
-  }
-}
-
-// ---------- 正典 ----------
-
-const ENTITY_TYPES = { character: "人物", faction: "势力", organization: "组织", location: "地点", item: "道具", event: "事件", thread: "伏笔", world_rule: "世界规则", term: "术语" };
-
-async function newEntity() {
-  await openStorySettings("overview");
-  $("#story-settings-entity-name")?.focus();
-}
-
-async function newRelation() {
-  await openStorySettings("relations");
-  $("#story-settings-from-picker input")?.focus();
-}
-
-const STORY_ENTITY_LABELS = {
-  character: "人物", faction: "势力", organization: "组织", location: "地点", item: "物件",
-  event: "事件", thread: "伏笔", world_rule: "世界规则", term: "术语",
+// StoryIDE Frontend Application
+
+// Configuration constants
+const CONFIG = {
+    AUTOSAVE_DELAY: 1000,              // ms - Fallback only; runtime value lives on this.autosaveDelayMs (hydrated from /api/config). Used by autoSave() and _drawingScheduleAutosave().
+    DEFAULT_THEME: 'light',            // Fallback only; runtime value lives on this.defaultTheme (hydrated from /api/config). Used by initTheme() when localStorage has no saved preference.
+    UPLOAD_MAX_NOTE_MB: 10,            // MB - Fallback only; runtime value lives on this.uploadMaxNoteMb (hydrated from /api/config). Used by importMarkdownFile() to cap drag-drop .md imports.
+    /** Must match drawingRedraw() fill and eraser stroke color (opaque “whiteboard”). */
+    DRAWING_BACKGROUND: '#ffffff',
+    /**
+     * Drawing document size (intrinsic resolution). Pointer events, ops and the saved
+     * PNG all live in this fixed space; the display canvas may render smaller.
+     */
+    DRAWING_DEFAULT_DOC_W: 1200,
+    DRAWING_DEFAULT_DOC_H: 800,
+    /** Hard bounds applied when (re)loading or creating a drawing. */
+    DRAWING_MIN_DOC_DIM: 64,
+    DRAWING_MAX_DOC_DIM: 4096,
+    SEARCH_DEBOUNCE_DELAY: 500,        // ms - Delay before running note search while typing
+    SEARCH_MIN_QUERY_LENGTH: 2,        // Shorter queries show the folder tree instead of searching
+    SHARE_SLUG_MIN_LENGTH: 3,          // Mirrors SLUG_MIN_LENGTH in backend/share.py
+    SHARE_SLUG_MAX_LENGTH: 64,         // Mirrors SLUG_MAX_LENGTH in backend/share.py
+    SHARE_SLUG_WORDS: 4,               // Words pulled from a note when suggesting a link name
+    SHARE_SLUG_CHECK_DEBOUNCE: 300,    // ms - Delay before asking the server whether a name is free
+    SAVE_INDICATOR_DURATION: 2000,     // ms - How long to show "saved" indicator
+    SCROLL_SYNC_DELAY: 50,             // ms - Delay to prevent scroll sync interference
+    SCROLL_SYNC_MAX_RETRIES: 10,       // Maximum attempts to find editor/preview elements
+    SCROLL_SYNC_RETRY_INTERVAL: 100,   // ms - Time between setupScrollSync retries
+    MAX_UNDO_HISTORY: 50,              // Maximum number of undo steps to keep
+    DEFAULT_SIDEBAR_WIDTH: 256,        // px - Default sidebar width (w-64 in Tailwind)
+    TOAST_MAX_VISIBLE: 4,              // Max stacked toasts; oldest dropped when exceeded
+    TOAST_DURATION_ERROR_MS: 7000,
+    TOAST_DURATION_WARNING_MS: 5500,
+    TOAST_DURATION_INFO_MS: 4500,
+    TOAST_DURATION_SUCCESS_MS: 3500,
 };
 
-function storySettingsTypeLabel(type) {
-  return storySettingsState.entityTypes.find((item) => item.id === type)?.label || STORY_ENTITY_LABELS[type] || type || "未分类";
-}
+/** Heroicons outline "share" (same d= as shared-note icon in the file tree) */
+const SHARE_ICON_PATH = 'M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z';
 
-function setStorySettingsFeedback(message, tone = "") {
-  const box = $("#story-settings-feedback");
-  if (!box) return;
-  box.textContent = message;
-  box.className = `story-settings-feedback${tone ? ` ${tone}` : ""}`;
-}
+/**
+ * Latin letters that Unicode decomposition cannot reduce to an ASCII base letter.
+ * Accents come off "ó" and "ż" on their own, but "ł" and "ß" are indivisible, so
+ * without this they read as punctuation: "żółty" would become "zo-ty".
+ */
+const SLUG_TRANSLITERATIONS = {
+    'ł': 'l', 'ø': 'o', 'ß': 'ss', 'đ': 'd', 'ð': 'd', 'þ': 'th',
+    'æ': 'ae', 'œ': 'oe', 'ħ': 'h', 'ı': 'i', 'ŧ': 't',
+};
+const SLUG_TRANSLITERATION_RE = new RegExp(`[${Object.keys(SLUG_TRANSLITERATIONS).join('')}]`, 'gi');
 
-async function loadStorySettings() {
-  const [catalog, entities, relations, analyses, state] = await Promise.all([
-    api("/api/entity-types"),
-    api("/api/entities?status=all&limit=100"),
-    api("/api/relations"),
-    api("/api/story-settings/analyses"),
-    api("/api/state"),
-  ]);
-  storySettingsState = {
-    entityTypes: catalog.entity_types || [],
-    relationTypes: catalog.relation_types || [],
-    entities: entities.entities || [],
-    relations: relations.relations || [],
-    analyses: analyses.analyses || [],
-    workspaceRevision: state.project?.workspace_revision ?? null,
-  };
-  renderStorySettings();
-}
-
-function renderStorySettings() {
-  const state = storySettingsState;
-  $("#story-settings-entity-count").textContent = String(state.entities.filter((item) => item.status !== "archived").length);
-  $("#story-settings-relation-count").textContent = String(state.relations.length);
-  $("#story-settings-attention-count").textContent = String(state.entities.filter((item) => item.status === "archived").length + state.relations.filter((item) => ["rumored", "disputed"].includes(item.status)).length);
-  $("#story-settings-revision").textContent = state.workspaceRevision == null ? "" : `工作区修订 ${state.workspaceRevision}`;
-  const latestAnalysis = state.analyses[0];
-  $("#story-settings-analysis-status").textContent = latestAnalysis
-    ? latestAnalysis.status === "stale" ? "最近检查：结果已过期，需要重新运行" : latestAnalysis.status === "failed" || latestAnalysis.status === "outcome_unknown" ? `最近审阅：${latestAnalysis.error?.code || latestAnalysis.status}，请检查任务并重试` : latestAnalysis.status === "queued" || latestAnalysis.status === "running" ? `最近审阅：${latestAnalysis.status === "queued" ? "等待执行" : "执行中"}` : `最近检查：已完成，${latestAnalysis.finding_count ?? latestAnalysis.findings?.length ?? 0} 条待处理发现`
-    : "尚未运行设定检查。保存关系后可以手动检查端点、词表、时间和证据。";
-  const findingsBox = $("#story-settings-analysis-findings");
-  const findings = latestAnalysis?.findings || [];
-  findingsBox.innerHTML = findings.slice(0, 8).map((finding) => `<div class="story-settings-finding story-settings-finding-${escapeHTML(finding.severity || "warning")}"><b>${escapeHTML(finding.code || "finding")}</b><span>${escapeHTML(finding.message || "未提供说明")}</span>${finding.source?.chapter_id ? `<small>章节 ${escapeHTML(finding.source.chapter_id)}</small>` : ""}</div>`).join("");
-
-  const entityType = $("#story-settings-entity-type");
-  if (entityType && !entityType.options.length) {
-    entityType.innerHTML = state.entityTypes.map((item) => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}</option>`).join("");
-  }
-  const relationType = $("#story-settings-relation-type");
-  if (relationType && !relationType.options.length) {
-    relationType.innerHTML = state.relationTypes.map((item) => `<option value="${escapeHTML(item.id)}">${escapeHTML(item.label)}${item.legacy ? " · 兼容" : ""}</option>`).join("");
-  }
-
-  const recent = $("#story-settings-recent-entities");
-  recent.innerHTML = "";
-  const recentEntities = [...state.entities].reverse().slice(0, 8);
-  if (!recentEntities.length) {
-    recent.innerHTML = '<li class="story-settings-empty">还没有设定对象。先保存一个人物或世界规则。</li>';
-  } else {
-    recentEntities.forEach((entity) => {
-      const item = document.createElement("li");
-      item.innerHTML = `<span class="story-settings-type">${escapeHTML(storySettingsTypeLabel(entity.type))}</span><div class="entity-list-copy"><b>${escapeHTML(entity.name)}</b><small>${escapeHTML(entity.definition || "尚未填写定义")} · ${escapeHTML(entity.id)}</small></div>`;
-      recent.appendChild(item);
-    });
-  }
-
-  const worldTypes = new Set(["faction", "organization", "location", "item", "event", "thread", "world_rule", "term"]);
-  renderStoryEntityTable($("#story-settings-world-list"), state.entities.filter((item) => worldTypes.has(item.type)), "暂时没有世界设定对象。");
-  renderStoryEntityTable($("#story-settings-character-list"), state.entities.filter((item) => item.type === "character"), "还没有人物设定。");
-  renderStoryRelationTable();
-  document.querySelectorAll("[data-story-panel]").forEach((panel) => panel.classList.toggle("hidden", panel.dataset.storyPanel !== storySettingsActiveTab));
-  document.querySelectorAll("[data-story-tab]").forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.storyTab === storySettingsActiveTab)));
-  mountStorySettingsPickers();
-  if (storySettingsFocusEntityId) {
-    const target = document.querySelector(`[data-entity-id="${CSS.escape(storySettingsFocusEntityId)}"]`);
-    target?.classList.add("story-settings-focused");
-    target?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }
-}
-
-function renderStoryEntityTable(target, entities, emptyMessage) {
-  if (!target) return;
-  if (!entities.length) {
-    target.innerHTML = `<div class="story-settings-empty">${escapeHTML(emptyMessage)}</div>`;
-    return;
-  }
-  target.innerHTML = `<table class="story-settings-table"><thead><tr><th>名称</th><th>类型</th><th>别名、定义与卡片</th><th>状态</th><th>稳定 ID</th></tr></thead><tbody>${entities.map((entity) => { const profile = Object.entries(entity.profile || {}).filter(([, value]) => value !== "" && value != null).map(([key, value]) => `${key}: ${typeof value === "object" ? JSON.stringify(value) : value}`).join(" · "); return `<tr data-entity-id="${escapeHTML(entity.id)}"><td><b>${escapeHTML(entity.name)}</b></td><td>${escapeHTML(storySettingsTypeLabel(entity.type))}</td><td>${escapeHTML((entity.aliases || []).join("、") || "无别名")}<br><span class="dim">${escapeHTML(entity.definition || "未填写定义")}</span>${profile ? `<br><span class="dim">${escapeHTML(profile)}</span>` : ""}</td><td>${escapeHTML(entity.status || "active")}</td><td><code>${escapeHTML(entity.id)}</code></td></tr>`; }).join("")}</tbody></table>`;
-}
-
-function renderStoryRelationTable() {
-  const target = $("#story-settings-relation-list");
-  if (!target) return;
-  if (!storySettingsState.relations.length) {
-    target.innerHTML = '<div class="story-settings-empty">还没有关系断言。选择两个对象后保存第一条关系。</div>';
-    return;
-  }
-  const endpoint = (value, fallback) => typeof value === "object" ? (value.name || value.id) : (value || fallback);
-  target.innerHTML = `<table class="story-settings-table"><thead><tr><th>主体</th><th>关系</th><th>客体</th><th>状态 / 时间</th><th>证据</th></tr></thead><tbody>${storySettingsState.relations.map((relation) => `<tr><td>${escapeHTML(endpoint(relation.from, relation.from_entity_id))}</td><td><b>${escapeHTML(storySettingsState.relationTypes.find((item) => item.id === relation.type)?.label || relation.type)}</b><br><span class="dim">${escapeHTML(relation.direction || "directed")}</span></td><td>${escapeHTML(endpoint(relation.to, relation.to_entity_id))}</td><td>${escapeHTML(relation.status || "active")} · ${escapeHTML(relation.valid_from ?? "")}${relation.valid_to == null ? " →" : ` → ${escapeHTML(relation.valid_to)}`}</td><td>${escapeHTML(relation.source?.ref || relation.source_ref || "证据不足")}</td></tr>`).join("")}</tbody></table>`;
-}
-
-function mountStorySettingsPickers() {
-  if (storySettingsActiveTab !== "relations") return;
-  const fetchOptions = async (query, types) => {
-    const params = new URLSearchParams({ query, status: "active", limit: "50" });
-    if (types?.length) params.set("types", types.join(","));
-    return api(`/api/entities?${params}`);
-  };
-  storySettingsFromPicker = new EntityPicker($("#story-settings-from-picker"), { fetchOptions, placeholder: "搜索主体名称、别名或定义" });
-  storySettingsToPicker = new EntityPicker($("#story-settings-to-picker"), { fetchOptions, placeholder: "搜索客体名称、别名或定义" });
-}
-
-async function openStorySettings(tab = "overview", { ref = null } = {}) {
-  storySettingsActiveTab = tab;
-  const settingsRef = ref || ensureWorkspaceDocumentRef({ id: "settings", kind: "settings", label: "故事设定" });
-  activateWorkspaceDocument(settingsRef);
-  showStorySettingsSurface();
-  setStorySettingsFeedback("正在读取当前项目的设定对象…");
-  try {
-    await loadStorySettings();
-    setStorySettingsFeedback("");
-  } catch (error) {
-    setStorySettingsFeedback(`读取失败：${error.message}`, "error");
-    throw error;
-  }
-}
-
-function closeStorySettings({ fallback = "chapter" } = {}) {
-  if (storySettingsFromPicker) storySettingsFromPicker.close();
-  if (storySettingsToPicker) storySettingsToPicker.close();
-  setDocumentView(fallback);
-  setStatus("已返回编辑器");
-}
-
-async function saveStoryEntity(event) {
-  event.preventDefault();
-  const name = $("#story-settings-entity-name").value.trim();
-  if (!name) return setStorySettingsFeedback("请填写设定对象名称。", "warning");
-  let profile = {};
-  const profileText = $("#story-settings-entity-profile").value.trim();
-  if (profileText) {
-    try {
-      profile = JSON.parse(profileText);
-      if (!profile || Array.isArray(profile) || typeof profile !== "object") throw new Error("必须是 JSON 对象");
-    } catch (error) {
-      return setStorySettingsFeedback(`结构化卡片不是有效 JSON：${error.message}`, "warning");
-    }
-  }
-  try {
-    await post("/api/canon/entity", {
-      name,
-      type: $("#story-settings-entity-type").value,
-      definition: $("#story-settings-entity-definition").value.trim(),
-      aliases: $("#story-settings-entity-aliases").value.split(/[，,]/).map((item) => item.trim()).filter(Boolean),
-      profile,
-    });
-    $("#story-settings-entity-form").reset();
-    setStorySettingsFeedback(`已保存“${name}”，现在可以用稳定 ID 选择它。`, "success");
-    await loadStorySettings();
-    refreshState().catch(() => {});
-    refreshGraph().catch(() => {});
-  } catch (error) {
-    setStorySettingsFeedback(`保存失败：${error.message}`, "error");
-  }
-}
-
-async function saveStoryRelation(event) {
-  event.preventDefault();
-  const fromId = storySettingsFromPicker?.value();
-  const toId = storySettingsToPicker?.value();
-  if (!fromId || !toId) return setStorySettingsFeedback("请选择主体和客体，关系不会接受手写名称。", "warning");
-  const relationType = $("#story-settings-relation-type").value;
-  const selectedType = storySettingsState.relationTypes.find((item) => item.id === relationType);
-  const validFrom = $("#story-settings-valid-from").value;
-  const validTo = $("#story-settings-valid-to").value;
-  if (validFrom && validTo && Number(validFrom) > Number(validTo)) return setStorySettingsFeedback("结束章节不能早于生效章节。", "warning");
-  try {
-    await post("/api/canon/relation", {
-      from_entity_id: fromId,
-      to_entity_id: toId,
-      type: relationType,
-      direction: selectedType?.direction || "directed",
-      status: $("#story-settings-relation-status").value,
-      visibility: $("#story-settings-visibility").value,
-      valid_from: validFrom ? Number(validFrom) : null,
-      valid_to: validTo ? Number(validTo) : null,
-      source_ref: $("#story-settings-source-ref").value.trim(),
-      source_type: "author",
-      confidence: "confirmed",
-    });
-    $("#story-settings-relation-form").reset();
-    setStorySettingsFeedback("关系已保存，正文和图谱可以继续引用这两个稳定对象。", "success");
-    await loadStorySettings();
-    refreshState().catch(() => {});
-    refreshGraph().catch(() => {});
-  } catch (error) {
-    setStorySettingsFeedback(`关系保存失败：${error.message}`, "error");
-  }
-}
-
-async function runStoryAnalysis() {
-  const button = $("#btn-run-story-analysis");
-  button.disabled = true;
-  button.textContent = "检查中";
-  setStorySettingsFeedback("正在检查当前项目的关系端点、类型、时间和证据…");
-  try {
-    const result = await post("/api/story-settings/validate", {});
-    const findingCount = result.findings?.length || 0;
-    setStorySettingsFeedback(findingCount ? `检查完成：发现 ${findingCount} 项需要处理。` : "检查完成：当前关系没有确定性错误。", findingCount ? "warning" : "success");
-    await loadStorySettings();
-  } catch (error) {
-    setStorySettingsFeedback(`检查失败：${error.message}`, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "运行设定检查";
-  }
-}
-
-async function runStoryAiAnalysis() {
-  const button = $("#btn-run-story-ai-analysis");
-  button.disabled = true;
-  button.textContent = "提交中";
-  setStorySettingsFeedback("正在提交设定审阅任务；模型不可用时会保留明确的失败状态。", "");
-  try {
-    const result = await post("/api/story-settings/analyses", { idempotency_key: `story-settings-ai-${Date.now()}` });
-    setStorySettingsFeedback(`AI 审阅已入队：${result.job?.status || "queued"}。结果会保留在分析记录中，不会直接改正典。`, "success");
-    await loadStorySettings();
-  } catch (error) {
-    setStorySettingsFeedback(`AI 审阅提交失败：${error.message}`, "error");
-  } finally {
-    button.disabled = false;
-    button.textContent = "提交 AI 审阅";
-  }
-}
-
-// ---------- 图谱 (SVG, 稳定环形布局 + 规则洞察) ----------
-
-const TYPE_COLORS = {
-  character: "#8aa8ff", location: "#8ecf8a", item: "#e3b062",
-  event: "#c2a4f5", thread: "#ef7f8d", faction: "#78c8c0", organization: "#7fb6d9",
-  world_rule: "#d39bce", term: "#b8c184",
+// localStorage settings configuration - centralized definition of all persisted settings
+const LOCAL_SETTINGS = {
+    // Boolean settings
+    syntaxHighlightEnabled: { key: 'syntaxHighlightEnabled', type: 'boolean', default: false },
+    readableLineLength: { key: 'readableLineLength', type: 'boolean', default: true },
+    favoritesExpanded: { key: 'favoritesExpanded', type: 'boolean', default: true },
+    tagsExpanded: { key: 'tagsExpanded', type: 'boolean', default: false },
+    hideUnderscoreFolders: { key: 'hideUnderscoreFolders', type: 'boolean', default: false },
+    tabInsertsTab: { key: 'tabInsertsTab', type: 'boolean', default: false },
+    sidebarPanelCollapsed: { key: 'sidebarPanelCollapsed', type: 'boolean', default: false },
+    storyContextOpen: { key: 'storyContextOpen', type: 'boolean', default: false },
+    storyTaskDockOpen: { key: 'storyTaskDockOpen', type: 'boolean', default: false },
+    storyProjectId: { key: 'storyProjectId', type: 'string', default: '' },
+    autoFillNoteTitle: { key: 'autoFillNoteTitle', type: 'boolean', default: false },
+    // Landmark-anchored editor/preview scroll sync. Off by default: percentage sync
+    // is cheaper and adequate for plain prose, while anchoring earns its cost on
+    // notes with images, tables or code blocks.
+    smartScrollSync: { key: 'smartScrollSync', type: 'boolean', default: false },
+    // String settings
+    sortMode: { key: 'sortMode', type: 'string', default: 'a-z' },
+    newButtonAction: {
+        key: 'newButtonAction', type: 'string', default: 'chooser',
+        valid: ['chooser', 'chapter', 'project', 'note', 'folder', 'template', 'drawing']
+    },
+    lastUsedTemplate: { key: 'lastUsedTemplate', type: 'string', default: '' },
+    // Number settings with validation
+    sidebarWidth: { key: 'sidebarWidth', type: 'number', default: CONFIG.DEFAULT_SIDEBAR_WIDTH, min: 200, max: 600 },
+    editorWidth: { key: 'editorWidth', type: 'number', default: 50, min: 20, max: 80 },
+    // String settings with validation
+    viewMode: { key: 'viewMode', type: 'string', default: 'split', valid: ['edit', 'split', 'preview'] },
+    // JSON settings
+    favorites: { key: 'noteFavorites', type: 'json', default: [] },
 };
 
-async function refreshGraph() {
-  const chapter = Math.max(1, parseInt($("#graph-chapter").value || "1", 10));
-  const focus = $("#graph-focus").value.trim();
-  const hops = parseInt($("#graph-hops").value || "2", 10);
-  const selectedTypes = new Set(
-    [...document.querySelectorAll("#graph-types input:checked")].map((input) => input.value));
-  const params = new URLSearchParams({ chapter: String(chapter), hops: String(hops) });
-  if (focus) params.set("focus", focus);
-  if (selectedTypes.size && selectedTypes.size < Object.keys(ENTITY_TYPES).length) {
-    params.set("types", [...selectedTypes].join(","));
-  }
-  const button = $("#btn-graph");
-  button.disabled = true;
-  button.textContent = "加载中";
-  try {
-    const [g, threadData] = await Promise.all([
-      api(`/api/graph?${params}`),
-      api(`/api/threads?chapter=${chapter}`),
-    ]);
-    renderGraph(g);
-    renderGraphSummary(g.stats);
-    renderInsights(g.insights, g);
-    renderThreadTracker(threadData.threads);
-  } finally {
-    button.disabled = false;
-    button.textContent = "刷新";
-  }
-}
-
-function renderGraph(g) {
-  const svg = $("#graph");
-  svg.innerHTML = "";
-  $("#node-info").classList.add("hidden");
-  const ns = "http://www.w3.org/2000/svg";
-  const cx = 140, cy = 140, radius = 105;
-  const pos = {};
-  const orderedNodes = [...g.nodes].sort((a, b) =>
-    (a.distance ?? 99) - (b.distance ?? 99) || a.name.localeCompare(b.name, "zh-CN"));
-  orderedNodes.forEach((n) => {
-    if (n.name === g.focus) {
-      pos[n.name] = [cx, cy];
-    } else {
-      const others = orderedNodes.filter((x) => x.name !== g.focus);
-      const k = others.indexOf(n);
-      const angle = (2 * Math.PI * k) / Math.max(others.length, 1) - Math.PI / 2;
-      pos[n.name] = [cx + radius * Math.cos(angle), cy + radius * Math.sin(angle)];
-    }
-  });
-  for (const e of g.edges) {
-    if (!pos[e.from] || !pos[e.to]) continue;
-    const line = document.createElementNS(ns, "line");
-    line.setAttribute("x1", pos[e.from][0]); line.setAttribute("y1", pos[e.from][1]);
-    line.setAttribute("x2", pos[e.to][0]); line.setAttribute("y2", pos[e.to][1]);
-    line.setAttribute("class", `edge edge-${e.evidence_status || (e.source_ref ? "supported" : "unreferenced")}`);
-    line.setAttribute("stroke-width", 1.3 + Math.min(2.5, Math.max(0, e.evidence_count - 1) * 0.7));
-    svg.appendChild(line);
-    const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", (pos[e.from][0] + pos[e.to][0]) / 2);
-    label.setAttribute("y", (pos[e.from][1] + pos[e.to][1]) / 2 - 3);
-    label.setAttribute("class", "edge-label");
-    label.textContent = e.type;
-    svg.appendChild(label);
-  }
-  for (const n of orderedNodes) {
-    const [x, y] = pos[n.name];
-    const nodeRadius = Math.min(15, 9 + Math.min(4, n.degree || 0));
-    if (n.is_mentioned) {
-      const ring = document.createElementNS(ns, "circle");
-      ring.setAttribute("cx", x); ring.setAttribute("cy", y);
-      ring.setAttribute("r", nodeRadius + 4);
-      ring.setAttribute("class", "node-ring");
-      svg.appendChild(ring);
-    }
-    const circle = document.createElementNS(ns, "circle");
-    circle.setAttribute("cx", x); circle.setAttribute("cy", y);
-    circle.setAttribute("r", n.name === g.focus ? nodeRadius + 2 : nodeRadius);
-    circle.setAttribute("fill", TYPE_COLORS[n.type] || "#8a8b95");
-    circle.setAttribute("class", "node");
-    circle.setAttribute("data-node-name", n.name);
-    circle.setAttribute("tabindex", "0");
-    circle.setAttribute("role", "button");
-    circle.setAttribute("aria-label", `${n.name}，${ENTITY_TYPES[n.type] || n.type}，关系 ${n.degree} 条`);
-    circle.onclick = () => showNodeInfo(n, g);
-    circle.onkeydown = (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        showNodeInfo(n, g);
-      }
-    };
-    svg.appendChild(circle);
-    const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", x); label.setAttribute("y", y + 24);
-    label.setAttribute("class", "node-label");
-    label.textContent = n.name;
-    svg.appendChild(label);
-  }
-  if (!g.nodes.length) {
-    const t = document.createElementNS(ns, "text");
-    t.setAttribute("x", cx); t.setAttribute("y", cy);
-    t.setAttribute("class", "node-label");
-    t.textContent = "暂无节点";
-    svg.appendChild(t);
-  }
-  svg.setAttribute("aria-label", g.nodes.length
-    ? `第 ${g.chapter_no} 章关系图，${g.stats.node_count} 个实体，${g.stats.edge_count} 条关系`
-    : "当前章节暂无可显示的关系节点");
-  const workspaceSvg = $("#workspace-graph");
-  if (workspaceSvg) {
-    workspaceSvg.innerHTML = svg.innerHTML;
-    workspaceSvg.setAttribute("aria-label", svg.getAttribute("aria-label"));
-    workspaceSvg.querySelectorAll(".node").forEach((circle) => {
-      const node = g.nodes.find((candidate) => candidate.name === circle.dataset.nodeName);
-      if (!node) return;
-      circle.onclick = () => showNodeInfo(node, g);
-      circle.onkeydown = (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          showNodeInfo(node, g);
+// Centralized error handling
+const ErrorHandler = {
+    /**
+     * Handle errors consistently across the app
+     * @param {string} operation - The operation that failed (e.g., "load notes", "save note")
+     * @param {Error} error - The error object
+     * @param {boolean} notify - Whether to show a toast (listens on storyide:toast)
+     */
+    handle(operation, error, notify = true) {
+        console.error(`Failed to ${operation}:`, error);
+        if (notify) {
+            const message = `Failed to ${operation}. Please try again.`;
+            window.dispatchEvent(new CustomEvent('storyide:toast', {
+                detail: { message, type: 'error' }
+            }));
         }
-      };
-    });
-  }
-}
-
-function showNodeInfo(node, g) {
-  const box = $("#node-info");
-  const refs = [...new Set(g.edges
-    .filter((e) => e.from === node.name || e.to === node.name)
-    .map((e) => `${e.type}（${(e.source_refs || (e.source_ref ? [e.source_ref] : [])).join("、") || "无来源"}）`))];
-  box.textContent = "";
-  const heading = document.createElement("div");
-  heading.className = "node-heading";
-  heading.textContent = `${node.name} · ${ENTITY_TYPES[node.type] || node.type}`;
-  box.appendChild(heading);
-  if (node.definition) {
-    const definition = document.createElement("div");
-    definition.className = "node-definition";
-    definition.textContent = node.definition;
-    box.appendChild(definition);
-  }
-  const metrics = document.createElement("div");
-  metrics.className = "node-metrics";
-  metrics.textContent = `本章出现 ${node.mention_count} 次 · 关系 ${node.degree} 条 · ` +
-    `最近出现 ${node.last_seen ? `第 ${node.last_seen} 章` : "未出现"}`;
-  box.appendChild(metrics);
-  if (node.aliases?.length) {
-    const aliases = document.createElement("div");
-    aliases.className = "node-source";
-    aliases.textContent = `别名：${node.aliases.join("、")}`;
-    box.appendChild(aliases);
-  }
-  if (refs.length) {
-    const source = document.createElement("div");
-    source.className = "node-source";
-    source.textContent = `关系来源：${refs.join("；")}`;
-    box.appendChild(source);
-  }
-  const focusButton = document.createElement("button");
-  focusButton.className = "ghost node-focus-button";
-  focusButton.textContent = "设为焦点";
-  focusButton.onclick = () => {
-    $("#graph-focus").value = node.name;
-    refreshGraph().catch((error) => setStatus("图谱失败: " + error.message));
-  };
-  box.appendChild(focusButton);
-  box.classList.remove("hidden");
-}
-
-function renderGraphSummary(stats) {
-  const values = [
-    ["实体", stats?.node_count ?? 0],
-    ["关系", stats?.edge_count ?? 0],
-    ["本章触达", stats?.mentioned_count ?? 0],
-    ["待补来源", stats?.unreferenced_edge_count ?? 0],
-    ["有来源", stats?.supported_edge_count ?? 0],
-    ["多来源", stats?.strong_edge_count ?? 0],
-  ];
-  [$("#graph-summary"), $("#workspace-graph-summary")].filter(Boolean).forEach((summary) => {
-    summary.textContent = "";
-    values.forEach(([label, value]) => {
-      const item = document.createElement("span");
-      item.className = "summary-item";
-      item.textContent = `${label} ${value}`;
-      summary.appendChild(item);
-    });
-  });
-  $("#workspace-graph-summary-label") && ($("#workspace-graph-summary-label").textContent = `${values[0][1]} 个实体 · ${values[1][1]} 条关系`);
-  $("#workspace-graph-chapter-label") && ($("#workspace-graph-chapter-label").textContent = currentChapterId || "当前章节");
-}
-
-async function askGraph() {
-  const input = $("#graph-question-input");
-  const question = input.value.trim();
-  if (!question) {
-    $("#graph-answer").textContent = "先输入一个关于实体或关系的问题。";
-    input.focus();
-    return;
-  }
-  const button = $("#btn-graph-question");
-  button.disabled = true;
-  button.textContent = "查询中";
-  $("#graph-answer").textContent = "正在查找当前章节的正典关系…";
-  try {
-    const result = await post("/api/graph/ask", {
-      chapter_no: Math.max(1, parseInt($("#graph-chapter").value || "1", 10)),
-      question,
-    });
-    $("#graph-answer").textContent = result.answer;
-    setStatus(result.ok ? "图谱回答已生成" : "图谱未找到可用实体");
-  } finally {
-    button.disabled = false;
-    button.textContent = "询问";
-  }
-}
-
-function renderInsights(insights, graph) {
-  const list = $("#graph-insights");
-  list.textContent = "";
-  if (!insights?.length) {
-    const empty = document.createElement("li");
-    empty.className = "dim insight-empty";
-    empty.textContent = "当前关系没有明显变化。继续写作后再刷新图谱。";
-    list.appendChild(empty);
-    return;
-  }
-  for (const insight of insights.slice(0, 5)) {
-    const item = document.createElement("li");
-    item.className = `insight sev-${insight.severity}`;
-    const head = document.createElement("div");
-    head.className = "insight-head";
-    const badge = document.createElement("span");
-    badge.className = "insight-badge";
-    badge.textContent = insight.severity === "warning" ? "核对" : "变化";
-    const title = document.createElement("b");
-    title.textContent = insight.title;
-    head.append(badge, title);
-    const message = document.createElement("div");
-    message.className = "insight-message";
-    message.textContent = insight.message;
-    item.append(head, message);
-    const ref = (insight.refs || []).find((id) => graph.nodes.some((node) => node.id === id));
-    if (ref) {
-      const node = graph.nodes.find((candidate) => candidate.id === ref);
-      const action = document.createElement("button");
-      action.className = "insight-action";
-      action.textContent = `聚焦 ${node.name}`;
-      action.onclick = () => {
-        $("#graph-focus").value = node.name;
-        refreshGraph().catch((error) => setStatus("图谱失败: " + error.message));
-      };
-      item.appendChild(action);
-    } else if (insight.action === "clear_focus") {
-      const action = document.createElement("button");
-      action.className = "insight-action";
-      action.textContent = "清除焦点";
-      action.onclick = () => {
-        $("#graph-focus").value = "";
-        refreshGraph().catch((error) => setStatus("图谱失败: " + error.message));
-      };
-      item.appendChild(action);
     }
-    list.appendChild(item);
-  }
+};
+
+/**
+ * Centralized filename validation
+ * Supports Unicode characters (international text) but blocks dangerous filesystem characters.
+ * Does NOT silently modify filenames - validates and returns status.
+ */
+const FilenameValidator = {
+    // Characters that are forbidden in filenames across Windows/macOS/Linux
+    // Windows: \ / : * ? " < > |
+    // macOS: / :
+    // Linux: / \0
+    // Common set to block (including control characters)
+    FORBIDDEN_CHARS: /[\\/:*?"<>|\x00-\x1f]/,
+    
+    // For display purposes - human readable list
+    FORBIDDEN_CHARS_DISPLAY: '\\ / : * ? " < > |',
+    
+    /**
+     * Validate a filename (single segment, no path separators)
+     * @param {string} name - The filename to validate
+     * @returns {{ valid: boolean, error?: string, sanitized?: string }}
+     */
+    validateFilename(name) {
+        if (!name || typeof name !== 'string') {
+            return { valid: false, error: 'empty' };
+        }
+        
+        const trimmed = name.trim();
+        if (!trimmed) {
+            return { valid: false, error: 'empty' };
+        }
+        
+        // Check for forbidden characters
+        if (this.FORBIDDEN_CHARS.test(trimmed)) {
+            return { 
+                valid: false, 
+                error: 'forbidden_chars',
+                forbiddenChars: this.FORBIDDEN_CHARS_DISPLAY
+            };
+        }
+        
+        // Check for reserved Windows names (case-insensitive)
+        const reservedNames = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
+        if (reservedNames.test(trimmed)) {
+            return { valid: false, error: 'reserved_name' };
+        }
+        
+        // Check for names starting/ending with dots or spaces (problematic on some systems)
+        if (trimmed.startsWith('.') && trimmed.length === 1) {
+            return { valid: false, error: 'invalid_dot' };
+        }
+        if (trimmed.endsWith('.') || trimmed.endsWith(' ')) {
+            return { valid: false, error: 'trailing_dot_space' };
+        }
+        
+        return { valid: true, sanitized: trimmed };
+    },
+    
+    /**
+     * Validate a path (may contain forward slashes for folder separators)
+     * @param {string} path - The path to validate
+     * @returns {{ valid: boolean, error?: string, sanitized?: string }}
+     */
+    validatePath(path) {
+        if (!path || typeof path !== 'string') {
+            return { valid: false, error: 'empty' };
+        }
+        
+        const trimmed = path.trim();
+        if (!trimmed) {
+            return { valid: false, error: 'empty' };
+        }
+        
+        // Split by forward slash and validate each segment
+        const segments = trimmed.split('/').filter(s => s.length > 0);
+        if (segments.length === 0) {
+            return { valid: false, error: 'empty' };
+        }
+        
+        for (const segment of segments) {
+            const result = this.validateFilename(segment);
+            if (!result.valid) {
+                return result;
+            }
+        }
+        
+        // Rebuild path without empty segments
+        return { valid: true, sanitized: segments.join('/') };
+    }
+};
+
+/** Max leading spaces Shift+Tab removes per line when matching one “tab indent” vs \t inserts. */
+const EDITOR_TAB_OUTDENT_MAX_SPACES = 4;
+
+const MEDIA_FORMATS_DISPLAY = 'JPG, PNG, GIF, WebP, MP3, MP4, PDF, MD';
+
+/** GFM task item as (everything up to `[`)(state). Literal spaces around the
+ *  brackets, not \s, because that is what marked requires; the leading chain covers
+ *  containers opened on the same line, e.g. `- > - [ ] x`, which marked does render.
+ *  Missing a task marked renders is the one unsafe direction: see _scanTaskLines. */
+const TASK_ITEM_RE = /^(\s*(?:(?:[-*+]|\d{1,9}[.)]) +|>\s*)*(?:[-*+]|\d{1,9}[.)]) +\[)([ xX])(?=\] )/;
+
+function editorIndentRemoveLen(lineSegment) {
+    if (!lineSegment || lineSegment.length === 0) return 0;
+    if (lineSegment.charCodeAt(0) === 9 /* \t */) return 1;
+    let i = 0;
+    const max = Math.min(EDITOR_TAB_OUTDENT_MAX_SPACES, lineSegment.length);
+    while (i < max && lineSegment[i] === ' ') i++;
+    return i;
 }
 
-function renderThreadTracker(threads) {
-  const list = $("#thread-tracker");
-  list.textContent = "";
-  if (!threads.length) {
-    const empty = document.createElement("li");
-    empty.className = "dim tracker-empty";
-    empty.textContent = "尚未登记伏笔实体。";
-    list.appendChild(empty);
-    return;
-  }
-  for (const thread of threads.slice(0, 8)) {
-    const item = document.createElement("li");
-    item.className = `thread-item${thread.is_mentioned ? " touched" : ""}`;
-    item.tabIndex = 0;
-    item.role = "button";
-    item.setAttribute("aria-label", `${thread.name}，${thread.is_mentioned ? "本章触达" : "伏笔追踪"}`);
-    const name = document.createElement("span");
-    name.className = "thread-name";
-    name.textContent = thread.name;
-    const meta = document.createElement("span");
-    meta.className = "thread-meta";
-    meta.textContent = thread.is_mentioned
-      ? "本章触达"
-      : thread.last_seen ? `最近第 ${thread.last_seen} 章` : "尚未触达";
-    item.append(name, meta);
-    item.onclick = () => {
-      $("#graph-focus").value = thread.name;
-      refreshGraph().catch((error) => setStatus("图谱失败: " + error.message));
-    };
-    item.onkeydown = (event) => {
-      if (event.key === "Enter" || event.key === " ") {
-        event.preventDefault();
-        item.click();
-      }
-    };
-    list.appendChild(item);
-  }
+function editorOutdentChunk(chunk) {
+    if (chunk.length === 0) return { newChunk: chunk, changed: false };
+    const lines = chunk.split('\n');
+    const newLines = lines.map((line) => {
+        const n = editorIndentRemoveLen(line);
+        return n > 0 ? line.slice(n) : line;
+    });
+    const newChunk = newLines.join('\n');
+    return { newChunk, changed: newChunk !== chunk };
 }
 
-function proposalRow(kind, proposal, chapterNo) {
-  const row = document.createElement("article");
-  row.className = "proposal";
-  const title = document.createElement("div");
-  title.className = "proposal-title";
-  title.textContent = kind === "fact"
-    ? `${proposal.subject} · ${proposal.predicate} = ${proposal.object}`
-    : kind === "relation"
-      ? `${proposal.from} → ${proposal.to} · ${proposal.type}`
-      : `${proposal.name} · ${proposal.type}`;
-  const source = document.createElement("div");
-  source.className = "proposal-source";
-  source.textContent = `证据：${proposal.source_span}`;
-  row.append(title, source);
-  if (proposal.rationale) {
-    const rationale = document.createElement("div");
-    rationale.className = "proposal-rationale";
-    rationale.textContent = proposal.rationale;
-    row.appendChild(rationale);
-  }
-  if (proposal.confidence !== null && proposal.confidence !== undefined) {
-    const confidence = document.createElement("span");
-    confidence.className = "proposal-confidence";
-    confidence.textContent = `置信度 ${Math.round(proposal.confidence * 100)}%`;
-    row.appendChild(confidence);
-  }
-  const action = document.createElement("button");
-  action.className = "ghost proposal-action";
-  if (kind === "thread") {
-    action.textContent = "请手动登记";
-    action.disabled = true;
-  } else if (kind === "relation" && (!entityNames.has(proposal.from) || !entityNames.has(proposal.to))) {
-    action.textContent = "先登记实体";
-    action.disabled = true;
-  } else {
-    action.textContent = "加入正典";
-    action.onclick = async () => {
-      action.disabled = true;
-      try {
-        if (kind === "relation") {
-          await post("/api/canon/relation", {
-            from: proposal.from, to: proposal.to, type: proposal.type,
-            valid_from: chapterNo, source_ref: currentChapterId,
-          });
+function editorRemovedBeforeInChunk(chunk, rel) {
+    const target = Math.min(Math.max(rel, 0), chunk.length);
+    let off = 0;
+    let removed = 0;
+    while (off < chunk.length && off < target) {
+        const nl = chunk.indexOf('\n', off);
+        const lineEnd = nl === -1 ? chunk.length : nl;
+        const lineSlice = chunk.slice(off, lineEnd);
+        const n = editorIndentRemoveLen(lineSlice);
+        if (target >= lineEnd) {
+            removed += n;
+            if (nl === -1) break;
+            off = lineEnd + 1;
         } else {
-          await post("/api/canon/fact", {
-            subject: proposal.subject, predicate: proposal.predicate,
-            object: proposal.object, valid_from: chapterNo,
-            source_ref: currentChapterId, status: "proposed",
-          });
+            const col = target - off;
+            removed += Math.min(col, n);
+            break;
         }
-        action.textContent = "已加入";
-        setStatus(kind === "relation"
-          ? "已加入关系正典"
-          : "已加入事实候选，请提交章节后生效");
-        refreshGraph().catch(() => {});
-      } catch (error) {
-        action.disabled = false;
-        setStatus("加入失败: " + error.message);
-      }
+    }
+    return removed;
+}
+
+function editorMapCaretAfterOutdent(chunk, newChunk, rel) {
+    const r = Math.max(0, rel);
+    if (r >= chunk.length) return newChunk.length;
+    return r - editorRemovedBeforeInChunk(chunk, r);
+}
+
+/**
+ * Shift+Tab outdent while “tab inserts tab” is enabled: remove one leading \t or up to 4 spaces per affected line.
+ * @returns {{ changed: boolean, text: string, selStart: number, selEnd: number }}
+ */
+function applyEditorOutdent(text, selStart, selEnd) {
+    const a = Math.min(selStart, selEnd);
+    const b = Math.max(selStart, selEnd);
+    const blockStart = text.lastIndexOf('\n', Math.max(0, a - 1)) + 1;
+    const ref = b > a ? b - 1 : a;
+    let blockEnd = text.indexOf('\n', ref);
+    if (blockEnd === -1) blockEnd = text.length;
+
+    const chunk = text.slice(blockStart, blockEnd);
+    const { newChunk, changed } = editorOutdentChunk(chunk);
+    if (!changed) {
+        return { changed: false, text, selStart, selEnd };
+    }
+
+    const newText = text.slice(0, blockStart) + newChunk + text.slice(blockEnd);
+    const anchorRel = a - blockStart;
+    const focusRel = b - blockStart;
+    const newA = blockStart + editorMapCaretAfterOutdent(chunk, newChunk, anchorRel);
+    const newB = blockStart + editorMapCaretAfterOutdent(chunk, newChunk, focusRel);
+
+    return {
+        changed: true,
+        text: newText,
+        selStart: Math.min(newA, newB),
+        selEnd: Math.max(newA, newB),
     };
-  }
-  row.appendChild(action);
-  return row;
 }
 
-function renderProposals(result) {
-  const box = $("#graph-proposals");
-  box.textContent = "";
-  box.classList.remove("hidden");
-  if (result.demo) {
-    const note = document.createElement("div");
-    note.className = "proposal-note";
-    note.textContent = "演示模式，未配置模型，当前没有候选提取结果。";
-    box.appendChild(note);
-    return;
-  }
-  if (!result.ok) {
-    const error = document.createElement("div");
-    error.className = "proposal-error";
-    error.textContent = `候选提取失败，图谱仍可用：${result.error || "未知错误"}`;
-    box.appendChild(error);
-    return;
-  }
-  const chapterNo = parseInt($("#graph-chapter").value || "1", 10);
-  const proposals = result.proposals || {};
-  for (const [kind, label] of [["facts", "事实"], ["relations", "关系"], ["threads", "伏笔"]]) {
-    for (const proposal of proposals[kind] || []) {
-      const heading = document.createElement("div");
-      heading.className = "proposal-kind";
-      heading.textContent = label;
-      const row = proposalRow(kind.slice(0, -1), proposal, chapterNo);
-      box.append(heading, row);
-    }
-  }
-  if (!box.children.length) {
-    const empty = document.createElement("div");
-    empty.className = "proposal-note";
-    empty.textContent = "本章暂未提取到可确认候选。";
-    box.appendChild(empty);
-  }
-}
+function noteApp() {
+    return {
+        // App state
+        appName: 'StoryIDE',
+        appVersion: '0.0.0',
+        authEnabled: false,
+        demoMode: false,
+        alreadyDonated: false,
+        autosaveDelayMs: CONFIG.AUTOSAVE_DELAY,  // hydrated from /api/config in loadConfig()
+        defaultTheme: CONFIG.DEFAULT_THEME,      // hydrated from /api/config in loadConfig()
+        uploadMaxNoteMb: CONFIG.UPLOAD_MAX_NOTE_MB, // hydrated from /api/config in loadConfig()
+        backendConfig: null,
+        backendConfigError: '',
+        backendPlugins: [],
+        backendPluginsError: '',
+        settingsBackendState: 'loading',
+        settingsBackendError: '',
+        settingsGlobalConfigLoading: false,
+        settingsGlobalConfigError: '',
+        settingsGlobalConfigRequestSeq: 0,
+        // Optional public origin for share links; empty keeps window.location.origin.
+        sharePublicOrigin: '',
+        notes: [],
 
-async function extractGraphCandidates() {
-  if (!currentChapterId) {
-    setStatus("请先打开一个章节");
-    return;
-  }
-  const button = $("#btn-extract");
-  button.disabled = true;
-  button.textContent = "提取中";
-  const box = $("#graph-proposals");
-  box.classList.remove("hidden");
-  box.textContent = "正在读取本章正文和正典上下文…";
-  try {
-    const result = await post("/api/graph/extract", { chapter_id: currentChapterId });
-    renderProposals(result);
-    setStatus(result.demo ? "演示模式未生成模型候选" :
-      (result.ok ? "候选提取完成，请逐条确认" : "候选提取失败，图谱仍可用"));
-  } finally {
-    button.disabled = false;
-    button.textContent = "提取候选";
-  }
-}
+        // True while /api/notes is in flight. Drives the "Loading your vault…"
+        // placeholder + the delayed overlay (notesLoadingShowOverlay).
+        notesLoading: true,
+        notesLoadingShowOverlay: false,
+        _notesLoadingOverlayTimer: null,
 
-// ---------- 检索 ----------
+        currentNote: '',
+        currentNoteName: '',
+        noteContent: '',
+        viewMode: 'split', // 'edit', 'split', 'preview'
+        searchQuery: '',
+        
+        // Graph state (separate overlay, doesn't affect viewMode)
+        showGraph: false,
+        graphInstance: null,
+        graphLoaded: false,
+        graphData: null,
+        searchResults: [],
+        currentSearchHighlight: '', // Track current highlighted search term
+        currentMatchIndex: 0, // Current match being viewed
+        totalMatches: 0, // Total number of matches in the note
+        isSaving: false,
+        lastSaved: false,
+        linkCopied: false,
+        zenMode: false,
+        // Hides only the .sidebar-panel content (files / search / tags / outline / etc.) while
+        // keeping the icon rail visible — a lighter "focus mode" than zenMode. Persisted via
+        // LOCAL_SETTINGS so it survives reload; hydrated by loadLocalSettings() at app init,
+        // which is why the initial value here matches the LOCAL_SETTINGS default.
+        sidebarPanelCollapsed: false,
+        previousViewMode: 'split',
+        favorites: [],
+        favoritesSet: new Set(), // For O(1) lookups
+        favoritesExpanded: true,
+        saveTimeout: null,
+        
+        // Note lookup maps for O(1) wikilink resolution (built on loadNotes)
+        _noteLookup: {
+            byPath: new Map(),           // path -> true
+            byPathLower: new Map(),      // path.toLowerCase() -> true
+            byName: new Map(),           // name (without .md) -> true  
+            byNameLower: new Map(),      // name.toLowerCase() -> true
+            byEndPath: new Map(),        // '/filename' and '/filename.md' -> true
+        },
+        
+        // Media lookup map for O(1) media wikilink resolution (built on loadNotes)
+        // Maps media filename (case-insensitive) -> full path
+        _mediaLookup: new Map(),
+        
+        // Preview rendering debounce
+        _previewDebounceTimeout: null,
+        _lastRenderedContent: '',
+        _lastRenderedNote: '',
+        _cachedRenderedHTML: '',
+        _mathDebounceTimeout: null,
+        _mermaidDebounceTimeout: null,
+        
+        // Theme state
+        currentTheme: 'light',
+        availableThemes: [],
+        
+        // Locale/i18n state
+        currentLocale: localStorage.getItem('locale') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US'),
+        availableLocales: [],
+        // Translations loaded from backend (preloaded before Alpine init via window.__preloadedTranslations)
+        translations: window.__preloadedTranslations || {},
+        fallbackTranslations: window.__fallbackTranslations || {},
+        
+        // Syntax highlighting
+        syntaxHighlightEnabled: false,
+        syntaxHighlightTimeout: null,
+        
+        // Readable line length (preview max-width)
+        readableLineLength: true,
+        
+        // Hide underscore-prefixed folders (_attachments, _templates) from sidebar
+        // Read synchronously to prevent flash on initial render
+        hideUnderscoreFolders: localStorage.getItem('hideUnderscoreFolders') === 'true',
 
-async function doSearch() {
-  const q = $("#search-input").value.trim();
-  if (!q) return;
-  const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
-  const ul = $("#search-results");
-  ul.innerHTML = "";
-  for (const h of data.hits) {
-    const li = document.createElement("li");
-    const source = document.createElement("div");
-    source.className = "hit-source";
-    source.textContent = `${h.source} · ${h.score}`;
-    const snippet = document.createElement("div");
-    snippet.className = "hit-snippet";
-    snippet.textContent = h.snippet;
-    li.append(source, snippet);
-    ul.appendChild(li);
-  }
-  if (!data.hits.length) {
-    const empty = document.createElement("li");
-    empty.className = "dim";
-    empty.textContent = "无结果";
-    ul.appendChild(empty);
-  }
-  setStatus(`检索 "${q}": ${data.hits.length} 条`);
-}
+        // Tab key inserts tab character instead of changing focus
+        tabInsertsTab: localStorage.getItem('tabInsertsTab') === 'true',
 
-// ---------- 事件绑定 ----------
+        // Note sorting mode (a-z, z-a, newest, oldest, largest, smallest)
+        sortMode: localStorage.getItem('sortMode') || 'a-z',
 
-$("#btn-save").onclick = () => saveChapter().catch((e) => setStatus("保存失败: " + e.message));
-$("#btn-summary").onclick = () => generateSummary().catch((e) => setStatus("摘要失败: " + e.message));
-$("#btn-summary-refresh").onclick = () => generateSummary().catch((e) => setStatus("摘要失败: " + e.message));
-$("#btn-toggle-chapter-context").onclick = () => {
-  const expanded = $("#chapter-surface")?.classList.contains("chapter-context-expanded");
-  setChapterContextExpanded(!expanded);
-};
-$("#btn-settings").onclick = () => openSettings().catch((e) => setStatus("设置加载失败: " + e.message));
-$("#btn-close-story-settings").onclick = closeStorySettings;
-$("#document-tabs").addEventListener("click", (event) => {
-  const close = event.target.closest("[data-close-document]");
-  if (close) {
-    event.stopPropagation();
-    closeDocumentTab(close.dataset.closeDocument);
-    return;
-  }
-  const tab = event.target.closest("[data-document-id]");
-  if (!tab || !$("#document-tabs").contains(tab)) return;
-  const ref = documentRefForId(tab.dataset.documentId);
-  if (!ref) return;
-  if (ref.kind === "chapter") openChapter(ref.chapterId).catch((error) => setStatus(`打开章节失败: ${error.message}`));
-  else if (ref.kind === "settings" || ref.kind === "entity") {
-    if (ref.kind === "entity") storySettingsFocusEntityId = ref.entityId;
-    openStorySettings(ref.kind === "entity" ? "characters" : "overview", { ref }).catch((error) => setStatus(`故事设定加载失败: ${error.message}`));
-  } else activateWorkspaceDocument(ref);
-});
-$("#workspace-project-node").onclick = () => setDocumentView("home");
-$("#workspace-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
-$("#tab-new-document").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
-document.querySelectorAll("[data-workspace-action]").forEach((action) => {
-  action.onclick = () => {
-    const intent = action.dataset.workspaceAction;
-    if (intent === "chapter") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
-    if (intent === "settings") return setDocumentView("settings");
-    if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
-  };
-});
-$("#workspace-home-new-chapter").onclick = () => createWorkspaceDocument().catch((error) => setStatus(`新建失败: ${error.message}`));
-document.querySelectorAll("[data-entity-filter]").forEach((button) => {
-  button.onclick = () => {
-    workspaceEntityFilter = button.dataset.entityFilter === workspaceEntityFilter ? "all" : button.dataset.entityFilter;
-    renderWorkspaceEntities();
-    document.querySelectorAll("[data-entity-filter]").forEach((item) => item.classList.toggle("active", item.dataset.entityFilter === workspaceEntityFilter));
-    setStatus(workspaceEntityFilter === "all" ? "已显示全部设定对象" : `已筛选${workspaceEntityFilter === "character" ? "人物" : "世界对象"}`);
-  };
-});
-document.querySelectorAll("[data-workspace-panel]").forEach((tab) => {
-  tab.onclick = () => {
-    $("#workspace-dock")?.classList.remove("collapsed");
-    setWorkspaceDockPanel(tab.dataset.workspacePanel);
-  };
-});
-$("#workspace-dock-close").onclick = () => $("#workspace-dock").classList.toggle("collapsed");
-$("#workspace-dock-open-problems").onclick = () => document.querySelector("[data-workspace-nav='diagnostics']")?.click();
-$("#workspace-dock-open-tasks").onclick = () => $("#btn-open-director").click();
-$("#workspace-dock-open-output").onclick = () => openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
-$("#workspace-dock-commit").onclick = () => $("#btn-commit").click();
-$("#workspace-dock-backup").onclick = () => $("#btn-backup").click();
-$("#workspace-graph-refresh").onclick = () => refreshGraph().catch((error) => setStatus(`图谱失败: ${error.message}`));
-$("#workspace-graph-open-inspector").onclick = () => {
-  workspaceUiState = normalizeWorkspaceUiState({ ...workspaceUiState, rightOpen: true, focusMode: false }, { narrow: isNarrowWorkspace() });
-  applyWorkspaceUiState();
-  $("#inspector-graph").open = true;
-};
-$("#workspace-run-audit").onclick = () => $("#btn-audit").click();
-$("#workspace-diagnostics-open-inspector").onclick = () => {
-  setDocumentView("chapter");
-  document.querySelector("[data-workspace-nav='diagnostics']")?.click();
-};
-$("#workspace-control-commit").onclick = () => $("#btn-commit").click();
-$("#workspace-control-backup").onclick = () => $("#btn-backup").click();
-$("#workspace-control-open-dock").onclick = () => {
-  $("#workspace-dock").classList.remove("collapsed");
-  setWorkspaceDockPanel("control");
-};
-$("#workspace-research-add")?.addEventListener("click", () => {
-  setStatus("研究资料导入暂未配置，当前项目仍保持可继续写作");
-});
-$("#workspace-nav-system-settings").onclick = () => openSettings().catch((error) => setStatus(`设置加载失败: ${error.message}`));
-document.querySelectorAll("[data-workspace-nav]").forEach((item) => {
-  item.onclick = () => {
-    const intent = item.dataset.workspaceNav;
-    if (intent === "home") return setDocumentView("home");
-    if (intent === "chapters") return openWorkspaceChapter().catch((error) => setStatus(`章节加载失败: ${error.message}`));
-    if (intent === "settings") return setDocumentView("settings");
-    if (intent === "graph") return openWorkspaceGraph().catch((error) => setStatus(`图谱加载失败: ${error.message}`));
-    if (intent === "director") return openDirectorDocument(item);
-    if (["control", "threads", "timeline", "research"].includes(intent)) return openWorkspaceTreeResource(intent);
-    if (intent === "diagnostics") return openWorkspaceDiagnostics().catch((error) => setStatus(`问题面板加载失败: ${error.message}`));
-  };
-});
-bindWorkspaceTreeGroups();
-$("#workspace-quick-switcher-close").onclick = () => $("#workspace-quick-switcher")?.close();
-$("#workspace-quick-switcher-input").addEventListener("input", (event) => {
-  workspaceQuickSwitcherIndex = 0;
-  renderWorkspaceQuickSwitcher(event.target.value);
-});
-$("#workspace-quick-switcher-input").addEventListener("keydown", (event) => {
-  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-    event.preventDefault();
-    const step = event.key === "ArrowDown" ? 1 : -1;
-    workspaceQuickSwitcherIndex = workspaceQuickSwitcherItems.length
-      ? (workspaceQuickSwitcherIndex + step + workspaceQuickSwitcherItems.length) % workspaceQuickSwitcherItems.length
-      : 0;
-    renderWorkspaceQuickSwitcher(event.currentTarget.value);
-  } else if (event.key === "Enter") {
-    event.preventDefault();
-    activateWorkspaceQuickSwitcherItem();
-  } else if (event.key === "Escape") {
-    event.preventDefault();
-    event.stopPropagation();
-    $("#workspace-quick-switcher")?.close();
-  }
-});
-document.querySelectorAll("[data-story-tab]").forEach((tab) => {
-  tab.onclick = () => {
-    storySettingsActiveTab = tab.dataset.storyTab;
-    renderStorySettings();
-  };
-});
-$("#story-settings-entity-form").addEventListener("submit", (event) => saveStoryEntity(event));
-$("#story-settings-relation-form").addEventListener("submit", (event) => saveStoryRelation(event));
-$("#btn-run-story-analysis").onclick = () => runStoryAnalysis().catch((error) => setStorySettingsFeedback(error.message, "error"));
-$("#btn-run-story-ai-analysis").onclick = () => runStoryAiAnalysis().catch((error) => setStorySettingsFeedback(error.message, "error"));
-document.querySelectorAll("[data-story-create]").forEach((button) => {
-  button.onclick = () => {
-    storySettingsActiveTab = "overview";
-    renderStorySettings();
-    $("#story-settings-entity-type").value = button.dataset.storyCreate;
-    $("#story-settings-entity-name").focus();
-  };
-});
-$("#btn-open-setup").onclick = () => openSetup().catch((e) => setStatus("故事骨架加载失败: " + e.message));
-$("#btn-setup-next").onclick = () => handleSetupNext().catch((e) => setSetupFeedback(e.message, "error"));
-$("#btn-setup-back").onclick = () => handleSetupBack().catch((e) => setSetupFeedback(e.message, "error"));
-$("#btn-setup-skip").onclick = () => skipSetup().catch((e) => setSetupFeedback(e.message, "error"));
-$("#btn-close-settings").onclick = closeSettings;
-$("#settings-form").addEventListener("submit", (event) => saveSettings(event));
-$("#btn-test-settings").onclick = () => testSettings().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-clear-key").onclick = clearSavedKey;
-$("#btn-test-rag-settings").onclick = () => testRagSettings().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-test-rag-reranker").onclick = () => testRagReranker().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-clear-rag-key").onclick = clearSavedRagKey;
-$("#btn-rebuild-rag-index").onclick = () => rebuildRagIndex().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-cancel-rag-index").onclick = () => cancelRagIndexRebuild().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-retry-rag-index").onclick = () => retryRagIndexRebuild().catch((e) => setSettingsFeedback(e.message, "error"));
-$("#btn-health").onclick = () => checkHealth().catch(() => {});
-$("#settings-api-key").addEventListener("input", () => {
-  if (!$("#settings-api-key").value) return;
-  settingsClearKey = false;
-  $("#settings-key-status").textContent = "将使用新 Key 覆盖当前 Key。";
-});
-$("#settings-rag-api-key").addEventListener("input", () => {
-  if (!$("#settings-rag-api-key").value) return;
-  ragSettingsClearKey = false;
-  $("#settings-rag-key-status").textContent = "将使用新 Key 覆盖当前 Key。";
-});
-$("#btn-new-chapter").onclick = () => newChapter().catch((e) => setStatus("新建失败: " + e.message));
-$("#btn-new-entity").onclick = () => newEntity().catch((e) => setStatus("失败: " + e.message));
-$("#btn-new-relation").onclick = () => newRelation().catch((e) => setStatus("失败: " + e.message));
-$("#btn-graph").onclick = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
-$("#btn-graph-question").onclick = () => askGraph().catch((e) => setStatus("图谱问答失败: " + e.message));
-$("#graph-question-input").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") askGraph().catch((e) => setStatus("图谱问答失败: " + e.message));
-});
-$("#btn-extract").onclick = () => extractGraphCandidates().catch((e) => setStatus("提取失败: " + e.message));
-$("#btn-search").onclick = () => doSearch().catch((e) => setStatus("检索失败: " + e.message));
-$("#search-input").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(); });
-editorAdapter = createTextEditorAdapter($("#editor"), {
-  onChange: ({ viewState }) => {
-    markChapterDirty({ viewState });
-    updateWordCount();
-    if (!editorCompositionActive) scheduleSemanticAnalysis();
-  },
-  onViewState: (viewState) => rememberEditorViewState(viewState),
-  onComposition: (active) => {
-    editorCompositionActive = active === true;
-    if (currentChapterId && editorDocumentStore.has(documentRefIdForChapter(currentChapterId))) {
-      const refId = documentRefIdForChapter(currentChapterId);
-      const documentState = editorDocumentStore.get(refId);
-      editorDocumentStore.set(refId, { ...documentState, compositionActive: editorCompositionActive });
-    }
-  },
-});
-$("#btn-editor-semantic").onclick = () => {
-  analyzeCurrentChapterSemantics();
-  setStatus(semanticDocumentState?.diagnostics?.length ? "显式 StoryLink 需要复核" : "显式 StoryLink 已检查");
-};
-$("#f-title").addEventListener("input", markChapterDirty);
-$("#f-pov").addEventListener("input", markChapterDirty);
-$("#f-status").addEventListener("change", markChapterDirty);
-$("#c-objective").addEventListener("input", markChapterDirty);
-$("#c-forbidden").addEventListener("input", markChapterDirty);
-$("#graph-hops").onchange = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
-document.querySelectorAll("#graph-types input").forEach((input) => {
-  input.onchange = () => refreshGraph().catch((e) => setStatus("图谱失败: " + e.message));
-});
-document.addEventListener("keydown", (e) => {
-  if (e.target.closest?.("#narrative-stepper")) moveNarrativeStepper(e);
-  const directorOpen = $("#director-workspace")?.hasAttribute("open");
-  if (!directorOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-    e.preventDefault();
-    if ($("#workspace-quick-switcher")?.open) $("#workspace-quick-switcher")?.close();
-    else openWorkspaceQuickSwitcher();
-    return;
-  }
-  if (!directorOpen && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w" && WORKSPACE_CLOSABLE_DOCUMENTS.has(currentDocumentView)) {
-    e.preventDefault();
-    closeDocumentTab(activeDocumentId);
-    return;
-  }
-  if (!directorOpen && (e.ctrlKey || e.metaKey) && e.key === "Tab") {
-    e.preventDefault();
-    cycleWorkspaceDocument(e.shiftKey ? -1 : 1);
-    return;
-  }
-  if (!directorOpen && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen) && e.key === "Tab") {
-    const focusables = workspaceDrawerFocusables();
-    if (focusables.length) {
-      const index = focusables.indexOf(document.activeElement);
-      const nextIndex = e.shiftKey
-        ? (index <= 0 ? focusables.length - 1 : index - 1)
-        : (index + 1) % focusables.length;
-      e.preventDefault();
-      focusables[nextIndex].focus();
-    }
-  }
-  if (!directorOpen && e.key === "Escape" && isNarrowWorkspace() && (workspaceUiState.leftOpen || workspaceUiState.rightOpen)) {
-    workspaceReturnFocus = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
-    updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
-    setStatus("已关闭侧栏");
-    return;
-  }
-  if (e.key === "Escape" && workspaceUiState.focusMode) {
-    updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, false));
-    setStatus("已退出专注模式");
-  }
-  if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "f") {
-    e.preventDefault();
-    updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, !workspaceUiState.focusMode));
-    setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
-  }
-  if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-    e.preventDefault();
-    saveChapter().catch((err) => setStatus("保存失败: " + err.message));
-  }
-});
-window.addEventListener("beforeunload", (event) => {
-  if (!editorIsDirty()) return;
-  event.preventDefault();
-  event.returnValue = "";
-});
+        // Icon rail / panel state
+        activePanel: 'files', // 'files', 'search', 'tags', 'outline', 'backlinks', 'shared', 'settings'
+        
+        // Folder state
+        folderTree: [],
+        allFolders: [],
+        expandedFolders: new Set(),
+        dragOverFolder: null,  // Track which folder is being hovered during drag
+        
+        // Tags state
+        allTags: {},
+        selectedTags: [],
+        tagsExpanded: false,
+        tagReloadTimeout: null, // For debouncing tag reloads
 
-// ---------- 字数统计 ----------
+        // Search state
+        searchDebounceTimeout: null,
+        isSearching: false,
+        
+        // Outline (TOC) state
+        outline: [], // [{level: 1, text: 'Heading', slug: 'heading'}, ...]
 
-function updateWordCount() {
-  const text = editorAdapter?.getText?.() ?? $("#editor").value ?? "";
-  const n = text.replace(/\s/g, "").length;
-  $("#wordcount").textContent = currentChapterId ? `字数 ${n}` : "";
-}
+        // Backlinks state
+        backlinks: [], // [{path: 'note.md', name: 'Note', references: [{line_number: 5, context: '...', type: 'wikilink'}]}]
 
-// ---------- 候选卡 (Slice 3) ----------
+        // Scroll sync state
+        isScrolling: false,
+        
+        // Unified drag state for notes, folders, and media
+        draggedItem: null,  // { path: string, type: 'note' | 'folder' | 'image' | 'audio' | 'video' | 'document' }
+        dropTarget: null,   // 'editor' | 'folder' | null
+        externalDragActive: false,  // true while OS files (not sidebar items) are being dragged over the editor
+        
+        // Undo/Redo history
+        undoHistory: [],
+        redoHistory: [],
+        maxHistorySize: CONFIG.MAX_UNDO_HISTORY,
+        isUndoRedo: false,
+        hasPendingHistoryChanges: false,
 
-const ACTION_LABELS = {
-  accepted: "采用", partially_applied: "局部采用",
-  branched: "保留分支", rejected: "拒绝",
-};
+        // Per-note editor scroll position, keyed by note path. Captured when leaving a note in
+        // loadNote() and restored when returning to the same note in the same session. Stays
+        // in memory only — cleared on page reload, intentionally (matches typical editor UX).
+        noteScrollPositions: {},
+        
+        // Stats plugin state
+        statsPluginEnabled: false,
+        noteStats: null,
+        statsExpanded: false,
+        
+        // Note metadata (frontmatter) state
+        noteMetadata: null,
+        metadataExpanded: false,
+        _lastFrontmatter: null, // Cache to avoid re-parsing unchanged frontmatter
+        
+        // Sidebar resize state
+        sidebarWidth: CONFIG.DEFAULT_SIDEBAR_WIDTH,
+        isResizing: false,
+        
+        // Mobile sidebar state
+        mobileSidebarOpen: false,
 
-async function generateCards() {
-  if (!currentChapterId) return;
-  setStatus("正在抽卡…");
-  const forbidden = $("#c-forbidden").value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-  const result = await post("/api/cards", {
-    chapter_id: currentChapterId,
-    pov: $("#f-pov").value,
-    objective: $("#c-objective").value,
-    forbidden, count: 3,
-  });
-  if (result.status === "provider_unavailable") {
-    renderCards([]);
-    setStatus("Model provider is not configured; candidate cards were not generated.");
-    return;
-  }
-  setStatus(result.demo ? "Generated 3 demo cards" : "Candidate cards generated");
-  renderCards(result.cards);
-}
+        // StoryIDE context rail state.  This stays additive to the document
+        // shell so the existing editor remains the center of the workspace.
+        storyContextOpen: false,
+        storyTaskDockOpen: false,
+        storyWorkspaceOpen: false,
+        storyLoading: false,
+        storyError: '',
+        // A story project is deliberately empty until the author creates or
+        // selects one. The legacy `default` id remains an API compatibility
+        // value, not a visible first-run project.
+        storyProjectId: '',
+        storyProject: { id: '', name: '', description: '' },
+        storyProjectDraft: { name: '', description: '' },
+        storyProjects: [],
+        storyUnclaimedProjects: [],
+        storyDefaultProjectId: 'default',
+        storyNewProjectDraft: { project_id: '', name: '', description: '' },
+        storyProjectClaimId: '',
+        storyWorkspaceView: 'overview',
+        storyPendingCreateAction: '',
+        pendingProjectAction: '',
+        projectWorkspaceLoading: false,
+        projectWorkspaceError: '',
+        _projectWorkspaceRequestSeq: 0,
+        storyToolView: 'ai',
+        storyModelSettings: { scope: 'global', provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
+        storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 },
+        storyModelTestDraft: { task: 'direction', prompt: '', output_mode: 'json', fake_response: '{"status":"preview"}' },
+        storyModelTestResult: null,
+        storyModelBusy: false,
+        storyRagSettings: {
+            scope: 'global',
+            enabled: true,
+            max_results: 20,
+            include_story_data: true,
+            retrieval_mode: 'lexical',
+            index_scope: 'project_notes',
+            cjk_support: true
+        },
+        storyRagDraft: { enabled: true, max_results: 20, include_story_data: true },
+        storyRagQuery: '',
+        storyRagResults: [],
+        storyRagStatus: '',
+        storyRagBusy: false,
+        storyJobs: [],
+        storyJobsFilter: '',
+        storySelectedJobId: '',
+        storySelectedJob: null,
+        storyJobEvents: [],
+        storyJobDraft: { task: 'story.direction', prompt: '', output_mode: 'json', idempotency_key: '' },
+        storyJobBusyId: '',
+        storyAudits: [],
+        storyActiveAudit: null,
+        storyAuditDraft: { chapter_id: '', chapter_revision_id: '', run_rules: true },
+        storyWaiverDraft: { finding_id: '', reason: '', scope: 'chapter' },
+        storyReviewCommitDraft: { message: '', idempotency_key: '', selected_proposal_ids: [] },
+        storyReviewCommitResult: null,
+        storyReviewBusy: false,
+        storyBackupDraft: { path: '' },
+        storyBackupResult: null,
+        storyRestoreDraft: { path: '', target_name: '' },
+        storyRestoreResult: null,
+        storyBackupBusy: false,
+        storyFacts: [],
+        storyThreads: [],
+        storyGraph: { nodes: [], edges: [] },
+        storySearchQuery: '',
+        storySearchResults: [],
+        storyDataDraft: { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' },
+        storyThreadDraft: { title: '', summary: '', status: 'open' },
+        storyDataBusy: false,
+        storyChapters: [],
+        storyCurrentChapterId: '',
+        storyChapterDraft: { note_path: '', title: '', status: 'planned' },
+        _storyChapterSyncPromise: null,
+        storySemanticAnalysis: null,
+        storySemanticLoading: false,
+        storySemanticError: '',
+        storySemanticRefreshTimeout: null,
+        storyRefactorDraft: { entity_id: '', replacement: '' },
+        storyRefactorPreview: null,
+        storyRefactorBusy: false,
+        storySemanticFoundReferences: [],
+        storySemanticReferenceLoading: false,
+        storyEntities: [],
+        storyEntityQuery: '',
+        storyRelationships: [],
+        storyRelationTypes: [],
+        storyProposals: [],
+        storyDiagnostics: [],
+        storyCommits: [],
+        storyCommitDiff: null,
+        storyCommitMessage: '',
+        storySelectedEntityId: '',
+        storyEntityEditorDraft: { kind: 'character', name: '', aliases: '', summary: '', status: 'active', expected_updated_at: '' },
+        storyEntityDraft: { kind: 'character', name: '', summary: '' },
+        storyRelationshipDraft: {
+            source_entity_id: '',
+            target_entity_id: '',
+            relation_type: '',
+            status: 'active',
+            valid_from: '',
+            valid_to: '',
+            visibility: 'public',
+            source: 'author',
+            confidence: 'confirmed',
+            revision_id: 'initial',
+            evidence_source: '',
+            evidence_locator: '',
+            evidence_revision_id: '',
+            evidence_text: ''
+        },
+        storyRelationshipEditingId: '',
+        
+        // Split view resize state
+        editorWidth: 50, // percentage
+        isResizingSplit: false,
+        
+        // Dropdown state
+        showNewDropdown: false,
+        dropdownTargetFolder: null, // Folder context for "New" dropdown ('' = root, null = not set)
+        dropdownPosition: { top: 0, left: 0 }, // Position for contextual dropdown
+        
+        // Template state
+        showTemplateModal: false,
+        availableTemplates: [],
+        selectedTemplate: '',
+        newTemplateNoteName: '',
+        newButtonAction: 'chooser',
+        autoFillNoteTitle: false,
+        smartScrollSync: false,
+        lastUsedTemplate: '',
+        
+        // New note / folder name modal (replaces window.prompt)
+        showCreateNameModal: false,
+        createNameModalKind: 'note',
+        createNameModalTargetFolder: '',
+        createNameModalInput: '',
+        
+        // Rename folder modal (replaces window.prompt)
+        showRenameFolderModal: false,
+        renameFolderPath: '',
+        renameFolderOldName: '',
+        renameFolderInput: '',
+        
+        // Generic confirm dialog (replaces window.confirm)
+        showConfirmModal: false,
+        confirmModalTitle: '',
+        confirmModalMessage: '',
+        confirmModalDanger: true,
+        confirmModalConfirmLabel: '',
+        confirmModalCancelLabel: '',
+        _confirmModalResolve: null,
+        
+        // Share state
+        showShareModal: false,
+        shareInfo: null,
+        shareLoading: false,
+        showShareQR: false,
+        shareLinkCopied: false,
+        shareUseRandomLink: true,   // Off hands the link name to the user
+        shareSlug: '',              // Just the last URL segment, without /share/
+        shareSlugState: '',         // '' while unknown, 'ok', or a rejection reason code
+        _shareSlugCheckTid: null,
+        _shareResetTid: null,
+        _sharedNotePaths: new Set(),  // O(1) lookup for shared note indicators
+        _sharedNotePathsList: [], // sorted paths, mirrors Set for reactive sidebar panel
+        
+        // Quick Switcher state (Ctrl+Alt+P)
+        showQuickSwitcher: false,
+        quickSwitcherQuery: '',
+        quickSwitcherIndex: 0,
+        quickSwitcherResults: [],
+        
+        // Non-blocking notifications (replaces window.alert)
+        toasts: [],
+        _toastIdSeq: 0,
+        
+        // Homepage state
+        selectedHomepageFolder: '',
+        _homepageCache: {
+            folderPath: null,
+            notes: null,
+            folders: null,
+            breadcrumb: null
+        },
+        
+        // Homepage constants
+        HOMEPAGE_MAX_NOTES: 50,
+        
+        // Computed-like helpers for homepage (cached for performance)
+        homepageNotes() {
+            // Return cached result if folder hasn't changed
+            if (this._homepageCache.folderPath === this.selectedHomepageFolder && this._homepageCache.notes) {
+                return this._homepageCache.notes;
+            }
+            
+            if (!this.folderTree || typeof this.folderTree !== 'object') {
+                return [];
+            }
+            
+            const folderNode = this.getFolderNode(this.selectedHomepageFolder || '');
+            const result = (folderNode && Array.isArray(folderNode.notes)) ? folderNode.notes : [];
+            
+            // Cache the result
+            this._homepageCache.notes = result;
+            this._homepageCache.folderPath = this.selectedHomepageFolder;
+            
+            return result;
+        },
+        
+        homepageFolders() {
+            // Return cached result if folder hasn't changed
+            if (this._homepageCache.folderPath === this.selectedHomepageFolder && this._homepageCache.folders) {
+                return this._homepageCache.folders;
+            }
+            
+            if (!this.folderTree || typeof this.folderTree !== 'object') {
+                return [];
+            }
+            
+            // Get child folders
+            let childFolders = [];
+            if (!this.selectedHomepageFolder) {
+                // Root level: all top-level folders
+                childFolders = Object.entries(this.folderTree)
+                    .filter(([key]) => key !== '__root__')
+                    .map(([, folder]) => folder);
+            } else {
+                // Inside a folder: get its children
+                const parentFolder = this.getFolderNode(this.selectedHomepageFolder);
+                if (parentFolder && parentFolder.children) {
+                    childFolders = Object.values(parentFolder.children);
+                }
+            }
+            
+            // Map to simplified structure (note count already cached in folder node)
+            const result = childFolders
+                .map(folder => ({
+                    name: folder.name,
+                    path: folder.path,
+                    noteCount: folder.noteCount || 0  // Use pre-calculated count
+                }))
+                .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+            
+            // Cache the result
+            this._homepageCache.folders = result;
+            this._homepageCache.folderPath = this.selectedHomepageFolder;
+            
+            return result;
+        },
+        
+        homepageBreadcrumb() {
+            // Return cached result if folder hasn't changed
+            if (this._homepageCache.folderPath === this.selectedHomepageFolder && this._homepageCache.breadcrumb) {
+                return this._homepageCache.breadcrumb;
+            }
+            
+            const breadcrumb = [{ name: this.t('homepage.title'), path: '' }];
+            
+            if (this.selectedHomepageFolder) {
+                const parts = this.selectedHomepageFolder.split('/').filter(Boolean);
+                let currentPath = '';
+                
+                parts.forEach(part => {
+                    currentPath = currentPath ? `${currentPath}/${part}` : part;
+                    breadcrumb.push({ name: part, path: currentPath });
+                });
+            }
+            
+            // Cache the result
+            this._homepageCache.breadcrumb = breadcrumb;
+            this._homepageCache.folderPath = this.selectedHomepageFolder;
+            
+            return breadcrumb;
+        },
+        
+        // Helper: Format file size nicely
+        formatSize(bytes) {
+            if (!bytes) return '0 B';
+            const k = 1024;
+            const sizes = ['B', 'KB', 'MB', 'GB'];
+            const i = Math.floor(Math.log(bytes) / Math.log(k));
+            return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+        },
+        
+        // Helper: Format date using current locale
+        formatDate(dateStr) {
+            if (!dateStr) return '';
+            const date = new Date(dateStr);
+            if (isNaN(date.getTime())) return '';
+            return date.toLocaleDateString(this.currentLocale, { 
+                year: 'numeric', 
+                month: 'short', 
+                day: 'numeric' 
+            });
+        },
+        
+        getFolderNode(folderPath = '') {
+            if (!this.folderTree || typeof this.folderTree !== 'object') {
+                return null;
+            }
+            
+            if (!folderPath) {
+                return this.folderTree['__root__'] || { name: '', path: '', children: {}, notes: [], noteCount: 0 };
+            }
+            
+            const parts = folderPath.split('/').filter(Boolean);
+            let currentLevel = this.folderTree;
+            let node = null;
+            
+            for (const part of parts) {
+                if (!currentLevel[part]) {
+                    return null;
+                }
+                node = currentLevel[part];
+                currentLevel = node.children || {};
+            }
+            
+            return node;
+        },
+        
+        // Check if app is empty (no notes and no folders)
+        get isAppEmpty() {
+            const notesArray = Array.isArray(this.notes) ? this.notes : [];
+            const foldersArray = Array.isArray(this.allFolders) ? this.allFolders : [];
+            return notesArray.length === 0 && foldersArray.length === 0;
+        }, 
+        
+        // Mermaid state cache
+        lastMermaidTheme: null,
+        
+        // Media viewer state
+        currentMedia: '',  // Path to current media file (kept as 'currentMedia' for compatibility)
+        currentMediaType: 'image',  // 'image', 'audio', 'video', 'document', 'drawing'
+        
+        // Drawing canvas (drawing-*.png only) — ops are session-only until Save flattens to PNG.
+        // Coordinates in drawingOps[] are stored in DOCUMENT space (drawingDocW × drawingDocH),
+        // not display CSS pixels, so resizing the editor pane never moves strokes and exported
+        // PNGs are byte-deterministic regardless of screen size or device pixel ratio.
+        drawingTool: 'freehand',
+        drawingColor: '#1a1a1a',
+        drawingLineWidth: 4,
+        drawingOps: [],
+        /**
+         * Intrinsic drawing dimensions (document px). Overwritten per-drawing by
+         * createNewDrawing() or initDrawingViewer(); edit CONFIG to change the default.
+         */
+        drawingDocW: CONFIG.DRAWING_DEFAULT_DOC_W,
+        drawingDocH: CONFIG.DRAWING_DEFAULT_DOC_H,
+        drawingRedoStack: [],
+        drawingDraft: null,
+        drawingIsPointerDown: false,
+        // Text tool — pending input state. The HTML overlay <input> binds to drawingTextValue
+        // while drawingTextActive is true; on commit a 'text' op is pushed to drawingOps.
+        drawingTextActive: false,
+        drawingTextDocX: 0,         // commit position in DOC space
+        drawingTextDocY: 0,
+        drawingTextCssX: 0,         // overlay <input> position in CSS pixels (canvas-relative)
+        drawingTextCssY: 0,
+        drawingTextValue: '',
+        drawingTextDocFontSize: 24, // font size in DOC pixels (auto-scales to display)
+        /** True after the PNG from disk has been decoded into _drawingBaseImage; false after Clear. */
+        drawingHasRasterFromFile: false,
+        /** Prevents overlapping drawingSave() runs (Ctrl+S + autosave + fast retries). */
+        _drawingSaveInFlight: false,
+        /** If true, run drawingSave again after the current one finishes (coalesce). */
+        _drawingSaveQueued: false,
+        _drawingAutosaveTimeout: null,
+        
+        // DOM element cache (to avoid repeated querySelector calls)
+        _domCache: {
+            editor: null,
+            previewContainer: null,
+            previewContent: null
+        },
+        
+        // Initialize app
+        async init() {
+            // Prevent double initialization (Alpine.js may call x-init twice in some cases)
+            if (window.__noteapp_initialized) return;
+            window.__noteapp_initialized = true;
+            
+            // Store global reference for native event handlers in x-html content
+            window.$root = this;
+            document.documentElement.lang = this.currentLocale.split('-')[0];
+            window.addEventListener('storyide:language-ready', () => {
+                if (this.storyCurrentChapterId) this.refreshStorySemantics();
+            }, { once: true });
+            
+            // ESC key to cancel drag operations
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && this.storyContextOpen) {
+                    this.closeStoryContext();
+                    return;
+                }
+                if (e.key === 'Escape' && this.draggedItem) {
+                    this.cancelDrag();
+                }
+            });
+            
+            await this.loadConfig();
+            this.loadLocalSettings();
+            await this.loadStoryProjects();
+            if (this.storyProjectReady()) {
+                await this.loadStoryState();
+                await this.refreshProjectWorkspace({ preserveUrl: true });
+            } else {
+                this.clearProjectDocumentState();
+            }
+            await this.loadThemes();
+            await this.initTheme();
+            await this.loadAvailableLocales();
+            // Note: Translations are preloaded synchronously before Alpine init (see index.html)
+            // loadLocale() is only called when user changes language from settings
+            await this.checkStatsPlugin();
+            // Parse URL and load specific note if provided
+            this.loadItemFromURL();
+            
+            // Set initial homepage state ONLY if we're actually on the homepage
+            if (window.location.pathname === '/') {
+                window.history.replaceState({ homepageFolder: '' }, '', '/');
+                document.title = this.appName;
+            }
+            
+            // Listen for browser back/forward navigation
+            window.addEventListener('popstate', (e) => {
+                if (e.state && e.state.notePath) {
+                    // Navigating to a note
+                    const searchQuery = e.state.searchQuery || '';
+                    this.loadNote(e.state.notePath, false, searchQuery); // false = don't update history
+                    
+                    // Update search box and trigger search if needed
+                    if (searchQuery) {
+                        this.searchQuery = searchQuery;
+                        this.searchNotes();
+                    } else {
+                        this.searchQuery = '';
+                        this.searchResults = [];
+                        this.clearSearchHighlights();
+                    }
+                } else if (e.state && e.state.mediaPath) {
+                    // Navigating to a media file
+                    this.viewMedia(e.state.mediaPath, null, false);
+                } else {
+                    // Navigating back to homepage
+                    this.currentNote = '';
+                    this.noteContent = '';
+                    this.currentNoteName = '';
+                    this.outline = [];
+                    this.backlinks = [];
+                    this.shareInfo = null; // Reset share info
+                    document.title = this.appName;
+                    
+                    // Restore homepage folder state if it was saved
+                    if (e.state && e.state.homepageFolder !== undefined) {
+                        this.selectedHomepageFolder = e.state.homepageFolder || '';
+                    } else {
+                        // No folder state in history, go to root
+                        this.selectedHomepageFolder = '';
+                    }
+                    
+                    // Invalidate cache to force recalculation
+                    this._homepageCache = {
+                        folderPath: null,
+                        notes: null,
+                        folders: null,
+                        breadcrumb: null
+                    };
+                    
+                    // Clear search
+                    this.searchQuery = '';
+                    this.searchResults = [];
+                    this.clearSearchHighlights();
+                }
+            });
+            
+            // Cache DOM references after initial render
+            this.$nextTick(() => {
+                this.refreshDOMCache();
+            });
+            
+            // Setup mobile view mode handler
+            this.setupMobileViewMode();
+            
+            // Watch view mode changes and auto-save
+            this.$watch('viewMode', (newValue) => {
+                this.saveViewMode();
+                // Re-apply the saved scroll position to whichever pane just became visible.
+                // x-show toggles display:none/block; an overflow:auto element resets its
+                // scrollTop on that transition, so the previously-hidden pane lands at 0
+                // unless we explicitly restore. $nextTick waits for Alpine to flush the
+                // x-show change, the rAF then waits for layout so scrollHeight is valid.
+                this.$nextTick(() => {
+                    requestAnimationFrame(() => {
+                        this._restoreNoteScroll();
+                    });
+                });
+            });
+            
+            // Watch for changes in note content to re-apply search highlights
+            this.$watch('noteContent', () => {
+                if (this.currentSearchHighlight) {
+                    // Re-apply highlights after content changes (with small delay for render)
+                    this.$nextTick(() => {
+                        setTimeout(() => {
+                            // Don't focus editor during content changes (false)
+                            this.highlightSearchTerm(this.currentSearchHighlight, false);
+                        }, 50);
+                    });
+                }
+            });
+            
+            // Watch tags panel expanded state and save to localStorage
+            this.$watch('tagsExpanded', () => {
+                this.saveTagsExpanded();
+            });
+            
+            // Watch favorites expanded state and save to localStorage
+            this.$watch('favoritesExpanded', () => {
+                this.saveFavoritesExpanded();
+            });
+            
+            // Setup keyboard shortcuts (only once to prevent double triggers)
+            if (!window.__noteapp_shortcuts_initialized) {
+                window.__noteapp_shortcuts_initialized = true;
+                window.addEventListener('keydown', (e) => {
+                    // Use e.key (not e.code) for letter keys to support non-QWERTY keyboard layouts
+                    
+                    // Ctrl/Cmd + S to save (drawing saves PNG; notes save markdown)
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                        if (this.currentMedia && this.currentMediaType === 'drawing') {
+                            e.preventDefault();
+                            this.drawingSave();
+                        } else {
+                            e.preventDefault();
+                            this.saveNote();
+                        }
+                    }
+                    
+                    // Ctrl/Cmd + Alt + P for Quick Switcher
+                    if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'p') {
+                        e.preventDefault();
+                        this.openQuickSwitcher();
+                        return;
+                    }
+                    
+                    // Ctrl/Cmd + Alt/Option + N for new note
+                    if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'n') {
+                        e.preventDefault();
+                        this.createNote();
+                    }
+                    
+                    // Ctrl/Cmd + Alt/Option + F for new folder
+                    if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'f') {
+                        e.preventDefault();
+                        this.createFolder();
+                    }
+                    
+                    // Ctrl/Cmd + Z for undo (drawing vs note editor)
+                    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+                        if (this.currentMedia && this.currentMediaType === 'drawing') {
+                            e.preventDefault();
+                            this.drawingUndo();
+                        } else {
+                            e.preventDefault();
+                            this.undo();
+                        }
+                    }
+                    
+                    // Ctrl/Cmd + Y OR Ctrl/Cmd+Shift+Z for redo
+                    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+                        if (this.currentMedia && this.currentMediaType === 'drawing') {
+                            e.preventDefault();
+                            this.drawingRedo();
+                        } else {
+                            e.preventDefault();
+                            this.redo();
+                        }
+                    }
+                    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z') {
+                        if (this.currentMedia && this.currentMediaType === 'drawing') {
+                            e.preventDefault();
+                            this.drawingRedo();
+                        } else {
+                            e.preventDefault();
+                            this.redo();
+                        }
+                    }
+                    
+                    // F3 for next search match
+                    if (e.code === 'F3' && !e.shiftKey) {
+                        e.preventDefault();
+                        this.nextMatch();
+                    }
+                    
+                    // Shift + F3 for previous search match
+                    if (e.code === 'F3' && e.shiftKey) {
+                        e.preventDefault();
+                        this.previousMatch();
+                    }
+                    
+                    // Ctrl/Cmd + Alt/Option + Z to toggle Zen mode.
+                    // Global (fires regardless of focus) so users can enter/exit Zen without
+                    // first clicking into the editor. Requires an open note; noop otherwise.
+                    if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'z') {
+                        if (this.currentNote) {
+                            e.preventDefault();
+                            this.toggleZenMode();
+                        }
+                    }
+                    
+                    // View-mode shortcuts (global — fire regardless of focus):
+                    //   Ctrl/Cmd + Alt/Option + 1  → Edit
+                    //   Ctrl/Cmd + Alt/Option + 2  → Split  (falls back to Edit on mobile)
+                    //   Ctrl/Cmd + Alt/Option + 3  → Preview
+                    //   Ctrl/Cmd + Alt/Option + V  → Cycle Edit → Split → Preview → Edit
+                    // Skipped when no note is open, in Zen mode (edit-only), or while the graph
+                    // overlay is showing. Uses e.code for digits so the physical top-row keys
+                    // fire on AZERTY/QWERTZ layouts (where 1/2/3 need Shift) and to bypass
+                    // Mac's Option+digit dead-key composer (Option+1 = ¡, etc.).
+                    if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey
+                        && this.currentNote && !this.zenMode && !this.showGraph) {
+                        const isMobile = window.innerWidth <= 768;
+                        let targetMode = null;
+                        if (e.code === 'Digit1') {
+                            targetMode = 'edit';
+                        } else if (e.code === 'Digit2') {
+                            targetMode = isMobile ? 'edit' : 'split';
+                        } else if (e.code === 'Digit3') {
+                            targetMode = 'preview';
+                        } else if (e.key.toLowerCase() === 'v') {
+                            if (isMobile) {
+                                targetMode = this.viewMode === 'edit' ? 'preview' : 'edit';
+                            } else {
+                                const order = ['edit', 'split', 'preview'];
+                                const currentIdx = order.indexOf(this.viewMode);
+                                targetMode = order[(currentIdx + 1) % order.length];
+                            }
+                        }
+                        if (targetMode !== null) {
+                            e.preventDefault();
+                            this.viewMode = targetMode;
+                        }
+                    }
+                    
+                    // Only apply markdown shortcuts when editor is focused and a note is open
+                    const isEditorFocused = document.activeElement?.id === 'note-editor';
+                    if (isEditorFocused && this.currentNote) {
+                        // Ctrl/Cmd + B for bold
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') {
+                            e.preventDefault();
+                            this.wrapSelection('**', '**', 'bold text');
+                        }
+                        
+                        // Ctrl/Cmd + I for italic
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+                            e.preventDefault();
+                            this.wrapSelection('*', '*', 'italic text');
+                        }
+                        
+                        // Ctrl/Cmd + K for link
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+                            e.preventDefault();
+                            this.insertLink();
+                        }
+                        
+                        // Ctrl/Cmd + Alt/Option + T for table
+                        if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 't') {
+                            e.preventDefault();
+                            this.insertTable();
+                        }
+                    }
+                    
+                    // Escape to exit Zen mode (works anywhere)
+                    if (e.key === 'Escape' && this.zenMode) {
+                        e.preventDefault();
+                        this.toggleZenMode();
+                    }
+                });
+            }
+            
+            // Note: setupScrollSync() is called when a note is loaded (see loadNote())
+            
+            // Listen for system theme changes
+            if (window.matchMedia) {
+                window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
+                    if (this.currentTheme === 'system') {
+                        this.applyTheme('system');
+                    }
+                });
+            }
+            
+            // Listen for fullscreen changes (to sync zen mode state)
+            document.addEventListener('fullscreenchange', () => {
+                if (!document.fullscreenElement && this.zenMode) {
+                    // User exited fullscreen manually, exit zen mode too
+                    this.zenMode = false;
+                    this.viewMode = this.previousViewMode;
+                }
+            });
+            
+            // Toasts from ErrorHandler and code paths without Alpine `this`
+            if (!window.__noteapp_toast_listener) {
+                window.__noteapp_toast_listener = true;
+                window.addEventListener('storyide:toast', (e) => {
+                    const d = e.detail || {};
+                    if (typeof d.message !== 'string' || !d.message) return;
+                    this.toast(d.message, {
+                        type: d.type || 'error',
+                        durationMs: d.durationMs
+                    });
+                });
+            }
+        },
+        
+        // Load app configuration
+        async loadConfig() {
+            this.settingsBackendState = 'loading';
+            this.settingsBackendError = '';
+            try {
+                const response = await fetch('/api/config');
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                const config = await response.json();
+                this.backendConfig = config;
+                this.backendConfigError = '';
+                this.appName = config.name;
+                this.appVersion = config.version || '0.0.0';
+                this.authEnabled = config.authentication?.enabled || false;
+                this.demoMode = config.demoMode || false;
+                this.alreadyDonated = config.alreadyDonated || false;
+                // Server already clamps autosaveDelayMs to a sane range; we just sanity-check the type.
+                if (Number.isFinite(config.autosaveDelayMs) && config.autosaveDelayMs > 0) {
+                    this.autosaveDelayMs = config.autosaveDelayMs;
+                }
+                if (typeof config.defaultTheme === 'string' && config.defaultTheme) {
+                    this.defaultTheme = config.defaultTheme;
+                }
+                if (Number.isFinite(config.uploadMaxNoteMb) && config.uploadMaxNoteMb > 0) {
+                    this.uploadMaxNoteMb = config.uploadMaxNoteMb;
+                }
+                if (typeof config.sharePublicOrigin === 'string' && config.sharePublicOrigin) {
+                    this.sharePublicOrigin = config.sharePublicOrigin;
+                }
+                this.storyDefaultProjectId = config.story?.projectId || 'default';
+                this.settingsBackendState = 'ready';
+                return true;
+            } catch (error) {
+                this.backendConfig = null;
+                this.backendConfigError = error.message || 'config unavailable';
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendConfigError;
+                console.error('Failed to load config:', error);
+                return false;
+            }
+        },
 
-function renderCards(cards) {
-  const area = $("#cards-area");
-  area.innerHTML = "";
-  for (const c of cards) {
-    const div = document.createElement("div");
-    div.className = "card" + (c.unverified ? " unverified" : "");
-    div.innerHTML =
-      `<div class="card-head"><b>${escapeHTML(c.title)}</b>` +
-      `<span class="card-axis">${escapeHTML(c.variation_axis)}${c.demo ? " · 演示" : ""}${c.unverified ? " · 未通过校验" : ""}</span></div>` +
-      `<div class="card-plot">${escapeHTML(c.plot)}</div>` +
-      (c.consequences.length ? `<div class="card-meta"><b>后果</b> ${escapeHTML(c.consequences.join("、"))}</div>` : "") +
-      (c.risks.length ? `<div class="card-meta"><b>风险</b> ${escapeHTML(c.risks.join("、"))}</div>` : "") +
-      `<div class="card-actions"></div><div class="card-status">状态: ${escapeHTML(c.status)}</div>`;
-    const actions = div.querySelector(".card-actions");
-    if (c.status === "candidate") {
-      for (const [action, label] of Object.entries(ACTION_LABELS)) {
-        const btn = document.createElement("button");
-        btn.textContent = label;
-        btn.onclick = async () => {
-          const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
-          await post("/api/cards/action", {
-            card_id: c.id,
-            action,
-            chapter_revision_id: chapter.current_revision_id || chapter.revision,
-            body: c.body || c.plot || "",
-          });
-          div.querySelector(".card-status").textContent = `状态: ${action}`;
-          actions.remove();
-          setStatus(`卡片 ${c.id} → ${action} (正典未改动)`);
-        };
-        actions.appendChild(btn);
-      }
-      const draftBtn = document.createElement("button");
-      draftBtn.textContent = "生成草稿";
-      draftBtn.onclick = async () => {
-        const out = await post("/api/draft", { card_id: c.id });
-        editorAdapter?.appendText(out.draft);
-        if (out.status === "provider_unavailable") {
-          setStatus("Model provider is not configured; draft generation is unavailable.");
-          return;
+        async retrySettingsBackend() {
+            this.settingsBackendState = 'loading';
+            this.settingsBackendError = '';
+            const [configReady, pluginsReady] = await Promise.all([
+                this.loadConfig(),
+                this.checkStatsPlugin()
+            ]);
+            await Promise.all([this.loadThemes(), this.loadAvailableLocales()]);
+            if (configReady && pluginsReady) {
+                this.settingsBackendState = 'ready';
+                this.settingsBackendError = '';
+            } else {
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendConfigError
+                    || this.backendPluginsError
+                    || this.t('settings.backend_unavailable');
+            }
+        },
+
+        settingsBackendValue(value, suffix = '') {
+            if (value === undefined || value === null || value === '' || !this.backendConfig) {
+                return this.t('settings.status_unknown');
+            }
+            return `${value}${suffix}`;
+        },
+
+        settingsBackendBoolean(value) {
+            if (typeof value !== 'boolean' || !this.backendConfig) {
+                return this.t('settings.status_unknown');
+            }
+            return value ? this.t('settings.status_enabled') : this.t('settings.status_disabled');
+        },
+
+        settingsPluginSummary() {
+            if (!this.backendConfig || this.backendPluginsError) return this.t('settings.status_unknown');
+            const enabled = this.backendPlugins.filter(plugin => plugin.enabled).length;
+            return this.t('settings.plugins_summary', { enabled, total: this.backendPlugins.length });
+        },
+
+        // ==================== STORY CONTEXT ====================
+
+        storyLabel(key, params = {}) {
+            return this.t(`story.${key}`, params);
+        },
+
+        storyProjectReady() {
+            return Boolean(
+                this.storyProjectId
+                && this.storyProject
+                && this.storyProject.id === this.storyProjectId
+                && this.storyProjects.some(project => project.id === this.storyProjectId)
+            );
+        },
+
+        resetStoryProjectState() {
+            this.clearProjectDocumentState();
+            this.storyProjectId = '';
+            this.storyProject = { id: '', name: '', description: '' };
+            this.storyProjectDraft = { name: '', description: '' };
+            this.storyProjectClaimId = '';
+            this.storyCurrentChapterId = '';
+            this.storySelectedEntityId = '';
+            this.storyChapters = [];
+            this.storyEntities = [];
+            this.storyRelationships = [];
+            this.storyRelationTypes = [];
+            this.storyProposals = [];
+            this.storyDiagnostics = [];
+            this.storyCommits = [];
+            this.storyCommitDiff = null;
+            this.storySemanticAnalysis = null;
+            this.storySemanticError = '';
+            this.storySemanticFoundReferences = [];
+            this.storyModelTestResult = null;
+            this.storyRagQuery = '';
+            this.storyRagResults = [];
+            this.storyRagStatus = '';
+            this.storyJobs = [];
+            this.storySelectedJobId = '';
+            this.storySelectedJob = null;
+            this.storyJobEvents = [];
+            this.storyAudits = [];
+            this.storyActiveAudit = null;
+            this.storyReviewCommitResult = null;
+            this.storyBackupResult = null;
+            this.storyRestoreResult = null;
+            this.storyFacts = [];
+            this.storyThreads = [];
+            this.storyGraph = { nodes: [], edges: [] };
+            this.storySearchResults = [];
+        },
+
+        /**
+         * Clear every document-shaped value before a project is changed or
+         * when the catalog has no project. This is deliberately separate from
+         * resetStoryProjectState(): the story rail and the document workspace
+         * are different surfaces, but they share the same project boundary.
+         */
+        clearProjectDocumentState({ preserveUrl = false } = {}) {
+            this.notes = [];
+            this.buildNoteLookupMaps();
+            this.allFolders = [];
+            this.folderTree = [];
+            this.expandedFolders = new Set();
+            this.allTags = {};
+            this.selectedTags = [];
+            this.availableTemplates = [];
+            this.selectedTemplate = '';
+            this._sharedNotePaths = new Set();
+            this._sharedNotePathsList = [];
+            this.noteStats = null;
+            this.statsExpanded = false;
+            this.showGraph = false;
+            this.graphData = null;
+            this.showTemplateModal = false;
+            this.showCreateNameModal = false;
+            this.createNameModalInput = '';
+            this.showRenameFolderModal = false;
+            this.renameFolderPath = '';
+            this.renameFolderOldName = '';
+            this.renameFolderInput = '';
+            this.confirmModalCancel();
+            this.closeShareModal();
+            this.searchQuery = '';
+            this.searchResults = [];
+            this.backlinks = [];
+            this.outline = [];
+            this.selectedHomepageFolder = '';
+            this._homepageCache = { folderPath: null, notes: null, folders: null, breadcrumb: null };
+            this.noteScrollPositions = {};
+            this.projectWorkspaceError = '';
+            this.notesLoading = false;
+            this.notesLoadingShowOverlay = false;
+            this.clearCurrentDocumentForStoryProject({ updateUrl: !preserveUrl });
+        },
+
+        clearCurrentDocumentForStoryProject({ updateUrl = true } = {}) {
+            if (this.currentMediaType === 'drawing' && this._drawingCancelAutosave) {
+                this._drawingCancelAutosave();
+            }
+            this.currentNote = '';
+            this.currentNoteName = '';
+            this.noteContent = '';
+            this.closeMediaViewer();
+            this.storyCurrentChapterId = '';
+            this.storySemanticAnalysis = null;
+            this.noteMetadata = null;
+            this._lastFrontmatter = null;
+            this.outline = [];
+            this.backlinks = [];
+            this.undoHistory = [];
+            this.redoHistory = [];
+            this.hasPendingHistoryChanges = false;
+            if (updateUrl && window.location.pathname !== '/') {
+                window.history.replaceState({ homepageFolder: '' }, '', '/');
+            }
+            document.title = this.appName;
+        },
+
+        storyKindLabel(kind) {
+            const value = this.storyLabel(`kind_${kind}`);
+            return value === `story.kind_${kind}` ? kind : value;
+        },
+
+        storyStatusLabel(status) {
+            const value = this.storyLabel(`status_${status}`);
+            return value === `story.status_${status}` ? status : value;
+        },
+
+        storyModelStatusLabel(status) {
+            const key = `model_status_${String(status || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyModelProviderLabel(provider) {
+            const key = `provider_${String(provider || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagModeLabel(mode) {
+            const key = `rag_mode_${String(mode || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagScopeLabel(scope) {
+            const key = `rag_scope_${String(scope || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRagStatusLabel(status) {
+            const key = `rag_status_${String(status || 'unknown').replaceAll('-', '_')}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? this.t('settings.status_unknown') : value;
+        },
+
+        storyRelationStatusLabel(status) {
+            const value = this.storyLabel(`relation_status_${status}`);
+            return value === `story.relation_status_${status}` ? status : value;
+        },
+
+        storyVisibilityLabel(visibility) {
+            const value = this.storyLabel(`visibility_${String(visibility).replace('-', '_')}`);
+            return value === `story.visibility_${String(visibility).replace('-', '_')}` ? visibility : value;
+        },
+
+        storySourceLabel(source) {
+            const value = this.storyLabel(`source_${String(source).replaceAll('-', '_')}`);
+            return value === `story.source_${String(source).replaceAll('-', '_')}` ? source : value;
+        },
+
+        storyConfidenceLabel(confidence) {
+            const value = this.storyLabel(`confidence_${confidence}`);
+            return value === `story.confidence_${confidence}` ? confidence : value;
+        },
+
+        storyRelationTypeLabel(relationTypeId) {
+            const value = this.storyLabel(`relation_${relationTypeId}`);
+            if (value !== `story.relation_${relationTypeId}`) return value;
+            return this.storyRelationTypes.find(item => item.id === relationTypeId)?.label || relationTypeId;
+        },
+
+        storyDiagnosticLabel(code) {
+            const value = this.storyLabel(`diagnostic_${code}`);
+            return value === `story.diagnostic_${code}` ? code : value;
+        },
+
+        storyDiagnosticSeverityLabel(severity) {
+            const key = `story.severity_${severity}`;
+            const value = this.t(key);
+            return value === key ? severity : value;
+        },
+
+        storyDiagnosticMessage(diagnostic) {
+            if (!diagnostic) return '';
+            const key = `story.diagnostic_${diagnostic.code}_message`;
+            const value = this.t(key);
+            return value === key ? (diagnostic.message || '') : value;
+        },
+
+        storyRelationshipMeta(relationship) {
+            if (!relationship) return '';
+            return [
+                this.storyRelationStatusLabel(relationship.status),
+                this.storyVisibilityLabel(relationship.visibility),
+                this.storyConfidenceLabel(relationship.confidence),
+                relationship.revision_id
+            ].filter(Boolean).join(' · ');
+        },
+
+        storyRelationshipTimeline(relationship) {
+            if (!relationship) return '';
+            return [
+                this.storyRelationStatusLabel(relationship.status),
+                relationship.valid_from && `${this.storyLabel('valid_from')}: ${relationship.valid_from}`,
+                relationship.valid_to && `${this.storyLabel('valid_to')}: ${relationship.valid_to}`
+            ].filter(Boolean).join(' · ');
+        },
+
+        storyRelationshipSourceMeta(relationship) {
+            if (!relationship) return '';
+            return [
+                this.storySourceLabel(relationship.source),
+                this.storyConfidenceLabel(relationship.confidence),
+                relationship.revision_id
+            ].filter(Boolean).join(' · ');
+        },
+
+        async storyRequest(path, options = {}) {
+            const [resource, query = ''] = path.split('?');
+            const projectScoped = !resource.startsWith('projects');
+            if (projectScoped && !this.storyProjectId) {
+                throw new Error(this.storyLabel('project_required'));
+            }
+            const projectQuery = projectScoped && this.storyProjectId
+                ? `${query ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`
+                : '';
+            const response = await fetch(`/api/story/${path}${projectQuery}`, {
+                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                ...options
+            });
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch (_) {
+                payload = null;
+            }
+            if (!response.ok) {
+                throw new Error(payload?.detail || `Story request failed (${response.status})`);
+            }
+            return payload;
+        },
+
+        async globalStoryRequest(path, options = {}) {
+            const response = await fetch(`/api/story/${path}`, {
+                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                ...options
+            });
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch (_) {
+                payload = null;
+            }
+            if (!response.ok) {
+                throw new Error(payload?.detail || `Story request failed (${response.status})`);
+            }
+            return payload;
+        },
+
+        projectApiUrl(path, projectId = this.storyProjectId) {
+            if (!projectId) throw new Error(this.storyLabel('project_required'));
+            if (/(?:^|[?&])project_id=/.test(path)) return path;
+            return `${path}${path.includes('?') ? '&' : '?'}project_id=${encodeURIComponent(projectId)}`;
+        },
+
+        projectSessionIsActive(projectId, requestSeq = null) {
+            return this.storyProjectReady()
+                && this.storyProjectId === projectId
+                && (requestSeq === null || requestSeq === this._projectWorkspaceRequestSeq);
+        },
+
+        /**
+         * Load all document resources for one project. Every request captures
+         * the project id so a late response from a previous project cannot
+         * repopulate the current workspace.
+         */
+        async refreshProjectWorkspace({ preserveUrl = false } = {}) {
+            const projectId = this.storyProjectId;
+            const requestSeq = ++this._projectWorkspaceRequestSeq;
+            this.projectWorkspaceError = '';
+
+            if (!this.storyProjectReady()) {
+                this.clearProjectDocumentState({ preserveUrl });
+                this.projectWorkspaceLoading = false;
+                return false;
+            }
+
+            this.projectWorkspaceLoading = true;
+            this.clearProjectDocumentState({ preserveUrl });
+            try {
+                const [notesLoaded, templatesLoaded, sharedLoaded] = await Promise.all([
+                    this.loadNotes({ silent: true, projectId, requestSeq }),
+                    this.loadTemplates({ projectId, requestSeq }),
+                    this.loadSharedNotePaths({ projectId, requestSeq })
+                ]);
+                await this.checkStatsPlugin();
+                if (!this.projectSessionIsActive(projectId, requestSeq)) return false;
+                if (![notesLoaded, templatesLoaded, sharedLoaded].every(Boolean)) {
+                    this.projectWorkspaceError = this.t('settings.workspace_load_error');
+                    return false;
+                }
+                return true;
+            } catch (error) {
+                if (this.projectSessionIsActive(projectId, requestSeq)) {
+                    this.projectWorkspaceError = error.message || this.t('settings.workspace_load_error');
+                }
+                return false;
+            } finally {
+                if (requestSeq === this._projectWorkspaceRequestSeq) {
+                    this.projectWorkspaceLoading = false;
+                }
+            }
+        },
+
+        async loadStoryProjects() {
+            try {
+                const result = await this.storyRequest('projects');
+                this.storyProjects = result?.projects || [];
+                this.storyUnclaimedProjects = result?.unclaimed_projects || [];
+                const storedProjectId = localStorage.getItem('storyProjectId') || '';
+                const preferredProjectId = storedProjectId || this.storyDefaultProjectId || '';
+                const selected = this.storyProjects.find(project => project.id === preferredProjectId)
+                    || this.storyProjects[0]
+                    || null;
+                if (!selected) {
+                    this.resetStoryProjectState();
+                    localStorage.removeItem('storyProjectId');
+                    return;
+                }
+                this.storyProjectId = selected.id;
+                this.storyProject = selected;
+                this.storyProjectDraft = {
+                    name: selected.name || '',
+                    description: selected.description || ''
+                };
+                localStorage.setItem('storyProjectId', selected.id);
+            } catch (error) {
+                this.resetStoryProjectState();
+                this.storyError = error.message || this.storyLabel('error_load_projects');
+                console.error('Failed to load story projects:', error);
+            }
+        },
+
+        async loadStoryState(notify = false) {
+            if (!this.storyProjectReady()) {
+                this.resetStoryProjectState();
+                return;
+            }
+            this.storyLoading = true;
+            this.storyError = '';
+            try {
+            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits] = await Promise.all([
+                this.storyRequest('project'),
+                this.storyRequest('chapters'),
+                this.storyRequest('entities'),
+                this.storyRequest('relation-types'),
+                this.storyRequest('relationships'),
+                this.storyRequest('proposals?status=pending'),
+                this.storyRequest('diagnostics'),
+                this.storyRequest('commits')
+            ]);
+                this.storyProject = project;
+                this.storyProjectDraft = {
+                    name: project?.name || '',
+                    description: project?.description || ''
+                };
+                this.storyChapters = chapters?.chapters || [];
+                this.storyEntities = entities?.entities || [];
+                this.storyRelationTypes = relationTypes?.relation_types || [];
+            this.storyRelationships = relationships?.relationships || [];
+            this.storyProposals = proposals?.proposals || [];
+            this.storyDiagnostics = diagnostics?.diagnostics || [];
+            this.storyCommits = commits?.commits || [];
+            this.storyCommitDiff = null;
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_context');
+                if (notify) this.toast(this.storyError, { type: 'error' });
+                console.error('Failed to load story context:', error);
+            } finally {
+                this.storyLoading = false;
+            }
+        },
+
+        async openStoryProject(projectId) {
+            if (!projectId) return;
+            const selected = this.storyProjects.find(project => project.id === projectId);
+            if (!selected) {
+                this.storyError = this.storyLabel('error_load_projects');
+                return;
+            }
+            if (projectId === this.storyProjectId && this.storyProjectReady()) {
+                if (this.pendingProjectAction) await this.resumePendingProjectAction();
+                return;
+            }
+            const pendingAction = this.storyPendingCreateAction;
+            const pendingProjectAction = this.pendingProjectAction;
+            this.storyProjectId = projectId;
+            localStorage.setItem('storyProjectId', projectId);
+            this.storyProject = selected;
+            this.storySelectedEntityId = '';
+            this.storyCurrentChapterId = '';
+            this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
+            this.storySemanticAnalysis = null;
+            this.storySemanticError = '';
+            this.storySemanticFoundReferences = [];
+            this.storyModelTestResult = null;
+            this.storyRagResults = [];
+            this.storyJobs = [];
+            this.storySelectedJobId = '';
+            this.storySelectedJob = null;
+            this.storyJobEvents = [];
+            this.storyAudits = [];
+            this.storyActiveAudit = null;
+            this.storyReviewCommitResult = null;
+            this.storyBackupResult = null;
+            this.storyRestoreResult = null;
+            this.storyFacts = [];
+            this.storyThreads = [];
+            this.storyGraph = { nodes: [], edges: [] };
+            this.storySearchResults = [];
+            this.cancelEditingStoryRelationship();
+            this.clearProjectDocumentState();
+            await this.loadStoryState(true);
+            await this.refreshProjectWorkspace();
+            this.storyWorkspaceView = 'overview';
+            this.storyPendingCreateAction = '';
+            if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+            if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
+        },
+
+        async createStoryProject() {
+            if (this.storyProjectClaimId) {
+                return this.claimStoryProject();
+            }
+            const draft = this.storyNewProjectDraft;
+            if (!draft.project_id.trim() || !draft.name.trim()) {
+                this.storyError = this.storyLabel('required_project_id_name');
+                return;
+            }
+            try {
+                const pendingAction = this.storyPendingCreateAction;
+                const pendingProjectAction = this.pendingProjectAction;
+                const project = await this.storyRequest('projects', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        project_id: draft.project_id.trim(),
+                        name: draft.name.trim(),
+                        description: draft.description.trim()
+                    })
+                });
+                this.storyProjects = [...this.storyProjects, project]
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+                this.storyProjectId = project.id;
+                this.storyProject = project;
+                localStorage.setItem('storyProjectId', project.id);
+                this.clearProjectDocumentState();
+                await this.loadStoryState();
+                await this.refreshProjectWorkspace();
+                this.storyWorkspaceView = 'overview';
+                this.storyPendingCreateAction = '';
+                this.pendingProjectAction = '';
+                this.storyError = '';
+                this.toast(this.storyLabel('project_created'), { type: 'success' });
+                if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+                if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_project');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        toggleStoryContext() {
+            this.storyContextOpen = !this.storyContextOpen;
+            localStorage.setItem('storyContextOpen', String(this.storyContextOpen));
+            if (this.storyContextOpen && window.innerWidth <= 768 && this.mobileSidebarOpen) {
+                this.mobileSidebarOpen = false;
+            }
+        },
+
+        closeStoryContext() {
+            this.storyContextOpen = false;
+            localStorage.setItem('storyContextOpen', 'false');
+        },
+
+        openStoryProjectCreator(pendingAction = '') {
+            this.closeDropdown();
+            this.storyProjectClaimId = '';
+            this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+            if (!pendingAction) this.pendingProjectAction = '';
+            if (pendingAction === 'chapter') {
+                this.storyPendingCreateAction = pendingAction;
+            } else if (['note', 'folder', 'template', 'drawing'].includes(pendingAction)) {
+                this.pendingProjectAction = pendingAction;
+            }
+            this.storyWorkspaceView = 'project-setup';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+        },
+
+        openStoryProjectClaimCreator(projectId) {
+            const unclaimed = this.storyUnclaimedProjects.find(project => project.id === projectId);
+            if (!unclaimed) return;
+            this.closeDropdown();
+            this.storyProjectClaimId = projectId;
+            this.storyNewProjectDraft = { project_id: projectId, name: '', description: '' };
+            this.storyWorkspaceView = 'project-setup';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+        },
+
+        async claimStoryProject() {
+            const claimId = this.storyProjectClaimId;
+            const draft = this.storyNewProjectDraft;
+            if (!claimId || !draft.name.trim()) {
+                this.storyError = this.storyLabel('required_project_name');
+                return;
+            }
+            try {
+                const project = await this.storyRequest(`projects/${encodeURIComponent(claimId)}/claim`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        name: draft.name.trim(),
+                        description: draft.description.trim()
+                    })
+                });
+                this.storyProjects = [...this.storyProjects, project]
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                this.storyUnclaimedProjects = this.storyUnclaimedProjects
+                    .filter(item => item.id !== claimId);
+                this.storyProjectClaimId = '';
+                this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+                await this.openStoryProject(project.id);
+                this.toast(this.storyLabel('project_claimed'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_claim_project');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        requireProjectForDocumentAction(action = '') {
+            if (this.storyProjectReady()) return true;
+            if (action) this.pendingProjectAction = action;
+            this.openStoryProjectCreator();
+            this.toast(this.storyLabel('project_required'), { type: 'warning' });
+            return false;
+        },
+
+        async resumePendingProjectAction(action = this.pendingProjectAction) {
+            this.pendingProjectAction = '';
+            switch (action) {
+                case 'note':
+                    return this.createNote();
+                case 'folder':
+                    return this.createFolder();
+                case 'template':
+                    return this.openTemplateModal();
+                case 'drawing':
+                    return this.createNewDrawing();
+                default:
+                    return undefined;
+            }
+        },
+
+        focusStoryChapterCreator() {
+            this.storyWorkspaceView = 'overview';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+            this.$nextTick(() => {
+                const section = document.getElementById('story-chapters');
+                if (section) section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                const title = document.getElementById('story-chapter-title');
+                if (title) title.focus();
+            });
+        },
+
+        openStoryChapterCreator() {
+            this.closeDropdown();
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator('chapter');
+                return;
+            }
+            this.storyPendingCreateAction = '';
+            this.focusStoryChapterCreator();
+        },
+
+        storyTaskDockCount() {
+            const activeJobs = this.storyJobs.filter(job => ['queued', 'running', 'failed', 'outcome_unknown'].includes(job.status)).length;
+            return this.storyProposals.length + this.storyDiagnostics.length + activeJobs;
+        },
+
+        toggleStoryTaskDock() {
+            this.storyTaskDockOpen = !this.storyTaskDockOpen;
+            this.persistStoryTaskDock();
+        },
+
+        persistStoryTaskDock() {
+            localStorage.setItem('storyTaskDockOpen', String(this.storyTaskDockOpen));
+        },
+
+        openStoryWorkspace() {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.storyWorkspaceView = 'overview';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+        },
+
+        closeStoryWorkspace() {
+            this.storyWorkspaceOpen = false;
+            this.storyWorkspaceView = this.storyProjectReady() ? 'overview' : 'project-setup';
+            this.storyPendingCreateAction = '';
+            this.pendingProjectAction = '';
+            this.storyProjectClaimId = '';
+        },
+
+        async openStoryTools(view = 'ai') {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.storyToolView = view;
+            this.storyWorkspaceView = 'tools';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+            await this.loadStoryToolView(view);
+        },
+
+        async loadStoryToolView(view = this.storyToolView) {
+            if (!this.storyProjectReady()) return;
+            try {
+                if (view === 'ai') await this.loadStoryModelSettings();
+                if (view === 'rag') await this.loadStoryRagSettings();
+                if (view === 'jobs') await this.loadStoryJobs();
+                if (view === 'review') await this.loadStoryAudits();
+                if (view === 'data') await this.loadStoryData();
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_tools');
+            }
+        },
+
+        // Keep a single entry point for callers that want to open or refresh
+        // the independent Story tool surface without knowing its tab names.
+        async loadStoryTools(view = this.storyToolView) {
+            return this.loadStoryToolView(view);
+        },
+
+        async loadStoryModelSettings() {
+            const result = await this.globalStoryRequest('model-settings');
+            this.storyModelSettings = result || this.storyModelSettings;
+            this.storyModelDraft = {
+                provider: result?.provider || 'offline',
+                base_url: result?.base_url || '',
+                model: result?.model || '',
+                api_key: '',
+                clear_api_key: false,
+                timeout_seconds: result?.timeout_seconds || 30
+            };
+            return result;
+        },
+
+        async loadStoryRagSettings() {
+            const result = await this.globalStoryRequest('rag-settings');
+            this.storyRagSettings = result || this.storyRagSettings;
+            this.storyRagDraft = {
+                enabled: result?.enabled !== false,
+                max_results: Number(result?.max_results) || 20,
+                include_story_data: result?.include_story_data !== false
+            };
+            return result;
+        },
+
+        async loadSettingsPageConfiguration() {
+            const requestSeq = ++this.settingsGlobalConfigRequestSeq;
+            this.settingsGlobalConfigLoading = true;
+            this.settingsGlobalConfigError = '';
+            try {
+                const results = await Promise.allSettled([
+                    this.loadStoryModelSettings(),
+                    this.loadStoryRagSettings()
+                ]);
+                const failed = results.find(result => result.status === 'rejected');
+                if (failed) throw failed.reason || new Error(this.storyLabel('error_load_tools'));
+                return true;
+            } catch (error) {
+                if (requestSeq === this.settingsGlobalConfigRequestSeq) {
+                    this.settingsGlobalConfigError = error.message || this.storyLabel('error_load_tools');
+                }
+                return false;
+            } finally {
+                if (requestSeq === this.settingsGlobalConfigRequestSeq) {
+                    this.settingsGlobalConfigLoading = false;
+                }
+            }
+        },
+
+        async saveStoryRagSettings() {
+            if (this.storyRagBusy) return;
+            this.storyRagBusy = true;
+            try {
+                const draft = this.storyRagDraft;
+                const maxResults = Math.min(100, Math.max(1, Math.round(Number(draft.max_results) || 20)));
+                const result = await this.globalStoryRequest('rag-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                        enabled: Boolean(draft.enabled),
+                        max_results: maxResults,
+                        include_story_data: Boolean(draft.include_story_data)
+                    })
+                });
+                this.storyRagSettings = result;
+                this.storyRagDraft = {
+                    enabled: result?.enabled !== false,
+                    max_results: Number(result?.max_results) || maxResults,
+                    include_story_data: result?.include_story_data !== false
+                };
+                this.settingsGlobalConfigError = '';
+                this.storyError = '';
+                this.toast(this.t('settings.rag_settings_saved'), { type: 'success' });
+            } catch (error) {
+                this.settingsGlobalConfigError = error.message || this.storyLabel('error_load_tools');
+                this.storyError = this.settingsGlobalConfigError;
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyRagBusy = false;
+            }
+        },
+
+        async saveStoryModelSettings() {
+            if (this.storyModelBusy) return;
+            this.storyModelBusy = true;
+            try {
+                const draft = this.storyModelDraft;
+                const payload = {
+                    provider: draft.provider,
+                    base_url: draft.base_url.trim(),
+                    model: draft.model.trim(),
+                    timeout_seconds: Number(draft.timeout_seconds) || 30,
+                    clear_api_key: Boolean(draft.clear_api_key)
+                };
+                if (draft.api_key.trim()) payload.api_key = draft.api_key.trim();
+                const result = await this.globalStoryRequest('model-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify(payload)
+                });
+                this.storyModelSettings = result;
+                this.storyModelDraft.api_key = '';
+                this.storyModelDraft.clear_api_key = false;
+                this.storyError = '';
+                this.settingsGlobalConfigError = '';
+                this.toast(this.storyLabel('model_settings_saved'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_save_model_settings');
+                this.settingsGlobalConfigError = this.storyError;
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyModelBusy = false;
+            }
+        },
+
+        async testStoryProvider() {
+            if (this.storyModelBusy) return;
+            const draft = this.storyModelTestDraft;
+            if (!draft.prompt.trim()) {
+                this.storyError = this.storyLabel('ai_prompt_required');
+                return;
+            }
+            this.storyModelBusy = true;
+            this.storyModelTestResult = null;
+            try {
+                this.storyModelTestResult = await this.storyRequest('ai/test', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        task: draft.task,
+                        prompt: draft.prompt.trim(),
+                        output_mode: draft.output_mode,
+                        model: this.storyModelDraft.model.trim(),
+                        input_fingerprint: `ui-test-${Date.now()}`,
+                        fake_response: draft.fake_response
+                    })
+                });
+                this.storyError = '';
+            } catch (error) {
+                this.storyModelTestResult = { status: 'failed', code: 'request_failed', message: error.message };
+                this.storyError = error.message || this.storyLabel('error_test_provider');
+            } finally {
+                this.storyModelBusy = false;
+            }
+        },
+
+        async searchStoryRag() {
+            const query = this.storyRagQuery.trim();
+            if (!query || this.storyRagBusy) return;
+            this.storyRagBusy = true;
+            try {
+                const limit = Math.min(100, Math.max(1, Number(this.storyRagSettings?.max_results) || 20));
+                const result = await this.storyRequest(`rag/search?q=${encodeURIComponent(query)}&limit=${limit}`);
+                this.storyRagResults = result?.results || [];
+                this.storyRagStatus = result?.provider_status || 'offline';
+                this.storyError = '';
+            } catch (error) {
+                this.storyRagResults = [];
+                this.storyRagStatus = '';
+                this.storyError = error.message || this.storyLabel('error_rag_search');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyRagBusy = false;
+            }
+        },
+
+        storyJobStatusLabel(status) {
+            const value = this.storyLabel(`job_status_${status}`);
+            return value === `story.job_status_${status}` ? status : value;
+        },
+
+        storyJobResultText(job) {
+            if (!job?.result) return '';
+            try { return JSON.stringify(job.result, null, 2); } catch (_) { return String(job.result); }
+        },
+
+        storyJobErrorText(job) {
+            if (!job?.error) return '';
+            return job.error.message || job.error.code || String(job.error);
+        },
+
+        async loadStoryJobs() {
+            const result = await this.storyRequest('jobs?limit=50');
+            this.storyJobs = result?.jobs || [];
+            if (this.storySelectedJobId && !this.storyJobs.some(job => job.id === this.storySelectedJobId)) {
+                this.storySelectedJobId = '';
+                this.storySelectedJob = null;
+                this.storyJobEvents = [];
+            }
+        },
+
+        async createStoryJob() {
+            const draft = this.storyJobDraft;
+            if (!draft.prompt.trim()) {
+                this.storyError = this.storyLabel('ai_prompt_required');
+                return;
+            }
+            this.storyJobBusyId = 'new';
+            try {
+                const chapter = this.storyCurrentChapter();
+                const idempotencyKey = draft.idempotency_key.trim() || `${draft.task}:${Date.now()}`;
+                const job = await this.storyRequest('jobs', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        task: draft.task,
+                        input: { prompt: draft.prompt.trim(), output_mode: draft.output_mode },
+                        idempotency_key: idempotencyKey,
+                        input_fingerprint: `ui-job-${Date.now()}`,
+                        chapter_id: chapter?.id,
+                        chapter_revision_id: chapter?.current_revision_id,
+                        story_commit_id: this.storyCommits[0]?.id
+                    })
+                });
+                this.storyJobDraft.idempotency_key = idempotencyKey;
+                this.storyJobDraft.prompt = '';
+                await this.loadStoryJobs();
+                await this.selectStoryJob(job);
+                this.storyError = '';
+                this.toast(this.storyLabel('job_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async selectStoryJob(job) {
+            if (!job?.id) return;
+            this.storySelectedJobId = job.id;
+            try {
+                const [detail, events] = await Promise.all([
+                    this.storyRequest(`jobs/${encodeURIComponent(job.id)}`),
+                    this.storyRequest(`jobs/${encodeURIComponent(job.id)}/events`)
+                ]);
+                this.storySelectedJob = detail;
+                this.storyJobEvents = events?.events || [];
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_job');
+            }
+        },
+
+        async runStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId) return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/run`, {
+                    method: 'POST',
+                    body: JSON.stringify({ worker_id: 'storyide-ui' })
+                });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_run_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async cancelStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId) return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/cancel`, { method: 'POST', body: JSON.stringify({}) });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_cancel_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async retryStoryJob(job) {
+            if (!job?.id || this.storyJobBusyId || job.status === 'outcome_unknown') return;
+            this.storyJobBusyId = job.id;
+            try {
+                const result = await this.storyRequest(`jobs/${encodeURIComponent(job.id)}/retry`, {
+                    method: 'POST',
+                    body: JSON.stringify({ idempotency_key: `${job.task}:retry:${Date.now()}` })
+                });
+                await this.loadStoryJobs();
+                await this.selectStoryJob(result);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_retry_job');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyJobBusyId = '';
+            }
+        },
+
+        async loadStoryAudits() {
+            const result = await this.storyRequest('audits?limit=50');
+            this.storyAudits = result?.audits || [];
+            if (this.storyActiveAudit?.id) {
+                await this.selectStoryAudit(this.storyActiveAudit);
+            }
+        },
+
+        async selectStoryAudit(audit) {
+            if (!audit?.id) return;
+            try {
+                const result = await this.storyRequest(`audits/${encodeURIComponent(audit.id)}`);
+                this.storyActiveAudit = result;
+                this.storyAuditDraft = {
+                    chapter_id: result.chapter_id || '',
+                    chapter_revision_id: result.chapter_revision_id || '',
+                    run_rules: true
+                };
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_load_audit');
+            }
+        },
+
+        async createStoryAudit() {
+            const chapter = this.storyChapters.find(item => item.id === this.storyAuditDraft.chapter_id)
+                || this.storyCurrentChapter()
+                || this.storyChapters[0];
+            if (!chapter) {
+                this.storyError = this.storyLabel('chapter_required_for_audit');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                const result = await this.storyRequest('audits', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        chapter_id: chapter.id,
+                        chapter_revision_id: chapter.current_revision_id,
+                        run_rules: Boolean(this.storyAuditDraft.run_rules)
+                    })
+                });
+                this.storyActiveAudit = result;
+                this.storyAudits = [result, ...this.storyAudits.filter(item => item.id !== result.id)];
+                this.storyAuditDraft.chapter_id = chapter.id;
+                this.storyAuditDraft.chapter_revision_id = chapter.current_revision_id;
+                this.storyWaiverDraft = { finding_id: '', reason: '', scope: 'chapter' };
+                this.storyError = '';
+                this.toast(this.storyLabel('audit_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_audit');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async waiveStoryFinding(finding) {
+            const reason = this.storyWaiverDraft.reason.trim();
+            if (!finding?.id || !reason) {
+                this.storyError = this.storyLabel('waiver_reason_required');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                await this.storyRequest(`findings/${encodeURIComponent(finding.id)}/waive`, {
+                    method: 'POST',
+                    body: JSON.stringify({ reason, scope: this.storyWaiverDraft.scope })
+                });
+                await this.selectStoryAudit(this.storyActiveAudit);
+                this.storyWaiverDraft = { finding_id: '', reason: '', scope: 'chapter' };
+                this.storyError = '';
+                this.toast(this.storyLabel('finding_waived'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_waive_finding');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async commitStoryReview() {
+            const audit = this.storyActiveAudit;
+            const draft = this.storyReviewCommitDraft;
+            if (!audit?.id || !draft.message.trim()) {
+                this.storyError = this.storyLabel('review_commit_required');
+                return;
+            }
+            this.storyReviewBusy = true;
+            try {
+                const idempotencyKey = draft.idempotency_key.trim() || `review:${audit.id}:${Date.now()}`;
+                const result = await this.storyRequest('review/commit', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        audit_id: audit.id,
+                        message: draft.message.trim(),
+                        idempotency_key: idempotencyKey,
+                        selected_proposal_ids: draft.selected_proposal_ids || [],
+                        author: 'author'
+                    })
+                });
+                this.storyReviewCommitResult = result;
+                this.storyReviewCommitDraft = { message: '', idempotency_key: idempotencyKey, selected_proposal_ids: [] };
+                await this.loadStoryState();
+                await this.loadStoryAudits();
+                this.storyError = '';
+                this.toast(this.storyLabel('review_commit_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_review_commit');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyReviewBusy = false;
+            }
+        },
+
+        async createStoryBackup() {
+            if (this.storyBackupBusy) return;
+            this.storyBackupBusy = true;
+            try {
+                this.storyBackupResult = await this.storyRequest('backups', {
+                    method: 'POST',
+                    body: JSON.stringify({ path: this.storyBackupDraft.path.trim() })
+                });
+                this.storyError = '';
+                this.toast(this.storyLabel('backup_created'), { type: 'success' });
+            } catch (error) {
+                this.storyBackupResult = null;
+                this.storyError = error.message || this.storyLabel('error_create_backup');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyBackupBusy = false;
+            }
+        },
+
+        async restoreStoryBackup() {
+            const draft = this.storyRestoreDraft;
+            if (!draft.path.trim() || !draft.target_name.trim()) {
+                this.storyError = this.storyLabel('restore_fields_required');
+                return;
+            }
+            if (this.storyBackupBusy) return;
+            this.storyBackupBusy = true;
+            try {
+                this.storyRestoreResult = await this.storyRequest('backups/restore', {
+                    method: 'POST',
+                    body: JSON.stringify({ path: draft.path.trim(), target_name: draft.target_name.trim() })
+                });
+                this.storyError = '';
+                this.toast(this.storyLabel('backup_restored'), { type: 'success' });
+            } catch (error) {
+                this.storyRestoreResult = null;
+                this.storyError = error.message || this.storyLabel('error_restore_backup');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyBackupBusy = false;
+            }
+        },
+
+        async loadStoryData() {
+            const [facts, threads, graph] = await Promise.all([
+                this.storyRequest('facts'),
+                this.storyRequest('threads'),
+                this.storyRequest('graph')
+            ]);
+            this.storyFacts = facts?.facts || [];
+            this.storyThreads = threads?.threads || [];
+            this.storyGraph = graph || { nodes: [], edges: [] };
+        },
+
+        async createStoryFact() {
+            const draft = this.storyDataDraft;
+            if (!draft.subject_entity_id || !draft.predicate.trim() || (!draft.object_entity_id && !draft.object_value.trim())) {
+                this.storyError = this.storyLabel('fact_fields_required');
+                return;
+            }
+            this.storyDataBusy = true;
+            try {
+                const fact = await this.storyRequest('facts', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        subject_entity_id: draft.subject_entity_id,
+                        predicate: draft.predicate.trim(),
+                        object_entity_id: draft.object_entity_id || null,
+                        object_value: draft.object_value.trim() || null,
+                        notes: draft.notes.trim()
+                    })
+                });
+                this.storyFacts = [...this.storyFacts, fact];
+                this.storyDataDraft = { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' };
+                this.storyError = '';
+                this.toast(this.storyLabel('fact_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_fact');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDataBusy = false;
+            }
+        },
+
+        async createStoryThread() {
+            const draft = this.storyThreadDraft;
+            if (!draft.title.trim()) {
+                this.storyError = this.storyLabel('thread_title_required');
+                return;
+            }
+            this.storyDataBusy = true;
+            try {
+                const thread = await this.storyRequest('threads', {
+                    method: 'POST',
+                    body: JSON.stringify({ title: draft.title.trim(), summary: draft.summary.trim(), status: draft.status })
+                });
+                this.storyThreads = [...this.storyThreads, thread];
+                this.storyThreadDraft = { title: '', summary: '', status: 'open' };
+                this.storyError = '';
+                this.toast(this.storyLabel('thread_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_thread');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDataBusy = false;
+            }
+        },
+
+        async searchStoryData() {
+            const query = this.storySearchQuery.trim();
+            if (!query) {
+                this.storySearchResults = [];
+                return;
+            }
+            try {
+                const result = await this.storyRequest(`search?q=${encodeURIComponent(query)}&limit=50`);
+                this.storySearchResults = result?.results || [];
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_story_search');
+            }
+        },
+
+        async createStoryChapter() {
+            const draft = this.storyChapterDraft;
+            const notePath = draft.note_path.trim() || this.currentNote;
+            if (!notePath) {
+                this.storyError = this.storyLabel('chapter_path_required');
+                return;
+            }
+            const payload = {
+                note_path: notePath,
+                title: draft.title.trim() || notePath.split('/').pop().replace(/\.md$/i, ''),
+                status: draft.status || 'planned'
+            };
+            // Binding the note already open in the current editor must not
+            // copy its body into a second document. A new path receives an
+            // empty Markdown body through the existing note save endpoint.
+            if (this.currentNote !== notePath) payload.content = '';
+            try {
+                const chapter = await this.storyRequest('chapters', {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                this.storyChapters = [...this.storyChapters, chapter]
+                    .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')) || a.id.localeCompare(b.id));
+                this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
+                this.storyCurrentChapterId = chapter.id;
+                this.storyError = '';
+                this.toast(this.storyLabel('chapter_bound'), { type: 'success' });
+                await this.openStoryChapter(chapter);
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_bind_chapter');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async openStoryChapter(chapter) {
+            if (!chapter?.id || !chapter.note_path) return;
+            this.storyCurrentChapterId = chapter.id;
+            this.storySemanticFoundReferences = [];
+            this.closeStoryWorkspace();
+            await this.loadNote(chapter.note_path);
+            this.refreshStorySemantics();
+        },
+
+        storyCurrentChapter() {
+            return this.storyChapters.find(chapter => chapter.id === this.storyCurrentChapterId) || null;
+        },
+
+        async syncCurrentStoryChapter() {
+            const chapter = this.storyCurrentChapter();
+            if (!chapter || !this.currentNote || chapter.note_path !== this.currentNote) return;
+            if (this._storyChapterSyncPromise) return this._storyChapterSyncPromise;
+            this._storyChapterSyncPromise = this.storyRequest(`chapters/${encodeURIComponent(chapter.id)}`, {
+                method: 'PATCH',
+                body: JSON.stringify({
+                    content: this.noteContent,
+                    expected_revision_id: chapter.current_revision_id
+                })
+            }).then(updated => {
+                this.storyChapters = this.storyChapters.map(item => item.id === updated.id ? updated : item);
+                return updated;
+            }).catch(error => {
+                this.storyError = error.message || this.storyLabel('error_sync_chapter');
+                if ((error.message || '').includes('revision conflict')) {
+                    this.toast(this.storyLabel('chapter_revision_conflict'), { type: 'warning' });
+                }
+                throw error;
+            }).finally(() => {
+                this._storyChapterSyncPromise = null;
+            });
+            return this._storyChapterSyncPromise;
+        },
+
+        storySemanticStateLabel(state) {
+            const key = `semantic_state_${state}`;
+            const value = this.storyLabel(key);
+            return value === `story.${key}` ? state : value;
+        },
+
+        storySemanticDiagnostics() {
+            return this.storySemanticAnalysis?.diagnostics || [];
+        },
+
+        storySemanticReferences() {
+            return this.storySemanticAnalysis?.references || [];
+        },
+
+        storySemanticEntity(reference) {
+            const entityId = reference?.entityId || reference?.entity_id;
+            return this.storyEntities.find(entity => entity.id === entityId) || null;
+        },
+
+        storySemanticHover(reference) {
+            const entity = this.storySemanticEntity(reference);
+            if (entity) return `${entity.name}${entity.summary ? ` · ${entity.summary}` : ''}`;
+            return this.storySemanticStateLabel(reference?.state || 'unresolved');
+        },
+
+        openStorySemanticDefinition(reference) {
+            const entity = this.storySemanticEntity(reference);
+            if (entity) {
+                this.openStoryEntity(entity);
+                return;
+            }
+            this.navigateStorySemantic(reference);
+        },
+
+        async findStoryReferences(reference) {
+            const entity = this.storySemanticEntity(reference);
+            if (!entity) return;
+            this.storySemanticReferenceLoading = true;
+            try {
+                const result = await this.storyRequest(
+                    `semantic/references?entity_id=${encodeURIComponent(entity.id)}`
+                );
+                this.storySemanticFoundReferences = result?.references || [];
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_semantic_references');
+            } finally {
+                this.storySemanticReferenceLoading = false;
+            }
+        },
+
+        async openStoryFoundReference(found) {
+            const chapter = this.storyChapters.find(item => item.id === found?.chapter_id);
+            if (!chapter) return;
+            await this.openStoryChapter(chapter);
+            this.navigateStorySemantic(found);
+        },
+
+        refreshStorySemanticsDebounced() {
+            clearTimeout(this.storySemanticRefreshTimeout);
+            this.storySemanticRefreshTimeout = setTimeout(() => {
+                this.refreshStorySemantics();
+            }, 180);
+        },
+
+        async refreshStorySemantics() {
+            const chapter = this.storyCurrentChapter();
+            if (!chapter || !this.currentNote) {
+                this.storySemanticAnalysis = null;
+                return null;
+            }
+            const service = window.StoryIDESemantics;
+            this.storySemanticLoading = true;
+            this.storySemanticError = '';
+            try {
+                if (service?.analyzeSemanticDocument) {
+                    this.storySemanticAnalysis = service.analyzeSemanticDocument({
+                        projectId: this.storyProjectId,
+                        documentId: chapter.note_path,
+                        documentRevision: chapter.current_revision_id,
+                        canonCommitId: this.storyCommits[0]?.id || '',
+                        text: this.noteContent,
+                        entities: this.storyEntities.map(entity => ({
+                            id: entity.id,
+                            project_id: entity.project_id,
+                            kind: entity.kind,
+                            name: entity.name,
+                            aliases: entity.aliases,
+                            status: entity.status
+                        }))
+                    });
+                } else {
+                    this.storySemanticAnalysis = await this.storyRequest(
+                        `chapters/${encodeURIComponent(chapter.id)}/semantic`
+                    );
+                }
+                return this.storySemanticAnalysis;
+            } catch (error) {
+                this.storySemanticError = error.message || this.storyLabel('semantic_unavailable');
+                return null;
+            } finally {
+                this.storySemanticLoading = false;
+            }
+        },
+
+        navigateStorySemantic(item) {
+            if (!item) return;
+            const start = Number(item.labelStart ?? item.label_start ?? item.start ?? 0);
+            const end = Number(item.labelEnd ?? item.label_end ?? item.end ?? start);
+            const editor = this._domCache.editor || document.getElementById('note-editor');
+            this.closeStoryWorkspace();
+            this.$nextTick(() => {
+                const target = editor || document.getElementById('note-editor');
+                if (!target) return;
+                const safeStart = Math.max(0, Math.min(start, target.value.length));
+                const safeEnd = Math.max(safeStart, Math.min(end, target.value.length));
+                target.focus();
+                target.setSelectionRange(safeStart, safeEnd);
+                const lineHeight = parseFloat(getComputedStyle(target).lineHeight) || 24;
+                target.scrollTop = Math.max(0, target.value.slice(0, safeStart).split('\n').length - 2) * lineHeight;
+            });
+        },
+
+        async previewStoryRefactor() {
+            const chapter = this.storyCurrentChapter();
+            const draft = this.storyRefactorDraft;
+            if (!chapter || !draft.entity_id || !draft.replacement.trim()) return;
+            try {
+                this.storyRefactorPreview = await this.storyRequest('semantic/refactor/preview', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        chapter_id: chapter.id,
+                        entity_id: draft.entity_id,
+                        replacement: draft.replacement.trim(),
+                        text: this.noteContent
+                    })
+                });
+                this.storyError = '';
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_semantic_refactor');
+                this.storyRefactorPreview = null;
+            }
+        },
+
+        async applyStoryRefactor() {
+            const chapter = this.storyCurrentChapter();
+            const preview = this.storyRefactorPreview;
+            if (!chapter || !preview || !preview.changes?.length || this.storyRefactorBusy) return;
+            this.storyRefactorBusy = true;
+            try {
+                const result = await this.storyRequest('semantic/refactor/apply', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        chapter_id: chapter.id,
+                        entity_id: preview.entity_id,
+                        replacement: preview.replacement,
+                        expected_revision_id: chapter.current_revision_id,
+                        input_fingerprint: preview.input_fingerprint
+                    })
+                });
+                this.noteContent = result.chapter.content;
+                this.storyChapters = this.storyChapters.map(item => item.id === result.chapter.id ? result.chapter : item);
+                this.storyRefactorPreview = null;
+                this.storyRefactorDraft.replacement = '';
+                this.storySemanticAnalysis = null;
+                await this.refreshStorySemantics();
+                this.toast(this.storyLabel('semantic_refactor_applied'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_semantic_refactor');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyRefactorBusy = false;
+            }
+        },
+
+        semanticReferenceStateClass(state) {
+            return {
+                confirmed: 'text-green-600',
+                ambiguous: 'text-amber-600',
+                unresolved: 'text-amber-600',
+                stale: 'text-orange-600',
+                invalid: 'text-red-600'
+            }[state] || 'text-themed-secondary';
+        },
+
+        async refreshStoryDiagnostics() {
+            try {
+                const result = await this.storyRequest('diagnostics');
+                this.storyDiagnostics = result?.diagnostics || [];
+                this.toast(
+                    this.storyDiagnostics.length
+                        ? this.storyLabel('checks_need_attention', { count: this.storyDiagnostics.length })
+                        : this.storyLabel('checks_passed'),
+                    { type: this.storyDiagnostics.length ? 'info' : 'success' }
+                );
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_run_checks');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async createStoryCommit() {
+            const message = this.storyCommitMessage.trim();
+            if (!message) {
+                this.storyError = this.storyLabel('required_commit_message');
+                return;
+            }
+            try {
+                const commit = await this.storyRequest('commits', {
+                    method: 'POST',
+                    body: JSON.stringify({ message, author: 'author' })
+                });
+                this.storyCommits = [commit, ...this.storyCommits];
+                this.storyCommitMessage = '';
+                this.storyError = '';
+                this.toast(this.storyLabel('checkpoint_created'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_create_checkpoint');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async restoreStoryCommit(commit) {
+            try {
+                await this.storyRequest(`commits/${encodeURIComponent(commit.id)}/restore`, {
+                    method: 'POST',
+                    body: JSON.stringify({})
+                });
+                await this.loadStoryState();
+                this.toast(this.storyLabel('checkpoint_restored'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_restore_checkpoint');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        storyCommitDiffSummary(diff) {
+            const sections = [
+                ['entities', 'settings'],
+                ['relationships', 'relationships'],
+                ['proposals', 'proposals']
+            ];
+            const changes = sections.map(([key, label]) => {
+                const section = diff?.[key] || {};
+                const count = (section.added || []).length + (section.removed || []).length + (section.changed || []).length;
+                return count ? `${count} ${label}` : '';
+            }).filter(Boolean);
+            return changes.length ? changes.join(' · ') : this.storyLabel('no_state_changes');
+        },
+
+        async diffStoryCommit(commit) {
+            try {
+                this.storyCommitDiff = await this.storyRequest(
+                    `commits/${encodeURIComponent(commit.id)}/diff`
+                );
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_compare_checkpoint');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async saveStoryProject() {
+            try {
+                const project = await this.storyRequest('project', {
+                    method: 'PUT',
+                    body: JSON.stringify(this.storyProjectDraft)
+                });
+                this.storyProject = project;
+                this.storyProjectDraft = { name: project.name, description: project.description || '' };
+                this.storyProjects = this.storyProjects.map(item => item.id === project.id ? project : item);
+                this.toast(this.storyLabel('project_saved'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_save_project');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        storyEntityName(entityId) {
+            const entity = this.storyEntities.find(item => item.id === entityId);
+            return entity?.name || entityId || this.storyLabel('unknown_entity');
+        },
+
+        filteredStoryEntities() {
+            const needle = this.storyEntityQuery.trim().toLowerCase();
+            if (!needle) return this.storyEntities;
+            return this.storyEntities.filter(entity => [
+                entity.name,
+                entity.kind,
+                entity.summary,
+                ...(entity.aliases || [])
+            ].some(value => String(value || '').toLowerCase().includes(needle)));
+        },
+
+        openStoryEntity(entity) {
+            this.storySelectedEntityId = entity.id;
+            this.storyEntityEditorDraft = {
+                kind: entity.kind,
+                name: entity.name,
+                aliases: (entity.aliases || []).join(', '),
+                summary: entity.summary || '',
+                status: entity.status || 'active',
+                expected_updated_at: entity.updated_at || ''
+            };
+            this.openStoryWorkspace();
+        },
+
+        insertStoryLink(entity) {
+            if (!entity?.id) return;
+            const editor = this._domCache.editor || document.getElementById('note-editor');
+            if (!editor || !this.currentNote) return;
+            const start = editor.selectionStart || 0;
+            const end = editor.selectionEnd || start;
+            const link = `[[${entity.id}|${entity.name}]]`;
+            this.noteContent = this.noteContent.slice(0, start) + link + this.noteContent.slice(end);
+            this.closeStoryWorkspace();
+            this.$nextTick(() => {
+                const target = this._domCache.editor || document.getElementById('note-editor');
+                if (!target) return;
+                target.focus();
+                target.setSelectionRange(start + link.length, start + link.length);
+                this.autoSave();
+                this.refreshStorySemantics();
+            });
+        },
+
+        closeStoryEntityEditor() {
+            this.storySelectedEntityId = '';
+        },
+
+        async saveStoryEntity() {
+            if (!this.storySelectedEntityId || !this.storyEntityEditorDraft.name.trim()) {
+                this.storyError = this.storyLabel('entity_name_required');
+                return;
+            }
+            try {
+                const draft = this.storyEntityEditorDraft;
+                const entity = await this.storyRequest(`entities/${encodeURIComponent(this.storySelectedEntityId)}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({
+                        kind: draft.kind,
+                        name: draft.name.trim(),
+                        aliases: draft.aliases.split(',').map(alias => alias.trim()).filter(Boolean),
+                        summary: draft.summary,
+                        status: draft.status,
+                        expected_updated_at: draft.expected_updated_at
+                    })
+                });
+                this.storyEntities = this.storyEntities.map(item => item.id === entity.id ? entity : item);
+                this.storyEntityEditorDraft = {
+                    kind: entity.kind,
+                    name: entity.name,
+                    aliases: (entity.aliases || []).join(', '),
+                    summary: entity.summary || '',
+                    status: entity.status || 'active',
+                    expected_updated_at: entity.updated_at || ''
+                };
+                this.storyError = '';
+                this.toast(this.storyLabel('setting_saved'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_save_setting');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        storyRelationshipLabel(relationship) {
+            return `${this.storyEntityName(relationship.source_entity_id)} → ${this.storyRelationTypeLabel(relationship.relation_type)} → ${this.storyEntityName(relationship.target_entity_id)}`;
+        },
+
+        storyEvidenceLabel(evidence) {
+            return [evidence?.source, evidence?.locator, evidence?.quote]
+                .filter(Boolean)
+                .join(' · ');
+        },
+
+        storyRelationshipAllowedKinds(side) {
+            const relation = this.storyRelationTypes.find(
+                item => item.id === this.storyRelationshipDraft.relation_type
+            );
+            const kinds = side === 'target' ? relation?.target_kinds : relation?.source_kinds;
+            return Array.isArray(kinds) ? kinds.join(',') : '';
+        },
+
+        startEditingStoryRelationship(relationship) {
+            this.storyRelationshipEditingId = relationship.id;
+            this.storyRelationshipDraft = {
+                source_entity_id: relationship.source_entity_id,
+                target_entity_id: relationship.target_entity_id,
+                relation_type: relationship.relation_type,
+                status: relationship.status || 'active',
+                valid_from: relationship.valid_from || '',
+                valid_to: relationship.valid_to || '',
+                visibility: relationship.visibility || 'public',
+                source: relationship.source || 'author',
+                confidence: relationship.confidence || 'confirmed',
+                revision_id: relationship.revision_id || 'initial',
+                expected_revision_id: relationship.revision_id || 'initial',
+                evidence_source: relationship.evidence?.[0]?.source || '',
+                evidence_locator: relationship.evidence?.[0]?.locator || '',
+                evidence_revision_id: relationship.evidence?.[0]?.revision_id || '',
+                evidence_text: relationship.evidence?.map(item => item.quote || item.source || '').filter(Boolean).join('\n') || ''
+            };
+        },
+
+        cancelEditingStoryRelationship() {
+            this.storyRelationshipEditingId = '';
+            this.storyRelationshipDraft = {
+                source_entity_id: '',
+                target_entity_id: '',
+                relation_type: '',
+                status: 'active',
+                valid_from: '',
+                valid_to: '',
+                visibility: 'public',
+                source: 'author',
+                confidence: 'confirmed',
+                revision_id: 'initial',
+                evidence_source: '',
+                evidence_locator: '',
+                evidence_revision_id: '',
+                evidence_text: ''
+            };
+        },
+
+        async createStoryEntity() {
+            const draft = this.storyEntityDraft;
+            if (!draft.name.trim()) {
+                this.storyError = this.storyLabel('entity_name_required');
+                return;
+            }
+            try {
+                const entity = await this.storyRequest('entities', {
+                    method: 'POST',
+                    body: JSON.stringify(draft)
+                });
+                this.storyEntities = [...this.storyEntities, entity]
+                    .sort((a, b) => a.name.localeCompare(b.name));
+                document.querySelectorAll('story-entity-picker').forEach(picker => {
+                    if (typeof picker.refreshOptions === 'function') picker.refreshOptions();
+                });
+                this.storyEntityDraft = { kind: draft.kind, name: '', summary: '' };
+                this.storyError = '';
+                this.toast(this.storyLabel('setting_added'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_add_setting');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async updateStoryProposal(proposal, status) {
+            try {
+                await this.storyRequest(`proposals/${encodeURIComponent(proposal.id)}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status })
+                });
+                this.storyProposals = this.storyProposals.filter(item => item.id !== proposal.id);
+                this.toast(status === 'accepted' ? this.storyLabel('proposal_accepted') : this.storyLabel('proposal_dismissed'), { type: 'info' });
+            } catch (error) {
+                this.toast(error.message || this.storyLabel('error_update_proposal'), { type: 'error' });
+            }
+        },
+
+        async createStoryRelationship() {
+            const draft = this.storyRelationshipDraft;
+            const editing = Boolean(this.storyRelationshipEditingId);
+            if (!draft.source_entity_id || !draft.target_entity_id || !draft.relation_type.trim()) {
+                this.storyError = this.storyLabel('relationship_required');
+                return;
+            }
+            try {
+                const payload = {
+                    source_entity_id: draft.source_entity_id,
+                    target_entity_id: draft.target_entity_id,
+                    relation_type: draft.relation_type,
+                    status: draft.status,
+                    valid_from: draft.valid_from.trim() || null,
+                    valid_to: draft.valid_to.trim() || null,
+                    visibility: draft.visibility,
+                    source: draft.source,
+                    confidence: draft.confidence,
+                    revision_id: draft.revision_id.trim() || 'initial',
+                    evidence: [draft.evidence_source, draft.evidence_locator, draft.evidence_revision_id, draft.evidence_text]
+                        .some(value => value.trim())
+                        ? [{
+                            source: draft.evidence_source.trim() || this.currentNote || 'manual',
+                            locator: draft.evidence_locator.trim(),
+                            revision_id: draft.evidence_revision_id.trim() || this.noteMetadata?.modified || '',
+                            quote: draft.evidence_text.trim()
+                        }]
+                        : []
+                };
+                if (editing) {
+                    payload.expected_revision_id = draft.expected_revision_id || draft.revision_id || 'initial';
+                }
+                const relationship = await this.storyRequest(
+                    editing
+                        ? `relationships/${encodeURIComponent(this.storyRelationshipEditingId)}`
+                        : 'relationships',
+                    {
+                        method: editing ? 'PATCH' : 'POST',
+                        body: JSON.stringify(payload)
+                    }
+                );
+                this.storyRelationships = editing
+                    ? this.storyRelationships.map(item => item.id === relationship.id ? relationship : item)
+                    : [...this.storyRelationships, relationship];
+                this.cancelEditingStoryRelationship();
+                this.storyError = '';
+                this.toast(editing ? this.storyLabel('relationship_updated') : this.storyLabel('relationship_added'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_add_relationship');
+                this.toast(this.storyError, { type: 'error' });
+            }
+        },
+        
+        // Load available themes from backend
+        async loadThemes() {
+            try {
+                const response = await fetch('/api/themes');
+                const data = await response.json();
+                
+                // Use theme names directly from backend (already include emojis)
+                this.availableThemes = data.themes;
+            } catch (error) {
+                console.error('Failed to load themes:', error);
+                // Fallback to default themes
+                this.availableThemes = [
+                    { id: 'light', name: '🌞 Light' },
+                    { id: 'dark', name: '🌙 Dark' }
+                ];
+            }
+        },
+        
+        // Initialize theme system
+        async initTheme() {
+            // A user's saved preference takes priority over the configured default.
+            const savedTheme = localStorage.getItem('storyIDETheme')
+                || localStorage.getItem('noteDiscoveryTheme')
+                || this.defaultTheme;
+            this.currentTheme = savedTheme;
+            await this.applyTheme(savedTheme);
+        },
+        
+        // Set and apply theme
+        async setTheme(themeId) {
+            this.currentTheme = themeId;
+            this.setLocalPreference('storyIDETheme', themeId);
+            await this.applyTheme(themeId);
+        },
+
+        setLocalPreference(key, value) {
+            localStorage.setItem(key, typeof value === 'string' ? value : String(value));
+        },
+
+        setNewButtonAction(action) {
+            const config = LOCAL_SETTINGS.newButtonAction;
+            this.newButtonAction = config.valid.includes(action) ? action : config.default;
+            this.setLocalPreference(config.key, this.newButtonAction);
+        },
+
+        toggleAutoFillNoteTitle() {
+            this.autoFillNoteTitle = !this.autoFillNoteTitle;
+            this.setLocalPreference('autoFillNoteTitle', this.autoFillNoteTitle);
+        },
+
+        toggleSmartScrollSync() {
+            this.smartScrollSync = !this.smartScrollSync;
+            this.setLocalPreference('smartScrollSync', this.smartScrollSync);
+        },
+        
+        // Syntax highlighting toggle
+        toggleSyntaxHighlight() {
+            this.syntaxHighlightEnabled = !this.syntaxHighlightEnabled;
+            this.setLocalPreference('syntaxHighlightEnabled', this.syntaxHighlightEnabled);
+            if (this.syntaxHighlightEnabled) {
+                this.updateSyntaxHighlight();
+            }
+        },
+        
+        // Load all localStorage settings at once using centralized config
+        loadLocalSettings() {
+            for (const [prop, config] of Object.entries(LOCAL_SETTINGS)) {
+                try {
+                    const saved = localStorage.getItem(config.key);
+                    
+                    if (saved === null) {
+                        // Use default value if not set
+                        this[prop] = config.default;
+                    } else if (config.type === 'boolean') {
+                        this[prop] = saved === 'true';
+                    } else if (config.type === 'number') {
+                        const num = parseFloat(saved);
+                        // Validate range if specified
+                        if (!isNaN(num) && 
+                            (config.min === undefined || num >= config.min) && 
+                            (config.max === undefined || num <= config.max)) {
+                            this[prop] = num;
+                        } else {
+                            this[prop] = config.default;
+                        }
+                    } else if (config.type === 'string') {
+                        // Validate against allowed values if specified
+                        if (!config.valid || config.valid.includes(saved)) {
+                            this[prop] = saved;
+                        } else {
+                            this[prop] = config.default;
+                        }
+                    } else if (config.type === 'json') {
+                        this[prop] = JSON.parse(saved);
+                    }
+                } catch (error) {
+                    console.error(`Error loading setting ${prop}:`, error);
+                    this[prop] = config.default;
+                }
+            }
+            
+            // Special case: favorites also needs to update the Set for O(1) lookups
+            this.favoritesSet = new Set(this.favorites);
+        },
+        
+        // Readable line length toggle (for preview max-width)
+        toggleReadableLineLength() {
+            this.readableLineLength = !this.readableLineLength;
+            this.setLocalPreference('readableLineLength', this.readableLineLength);
+        },
+        
+        // Hide underscore folders toggle (hides _attachments, _templates, etc. from sidebar)
+        toggleHideUnderscoreFolders() {
+            this.hideUnderscoreFolders = !this.hideUnderscoreFolders;
+            this.setLocalPreference('hideUnderscoreFolders', this.hideUnderscoreFolders);
+        },
+
+        // Tab inserts tab toggle (Tab key inserts tab character instead of changing focus)
+        toggleTabInsertsTab() {
+            this.tabInsertsTab = !this.tabInsertsTab;
+            this.setLocalPreference('tabInsertsTab', this.tabInsertsTab);
+        },
+
+        // Hide / show only the sidebar PANEL (files, search, outline, etc.); the icon rail
+        // stays put so users can still switch panels with one click after re-expanding.
+        // Width is animated via CSS; sidebarWidth itself is intentionally NOT touched, so a
+        // user's custom drag-resized width is restored automatically on expand.
+        toggleSidebarPanel() {
+            this.sidebarPanelCollapsed = !this.sidebarPanelCollapsed;
+            this.setLocalPreference('sidebarPanelCollapsed', this.sidebarPanelCollapsed);
+        },
+
+        // Switch the active sidebar panel (Files / Search / Tags / Outline / Backlinks / Shared
+        // / Settings) with smart toggle behaviour for the icon rail:
+        //
+        //   collapsed       + click any icon X  → expand + switch to X
+        //   expanded, on Y  + click icon X      → switch to X (no collapse change)
+        //   expanded, on X  + click icon X      → collapse (symmetric "click active to close")
+        //
+        // That third rule matches the VS Code / Cursor / JetBrains / Obsidian convention where
+        // re-clicking the active sidebar icon hides the panel. Without it, the only way to
+        // collapse would be the dedicated toggle button, which is fine but leaves an asymmetry.
+        //
+        // On mobile (≤768px) the desktop collapse is CSS-overridden, so the panel is always
+        // visible; we deliberately skip toggling in that case so a one-off mobile tap doesn't
+        // silently clear the user's persisted desktop preference.
+        openSidebarPanel(panelName) {
+            const isDesktop = window.innerWidth > 768;
+            if (isDesktop && this.activePanel === panelName && !this.sidebarPanelCollapsed) {
+                this.toggleSidebarPanel();
+                return;
+            }
+            this.activePanel = panelName;
+            if (isDesktop && this.sidebarPanelCollapsed) {
+                this.toggleSidebarPanel();
+            }
+            if (panelName === 'settings') this.loadSettingsPageConfiguration();
+        },
+
+        // Handle Tab key in editor (inserts tab if setting enabled; Shift+Tab outdents matching lines)
+        handleTabKey(event) {
+            if (!this.tabInsertsTab) return;
+
+            const textarea = event.target;
+            const start = textarea.selectionStart;
+            const end = textarea.selectionEnd;
+
+            if (event.shiftKey) {
+                const result = applyEditorOutdent(this.noteContent, start, end);
+                if (!result.changed) return;
+                event.preventDefault();
+                this.noteContent = result.text;
+                this.$nextTick(() => {
+                    textarea.selectionStart = result.selStart;
+                    textarea.selectionEnd = result.selEnd;
+                });
+                this.autoSave();
+                return;
+            }
+
+            event.preventDefault();
+            this.noteContent = this.noteContent.substring(0, start) + '\t' + this.noteContent.substring(end);
+            this.$nextTick(() => {
+                textarea.selectionStart = textarea.selectionEnd = start + 1;
+            });
+            this.autoSave();
+        },
+
+        /**
+         * Enter: continue blockquote / bullet / ordered list / task list; second Enter on empty item exits (see editor-markdown-continue.js).
+         */
+        handleEditorEnterKey(event) {
+            if (typeof EditorMarkdownContinue === 'undefined') return;
+            const textarea = event.target;
+            if (!textarea || textarea.id !== 'note-editor') return;
+
+            const result = EditorMarkdownContinue.tryEnter(
+                this.noteContent,
+                textarea.selectionStart,
+                textarea.selectionEnd,
+                event
+            );
+            if (!result.handled) return;
+
+            event.preventDefault();
+            this.noteContent = result.text;
+            this.$nextTick(() => {
+                textarea.selectionStart = textarea.selectionEnd = result.cursor;
+            });
+            this.autoSave();
+            this.updateSyntaxHighlight();
+        },
+
+        // Sort mode configuration
+        sortModes: ['a-z', 'z-a', 'newest', 'oldest', 'largest', 'smallest'],
+        sortModeIcons: {
+            'a-z': 'A↓',
+            'z-a': 'Z↓',
+            'newest': '🕐↓',
+            'oldest': '🕐↑',
+            'largest': '📄↓',
+            'smallest': '📄↑'
+        },
+
+        // Cycle through sort modes
+        cycleSortMode() {
+            const currentIndex = this.sortModes.indexOf(this.sortMode);
+            const nextIndex = (currentIndex + 1) % this.sortModes.length;
+            this.sortMode = this.sortModes[nextIndex];
+            localStorage.setItem('sortMode', this.sortMode);
+            // Rebuild tree to apply new sort order
+            this.buildFolderTree();
+        },
+
+        // Get current sort icon
+        getSortIcon() {
+            return this.sortModeIcons[this.sortMode] || 'A↓';
+        },
+
+        // Get sort comparator based on current mode (for notes)
+        getSortComparator() {
+            switch (this.sortMode) {
+                case 'z-a':
+                    return (a, b) => b.name.toLowerCase().localeCompare(a.name.toLowerCase());
+                case 'newest':
+                    return (a, b) => (b.modified || '').localeCompare(a.modified || '');
+                case 'oldest':
+                    return (a, b) => (a.modified || '').localeCompare(b.modified || '');
+                case 'largest':
+                    return (a, b) => (b.size || 0) - (a.size || 0);
+                case 'smallest':
+                    return (a, b) => (a.size || 0) - (b.size || 0);
+                case 'a-z':
+                default:
+                    return (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+            }
+        },
+
+        // Get sort comparator for folders (only A-Z/Z-A, others default to A-Z)
+        getFolderSortComparator() {
+            if (this.sortMode === 'z-a') {
+                return (a, b) => b.name.toLowerCase().localeCompare(a.name.toLowerCase());
+            }
+            // Default: A-Z for all other modes
+            return (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+        },
+
+        // Update syntax highlight overlay (debounced, called on input)
+        updateSyntaxHighlight() {
+            if (!this.syntaxHighlightEnabled) return;
+            
+            clearTimeout(this.syntaxHighlightTimeout);
+            this.syntaxHighlightTimeout = setTimeout(() => {
+                const overlay = document.getElementById('syntax-overlay');
+                if (overlay) {
+                    overlay.innerHTML = this.highlightMarkdown(this.noteContent);
+                }
+            }, 50); // 50ms debounce
+        },
+        
+        // Sync overlay scroll with textarea. Per-note scroll restoration is captured separately
+        // inside the _editorScrollHandler / _previewScrollHandler in setupScrollSync(), where
+        // the existing isScrolling guard ensures we only record user-driven scrolls (not the
+        // programmatic mirrors between panes), and where we have access to the pane the user
+        // actually scrolled — important because the textarea's scroll event never fires in
+        // preview-only mode (the textarea is display:none).
+        syncOverlayScroll() {
+            const textarea = document.getElementById('note-editor');
+            const overlay = document.getElementById('syntax-overlay');
+            if (textarea && overlay) {
+                overlay.scrollTop = textarea.scrollTop;
+                overlay.scrollLeft = textarea.scrollLeft;
+            }
+        },
+        
+        // Highlight markdown syntax
+        highlightMarkdown(text) {
+            if (!text) return '';
+            
+            // Escape HTML first
+            let html = this.escapeHtml(text);
+            
+            // Store code blocks and inline code with placeholders to protect from other patterns
+            const codePlaceholders = [];
+            
+            // Code blocks FIRST - protect them before anything else
+            html = html.replace(/(```[\s\S]*?```)/g, (match) => {
+                codePlaceholders.push('<span class="md-codeblock">' + match + '</span>');
+                return `\x00CODE${codePlaceholders.length - 1}\x00`;
+            });
+            
+            // Frontmatter (must be at VERY start of document, not any line)
+            if (html.startsWith('---\n')) {
+                html = html.replace(/^(---\n[\s\S]*?\n---)/, (match) => {
+                    codePlaceholders.push('<span class="md-frontmatter">' + match + '</span>');
+                    return `\x00CODE${codePlaceholders.length - 1}\x00`;
+                });
+            }
+            
+            // Inline code - protect it
+            html = html.replace(/`([^`\n]+)`/g, (match) => {
+                codePlaceholders.push('<span class="md-code">' + match + '</span>');
+                return `\x00CODE${codePlaceholders.length - 1}\x00`;
+            });
+            
+            // Now apply other patterns (they won't match inside protected code)
+            
+            // Headings - capture the whitespace to preserve exact characters (tabs vs spaces)
+            // This prevents cursor/selection misalignment
+            html = html.replace(/^(#{1,6})(\s)(.*)$/gm, '<span class="md-heading">$1$2$3</span>');
+            
+            // Bold (must come before italic)
+            html = html.replace(/\*\*([^*]+)\*\*/g, '<span class="md-bold">**$1**</span>');
+            html = html.replace(/__([^_]+)__/g, '<span class="md-bold">__$1__</span>');
+            
+            // Italic
+            html = html.replace(/(?<![*\\])\*([^*\n]+)\*(?!\*)/g, '<span class="md-italic">*$1*</span>');
+            html = html.replace(/(?<![_\\])_([^_\n]+)_(?!_)/g, '<span class="md-italic">_$1_</span>');
+            
+            // Wikilinks [[...]]. Semantic state is derived from the explicit
+            // StoryLink analysis only; ordinary prose remains untouched.
+            let semanticReferenceIndex = 0;
+            html = html.replace(/\[\[([^\]]+)\]\]/g, (match) => {
+                const reference = this.storySemanticAnalysis?.references?.[semanticReferenceIndex++];
+                const semanticClass = reference ? ` semantic-${reference.state}` : '';
+                const title = reference ? ` title="${this.escapeHtml(this.storySemanticHover(reference))}"` : '';
+                return `<span class="md-wikilink${semanticClass}"${title}>${match}</span>`;
+            });
+            
+            // Links [text](url)
+            html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<span class="md-link">[$1]</span><span class="md-link-url">($2)</span>');
+            
+            // Lists - use ([ \t]) to capture the space/tab and preserve exact characters
+            // IMPORTANT: Don't add any characters (like \u200B) that aren't in the original,
+            // as this breaks cursor/selection alignment between textarea and overlay
+            html = html.replace(/^(\s*)([-*+])([ \t])(.*)$/gm, (match, indent, bullet, space, rest) => {
+                return `${indent}<span class="md-list">${bullet}</span>${space}${rest}`;
+            });
+            html = html.replace(/^(\s*)(\d+\.)([ \t])(.*)$/gm, (match, indent, bullet, space, rest) => {
+                return `${indent}<span class="md-list">${bullet}</span>${space}${rest}`;
+            });
+            
+            // Blockquotes
+            html = html.replace(/^(&gt;.*)$/gm, '<span class="md-blockquote">$1</span>');
+            
+            // Horizontal rules
+            html = html.replace(/^([-*_]{3,})$/gm, '<span class="md-hr">$1</span>');
+            
+            // Restore protected code blocks
+            html = html.replace(/\x00CODE(\d+)\x00/g, (match, index) => codePlaceholders[parseInt(index)]);
+            
+            // Add trailing space to match textarea's phantom line for cursor
+            // This ensures the overlay and textarea have the same content height
+            html += '\n ';
+            
+            return html;
+        },
+        
+        // Apply theme to document
+        async applyTheme(themeId) {
+            // Load theme CSS from file
+            try {
+                const response = await fetch(`/api/themes/${themeId}`);
+                const data = await response.json();
+                
+                // Create or update style element
+                let styleEl = document.getElementById('dynamic-theme');
+                if (!styleEl) {
+                    styleEl = document.createElement('style');
+                    styleEl.id = 'dynamic-theme';
+                    document.head.appendChild(styleEl);
+                }
+                styleEl.textContent = data.css;
+                
+                // Set data attribute for theme-specific selectors
+                document.documentElement.setAttribute('data-theme', themeId);
+                const themeType = /@theme-type:\s*(light|dark)/i.exec(data.css)?.[1] || 'dark';
+                document.documentElement.setAttribute('data-theme-type', themeType.toLowerCase());
+                
+                // Load appropriate Highlight.js theme for code syntax highlighting
+                const highlightTheme = document.getElementById('highlight-theme');
+                if (highlightTheme) {
+                    if (themeId === 'light') {
+                        highlightTheme.href = '/static/vendor/highlight.js/styles/github.min.css';
+                    } else {
+                        // Use dark theme for dark/custom themes
+                        highlightTheme.href = '/static/vendor/highlight.js/styles/github-dark.min.css';
+                    }
+                }
+                
+                // Re-render Mermaid diagrams with new theme if there's a current note
+                if (this.currentNote) {
+                    // Small delay to allow theme CSS to load
+                    setTimeout(() => {
+                        // Clear existing Mermaid renders
+                        const previewContent = document.querySelector('.markdown-preview');
+                        if (previewContent) {
+                            const mermaidContainers = previewContent.querySelectorAll('.mermaid-rendered');
+                            mermaidContainers.forEach(container => {
+                                // Replace with the original code block for re-rendering
+                                const parent = container.parentElement;
+                                if (parent && container.dataset.originalCode) {
+                                    const pre = document.createElement('pre');
+                                    const code = document.createElement('code');
+                                    code.className = 'language-mermaid';
+                                    code.textContent = container.dataset.originalCode;
+                                    pre.appendChild(code);
+                                    parent.replaceChild(pre, container);
+                                }
+                            });
+                        }
+                        // Re-render with new theme
+                        this.renderMermaid();
+                    }, 100);
+                }
+                
+                // Refresh graph if visible (longer delay to ensure CSS is applied)
+                if (this.showGraph) {
+                    setTimeout(() => this.initGraph(), 300);
+                }
+                
+                // Update PWA theme-color meta tag to match current theme
+                const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+                if (themeColorMeta) {
+                    // Get the accent color from CSS variables
+                    const accentColor = getComputedStyle(document.documentElement)
+                        .getPropertyValue('--accent-primary').trim() || '#2563EB';
+                    themeColorMeta.setAttribute('content', accentColor);
+                }
+            } catch (error) {
+                console.error('Failed to load theme:', error);
+            }
+        },
+        
+        // ==================== INTERNATIONALIZATION ====================
+        
+        // Translation function - get translated string by key
+        t(key, params = {}) {
+            const keys = key.split('.');
+            let value = this.translations;
+            
+            for (const k of keys) {
+                value = value?.[k];
+            }
+            
+            // Newer UI areas may not be translated in every locale yet. Fall
+            // back to English before exposing a translation key to the user.
+            if (typeof value !== 'string') {
+                value = this.fallbackTranslations;
+                for (const k of keys) {
+                    value = value?.[k];
+                }
+            }
+
+            if (typeof value !== 'string') {
+                return key;
+            }
+            
+            // Replace {{param}} placeholders
+            return value.replace(/\{\{(\w+)\}\}/g, (_, name) => params[name] ?? `{{${name}}}`);
+        },
+        
+        /**
+         * Non-blocking toast (replaces window.alert). Types map to theme CSS variables.
+         * @param {string} message
+         * @param {{ type?: 'error'|'warning'|'info'|'success', durationMs?: number }} [options]
+         * @returns {number|undefined} toast id
+         */
+        toast(message, options = {}) {
+            if (typeof message !== 'string' || !message) return;
+            const type = ['error', 'warning', 'info', 'success'].includes(options.type)
+                ? options.type
+                : 'info';
+            let durationMs = options.durationMs;
+            if (durationMs == null || typeof durationMs !== 'number' || durationMs < 0) {
+                durationMs = type === 'error' ? CONFIG.TOAST_DURATION_ERROR_MS
+                    : type === 'warning' ? CONFIG.TOAST_DURATION_WARNING_MS
+                        : type === 'success' ? CONFIG.TOAST_DURATION_SUCCESS_MS
+                            : CONFIG.TOAST_DURATION_INFO_MS;
+            }
+            const id = ++this._toastIdSeq;
+            const entry = { id, message, type, _tid: null };
+            this.toasts.push(entry);
+            while (this.toasts.length > CONFIG.TOAST_MAX_VISIBLE) {
+                const first = this.toasts.shift();
+                if (first && first._tid) clearTimeout(first._tid);
+            }
+            entry._tid = setTimeout(() => this.dismissToast(id), durationMs);
+            return id;
+        },
+        
+        dismissToast(id) {
+            const idx = this.toasts.findIndex((t) => t.id === id);
+            if (idx === -1) return;
+            const entry = this.toasts[idx];
+            if (entry._tid) {
+                clearTimeout(entry._tid);
+                entry._tid = null;
+            }
+            this.toasts.splice(idx, 1);
+        },
+        
+        /**
+         * Get localized error message from FilenameValidator result
+         * @param {object} validation - The validation result from FilenameValidator
+         * @param {string} type - 'note' or 'folder'
+         * @returns {string} Localized error message
+         */
+        getValidationErrorMessage(validation, type = 'note') {
+            switch (validation.error) {
+                case 'empty':
+                    return type === 'note' 
+                        ? this.t('notes.empty_name') 
+                        : this.t('folders.invalid_name');
+                case 'forbidden_chars':
+                    return this.t('validation.forbidden_chars', { 
+                        chars: validation.forbiddenChars 
+                    });
+                case 'reserved_name':
+                    return this.t('validation.reserved_name');
+                case 'invalid_dot':
+                    return this.t('validation.invalid_dot');
+                case 'trailing_dot_space':
+                    return this.t('validation.trailing_dot_space');
+                default:
+                    return type === 'note' 
+                        ? this.t('notes.invalid_name') 
+                        : this.t('folders.invalid_name');
+            }
+        },
+        
+        // Load available locales from backend
+        async loadAvailableLocales() {
+            try {
+                const response = await fetch('/api/locales');
+                const data = await response.json();
+                this.availableLocales = data.locales || [];
+            } catch (error) {
+                console.error('Failed to load available locales:', error);
+                this.availableLocales = [{ code: 'en-US', name: 'English', flag: '🇺🇸' }];
+            }
+        },
+        
+        // Load translations for a specific locale
+        async loadLocale(localeCode = null) {
+            const targetLocale = localeCode || localStorage.getItem('locale') || ((navigator.language || '').toLowerCase().startsWith('zh') ? 'zh-CN' : 'en-US');
+            
+            try {
+                const response = await fetch(`/api/locales/${targetLocale}`);
+                if (response.ok) {
+                    this.translations = await response.json();
+                    this.currentLocale = targetLocale;
+                    this.setLocalPreference('locale', targetLocale);
+                    window.__preloadedTranslations = this.translations;
+                    document.documentElement.lang = targetLocale.split('-')[0];
+                    window.dispatchEvent(new CustomEvent('storyide-locale-changed', {
+                        detail: { locale: targetLocale }
+                    }));
+                } else if (targetLocale !== 'en-US') {
+                    // Fallback to en-US if requested locale not found
+                    await this.loadLocale('en-US');
+                }
+            } catch (error) {
+                console.error('Failed to load locale:', error);
+                // If en-US also fails, translations will be empty and t() will return keys
+                if (targetLocale !== 'en-US') {
+                    await this.loadLocale('en-US');
+                }
+            }
+        },
+        
+        // Change locale and reload translations
+        async changeLocale(localeCode) {
+            await this.loadLocale(localeCode);
+        },
+        
+        // ==================== END INTERNATIONALIZATION ====================
+        
+        // Load all notes. Pass {silent: true} from error-recovery paths so the
+        // 800ms loading overlay never appears on background re-syncs.
+        async loadNotes({ silent = false, projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.clearProjectDocumentState();
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
+            this.notesLoading = true;
+            clearTimeout(this._notesLoadingOverlayTimer);
+            if (!silent) {
+                this._notesLoadingOverlayTimer = setTimeout(() => {
+                    if (this.notesLoading && this.notes.length === 0 && this.allFolders.length === 0) {
+                        this.notesLoadingShowOverlay = true;
+                    }
+                }, 800);
+            }
+            try {
+                const response = await fetch(this.projectApiUrl('/api/notes', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
+                this.notes = data.notes;
+                this.allFolders = data.folders || [];
+                this.buildNoteLookupMaps();
+                this.buildFolderTree();
+                return await this.loadTags({ projectId, requestSeq: effectiveRequestSeq });
+            } catch (error) {
+                ErrorHandler.handle('load notes', error);
+                return false;
+            } finally {
+                if (this.projectSessionIsActive(projectId, effectiveRequestSeq)) {
+                    clearTimeout(this._notesLoadingOverlayTimer);
+                    this.notesLoading = false;
+                    this.notesLoadingShowOverlay = false;
+                }
+            }
+        },
+        
+        // Build lookup maps for O(1) wikilink resolution
+        buildNoteLookupMaps() {
+            // Clear existing maps
+            this._noteLookup.byPath.clear();
+            this._noteLookup.byPathLower.clear();
+            this._noteLookup.byName.clear();
+            this._noteLookup.byNameLower.clear();
+            this._noteLookup.byEndPath.clear();
+            this._mediaLookup.clear();
+            
+            const setFirst = (map, key, value) => {
+                if (!map.has(key)) map.set(key, value);
+            };
+            
+            for (const note of this.notes) {
+                const path = note.path;
+                const pathLower = path.toLowerCase();
+                const name = note.name;
+                const nameLower = name.toLowerCase();
+                
+                // Handle media files separately - build media lookup map
+                if (note.type !== 'note') {
+                    // Map filename WITH extension (case-insensitive) to full path
+                    // Use path to get filename with extension (note.name is stem without extension)
+                    const filenameWithExt = path.split('/').pop().toLowerCase();
+                    // First match wins if there are duplicates
+                    if (!this._mediaLookup.has(filenameWithExt)) {
+                        this._mediaLookup.set(filenameWithExt, path);
+                    }
+                    continue;
+                }
+                
+                // Notes only from here
+                const nameWithoutMd = name.replace(/\.md$/i, '');
+                const nameWithoutMdLower = nameWithoutMd.toLowerCase();
+                const urlPath = path.replace(/\.md$/i, '');
+                
+                // Store all variations for fast lookup. The value is the note's URL
+                // path, so a wikilink can be resolved to a href and not just tested
+                // for existence. Name keys collide when two folders hold the same
+                // note name, so first match wins, the same rule the media map above
+                // and the name lookup in handleInternalLink already use.
+                setFirst(this._noteLookup.byPath, path, urlPath);
+                setFirst(this._noteLookup.byPath, urlPath, urlPath);
+                setFirst(this._noteLookup.byPathLower, pathLower, urlPath);
+                setFirst(this._noteLookup.byPathLower, pathLower.replace(/\.md$/i, ''), urlPath);
+                setFirst(this._noteLookup.byName, name, urlPath);
+                setFirst(this._noteLookup.byName, nameWithoutMd, urlPath);
+                setFirst(this._noteLookup.byNameLower, nameLower, urlPath);
+                setFirst(this._noteLookup.byNameLower, nameWithoutMdLower, urlPath);
+                
+                // End path matching (for /folder/note style links)
+                setFirst(this._noteLookup.byEndPath, '/' + nameWithoutMdLower, urlPath);
+                setFirst(this._noteLookup.byEndPath, '/' + nameLower, urlPath);
+            }
+        },
+        
+        // Resolve a wikilink target to the target note's URL path (O(1) lookup)
+        // Returns the path without its .md extension, or null when nothing matches
+        resolveWikiLink(linkTarget) {
+            const targetLower = linkTarget.toLowerCase();
+            
+            // Check all lookup maps
+            return (
+                this._noteLookup.byPath.get(linkTarget) ??
+                this._noteLookup.byPath.get(linkTarget + '.md') ??
+                this._noteLookup.byPathLower.get(targetLower) ??
+                this._noteLookup.byPathLower.get(targetLower + '.md') ??
+                this._noteLookup.byName.get(linkTarget) ??
+                this._noteLookup.byNameLower.get(targetLower) ??
+                this._noteLookup.byEndPath.get('/' + targetLower) ??
+                this._noteLookup.byEndPath.get('/' + targetLower + '.md') ??
+                null
+            );
+        },
+        
+        // Fast O(1) check if a wikilink target exists
+        wikiLinkExists(linkTarget) {
+            return this.resolveWikiLink(linkTarget) !== null;
+        },
+        
+        // Resolve media wikilink to full path (O(1) lookup)
+        // Returns the full path if found, null otherwise
+        resolveMediaWikilink(mediaName) {
+            const nameLower = mediaName.toLowerCase();
+            return this._mediaLookup.get(nameLower) || null;
+        },
+        
+        // Resolve a Markdown image path to a vault-relative path (forward slashes).
+        // Relative paths use the note file's directory as base (same rules as CommonMark / browsers).
+        // A leading "/" (not "//") means vault-root-relative.
+        resolveMarkdownMediaPathForNote(noteVaultPath, rawSrc) {
+            const pathPart = rawSrc.split('#')[0].split('?')[0];
+            if (!pathPart) return '';
+            if (pathPart.startsWith('/') && !pathPart.startsWith('//')) {
+                return pathPart.replace(/^\/+/, '');
+            }
+            if (!noteVaultPath) {
+                return pathPart;
+            }
+            const dir = noteVaultPath.includes('/')
+                ? noteVaultPath.slice(0, noteVaultPath.lastIndexOf('/'))
+                : '';
+            const base = `https://vn.invalid/${dir ? `${dir}/` : ''}`;
+            try {
+                const u = new URL(pathPart, base);
+                let p = u.pathname;
+                if (p.startsWith('/')) p = p.slice(1);
+                return p.split('/').filter(seg => seg !== '').map(seg => {
+                    try {
+                        return decodeURIComponent(seg);
+                    } catch (e) {
+                        return seg;
+                    }
+                }).join('/');
+            } catch (e) {
+                return pathPart;
+            }
+        },
+        
+        encodeVaultRelativePathForMediaApi(vaultRelativePath) {
+            if (!vaultRelativePath) return '';
+            return vaultRelativePath.split('/').map(segment => {
+                try {
+                    return encodeURIComponent(decodeURIComponent(segment));
+                } catch (e) {
+                    return encodeURIComponent(segment);
+                }
+            }).join('/');
+        },
+        
+        // Load all tags
+        async loadTags({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.allTags = {};
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
+            try {
+                const response = await fetch(this.projectApiUrl('/api/tags', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
+                this.allTags = data.tags || {};
+                return true;
+            } catch (error) {
+                ErrorHandler.handle('load tags', error, false); // Optional: no toast
+                return false;
+            }
+        },
+        
+        // Debounced tag reload (prevents excessive API calls during typing)
+        loadTagsDebounced() {
+            // Clear existing timeout
+            if (this.tagReloadTimeout) {
+                clearTimeout(this.tagReloadTimeout);
+            }
+            
+            // Set new timeout - reload tags 2 seconds after last save
+            this.tagReloadTimeout = setTimeout(() => {
+                this.loadTags();
+            }, 2000);
+        },
+        
+        // Toggle tag selection for filtering
+        toggleTag(tag) {
+            const index = this.selectedTags.indexOf(tag);
+            if (index > -1) {
+                this.selectedTags.splice(index, 1);
+            } else {
+                this.selectedTags.push(tag);
+            }
+            
+            // Apply unified filtering
+            this.applyFilters();
+        },
+        
+        // ========================================================================
+        // Template Methods
+        // ========================================================================
+        
+        // Load available templates from _templates folder
+        async loadTemplates({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this.availableTemplates = [];
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
+            try {
+                const response = await fetch(this.projectApiUrl('/api/templates', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                const data = await response.json();
+                if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
+                this.availableTemplates = data.templates || [];
+                return true;
+            } catch (error) {
+                ErrorHandler.handle('load templates', error, false); // Optional: no toast
+                return false;
+            }
+        },
+        
+        // Create a new note from a template
+        async createNoteFromTemplate() {
+            if (!this.requireProjectForDocumentAction('template')) return false;
+            if (!this.selectedTemplate || !this.newTemplateNoteName.trim()) {
+                return false;
+            }
+            
+            try {
+                // Validate the note name
+                const validation = FilenameValidator.validateFilename(this.newTemplateNoteName);
+                if (!validation.valid) {
+                    this.toast(this.getValidationErrorMessage(validation, 'note'), { type: 'warning' });
+                    return;
+                }
+                
+                // Determine the note path based on dropdown context
+                let notePath = validation.sanitized;
+                if (!notePath.endsWith('.md')) {
+                    notePath += '.md';
+                }
+                
+                const targetFolder = this.inferredNewItemTargetFolder();
+                
+                // If we have a target folder, create note in that folder
+                if (targetFolder) {
+                    notePath = `${targetFolder}/${notePath}`;
+                }
+                
+                // CRITICAL: Check if note already exists
+                const existingNote = this.notes.find(note => note.path === notePath);
+                if (existingNote) {
+                    this.toast(this.t('notes.already_exists', { name: validation.sanitized }), { type: 'warning' });
+                    return;
+                }
+                
+                // Optimistic stub: add empty entry so sidebar updates instantly.
+                // Server rendering may inject content/tags; loadNote() fetches the
+                // real body and tags are refreshed via loadTagsDebounced below.
+                this._optimisticAddNote(notePath, { content: '' });
+                const folderPart = notePath.includes('/') ? notePath.substring(0, notePath.lastIndexOf('/')) : '';
+                if (folderPart) this.expandedFolders.add(folderPart);
+                this._rebuildTreeAfterMutation();
+                
+                try {
+                    const response = await fetch(this.projectApiUrl('/api/templates/create-note'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                            templateName: this.selectedTemplate,
+                            notePath: notePath
+                        })
+                    });
+                    if (!response.ok) {
+                        const error = await response.json();
+                        throw new Error(error.detail || this.t('templates.create_failed'));
+                    }
+                    const data = await response.json();
+                    
+                    this.lastUsedTemplate = this.selectedTemplate;
+                    try { localStorage.setItem('lastUsedTemplate', this.selectedTemplate); } catch (_) {}
+                    
+                    this.showTemplateModal = false;
+                    this.selectedTemplate = '';
+                    this.newTemplateNoteName = '';
+                    
+                    await this.loadNote(data.path);
+                    this.focusEditorForNewNote();
+                    this.loadTagsDebounced();
+                } catch (err) {
+                    this.toast(err.message || this.t('templates.create_failed'), { type: 'error' });
+                    await this.loadNotes({ silent: true });
+                }
+            } catch (error) {
+                ErrorHandler.handle('create note from template', error);
+            }
+        },
+        
+        // Clear all tag filters
+        clearTagFilters() {
+            this.selectedTags = [];
+            
+            // Apply unified filtering
+            this.applyFilters();
+        },
+        
+        // ========================================================================
+        // Outline (TOC) Methods
+        // ========================================================================
+        
+        // Extract headings from markdown content for the outline
+        extractOutline(content) {
+            if (!content) {
+                this.outline = [];
+                this.backlinks = [];
+                return;
+            }
+            
+            const headings = [];
+            const lines = content.split('\n');
+            const slugCounts = {}; // Track duplicate slugs
+            
+            // Skip frontmatter and code blocks
+            let inFrontmatter = false;
+            let inCodeBlock = false;
+            
+            for (let i = 0; i < lines.length; i++) {
+                const line = lines[i];
+                
+                // Handle frontmatter
+                if (i === 0 && line.trim() === '---') {
+                    inFrontmatter = true;
+                    continue;
+                }
+                if (inFrontmatter) {
+                    if (line.trim() === '---') {
+                        inFrontmatter = false;
+                    }
+                    continue;
+                }
+                
+                // Handle fenced code blocks (``` or ~~~)
+                if (line.trim().startsWith('```') || line.trim().startsWith('~~~')) {
+                    inCodeBlock = !inCodeBlock;
+                    continue;
+                }
+                if (inCodeBlock) {
+                    continue;
+                }
+                
+                // Match heading lines (# to ######)
+                const match = line.match(/^(#{1,6})\s+(.+)$/);
+                if (match) {
+                    const level = match[1].length;
+                    const text = match[2].trim();
+                    
+                    // Generate slug (GitHub-style)
+                    let slug = text
+                        .toLowerCase()
+                        .replace(/[^\w\s-]/g, '') // Remove special chars
+                        .replace(/\s+/g, '-')     // Spaces to dashes
+                        .replace(/-+/g, '-');     // Multiple dashes to single
+                    
+                    // Handle duplicate slugs
+                    if (slugCounts[slug] !== undefined) {
+                        slugCounts[slug]++;
+                        slug = `${slug}-${slugCounts[slug]}`;
+                    } else {
+                        slugCounts[slug] = 0;
+                    }
+                    
+                    headings.push({
+                        level,
+                        text,
+                        slug,
+                        line: i + 1 // 1-indexed line number
+                    });
+                }
+            }
+            
+            this.outline = headings;
+        },
+        
+        // Scroll to a heading in the editor or preview
+        scrollToHeading(heading) {
+            if (this.viewMode === 'preview' || this.viewMode === 'split') {
+                // In preview/split mode, scroll the preview pane
+                const preview = document.querySelector('.markdown-preview');
+                if (preview) {
+                    // Find the heading element by text content (more reliable than ID)
+                    const headingElements = preview.querySelectorAll('h1, h2, h3, h4, h5, h6');
+                    for (const el of headingElements) {
+                        if (el.textContent.trim() === heading.text) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                            // Add a brief highlight effect
+                            el.style.transition = 'background-color 0.3s';
+                            el.style.backgroundColor = 'var(--accent-light)';
+                            setTimeout(() => {
+                                el.style.backgroundColor = '';
+                            }, 1000);
+                            return;
+                        }
+                    }
+                }
+            }
+            
+            if (this.viewMode === 'edit' || this.viewMode === 'split') {
+                // In edit/split mode, scroll the editor to the line
+                const textarea = document.querySelector('.editor-textarea');
+                if (textarea && heading.line) {
+                    const lines = textarea.value.split('\n');
+                    let charPos = 0;
+                    
+                    // Calculate character position of the heading line
+                    for (let i = 0; i < heading.line - 1 && i < lines.length; i++) {
+                        charPos += lines[i].length + 1; // +1 for newline
+                    }
+                    
+                    // Set cursor position and scroll
+                    textarea.focus();
+                    textarea.setSelectionRange(charPos, charPos);
+                    
+                    // Calculate scroll position (approximate)
+                    const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight) || 24;
+                    const scrollTop = (heading.line - 1) * lineHeight - textarea.clientHeight / 3;
+                    textarea.scrollTop = Math.max(0, scrollTop);
+                }
+            }
+        },
+
+        // Navigate to a backlink (note that links to current note)
+        navigateToBacklink(backlinkPath) {
+            this.loadNote(backlinkPath);
+        },
+        
+        // Unified filtering logic combining tags and text search
+        async applyFilters() {
+            if (!this.storyProjectReady()) {
+                this.isSearching = false;
+                this.searchResults = [];
+                return;
+            }
+            const hasTextSearch = this.isSearchable();
+            const hasTagFilter = this.selectedTags.length > 0;
+            
+            // Case 1: No filters at all → show full folder tree
+            if (!hasTextSearch && !hasTagFilter) {
+                this.isSearching = false;
+                this.searchResults = [];
+                this.currentSearchHighlight = '';
+                this.clearSearchHighlights();
+                this.buildFolderTree();
+                return;
+            }
+            
+            // Case 2: Only tag filter → convert to flat list of matching notes
+            if (hasTagFilter && !hasTextSearch) {
+                this.isSearching = false;
+                this.searchResults = this.notes.filter(note => 
+                    note.type === 'note' && this.noteMatchesTags(note)
+                );
+                this.currentSearchHighlight = '';
+                this.clearSearchHighlights();
+                return;
+            }
+            
+            // Case 3: Text search (with or without tag filter)
+            if (hasTextSearch) {
+                this.isSearching = true;
+                try {
+                    const response = await fetch(this.projectApiUrl(`/api/search?q=${encodeURIComponent(this.searchQuery)}`));
+                    const data = await response.json();
+                    
+                    // Apply tag filtering to search results if tags are selected
+                    let results = data.results;
+                    if (hasTagFilter) {
+                        results = results.filter(result => {
+                            const note = this.notes.find(n => n.path === result.path);
+                            return note ? this.noteMatchesTags(note) : false;
+                        });
+                    }
+                    
+                    this.searchResults = results;
+                    
+                    // Highlight search term in current note if open
+                    if (this.currentNote && this.noteContent) {
+                        this.currentSearchHighlight = this.searchQuery;
+                        this.$nextTick(() => {
+                            this.highlightSearchTerm(this.searchQuery, false);
+                        });
+                    }
+                } catch (error) {
+                    console.error('Search failed:', error);
+                    this.searchResults = [];
+                } finally {
+                    this.isSearching = false;
+                }
+            }
+        },
+        
+        // Check if a note matches selected tags (AND logic)
+        noteMatchesTags(note) {
+            if (this.selectedTags.length === 0) {
+                return true; // No filter active
+            }
+            if (!note.tags || note.tags.length === 0) {
+                return false; // Note has no tags but filter is active
+            }
+            // Check if note has ALL selected tags (AND logic)
+            return this.selectedTags.every(tag => note.tags.includes(tag));
+        },
+        
+        // Get all tags sorted by name
+        get sortedTags() {
+            return Object.entries(this.allTags).sort((a, b) => a[0].localeCompare(b[0]));
+        },
+        
+        // Get tags for current note
+        get currentNoteTags() {
+            if (!this.currentNote) return [];
+            const note = this.notes.find(n => n.path === this.currentNote);
+            return note && note.tags ? note.tags : [];
+        },
+        
+        // ==================== FAVORITES ====================
+        
+        // Save favorites to localStorage
+        saveFavorites() {
+            try {
+                localStorage.setItem('noteFavorites', JSON.stringify(this.favorites));
+            } catch (e) {
+                console.warn('Could not save favorites to localStorage');
+            }
+        },
+        
+        // Check if a note is favorited (O(1) lookup)
+        isFavorite(notePath) {
+            return this.favoritesSet.has(notePath);
+        },
+        
+        // Toggle favorite status for a note
+        toggleFavorite(notePath = null) {
+            const path = notePath || this.currentNote;
+            if (!path) return;
+            
+            if (this.favoritesSet.has(path)) {
+                // Remove from favorites
+                this.favorites = this.favorites.filter(f => f !== path);
+            } else {
+                // Add to favorites
+                this.favorites = [...this.favorites, path];
+            }
+            // Recreate Set from array for consistency
+            this.favoritesSet = new Set(this.favorites);
+            this.saveFavorites();
+        },
+        
+        // Get favorite notes with full details (for display)
+        get favoriteNotes() {
+            return this.favorites
+                .map(path => {
+                    // Find note by exact path or case-insensitive match
+                    let note = this.notes.find(n => n.path === path);
+                    if (!note) {
+                        note = this.notes.find(n => n.path.toLowerCase() === path.toLowerCase());
+                    }
+                    if (!note) return null;
+                    return {
+                        path: note.path, // Use actual path from notes (fixes case issues)
+                        name: note.path.split('/').pop().replace('.md', ''),
+                        folder: note.folder || ''
+                    };
+                })
+                .filter(Boolean); // Remove nulls (deleted notes)
+        },
+        
+        saveFavoritesExpanded() {
+            try {
+                localStorage.setItem('favoritesExpanded', this.favoritesExpanded.toString());
+            } catch (e) {
+                console.error('Error saving favorites expanded state:', e);
+            }
+        },
+        
+        // Get current note's last modified time as relative string
+        get lastEditedText() {
+            if (!this.currentNote) return '';
+            const note = this.notes.find(n => n.path === this.currentNote);
+            if (!note || !note.modified) return '';
+            
+            const modified = new Date(note.modified);
+            const now = new Date();
+            const diffMs = now - modified;
+            const diffSecs = Math.floor(diffMs / 1000);
+            const diffMins = Math.floor(diffSecs / 60);
+            const diffHours = Math.floor(diffMins / 60);
+            const diffDays = Math.floor(diffHours / 24);
+            
+            if (diffSecs < 60) return this.t('editor.just_now');
+            if (diffMins < 60) return this.t('editor.minutes_ago', { count: diffMins });
+            if (diffHours < 24) return this.t('editor.hours_ago', { count: diffHours });
+            if (diffDays < 7) return this.t('editor.days_ago', { count: diffDays });
+            
+            // For older dates, show the date in selected locale
+            return modified.toLocaleDateString(this.currentLocale, { month: 'short', day: 'numeric' });
+        },
+        
+        // Parse tags from markdown content (matches backend logic)
+        parseTagsFromContent(content) {
+            if (!content || !content.trim().startsWith('---')) {
+                return [];
+            }
+            
+            try {
+                const lines = content.split('\n');
+                if (lines[0].trim() !== '---') return [];
+                
+                // Find closing ---
+                let endIdx = -1;
+                for (let i = 1; i < lines.length; i++) {
+                    if (lines[i].trim() === '---') {
+                        endIdx = i;
+                        break;
+                    }
+                }
+                
+                if (endIdx === -1) return [];
+                
+                const frontmatterLines = lines.slice(1, endIdx);
+                const tags = [];
+                let inTagsList = false;
+                
+                for (const line of frontmatterLines) {
+                    const stripped = line.trim();
+                    
+                    // Check for inline array: tags: [tag1, tag2]
+                    if (stripped.startsWith('tags:')) {
+                        const rest = stripped.substring(5).trim();
+                        if (rest.startsWith('[') && rest.endsWith(']')) {
+                            const tagsStr = rest.substring(1, rest.length - 1);
+                            const rawTags = tagsStr.split(',').map(t => t.trim());
+                            tags.push(...rawTags.filter(t => t).map(t => t.toLowerCase()));
+                            break;
+                        } else if (rest) {
+                            tags.push(rest.toLowerCase());
+                            break;
+                        } else {
+                            inTagsList = true;
+                        }
+                    } else if (inTagsList) {
+                        if (stripped.startsWith('-')) {
+                            const tag = stripped.substring(1).trim();
+                            if (tag && !tag.startsWith('#')) {
+                                tags.push(tag.toLowerCase());
+                            }
+                        } else if (stripped && !stripped.startsWith('#')) {
+                            break;
+                        }
+                    }
+                }
+                
+                return [...new Set(tags)].sort();
+            } catch (e) {
+                console.error('Error parsing tags:', e);
+                return [];
+            }
+        },
+        
+        // Build folder tree structure
+        buildFolderTree() {
+            const tree = {};
+            
+            // Add ALL folders from backend (including empty ones)
+            this.allFolders.forEach(folderPath => {
+                const parts = folderPath.split('/');
+                let current = tree;
+                
+                parts.forEach((part, index) => {
+                    const fullPath = parts.slice(0, index + 1).join('/');
+                    
+                    if (!current[part]) {
+                        current[part] = {
+                            name: part,
+                            path: fullPath,
+                            children: {},
+                            notes: []
+                        };
+                    }
+                    current = current[part].children;
+                });
+            });
+            
+            // Add ALL notes to their folders (no filtering - tree only shown when no filters active)
+            this.notes.forEach(note => {
+                if (!note.folder) {
+                    // Root level note
+                    if (!tree['__root__']) {
+                        tree['__root__'] = {
+                            name: '',
+                            path: '',
+                            children: {},
+                            notes: []
+                        };
+                    }
+                    tree['__root__'].notes.push(note);
+                } else {
+                    // Navigate to the folder and add note
+                    const parts = note.folder.split('/');
+                    let current = tree;
+                    
+                    for (let i = 0; i < parts.length; i++) {
+                        if (!current[parts[i]]) {
+                            current[parts[i]] = {
+                                name: parts[i],
+                                path: parts.slice(0, i + 1).join('/'),
+                                children: {},
+                                notes: []
+                            };
+                        }
+                        if (i === parts.length - 1) {
+                            current[parts[i]].notes.push(note);
+                        } else {
+                            current = current[parts[i]].children;
+                        }
+                    }
+                }
+            });
+            
+            // Sort all notes arrays alphabetically (create new sorted arrays for reactivity)
+            const sortNotes = (obj) => {
+                if (obj.notes && obj.notes.length > 0) {
+                    // Create a new sorted array instead of mutating for Alpine reactivity
+                    obj.notes = [...obj.notes].sort(this.getSortComparator());
+                }
+                if (obj.children && Object.keys(obj.children).length > 0) {
+                    Object.values(obj.children).forEach(child => sortNotes(child));
+                }
+            };
+            
+            // Sort notes in root (create new array for reactivity)
+            if (tree['__root__'] && tree['__root__'].notes) {
+                tree['__root__'].notes = [...tree['__root__'].notes].sort(this.getSortComparator());
+            }
+            
+            // Sort notes in all folders
+            Object.values(tree).forEach(folder => {
+                if (folder.path !== undefined) { // Skip __root__ as it was already sorted
+                    sortNotes(folder);
+                }
+            });
+            
+            // Calculate and cache note counts recursively (for performance)
+            const calculateNoteCounts = (folderNode) => {
+                const directNotes = folderNode.notes ? folderNode.notes.length : 0;
+                
+                if (!folderNode.children || Object.keys(folderNode.children).length === 0) {
+                    folderNode.noteCount = directNotes;
+                    return directNotes;
+                }
+                
+                const childNotesCount = Object.values(folderNode.children).reduce(
+                    (total, child) => total + calculateNoteCounts(child),
+                    0
+                );
+                
+                folderNode.noteCount = directNotes + childNotesCount;
+                return folderNode.noteCount;
+            };
+            
+            // Calculate note counts for all folders
+            Object.values(tree).forEach(folder => {
+                if (folder.path !== undefined || folder === tree['__root__']) {
+                    calculateNoteCounts(folder);
+                }
+            });
+            
+            // Invalidate homepage cache when tree is rebuilt
+            this._homepageCache = {
+                folderPath: null,
+                notes: null,
+                folders: null,
+                breadcrumb: null
+            };
+            
+            // Assign new tree (Alpine will detect the change)
+            this.folderTree = tree;
+        },
+        
+        // =====================================================================
+        // OPTIMISTIC MUTATION HELPERS
+        // Mirror server-side index updates locally so file ops feel instant on
+        // big vaults. Mutations apply the change to this.notes/this.allFolders
+        // immediately, fire the request, and on error fall back to
+        // loadNotes({silent: true}) to resync from disk.
+        // =====================================================================
+        
+        _isoNow() {
+            return new Date().toISOString();
+        },
+        
+        _folderFromPath(path) {
+            const i = path.lastIndexOf('/');
+            return i === -1 ? '' : path.substring(0, i);
+        },
+        
+        _filenameFromPath(path) {
+            return path.split('/').pop();
+        },
+        
+        _inferTypeFromPath(path) {
+            const m = /\.([^./]+)$/.exec(path);
+            const ext = m ? m[1].toLowerCase() : '';
+            if (ext === 'md' || ext === '') return 'note';
+            if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) return 'image';
+            if (['mp3', 'wav', 'ogg', 'm4a', 'flac'].includes(ext)) return 'audio';
+            if (['mp4', 'webm', 'mov', 'avi'].includes(ext)) return 'video';
+            if (ext === 'pdf') return 'document';
+            return 'note';
+        },
+        
+        // Refresh sidebar tree + wikilink lookup maps after any optimistic update.
+        _rebuildTreeAfterMutation() {
+            this.buildNoteLookupMaps();
+            this.buildFolderTree();
+        },
+        
+        // Add a note/media file to the local list. No-op if already present.
+        _optimisticAddNote(path, { content = '', type = null, size = null } = {}) {
+            if (this.notes.some(n => n.path === path)) return;
+            const inferredType = type || this._inferTypeFromPath(path);
+            const filename = this._filenameFromPath(path);
+            const name = inferredType === 'note' ? filename.replace(/\.md$/i, '') : filename;
+            this.notes.push({
+                path,
+                name,
+                folder: this._folderFromPath(path),
+                type: inferredType,
+                size: size != null ? size : (content ? new Blob([content]).size : 0),
+                modified: this._isoNow(),
+                tags: (inferredType === 'note' && content) ? this.parseTagsFromContent(content) : [],
+            });
+        },
+        
+        _optimisticRemoveNote(path) {
+            this.notes = this.notes.filter(n => n.path !== path);
+        },
+        
+        // Used by single-note rename and move (path changes, identity preserved).
+        _optimisticRenameNote(oldPath, newPath) {
+            const note = this.notes.find(n => n.path === oldPath);
+            if (!note) return;
+            note.path = newPath;
+            note.folder = this._folderFromPath(newPath);
+            const filename = this._filenameFromPath(newPath);
+            note.name = note.type === 'note' ? filename.replace(/\.md$/i, '') : filename;
+        },
+        
+        _optimisticAddFolder(folderPath) {
+            if (!folderPath) return;
+            if (!this.allFolders.includes(folderPath)) {
+                this.allFolders.push(folderPath);
+            }
+        },
+        
+        // Cascade: remove the folder, its descendant folders, and every note inside.
+        _optimisticRemoveFolderTree(folderPath) {
+            const prefix = folderPath + '/';
+            this.allFolders = this.allFolders.filter(f => f !== folderPath && !f.startsWith(prefix));
+            this.notes = this.notes.filter(n => !n.path.startsWith(prefix));
+        },
+        
+        // Cascade: rename the folder, its descendant folders, and rewrite paths
+        // of every note inside.
+        _optimisticRenameFolderTree(oldPath, newPath) {
+            if (oldPath === newPath) return;
+            const oldPrefix = oldPath + '/';
+            const newPrefix = newPath + '/';
+            this.allFolders = this.allFolders.map(f => {
+                if (f === oldPath) return newPath;
+                if (f.startsWith(oldPrefix)) return newPrefix + f.substring(oldPrefix.length);
+                return f;
+            });
+            this.notes.forEach(n => {
+                if (n.path.startsWith(oldPrefix)) {
+                    n.path = newPrefix + n.path.substring(oldPrefix.length);
+                    n.folder = this._folderFromPath(n.path);
+                }
+            });
+        },
+        
+        // =====================================================================
+        // DATA-ATTRIBUTE BASED HANDLERS
+        // These read path/name/type from data-* attributes, avoiding JS escaping issues
+        // =====================================================================
+        
+        // Escape strings for HTML attributes (simpler than JS escaping)
+        escapeHtmlAttr(str) {
+            if (!str) return '';
+            return str
+                .replace(/&/g, '&amp;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#39;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;');
+        },
+        
+        // Folder handlers - read from dataset
+        handleFolderClick(el) {
+            this.toggleFolder(el.dataset.path);
+        },
+        handleFolderDragOver(el, event) {
+            event.preventDefault();
+            this.dragOverFolder = el.dataset.path;
+            el.classList.add('drag-over');
+        },
+        handleFolderDragLeave(el) {
+            this.dragOverFolder = null;
+            el.classList.remove('drag-over');
+        },
+        handleFolderDrop(el, event) {
+            event.stopPropagation();
+            el.classList.remove('drag-over');
+            this.onFolderDrop(el.dataset.path);
+        },
+        handleNewItemClick(el, event) {
+            event.stopPropagation();
+            this.dropdownTargetFolder = el.dataset.path;
+            this.toggleNewDropdown(event);
+        },
+        handleRenameFolderClick(el, event) {
+            event.stopPropagation();
+            this.renameFolder(el.dataset.path, el.dataset.name);
+        },
+        handleDeleteFolderClick(el, event) {
+            event.stopPropagation();
+            this.deleteFolder(el.dataset.path, el.dataset.name);
+        },
+        
+        // Item (note/media) handlers - read from dataset
+        handleItemClick(el) {
+            this.openItem(el.dataset.path, el.dataset.type);
+        },
+        handleItemHover(el, isEnter) {
+            const path = el.dataset.path;
+            if (path !== this.currentNote && path !== this.currentMedia) {
+                el.style.backgroundColor = isEnter ? 'var(--bg-hover)' : 'transparent';
+            }
+        },
+        handleDeleteItemClick(el, event) {
+            event.stopPropagation();
+            if (el.dataset.type !== 'note') {
+                this.deleteMedia(el.dataset.path);
+            } else {
+                this.deleteNote(el.dataset.path, el.dataset.name);
+            }
+        },
+        
+        // =====================================================================
+        // FOLDER TREE RENDERING
+        // =====================================================================
+        
+        // Render folder recursively (helper for deep nesting)
+        // Uses data-* attributes to store path/name, avoiding JS string escaping issues
+        renderFolderRecursive(folder, level = 0, isTopLevel = false) {
+            if (!folder) return '';
+            
+            let html = '';
+            const isExpanded = this.expandedFolders.has(folder.path);
+            const esc = (s) => this.escapeHtmlAttr(s); // Shorthand for HTML escaping
+            
+            // Render this folder's header
+            // Note: Using native event handlers with data-* attributes instead of Alpine directives
+            // because x-html doesn't process Alpine directives in dynamically generated content
+            html += `
+                <div>
+                    <div 
+                        data-path="${esc(folder.path)}"
+                        data-name="${esc(folder.name)}"
+                        draggable="true"
+                        ondragstart="window.$root.onItemDragStart(this.dataset.path, 'folder', event)"
+                        ondragend="window.$root.onItemDragEnd()"
+                        ondragover="window.$root.handleFolderDragOver(this, event)"
+                        ondragenter="window.$root.handleFolderDragOver(this, event)"
+                        ondragleave="window.$root.handleFolderDragLeave(this)"
+                        ondrop="window.$root.handleFolderDrop(this, event)"
+                        onclick="window.$root.handleFolderClick(this)"
+                        class="folder-item hover-accent px-2 py-1 text-sm relative"
+                        style="color: var(--text-primary); cursor: pointer;"
+                    >
+                        <div class="flex items-center gap-1">
+                            <button 
+                                class="flex-shrink-0 w-4 h-4 flex items-center justify-center"
+                                style="color: var(--text-tertiary); cursor: pointer; transition: transform 0.2s; pointer-events: none; margin-left: -5px; ${isExpanded ? 'transform: rotate(90deg);' : ''}"
+                            >
+                                <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+                                    <path d="M6 4l4 4-4 4V4z"/>
+                                </svg>
+                            </button>
+                            <span class="flex items-center gap-1 flex-1" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; pointer-events: none;" title="${esc(folder.name)}">
+                                <span>${esc(folder.name)}</span>
+                                ${folder.notes.length === 0 && (!folder.children || Object.keys(folder.children).length === 0) ? `<span class="text-xs" style="color: var(--text-tertiary); font-weight: 400;">(${this.t('folders.empty')})</span>` : ''}
+                            </span>
+                        </div>
+                        <div class="hover-buttons flex gap-1 transition-opacity absolute right-2 top-1/2 transform -translate-y-1/2" style="opacity: 0; pointer-events: none; background: linear-gradient(to right, transparent, var(--bg-hover) 20%, var(--bg-hover)); padding-left: 20px;" onclick="event.stopPropagation()">
+                            <button 
+                                data-path="${esc(folder.path)}"
+                                onclick="window.$root.handleNewItemClick(this, event)"
+                                class="px-1.5 py-0.5 text-xs rounded hover:brightness-110"
+                                style="background-color: var(--bg-tertiary); color: var(--text-secondary);"
+                                title="${esc(this.t('sidebar.new_note'))}"
+                            >+</button>
+                            <button 
+                                data-path="${esc(folder.path)}"
+                                data-name="${esc(folder.name)}"
+                                onclick="window.$root.handleRenameFolderClick(this, event)"
+                                class="px-1.5 py-0.5 text-xs rounded hover:brightness-110"
+                                style="background-color: var(--bg-tertiary); color: var(--text-secondary);"
+                                title="${esc(this.t('sidebar.rename_folder'))}"
+                            >✏️</button>
+                            <button 
+                                data-path="${esc(folder.path)}"
+                                data-name="${esc(folder.name)}"
+                                onclick="window.$root.handleDeleteFolderClick(this, event)"
+                                class="px-1 py-0.5 text-xs rounded hover:brightness-110"
+                                style="color: var(--error);"
+                                title="${esc(this.t('sidebar.delete_folder'))}"
+                            >
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                                </svg>
+                            </button>
+                        </div>
+                    </div>
+            `;
+            
+            // If expanded, render folder contents (child folders + notes)
+            if (isExpanded) {
+                html += `<div class="folder-contents" style="padding-left: 10px;">`;
+                
+                // First, render child folders (if any)
+                if (folder.children && Object.keys(folder.children).length > 0) {
+                    const children = Object.entries(folder.children)
+                        .filter(([k, v]) => !this.hideUnderscoreFolders || !v.name.startsWith('_'))
+                        .sort((a, b) => this.getFolderSortComparator()(a[1], b[1]));
+
+                    children.forEach(([childKey, childFolder]) => {
+                        html += this.renderFolderRecursive(childFolder, 0, false);
+                    });
+                }
+                
+                // Then, render notes and images in this folder (after subfolders)
+                if (folder.notes && folder.notes.length > 0) {
+                    folder.notes.forEach(note => {
+                        html += this.renderNoteItem(note);
+                    });
+                }
+                
+                html += `</div>`; // Close folder-contents
+            }
+            
+            html += `</div>`; // Close folder wrapper
+            return html;
+        },
+        
+        // Render a single note/media item (used by both folders and root level)
+        renderNoteItem(note) {
+            const esc = (s) => this.escapeHtmlAttr(s);
+            const isMediaFile = note.type !== 'note';
+            const isCurrentNote = this.currentNote === note.path;
+            const isCurrentMedia = this.currentMedia === note.path;
+            const isCurrent = isMediaFile ? isCurrentMedia : isCurrentNote;
+            
+            // Share icon for shared notes
+            const isShared = !isMediaFile && this.isNoteShared(note.path);
+            const shareIcon = isShared ? `<svg aria-hidden="true" style="display: inline-block; width: 12px; height: 12px; vertical-align: middle; margin-right: 2px; opacity: 0.7;" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="${SHARE_ICON_PATH}"></path></svg>` : '';
+            const icon = this.getMediaIcon(note.type);
+            const deleteTitle = !isMediaFile
+                ? this.t('toolbar.delete_note')
+                : note.type === 'drawing'
+                    ? this.t('toolbar.delete_drawing')
+                    : this.t('toolbar.delete_image');
+            
+            return `
+                <div 
+                    data-path="${esc(note.path)}"
+                    data-name="${esc(note.name)}"
+                    data-type="${note.type}"
+                    draggable="true"
+                    ondragstart="window.$root.onItemDragStart(this.dataset.path, this.dataset.type || 'note', event)"
+                    ondragend="window.$root.onItemDragEnd()"
+                    onclick="window.$root.handleItemClick(this)"
+                    class="note-item px-2 py-1 text-sm relative"
+                    style="${isCurrent ? 'background-color: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-primary);'} ${isMediaFile ? 'opacity: 0.85;' : ''} cursor: pointer;"
+                    onmouseover="window.$root.handleItemHover(this, true)"
+                    onmouseout="window.$root.handleItemHover(this, false)"
+                >
+                    <span class="truncate" style="display: block; padding-right: 30px;" title="${esc(note.name)}">${shareIcon}${icon}${icon ? ' ' : ''}${esc(note.name)}</span>
+                    <button 
+                        data-path="${esc(note.path)}"
+                        data-name="${esc(note.name)}"
+                        data-type="${note.type}"
+                        onclick="window.$root.handleDeleteItemClick(this, event)"
+                        class="note-delete-btn absolute right-2 top-1/2 transform -translate-y-1/2 px-1 py-0.5 text-xs rounded hover:brightness-110 transition-opacity"
+                        style="opacity: 0; color: var(--error);"
+                        title="${esc(deleteTitle)}"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
+                        </svg>
+                    </button>
+                </div>
+            `;
+        },
+        
+        // Render root-level items (notes and media not in any folder)
+        renderRootItems() {
+            const root = this.folderTree['__root__'];
+            if (!root || !root.notes || root.notes.length === 0) {
+                return '';
+            }
+            return root.notes.map(note => this.renderNoteItem(note)).join('');
+        },
+        
+        // Toggle folder expansion
+        toggleFolder(folderPath) {
+            if (this.expandedFolders.has(folderPath)) {
+                this.expandedFolders.delete(folderPath);
+            } else {
+                this.expandedFolders.add(folderPath);
+            }
+            // Force Alpine reactivity by creating new Set reference
+            this.expandedFolders = new Set(this.expandedFolders);
+        },
+        
+        // Check if folder is expanded
+        isFolderExpanded(folderPath) {
+            return this.expandedFolders.has(folderPath);
+        },
+        
+        // Expand all folders
+        expandAllFolders() {
+            this.allFolders.forEach(folder => {
+                this.expandedFolders.add(folder);
+            });
+            // Force Alpine reactivity
+            this.expandedFolders = new Set(this.expandedFolders);
+        },
+        
+        // Collapse all folders
+        collapseAllFolders() {
+            this.expandedFolders.clear();
+            // Force Alpine reactivity
+            this.expandedFolders = new Set(this.expandedFolders);
+        },
+        
+        // Expand folder tree to show a specific note
+        expandFolderForNote(notePath) {
+            const parts = notePath.split('/');
+            
+            // If note is in root, no folders to expand
+            if (parts.length <= 1) return;
+            
+            // Remove the note name (last part)
+            parts.pop();
+            
+            // Build and expand all parent folders
+            let currentPath = '';
+            parts.forEach((part, index) => {
+                currentPath = index === 0 ? part : `${currentPath}/${part}`;
+                this.expandedFolders.add(currentPath);
+            });
+            
+            // Force Alpine reactivity
+            this.expandedFolders = new Set(this.expandedFolders);
+        },
+        
+        // Scroll note into view in the sidebar navigation
+        scrollNoteIntoView(notePath) {
+            // Find the note element in the sidebar
+            // Use a slight delay to ensure DOM is fully rendered with Alpine bindings applied
+            setTimeout(() => {
+                const sidebar = document.querySelector('.flex-1.overflow-y-auto.custom-scrollbar');
+                if (!sidebar) return;
+                
+                const noteElements = sidebar.querySelectorAll('.note-item');
+                let targetElement = null;
+                const noteName = notePath.split('/').pop().replace('.md', '');
+                
+                // Find the element that corresponds to this note
+                noteElements.forEach(el => {
+                    // Check if this is a note element (not folder) by checking if it has the note name
+                    if (el.textContent.trim().startsWith(noteName) || el.textContent.includes(noteName)) {
+                        // Check computed style to see if it's highlighted
+                        const computedStyle = window.getComputedStyle(el);
+                        const bgColor = computedStyle.backgroundColor;
+                        
+                        // Check if background has the accent color (not transparent or default)
+                        if (bgColor && bgColor !== 'rgba(0, 0, 0, 0)' && bgColor !== 'transparent' && !bgColor.includes('255, 255, 255')) {
+                            targetElement = el;
+                        }
+                    }
+                });
+                
+                // If found, scroll it into view
+                if (targetElement) {
+                    targetElement.scrollIntoView({ 
+                        behavior: 'smooth', 
+                        block: 'center',
+                        inline: 'nearest'
+                    });
+                }
+            }, 200); // Increased delay to ensure Alpine has finished rendering
+        },
+        
+        // Unified drag and drop handlers for notes, folders, and media
+        onItemDragStart(itemPath, itemType, event) {
+            // Set unified drag state
+            this.draggedItem = { path: itemPath, type: itemType };
+            
+            // Make drag image semi-transparent
+            if (event.target) {
+                event.target.style.opacity = '0.5';
+            }
+            
+            event.dataTransfer.effectAllowed = 'all';
+        },
+        
+        onItemDragEnd() {
+            this.draggedItem = null;
+            this.dropTarget = null;
+            this.dragOverFolder = null;
+            // Reset opacity of all draggable items
+            document.querySelectorAll('.note-item, .folder-header').forEach(el => el.style.opacity = '1');
+            // Reset drag-over class
+            document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+        },
+        
+        
+        // Handle dragover on editor to show cursor position
+        onEditorDragOver(event) {
+            // Two sources land here: sidebar items (draggedItem set) and OS files.
+            const isFileDrag = event.dataTransfer?.types?.includes('Files');
+            if (!this.draggedItem && !isFileDrag) return;
+            
+            event.preventDefault();
+            this.dropTarget = 'editor';
+            if (isFileDrag) this.externalDragActive = true;
+            
+            // Focus the textarea
+            const textarea = event.target;
+            if (textarea.tagName !== 'TEXTAREA') return;
+            
+            textarea.focus();
+            
+            // Calculate cursor position from mouse coordinates
+            const pos = this.getTextareaCursorFromPoint(textarea, event.clientX, event.clientY);
+            if (pos >= 0) {
+                textarea.setSelectionRange(pos, pos);
+            }
+        },
+        
+        // Calculate textarea cursor position from mouse coordinates
+        getTextareaCursorFromPoint(textarea, x, y) {
+            const rect = textarea.getBoundingClientRect();
+            const style = window.getComputedStyle(textarea);
+            const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
+            const paddingTop = parseFloat(style.paddingTop) || 0;
+            const paddingLeft = parseFloat(style.paddingLeft) || 0;
+            
+            // Calculate which line we're on
+            const relativeY = y - rect.top - paddingTop + textarea.scrollTop;
+            const lineIndex = Math.max(0, Math.floor(relativeY / lineHeight));
+            
+            // Split content into lines
+            const lines = textarea.value.split('\n');
+            
+            // Find the character position at the start of this line
+            let charPos = 0;
+            for (let i = 0; i < Math.min(lineIndex, lines.length); i++) {
+                charPos += lines[i].length + 1; // +1 for newline
+            }
+            
+            // If we're beyond the last line, position at end
+            if (lineIndex >= lines.length) {
+                return textarea.value.length;
+            }
+            
+            // Approximate character position within the line based on X coordinate
+            const relativeX = x - rect.left - paddingLeft;
+            const charWidth = parseFloat(style.fontSize) * 0.6; // Approximate for monospace
+            const charInLine = Math.max(0, Math.floor(relativeX / charWidth));
+            const lineLength = lines[lineIndex]?.length || 0;
+            
+            return charPos + Math.min(charInLine, lineLength);
+        },
+        
+        // Handle dragenter on editor
+        onEditorDragEnter(event) {
+            const isFileDrag = event.dataTransfer?.types?.includes('Files');
+            if (!this.draggedItem && !isFileDrag) return;
+            event.preventDefault();
+            this.dropTarget = 'editor';
+            if (isFileDrag) this.externalDragActive = true;
+        },
+        
+        // Handle dragleave on editor
+        onEditorDragLeave(event) {
+            // Only clear dropTarget if we're actually leaving the editor
+            // (not just moving between child elements)
+            if (event.target.tagName === 'TEXTAREA') {
+                this.dropTarget = null;
+                this.externalDragActive = false;
+            }
+        },
+        
+        // Handle drop into editor to create internal link or upload media
+        async onEditorDrop(event) {
+            event.preventDefault();
+            this.dropTarget = null;
+            this.externalDragActive = false;
+            
+            // Check if files are being dropped (media from file system)
+            if (event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files.length > 0) {
+                await this.handleMediaDrop(event);
+                return;
+            }
+            
+            // Otherwise, handle note/media link drop from sidebar
+            if (!this.draggedItem) return;
+            
+            const notePath = this.draggedItem.path;
+            const isMediaFile = this.draggedItem.type !== 'note';
+            
+            let link;
+            if (isMediaFile) {
+                // For media files (images, audio, video, PDF), use wiki-style embed link
+                const filename = notePath.split('/').pop();
+                link = `![[${filename}]]`;
+            } else {
+                // For notes, insert note link
+                const noteName = notePath.split('/').pop().replace('.md', '');
+                const encodedPath = notePath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                link = `[${noteName}](${encodedPath})`;
+            }
+            
+            // Insert at drop position
+            const textarea = event.target;
+            // Recalculate position from drop coordinates for accuracy
+            let cursorPos = this.getTextareaCursorFromPoint(textarea, event.clientX, event.clientY);
+            if (cursorPos < 0) cursorPos = textarea.selectionStart || 0;
+            const textBefore = this.noteContent.substring(0, cursorPos);
+            const textAfter = this.noteContent.substring(cursorPos);
+            
+            this.noteContent = textBefore + link + textAfter;
+            
+            // Move cursor after the link
+            this.$nextTick(() => {
+                textarea.selectionStart = textarea.selectionEnd = cursorPos + link.length;
+                textarea.focus();
+            });
+            
+            // Trigger autosave
+            this.autoSave();
+            
+            this.draggedItem = null;
+        },
+        
+        /**
+         * Backend `get_attachment_dir` uses the parent folder of `note_path`.
+         * With no note open, infer a synthetic path from `currentMedia` so uploads go to the same
+         * `_attachments` folder as the file being viewed (or vault root when appropriate).
+         */
+        resolveUploadNotePath() {
+            if (this.currentNote) return this.currentNote;
+            if (!this.currentMedia) return '';
+            const parts = this.currentMedia.split('/').filter(Boolean);
+            const ai = parts.indexOf('_attachments');
+            if (ai === -1 || ai === 0) return '';
+            return `${parts.slice(0, ai).join('/')}/_.md`;
+        },
+        
+        // Handle media files dropped into editor
+        async handleMediaDrop(event) {
+            const files = Array.from(event.dataTransfer.files);
+            
+            // Filter for allowed media types
+            const allowedTypes = [
+                // Images
+                'image/jpeg', 'image/jpg', 'image/png', 'image/gif', 'image/webp',
+                // Audio
+                'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/ogg', 'audio/m4a', 'audio/x-m4a',
+                // Video
+                'video/mp4', 'video/webm', 'video/quicktime',
+                // Documents
+                'application/pdf'
+            ];
+            const mediaFiles = files.filter(file => allowedTypes.includes(file.type.toLowerCase()));
+            // By extension: MIME for .md varies across browsers (text/markdown,
+            // text/plain, or empty), so the name is the only reliable signal.
+            const markdownFiles = files.filter(file => /\.md$/i.test(file.name || ''));
+            
+            if (mediaFiles.length === 0 && markdownFiles.length === 0) {
+                this.toast(this.t('media.no_valid_files', { formats: MEDIA_FORMATS_DISPLAY }), { type: 'warning' });
+                return;
+            }
+            
+            const textarea = event.target;
+            const notePath = this.resolveUploadNotePath();
+            // Calculate cursor position from drop coordinates (only meaningful when a note is open)
+            let cursorPos = 0;
+            if (this.currentNote && textarea && textarea.tagName === 'TEXTAREA') {
+                cursorPos = this.getTextareaCursorFromPoint(textarea, event.clientX, event.clientY);
+                if (cursorPos < 0) cursorPos = textarea.selectionStart || 0;
+            }
+            
+            for (const file of mediaFiles) {
+                try {
+                    const mediaPath = await this.uploadMedia(file, notePath);
+                    if (mediaPath && this.currentNote) {
+                        await this.insertMediaMarkdown(mediaPath, file.name, cursorPos);
+                    }
+                } catch (error) {
+                    ErrorHandler.handle(`upload file ${file.name}`, error);
+                }
+            }
+            // uploadMedia already injects the file into this.notes optimistically.
+            
+            // Needs an open note: the target folder is derived from it.
+            if (markdownFiles.length > 0 && this.currentNote) {
+                for (const file of markdownFiles) {
+                    try {
+                        await this.importMarkdownFile(file, cursorPos);
+                    } catch (error) {
+                        ErrorHandler.handle(`import markdown ${file.name}`, error);
+                    }
+                }
+            }
+        },
+        
+        /**
+         * Import a dropped .md file as a new note in the current note's folder, then insert
+         * a `[Name](path)` link at cursorPos (same shape as sidebar note drops). Filename
+         * collisions get a yyyymmddHHmmss suffix. Size cap comes from UPLOAD_MAX_NOTE_MB —
+         * file.text() would otherwise OOM the browser on a huge drop.
+         */
+        async importMarkdownFile(file, cursorPos) {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            const maxBytes = this.uploadMaxNoteMb * 1024 * 1024;
+            if (file.size > maxBytes) {
+                console.warn(`Rejected markdown drop: ${file.name} is ${(file.size / 1024 / 1024).toFixed(2)}MB, limit is ${this.uploadMaxNoteMb}MB (UPLOAD_MAX_NOTE_MB).`);
+                this.toast(this.t('media.upload_failed'), { type: 'warning' });
+                return;
+            }
+            
+            const rawStem = (file.name || '').replace(/\.md$/i, '').trim();
+            const validation = FilenameValidator.validateFilename(rawStem);
+            if (!validation.valid) {
+                this.toast(this.getValidationErrorMessage(validation, 'note'), { type: 'warning' });
+                return;
+            }
+            const stem = validation.sanitized;
+            
+            const currentFolder = this.currentNote.includes('/')
+                ? this.currentNote.substring(0, this.currentNote.lastIndexOf('/'))
+                : '';
+            
+            const joinPath = (folder, filename) => folder ? `${folder}/${filename}` : filename;
+            let targetPath = joinPath(currentFolder, `${stem}.md`);
+            if (this.notes.some(n => n.path === targetPath)) {
+                const ts = this._autoTitleTimestamp();
+                targetPath = joinPath(currentFolder, `${stem}-${ts}.md`);
+            }
+            
+            const content = await file.text();
+            
+            this._optimisticAddNote(targetPath, { content });
+            if (currentFolder) this.expandedFolders.add(currentFolder);
+            this._rebuildTreeAfterMutation();
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${targetPath}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content })
+                });
+                if (!response.ok) throw new Error('Server returned error');
+            } catch (error) {
+                this._optimisticRemoveNote(targetPath);
+                this._rebuildTreeAfterMutation();
+                throw error;
+            }
+            
+            const noteName = targetPath.split('/').pop().replace(/\.md$/i, '');
+            const encodedPath = targetPath.split('/').map(seg => encodeURIComponent(seg)).join('/');
+            const link = `[${noteName}](${encodedPath})`;
+            
+            const textBefore = this.noteContent.substring(0, cursorPos);
+            const textAfter = this.noteContent.substring(cursorPos);
+            this.noteContent = textBefore + link + '\n' + textAfter;
+            this.autoSave();
+        },
+        
+        // Upload a media file (image, audio, video, PDF)
+        // Use options.nextToNotes + options.contentFolder to save a new drawing PNG next to .md files (not in _attachments).
+        async uploadMedia(file, notePath, options = {}) {
+            if (!this.requireProjectForDocumentAction()) {
+                throw new Error(this.storyLabel('project_required'));
+            }
+            const { nextToNotes, contentFolder } = options;
+            const formData = new FormData();
+            formData.append('file', file);
+            if (nextToNotes) {
+                formData.append('next_to_notes', '1');
+                formData.append('content_folder', contentFolder != null ? contentFolder : '');
+                formData.append('note_path', '');
+            } else {
+                formData.append('note_path', notePath || '');
+            }
+            
+            const response = await fetch(this.projectApiUrl('/api/upload-media'), {
+                method: 'POST',
+                body: formData
+            });
+            if (!response.ok) {
+                const error = await response.json();
+                throw new Error(error.detail || 'Upload failed');
+            }
+            const data = await response.json();
+            // Drop the new file into the local note list so the wikilink
+            // resolver finds it without a full /api/notes refresh.
+            if (data.path) {
+                this._optimisticAddNote(data.path, { size: file.size });
+                this._rebuildTreeAfterMutation();
+            }
+            return data.path;
+        },
+        
+        // Insert media markdown at cursor position using wiki-style syntax
+        // (media links don't break when notes are moved). The uploaded file is
+        // already in this.notes thanks to uploadMedia()'s optimistic add.
+        async insertMediaMarkdown(mediaPath, altText, cursorPos) {
+            const filename = mediaPath.split('/').pop();
+            const filenameWithoutExt = filename.replace(/\.[^/.]+$/, '');
+            const altWithoutExt = altText.replace(/\.[^/.]+$/, '');
+            const markdown = (altWithoutExt && altWithoutExt !== filenameWithoutExt && !altWithoutExt.startsWith('pasted-image'))
+                ? `![[${filename}|${altWithoutExt}]]`
+                : `![[${filename}]]`;
+            
+            const textBefore = this.noteContent.substring(0, cursorPos);
+            const textAfter = this.noteContent.substring(cursorPos);
+            this.noteContent = textBefore + markdown + '\n' + textAfter;
+            this.autoSave();
+        },
+        
+        // Handle paste event for clipboard media (images)
+        async handlePaste(event) {
+            if (!this.currentNote) return;
+            
+            const items = event.clipboardData?.items;
+            if (!items) return;
+            
+            for (const item of items) {
+                if (item.type.startsWith('image/')) {
+                    event.preventDefault();
+                    
+                    const blob = item.getAsFile();
+                    if (blob) {
+                        try {
+                            const textarea = event.target;
+                            const cursorPos = textarea.selectionStart || 0;
+                            
+                            // Create a simple filename - backend will add timestamp to prevent collisions
+                            const ext = item.type.split('/')[1] || 'png';
+                            const filename = `pasted-image.${ext}`;
+                            
+                            // Create a File from the blob
+                            const file = new File([blob], filename, { type: item.type });
+                            
+                            const mediaPath = await this.uploadMedia(file, this.currentNote);
+                            if (mediaPath) {
+                                await this.insertMediaMarkdown(mediaPath, filename, cursorPos);
+                            }
+                        } catch (error) {
+                            ErrorHandler.handle('paste media', error);
+                        }
+                    }
+                    break; // Only handle first media item
+                }
+            }
+        },
+        
+        // Media type detection based on file extension (and drawing-*.png convention)
+        getMediaType(filename) {
+            if (!filename) return null;
+            const base = filename.split('/').pop().toLowerCase();
+            if (base.startsWith('drawing-') && base.endsWith('.png')) {
+                return 'drawing';
+            }
+            const ext = filename.split('.').pop().toLowerCase();
+            const mediaTypes = {
+                image: ['jpg', 'jpeg', 'png', 'gif', 'webp'],
+                audio: ['mp3', 'wav', 'ogg', 'm4a'],
+                video: ['mp4', 'webm', 'mov', 'avi'],
+                document: ['pdf'],
+            };
+            for (const [type, extensions] of Object.entries(mediaTypes)) {
+                if (extensions.includes(ext)) return type;
+            }
+            return null;
+        },
+        
+        // Get icon for media type
+        getMediaIcon(type) {
+            const icons = {
+                image: '🖼️',
+                drawing: '✏️',
+                audio: '🎵',
+                video: '🎬',
+                document: '📄',
+            };
+            return icons[type] || '';
+        },
+        
+        // Open a note or media file (unified handler for sidebar/homepage clicks)
+        openItem(path, type = 'note', searchHighlight = '') {
+            if (!this.requireProjectForDocumentAction()) return;
+            this.showGraph = false;
+            // Check if it's a media file by type or extension
+            const mediaType = type !== 'note' ? type : this.getMediaType(path);
+            if (mediaType && mediaType !== 'note') {
+                this.viewMedia(path, mediaType);
+            } else {
+                this.loadNote(path, true, searchHighlight);
+            }
+        },
+        
+        // Tear down the media viewer. Every path that clears currentMedia goes through
+        // here: currentMediaType drives the shared toolbar's undo/redo, so a leftover
+        // 'drawing' would wire a note's undo button to drawingUndo().
+        closeMediaViewer() {
+            if (this.currentMediaType === 'drawing') {
+                this._drawingDisconnectResizeObserver();
+            }
+            this.currentMedia = '';
+            this.currentMediaType = 'image';
+        },
+        
+        // View a media file (image, audio, video, PDF) in the main pane
+        viewMedia(mediaPath, mediaType = null, updateHistory = true) {
+            if (!this.requireProjectForDocumentAction()) return;
+            if (this.currentMediaType === 'drawing') {
+                this._drawingDisconnectResizeObserver();
+                this._drawingCancelAutosave();
+            }
+            // Close mobile sidebar when a media file is selected, same as loadNote
+            this.mobileSidebarOpen = false;
+            this.showGraph = false; // Ensure graph is closed
+            this.currentNote = '';
+            this.currentNoteName = '';
+            this.noteContent = '';
+            this.currentMedia = mediaPath; // Reuse currentMedia for all media
+            this.currentMediaType = mediaType || this.getMediaType(mediaPath) || 'image';
+            this.shareInfo = null; // Reset share info
+            this.viewMode = 'preview'; // Use preview mode to show media
+            
+            // Update browser tab title
+            const fileName = mediaPath.split('/').pop();
+            document.title = `${fileName} - ${this.appName}`;
+            
+            // Expand folder tree to show the media file
+            this.expandFolderForNote(mediaPath);
+            
+            // Update browser URL
+            if (updateHistory) {
+                // Encode each path segment to handle special characters
+                const encodedPath = mediaPath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                window.history.pushState(
+                    { mediaPath: mediaPath },
+                    '',
+                    `/${encodedPath}`
+                );
+            }
+            
+            // Drawing: Alpine x-init on the canvas runs only on first mount; switching from one drawing
+            // to another keeps currentMediaType === 'drawing', so we must reload the PNG here.
+            if (this.currentMediaType === 'drawing') {
+                this.$nextTick(() => {
+                    this.initDrawingViewer();
+                });
+            }
+        },
+        
+        // Backward compatibility alias
+        viewImage(mediaPath, updateHistory = true) {
+            this.viewMedia(mediaPath, 'image', updateHistory);
+        },
+        
+        // Delete a media file (image, audio, video, PDF)
+        async deleteMedia(mediaPath) {
+            if (!this.requireProjectForDocumentAction()) return;
+            const filename = mediaPath.split('/').pop();
+            const ok = await this.confirmModalAsk({
+                message: this.t('media.confirm_delete', { name: filename }),
+            });
+            if (!ok) return;
+            
+            this._optimisticRemoveNote(mediaPath);
+            this._rebuildTreeAfterMutation();
+            if (this.currentMedia === mediaPath) this.currentMedia = '';
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${encodeURIComponent(mediaPath)}`), {
+                    method: 'DELETE'
+                });
+                if (!response.ok) throw new Error('Failed to delete media file');
+            } catch (error) {
+                ErrorHandler.handle('delete media', error);
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        /**
+         * Create a blank drawing PNG and open it for editing. Target folder matches
+         * "New note" / "New folder" from the same + menu.
+         * @param {{docW?: number, docH?: number}} [opts] Intrinsic size in document px.
+         */
+        async createNewDrawing(opts = {}) {
+            if (!this.requireProjectForDocumentAction('drawing')) return false;
+            const targetFolder = this.inferredNewItemTargetFolder();
+            this.closeDropdown();
+            const w = this._drawingClampDim(opts.docW, CONFIG.DRAWING_DEFAULT_DOC_W);
+            const h = this._drawingClampDim(opts.docH, CONFIG.DRAWING_DEFAULT_DOC_H);
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = CONFIG.DRAWING_BACKGROUND;
+            ctx.fillRect(0, 0, w, h);
+            let blob;
+            try {
+                blob = await new Promise((resolve, reject) => {
+                    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+                });
+            } catch (e) {
+                ErrorHandler.handle('create drawing', e);
+                return;
+            }
+            const file = new File([blob], 'drawing.png', { type: 'image/png' });
+            try {
+                const path = await this.uploadMedia(file, '', {
+                    nextToNotes: true,
+                    contentFolder: targetFolder,
+                });
+                // Server returns the final upload path (may differ from
+                // 'drawing.png' if it added a timestamp suffix).
+                this._optimisticAddNote(path, { type: 'image', size: blob.size });
+                this._rebuildTreeAfterMutation();
+                this.viewMedia(path, 'drawing');
+            } catch (error) {
+                ErrorHandler.handle('create drawing', error);
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        _drawingEncodeMediaPath() {
+            return this.currentMedia.split('/').map((s) => encodeURIComponent(s)).join('/');
+        },
+
+        /**
+         * Clamp a dimension to the [MIN, MAX] document-px range. Falls back to `fallback`
+         * when value is missing, non-finite or non-positive. Always returns an integer.
+         */
+        _drawingClampDim(value, fallback) {
+            const n = Number(value);
+            if (!Number.isFinite(n) || n <= 0) return Math.round(fallback);
+            const clamped = Math.min(
+                CONFIG.DRAWING_MAX_DOC_DIM,
+                Math.max(CONFIG.DRAWING_MIN_DOC_DIM, n)
+            );
+            return Math.round(clamped);
+        },
+
+        /**
+         * Convert a pointer event to DOCUMENT-space coordinates (0..drawingDocW, 0..drawingDocH).
+         * The mapping is independent of CSS size, DPR and zoom — strokes stored from this
+         * function render identically on any device and round-trip cleanly through PNG export.
+         */
+        _drawingCanvasCoords(event) {
+            const canvas = this._drawingCanvasEl;
+            if (!canvas) return { x: 0, y: 0 };
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+            return {
+                x: ((event.clientX - rect.left) / rect.width)  * this.drawingDocW,
+                y: ((event.clientY - rect.top)  / rect.height) * this.drawingDocH,
+            };
+        },
+        
+        _drawingDrawOp(ctx, op) {
+            if (!op) return;
+            if (op.type === 'fill') {
+                if (op.bitmap) {
+                    ctx.drawImage(op.bitmap, op.x, op.y);
+                }
+                return;
+            }
+            if (op.type === 'text') {
+                const text = op.text;
+                if (typeof text !== 'string' || text === '') return;
+                ctx.save();
+                ctx.fillStyle = op.color;
+                ctx.font = `${op.fontSize}px sans-serif`;
+                ctx.textBaseline = 'top';
+                ctx.fillText(text, op.x, op.y);
+                ctx.restore();
+                return;
+            }
+            if (op.type === 'stroke') {
+                const pts = op.points;
+                if (!pts || pts.length < 2) return;
+                ctx.save();
+                ctx.strokeStyle = op.color;
+                ctx.lineWidth = op.lineWidth;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                ctx.moveTo(pts[0][0], pts[0][1]);
+                for (let i = 1; i < pts.length; i++) {
+                    ctx.lineTo(pts[i][0], pts[i][1]);
+                }
+                ctx.stroke();
+                ctx.restore();
+                return;
+            }
+            ctx.save();
+            ctx.strokeStyle = op.color;
+            ctx.lineWidth = op.lineWidth;
+            ctx.lineCap = 'round';
+            ctx.lineJoin = 'round';
+            if (op.type === 'line') {
+                ctx.beginPath();
+                ctx.moveTo(op.x1, op.y1);
+                ctx.lineTo(op.x2, op.y2);
+                ctx.stroke();
+            } else if (op.type === 'rect') {
+                const nx = op.w < 0 ? op.x + op.w : op.x;
+                const ny = op.h < 0 ? op.y + op.h : op.y;
+                ctx.strokeRect(nx, ny, Math.abs(op.w), Math.abs(op.h));
+            } else if (op.type === 'ellipse') {
+                const nx = op.w < 0 ? op.x + op.w : op.x;
+                const ny = op.h < 0 ? op.y + op.h : op.y;
+                const rw = Math.abs(op.w) / 2;
+                const rh = Math.abs(op.h) / 2;
+                const cx = nx + rw;
+                const cy = ny + rh;
+                ctx.beginPath();
+                ctx.ellipse(cx, cy, rw, rh, 0, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.restore();
+        },
+        
+        /**
+         * Repaint the visible canvas. All drawing math runs in DOCUMENT space; a single
+         * setTransform call maps (docW, docH) → device pixels by combining the doc→display
+         * scale with the device pixel ratio. _drawingDrawOp itself is space-agnostic.
+         */
+        drawingRedraw() {
+            const canvas = this._drawingCanvasEl;
+            const ctx = this._drawingCtx;
+            if (!canvas || !ctx) return;
+            const docW = this.drawingDocW;
+            const docH = this.drawingDocH;
+            const cssW = this._drawingCssW;
+            const cssH = this._drawingCssH;
+            const dpr = this._drawingDpr || 1;
+            if (!docW || !docH || !cssW || !cssH) return;
+            const sx = (cssW / docW) * dpr;
+            const sy = (cssH / docH) * dpr;
+            ctx.setTransform(sx, 0, 0, sy, 0, 0);
+            ctx.clearRect(0, 0, docW, docH);
+            ctx.fillStyle = CONFIG.DRAWING_BACKGROUND;
+            ctx.fillRect(0, 0, docW, docH);
+            if (this._drawingBaseImage && this._drawingBaseImage.complete) {
+                ctx.drawImage(this._drawingBaseImage, 0, 0, docW, docH);
+            }
+            for (const op of this.drawingOps) {
+                this._drawingDrawOp(ctx, op);
+            }
+            if (this.drawingDraft) {
+                this._drawingDrawOp(ctx, this.drawingDraft);
+            }
+        },
+        
+        _drawingScheduleRedraw() {
+            if (this._drawingRaf) return;
+            this._drawingRaf = requestAnimationFrame(() => {
+                this._drawingRaf = null;
+                this.drawingRedraw();
+            });
+        },
+
+        /**
+         * Render current drawing state (background + base image + committed ops) to a fresh
+         * off-screen canvas at the given doc size. Used by drawingSave() for a
+         * device-independent PNG and by drawingFill() to sample at full resolution.
+         * Returns the canvas, or null if no 2D context is available.
+         */
+        _drawingRenderToOffscreen(docW, docH) {
+            const off = document.createElement('canvas');
+            off.width = docW;
+            off.height = docH;
+            const ctx = off.getContext('2d');
+            if (!ctx) return null;
+            ctx.fillStyle = CONFIG.DRAWING_BACKGROUND;
+            ctx.fillRect(0, 0, docW, docH);
+            if (this._drawingBaseImage && this._drawingBaseImage.complete) {
+                ctx.drawImage(this._drawingBaseImage, 0, 0, docW, docH);
+            }
+            for (const op of this.drawingOps) {
+                this._drawingDrawOp(ctx, op);
+            }
+            return off;
+        },
+        
+        _drawingDisconnectResizeObserver() {
+            if (this._drawingResizeObserver) {
+                try {
+                    this._drawingResizeObserver.disconnect();
+                } catch (_) {
+                    /* ignore */
+                }
+                this._drawingResizeObserver = null;
+            }
+        },
+        
+        _drawingCancelAutosave() {
+            if (this._drawingAutosaveTimeout) {
+                clearTimeout(this._drawingAutosaveTimeout);
+                this._drawingAutosaveTimeout = null;
+            }
+        },
+        
+        /**
+         * Debounced PNG save (same delay as notes). Never runs while the primary button is held
+         * (active stroke/shape); pending timers are cleared when a new stroke starts.
+         */
+        _drawingScheduleAutosave() {
+            if (this.currentMediaType !== 'drawing' || !this.currentMedia) return;
+            if (this._drawingAutosaveTimeout) {
+                clearTimeout(this._drawingAutosaveTimeout);
+                this._drawingAutosaveTimeout = null;
+            }
+            const path = this.currentMedia;
+            const pollMs = 150;
+            const attemptSave = () => {
+                if (this.currentMedia !== path || this.currentMediaType !== 'drawing') {
+                    this._drawingAutosaveTimeout = null;
+                    return;
+                }
+                if (this.drawingIsPointerDown) {
+                    this._drawingAutosaveTimeout = setTimeout(attemptSave, pollMs);
+                    return;
+                }
+                this._drawingAutosaveTimeout = null;
+                this.drawingSave();
+            };
+            this._drawingAutosaveTimeout = setTimeout(attemptSave, this.autosaveDelayMs);
+        },
+        
+        /**
+         * Letterbox (drawingDocW × drawingDocH) inside the available wrap, preserving aspect
+         * ratio. Document space stays fixed; only the on-screen viewport scales, so a canvas
+         * smaller than the wrap on narrow viewports is intentional.
+         */
+        _drawingLayoutCanvas() {
+            const wrap = this.$refs.drawingCanvasWrap;
+            const canvas = this.$refs.drawingCanvas;
+            if (!wrap || !canvas || this.currentMediaType !== 'drawing') return;
+
+            // Available area (with sane fallbacks for the brief moment before layout settles).
+            let availW = wrap.clientWidth;
+            let availH = wrap.clientHeight;
+            if (availW < 32) {
+                availW = Math.max(320, wrap.parentElement ? wrap.parentElement.clientWidth : 320);
+            }
+            if (availH < 32) {
+                const col = wrap.closest('.flex-1.flex.flex-col') || wrap.closest('.flex-1');
+                const h = col ? col.clientHeight : 0;
+                availH = h > 64 ? h : Math.max(240, Math.floor((availW || 400) * 0.5));
+            }
+
+            // Letterbox the document into the available area.
+            const docW = this.drawingDocW;
+            const docH = this.drawingDocH;
+            const docAspect = docW / docH;
+            const wrapAspect = availW / availH;
+            let cssW;
+            let cssH;
+            if (wrapAspect > docAspect) {
+                cssH = availH;
+                cssW = cssH * docAspect;
+            } else {
+                cssW = availW;
+                cssH = cssW / docAspect;
+            }
+
+            const dpr = window.devicePixelRatio || 1;
+            canvas.style.width  = `${cssW}px`;
+            canvas.style.height = `${cssH}px`;
+            // Backing store in device pixels — capped above by availW/availH * dpr, so this
+            // never allocates more than the viewport could ever show. Cheap on every device.
+            canvas.width  = Math.max(1, Math.round(cssW * dpr));
+            canvas.height = Math.max(1, Math.round(cssH * dpr));
+
+            this._drawingCanvasEl = canvas;
+            this._drawingCssW = cssW;
+            this._drawingCssH = cssH;
+            this._drawingDpr = dpr;
+            if (!this._drawingCtx) {
+                this._drawingCtx = canvas.getContext('2d');
+            }
+            this.drawingRedraw();
+        },
+        
+        async initDrawingViewer() {
+            if (this.currentMediaType !== 'drawing' || !this.currentMedia) return;
+            this._drawingDisconnectResizeObserver();
+            await this.$nextTick();
+            if (this._drawingObjectURL) {
+                URL.revokeObjectURL(this._drawingObjectURL);
+                this._drawingObjectURL = null;
+            }
+            const canvas = this.$refs.drawingCanvas;
+            const wrap = this.$refs.drawingCanvasWrap;
+            if (!canvas || !wrap) return;
+            this._drawingCtx = canvas.getContext('2d');
+            this._drawingDisposeOps(this.drawingOps);
+            this._drawingDisposeOps(this.drawingRedoStack);
+            this.drawingOps = [];
+            this.drawingRedoStack = [];
+            this.drawingDraft = null;
+            this.drawingIsPointerDown = false;
+            this.drawingTextActive = false;
+            this.drawingTextValue = '';
+            this._drawingBaseImage = null;
+            this.drawingHasRasterFromFile = false;
+            // Reset to defaults; replaced by the loaded PNG's natural size below.
+            // For drawings created via createNewDrawing() the file already matches the defaults
+            // (or the size requested by a future "new drawing" dialog).
+            this.drawingDocW = CONFIG.DRAWING_DEFAULT_DOC_W;
+            this.drawingDocH = CONFIG.DRAWING_DEFAULT_DOC_H;
+            this._drawingLoadToken = Symbol();
+            const token = this._drawingLoadToken;
+            
+            this._drawingResizeObserver = new ResizeObserver(() => {
+                if (this.currentMediaType !== 'drawing' || !this.currentMedia) return;
+                this._drawingLayoutCanvas();
+            });
+            this._drawingResizeObserver.observe(wrap);
+            
+            requestAnimationFrame(() => {
+                if (token !== this._drawingLoadToken) return;
+                this._drawingLayoutCanvas();
+                requestAnimationFrame(() => {
+                    if (token !== this._drawingLoadToken) return;
+                    this._drawingLayoutCanvas();
+                });
+            });
+            
+            try {
+                const enc = this._drawingEncodeMediaPath();
+                const res = await fetch(this.projectApiUrl(`/api/media/${enc}`), { credentials: 'same-origin' });
+                if (!res.ok) throw new Error('Failed to load drawing');
+                const blob = await res.blob();
+                if (token !== this._drawingLoadToken) return;
+                const url = URL.createObjectURL(blob);
+                this._drawingObjectURL = url;
+                const img = new Image();
+                await new Promise((resolve, reject) => {
+                    img.onload = resolve;
+                    img.onerror = reject;
+                    img.src = url;
+                });
+                if (token !== this._drawingLoadToken) return;
+                this._drawingBaseImage = img;
+                this.drawingHasRasterFromFile = true;
+                // Adopt the PNG's intrinsic size as the document size for this drawing.
+                // The PNG itself is the source of truth — no sidecar metadata required.
+                this.drawingDocW = this._drawingClampDim(img.naturalWidth, CONFIG.DRAWING_DEFAULT_DOC_W);
+                this.drawingDocH = this._drawingClampDim(img.naturalHeight, CONFIG.DRAWING_DEFAULT_DOC_H);
+                this._drawingLayoutCanvas();
+            } catch (e) {
+                if (token !== this._drawingLoadToken) return;
+                ErrorHandler.handle('load drawing', e);
+                this.drawingHasRasterFromFile = false;
+                this._drawingLayoutCanvas();
+            }
+        },
+        
+        _drawingRgbToHex(r, g, b) {
+            const h = (n) => {
+                const s = n.toString(16);
+                return s.length === 1 ? `0${s}` : s;
+            };
+            return `#${h(r)}${h(g)}${h(b)}`;
+        },
+
+        _drawingHexToRgb(hex) {
+            const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex || '');
+            if (!m) return { r: 0, g: 0, b: 0 };
+            return { r: parseInt(m[1], 16), g: parseInt(m[2], 16), b: parseInt(m[3], 16) };
+        },
+
+        /**
+         * Release the native bitmap memory backing any 'fill' ops in `ops`. Safe to call on a
+         * mixed list (vector ops are skipped). Caller is responsible for clearing the array
+         * itself afterwards if needed.
+         */
+        _drawingDisposeOps(ops) {
+            if (!ops) return;
+            for (const op of ops) {
+                if (op && op.type === 'fill' && op.bitmap && typeof op.bitmap.close === 'function') {
+                    try { op.bitmap.close(); } catch (_) { /* ignore */ }
+                }
+            }
+        },
+
+        /**
+         * Iterative scanline flood fill on an ImageData buffer. Marks pixels connected to
+         * (sx, sy) matching the seed color exactly (4-way). Returns the filled region's
+         * bounding box, or null if the seed already equals the fill color so the caller can
+         * skip a no-op undo entry. Stack-based, never recurses. If fills ever feel slow:
+         * add tolerance, push run-starts only, and use a flat Int32Array stack.
+         */
+        _drawingFlood(imgData, sx, sy, fillRGB) {
+            const { data, width: W, height: H } = imgData;
+            if (sx < 0 || sy < 0 || sx >= W || sy >= H) return null;
+            const seedIdx = (sy * W + sx) * 4;
+            const tR = data[seedIdx];
+            const tG = data[seedIdx + 1];
+            const tB = data[seedIdx + 2];
+            const tA = data[seedIdx + 3];
+            if (tR === fillRGB.r && tG === fillRGB.g && tB === fillRGB.b && tA === 255) {
+                return null;
+            }
+            const mask = new Uint8Array(W * H);
+            let minX = sx, minY = sy, maxX = sx, maxY = sy;
+            const matches = (px, py) => {
+                if (mask[py * W + px]) return false;
+                const i = (py * W + px) * 4;
+                return (
+                    data[i] === tR &&
+                    data[i + 1] === tG &&
+                    data[i + 2] === tB &&
+                    data[i + 3] === tA
+                );
+            };
+            const stack = [[sx, sy]];
+            while (stack.length) {
+                const [x, y] = stack.pop();
+                if (!matches(x, y)) continue;
+                let lx = x;
+                while (lx > 0 && matches(lx - 1, y)) lx--;
+                let rx = x;
+                while (rx < W - 1 && matches(rx + 1, y)) rx++;
+                for (let i = lx; i <= rx; i++) {
+                    mask[y * W + i] = 1;
+                }
+                if (lx < minX) minX = lx;
+                if (rx > maxX) maxX = rx;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                if (y > 0) {
+                    for (let i = lx; i <= rx; i++) {
+                        if (matches(i, y - 1)) stack.push([i, y - 1]);
+                    }
+                }
+                if (y < H - 1) {
+                    for (let i = lx; i <= rx; i++) {
+                        if (matches(i, y + 1)) stack.push([i, y + 1]);
+                    }
+                }
+            }
+            return { mask, minX, minY, maxX, maxY };
+        },
+
+        /**
+         * Sample visible canvas color under the pointer; sets drawingColor.
+         * Pointer coords come in document space; we map to device pixels via the canvas's
+         * actual backing store (which already includes both the doc→display scale and DPR).
+         */
+        drawingSampleColor(e) {
+            const canvas = this._drawingCanvasEl;
+            const ctx = this._drawingCtx;
+            if (!canvas || !ctx) return;
+            const docW = this.drawingDocW;
+            const docH = this.drawingDocH;
+            if (!docW || !docH) return;
+            const { x, y } = this._drawingCanvasCoords(e);
+            this.drawingRedraw();
+            let ix = Math.floor((x / docW) * canvas.width);
+            let iy = Math.floor((y / docH) * canvas.height);
+            ix = Math.max(0, Math.min(ix, canvas.width - 1));
+            iy = Math.max(0, Math.min(iy, canvas.height - 1));
+            const pix = ctx.getImageData(ix, iy, 1, 1).data;
+            this.drawingColor = this._drawingRgbToHex(pix[0], pix[1], pix[2]);
+        },
+
+        /**
+         * Paint-bucket flood fill at the click point. Renders current state to an off-screen
+         * canvas at doc resolution, flood-fills from the clicked pixel, and stores only the
+         * cropped delta as a 'fill' op so existing undo/redo works unchanged. Cropping keeps
+         * memory proportional to filled area, not canvas area.
+         */
+        async drawingFill(e) {
+            if (this.currentMediaType !== 'drawing' || !this.currentMedia) return;
+            const docW = this._drawingClampDim(this.drawingDocW, CONFIG.DRAWING_DEFAULT_DOC_W);
+            const docH = this._drawingClampDim(this.drawingDocH, CONFIG.DRAWING_DEFAULT_DOC_H);
+            if (!docW || !docH) return;
+            const { x, y } = this._drawingCanvasCoords(e);
+            const sx = Math.floor(x);
+            const sy = Math.floor(y);
+            if (sx < 0 || sy < 0 || sx >= docW || sy >= docH) return;
+            const off = this._drawingRenderToOffscreen(docW, docH);
+            if (!off) return;
+            const offCtx = off.getContext('2d');
+            if (!offCtx) return;
+            const imgData = offCtx.getImageData(0, 0, docW, docH);
+            const fillRGB = this._drawingHexToRgb(this.drawingColor);
+            const result = this._drawingFlood(imgData, sx, sy, fillRGB);
+            // Clicked on a pixel that's already the fill color (or out of bounds): no-op.
+            if (!result) return;
+            const w = result.maxX - result.minX + 1;
+            const h = result.maxY - result.minY + 1;
+            const overlay = new ImageData(w, h);
+            const ovData = overlay.data;
+            const { mask } = result;
+            for (let py = 0; py < h; py++) {
+                const srcRow = (result.minY + py) * docW + result.minX;
+                const dstRow = py * w * 4;
+                for (let px = 0; px < w; px++) {
+                    if (mask[srcRow + px]) {
+                        const di = dstRow + px * 4;
+                        ovData[di] = fillRGB.r;
+                        ovData[di + 1] = fillRGB.g;
+                        ovData[di + 2] = fillRGB.b;
+                        ovData[di + 3] = 255;
+                    }
+                }
+            }
+            let bitmap;
+            try {
+                bitmap = await createImageBitmap(overlay);
+            } catch (err) {
+                ErrorHandler.handle('drawing fill', err);
+                return;
+            }
+            // Drawing may have closed (navigation, clear) while createImageBitmap awaited.
+            if (this.currentMediaType !== 'drawing' || !this.currentMedia) {
+                try { bitmap.close(); } catch (_) { /* ignore */ }
+                return;
+            }
+            this._drawingCancelAutosave();
+            this._drawingDisposeOps(this.drawingRedoStack);
+            this.drawingRedoStack = [];
+            this.drawingOps.push({
+                type: 'fill',
+                x: result.minX,
+                y: result.minY,
+                bitmap,
+            });
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+
+        /** True when there is a loaded bitmap and/or session strokes to clear away. */
+        drawingClearEnabled() {
+            if (this.currentMediaType !== 'drawing') return false;
+            return !!(this.drawingHasRasterFromFile || (this.drawingOps && this.drawingOps.length > 0));
+        },
+
+        /**
+         * Replace the in-memory drawing with a blank canvas and schedule save so the file on disk
+         * becomes a fresh white PNG (same dimensions as the viewer). Drops the loaded raster.
+         */
+        async drawingClear() {
+            if (this.currentMediaType !== 'drawing' || !this.currentMedia) return;
+            if (!this._drawingBaseImage && this.drawingOps.length === 0) return;
+            const ok = await this.confirmModalAsk({
+                title: this.t('drawing.clear_title'),
+                message: this.t('drawing.clear_confirm'),
+                danger: true,
+                confirmLabel: this.t('drawing.clear'),
+            });
+            if (!ok) return;
+            this._drawingCancelAutosave();
+            if (this._drawingObjectURL) {
+                try {
+                    URL.revokeObjectURL(this._drawingObjectURL);
+                } catch (_) {
+                    /* ignore */
+                }
+                this._drawingObjectURL = null;
+            }
+            this._drawingBaseImage = null;
+            this.drawingHasRasterFromFile = false;
+            this.drawingDraft = null;
+            this.drawingIsPointerDown = false;
+            this._drawingDisposeOps(this.drawingOps);
+            this._drawingDisposeOps(this.drawingRedoStack);
+            this.drawingOps = [];
+            this.drawingRedoStack = [];
+            this.drawingTextActive = false;
+            this.drawingTextValue = '';
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+
+        drawingPointerDown(e) {
+            if (this.currentMediaType !== 'drawing' || e.button !== 0) return;
+            const canvas = this._drawingCanvasEl;
+            if (!canvas) return;
+            const tool = this.drawingTool;
+            if (tool === 'eyedropper') {
+                e.preventDefault();
+                this.drawingSampleColor(e);
+                return;
+            }
+            if (tool === 'fill') {
+                e.preventDefault();
+                this.drawingFill(e);
+                return;
+            }
+            if (tool === 'text') {
+                e.preventDefault();
+                this.drawingTextStart(e);
+                return;
+            }
+            this._drawingCancelAutosave();
+            canvas.setPointerCapture(e.pointerId);
+            this._drawingPointerId = e.pointerId;
+            const { x, y } = this._drawingCanvasCoords(e);
+            this.drawingIsPointerDown = true;
+            this._drawingDisposeOps(this.drawingRedoStack);
+            this.drawingRedoStack = [];
+            const lw = this.drawingLineWidth;
+            const color = tool === 'eraser' ? CONFIG.DRAWING_BACKGROUND : this.drawingColor;
+            if (tool === 'freehand' || tool === 'eraser') {
+                this.drawingDraft = { type: 'stroke', color, lineWidth: lw, points: [[x, y]] };
+            } else if (tool === 'line') {
+                this.drawingDraft = { type: 'line', color, lineWidth: lw, x1: x, y1: y, x2: x, y2: y };
+            } else if (tool === 'rect') {
+                this.drawingDraft = { type: 'rect', color, lineWidth: lw, x, y, w: 0, h: 0 };
+            } else if (tool === 'ellipse') {
+                this.drawingDraft = { type: 'ellipse', color, lineWidth: lw, x, y, w: 0, h: 0 };
+            }
+            this.drawingRedraw();
+        },
+        
+        drawingPointerMove(e) {
+            if (!this.drawingIsPointerDown || this.currentMediaType !== 'drawing') return;
+            const { x, y } = this._drawingCanvasCoords(e);
+            const d = this.drawingDraft;
+            if (!d) return;
+            if (d.type === 'stroke') {
+                const pts = d.points;
+                const last = pts[pts.length - 1];
+                const dx = x - last[0];
+                const dy = y - last[1];
+                if (dx * dx + dy * dy < 1) return;
+                pts.push([x, y]);
+                this._drawingScheduleRedraw();
+                return;
+            }
+            if (d.type === 'line') {
+                d.x2 = x;
+                d.y2 = y;
+            } else if (d.type === 'rect' || d.type === 'ellipse') {
+                d.w = x - d.x;
+                d.h = y - d.y;
+            }
+            this._drawingScheduleRedraw();
+        },
+        
+        drawingPointerUp(e) {
+            if (!this.drawingIsPointerDown || this.currentMediaType !== 'drawing') return;
+            const canvas = this._drawingCanvasEl;
+            if (canvas && this._drawingPointerId === e.pointerId) {
+                try {
+                    canvas.releasePointerCapture(e.pointerId);
+                } catch (_) {
+                    /* ignore */
+                }
+            }
+            this._drawingPointerId = null;
+            this.drawingIsPointerDown = false;
+            const d = this.drawingDraft;
+            this.drawingDraft = null;
+            if (!d) {
+                this.drawingRedraw();
+                return;
+            }
+            if (d.type === 'stroke') {
+                if (!d.points || d.points.length < 2) {
+                    this.drawingRedraw();
+                    return;
+                }
+                this.drawingOps.push({
+                    type: 'stroke',
+                    color: d.color,
+                    lineWidth: d.lineWidth,
+                    points: d.points.slice(),
+                });
+            } else if (d.type === 'line') {
+                const dx = d.x2 - d.x1;
+                const dy = d.y2 - d.y1;
+                if (dx * dx + dy * dy < 4) {
+                    this.drawingRedraw();
+                    return;
+                }
+                this.drawingOps.push({
+                    type: 'line',
+                    color: d.color,
+                    lineWidth: d.lineWidth,
+                    x1: d.x1,
+                    y1: d.y1,
+                    x2: d.x2,
+                    y2: d.y2,
+                });
+            } else if (d.type === 'rect' || d.type === 'ellipse') {
+                if (Math.abs(d.w) < 2 && Math.abs(d.h) < 2) {
+                    this.drawingRedraw();
+                    return;
+                }
+                this.drawingOps.push({
+                    type: d.type,
+                    color: d.color,
+                    lineWidth: d.lineWidth,
+                    x: d.x,
+                    y: d.y,
+                    w: d.w,
+                    h: d.h,
+                });
+            }
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+        
+        drawingUndo() {
+            if (this.drawingOps.length === 0) return;
+            this.drawingRedoStack.push(this.drawingOps.pop());
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+        
+        drawingRedo() {
+            if (this.drawingRedoStack.length === 0) return;
+            this.drawingOps.push(this.drawingRedoStack.pop());
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+        
+        /**
+         * Text tool — single-line, commit-once. Clicking spawns a floating input at the click
+         * point; Enter or blur rasterizes it into a 'text' op (drawn in DOC space via
+         * ctx.fillText so it scales with the canvas). Esc cancels. One op per commit, so
+         * undo/redo needs no special handling.
+         */
+        drawingTextStart(e) {
+            const canvas = this._drawingCanvasEl;
+            if (!canvas) return;
+            // If a previous input was still open (e.g. mobile pointerdown before blur fires),
+            // commit it first so we never lose typed text.
+            if (this.drawingTextActive) {
+                this.drawingTextCommit();
+            }
+            // CSS coords are stored relative to the WRAP (the input's offset parent), not the
+            // canvas: the wrap is a flex container that centers the canvas, so when the canvas
+            // is narrower than the wrap there are gutters on either side that would otherwise
+            // shift the floating input away from the click point.
+            const wrap = this.$refs.drawingCanvasWrap || canvas.parentElement;
+            const wrapRect = wrap.getBoundingClientRect();
+            const { x: docX, y: docY } = this._drawingCanvasCoords(e);
+            this.drawingTextDocX = docX;
+            this.drawingTextDocY = docY;
+            this.drawingTextCssX = e.clientX - wrapRect.left;
+            this.drawingTextCssY = e.clientY - wrapRect.top;
+            this.drawingTextDocFontSize = Math.max(14, this.drawingLineWidth * 6);
+            this.drawingTextValue = '';
+            this.drawingTextActive = true;
+            this.drawingDraft = null;
+            this.$nextTick(() => {
+                const el = document.getElementById('drawing-text-input');
+                if (!el) return;
+                // Wipe any leftover text from a previous session before focusing — contenteditable
+                // doesn't auto-clear from setting drawingTextValue alone.
+                el.textContent = '';
+                el.focus();
+            });
+        },
+        
+        /**
+         * Normalize text-tool input: ctx.fillText renders line breaks as tofu, and Firefox
+         * treats contenteditable="plaintext-only" as "true" so pasted newlines sneak into
+         * textContent. Length is clamped so a giant paste can't bloat the op.
+         */
+        _drawingTextSanitize(s) {
+            if (typeof s !== 'string' || s.length === 0) return '';
+            const collapsed = s.replace(/[\r\n\t\v\f]+/g, ' ');
+            return collapsed.length > 1024 ? collapsed.slice(0, 1024) : collapsed;
+        },
+        
+        /**
+         * Live preview for the text tool. The contenteditable div is transparent, so what the
+         * user sees is drawingRedraw painting from drawingDraft — routing in-progress text
+         * through the same ctx.fillText path as the commit guarantees zero pixel drift.
+         */
+        drawingTextOnInput(e) {
+            if (!this.drawingTextActive) return;
+            const text = this._drawingTextSanitize(e.target.textContent || '');
+            this.drawingTextValue = text;
+            if (text.length === 0) {
+                this.drawingDraft = null;
+            } else {
+                this.drawingDraft = {
+                    type: 'text',
+                    color: this.drawingColor,
+                    x: this.drawingTextDocX,
+                    y: this.drawingTextDocY,
+                    text,
+                    fontSize: this.drawingTextDocFontSize,
+                };
+            }
+            this._drawingScheduleRedraw();
+        },
+        
+        drawingTextCommit() {
+            if (!this.drawingTextActive) return;
+            // Read straight from the DOM so we capture the very last keystroke even if the
+            // @input event hasn't fired yet (it usually has, but Enter can race it).
+            const el = document.getElementById('drawing-text-input');
+            const raw = el ? (el.textContent || '') : (this.drawingTextValue || '');
+            const text = this._drawingTextSanitize(raw).trim();
+            const docX = this.drawingTextDocX;
+            const docY = this.drawingTextDocY;
+            const fontSize = this.drawingTextDocFontSize;
+            const color = this.drawingColor;
+            this.drawingTextActive = false;
+            this.drawingTextValue = '';
+            this.drawingDraft = null;
+            if (el) el.textContent = '';
+            if (!text) {
+                this.drawingRedraw();
+                return;
+            }
+            this._drawingDisposeOps(this.drawingRedoStack);
+            this.drawingRedoStack = [];
+            this.drawingOps.push({
+                type: 'text',
+                color,
+                x: docX,
+                y: docY,
+                text,
+                fontSize,
+            });
+            this.drawingRedraw();
+            this._drawingScheduleAutosave();
+        },
+        
+        drawingTextCancel() {
+            if (!this.drawingTextActive) return;
+            this.drawingTextActive = false;
+            this.drawingTextValue = '';
+            this.drawingDraft = null;
+            const el = document.getElementById('drawing-text-input');
+            if (el) el.textContent = '';
+            this.drawingRedraw();
+        },
+        
+        /**
+         * Persist the flattened canvas to disk (Ctrl+S, autosave). Same feedback as saveNote:
+         * header "Saved" only — never clears stroke undo/redo or reloads the image; stacks reset when
+         * opening another drawing via initDrawingViewer().
+         */
+        async drawingSave() {
+            if (!this.currentMedia || this.currentMediaType !== 'drawing') return;
+            // Commit any in-progress text BEFORE the in-flight guard so the typed value
+            // makes it into drawingOps before the next line wipes drawingDraft. Otherwise
+            // Ctrl+S (or autosave) mid-typing would silently drop whatever the user just
+            // typed from the saved PNG. drawingTextCommit will trigger another autosave,
+            // but that's harmless — the next save just re-uploads the same bytes.
+            if (this.drawingTextActive) {
+                this.drawingTextCommit();
+            }
+            if (this._drawingSaveInFlight) {
+                this._drawingSaveQueued = true;
+                return;
+            }
+            this._drawingSaveInFlight = true;
+            try {
+                this._drawingCancelAutosave();
+                this.drawingDraft = null;
+                this.drawingIsPointerDown = false;
+                // Render onto an off-screen canvas at the exact document size. This makes the
+                // exported PNG byte-deterministic across devices: same ops, same dimensions →
+                // identical bytes regardless of DPR, window size, or zoom level. The off-screen
+                // canvas is allocated per save (microseconds for 1600×1000) so dimension changes
+                // from a future "resize drawing" feature can never leak between saves.
+                const docW = this._drawingClampDim(this.drawingDocW, CONFIG.DRAWING_DEFAULT_DOC_W);
+                const docH = this._drawingClampDim(this.drawingDocH, CONFIG.DRAWING_DEFAULT_DOC_H);
+                const off = this._drawingRenderToOffscreen(docW, docH);
+                if (!off) return;
+                // Keep the visible canvas in sync (cosmetic; UI doesn't have to wait for the upload).
+                this.drawingRedraw();
+                const blob = await new Promise((resolve, reject) => {
+                    off.toBlob((b) => (b ? resolve(b) : reject(new Error('toBlob failed'))), 'image/png');
+                });
+                this.isSaving = true;
+                try {
+                    const enc = this._drawingEncodeMediaPath();
+                    const res = await fetch(this.projectApiUrl(`/api/media/${enc}`), {
+                        method: 'PUT',
+                        body: blob,
+                        headers: { 'Content-Type': 'image/png' },
+                        credentials: 'same-origin',
+                    });
+                    if (!res.ok) {
+                        const err = await res.json().catch(() => ({}));
+                        let detail = err.detail;
+                        if (Array.isArray(detail)) {
+                            detail = detail.map((d) => d.msg || d).join(', ');
+                        }
+                        throw new Error(detail || res.statusText);
+                    }
+                    // Drawing file already in this.notes — only metadata changed
+                    // (size/mtime). Bump locally instead of a full /api/notes scan.
+                    const rec = this.notes.find(n => n.path === this.currentMedia);
+                    if (rec) {
+                        rec.size = blob.size;
+                        rec.modified = this._isoNow();
+                    }
+                    this.lastSaved = true;
+                    setTimeout(() => {
+                        this.lastSaved = false;
+                    }, CONFIG.SAVE_INDICATOR_DURATION);
+                } catch (error) {
+                    ErrorHandler.handle('save drawing', error);
+                } finally {
+                    this.isSaving = false;
+                }
+            } finally {
+                this._drawingSaveInFlight = false;
+                if (this._drawingSaveQueued) {
+                    this._drawingSaveQueued = false;
+                    queueMicrotask(() => {
+                        if (this.currentMedia && this.currentMediaType === 'drawing') {
+                            this.drawingSave();
+                        }
+                    });
+                }
+            }
+        },
+        
+        // Single click entry point for the preview pane.
+        handlePreviewClick(event) {
+            if (this.toggleTaskFromPreview(event)) return;
+            this.handleInternalLink(event);
+        },
+
+        /**
+         * The checkbox a click should toggle: the box itself, or the one belonging to
+         * the task item whose text was clicked. Returns null when the click was meant
+         * for something else — following a link, playing a video, selecting text.
+         */
+        _taskBoxForClick(event) {
+            const target = event.target;
+            if (!target || !target.closest) return null;
+
+            if (target.tagName === 'INPUT' && target.type === 'checkbox') return target;
+
+            // Anything with its own click behaviour, plus code blocks, which people
+            // click to read and copy rather than to tick something off.
+            if (target.closest('a, img, video, audio, iframe, pre, button, label, summary')) return null;
+
+            // detail > 1 is the second half of a double-click, which is someone
+            // selecting a word rather than aiming at the item.
+            if (event.detail !== 1) return null;
+            const selection = window.getSelection();
+            if (selection && !selection.isCollapsed) return null;
+
+            const item = target.closest('li');
+            if (!item) return null;
+
+            // First box in document order belongs to this item unless it sits in a
+            // nested one, which is the case when a plain bullet has task children.
+            const box = item.querySelector('input[type="checkbox"][data-task-index]');
+            return box && box.closest('li') === item ? box : null;
+        },
+
+        /**
+         * Every task in the note to the opposite of the clicked one, so ticking one box
+         * off a mixed list ticks the rest. A single assignment, so one Ctrl+Z undoes it.
+         */
+        _toggleAllTasksFromPreview(box) {
+            const index = parseInt(box.getAttribute('data-task-index'), 10);
+            if (!Number.isInteger(index)) return false;
+
+            const taskLines = this._scanTaskLines(this.noteContent);
+            const clickedLine = taskLines[index];
+            if (clickedLine === undefined) return false;
+
+            const lines = this.noteContent.split('\n');
+            const clicked = lines[clickedLine].match(TASK_ITEM_RE);
+            if (!clicked) return false;
+
+            // Intent comes from the source, not the DOM: clicking the box has already
+            // flipped the input, clicking the text next to it has not.
+            const nextState = clicked[2] === ' ' ? 'x' : ' ';
+            let changed = 0;
+
+            for (const lineIdx of taskLines) {
+                const updated = lines[lineIdx].replace(TASK_ITEM_RE, (m, prefix) => prefix + nextState);
+                if (updated !== lines[lineIdx]) {
+                    lines[lineIdx] = updated;
+                    changed++;
+                }
+            }
+            if (!changed) return true;
+
+            this.noteContent = lines.join('\n');
+            this.autoSave();
+            this.toast(
+                this.t(nextState === 'x' ? 'editor.tasks_all_checked' : 'editor.tasks_all_unchecked',
+                    { changed, total: taskLines.length })
+            );
+            return true;
+        },
+
+        /** Tick/untick the clicked task item in the source. True when it was a task. */
+        toggleTaskFromPreview(event) {
+            const box = this._taskBoxForClick(event);
+            if (!box) return false;
+
+            // Ctrl (Cmd on a Mac) applies the change to every task in the note. Ctrl
+            // leaves the text selection alone, unlike Shift, so the guards in
+            // _taskBoxForClick hold for the box and the item text alike.
+            if (event.ctrlKey || event.metaKey) return this._toggleAllTasksFromPreview(box);
+
+            const index = parseInt(box.getAttribute('data-task-index'), 10);
+            if (!Number.isInteger(index)) return false;
+
+            // Rescanned per click: the note can change between render and click.
+            const lineIdx = this._scanTaskLines(this.noteContent)[index];
+            if (lineIdx === undefined) return false;
+
+            const lines = this.noteContent.split('\n');
+            const toggled = lines[lineIdx].replace(
+                TASK_ITEM_RE,
+                (match, prefix, state) => prefix + (state === ' ' ? 'x' : ' ')
+            );
+            if (toggled === lines[lineIdx]) return false;
+
+            lines[lineIdx] = toggled;
+            this.noteContent = lines.join('\n');
+            this.autoSave();
+            return true;
+        },
+
+        // Handle clicks on internal links in preview
+        handleInternalLink(event) {
+            // Check if clicked element is a link
+            const link = event.target.closest('a');
+            if (!link) return;
+            
+            const href = link.getAttribute('href');
+            if (!href) return;
+            
+            // Check if it's an external link or API path (media files, etc.)
+            // Safe external protocols: http, https, mailto, tel, ssh, ftp, sftp, and app deep links
+            const externalProtocols = ['http://', 'https://', '//', 'mailto:', 'tel:', 'ssh:', 'ftp:', 'sftp:', 'slack:', 'discord:', 'teams:', 'vscode:', 'zoom:', 'whatsapp:', 'telegram:', 'signal:', 'spotify:', 'steam:', 'magnet:', '/api/'];
+            if (externalProtocols.some(p => href.startsWith(p))) {
+                return; // Let external links and API paths work normally
+            }
+            
+            // Prevent default navigation for internal links
+            event.preventDefault();
+            
+            // Parse href into note path and anchor (e.g., "note.md#section" -> notePath="note.md", anchor="section")
+            const decodedHref = decodeURIComponent(href);
+            const hashIndex = decodedHref.indexOf('#');
+            const rawPath = hashIndex !== -1 ? decodedHref.substring(0, hashIndex) : decodedHref;
+            const anchor = hashIndex !== -1 ? decodedHref.substring(hashIndex + 1) : null;
+
+            // Root-relative hrefs like /folder/note are vault paths with a slash bolted
+            // on, and vault paths carry none. Protocol-relative //host already returned
+            // above as external, so nothing here can be a host.
+            const notePath = rawPath.replace(/^\/+/, '');
+            
+            // If it's just an anchor link (#heading), scroll within current note
+            if (!notePath && anchor) {
+                this.scrollToAnchor(anchor);
+                return;
+            }
+            
+            // Skip if no path
+            if (!notePath) return;
+            
+            // Find the note by path (try exact match first, then with .md extension)
+            let targetNote = this.notes.find(n => 
+                n.path === notePath || 
+                n.path === notePath + '.md'
+            );
+            
+            if (!targetNote && this.currentNote) {
+                // Resolve href relative to the current note's folder (standard
+                // markdown behavior). Fixes `[X](sibling.md)` inside a subfolder
+                // note — the vault-root exact match above misses it. Issue #262.
+                const resolved = this.resolveMarkdownMediaPathForNote(this.currentNote, notePath);
+                if (resolved && resolved !== notePath) {
+                    const resolvedLower = resolved.toLowerCase();
+                    targetNote = this.notes.find(n =>
+                        n.path === resolved ||
+                        n.path === resolved + '.md' ||
+                        n.path.toLowerCase() === resolvedLower ||
+                        n.path.toLowerCase() === resolvedLower + '.md'
+                    );
+                }
+            }
+            
+            if (!targetNote) {
+                // Try to find by name (in case link uses just the note name without path).
+                // n.name stores the stem (no .md), so also compare against notePath
+                // with any .md suffix stripped — otherwise `[X](FILE.md)` never
+                // matches the "FILE" name. Issue #262.
+                const notePathStem = notePath.replace(/\.md$/i, '');
+                const notePathStemLower = notePathStem.toLowerCase();
+                targetNote = this.notes.find(n => 
+                    n.name === notePath || 
+                    n.name === notePathStem ||
+                    n.name.toLowerCase() === notePath.toLowerCase() ||
+                    n.name.toLowerCase() === notePathStemLower
+                );
+            }
+            
+            if (!targetNote) {
+                // Last resort: case-insensitive path matching
+                targetNote = this.notes.find(n => 
+                    n.path.toLowerCase() === notePath.toLowerCase() ||
+                    n.path.toLowerCase() === (notePath + '.md').toLowerCase()
+                );
+            }
+            
+            if (targetNote) {
+                // Load the note, then scroll to anchor if present
+                this.loadNote(targetNote.path).then(() => {
+                    if (anchor) {
+                        // Small delay to ensure content is rendered
+                        setTimeout(() => this.scrollToAnchor(anchor), 100);
+                    }
+                });
+            } else {
+                this.confirmModalAsk({
+                    message: this.t('notes.create_from_link', { path: notePath }),
+                    danger: false,
+                    title: this.t('sidebar.new_note'),
+                    confirmLabel: this.t('common.create'),
+                }).then((ok) => {
+                    if (ok) this.createNote(null, notePath);
+                });
+            }
+        },
+        
+        // Scroll to an anchor (heading) by slug - reuses outline data
+        scrollToAnchor(anchor) {
+            // Normalize the anchor (GitHub-style slug)
+            const targetSlug = anchor
+                .toLowerCase()
+                .replace(/[^\w\s-]/g, '')
+                .replace(/\s+/g, '-')
+                .replace(/-+/g, '-');
+            
+            // Find matching heading in outline
+            const heading = this.outline.find(h => h.slug === targetSlug);
+            
+            if (heading) {
+                this.scrollToHeading(heading);
+            } else {
+                // Fallback: try to find heading by exact text match
+                const headingByText = this.outline.find(h => 
+                    h.text.toLowerCase().replace(/\s+/g, '-') === anchor.toLowerCase()
+                );
+                if (headingByText) {
+                    this.scrollToHeading(headingByText);
+                }
+            }
+        },
+        
+        
+        cancelDrag() {
+            // Cancel any active drag operation (triggered by ESC key)
+            this.draggedItem = null;
+            this.dropTarget = null;
+            this.dragOverFolder = null;
+            // Reset styles - only query elements with drag-over class (more efficient)
+            document.querySelectorAll('.folder-item').forEach(el => el.style.opacity = '1');
+            document.querySelectorAll('.note-item').forEach(el => el.style.opacity = '1');
+            document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
+        },
+        
+        async onFolderDrop(targetFolderPath) {
+            // Ignore if we're dropping into the editor
+            if (this.dropTarget === 'editor') {
+                return;
+            }
+            if (!this.requireProjectForDocumentAction()) return;
+            
+            // Capture dragged item info immediately (ondragend may clear it)
+            if (!this.draggedItem) return;
+            const { path: draggedPath, type: draggedType } = this.draggedItem;
+            
+            // Determine item category for endpoint selection
+            const isFolder = draggedType === 'folder';
+            const isNote = draggedType === 'note';
+            const isMedia = !isFolder && !isNote; // image, audio, video, document
+            
+            // Handle folder drop
+            if (isFolder) {
+                // Prevent dropping folder into itself or its subfolders
+                if (targetFolderPath === draggedPath || 
+                    targetFolderPath.startsWith(draggedPath + '/')) {
+                    this.toast(this.t('folders.cannot_move_into_self'), { type: 'warning' });
+                    return;
+                }
+                
+                const folderName = draggedPath.split('/').pop();
+                const newPath = targetFolderPath ? `${targetFolderPath}/${folderName}` : folderName;
+                
+                if (newPath === draggedPath) return;
+                
+                const oldPrefix = draggedPath + '/';
+                const newPrefix = newPath + '/';
+                const wasExpanded = this.expandedFolders.has(draggedPath);
+                
+                this._optimisticRenameFolderTree(draggedPath, newPath);
+                this._rebuildTreeAfterMutation();
+                
+                const favoritesInFolder = this.favorites.filter(f => f.startsWith(oldPrefix));
+                if (favoritesInFolder.length > 0) {
+                    const newFavorites = this.favorites.map(f =>
+                        f.startsWith(oldPrefix) ? newPrefix + f.substring(oldPrefix.length) : f
+                    );
+                    this.favorites = newFavorites;
+                    this.favoritesSet = new Set(newFavorites);
+                    this.saveFavorites();
+                }
+                if (wasExpanded) {
+                    this.expandedFolders.delete(draggedPath);
+                    this.expandedFolders.add(newPath);
+                    this.saveExpandedFolders();
+                }
+                if (this.currentNote && this.currentNote.startsWith(oldPrefix)) {
+                    this.currentNote = newPrefix + this.currentNote.substring(oldPrefix.length);
+                }
+                
+                try {
+                    const response = await fetch(this.projectApiUrl('/api/folders/move'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ oldPath: draggedPath, newPath })
+                    });
+                    if (!response.ok) {
+                        const errorData = await response.json().catch(() => ({}));
+                        throw new Error(errorData.detail || this.t('move.failed_folder'));
+                    }
+                    await this.loadSharedNotePaths();
+                } catch (error) {
+                    console.error('Failed to move folder:', error);
+                    this.toast(error.message || this.t('move.failed_folder'), { type: 'error' });
+                    await this.loadNotes({ silent: true });
+                }
+                return;
+            }
+            
+            // Handle note or media drop into folder
+            const item = this.notes.find(n => n.path === draggedPath);
+            if (!item) return;
+            
+            const filename = draggedPath.split('/').pop();
+            const newPath = targetFolderPath ? `${targetFolderPath}/${filename}` : filename;
+            
+            if (newPath === draggedPath) return;
+            
+            const wasFavorited = isNote && this.favoritesSet.has(draggedPath);
+            const wasCurrentNote = this.currentNote === draggedPath;
+            const wasCurrentMedia = this.currentMedia === draggedPath;
+            
+            this._optimisticRenameNote(draggedPath, newPath);
+            this._rebuildTreeAfterMutation();
+            
+            if (wasFavorited) {
+                this.favorites = this.favorites.map(f => f === draggedPath ? newPath : f);
+                this.favoritesSet = new Set(this.favorites);
+                this.saveFavorites();
+            }
+            if (wasCurrentNote) this.currentNote = newPath;
+            if (wasCurrentMedia) this.currentMedia = newPath;
+            
+            try {
+                const endpoint = isMedia ? '/api/media/move' : '/api/notes/move';
+                const response = await fetch(this.projectApiUrl(endpoint), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ oldPath: draggedPath, newPath })
+                });
+                if (!response.ok) {
+                    const errorData = await response.json().catch(() => ({}));
+                    const errorKey = isMedia ? 'move.failed_media' : 'move.failed_note';
+                    throw new Error(errorData.detail || this.t(errorKey));
+                }
+                if (isNote) await this.loadSharedNotePaths();
+            } catch (error) {
+                console.error(`Failed to move ${isMedia ? 'media' : 'note'}:`, error);
+                this.toast(error.message || this.t(isMedia ? 'move.failed_media' : 'move.failed_note'), { type: 'error' });
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        
+        // Load a specific note
+        async loadNote(notePath, updateHistory = true, searchQuery = '') {
+            if (!this.requireProjectForDocumentAction()) return;
+            try {
+                // Close mobile sidebar when a note is selected
+                this.mobileSidebarOpen = false;
+
+                const response = await fetch(this.projectApiUrl(`/api/notes/${notePath}`));
+                
+                // Check if note exists
+                if (!response.ok) {
+                    if (response.status === 404) {
+                        // Note not found - silently redirect to home
+                        window.history.replaceState({ homepageFolder: this.selectedHomepageFolder || '' }, '', '/');
+                        this.currentNote = '';
+                        this.noteContent = '';
+                        this.closeMediaViewer();
+                        document.title = this.appName;
+                        return;
+                    }
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                
+                const data = await response.json();
+
+                this.currentNote = notePath;
+                this._lastRenderedContent = ''; // Clear render cache for new note
+                this._lastRenderedNote = '';
+                this._cachedRenderedHTML = '';
+                this._initializedVideoSources = new Set(); // Clear video cache for new note
+                this.noteContent = data.content;
+                // Note: scroll restoration happens later in the post-$nextTick block below
+                // (where the existing scrollToTop call used to live), via _restoreNoteScroll().
+                // Doing it there means a single, unified restore path instead of two racing
+                // ones. See the post-$nextTick block for the full timing rationale.
+                this.currentNoteName = notePath.split('/').pop().replace('.md', '');
+                this.closeMediaViewer(); // Clear image viewer when loading a note
+                this.shareInfo = null; // Reset share info for new note
+                
+                // Update browser tab title
+                document.title = `${this.currentNoteName} - ${this.appName}`;
+                this.lastSaved = false;
+                
+                // Extract outline for TOC panel
+                this.extractOutline(data.content);
+
+                // Store backlinks from API response
+                this.backlinks = data.backlinks || [];
+
+                // Initialize undo/redo history for this note (with cursor at start)
+                this.undoHistory = [{ content: data.content, cursorPos: 0 }];
+                this.redoHistory = [];
+                this.hasPendingHistoryChanges = false;
+                
+                // Update browser URL and history
+                if (updateHistory) {
+                    // Encode the path properly (spaces become %20, etc.)
+                    const pathWithoutExtension = notePath.replace('.md', '');
+                    // Encode each path segment to handle special characters
+                    const encodedPath = pathWithoutExtension.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                    let url = `/${encodedPath}`;
+                    // Add search query parameter if present
+                    if (searchQuery) {
+                        url += `?search=${encodeURIComponent(searchQuery)}`;
+                    }
+                    window.history.pushState(
+                        { 
+                            notePath: notePath, 
+                            searchQuery: searchQuery,
+                            homepageFolder: this.selectedHomepageFolder || '' // Save current folder state
+                        },
+                        '',
+                        url
+                    );
+                }
+                
+                // Calculate stats if plugin enabled
+                if (this.statsPluginEnabled) {
+                    this.calculateStats();
+                }
+                
+                // Parse frontmatter metadata
+                this.parseMetadata();
+                
+                // Store search query for highlighting
+                if (searchQuery) {
+                    this.currentSearchHighlight = searchQuery;
+                } else {
+                    // Clear highlights if no search query
+                    this.currentSearchHighlight = '';
+                }
+                
+                // Expand folder tree to show the loaded note
+                this.expandFolderForNote(notePath);
+                
+                // Use $nextTick twice to ensure Alpine.js has time to:
+                // 1. First tick: expand folders and update DOM
+                // 2. Second tick: highlight the note and setup everything else
+                this.$nextTick(() => {
+                    this.$nextTick(() => {
+                        this.refreshDOMCache();
+                        this.setupScrollSync();
+                        // First pass: editor is ready (textarea reflows synchronously). Preview
+                        // may still have scrollHeight=0 because the markdown render pipeline
+                        // (marked + MathJax + Mermaid + syntax highlighting) is async.
+                        this._restoreNoteScroll();
+                        // Second pass on a later frame: by now the preview pane has typically
+                        // rendered and laid out, so its scrollTop write actually sticks. The
+                        // helper is idempotent — re-running for the editor is a no-op.
+                        requestAnimationFrame(() => {
+                            requestAnimationFrame(() => {
+                                this._restoreNoteScroll();
+                            });
+                        });
+
+                        // Apply or clear search highlighting
+                        if (searchQuery) {
+                            // Pass true to focus editor when loading from search result
+                            this.highlightSearchTerm(searchQuery, true);
+                        } else {
+                            this.clearSearchHighlights();
+                        }
+                        
+                        // Scroll note into view in sidebar if needed
+                        this.scrollNoteIntoView(notePath);
+                    });
+                });
+                
+            } catch (error) {
+                ErrorHandler.handle('load note', error);
+            }
+        },
+        
+        // Load item (note or media) from URL path
+        loadItemFromURL() {
+            if (!this.storyProjectReady()) {
+                if (window.location.pathname !== '/') {
+                    window.history.replaceState({ homepageFolder: '' }, '', '/');
+                }
+                return;
+            }
+            // Get path from URL (e.g., /folder/note or /folder/image.png)
+            let path = window.location.pathname;
+            
+            // Strip .md extension if present (for MKdocs/Zensical integration)
+            if (path.toLowerCase().endsWith('.md')) {
+                path = path.slice(0, -3);
+                // Update URL bar to show clean path without .md
+                window.history.replaceState(null, '', path);
+            }
+            
+            // Skip if root path or static assets
+            if (path === '/' || path.startsWith('/static/') || path.startsWith('/api/')) {
+                return;
+            }
+            
+            // Remove leading slash and decode URL encoding (e.g., %20 -> space)
+            const decodedPath = decodeURIComponent(path.substring(1));
+            
+            // Check if this is a media file (image, audio, video, PDF)
+            const matchedItem = this.notes.find(n => n.path === decodedPath);
+            
+            if (matchedItem && matchedItem.type !== 'note') {
+                // It's a media file, view it
+                this.viewMedia(decodedPath, matchedItem.type, false); // false = don't update history
+            } else {
+                // It's a note, add .md extension and load it
+                const notePath = decodedPath + '.md';
+                
+                // Parse query string for search parameter
+                const urlParams = new URLSearchParams(window.location.search);
+                const searchParam = urlParams.get('search');
+                
+                // Try to load the note directly - the backend will handle 404 if it doesn't exist
+                // This is more robust than checking the frontend notes list
+                this.loadNote(notePath, false, searchParam || '');
+                
+                // If there's a search parameter, populate the search box and trigger search
+                if (searchParam) {
+                    this.searchQuery = searchParam;
+                    // Trigger search to populate results list
+                    this.searchNotes();
+                }
+            }
+        },
+        
+        // Highlight search term in editor and preview
+        highlightSearchTerm(query, focusEditor = false) {
+            if (!query || !query.trim()) {
+                this.clearSearchHighlights();
+                return;
+            }
+            
+            const searchTerm = query.trim();
+            
+            // Highlight in editor (textarea)
+            this.highlightInEditor(searchTerm, focusEditor);
+            
+            // Highlight in preview (rendered HTML)
+            this.highlightInPreview(searchTerm);
+        },
+        
+        // Highlight search term in the editor textarea
+        highlightInEditor(searchTerm, shouldFocus = false) {
+            const editor = this._domCache.editor || document.getElementById('editor');
+            if (!editor) return;
+            
+            // For textarea, we can't directly highlight text, but we can scroll to first match
+            const content = editor.value;
+            const lowerContent = content.toLowerCase();
+            const lowerTerm = searchTerm.toLowerCase();
+            const index = lowerContent.indexOf(lowerTerm);
+            
+            if (index !== -1) {
+                // Calculate line number to scroll to
+                const textBefore = content.substring(0, index);
+                const lineNumber = textBefore.split('\n').length;
+                
+                // Scroll to approximate position
+                const lineHeight = 20; // Approximate line height in pixels
+                editor.scrollTop = (lineNumber - 5) * lineHeight; // Scroll a bit above to show context
+                
+                // Only focus and select if explicitly requested (e.g., from search result click)
+                if (shouldFocus) {
+                    editor.focus();
+                    editor.setSelectionRange(index, index + searchTerm.length);
+                    
+                    // Blur immediately so the selection stays visible but editor isn't focused
+                    setTimeout(() => editor.blur(), 100);
+                }
+            }
+        },
+        
+        // Highlight search term in the preview pane
+        highlightInPreview(searchTerm) {
+            const preview = document.querySelector('.markdown-preview');
+            if (!preview) return;
+            
+            // Remove existing highlights
+            this.clearSearchHighlights();
+            
+            // Create a tree walker to find all text nodes
+            const walker = document.createTreeWalker(
+                preview,
+                NodeFilter.SHOW_TEXT,
+                null,
+                false
+            );
+            
+            const textNodes = [];
+            let node;
+            while (node = walker.nextNode()) {
+                // Skip code blocks and pre tags
+                if (node.parentElement.tagName === 'CODE' || 
+                    node.parentElement.tagName === 'PRE') {
+                    continue;
+                }
+                textNodes.push(node);
+            }
+            
+            const lowerTerm = searchTerm.toLowerCase();
+            let matchIndex = 0;
+            
+            // Highlight matches in text nodes
+            textNodes.forEach(textNode => {
+                const text = textNode.textContent;
+                const lowerText = text.toLowerCase();
+                
+                if (lowerText.includes(lowerTerm)) {
+                    const fragment = document.createDocumentFragment();
+                    let lastIndex = 0;
+                    let index;
+                    
+                    while ((index = lowerText.indexOf(lowerTerm, lastIndex)) !== -1) {
+                        // Add text before match
+                        if (index > lastIndex) {
+                            fragment.appendChild(
+                                document.createTextNode(text.substring(lastIndex, index))
+                            );
+                        }
+                        
+                        // Add highlighted match
+                        const mark = document.createElement('mark');
+                        mark.className = 'search-highlight';
+                        mark.setAttribute('data-match-index', matchIndex);
+                        mark.textContent = text.substring(index, index + searchTerm.length);
+                        
+                        // First match is active (styled via CSS)
+                        if (matchIndex === 0) {
+                            mark.classList.add('active-match');
+                        }
+                        
+                        fragment.appendChild(mark);
+                        matchIndex++;
+                        
+                        lastIndex = index + searchTerm.length;
+                    }
+                    
+                    // Add remaining text
+                    if (lastIndex < text.length) {
+                        fragment.appendChild(
+                            document.createTextNode(text.substring(lastIndex))
+                        );
+                    }
+                    
+                    // Replace text node with highlighted fragment
+                    textNode.parentNode.replaceChild(fragment, textNode);
+                }
+            });
+            
+            // Update total matches and reset current index
+            this.totalMatches = matchIndex;
+            this.currentMatchIndex = matchIndex > 0 ? 0 : -1;
+            
+            // Scroll to first match
+            if (this.totalMatches > 0) {
+                this.scrollToMatch(0);
+            }
+        },
+        
+        // Navigate to next search match
+        nextMatch() {
+            if (this.totalMatches === 0) return;
+            
+            this.currentMatchIndex = (this.currentMatchIndex + 1) % this.totalMatches;
+            this.scrollToMatch(this.currentMatchIndex);
+        },
+        
+        // Navigate to previous search match
+        previousMatch() {
+            if (this.totalMatches === 0) return;
+            
+            this.currentMatchIndex = (this.currentMatchIndex - 1 + this.totalMatches) % this.totalMatches;
+            this.scrollToMatch(this.currentMatchIndex);
+        },
+        
+        // Scroll to a specific match index
+        scrollToMatch(index) {
+            const preview = document.querySelector('.markdown-preview');
+            if (!preview) return;
+            
+            const allMatches = preview.querySelectorAll('mark.search-highlight');
+            if (index < 0 || index >= allMatches.length) return;
+            
+            // Update styling - make current match prominent (via CSS class)
+            allMatches.forEach((mark, i) => {
+                mark.classList.toggle('active-match', i === index);
+            });
+            
+            // Scroll to the match
+            const targetMatch = allMatches[index];
+            const previewContainer = this._domCache.previewContainer;
+            if (previewContainer && targetMatch) {
+                const elementTop = targetMatch.offsetTop;
+                previewContainer.scrollTop = elementTop - 100; // Scroll with some offset
+            }
+        },
+        
+        // Clear search highlights
+        clearSearchHighlights() {
+            const preview = document.querySelector('.markdown-preview');
+            if (!preview) return;
+            
+            const highlights = preview.querySelectorAll('mark.search-highlight');
+            highlights.forEach(mark => {
+                const text = document.createTextNode(mark.textContent);
+                mark.parentNode.replaceChild(text, mark);
+            });
+            
+            // Normalize text nodes to merge adjacent text nodes
+            preview.normalize();
+            
+            // Reset match counters
+            this.totalMatches = 0;
+            this.currentMatchIndex = -1;
+        },
+        
+        // =====================================================
+        // DROPDOWN MENU SYSTEM
+        // =====================================================
+        
+        // Shift+click always forces the chooser regardless of newButtonAction.
+        toggleNewDropdown(event) {
+            const wantsChooser =
+                (event && event.shiftKey) ||
+                !this.newButtonAction ||
+                this.newButtonAction === 'chooser';
+            
+            if (wantsChooser) {
+                this._openNewDropdownChooser(event);
+                return;
+            }
+            
+            switch (this.newButtonAction) {
+                case 'chapter':  this.openStoryChapterCreator(); break;
+                case 'project':  this.openStoryProjectCreator(); break;
+                case 'note':     this.createNote();         break;
+                case 'folder':   this.createFolder();       break;
+                case 'template': this.openTemplateModal();  break;
+                case 'drawing':  this.createNewDrawing();   break;
+                default:         this._openNewDropdownChooser(event);
+            }
+        },
+        
+        _openNewDropdownChooser(event) {
+            this.showNewDropdown = true;
+            
+            if (event && event.target) {
+                const rect = event.target.getBoundingClientRect();
+                let top = rect.bottom + 4;
+                let left = rect.left;
+                
+                const dropdownWidth = 200;
+                const dropdownHeight = 330;
+                if (left + dropdownWidth > window.innerWidth) {
+                    left = rect.right - dropdownWidth;
+                }
+                if (top + dropdownHeight > window.innerHeight) {
+                    top = rect.top - dropdownHeight - 4;
+                }
+                
+                this.dropdownPosition = { top, left };
+            }
+        },
+        
+        openTemplateModal() {
+            if (!this.requireProjectForDocumentAction('template')) return;
+            this.showNewDropdown = false;
+            this.mobileSidebarOpen = false;
+            const hasLastUsed = !!this.lastUsedTemplate &&
+                this.availableTemplates.some(t => t.name === this.lastUsedTemplate);
+            this.selectedTemplate = hasLastUsed ? this.lastUsedTemplate : '';
+            this.newTemplateNoteName = this.autoFillNoteTitle ? this._autoTitleTimestamp() : '';
+            this.showTemplateModal = true;
+            // Only steal focus when the modal is one-Enter-away from submission.
+            if (hasLastUsed) {
+                this.$nextTick(() => {
+                    const el = document.getElementById('template-note-name-input');
+                    if (el) {
+                        el.focus();
+                        el.select();
+                    }
+                });
+            }
+        },
+        
+        closeDropdown() {
+            this.showNewDropdown = false;
+            this.dropdownTargetFolder = null; // Reset folder context
+        },
+        
+        /**
+         * Parent folder for new note/folder/drawing from the + menu when no explicit path is passed.
+         * Same rules as the create-name modal: '' = vault root; otherwise a folder path (e.g. folder1/sub).
+         */
+        inferredNewItemTargetFolder() {
+            if (this.dropdownTargetFolder !== null && this.dropdownTargetFolder !== undefined) {
+                return this.dropdownTargetFolder;
+            }
+            return this.selectedHomepageFolder || '';
+        },
+        
+        // =====================================================
+        // UNIFIED CREATION FUNCTIONS (reusable from anywhere)
+        // =====================================================
+        
+        // Switch to split view (if in preview-only mode) and focus editor for new notes
+        focusEditorForNewNote() {
+            // Only switch if in preview-only mode - don't disturb edit or split mode
+            if (this.viewMode === 'preview') {
+                this.viewMode = 'split';
+                this.saveViewMode();
+            }
+            // Focus the editor after a short delay to ensure DOM is updated
+            this.$nextTick(() => {
+                const editor = document.getElementById('note-editor');
+                if (editor) editor.focus();
+            });
+        },
+        
+        async createNote(folderPath = null, directPath = null) {
+            if (!this.requireProjectForDocumentAction('note')) return false;
+            if (directPath) {
+                const notePath = directPath.endsWith('.md') ? directPath : `${directPath}.md`;
+                const existingNote = this.notes.find(note => note.path === notePath);
+                if (existingNote) {
+                    this.toast(this.t('notes.already_exists', { name: notePath }), { type: 'warning' });
+                    return;
+                }
+                await this._finalizeCreateNote(notePath);
+                return;
+            }
+            const explicitTarget = folderPath !== null && folderPath !== undefined ? folderPath : undefined;
+            this.openCreateNameModal('note', explicitTarget);
+        },
+        
+        /**
+         * @param {'note'|'folder'} kind
+         * @param {string|undefined} explicitTargetFolder - if set, use as parent folder context ("" = root)
+         */
+        openCreateNameModal(kind, explicitTargetFolder = undefined) {
+            if (!this.requireProjectForDocumentAction(kind)) return false;
+            const targetFolder =
+                explicitTargetFolder !== undefined ? explicitTargetFolder : this.inferredNewItemTargetFolder();
+            this.closeDropdown();
+            this.mobileSidebarOpen = false;
+            this.createNameModalKind = kind;
+            this.createNameModalTargetFolder = targetFolder;
+            this.createNameModalInput =
+                (kind === 'note' && this.autoFillNoteTitle) ? this._autoTitleTimestamp() : '';
+            this.showCreateNameModal = true;
+            this.$nextTick(() => {
+                const el = document.getElementById('create-name-modal-input');
+                if (el) {
+                    el.focus();
+                    el.select();
+                }
+            });
+            return true;
+        },
+        
+        // Zettelkasten-style yyyymmddHHMMSS in local time.
+        _autoTitleTimestamp() {
+            const d = new Date();
+            const pad = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}` +
+                   `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        },
+        
+        closeCreateNameModal() {
+            this.showCreateNameModal = false;
+            this.createNameModalInput = '';
+        },
+        
+        cancelCreateNameModal() {
+            this.closeCreateNameModal();
+        },
+        
+        createNameModalHelpText() {
+            const tf = this.createNameModalTargetFolder;
+            if (this.createNameModalKind === 'note') {
+                return tf
+                    ? this.t('notes.prompt_name_in_folder', { folder: tf })
+                    : this.t('notes.prompt_name_with_path');
+            }
+            return tf
+                ? this.t('folders.prompt_name_in_folder', { folder: tf })
+                : this.t('folders.prompt_name_with_path');
+        },
+        
+        createNameModalTitle() {
+            return this.createNameModalKind === 'note'
+                ? this.t('sidebar.new_note')
+                : this.t('sidebar.new_folder');
+        },
+        
+        createNameModalLabel() {
+            return this.createNameModalKind === 'note'
+                ? this.t('notes.prompt_name')
+                : this.t('folders.prompt_name');
+        },
+        
+        async submitCreateNameModal() {
+            const rawName = (this.createNameModalInput || '').trim();
+            if (!rawName) {
+                this.closeCreateNameModal();
+                return;
+            }
+            const targetFolder = this.createNameModalTargetFolder;
+            const kind = this.createNameModalKind;
+            
+            if (kind === 'note') {
+                const validation = targetFolder
+                    ? FilenameValidator.validateFilename(rawName)
+                    : FilenameValidator.validatePath(rawName);
+                if (!validation.valid) {
+                    this.toast(this.getValidationErrorMessage(validation, 'note'), { type: 'warning' });
+                    return;
+                }
+                const validatedName = validation.sanitized;
+                const notePath = targetFolder
+                    ? `${targetFolder}/${validatedName}.md`
+                    : (validatedName.endsWith('.md') ? validatedName : `${validatedName}.md`);
+                const existingNote = this.notes.find(note => note.path === notePath);
+                if (existingNote) {
+                    this.toast(this.t('notes.already_exists', { name: notePath }), { type: 'warning' });
+                    return;
+                }
+                const ok = await this._finalizeCreateNote(notePath);
+                if (ok) this.closeCreateNameModal();
+                return;
+            }
+            
+            const validation = targetFolder
+                ? FilenameValidator.validateFilename(rawName)
+                : FilenameValidator.validatePath(rawName);
+            if (!validation.valid) {
+                this.toast(this.getValidationErrorMessage(validation, 'folder'), { type: 'warning' });
+                return;
+            }
+            const validatedName = validation.sanitized;
+            const folderPath = targetFolder ? `${targetFolder}/${validatedName}` : validatedName;
+            const existingFolder = this.allFolders.find(folder => folder === folderPath);
+            if (existingFolder) {
+                this.toast(this.t('folders.already_exists', { name: validatedName }), { type: 'warning' });
+                return;
+            }
+            const ok = await this._finalizeCreateFolder(folderPath, targetFolder);
+            if (ok) this.closeCreateNameModal();
+        },
+        
+        async _finalizeCreateNote(notePath) {
+            // Optimistic add — sidebar reflects the new note instantly. Server
+            // confirms; on failure we resync silently.
+            this._optimisticAddNote(notePath, { content: '' });
+            const folderPart = notePath.includes('/') ? notePath.substring(0, notePath.lastIndexOf('/')) : '';
+            if (folderPart) this.expandedFolders.add(folderPart);
+            this._rebuildTreeAfterMutation();
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${notePath}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: '' })
+                });
+                if (!response.ok) throw new Error('Server returned error');
+                await this.loadNote(notePath);
+                this.focusEditorForNewNote();
+                return true;
+            } catch (error) {
+                ErrorHandler.handle('create note', error);
+                await this.loadNotes({ silent: true });
+                return false;
+            }
+        },
+        
+        async _finalizeCreateFolder(folderPath, targetFolder) {
+            this._optimisticAddFolder(folderPath);
+            if (targetFolder) this.expandedFolders.add(targetFolder);
+            this.expandedFolders.add(folderPath);
+            this._rebuildTreeAfterMutation();
+            
+            try {
+                const response = await fetch(this.projectApiUrl('/api/folders'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path: folderPath })
+                });
+                if (!response.ok) throw new Error('Server returned error');
+                this.goToHomepageFolder(folderPath);
+                return true;
+            } catch (error) {
+                ErrorHandler.handle('create folder', error);
+                await this.loadNotes({ silent: true });
+                return false;
+            }
+        },
+        
+        async createFolder(parentPath = null) {
+            if (!this.requireProjectForDocumentAction('folder')) return false;
+            const explicitTarget = parentPath !== null && parentPath !== undefined ? parentPath : undefined;
+            this.openCreateNameModal('folder', explicitTarget);
+        },
+        
+        renameFolder(folderPath, currentName) {
+            if (!this.requireProjectForDocumentAction()) return;
+            this.renameFolderPath = folderPath;
+            this.renameFolderOldName = currentName;
+            this.renameFolderInput = currentName;
+            this.showRenameFolderModal = true;
+            this.mobileSidebarOpen = false;
+            this.$nextTick(() => {
+                const el = document.getElementById('rename-folder-modal-input');
+                if (el) {
+                    el.focus();
+                    el.select();
+                }
+            });
+        },
+        
+        closeRenameFolderModal() {
+            this.showRenameFolderModal = false;
+            this.renameFolderPath = '';
+            this.renameFolderOldName = '';
+            this.renameFolderInput = '';
+        },
+        
+        cancelRenameFolderModal() {
+            this.closeRenameFolderModal();
+        },
+        
+        /**
+         * Theme-styled confirm dialog (replaces window.confirm).
+         * @param {{ message: string, title?: string, danger?: boolean, confirmLabel?: string, cancelLabel?: string }} options
+         * @returns {Promise<boolean>}
+         */
+        confirmModalAsk(options = {}) {
+            const { message, title, danger = true, confirmLabel, cancelLabel } = options;
+            return new Promise((resolve) => {
+                this.confirmModalTitle = title || this.t('common.confirm_title');
+                this.confirmModalMessage = message || '';
+                this.confirmModalDanger = danger;
+                this.confirmModalConfirmLabel = confirmLabel
+                    || (danger ? this.t('common.delete') : this.t('common.ok'));
+                this.confirmModalCancelLabel = cancelLabel || this.t('common.cancel');
+                this._confirmModalResolve = resolve;
+                this.showConfirmModal = true;
+                this.mobileSidebarOpen = false;
+            });
+        },
+        
+        confirmModalConfirm() {
+            this._confirmModalFinish(true);
+        },
+        
+        confirmModalCancel() {
+            this._confirmModalFinish(false);
+        },
+        
+        _confirmModalFinish(ok) {
+            if (!this._confirmModalResolve) return;
+            this.showConfirmModal = false;
+            const fn = this._confirmModalResolve;
+            this._confirmModalResolve = null;
+            fn(!!ok);
+        },
+        
+        async submitRenameFolderModal() {
+            const folderPath = this.renameFolderPath;
+            const currentName = this.renameFolderOldName;
+            const newName = (this.renameFolderInput || '').trim();
+            if (!newName || newName === currentName) {
+                this.closeRenameFolderModal();
+                return;
+            }
+            
+            const validation = FilenameValidator.validateFilename(newName);
+            if (!validation.valid) {
+                this.toast(this.getValidationErrorMessage(validation, 'folder'), { type: 'warning' });
+                return;
+            }
+            
+            const validatedName = validation.sanitized;
+            const pathParts = folderPath.split('/');
+            pathParts[pathParts.length - 1] = validatedName;
+            const newPath = pathParts.join('/');
+            
+            const ok = await this._finalizeRenameFolder(folderPath, newPath);
+            if (ok) this.closeRenameFolderModal();
+        },
+        
+        async _finalizeRenameFolder(folderPath, newPath) {
+            const folderPrefix = folderPath + '/';
+            const newFolderPrefix = newPath + '/';
+            
+            // Optimistic cascade: rewrite folder + every nested folder + every
+            // note path. Sidebar reflects the rename instantly.
+            this._optimisticRenameFolderTree(folderPath, newPath);
+            this._rebuildTreeAfterMutation();
+            
+            if (this.expandedFolders.has(folderPath)) {
+                this.expandedFolders.delete(folderPath);
+                this.expandedFolders.add(newPath);
+            }
+            const newFavorites = this.favorites.map(f =>
+                f.startsWith(folderPrefix) ? newFolderPrefix + f.substring(folderPrefix.length) : f
+            );
+            if (JSON.stringify(newFavorites) !== JSON.stringify(this.favorites)) {
+                this.favorites = newFavorites;
+                this.favoritesSet = new Set(newFavorites);
+                this.saveFavorites();
+            }
+            if (this.currentNote && this.currentNote.startsWith(folderPrefix)) {
+                this.currentNote = newFolderPrefix + this.currentNote.substring(folderPrefix.length);
+            }
+            
+            try {
+                const response = await fetch(this.projectApiUrl('/api/folders/rename'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ oldPath: folderPath, newPath: newPath })
+                });
+                if (!response.ok) throw new Error('Server returned error');
+                return true;
+            } catch (error) {
+                ErrorHandler.handle('rename folder', error);
+                await this.loadNotes({ silent: true });
+                return false;
+            }
+        },
+        
+        // Delete folder (cascade: every nested folder + note)
+        async deleteFolder(folderPath, folderName) {
+            if (!this.requireProjectForDocumentAction()) return;
+            const ok = await this.confirmModalAsk({
+                message: this.t('folders.confirm_delete', { name: folderName }),
+            });
+            if (!ok) return;
+            
+            const folderPrefix = folderPath + '/';
+            
+            this._optimisticRemoveFolderTree(folderPath);
+            this._rebuildTreeAfterMutation();
+            
+            this.expandedFolders.delete(folderPath);
+            const newFavorites = this.favorites.filter(f => !f.startsWith(folderPrefix));
+            if (newFavorites.length !== this.favorites.length) {
+                this.favorites = newFavorites;
+                this.favoritesSet = new Set(newFavorites);
+                this.saveFavorites();
+            }
+            if (this.currentNote && this.currentNote.startsWith(folderPrefix)) {
+                this.currentNote = '';
+                this.noteContent = '';
+                document.title = this.appName;
+            }
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/folders/${encodeURIComponent(folderPath)}`), {
+                    method: 'DELETE',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                if (!response.ok) throw new Error('Server returned error');
+                this.loadTagsDebounced();
+            } catch (error) {
+                ErrorHandler.handle('delete folder', error);
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        // Auto-save with debounce
+        autoSave() {
+            if (this.saveTimeout) {
+                clearTimeout(this.saveTimeout);
+            }
+            
+            this.lastSaved = false;
+            
+            // Push to undo history (but not during undo/redo operations)
+            if (!this.isUndoRedo) {
+                this.pushToHistory();
+            }
+            
+            // Calculate stats in real-time if plugin enabled
+            if (this.statsPluginEnabled) {
+                this.calculateStats();
+            }
+            
+            // Parse metadata in real-time
+            this.parseMetadata();
+            
+            // Update outline (TOC) in real-time
+            this.extractOutline(this.noteContent);
+            
+            this.saveTimeout = setTimeout(() => {
+                // Commit to undo history when autosave triggers (same debounce timing)
+                if (this.hasPendingHistoryChanges) {
+                    this.commitToHistory();
+                }
+                this.saveNote();
+            }, this.autosaveDelayMs);
+        },
+        
+        // Mark that we have pending changes (called on each keystroke)
+        pushToHistory() {
+            this.hasPendingHistoryChanges = true;
+        },
+        
+        // Immediately commit pending changes to history (call before undo/redo)
+        flushHistory() {
+            if (this.hasPendingHistoryChanges) {
+                this.commitToHistory();
+            }
+        },
+        
+        // Actually commit to undo history (internal)
+        commitToHistory() {
+            const editor = document.getElementById('note-editor');
+            const cursorPos = editor ? editor.selectionStart : 0;
+            
+            // Only push if content actually changed from last history entry
+            if (this.undoHistory.length > 0 && 
+                this.undoHistory[this.undoHistory.length - 1].content === this.noteContent) {
+                this.hasPendingHistoryChanges = false;
+                return;
+            }
+            
+            this.undoHistory.push({ content: this.noteContent, cursorPos });
+            
+            // Limit history size
+            if (this.undoHistory.length > this.maxHistorySize) {
+                this.undoHistory.shift();
+            }
+            
+            // Clear redo history when new change is made
+            this.redoHistory = [];
+            this.hasPendingHistoryChanges = false;
+        },
+        
+        // Undo last change
+        undo() {
+            if (!this.currentNote) return;
+            
+            // Flush any pending history changes first (so we don't lose unsaved edits)
+            this.flushHistory();
+            
+            if (this.undoHistory.length <= 1) return;
+            
+            const editor = document.getElementById('note-editor');
+            
+            // Pop current state to redo history
+            const currentState = this.undoHistory.pop();
+            this.redoHistory.push(currentState);
+            
+            // Get previous state
+            const previousState = this.undoHistory[this.undoHistory.length - 1];
+            
+            // Apply previous state
+            this.isUndoRedo = true;
+            this.noteContent = previousState.content;
+            
+            // Recalculate stats with new content
+            if (this.statsPluginEnabled) {
+                this.calculateStats();
+            }
+            
+            // Restore cursor position from the state we're going back to
+            this.$nextTick(() => {
+                this.saveNote();
+                this.isUndoRedo = false;
+                if (editor) {
+                    setTimeout(() => {
+                        const newPos = Math.min(previousState.cursorPos, this.noteContent.length);
+                        editor.setSelectionRange(newPos, newPos);
+                        editor.focus();
+                    }, 0);
+                }
+            });
+        },
+        
+        // Redo last undone change
+        redo() {
+            if (!this.currentNote) return;
+            
+            // Flush any pending history changes first
+            this.flushHistory();
+            
+            if (this.redoHistory.length === 0) return;
+            
+            const editor = document.getElementById('note-editor');
+            
+            // Pop from redo history
+            const nextState = this.redoHistory.pop();
+            
+            // Push to undo history
+            this.undoHistory.push(nextState);
+            
+            // Apply next state
+            this.isUndoRedo = true;
+            this.noteContent = nextState.content;
+            
+            // Recalculate stats with new content
+            if (this.statsPluginEnabled) {
+                this.calculateStats();
+            }
+            
+            // Restore cursor position from the state we're going forward to
+            this.$nextTick(() => {
+                this.saveNote();
+                this.isUndoRedo = false;
+                if (editor) {
+                    setTimeout(() => {
+                        const newPos = Math.min(nextState.cursorPos, this.noteContent.length);
+                        editor.setSelectionRange(newPos, newPos);
+                        editor.focus();
+                    }, 0);
+                }
+            });
+        },
+        
+        // Markdown formatting helpers
+        // Trim trailing whitespace from double-click word selections.
+        // No-op on browsers that already exclude it (Firefox, Safari).
+        trimSelectionTrailingSpace(event) {
+            const editor = event && event.target;
+            if (!editor) return;
+            const start = editor.selectionStart;
+            let end = editor.selectionEnd;
+            if (start >= end) return;
+            const text = editor.value;
+            while (end > start && /\s/.test(text.charAt(end - 1))) end--;
+            if (end !== editor.selectionEnd) {
+                editor.setSelectionRange(start, end);
+            }
+        },
+
+        wrapSelection(before, after, placeholder) {
+            const editor = document.getElementById('note-editor');
+            if (!editor) return;
+            
+            const start = editor.selectionStart;
+            const end = editor.selectionEnd;
+            const selectedText = this.noteContent.substring(start, end);
+
+            // Push edge whitespace OUTSIDE inline wrappers — "**house **" is
+            // invalid per CommonMark. Block wrappers (with \n) keep it intact.
+            const isInline = !before.includes('\n') && !after.includes('\n');
+            let leading = '', trailing = '', core = selectedText;
+            if (isInline && selectedText) {
+                const m = selectedText.match(/^(\s*)([\s\S]*?)(\s*)$/);
+                leading = m[1];
+                core = m[2];
+                trailing = m[3];
+            }
+            const textToWrap = core || placeholder;
+            
+            // Build the new text
+            const newText = leading + before + textToWrap + after + trailing;
+            
+            // Update content
+            this.noteContent = this.noteContent.substring(0, start) + newText + this.noteContent.substring(end);
+            
+            this.$nextTick(() => {
+                const coreStart = start + leading.length + before.length;
+                const coreEnd = coreStart + textToWrap.length;
+                editor.setSelectionRange(coreStart, coreEnd);
+                editor.focus();
+            });
+            
+            // Trigger autosave
+            this.autoSave();
+        },
+        
+        insertLink() {
+            const editor = document.getElementById('note-editor');
+            if (!editor) return;
+            
+            const start = editor.selectionStart;
+            const end = editor.selectionEnd;
+            const selectedText = this.noteContent.substring(start, end);
+            
+            // If text is selected, use it as link text; otherwise use placeholder
+            const linkText = selectedText || 'link text';
+            const linkUrl = 'url';
+            
+            // Build the markdown link
+            const newText = `[${linkText}](${linkUrl})`;
+            
+            // Update content
+            this.noteContent = this.noteContent.substring(0, start) + newText + this.noteContent.substring(end);
+            
+            // Set cursor position to select the URL part for easy editing
+            this.$nextTick(() => {
+                const urlStart = start + linkText.length + 3; // After "[linkText]("
+                const urlEnd = urlStart + linkUrl.length;
+                editor.setSelectionRange(urlStart, urlEnd);
+                editor.focus();
+            });
+            
+            // Trigger autosave
+            this.autoSave();
+        },
+        
+        // Insert a markdown table placeholder
+        insertTable() {
+            const editor = document.getElementById('note-editor');
+            if (!editor) return;
+            
+            const cursorPos = editor.selectionStart;
+            
+            // Basic 3x3 table placeholder
+            const table = `| Header 1 | Header 2 | Header 3 |
+|----------|----------|----------|
+| Cell 1   | Cell 2   | Cell 3   |
+| Cell 4   | Cell 5   | Cell 6   |
+`;
+            
+            // Add newline before if not at start of line
+            const textBefore = this.noteContent.substring(0, cursorPos);
+            const needsNewlineBefore = textBefore.length > 0 && !textBefore.endsWith('\n');
+            const prefix = needsNewlineBefore ? '\n\n' : '';
+            
+            // Insert the table
+            this.noteContent = textBefore + prefix + table + this.noteContent.substring(cursorPos);
+            
+            // Position cursor at first header for easy editing
+            this.$nextTick(() => {
+                const newPos = cursorPos + prefix.length + 2; // After "| "
+                editor.setSelectionRange(newPos, newPos + 8); // Select "Header 1"
+                editor.focus();
+            });
+            
+            // Trigger autosave
+            this.autoSave();
+        },
+        
+        // Format selected text or insert formatting at cursor
+        formatText(type) {
+            // Simple wrap cases - reuse wrapSelection()
+            const wrapFormats = {
+                'bold': ['**', '**', 'bold'],
+                'italic': ['*', '*', 'italic'],
+                'strikethrough': ['~~', '~~', 'strikethrough'],
+                'code': ['`', '`', 'code']
+            };
+            
+            if (wrapFormats[type]) {
+                const [before, after, placeholder] = wrapFormats[type];
+                this.wrapSelection(before, after, placeholder);
+                return;
+            }
+            
+            // Special cases that need custom handling
+            switch (type) {
+                case 'heading':
+                    this.insertLinePrefix('## ', 'Heading');
+                    break;
+                case 'quote':
+                    this.insertLinePrefix('> ', 'quote');
+                    break;
+                case 'bullet':
+                    this.insertLinePrefix('- ', 'item');
+                    break;
+                case 'numbered':
+                    this.insertLinePrefix('1. ', 'item');
+                    break;
+                case 'checkbox':
+                    this.insertLinePrefix('- [ ] ', 'task');
+                    break;
+                case 'link':
+                    this.insertLink();
+                    break;
+                case 'image':
+                    this.wrapSelection('![', '](image-url)', 'alt text');
+                    break;
+                case 'codeblock':
+                    this.wrapSelection('```\n', '\n```', 'code');
+                    break;
+                case 'table':
+                    this.insertTable();
+                    break;
+            }
+        },
+        
+        // Insert a line prefix (for headings, lists, quotes)
+        insertLinePrefix(prefix, placeholder) {
+            const editor = document.getElementById('note-editor');
+            if (!editor) return;
+            
+            const start = editor.selectionStart;
+            const end = editor.selectionEnd;
+            const selectedText = this.noteContent.substring(start, end);
+            const beforeText = this.noteContent.substring(0, start);
+            const afterText = this.noteContent.substring(end);
+            
+            // Check if at start of line
+            const atLineStart = beforeText.endsWith('\n') || beforeText === '';
+            const newline = atLineStart ? '' : '\n';
+            
+            let replacement;
+            if (selectedText) {
+                // Prefix each line of selection
+                replacement = newline + selectedText.split('\n').map((line, i) => {
+                    // For numbered lists, increment the number
+                    if (prefix === '1. ') return `${i + 1}. ${line}`;
+                    return prefix + line;
+                }).join('\n');
+            } else {
+                replacement = newline + prefix + placeholder;
+            }
+            
+            this.noteContent = beforeText + replacement + afterText;
+            
+            this.$nextTick(() => {
+                if (selectedText) {
+                    editor.setSelectionRange(start + newline.length, start + replacement.length);
+                } else {
+                    const placeholderStart = start + newline.length + prefix.length;
+                    editor.setSelectionRange(placeholderStart, placeholderStart + placeholder.length);
+                }
+                editor.focus();
+            });
+            
+            this.autoSave();
+        },
+        
+        // Save current note
+        async saveNote() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            this.isSaving = true;
+            
+            try {
+            const response = await fetch(this.projectApiUrl(`/api/notes/${this.currentNote}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: this.noteContent })
+                });
+                
+                if (response.ok) {
+                    this.lastSaved = true;
+                    
+                    // Update only the modified timestamp for the current note (no full reload needed)
+                    const note = this.notes.find(n => n.path === this.currentNote);
+                    if (note) {
+                        note.modified = new Date().toISOString();
+                        note.size = new Blob([this.noteContent]).size;
+                        
+                        // Parse tags from content
+                        note.tags = this.parseTagsFromContent(this.noteContent);
+                    }
+                    
+                    // Reload tags to update sidebar counts (debounced to prevent spam)
+                    this.loadTagsDebounced();
+
+                    // A chapter is still the current Markdown document. The
+                    // adapter records revision metadata after the note write;
+                    // it never introduces a second editor or body store.
+                    if (this.storyCurrentChapterId) {
+                        await this.syncCurrentStoryChapter();
+                    }
+                    
+                    // Rebuild folder tree if tag filters are active
+                    if (this.selectedTags.length > 0) {
+                        this.buildFolderTree();
+                    }
+                    
+                    // Hide "saved" indicator
+                    setTimeout(() => {
+                        this.lastSaved = false;
+                    }, CONFIG.SAVE_INDICATOR_DURATION);
+                } else {
+                    ErrorHandler.handle('save note', new Error('Server returned error'));
+                }
+            } catch (error) {
+                ErrorHandler.handle('save note', error);
+            } finally {
+                this.isSaving = false;
+            }
+        },
+        
+        // Rename current note
+        async renameNote() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            const oldPath = this.currentNote;
+            const newName = this.currentNoteName.trim();
+            
+            if (!newName) {
+                this.toast(this.t('notes.empty_name'), { type: 'warning' });
+                return;
+            }
+            
+            // Validate the new name (single segment, no path separators)
+            const validation = FilenameValidator.validateFilename(newName);
+            if (!validation.valid) {
+                this.toast(this.getValidationErrorMessage(validation, 'note'), { type: 'warning' });
+                // Reset the name in the UI
+                this.currentNoteName = oldPath.split('/').pop().replace('.md', '');
+                return;
+            }
+            
+            const validatedName = validation.sanitized;
+            const folder = oldPath.split('/').slice(0, -1).join('/');
+            const newPath = folder ? `${folder}/${validatedName}.md` : `${validatedName}.md`;
+            
+            if (oldPath === newPath) return;
+            
+            // Check if a note with the new name already exists
+            const existingNote = this.notes.find(n => n.path.toLowerCase() === newPath.toLowerCase());
+            if (existingNote) {
+                this.toast(this.t('notes.already_exists', { name: validatedName }), { type: 'warning' });
+                // Reset the name in the UI
+                this.currentNoteName = oldPath.split('/').pop().replace('.md', '');
+                return;
+            }
+            
+            // Optimistic rename: rewrite local path now + favorites + current
+            // note pointer + URL. POST new content, then DELETE old.
+            this._optimisticRenameNote(oldPath, newPath);
+            this._rebuildTreeAfterMutation();
+            
+            if (this.favoritesSet.has(oldPath)) {
+                this.favorites = this.favorites.map(f => f === oldPath ? newPath : f);
+                this.favoritesSet = new Set(this.favorites);
+                this.saveFavorites();
+            }
+            this.currentNote = newPath;
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${newPath}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ content: this.noteContent })
+                });
+                if (!response.ok) throw new Error('Server returned error');
+                await fetch(this.projectApiUrl(`/api/notes/${oldPath}`), { method: 'DELETE' });
+            } catch (error) {
+                ErrorHandler.handle('rename note', error);
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        // Delete current note
+        async deleteCurrentNote() {
+            if (!this.currentNote) return;
+            
+            // Just call deleteNote with current note details
+            await this.deleteNote(this.currentNote, this.currentNoteName);
+        },
+        
+        // Delete any note from sidebar
+        async deleteNote(notePath, noteName) {
+            if (!this.requireProjectForDocumentAction()) return;
+            const ok = await this.confirmModalAsk({
+                message: this.t('notes.confirm_delete', { name: noteName }),
+            });
+            if (!ok) return;
+            
+            // Optimistic: remove locally + clear current note + drop favorite
+            // before the network round-trip. Sidebar refreshes in <1ms on any
+            // vault size. On error we resync silently from disk.
+            this._optimisticRemoveNote(notePath);
+            this._rebuildTreeAfterMutation();
+            
+            if (this.favoritesSet.has(notePath)) {
+                this.favorites = this.favorites.filter(f => f !== notePath);
+                this.favoritesSet = new Set(this.favorites);
+                this.saveFavorites();
+            }
+            
+            if (this.currentNote === notePath) {
+                this.currentNote = '';
+                this.noteContent = '';
+                this.currentNoteName = '';
+                this._lastRenderedContent = '';
+                this._lastRenderedNote = '';
+                this._cachedRenderedHTML = '';
+                document.title = this.appName;
+                window.history.replaceState({}, '', '/');
+            }
+            
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${notePath}`), { method: 'DELETE' });
+                if (!response.ok) throw new Error('Server returned error');
+                this.loadTagsDebounced();
+            } catch (error) {
+                ErrorHandler.handle('delete note', error);
+                await this.loadNotes({ silent: true });
+            }
+        },
+        
+        // Search notes
+        // Whether the query is worth sending. A single character matches most of
+        // a vault and can't use the search index, so it reads every note to
+        // answer something nobody wants — the sidebar shows its hint instead.
+        isSearchable() {
+            return this.searchQuery.trim().length >= CONFIG.SEARCH_MIN_QUERY_LENGTH;
+        },
+
+        debouncedSearchNotes() {
+            if (this.searchDebounceTimeout) {
+                clearTimeout(this.searchDebounceTimeout);
+            }
+
+            const hasTextSearch = this.isSearchable();
+            if (!hasTextSearch) {
+                this.isSearching = false;
+                this.searchNotes();
+                return;
+            }
+
+            this.isSearching = true;
+            this.searchResults = [];
+
+            this.searchDebounceTimeout = setTimeout(() => {
+                this.searchNotes();
+            }, CONFIG.SEARCH_DEBOUNCE_DELAY);
+        },
+
+        // Search notes by text (calls unified filter logic)
+        async searchNotes() {
+            await this.applyFilters();
+        },
+        
+        // Trigger MathJax typesetting after DOM update
+        typesetMath() {
+            if (typeof MathJax !== 'undefined' && MathJax.typesetPromise) {
+                // Use a small delay to ensure DOM is updated
+                setTimeout(() => {
+                    const previewContent = document.querySelector('.markdown-preview');
+                    if (previewContent) {
+                        MathJax.typesetPromise([previewContent]).catch((err) => {
+                            console.error('MathJax typesetting failed:', err);
+                        });
+                    }
+                }, 10);
+            }
+        },
+        
+        /**
+         * Mermaid's core is ~650 KB across two dozen chunks, so it is fetched on first
+         * use rather than at page load: most notes contain no diagrams. Diagram types
+         * then load on demand from ./chunks/ next to the module.
+         */
+        loadMermaid() {
+            if (!window.mermaidReady) {
+                window.mermaidReady = import('/static/vendor/mermaid/mermaid.esm.min.mjs')
+                    .then((module) => (window.mermaid = module.default))
+                    .catch((error) => {
+                        console.error('Mermaid failed to load:', error);
+                        window.mermaidReady = null; // let the next diagram retry
+                        return null;
+                    });
+            }
+            return window.mermaidReady;
+        },
+        
+        // Render Mermaid diagrams
+        async renderMermaid() {
+            // Use requestAnimationFrame for better performance than setTimeout
+            requestAnimationFrame(async () => {
+                const previewContent = document.querySelector('.markdown-preview');
+                if (!previewContent) return;
+                
+                // Find all code blocks with language 'mermaid'
+                const mermaidBlocks = previewContent.querySelectorAll('pre code.language-mermaid');
+                
+                // Early return if no diagrams to render, before paying for the library
+                if (mermaidBlocks.length === 0) return;
+                
+                if (!(await this.loadMermaid())) return;
+                
+                // Get the appropriate theme based on current app theme
+                const themeType = this.getThemeType();
+                const mermaidTheme = themeType === 'light' ? 'default' : 'dark';
+                
+                // Only reinitialize if theme changed (performance optimization)
+                if (this.lastMermaidTheme !== mermaidTheme) {
+                    window.mermaid.initialize({ 
+                        startOnLoad: false,
+                        theme: mermaidTheme,
+                        securityLevel: 'strict', // Use strict for better security
+                        fontFamily: 'inherit',
+                        // v11 changed useMaxWidth defaults - restore responsive behavior
+                        flowchart: { useMaxWidth: true },
+                        sequence: { useMaxWidth: true },
+                        gantt: { useMaxWidth: true },
+                        journey: { useMaxWidth: true },
+                        timeline: { useMaxWidth: true },
+                        class: { useMaxWidth: true },
+                        state: { useMaxWidth: true },
+                        er: { useMaxWidth: true },
+                        pie: { useMaxWidth: true },
+                        quadrantChart: { useMaxWidth: true },
+                        requirement: { useMaxWidth: true },
+                        mindmap: { useMaxWidth: true },
+                        gitGraph: { useMaxWidth: true }
+                    });
+                    this.lastMermaidTheme = mermaidTheme;
+                }
+                
+                for (let i = 0; i < mermaidBlocks.length; i++) {
+                    const block = mermaidBlocks[i];
+                    const pre = block.parentElement;
+                    
+                    // Skip if already rendered (performance optimization)
+                    if (pre.querySelector('.mermaid-rendered')) continue;
+                    
+                    try {
+                        const code = block.textContent;
+                        const id = `mermaid-diagram-${Date.now()}-${i}`;
+                        
+                        // Render the diagram
+                        const { svg } = await window.mermaid.render(id, code);
+                        
+                        // Create a container for the rendered diagram
+                        const container = document.createElement('div');
+                        container.className = 'mermaid-rendered';
+                        container.style.cssText = 'background-color: transparent; padding: 20px; text-align: center; overflow-x: auto;';
+                        container.innerHTML = svg;
+                        // Store original code for theme re-rendering
+                        container.dataset.originalCode = code;
+                        // Preserve scroll-sync anchor if the code block was tagged
+                        // by _annotateSourceAnchors. Without this the rendered
+                        // diagram becomes invisible to _getScrollAnchors and any
+                        // fence landmarks that got replaced disappear.
+                        const anchorLine = pre.getAttribute('data-source-line');
+                        if (anchorLine) container.setAttribute('data-source-line', anchorLine);
+                        
+                        // Replace the code block with the rendered diagram
+                        pre.parentElement.replaceChild(container, pre);
+                    } catch (error) {
+                        console.error('Mermaid rendering error:', error);
+                        // Add error indicator to the code block
+                        const errorMsg = document.createElement('div');
+                        errorMsg.style.cssText = 'color: var(--error); padding: 10px; border-left: 3px solid var(--error); margin-top: 10px;';
+                        errorMsg.textContent = `⚠️ Mermaid diagram error: ${error.message}`;
+                        pre.parentElement.insertBefore(errorMsg, pre.nextSibling);
+                    }
+                }
+            });
+        },
+        
+        // Get current theme type (light or dark)
+        // Returns: 'light' or 'dark'
+        // Used by features that need to adapt to theme brightness (e.g., Mermaid diagrams, Chart.js)
+        getThemeType() {
+            // Handle system theme
+            if (this.currentTheme === 'system') {
+                const isDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+                return isDark ? 'dark' : 'light';
+            }
+            
+            // Try to get theme type from loaded theme metadata
+            const currentThemeData = this.availableThemes.find(t => t.id === this.currentTheme);
+            if (currentThemeData && currentThemeData.type) {
+                // Use metadata from theme file (light or dark)
+                return currentThemeData.type; // Already 'light' or 'dark'
+            }
+            
+            // Backward compatibility: fallback to hardcoded map if metadata not available
+            const fallbackMap = {
+                'light': 'light',
+                'vs-blue': 'light'
+            };
+            
+            return fallbackMap[this.currentTheme] || 'dark';
+        },
+        
+        
+        // Computed property for rendered markdown
+        get renderedMarkdown() {
+            if (!this.noteContent) return '<p style="color: var(--text-tertiary);">Nothing to preview yet...</p>';
+            
+            // Performance: Return cached HTML if content hasn't changed
+            if (this.noteContent === this._lastRenderedContent &&
+                this.currentNote === this._lastRenderedNote &&
+                this._cachedRenderedHTML) {
+                return this._cachedRenderedHTML;
+            }
+            
+            // Strip YAML frontmatter from content before rendering
+            let contentToRender = this.noteContent;
+            if (contentToRender.trim().startsWith('---')) {
+                const lines = contentToRender.split('\n');
+                if (lines[0].trim() === '---') {
+                    // Find closing ---
+                    let endIdx = -1;
+                    for (let i = 1; i < lines.length; i++) {
+                        if (lines[i].trim() === '---') {
+                            endIdx = i;
+                            break;
+                        }
+                    }
+                    if (endIdx !== -1) {
+                        // Remove frontmatter (including the closing ---) and any empty lines after it
+                        contentToRender = lines.slice(endIdx + 1).join('\n').trim();
+                    }
+                }
+            }
+            
+            // Convert Obsidian-style wikilinks: [[note]] or [[note|display text]]
+            // Must be done before marked.parse() to avoid conflicts with markdown syntax
+            // BUT we need to protect code blocks first to avoid converting [[text]] inside code
+            const self = this; // Reference for closure
+
+            // Parses an Obsidian-style inline image size spec from an alt-like string.
+            // Returns { alt, width, height } — width/height are null when not specified.
+            //
+            //   parseImageSizeSpec("caption")            -> {alt:"caption",  w:null, h:null}
+            //   parseImageSizeSpec("caption|100")        -> {alt:"caption",  w:100,  h:null}
+            //   parseImageSizeSpec("caption|100x200")    -> {alt:"caption",  w:100,  h:200}
+            //   parseImageSizeSpec("100", {allowSolo})   -> {alt:"",         w:100,  h:null}   (wikilink only)
+            //   parseImageSizeSpec("100x200",{allowSolo})-> {alt:"",         w:100,  h:200}    (wikilink only)
+            //
+            // A dimension of 0 is treated as "unset" (Obsidian convention: |0x200 = height only).
+            // allowSolo=true accepts a bare `<digits>` string as a size; used for wikilinks
+            // where `![[img|100]]` unambiguously means "size 100" (no alt to confuse). For
+            // standard markdown `![100](x)` we default allowSolo=false so "100" stays as alt.
+            const parseImageSizeSpec = (text, opts = {}) => {
+                const allowSolo = opts.allowSolo === true;
+                if (!text) return { alt: '', width: null, height: null };
+                const trimmed = text.trim();
+                if (allowSolo) {
+                    const solo = trimmed.match(/^(\d+)(?:[xX](\d+))?$/);
+                    if (solo) {
+                        const w = parseInt(solo[1], 10);
+                        const h = solo[2] !== undefined ? parseInt(solo[2], 10) : null;
+                        return {
+                            alt: '',
+                            width: w > 0 ? w : null,
+                            height: (h !== null && h > 0) ? h : null,
+                        };
+                    }
+                }
+                const idx = trimmed.lastIndexOf('|');
+                if (idx === -1) return { alt: trimmed, width: null, height: null };
+                const size = trimmed.slice(idx + 1).trim();
+                const m = size.match(/^(\d+)(?:[xX](\d+))?$/);
+                if (!m) return { alt: trimmed, width: null, height: null };
+                const w = parseInt(m[1], 10);
+                const h = m[2] !== undefined ? parseInt(m[2], 10) : null;
+                return {
+                    alt: trimmed.slice(0, idx).trim(),
+                    width: w > 0 ? w : null,
+                    height: (h !== null && h > 0) ? h : null,
+                };
+            };
+
+            // Step 0: GFM/GLFM callouts. Runs BEFORE code-block extraction so
+            // fences nested in a callout blockquote lose their `> ` prefix on
+            // the closer — otherwise CommonMark won't see a valid fence closer
+            // once restored inside <div class="callout-body"> and the block
+            // runs unclosed. Fence-aware so `> [!TIP]` literal inside a
+            // top-level code block is not misread as a callout.
+            {
+                const CALLOUT_RE = /^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i;
+                const CALLOUT_ICONS = { note: 'ℹ️', tip: '💡', important: '❗', warning: '⚠️', caution: '🛑' };
+                const CALLOUT_TITLES = { note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution' };
+                // Fence opener at 0-3 spaces indent (CommonMark). Captured
+                // group holds the fence chars so the closer must match char + length.
+                const FENCE_OPEN_RE = /^\s{0,3}(`{3,}|~{3,})/;
+                const escapeAttr = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+                const srcLines = contentToRender.split('\n');
+                const outLines = [];
+                let li = 0;
+                let fenceChar = null; // '`' or '~' when inside a top-level fence
+                let fenceLen = 0;
+                while (li < srcLines.length) {
+                    const line = srcLines[li];
+
+                    // Inside a top-level fence: pass through opaquely.
+                    if (fenceChar) {
+                        outLines.push(line);
+                        const closeRe = new RegExp('^\\s{0,3}' + (fenceChar === '`' ? '`' : '~') + '{' + fenceLen + ',}\\s*$');
+                        if (closeRe.test(line)) { fenceChar = null; fenceLen = 0; }
+                        li++;
+                        continue;
+                    }
+
+                    const fenceOpen = line.match(FENCE_OPEN_RE);
+                    if (fenceOpen) {
+                        fenceChar = fenceOpen[1][0];
+                        fenceLen = fenceOpen[1].length;
+                        outLines.push(line);
+                        li++;
+                        continue;
+                    }
+
+                    const m = line.match(CALLOUT_RE);
+                    if (!m) {
+                        outLines.push(line);
+                        li++;
+                        continue;
+                    }
+                    const type = m[1].toLowerCase();
+                    const title = escapeAttr((m[2] || '').trim() || CALLOUT_TITLES[type]);
+                    const icon = CALLOUT_ICONS[type];
+                    const bodyLines = [];
+                    li++;
+                    // Fence lines inside the callout also start with `>`, so
+                    // they get absorbed and stripped, leaving a clean fence.
+                    while (li < srcLines.length && srcLines[li].startsWith('>')) {
+                        bodyLines.push(srcLines[li].replace(/^>\s?/, ''));
+                        li++;
+                    }
+                    outLines.push(
+                        '',
+                        `<div class="callout callout-${type}">`,
+                        `<div class="callout-title"><span class="callout-icon" aria-hidden="true">${icon}</span><span class="callout-title-text">${title}</span></div>`,
+                        `<div class="callout-body">`,
+                        '',
+                        bodyLines.join('\n'),
+                        '',
+                        `</div>`,
+                        `</div>`,
+                        ''
+                    );
+                }
+                contentToRender = outLines.join('\n');
+            }
+
+            // Step 1: Temporarily replace code blocks and inline code with placeholders
+            const codeBlocks = [];
+            // Protect fenced code blocks (```...```)
+            contentToRender = contentToRender.replace(/```[\s\S]*?```/g, (match) => {
+                codeBlocks.push(match);
+                return `\x00CODEBLOCK${codeBlocks.length - 1}\x00`;
+            });
+            // Protect inline code (`...`)
+            contentToRender = contentToRender.replace(/`[^`]+`/g, (match) => {
+                codeBlocks.push(match);
+                return `\x00CODEBLOCK${codeBlocks.length - 1}\x00`;
+            });
+            
+            // Step 2: Convert media wikilinks FIRST: ![[file.png]] or ![[file.png|alt text]]
+            // Must be before note wikilinks to prevent [[file.png]] from being matched first
+            //
+            // Also supports Obsidian-style inline sizing:
+            //   ![[img.jpg|100]]            -> width 100
+            //   ![[img.jpg|100x200]]        -> width 100, height 200
+            //   ![[img.jpg|caption|100]]    -> alt "caption", width 100
+            // The `allowSolo:true` mode treats a bare `|<digits>` group as a size
+            // (Obsidian's wikilink convention). Standard markdown images require a
+            // pipe inside the alt text and are handled by the DOM walker below.
+            contentToRender = contentToRender.replace(
+                /!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,
+                (match, mediaName, altText) => {
+                    const filename = mediaName.trim();
+                    const rawAlt = altText ? altText.trim() : '';
+                    const spec = parseImageSizeSpec(rawAlt, { allowSolo: true });
+                    // If no explicit alt, fall back to the filename stem.
+                    const alt = spec.alt || filename.replace(/\.[^/.]+$/, '');
+                    // Emit width/height as BOTH HTML attributes (semantics, a11y)
+                    // AND inline style. Tailwind's Preflight `img { height: auto }`
+                    // wins over stylesheet rules that use attribute selectors, so
+                    // inline style is the reliable way to pin the size.
+                    const stylePieces = [];
+                    if (spec.width) stylePieces.push(`width:${spec.width}px`);
+                    if (spec.height) stylePieces.push(`height:${spec.height}px`);
+                    const sizeAttrs = (spec.width ? ` width="${spec.width}"` : '') +
+                                      (spec.height ? ` height="${spec.height}"` : '') +
+                                      (stylePieces.length ? ` style="${stylePieces.join(';')}"` : '');
+                    
+                    // Resolve media path using O(1) lookup
+                    const mediaPath = self.resolveMediaWikilink(filename);
+                    
+                    if (mediaPath) {
+                        // URL-encode path segments for the API
+                        const encodedPath = mediaPath.split('/').map(segment => {
+                            try {
+                                return encodeURIComponent(decodeURIComponent(segment));
+                            } catch (e) {
+                                return encodeURIComponent(segment);
+                            }
+                        }).join('/');
+                        
+                        const safeAlt = alt.replace(/"/g, '&quot;');
+                        const mediaSrc = `/api/media/${encodedPath}`;
+                        const mediaType = self.getMediaType(filename);
+                        
+                        // Return appropriate HTML based on media type.
+                        // Size attributes only apply to images; non-image media
+                        // ignores the size (still strips it from the caption).
+                        switch (mediaType) {
+                            case 'audio':
+                                return `<div class="media-embed media-audio"><audio controls preload="none" src="${mediaSrc}" title="${safeAlt}"></audio><span class="media-caption">${safeAlt}</span></div>`;
+                            case 'video':
+                                return `<div class="media-embed media-video"><video controls preload="none" poster="" src="${mediaSrc}" title="${safeAlt}"></video></div>`;
+                            case 'document':
+                                // DOMPurify strips <iframe>, so emit a sentinel <span>
+                                // that survives sanitization; the DOM walker below
+                                // upgrades it to a media-pdf wrapper + iframe. Issue #239.
+                                return `<span class="md-pdf-embed" data-src="${mediaSrc}" data-alt="${safeAlt}"></span>`;
+                            default: // image
+                                return `<img src="${mediaSrc}" alt="${safeAlt}" title="${safeAlt}"${sizeAttrs}>`;
+                        }
+                    }
+                    
+                    // Media not found - return broken indicator
+                    const safeFilename = filename.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    const mediaType = self.getMediaType(filename);
+                    const icon = mediaType === 'audio' ? '🎵' : mediaType === 'video' ? '🎬' : mediaType === 'document' ? '📄' : '🖼️';
+                    return `<span class="wikilink-broken" title="Media not found">${icon} ${safeFilename}</span>`;
+                }
+            );
+            
+            // Step 2b: Convert note wikilinks: [[note]] or [[note|display text]]
+            contentToRender = contentToRender.replace(
+                /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g,
+                (match, target, displayText) => {
+                    const linkTarget = target.trim();
+                    const linkText = displayText ? displayText.trim() : linkTarget;
+                    
+                    // Fast O(1) lookup using pre-built lookup maps
+                    // Handle section anchors: extract base note path
+                    const hashIndex = linkTarget.indexOf('#');
+                    const basePath = hashIndex !== -1 ? linkTarget.substring(0, hashIndex) : linkTarget;
+                    const anchor = hashIndex !== -1 ? linkTarget.substring(hashIndex) : '';
+                    const resolvedPath = basePath === '' ? null : self.resolveWikiLink(basePath);
+                    const noteExists = basePath === '' || resolvedPath !== null;
+                    
+                    // A wikilink names a note, not a location relative to the note it is
+                    // written in, so the href has to be absolute. Left as written when it
+                    // resolves to nothing: that raw target is what the create-from-link
+                    // prompt offers as the path of the new note.
+                    const hrefTarget = resolvedPath !== null ? '/' + resolvedPath + anchor : linkTarget;
+                    
+                    // Escape special chars: href needs quote escaping, text needs HTML escaping
+                    const safeHref = hrefTarget.replace(/"/g, '%22');
+                    const safeText = linkText.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                    
+                    // Return link with data attribute for styling broken links
+                    const brokenClass = noteExists ? '' : ' class="wikilink-broken"';
+                    return `<a href="${safeHref}"${brokenClass} data-wikilink="true">${safeText}</a>`;
+                }
+            );
+            
+            // (Callouts handled in Step 0, before code-block extraction.)
+
+            contentToRender = contentToRender.replace(
+                /^(\s*[-*+]\s+\[[xX ]\]\s+)(\d+)\.(\s)/gm,
+                '$1$2\\.$3'
+            );
+            contentToRender = contentToRender.replace(
+                /^(\s*[-*+]\s+\[[xX ]\]\s+)([#>*+\-])(\s)/gm,
+                '$1\\$2$3'
+            );
+
+            // Step 3: Restore code blocks
+            contentToRender = contentToRender.replace(/\x00CODEBLOCK(\d+)\x00/g, (match, index) => {
+                return codeBlocks[parseInt(index)];
+            });
+            
+            // Protect LaTeX \(...\) and \[...\] delimiters from marked.js escaping
+            marked.use({
+                extensions: [{
+                    name: 'protectLatexMath',
+                    level: 'inline',
+                    start(src) { return src.match(/\\[\(\[]/)?.index; },
+                    tokenizer(src) {
+                        // Match \(...\) or \[...\]
+                        const match = src.match(/^(\\[\(\[])([\s\S]*?)(\\[\)\]])/);
+                        if (match) {
+                            return {
+                                type: 'html',
+                                raw: match[0],
+                                text: match[0]
+                            };
+                        }
+                    }
+                }]
+            });
+
+            // Configure marked with syntax highlighting
+            marked.setOptions({
+                breaks: true,
+                gfm: true,
+                highlight: function(code, lang) {
+                    if (lang && hljs.getLanguage(lang)) {
+                        try {
+                            return hljs.highlight(code, { language: lang }).value;
+                        } catch (err) {
+                            console.error('Highlight error:', err);
+                        }
+                    }
+                    return hljs.highlightAuto(code).value;
+                }
+            });
+            
+            // Parse markdown
+            let html = marked.parse(contentToRender);
+            
+            // Sanitize HTML to prevent XSS attacks
+            // DOMPurify defaults allow most HTML/SVG tags but strip scripts, iframes, and event handlers
+            // MathJax and Mermaid run AFTER this, so their elements don't need whitelisting
+            html = DOMPurify.sanitize(html);
+            
+            // Post-process: Add target="_blank" to external links and title attributes to images
+            // Parse as DOM to safely manipulate
+            const tempDiv = document.createElement('div');
+            tempDiv.innerHTML = html;
+            
+            // Find all links
+            const links = tempDiv.querySelectorAll('a');
+            links.forEach(link => {
+                const href = link.getAttribute('href');
+                if (href && typeof href === 'string') {
+                    // Check if it's an external link
+                    const isExternal = href.indexOf('http://') === 0 || 
+                                      href.indexOf('https://') === 0 || 
+                                      href.indexOf('//') === 0;
+                    
+                    if (isExternal) {
+                        link.setAttribute('target', '_blank');
+                        link.setAttribute('rel', 'noopener noreferrer');
+                    }
+                }
+            });
+            
+            // Find all images and transform paths for display
+            // Also convert non-image media (audio, video, PDF) to appropriate elements
+            const images = tempDiv.querySelectorAll('img');
+            images.forEach(img => {
+                // Extract Obsidian-style size spec from standard-markdown alt.
+                // Wikilink images already had their size applied above and their
+                // alt cleaned, so calling this again is a no-op for them.
+                // See wikilink handler comment above about why we set inline style
+                // in addition to the width/height attributes.
+                const rawAlt = img.getAttribute('alt') || '';
+                const spec = parseImageSizeSpec(rawAlt);
+                if (spec.width && !img.hasAttribute('width')) {
+                    img.setAttribute('width', String(spec.width));
+                    img.style.width = spec.width + 'px';
+                }
+                if (spec.height && !img.hasAttribute('height')) {
+                    img.setAttribute('height', String(spec.height));
+                    img.style.height = spec.height + 'px';
+                }
+                if (spec.alt !== rawAlt) {
+                    img.setAttribute('alt', spec.alt);
+                }
+
+                let src = img.getAttribute('src');
+                if (src) {
+                    const isExternal = src.startsWith('http://') || src.startsWith('https://') || src.startsWith('//');
+                    const isLocal = !isExternal && !src.startsWith('data:');
+                    
+                    // Transform relative paths to /api/media/ for serving
+                    if (isLocal && !src.startsWith('/api/media/')) {
+                        const vaultRelative = self.currentNote
+                            ? self.resolveMarkdownMediaPathForNote(self.currentNote, src)
+                            : src.split('#')[0].split('?')[0];
+                        const encodedPath = self.encodeVaultRelativePathForMediaApi(vaultRelative);
+                        src = `/api/media/${encodedPath}`;
+                        img.setAttribute('src', src);
+                    }
+                    
+                    // Check if this is non-image media and convert to appropriate element
+                    const mediaType = self.getMediaType(src);
+                    const altText = img.getAttribute('alt') || src.split('/').pop().replace(/\.[^/.]+$/, '');
+                    const safeAlt = altText.replace(/"/g, '&quot;');
+                    
+                    // Only convert LOCAL media to embedded elements (security)
+                    // External non-image media gets styled links instead
+                    if (isLocal || src.startsWith('/api/media/')) {
+                        if (mediaType === 'audio') {
+                            const wrapper = document.createElement('div');
+                            wrapper.className = 'media-embed media-audio';
+                            wrapper.innerHTML = `<audio controls preload="none" src="${src}" title="${safeAlt}"></audio><span class="media-caption">${safeAlt}</span>`;
+                            img.replaceWith(wrapper);
+                            return;
+                        } else if (mediaType === 'video') {
+                            const wrapper = document.createElement('div');
+                            wrapper.className = 'media-embed media-video';
+                            wrapper.innerHTML = `<video controls preload="none" poster="" src="${src}" title="${safeAlt}"></video>`;
+                            img.replaceWith(wrapper);
+                            return;
+                        } else if (mediaType === 'document') {
+                            // Local PDFs: show iframe preview
+                            const wrapper = document.createElement('div');
+                            wrapper.className = 'media-embed media-pdf';
+                            wrapper.innerHTML = `<iframe src="${src}" title="${safeAlt}"></iframe>`;
+                            img.replaceWith(wrapper);
+                            return;
+                        }
+                    } else if (isExternal && mediaType === 'document') {
+                        // External PDFs: styled link (opens in new tab)
+                        const link = document.createElement('a');
+                        link.href = src;
+                        link.target = '_blank';
+                        link.rel = 'noopener noreferrer';
+                        link.className = 'pdf-link';
+                        link.title = `Open ${safeAlt}`;
+                        link.innerHTML = `<span class="pdf-link-content">📄 ${safeAlt}</span><span class="pdf-link-note">Opens in new tab</span>`;
+                        img.replaceWith(link);
+                        return;
+                    }
+                    // External audio/video: leave as broken image for security
+                }
+                
+                // For regular images, set title attribute
+                const altText = img.getAttribute('alt');
+                if (altText) {
+                    img.setAttribute('title', altText);
+                }
+            });
+
+            // Upgrade PDF sentinels emitted by the wiki-embed pre-processor.
+            // Must run AFTER DOMPurify because iframes are stripped by the sanitizer.
+            tempDiv.querySelectorAll('span.md-pdf-embed').forEach(span => {
+                const src = span.dataset.src || '';
+                const alt = span.dataset.alt || '';
+                if (!src) return;
+                const safeAlt = alt.replace(/"/g, '&quot;');
+                const wrapper = document.createElement('div');
+                wrapper.className = 'media-embed media-pdf';
+                wrapper.innerHTML = `<iframe src="${src}" title="${safeAlt}"></iframe>`;
+                span.replaceWith(wrapper);
+            });
+
+            // marked renders these disabled, and a disabled input fires no click event.
+            // The index is how a click finds its line, so only trust it when both sides
+            // counted the same items; otherwise leave the boxes read-only.
+            const taskBoxes = tempDiv.querySelectorAll('input[type="checkbox"]');
+            if (taskBoxes.length && taskBoxes.length === this._scanTaskLines(this.noteContent).length) {
+                taskBoxes.forEach((box, i) => {
+                    box.removeAttribute('disabled');
+                    box.setAttribute('data-task-index', String(i));
+                });
+            }
+
+            // Landmark scroll-sync anchors. Stamps `data-source-line` on the DOM
+            // elements corresponding to block-level constructs whose source line
+            // can be determined from the raw editor content (headings, images,
+            // tables, code fences, hr, block math). Used by setupScrollSync() to
+            // interpolate the editor<->preview mapping accurately across images
+            // and other tall blocks. Runs after all other DOM rewrites so the
+            // final element identity is what gets tagged.
+            //
+            // Reading the reactive setting here is deliberate: it makes this getter
+            // depend on it, so toggling the preference re-renders and (un)stamps the
+            // anchors without any explicit refresh.
+            if (this.smartScrollSync) {
+                try {
+                    const landmarks = this._scanSourceLandmarks(this.noteContent);
+                    this._annotateSourceAnchors(tempDiv, landmarks);
+                } catch (e) {
+                    // Any anchor-building failure must not break rendering. Anchors
+                    // are an enhancement, not required for content display.
+                    console.warn('scroll-anchor annotation failed:', e);
+                }
+            }
+
+            html = tempDiv.innerHTML;
+            
+            // Debounced MathJax rendering (avoid re-running on every keystroke)
+            if (this._mathDebounceTimeout) clearTimeout(this._mathDebounceTimeout);
+            this._mathDebounceTimeout = setTimeout(() => this.typesetMath(), 300);
+            
+            // Debounced Mermaid rendering
+            if (this._mermaidDebounceTimeout) clearTimeout(this._mermaidDebounceTimeout);
+            this._mermaidDebounceTimeout = setTimeout(() => this.renderMermaid(), 300);
+            
+            // Apply syntax highlighting and add copy buttons to code blocks
+            setTimeout(() => {
+                // Use cached reference if available, otherwise query
+                const previewEl = this._domCache.previewContent || document.querySelector('.markdown-preview');
+                if (previewEl) {
+                    // Exclude code blocks that are rendered by other tools (e.g., Mermaid diagrams)
+                    // Note: MathJax uses $$...$$ delimiters (not code blocks) so no exclusion needed
+                    previewEl.querySelectorAll('pre code:not(.language-mermaid)').forEach((block) => {
+                        // Apply syntax highlighting
+                        if (!block.classList.contains('hljs')) {
+                            hljs.highlightElement(block);
+                        }
+                        
+                        // Add copy button if not already present
+                        const pre = block.parentElement;
+                        if (pre && !pre.querySelector('.copy-code-button')) {
+                            this.addCopyButtonToCodeBlock(pre);
+                        }
+                    });
+                    
+                    // Enable video metadata loading (for first frame preview)
+                    // Track by source URL to prevent duplicate requests on re-renders
+                    if (!this._initializedVideoSources) this._initializedVideoSources = new Set();
+                    previewEl.querySelectorAll('video[preload="none"]').forEach((video) => {
+                        const src = video.getAttribute('src');
+                        if (src && !this._initializedVideoSources.has(src)) {
+                            this._initializedVideoSources.add(src);
+                            video.preload = 'metadata';
+                        }
+                    });
+                }
+            }, 0);
+            
+            // Cache the result for performance
+            this._lastRenderedContent = this.noteContent;
+            this._lastRenderedNote = this.currentNote;
+            this._cachedRenderedHTML = html;
+            
+            return html;
+        },
+        
+        // Refresh DOM element cache
+        refreshDOMCache() {
+            this._domCache.editor = document.querySelector('.editor-textarea');
+            this._domCache.previewContent = document.querySelector('.markdown-preview');
+            this._domCache.previewContainer = this._domCache.previewContent ? this._domCache.previewContent.parentElement : null;
+        },
+        
+        // Add copy button to code block
+        addCopyButtonToCodeBlock(preElement) {
+            // Extract language from code element class (e.g., "language-toml" -> "TOML")
+            const codeElement = preElement.querySelector('code');
+            let language = '';
+            if (codeElement && codeElement.className) {
+                const match = codeElement.className.match(/language-(\w+)/);
+                if (match) {
+                    const langMap = {
+                        'js': 'JavaScript', 'ts': 'TypeScript', 'py': 'Python',
+                        'rb': 'Ruby', 'cs': 'C#', 'cpp': 'C++', 'sh': 'Shell',
+                        'bash': 'Bash', 'zsh': 'Zsh', 'yml': 'YAML', 'md': 'Markdown'
+                    };
+                    const rawLang = match[1].toLowerCase();
+                    language = langMap[rawLang] || match[1].toUpperCase();
+                }
+            }
+            
+            // Create copy button with language label
+            const button = document.createElement('button');
+            button.className = 'copy-code-button';
+            const displayText = language || this.t('common.copy_to_clipboard').split(' ')[0]; // Use first word as fallback
+            button.innerHTML = `<span>${displayText}</span>`;
+            button.dataset.originalText = displayText; // Store for restore after copy
+            button.title = this.t('common.copy_to_clipboard');
+            
+            // Style the button
+            button.style.position = 'absolute';
+            button.style.top = '8px';
+            button.style.right = '8px';
+            button.style.padding = '4px 10px';
+            button.style.backgroundColor = 'rgba(0, 0, 0, 0.6)';
+            button.style.border = 'none';
+            button.style.borderRadius = '4px';
+            button.style.cursor = 'pointer';
+            button.style.opacity = '0';
+            button.style.transition = 'opacity 0.2s, background-color 0.2s';
+            button.style.color = 'white';
+            button.style.display = 'flex';
+            button.style.alignItems = 'center';
+            button.style.justifyContent = 'center';
+            button.style.zIndex = '10';
+            button.style.fontSize = '11px';
+            button.style.fontWeight = '600';
+            button.style.fontFamily = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+            button.style.textTransform = 'uppercase';
+            button.style.letterSpacing = '0.5px';
+            
+            // Style the pre element to be relative
+            preElement.style.position = 'relative';
+            
+            // Show button on hover
+            preElement.addEventListener('mouseenter', () => {
+                button.style.opacity = '1';
+            });
+            
+            preElement.addEventListener('mouseleave', () => {
+                button.style.opacity = '0';
+            });
+            
+            // Copy to clipboard on click
+            button.addEventListener('click', async (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                
+                const codeElement = preElement.querySelector('code');
+                if (!codeElement) return;
+                
+                const code = codeElement.textContent;
+                
+                const originalText = button.dataset.originalText;
+                const copiedText = this.t('common.copied');
+                const copyTitle = this.t('common.copy_to_clipboard');
+                
+                try {
+                    await navigator.clipboard.writeText(code);
+                    
+                    // Visual feedback - show localized "Copied!"
+                    button.innerHTML = `<span>${copiedText}</span>`;
+                    button.style.backgroundColor = 'rgba(34, 197, 94, 0.8)';
+                    button.title = copiedText;
+                    
+                    // Reset after 2 seconds
+                    setTimeout(() => {
+                        button.innerHTML = `<span>${originalText}</span>`;
+                        button.style.backgroundColor = 'rgba(0, 0, 0, 0.6)';
+                        button.title = copyTitle;
+                    }, 2000);
+                } catch (err) {
+                    console.error('Failed to copy code:', err);
+                    
+                    // Fallback for older browsers
+                    const textArea = document.createElement('textarea');
+                    textArea.value = code;
+                    textArea.style.position = 'fixed';
+                    textArea.style.left = '-999999px';
+                    document.body.appendChild(textArea);
+                    textArea.select();
+                    
+                    try {
+                        document.execCommand('copy');
+                        button.innerHTML = `<span>${copiedText}</span>`;
+                        button.style.backgroundColor = 'rgba(34, 197, 94, 0.8)';
+                        setTimeout(() => {
+                            button.innerHTML = `<span>${originalText}</span>`;
+                            button.style.backgroundColor = 'rgba(0, 0, 0, 0.6)';
+                        }, 2000);
+                    } catch (fallbackErr) {
+                        console.error('Fallback copy failed:', fallbackErr);
+                    }
+                    
+                    document.body.removeChild(textArea);
+                }
+            });
+            
+            // Add button to pre element
+            preElement.appendChild(button);
+        },
+        
+        /**
+         * Source line of every task item, in document order. Frontmatter and fenced
+         * code are skipped since neither renders a checkbox. Callers pair these with the
+         * rendered boxes only when the counts match, which is safe as long as this can
+         * over-count but never under-count: a miss here could cancel out a spare and
+         * pass that check with everything shifted by one.
+         */
+        _scanTaskLines(source) {
+            if (typeof source !== 'string' || !source) return [];
+            const lines = source.split('\n');
+            const taskLines = [];
+            let startIdx = 0;
+
+            if (lines[0] && lines[0].trim() === '---') {
+                for (let i = 1; i < lines.length; i++) {
+                    if (lines[i].trim() === '---') {
+                        startIdx = i + 1;
+                        break;
+                    }
+                }
+            }
+
+            // Indented fences count here: one nested in a list item still hides tasks.
+            const FENCE = /^\s*(`{3,}|~{3,})/;
+            let openFence = null;
+
+            for (let i = startIdx; i < lines.length; i++) {
+                const fence = lines[i].match(FENCE);
+                if (openFence) {
+                    if (fence && fence[1][0] === openFence[0] && fence[1].length >= openFence.length) {
+                        openFence = null;
+                    }
+                    continue;
+                }
+                if (fence) {
+                    openFence = fence[1];
+                    continue;
+                }
+                if (TASK_ITEM_RE.test(lines[i])) taskLines.push(i);
+            }
+
+            return taskLines;
+        },
+
+        /**
+         * Scan raw editor source for block-level landmarks whose source position can be
+         * determined without marked.js (which sees a pre-processed string with mangled
+         * line counts). Lines are 0-indexed to match the scroll handler. Landmarks: fence
+         * openers, headings, standalone images, table first row, hrules, block math.
+         * Frontmatter and fence contents are skipped.
+         */
+        _scanSourceLandmarks(source) {
+            if (typeof source !== 'string' || !source) return [];
+            const lines = source.split('\n');
+            const landmarks = [];
+            let startIdx = 0;
+
+            // Skip YAML frontmatter (mirrors the stripping logic in renderedMarkdown)
+            if (lines[0] && lines[0].trim() === '---') {
+                for (let i = 1; i < lines.length; i++) {
+                    if (lines[i].trim() === '---') {
+                        startIdx = i + 1;
+                        break;
+                    }
+                }
+            }
+
+            let inFence = false;
+            let fenceChar = null;
+            let fenceLen = 0;
+            let inTable = false;
+            let inBlockMath = false;
+
+            // All landmark regexes match ONLY at column 0. CommonMark technically
+            // allows 0-3 spaces of leading indent for these block starts, but the
+            // moment we accept any indent we start capturing list-nested landmarks
+            // (e.g. a fence inside a `- item` continuation), which do NOT render
+            // as top-level DOM children. That would produce wrong-anchor bugs
+            // that are worse than missed anchors. Requiring column 0 keeps the
+            // scanner's landmark stream in strict correspondence with top-level
+            // DOM children, at the cost of missing rare indented top-level
+            // blocks. The safety-net count check in _annotateSourceAnchors
+            // catches any residual mismatch.
+            const FENCE_OPEN = /^(`{3,}|~{3,})/;
+            const HEADING = /^(#{1,6})\s/;
+            // Horizontal rule: 3+ dashes/asterisks/underscores optionally separated by spaces.
+            // Note: setext heading underlines (`text\n---`) match this pattern too, so
+            // we only accept it as a true HR when the previous line is blank — which is
+            // CommonMark's disambiguator between a setext underline and a thematic break.
+            const HR = /^([-*_])(\s*\1){2,}\s*$/;
+            // Setext heading underline: a run of `=` (h1) or `-` (h2) and nothing else.
+            const SETEXT_UNDERLINE = /^(=+|-+)\s*$/;
+            const IMG_MD = /^!\[[^\]]*\]\([^)]*\)\s*$/;
+            const IMG_WIKI = /^!\[\[[^\]]+\]\]\s*$/;
+            const TABLE_ROW = /^\|.+\|\s*$/;
+            const BLOCK_MATH_OPEN = /^\\\[\s*$/;
+            const BLOCK_MATH_CLOSE = /^\\\]\s*$/;
+
+            for (let i = startIdx; i < lines.length; i++) {
+                const line = lines[i];
+                const lineNum = i; // 0-indexed to match editor.scrollTop / lineHeight
+
+                // Inside a fence: pass through until close.
+                if (inFence) {
+                    const closeRe = new RegExp(
+                        '^\\s{0,3}' + (fenceChar === '`' ? '`' : '~') + '{' + fenceLen + ',}\\s*$'
+                    );
+                    if (closeRe.test(line)) {
+                        inFence = false;
+                        fenceChar = null;
+                        fenceLen = 0;
+                    }
+                    inTable = false;
+                    continue;
+                }
+
+                // Inside a block-math region: pass through until close.
+                if (inBlockMath) {
+                    if (BLOCK_MATH_CLOSE.test(line)) inBlockMath = false;
+                    inTable = false;
+                    continue;
+                }
+
+                const fenceOpen = line.match(FENCE_OPEN);
+                if (fenceOpen) {
+                    inFence = true;
+                    fenceChar = fenceOpen[1][0];
+                    fenceLen = fenceOpen[1].length;
+                    landmarks.push({ line: lineNum, kind: 'pre' });
+                    inTable = false;
+                    continue;
+                }
+
+                if (BLOCK_MATH_OPEN.test(line)) {
+                    inBlockMath = true;
+                    landmarks.push({ line: lineNum, kind: 'math' });
+                    inTable = false;
+                    continue;
+                }
+
+                const headingMatch = line.match(HEADING);
+                if (headingMatch) {
+                    // Per-level kind ('h1'..'h6') so that a stray setext-produced
+                    // <h2> in the DOM can never pop an ATX '# heading' landmark
+                    // meant for an <h1>. Levels align 1:1 with tag names.
+                    landmarks.push({ line: lineNum, kind: 'h' + headingMatch[1].length });
+                    inTable = false;
+                    continue;
+                }
+
+                // Setext heading (`text` followed by `===` or `---`). The rendered
+                // heading corresponds to the TEXT line, so that is what the anchor
+                // must point at. Checked before HR because `---` is ambiguous and
+                // CommonMark resolves it as a setext underline whenever it follows a
+                // paragraph. Skipping it entirely leaves the DOM with a heading the
+                // scanner never counted, which fails the per-kind count check and
+                // discards every anchor of that heading level in the note.
+                if (!inTable && i > startIdx && SETEXT_UNDERLINE.test(line)) {
+                    const prev = lines[i - 1];
+                    const prevIsParagraph = prev.trim() !== ''
+                        && !HEADING.test(prev)
+                        && !FENCE_OPEN.test(prev)
+                        && !TABLE_ROW.test(prev)
+                        && !IMG_MD.test(prev)
+                        && !IMG_WIKI.test(prev)
+                        && !BLOCK_MATH_CLOSE.test(prev)
+                        && !SETEXT_UNDERLINE.test(prev);
+                    if (prevIsParagraph) {
+                        landmarks.push({ line: i - 1, kind: line[0] === '=' ? 'h1' : 'h2' });
+                        continue;
+                    }
+                }
+
+                if (HR.test(line)) {
+                    // Only a true horizontal rule if preceded by a blank line (or
+                    // start-of-scan). Otherwise it's a setext heading underline
+                    // and the DOM will produce an <h1>/<h2>, not an <hr>.
+                    const prevBlank = i === startIdx || lines[i - 1].trim() === '';
+                    if (prevBlank) {
+                        landmarks.push({ line: lineNum, kind: 'hr' });
+                    }
+                    inTable = false;
+                    continue;
+                }
+
+                if (IMG_MD.test(line) || IMG_WIKI.test(line)) {
+                    landmarks.push({ line: lineNum, kind: 'img' });
+                    inTable = false;
+                    continue;
+                }
+
+                if (TABLE_ROW.test(line)) {
+                    // Only anchor the first row of a table run
+                    if (!inTable) {
+                        landmarks.push({ line: lineNum, kind: 'table' });
+                        inTable = true;
+                    }
+                    continue;
+                }
+
+                // Anything else breaks a table run
+                if (line.trim() === '' || !TABLE_ROW.test(line)) {
+                    inTable = false;
+                }
+            }
+
+            return landmarks;
+        },
+
+        /**
+         * Attach `data-source-line` to top-level preview blocks whose tag matches the next
+         * landmark of the same kind. Per-kind FIFO queues keep a mismatch in one kind from
+         * derailing another kind's alignment.
+         */
+        _annotateSourceAnchors(root, landmarks) {
+            if (!root || !landmarks || landmarks.length === 0) return;
+
+            const queues = {
+                h1: [], h2: [], h3: [], h4: [], h5: [], h6: [],
+                pre: [], img: [], table: [], hr: [], math: [],
+            };
+            for (const lm of landmarks) {
+                if (queues[lm.kind]) queues[lm.kind].push(lm);
+            }
+
+            // Categorize every top-level DOM child once. Using childNodes.length
+            // (not children.length) for the <p><img></p> check so that a mixed
+            // paragraph like <p>text <img></p> — which has children.length===1
+            // but a text node before the img — does NOT get counted as an img
+            // landmark. That would inflate the img DOM count and either misalign
+            // real image anchors or trigger the safety-net drop below.
+            // A single-media <p> covers all the shapes marked/our pipeline can
+            // emit for `![](...)` and `![[...]]`:
+            //   - <p><img></p>                       plain image
+            //   - <p><video></p> / <p><audio></p>    local A/V (post-transform)
+            //   - <p><div.media-embed></p>           local PDF / external PDF link
+            //   - <p><a.pdf-link></p>                external PDF (as styled link)
+            // childNodes.length === 1 (NOT children.length) rejects mixed inline
+            // paragraphs like `<p>text <img></p>`, which have a text node before
+            // the media element and must not be counted as image landmarks.
+            const isMediaOnlyParagraph = (el) => {
+                if (el.childNodes.length !== 1) return false;
+                const child = el.firstElementChild;
+                if (!child) return false;
+                const t = child.tagName;
+                if (t === 'IMG' || t === 'VIDEO' || t === 'AUDIO') return true;
+                if (t === 'DIV' && child.classList && child.classList.contains('media-embed')) return true;
+                if (t === 'A' && child.classList && child.classList.contains('pdf-link')) return true;
+                return false;
+            };
+
+            const domKinds = [];
+            for (const el of Array.from(root.children)) {
+                let kind = null;
+                const tag = el.tagName;
+                if (/^H[1-6]$/.test(tag)) kind = 'h' + tag[1];
+                else if (tag === 'PRE') kind = 'pre';
+                else if (tag === 'HR') kind = 'hr';
+                else if (tag === 'TABLE') kind = 'table';
+                else if (tag === 'IMG') kind = 'img';
+                else if (tag === 'P' && isMediaOnlyParagraph(el)) kind = 'img';
+                else if (tag === 'DIV' && el.classList && el.classList.contains('media-embed')) kind = 'img';
+                domKinds.push({ el, kind });
+            }
+            const domCounts = {};
+            for (const dk of domKinds) {
+                if (dk.kind) domCounts[dk.kind] = (domCounts[dk.kind] || 0) + 1;
+            }
+
+            // Safety net. For each kind, proceed only if the scanner's landmark
+            // count exactly matches the DOM's top-level child count. Any drift
+            // — e.g. a "|pipe|" line that scanner tagged as a table but marked
+            // did not render as one, or an inline <img> paragraph that got
+            // mis-kinded above — disables the whole kind. Missing anchors are
+            // graceful (sync interpolates through the surviving anchors); wrong
+            // anchors would be worse than no anchors, so this is the right
+            // trade-off.
+            for (const kind of Object.keys(queues)) {
+                if ((domCounts[kind] || 0) !== queues[kind].length) {
+                    queues[kind] = [];
+                }
+            }
+
+            for (const dk of domKinds) {
+                if (dk.kind && queues[dk.kind] && queues[dk.kind].length) {
+                    const lm = queues[dk.kind].shift();
+                    dk.el.setAttribute('data-source-line', String(lm.line));
+                }
+            }
+        },
+
+        /**
+         * Measure pixel Y positions of source lines as rendered in the textarea, using the
+         * "mirror div" technique: a hidden div styled identically to the textarea, with
+         * marker spans at the target lines. Wrapping matches pixel-for-pixel only as long
+         * as every wrap-affecting property is copied. Returns { line -> pixelY } for the
+         * requested lines; missing lines get no entry.
+         */
+        _measureEditorLinePositions(source, editor, targetLines) {
+            if (!editor || typeof source !== 'string' || !targetLines || targetLines.length === 0) {
+                return {};
+            }
+
+            const cs = window.getComputedStyle(editor);
+            const div = document.createElement('div');
+
+            // Every CSS property that affects textarea line wrapping and
+            // vertical stacking. Border/padding are re-set below so they
+            // don't double-apply on top of our explicit width override.
+            const props = [
+                'direction',
+                'fontFamily', 'fontStyle', 'fontVariant', 'fontWeight', 'fontStretch',
+                'fontSize', 'fontSizeAdjust', 'lineHeight',
+                'letterSpacing', 'wordSpacing',
+                'tabSize', 'MozTabSize',
+                'textIndent', 'textAlign', 'textTransform', 'textDecoration',
+            ];
+            for (const prop of props) {
+                div.style[prop] = cs[prop];
+            }
+
+            // Force mirror's content area to be the exact wrapping width of
+            // the textarea's content area. editor.clientWidth includes padding
+            // but excludes borders and scrollbar; subtracting horizontal
+            // padding gives the true wrapping width.
+            //
+            // Padding is KEPT on the mirror (matching textarea's) because a
+            // textarea's padding lives inside its scrollable content — line 0
+            // sits at Y = paddingTop within scroll coordinates, not Y = 0.
+            // Zeroing the mirror's padding would produce Y values shifted up
+            // by paddingTop and every anchor would land that many pixels off.
+            // Border is zeroed because it lives OUTSIDE the scrollable area.
+            const paddingLeft = parseFloat(cs.paddingLeft) || 0;
+            const paddingRight = parseFloat(cs.paddingRight) || 0;
+            const contentWidth = Math.max(0, editor.clientWidth - paddingLeft - paddingRight);
+            div.style.boxSizing = 'content-box';
+            div.style.width = contentWidth + 'px';
+            div.style.paddingTop = cs.paddingTop;
+            div.style.paddingRight = cs.paddingRight;
+            div.style.paddingBottom = cs.paddingBottom;
+            div.style.paddingLeft = cs.paddingLeft;
+            div.style.borderWidth = '0';
+            // Grow to content, off-screen, no scrolling.
+            div.style.height = 'auto';
+            div.style.overflow = 'hidden';
+            div.style.position = 'absolute';
+            div.style.top = '0';
+            div.style.left = '-99999px';
+            div.style.visibility = 'hidden';
+            // Match textarea's line-wrapping behavior.
+            div.style.whiteSpace = 'pre-wrap';
+            div.style.wordWrap = 'break-word';
+            div.style.overflowWrap = 'break-word';
+
+            // Populate: text nodes for regular lines, marker spans at target
+            // lines. Using textContent (not innerHTML) is safe against markup
+            // in the source being interpreted as HTML.
+            const lines = source.split('\n');
+            const needed = new Set(targetLines);
+            for (let i = 0; i < lines.length; i++) {
+                if (needed.has(i)) {
+                    const marker = document.createElement('span');
+                    marker.setAttribute('data-line', String(i));
+                    // Zero-width space so empty-line markers still have a
+                    // measurable position (a truly empty <span> collapses).
+                    marker.textContent = lines[i].length ? lines[i] : '\u200B';
+                    div.appendChild(marker);
+                } else {
+                    div.appendChild(document.createTextNode(lines[i]));
+                }
+                if (i < lines.length - 1) {
+                    div.appendChild(document.createTextNode('\n'));
+                }
+            }
+
+            document.body.appendChild(div);
+            const divRect = div.getBoundingClientRect();
+            const positions = {};
+            for (const marker of div.querySelectorAll('span[data-line]')) {
+                const line = parseInt(marker.dataset.line, 10);
+                if (Number.isFinite(line)) {
+                    positions[line] = marker.getBoundingClientRect().top - divRect.top;
+                }
+            }
+            document.body.removeChild(div);
+            return positions;
+        },
+
+        /**
+         * Return sorted anchors: [{ line, previewTop, editorY }, ...]. previewTop is
+         * measured live each call since top values shift on resize/MathJax/image-load;
+         * editorY comes from the mirror div (cached by content + width + font metrics)
+         * and is what makes sync robust to non-uniform prose wrapping.
+         */
+        _getScrollAnchors() {
+            const container = this._domCache.previewContainer;
+            const previewRoot = this._domCache.previewContent;
+            const editor = this._domCache.editor;
+            if (!container || !previewRoot) return null;
+
+            const els = previewRoot.querySelectorAll('[data-source-line]');
+            if (els.length === 0) return [];
+
+            // Collect landmark source lines we need editor Y for.
+            const lines = [];
+            for (const el of els) {
+                const line = parseInt(el.getAttribute('data-source-line'), 10);
+                if (Number.isFinite(line)) lines.push(line);
+            }
+
+            // Editor line-position cache. Invalidates when any of:
+            // - note content changes
+            // - editor width changes (split resize, window resize)
+            // - font metrics change (theme switch)
+            // Fresh measurement is O(N) DOM work; cached lookup is O(1).
+            let editorPositions = {};
+            if (editor && lines.length > 0 && editor.scrollHeight > 0) {
+                const cs = window.getComputedStyle(editor);
+                const cacheKey = [
+                    editor.clientWidth,
+                    cs.fontSize,
+                    cs.fontFamily,
+                    cs.lineHeight,
+                    cs.letterSpacing,
+                ].join('|');
+                const content = this.noteContent || '';
+                if (this._editorPosCache
+                    && this._editorPosCache.content === content
+                    && this._editorPosCache.key === cacheKey) {
+                    editorPositions = this._editorPosCache.positions;
+                } else {
+                    editorPositions = this._measureEditorLinePositions(content, editor, lines);
+                    this._editorPosCache = { content, key: cacheKey, positions: editorPositions };
+                }
+            }
+
+            const cRect = container.getBoundingClientRect();
+            const containerScroll = container.scrollTop;
+            const anchors = [];
+            for (const el of els) {
+                const line = parseInt(el.getAttribute('data-source-line'), 10);
+                if (!Number.isFinite(line)) continue;
+                const previewTop = el.getBoundingClientRect().top - cRect.top + containerScroll;
+                const editorY = editorPositions[line];
+                anchors.push({
+                    line,
+                    previewTop,
+                    editorY: Number.isFinite(editorY) ? editorY : null,
+                });
+            }
+            anchors.sort((a, b) => a.line - b.line);
+            return anchors;
+        },
+
+        /**
+         * Build the anchor list bracketed by virtual doc-start/doc-end entries, each
+         * { editorPct, previewTop }. Both axes are pixel-derived so non-uniform editor
+         * wrapping stays correct; landmarks missing a measured editorY fall back to
+         * sourceLine/(totalLines-1). With no landmarks it collapses to percentage sync.
+         */
+        _buildAnchorRange(anchors, editor, previewContainer, totalSourceLines) {
+            const maxPreviewTop = Math.max(0, previewContainer.scrollHeight - previewContainer.clientHeight);
+            const editorMeasurable = editor && editor.scrollHeight > 0;
+            const editorScrollable = editorMeasurable
+                ? Math.max(0, editor.scrollHeight - editor.clientHeight)
+                : 0;
+            const denom = Math.max(1, totalSourceLines - 1);
+
+            const list = [{ editorPct: 0, previewTop: 0 }];
+            if (anchors && anchors.length) {
+                for (const a of anchors) {
+                    if (!a || !Number.isFinite(a.previewTop) || a.previewTop < 0) continue;
+                    // A landmark inside the final viewport of either pane can never be
+                    // brought to that pane's top, so it has no usable anchor position.
+                    // These must be dropped rather than clamped: a clamped entry sits
+                    // at the end of the range, swallows every later anchor via the
+                    // monotonicity check, and blocks the doc-end anchor below - which
+                    // left the preview stopping short of the bottom.
+                    if (a.previewTop >= maxPreviewTop) continue;
+                    let editorPct;
+                    if (editorMeasurable && Number.isFinite(a.editorY) && a.editorY >= 0 && editorScrollable > 0) {
+                        // Real measurement path.
+                        if (a.editorY >= editorScrollable) continue;
+                        editorPct = a.editorY / editorScrollable;
+                    } else {
+                        // Fallback: uniform-wrap approximation. Used when the
+                        // editor is hidden (preview-only mode) or when mirror
+                        // measurement returned no entry for this line.
+                        editorPct = Math.max(0, Math.min(1, a.line / denom));
+                        if (editorPct >= 1) continue;
+                    }
+                    const last = list[list.length - 1];
+                    // Enforce strict monotonicity on both axes so the bracket
+                    // search below is correct. Anchors that would violate
+                    // (usually two landmarks on the same wrapped line, or
+                    // very close together) are skipped.
+                    if (editorPct > last.editorPct && a.previewTop >= last.previewTop) {
+                        list.push({ editorPct, previewTop: a.previewTop });
+                    }
+                }
+            }
+            // Every surviving entry is strictly inside both scroll ranges, so the
+            // doc-end anchor always applies. It guarantees that scrolling either pane
+            // to its end scrolls the other to its end.
+            list.push({ editorPct: 1, previewTop: maxPreviewTop });
+            return { list, maxPreviewTop };
+        },
+
+        /**
+         * Map the editor's current scroll percentage to a preview scrollTop
+         * by interpolating between the bracketing landmark pair (with virtual
+         * doc-start and doc-end anchors provided by _buildAnchorRange).
+         */
+        _editorPctToPreviewScrollTop(editorPct, anchors, editor, previewContainer, totalSourceLines) {
+            const { list, maxPreviewTop } = this._buildAnchorRange(anchors, editor, previewContainer, totalSourceLines);
+
+            let before = list[0];
+            let after = list[list.length - 1];
+            for (let i = 1; i < list.length; i++) {
+                if (list[i].editorPct >= editorPct) {
+                    before = list[i - 1];
+                    after = list[i];
+                    break;
+                }
+            }
+            const pctSpan = after.editorPct - before.editorPct;
+            const pxSpan = after.previewTop - before.previewTop;
+            const localPct = pctSpan > 0 ? (editorPct - before.editorPct) / pctSpan : 0;
+            const clamped = Math.max(0, Math.min(1, localPct));
+            const target = before.previewTop + clamped * pxSpan;
+            return Math.max(0, Math.min(maxPreviewTop, target));
+        },
+
+        /**
+         * Reverse mapping: preview scrollTop → editor scroll percentage.
+         */
+        _previewScrollTopToEditorPct(previewScrollTop, anchors, editor, previewContainer, totalSourceLines) {
+            const { list } = this._buildAnchorRange(anchors, editor, previewContainer, totalSourceLines);
+
+            let before = list[0];
+            let after = list[list.length - 1];
+            for (let i = 1; i < list.length; i++) {
+                if (list[i].previewTop >= previewScrollTop) {
+                    before = list[i - 1];
+                    after = list[i];
+                    break;
+                }
+            }
+            const pxSpan = after.previewTop - before.previewTop;
+            const pctSpan = after.editorPct - before.editorPct;
+            const localPct = pxSpan > 0 ? (previewScrollTop - before.previewTop) / pxSpan : 0;
+            const clamped = Math.max(0, Math.min(1, localPct));
+            return before.editorPct + clamped * pctSpan;
+        },
+
+        // Setup scroll synchronization
+        setupScrollSync() {
+            // Use cached references (refresh if not available)
+            if (!this._domCache.editor || !this._domCache.previewContainer) {
+                this.refreshDOMCache();
+            }
+            
+            const editor = this._domCache.editor;
+            const preview = this._domCache.previewContainer;
+            
+            if (!editor || !preview) {
+                // If elements don't exist yet, retry with limit
+                if (!this._setupScrollSyncRetries) this._setupScrollSyncRetries = 0;
+                if (this._setupScrollSyncRetries < CONFIG.SCROLL_SYNC_MAX_RETRIES) {
+                    this._setupScrollSyncRetries++;
+                    setTimeout(() => this.setupScrollSync(), CONFIG.SCROLL_SYNC_RETRY_INTERVAL);
+                } else {
+                    console.warn(`setupScrollSync: Failed to find editor/preview elements after ${CONFIG.SCROLL_SYNC_MAX_RETRIES} retries`);
+                }
+                return;
+            }
+            
+            // Reset retry counter on success
+            this._setupScrollSyncRetries = 0;
+            
+            // Remove old listeners if they exist
+            if (this._editorScrollHandler) {
+                editor.removeEventListener('scroll', this._editorScrollHandler);
+            }
+            if (this._previewScrollHandler) {
+                preview.removeEventListener('scroll', this._previewScrollHandler);
+            }
+
+            // Drop any frame queued by the previous note, so its write can't land
+            // against the new note's content.
+            if (this._editorSyncFrame) {
+                cancelAnimationFrame(this._editorSyncFrame);
+                this._editorSyncFrame = null;
+            }
+            if (this._previewSyncFrame) {
+                cancelAnimationFrame(this._previewSyncFrame);
+                this._previewSyncFrame = null;
+            }
+            
+            // Create new scroll handlers
+            this._editorScrollHandler = () => {
+                if (this.isScrolling) {
+                    this.isScrolling = false;
+                    return;
+                }
+
+                if (this.smartScrollSync) {
+                    // Coalesce bursts into one sync per frame: _getScrollAnchors()
+                    // reads a rect per landmark, so running it per scroll event is
+                    // O(landmarks) layout work at event rate. The frame callback
+                    // re-reads scrollTop, so it always acts on the latest position.
+                    if (this._editorSyncFrame) return;
+                    this._editorSyncFrame = requestAnimationFrame(() => {
+                        this._editorSyncFrame = null;
+
+                        // Landmark-anchored sync using EDITOR PERCENTAGE (not line
+                        // index — see _buildAnchorRange for the wrap-safety reason).
+                        // Preview lands at the pixel position interpolated between
+                        // the bracketing landmark pair. Degenerates to legacy
+                        // percentage sync when there are no landmarks.
+                        const editorScrollable = editor.scrollHeight - editor.clientHeight;
+                        if (editorScrollable <= 0) return;
+
+                        const editorPct = editor.scrollTop / editorScrollable;
+                        const totalLines = (this.noteContent || '').split('\n').length;
+                        const anchors = this._getScrollAnchors();
+
+                        // Store as percentage so cross-view-mode restore works even
+                        // when the editor is hidden (display:none, scrollHeight=0).
+                        if (this.currentNote) {
+                            this.noteScrollPositions[this.currentNote] = { editorPct };
+                        }
+
+                        if (preview.scrollHeight - preview.clientHeight > 0) {
+                            const target = this._editorPctToPreviewScrollTop(
+                                editorPct, anchors, editor, preview, totalLines
+                            );
+                            // Only arm the reentrancy guard when the write will actually
+                            // move the pane. Assigning an unchanged scrollTop fires no
+                            // scroll event, which would leave the guard set and make it
+                            // swallow the user's next real scroll.
+                            if (Math.abs(preview.scrollTop - target) >= 1) {
+                                this.isScrolling = true;
+                                preview.scrollTop = target;
+                            }
+                        }
+                    });
+                } else {
+                    // Percentage sync: the default, and what runs when the
+                    // smart-scroll-sync preference is off.
+                    const scrollableHeight = editor.scrollHeight - editor.clientHeight;
+                    if (scrollableHeight <= 0) return;
+
+                    const scrollPercentage = editor.scrollTop / scrollableHeight;
+                    const previewScrollableHeight = preview.scrollHeight - preview.clientHeight;
+
+                    if (this.currentNote) {
+                        this.noteScrollPositions[this.currentNote] = scrollPercentage;
+                    }
+
+                    if (previewScrollableHeight > 0) {
+                        this.isScrolling = true;
+                        preview.scrollTop = scrollPercentage * previewScrollableHeight;
+                    }
+                }
+            };
+            
+            this._previewScrollHandler = () => {
+                if (this.isScrolling) {
+                    this.isScrolling = false;
+                    return;
+                }
+
+                if (this.smartScrollSync) {
+                    // Frame-coalesced for the same reason as the editor handler above.
+                    if (this._previewSyncFrame) return;
+                    this._previewSyncFrame = requestAnimationFrame(() => {
+                        this._previewSyncFrame = null;
+
+                        const previewScrollable = preview.scrollHeight - preview.clientHeight;
+                        if (previewScrollable <= 0) return;
+
+                        const anchors = this._getScrollAnchors();
+                        const totalLines = (this.noteContent || '').split('\n').length;
+                        const editorPct = this._previewScrollTopToEditorPct(
+                            preview.scrollTop, anchors, editor, preview, totalLines
+                        );
+
+                        // Capture preview-driven scrolls too — this is the only path
+                        // that fires in preview-only mode, where the textarea is
+                        // display:none and never scrolls.
+                        if (this.currentNote) {
+                            this.noteScrollPositions[this.currentNote] = { editorPct };
+                        }
+
+                        const editorScrollable = editor.scrollHeight - editor.clientHeight;
+                        if (editorScrollable > 0) {
+                            const target = editorPct * editorScrollable;
+                            if (Math.abs(editor.scrollTop - target) >= 1) {
+                                this.isScrolling = true;
+                                editor.scrollTop = target;
+                            }
+                        }
+                    });
+                } else {
+                    const scrollableHeight = preview.scrollHeight - preview.clientHeight;
+                    if (scrollableHeight <= 0) return;
+
+                    const scrollPercentage = preview.scrollTop / scrollableHeight;
+                    const editorScrollableHeight = editor.scrollHeight - editor.clientHeight;
+
+                    if (this.currentNote) {
+                        this.noteScrollPositions[this.currentNote] = scrollPercentage;
+                    }
+
+                    if (editorScrollableHeight > 0) {
+                        this.isScrolling = true;
+                        editor.scrollTop = scrollPercentage * editorScrollableHeight;
+                    }
+                }
+            };
+            
+            // Attach new listeners
+            editor.addEventListener('scroll', this._editorScrollHandler);
+            preview.addEventListener('scroll', this._previewScrollHandler);
+        },
+        
+        // Check if stats plugin is enabled
+        async checkStatsPlugin() {
+            try {
+                const response = await fetch('/api/plugins');
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                const data = await response.json();
+                this.backendPlugins = data.plugins || [];
+                this.backendPluginsError = '';
+                const statsPlugin = this.backendPlugins.find(p => p.id === 'note_stats');
+                this.statsPluginEnabled = statsPlugin && statsPlugin.enabled;
+                
+                // Calculate stats for current note if enabled
+                if (this.statsPluginEnabled && this.noteContent) {
+                    this.calculateStats();
+                }
+                if (this.backendConfig && !this.backendConfigError) {
+                    this.settingsBackendState = 'ready';
+                    this.settingsBackendError = '';
+                }
+                return true;
+            } catch (error) {
+                console.error('Failed to check stats plugin:', error);
+                this.backendPlugins = [];
+                this.backendPluginsError = error.message || 'plugins unavailable';
+                this.settingsBackendState = 'error';
+                this.settingsBackendError = this.backendPluginsError;
+                this.statsPluginEnabled = false;
+                return false;
+            }
+        },
+        
+        // Calculate note statistics (client-side)
+        calculateStats() {
+            if (!this.statsPluginEnabled || !this.noteContent) {
+                this.noteStats = null;
+                return;
+            }
+            
+            const content = this.noteContent;
+            
+            // Word count
+            const words = (content.match(/\S+/g) || []).length;
+            
+            // Character count
+            const chars = content.replace(/\s/g, '').length;
+            const totalChars = content.length;
+            
+            // Reading time (200 words per minute)
+            const readingTime = Math.max(1, Math.round(words / 200));
+            
+            // Line count
+            const lines = content.split('\n').length;
+            
+            // Paragraph count
+            const paragraphs = content.split('\n\n').filter(p => p.trim()).length;
+            
+            // Sentences: punctuation [.!?]+ followed by space or end-of-string
+            const sentences = (content.match(/[.!?]+(?:\s|$)/g) || []).length;
+            
+            // List items: lines starting with -, *, + or a number (e.g. 1., 10.), excluding tasks [-]
+            const listItems = (content.match(/^\s*(?:[-*+]|\d+\.)\s+(?!\[)/gm) || []).length;
+            
+            // Tables: markdown table separator rows (| --- | --- |)
+            const tables = (content.match(/^\s*\|(?:\s*:?-+:?\s*\|){1,}\s*$/gm) || []).length;
+            
+            // Link count (standard markdown links)
+            const markdownLinkMatches = content.match(/\[([^\]]+)\]\(([^\)]+)\)/g) || [];
+            const markdownLinks = markdownLinkMatches.length;
+            // Test the target, not the whole link: a label mentioning ".md" is not an internal link.
+            const markdownInternalLinks = markdownLinkMatches.filter(l => /\]\([^)]+\.md(?:#[^)]*)?\)$/.test(l)).length;
+            
+            // Wikilink count ([[note]] or [[note|display text]] format)
+            const wikilinks = (content.match(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g) || []).length;
+            
+            // Total links (markdown + wikilinks)
+            const links = markdownLinks + wikilinks;
+            const internalLinks = markdownInternalLinks + wikilinks; // All wikilinks are internal
+            
+            // Code blocks
+            const codeBlocks = (content.match(/```[\s\S]*?```/g) || []).length;
+            // Fences come out first: the ``` pairs around a block otherwise match
+            // the inline pattern and each block counts as an inline span as well.
+            const inlineCode = (content.replace(/```[\s\S]*?```/g, '').match(/`[^`]+`/g) || []).length;
+            
+            // Headings
+            const h1 = (content.match(/^# /gm) || []).length;
+            const h2 = (content.match(/^## /gm) || []).length;
+            const h3 = (content.match(/^### /gm) || []).length;
+            
+            // Tasks: found the same way the preview's clickable checkboxes are, so the
+            // panel counts exactly the boxes you can see and tick. A plain `- [x]` search
+            // would instead count examples inside code fences and frontmatter while
+            // missing every task on a *, + or numbered marker.
+            const contentLines = content.split('\n');
+            const taskLines = this._scanTaskLines(content);
+            const totalTasks = taskLines.length;
+            const completedTasks = taskLines.filter((i) => {
+                const state = contentLines[i].match(TASK_ITEM_RE);
+                return state && state[2] !== ' ';
+            }).length;
+            const pendingTasks = totalTasks - completedTasks;
+            const completionRate = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0;
+            
+            // Images
+            const images = (content.match(/!\[([^\]]*)\]\(([^\)]+)\)/g) || []).length;
+            
+            // Blockquotes
+            const blockquotes = (content.match(/^> /gm) || []).length;
+            
+            this.noteStats = {
+                words,
+                sentences,
+                characters: chars,
+                total_characters: totalChars,
+                reading_time_minutes: readingTime,
+                lines,
+                paragraphs,
+                list_items: listItems,
+                tables,
+                links,
+                internal_links: internalLinks,
+                external_links: links - internalLinks,
+                wikilinks,
+                code_blocks: codeBlocks,
+                inline_code: inlineCode,
+                headings: {
+                    h1,
+                    h2,
+                    h3,
+                    total: h1 + h2 + h3
+                },
+                tasks: {
+                    total: totalTasks,
+                    completed: completedTasks,
+                    pending: pendingTasks,
+                    completion_rate: completionRate
+                },
+                images,
+                blockquotes
+            };
+        },
+        
+        // Parse YAML frontmatter metadata from note content
+        parseMetadata() {
+            if (!this.noteContent) {
+                this.noteMetadata = null;
+                this._lastFrontmatter = null;
+                return;
+            }
+            
+            const content = this.noteContent;
+            
+            // Check if content starts with frontmatter
+            if (!content.trim().startsWith('---')) {
+                this.noteMetadata = null;
+                this._lastFrontmatter = null;
+                return;
+            }
+            
+            try {
+                const lines = content.split('\n');
+                if (lines[0].trim() !== '---') {
+                    this.noteMetadata = null;
+                    this._lastFrontmatter = null;
+                    return;
+                }
+                
+                // Find closing ---
+                let endIdx = -1;
+                for (let i = 1; i < lines.length; i++) {
+                    if (lines[i].trim() === '---') {
+                        endIdx = i;
+                        break;
+                    }
+                }
+                
+                if (endIdx === -1) {
+                    this.noteMetadata = null;
+                    this._lastFrontmatter = null;
+                    return;
+                }
+                
+                // Performance optimization: skip parsing if frontmatter unchanged
+                const frontmatterRaw = lines.slice(0, endIdx + 1).join('\n');
+                if (frontmatterRaw === this._lastFrontmatter) {
+                    return; // No change, keep existing metadata
+                }
+                this._lastFrontmatter = frontmatterRaw;
+                
+                const frontmatterLines = lines.slice(1, endIdx);
+                const metadata = {};
+                let currentKey = null;
+                let currentValue = [];
+                
+                for (const line of frontmatterLines) {
+                    // Check for new key: value pair (supports keys with hyphens/underscores)
+                    const keyMatch = line.match(/^([a-zA-Z_][\w-]*):\s*(.*)$/);
+                    
+                    if (keyMatch) {
+                        // Save previous key if exists
+                        if (currentKey) {
+                            metadata[currentKey] = this.parseYamlValue(currentValue.join('\n'));
+                        }
+                        
+                        currentKey = keyMatch[1];
+                        const value = keyMatch[2].trim();
+                        currentValue = [value];
+                    } else if (line.match(/^\s+-\s+/) && currentKey) {
+                        // List item continuation (e.g., "  - item")
+                        currentValue.push(line);
+                    } else if (line.startsWith('  ') && currentKey) {
+                        // Indented content (multiline value)
+                        currentValue.push(line);
+                    }
+                }
+                
+                // Save last key
+                if (currentKey) {
+                    metadata[currentKey] = this.parseYamlValue(currentValue.join('\n'));
+                }
+                
+                this.noteMetadata = Object.keys(metadata).length > 0 ? metadata : null;
+                
+            } catch (error) {
+                console.error('Failed to parse frontmatter:', error);
+                this.noteMetadata = null;
+                this._lastFrontmatter = null;
+            }
+        },
+        
+        // Parse a YAML value (handles arrays, strings, numbers, booleans)
+        parseYamlValue(value) {
+            if (!value || value.trim() === '') return null;
+            
+            value = value.trim();
+            
+            // Check for inline array: [item1, item2]
+            if (value.startsWith('[') && value.endsWith(']')) {
+                const inner = value.slice(1, -1);
+                return inner.split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(s => s);
+            }
+            
+            // Check for YAML list format (multiple lines starting with -)
+            if (value.includes('\n  -') || value.startsWith('  -')) {
+                const items = [];
+                const lines = value.split('\n');
+                for (const line of lines) {
+                    const match = line.match(/^\s*-\s*(.+)$/);
+                    if (match) {
+                        items.push(match[1].trim().replace(/^["']|["']$/g, ''));
+                    }
+                }
+                return items.length > 0 ? items : value;
+            }
+            
+            // Check for boolean
+            if (value.toLowerCase() === 'true') return true;
+            if (value.toLowerCase() === 'false') return false;
+            
+            // Check for number
+            if (/^-?\d+(\.\d+)?$/.test(value)) {
+                return parseFloat(value);
+            }
+            
+            // Return as string (remove quotes if present)
+            return value.replace(/^["']|["']$/g, '');
+        },
+        
+        // Check if a string is a URL
+        isUrl(str) {
+            if (typeof str !== 'string') return false;
+            return /^https?:\/\/\S+$/i.test(str.trim());
+        },
+        
+        // Escape HTML to prevent XSS
+        escapeHtml(str) {
+            const div = document.createElement('div');
+            div.textContent = str;
+            return div.innerHTML;
+        },
+        
+        // Format metadata value for display
+        formatMetadataValue(key, value) {
+            if (value === null || value === undefined) return '';
+            
+            // Arrays are handled separately in the template
+            if (Array.isArray(value)) return value;
+            
+            // Format dates nicely
+            if (key === 'date' || key === 'created' || key === 'modified' || key === 'updated') {
+                let date;
+                // Parse date-only strings (YYYY-MM-DD) as local dates to avoid timezone issues
+                if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+                    const [year, month, day] = value.split('-').map(Number);
+                    date = new Date(year, month - 1, day);  // month is 0-indexed
+                } else {
+                    date = new Date(value);
+                }
+                if (!isNaN(date.getTime())) {
+                    return date.toLocaleDateString(this.currentLocale, { 
+                        year: 'numeric', 
+                        month: 'short', 
+                        day: 'numeric' 
+                    });
+                }
+            }
+            
+            // Booleans
+            if (typeof value === 'boolean') {
+                return value ? this.t('common.yes') : this.t('common.no');
+            }
+            
+            return String(value);
+        },
+        
+        // Format metadata value as HTML (for URL support)
+        formatMetadataValueHtml(key, value) {
+            const formatted = this.formatMetadataValue(key, value);
+            
+            // Check if it's a URL
+            if (this.isUrl(formatted)) {
+                const escaped = this.escapeHtml(formatted);
+                // Truncate long URLs for display
+                const displayUrl = formatted.length > 40 
+                    ? formatted.substring(0, 37) + '...' 
+                    : formatted;
+                return `<a href="${escaped}" target="_blank" rel="noopener noreferrer" class="metadata-link">${this.escapeHtml(displayUrl)}</a>`;
+            }
+            
+            return this.escapeHtml(formatted);
+        },
+        
+        // Get priority metadata fields (shown in collapsed view)
+        getPriorityMetadataFields() {
+            if (!this.noteMetadata) return [];
+            
+            // Fields to show in collapsed view, in order of priority
+            const priority = ['date', 'created', 'author', 'status', 'priority', 'type', 'category'];
+            const fields = [];
+            
+            for (const key of priority) {
+                if (this.noteMetadata[key] !== undefined && !Array.isArray(this.noteMetadata[key])) {
+                    const formatted = this.formatMetadataValue(key, this.noteMetadata[key]);
+                    const isUrl = this.isUrl(formatted);
+                    fields.push({ 
+                        key, 
+                        value: formatted,
+                        valueHtml: isUrl ? this.formatMetadataValueHtml(key, this.noteMetadata[key]) : this.escapeHtml(formatted),
+                        isUrl
+                    });
+                }
+            }
+            
+            return fields.slice(0, 3); // Show max 3 fields in collapsed view
+        },
+        
+        // Get all metadata fields except tags (for expanded view)
+        getAllMetadataFields() {
+            if (!this.noteMetadata) return [];
+            
+            return Object.entries(this.noteMetadata)
+                .filter(([key]) => key !== 'tags') // Tags shown separately
+                .map(([key, value]) => {
+                    const isArray = Array.isArray(value);
+                    const formatted = this.formatMetadataValue(key, value);
+                    const isUrl = !isArray && this.isUrl(formatted);
+                    return {
+                        key,
+                        value: formatted,
+                        valueHtml: isUrl ? this.formatMetadataValueHtml(key, value) : this.escapeHtml(formatted),
+                        isArray,
+                        isUrl
+                    };
+                });
+        },
+        
+        // Check if note has any displayable metadata
+        getHasMetadata() {
+            const has = this.noteMetadata && Object.keys(this.noteMetadata).length > 0;
+            return has;
+        },
+        
+        // Get tags from metadata
+        getMetadataTags() {
+            if (!this.noteMetadata || !this.noteMetadata.tags) return [];
+            return Array.isArray(this.noteMetadata.tags) ? this.noteMetadata.tags : [this.noteMetadata.tags];
+        },
+        
+        // Save sidebar width to localStorage
+        saveSidebarWidth() {
+            localStorage.setItem('sidebarWidth', this.sidebarWidth.toString());
+        },
+        
+        // Save view mode to localStorage
+        saveViewMode() {
+            try {
+                localStorage.setItem('viewMode', this.viewMode);
+            } catch (error) {
+                console.error('Error saving view mode:', error);
+            }
+        },
+        
+        saveTagsExpanded() {
+            try {
+                localStorage.setItem('tagsExpanded', this.tagsExpanded.toString());
+            } catch (error) {
+                console.error('Error saving tags expanded state:', error);
+            }
+        },
+        
+        // Start resizing sidebar
+        startResize(event) {
+            this.isResizing = true;
+            event.preventDefault();
+            
+            const resize = (e) => {
+                if (!this.isResizing) return;
+                
+                // Calculate new width based on mouse position
+                const newWidth = e.clientX;
+                
+                // Clamp between min and max
+                if (newWidth >= 200 && newWidth <= 600) {
+                    this.sidebarWidth = newWidth;
+                }
+            };
+            
+            const stopResize = () => {
+                if (this.isResizing) {
+                    this.isResizing = false;
+                    this.saveSidebarWidth();
+                    document.removeEventListener('mousemove', resize);
+                    document.removeEventListener('mouseup', stopResize);
+                }
+            };
+            
+            document.addEventListener('mousemove', resize);
+            document.addEventListener('mouseup', stopResize);
+        },
+        
+        // Start resizing split panes (editor/preview)
+        startSplitResize(event) {
+            this.isResizingSplit = true;
+            event.preventDefault();
+            
+            const container = event.target.parentElement;
+            
+            const resize = (e) => {
+                if (!this.isResizingSplit) return;
+                
+                const containerRect = container.getBoundingClientRect();
+                const mouseX = e.clientX - containerRect.left;
+                const percentage = (mouseX / containerRect.width) * 100;
+                
+                // Clamp between 20% and 80%
+                if (percentage >= 20 && percentage <= 80) {
+                    this.editorWidth = percentage;
+                }
+            };
+            
+            const stopResize = () => {
+                if (this.isResizingSplit) {
+                    this.isResizingSplit = false;
+                    this.saveEditorWidth();
+                    document.removeEventListener('mousemove', resize);
+                    document.removeEventListener('mouseup', stopResize);
+                }
+            };
+            
+            document.addEventListener('mousemove', resize);
+            document.addEventListener('mouseup', stopResize);
+        },
+        
+        // Setup mobile view mode handler (auto-switch from split to edit on mobile)
+        setupMobileViewMode() {
+            const MOBILE_BREAKPOINT = 768; // Match CSS breakpoint
+            let previousWidth = window.innerWidth;
+            
+            const handleResize = () => {
+                const currentWidth = window.innerWidth;
+                const wasMobile = previousWidth <= MOBILE_BREAKPOINT;
+                const isMobile = currentWidth <= MOBILE_BREAKPOINT;
+                
+                // If switching from desktop to mobile and in split mode
+                if (!wasMobile && isMobile && this.viewMode === 'split') {
+                    this.viewMode = 'edit';
+                }
+                
+                previousWidth = currentWidth;
+            };
+            
+            // Listen for window resize
+            window.addEventListener('resize', handleResize);
+            
+            // Check initial state
+            if (window.innerWidth <= MOBILE_BREAKPOINT && this.viewMode === 'split') {
+                this.viewMode = 'edit';
+            }
+        },
+        
+        // Save editor width to localStorage
+        saveEditorWidth() {
+            localStorage.setItem('editorWidth', this.editorWidth.toString());
+        },
+        
+        /**
+         * Restore the saved scroll position for the current note in both panes. Also
+         * called from the viewMode watcher because browsers reset scrollTop when an
+         * overflow:auto element goes from display:none back to visible. Accepts either
+         * a legacy number (percentage) or { editorPct } from the anchor path, so the
+         * smart-scroll-sync preference is safe to flip mid-session. Idempotent;
+         * isScrolling keeps the sync handlers from echoing these programmatic writes.
+         */
+        _restoreNoteScroll() {
+            if (!this.currentNote || this.currentMedia) return;
+            const stored = this.noteScrollPositions[this.currentNote];
+            if (stored === undefined || stored === null) return;
+
+            if (!this._domCache.editor || !this._domCache.previewContainer) {
+                this.refreshDOMCache();
+            }
+            const editor = this._domCache.editor;
+            const preview = this._domCache.previewContainer;
+
+            // Normalize both storage shapes into a single editorPct value.
+            let pct = null;
+            if (typeof stored === 'number') pct = stored;
+            else if (typeof stored === 'object' && Number.isFinite(stored.editorPct)) pct = stored.editorPct;
+            if (pct === null) return;
+
+            if (editor) {
+                const scrollable = editor.scrollHeight - editor.clientHeight;
+                if (scrollable > 0) {
+                    this.isScrolling = true;
+                    editor.scrollTop = pct * scrollable;
+                }
+            }
+            if (preview) {
+                const scrollable = preview.scrollHeight - preview.clientHeight;
+                if (scrollable > 0) {
+                    if (this.smartScrollSync) {
+                        const anchors = this._getScrollAnchors();
+                        const totalLines = (this.noteContent || '').split('\n').length;
+                        this.isScrolling = true;
+                        preview.scrollTop = this._editorPctToPreviewScrollTop(
+                            pct, anchors, editor, preview, totalLines
+                        );
+                    } else {
+                        this.isScrolling = true;
+                        preview.scrollTop = pct * scrollable;
+                    }
+                }
+            }
+        },
+
+        // Scroll to top of editor and preview
+        scrollToTop() {
+            // Disable scroll sync temporarily to prevent interference
+            this.isScrolling = true;
+            
+            // Use cached references (refresh if not available)
+            if (!this._domCache.editor || !this._domCache.previewContainer) {
+                this.refreshDOMCache();
+            }
+            
+            // Only scroll the visible panes based on viewMode
+            if (this.viewMode === 'edit' || this.viewMode === 'split') {
+                if (this._domCache.editor) {
+                    this._domCache.editor.scrollTop = 0;
+                }
+            }
+            
+            if (this.viewMode === 'preview' || this.viewMode === 'split') {
+                // Scroll the preview container (parent of .markdown-preview)
+                if (this._domCache.previewContainer) {
+                    this._domCache.previewContainer.scrollTop = 0;
+                }
+            }
+            
+            // Re-enable scroll sync after a short delay
+            setTimeout(() => {
+                this.isScrolling = false;
+            }, CONFIG.SCROLL_SYNC_DELAY);
+        },
+        
+        // Export current note as HTML via backend API
+        async exportToHTML() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.noteContent) {
+                this.toast(this.t('notes.no_content'), { type: 'info' });
+                return;
+            }
+            
+            try {
+                // Build API URL with current theme
+                const currentTheme = this.currentTheme || 'light';
+                const encodedPath = this.currentNote.split('/').map(s => encodeURIComponent(s)).join('/');
+                const url = this.projectApiUrl(`/api/export/${encodedPath}?theme=${encodeURIComponent(currentTheme)}`);
+                
+                // Fetch the exported HTML from backend
+                const response = await fetch(url);
+                if (!response.ok) {
+                    const error = await response.json().catch(() => ({ detail: 'Export failed' }));
+                    throw new Error(error.detail || 'Export failed');
+                }
+                
+                // Get filename from Content-Disposition header or use note name
+                let filename = (this.currentNoteName || 'note') + '.html';
+                const contentDisposition = response.headers.get('Content-Disposition');
+                if (contentDisposition) {
+                    const match = contentDisposition.match(/filename="([^"]+)"/);
+                    if (match) {
+                        filename = match[1];
+                    }
+                }
+                
+                // Download as blob
+                const blob = await response.blob();
+                const blobUrl = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = blobUrl;
+                a.download = filename;
+                document.body.appendChild(a);
+                a.click();
+                
+                // Cleanup
+                URL.revokeObjectURL(blobUrl);
+                document.body.removeChild(a);
+                
+            } catch (error) {
+                console.error('HTML export failed:', error);
+                this.toast(this.t('export.failed', { error: error.message }), { type: 'error' });
+            }
+        },
+        
+        // Open print preview in new window
+        printPreview() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.noteContent) {
+                this.toast(this.t('notes.no_content'), { type: 'info' });
+                return;
+            }
+            
+            // Build API URL with current theme and download=false for inline display
+            const currentTheme = this.currentTheme || 'light';
+            const encodedPath = this.currentNote.split('/').map(s => encodeURIComponent(s)).join('/');
+            const url = this.projectApiUrl(`/api/export/${encodedPath}?theme=${encodeURIComponent(currentTheme)}&download=false`);
+            
+            // Open in new window/tab
+            window.open(url, '_blank');
+        },
+        
+        // Copy current note link to clipboard
+        async copyNoteLink() {
+            if (!this.currentNote) return;
+            
+            // Build the full URL
+            const pathWithoutExtension = this.currentNote.replace('.md', '');
+            const encodedPath = pathWithoutExtension.split('/').map(segment => encodeURIComponent(segment)).join('/');
+            const url = `${window.location.origin}/${encodedPath}`;
+            
+            try {
+                await navigator.clipboard.writeText(url);
+            } catch (error) {
+                // Fallback for older browsers
+                const textArea = document.createElement('textarea');
+                textArea.value = url;
+                document.body.appendChild(textArea);
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+            }
+            
+            // Show brief "Copied!" feedback
+            this.linkCopied = true;
+            setTimeout(() => {
+                this.linkCopied = false;
+            }, 1500);
+        },
+        
+        // ============================================================================
+        // Share Functions
+        // ============================================================================
+        
+        // Load list of shared note paths (for visual indicators and Shared sidebar panel)
+        async loadSharedNotePaths({ projectId = this.storyProjectId, requestSeq = null } = {}) {
+            if (!this.storyProjectReady() || !projectId) {
+                this._sharedNotePaths = new Set();
+                this._sharedNotePathsList = [];
+                return false;
+            }
+            const effectiveRequestSeq = requestSeq === null
+                ? this._projectWorkspaceRequestSeq
+                : requestSeq;
+            try {
+                const response = await fetch(this.projectApiUrl('/api/shared-notes', projectId));
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                if (response.ok) {
+                    const data = await response.json();
+                    if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
+                    this._sharedNotePaths = new Set(data.paths || []);
+                    this._syncSharedNotePathsList();
+                    return true;
+                }
+                return false;
+            } catch (error) {
+                console.error('Failed to load shared note paths:', error);
+                this._sharedNotePaths = new Set();
+                this._sharedNotePathsList = [];
+                return false;
+            }
+        },
+
+        _syncSharedNotePathsList() {
+            this._sharedNotePathsList = [...this._sharedNotePaths].sort((a, b) =>
+                a.localeCompare(b, undefined, { sensitivity: 'base' })
+            );
+        },
+
+        /** Display rows for Shared notes panel: name + folder line (search-style) */
+        getSharedPanelItems() {
+            return this._sharedNotePathsList.map((path) => {
+                const noMd = path.replace(/\.md$/i, '');
+                const last = Math.max(noMd.lastIndexOf('/'), noMd.lastIndexOf('\\'));
+                const name = last < 0 ? noMd : noMd.slice(last + 1);
+                const folder = last < 0 ? '' : noMd.slice(0, last).replace(/\\/g, '/');
+                return { path, name, folder: folder || 'Root' };
+            });
+        },
+        
+        // Check if a note is currently shared (O(1) lookup)
+        isNoteShared(notePath) {
+            return this._sharedNotePaths.has(notePath);
+        },
+        
+        // ============================================
+        // Quick Switcher (Ctrl+Alt+P)
+        // ============================================
+        
+        openQuickSwitcher() {
+            this.showQuickSwitcher = true;
+            this.quickSwitcherQuery = '';
+            this.quickSwitcherIndex = 0;
+            // Populate initial results
+            this.quickSwitcherResults = (this.allNotes || []).slice(0, 10);
+            // Focus the input after the modal renders
+            this.$nextTick(() => {
+                const input = document.getElementById('quickSwitcherInput');
+                if (input) input.focus();
+            });
+        },
+        
+        closeQuickSwitcher() {
+            this.showQuickSwitcher = false;
+            this.quickSwitcherQuery = '';
+            this.quickSwitcherIndex = 0;
+        },
+        
+        // Filter notes for quick switcher based on query
+        filterQuickSwitcher(query) {
+            // Only include actual notes, not images
+            const notes = (this.notes || []).filter(n => n.type === 'note');
+            if (!query || !query.trim()) {
+                // Show recent notes when no query
+                return notes.slice(0, 10);
+            }
+            const q = query.toLowerCase();
+            return notes
+                .filter(n => 
+                    n.name.toLowerCase().includes(q) || 
+                    n.path.toLowerCase().includes(q)
+                )
+                .slice(0, 10);
+        },
+        
+        // Handle keyboard navigation in quick switcher
+        handleQuickSwitcherKeydown(e) {
+            const results = this.quickSwitcherResults;
+            
+            if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                this.quickSwitcherIndex = Math.min(this.quickSwitcherIndex + 1, results.length - 1);
+                this.scrollQuickSwitcherIntoView();
+            } else if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                this.quickSwitcherIndex = Math.max(this.quickSwitcherIndex - 1, 0);
+                this.scrollQuickSwitcherIntoView();
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                const note = results[this.quickSwitcherIndex];
+                if (note) {
+                    this.loadNote(note.path);
+                    this.closeQuickSwitcher();
+                }
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                this.closeQuickSwitcher();
+            }
+        },
+        
+        // Scroll selected item into view in quick switcher
+        scrollQuickSwitcherIntoView() {
+            this.$nextTick(() => {
+                const items = document.querySelectorAll('[data-quick-switcher-item]');
+                if (items[this.quickSwitcherIndex]) {
+                    items[this.quickSwitcherIndex].scrollIntoView({ block: 'nearest' });
+                }
+            });
+        },
+        
+        // Select note from quick switcher by click
+        selectQuickSwitcherNote(note) {
+            this.loadNote(note.path);
+            this.closeQuickSwitcher();
+        },
+        
+        // Close share modal and reset state after animation
+        closeShareModal() {
+            this.showShareModal = false;
+            clearTimeout(this._shareSlugCheckTid);
+            // Delay state reset until modal is fully hidden. Reopening cancels it,
+            // otherwise a pending reset lands on the freshly loaded dialog and blanks
+            // it while it is on screen.
+            clearTimeout(this._shareResetTid);
+            this._shareResetTid = setTimeout(() => {
+                this.showShareQR = false;
+                this.shareInfo = null;
+                this.shareLoading = false;
+                this.shareUseRandomLink = true;
+                this.shareSlug = '';
+                this.shareSlugState = '';
+            }, 200);
+        },
+        
+        // Generate QR code for share URL
+        generateQRCode(url) {
+            if (!url || typeof qrcode === 'undefined') return '';
+            try {
+                const qr = qrcode(0, 'M'); // 0 = auto version, M = medium error correction
+                qr.addData(url);
+                qr.make();
+                return qr.createDataURL(4); // 4 = module size in pixels
+            } catch (e) {
+                console.error('QR code generation failed:', e);
+                return '';
+            }
+        },
+        
+        /**
+         * Correct the scheme and host of a server-generated share URL.
+         *
+         * The backend builds share URLs from request.base_url, whose scheme comes from
+         * the connection it actually received. Behind a TLS-terminating reverse proxy
+         * that connection is plain http, so the link comes back as http:// even though
+         * the note is reachable only over https. The browser is authoritative for the
+         * scheme and host it is currently on, so adopt those two and keep the server's
+         * path, which may carry a deployment prefix the frontend cannot infer.
+         *
+         * When sharePublicOrigin is configured (LAN browse, public share host), prefer
+         * that origin instead so the dialog / QR / clipboard show the outbound URL.
+         */
+        _localizeShareUrl(info) {
+            if (!info || typeof info.url !== 'string' || !info.url) return info;
+            try {
+                const src = new URL(info.url, window.location.href);
+                const origin = this.sharePublicOrigin || window.location.origin;
+                // Take the origin wholesale rather than assigning protocol/host
+                // separately: the URL host setter leaves an existing port in place when
+                // the new value carries none, which would yield https://host:8000/...
+                info.url = new URL(
+                    src.pathname + src.search + src.hash,
+                    origin
+                ).toString();
+            } catch (e) {
+                // Keep the server's value rather than risk producing a broken link.
+                console.warn('Could not normalize share URL:', e);
+            }
+            return info;
+        },
+
+        /**
+         * Drop YAML frontmatter so a suggested link name comes from the prose.
+         */
+        _bodyWithoutFrontmatter(content) {
+            const text = typeof content === 'string' ? content : '';
+            const lines = text.split('\n');
+            if (lines[0]?.trim() !== '---') return text;
+            for (let i = 1; i < lines.length; i++) {
+                if (lines[i].trim() === '---') return lines.slice(i + 1).join('\n');
+            }
+            return text;
+        },
+
+        /**
+         * Spell text with the ASCII letters a share slug can hold: café -> cafe,
+         * straße -> strasse. Case is kept for callers that care about it, and
+         * characters with no Latin reading are left in place for them to deal with.
+         */
+        _toSlugAlphabet(text) {
+            return (text || '')
+                .replace(SLUG_TRANSLITERATION_RE, (ch) => {
+                    const mapped = SLUG_TRANSLITERATIONS[ch.toLowerCase()];
+                    if (!mapped) return ch;
+                    return ch === ch.toLowerCase() ? mapped : mapped[0].toUpperCase() + mapped.slice(1);
+                })
+                .normalize('NFKD')
+                .replace(/[\u0300-\u036f]/g, '');
+        },
+
+        /** Reduce text to the token alphabet the backend accepts. */
+        _slugify(text) {
+            return this._toSlugAlphabet(text)
+                .replace(/[^A-Za-z0-9]+/g, '-')
+                .replace(/^-+|-+$/g, '')
+                .slice(0, CONFIG.SHARE_SLUG_MAX_LENGTH)
+                .replace(/-+$/g, '')
+                .toLowerCase();
+        },
+
+        /**
+         * Propose a link name from the note's opening words, falling back to its
+         * filename when those are all markup or a script the URL alphabet can't hold.
+         */
+        _suggestShareSlug() {
+            const body = this._bodyWithoutFrontmatter(this.noteContent);
+            const openingWords = (text) => text
+                .replace(/^#{1,6}\s+/gm, '')
+                .replace(/[*_`~>\[\]()!|]/g, ' ')
+                .split(/\s+/)
+                .filter(Boolean)
+                .slice(0, CONFIG.SHARE_SLUG_WORDS)
+                .join(' ');
+            // The heading on its own reads best. Reaching into the rest of the body is
+            // for notes that open straight into prose, or whose title is a word or two.
+            const firstLine = body.split('\n').find(line => line.trim()) || '';
+            for (const candidate of [openingWords(firstLine), openingWords(body)]) {
+                const slug = this._slugify(candidate);
+                if (slug.length >= CONFIG.SHARE_SLUG_MIN_LENGTH) return slug;
+            }
+            const filename = (this.currentNote || '').split('/').pop().replace(/\.md$/, '');
+            return this._slugify(filename);
+        },
+
+        /**
+         * Keep field and state identical, dropping characters a URL can't carry.
+         * Accented letters are spelled out rather than deleted, so typing a name
+         * produces what the suggested one would have.
+         */
+        onShareSlugInput(event) {
+            const el = event?.target;
+            const cleaned = this._toSlugAlphabet(el ? el.value : this.shareSlug)
+                .replace(/\s+/g, '-')
+                .replace(/[^A-Za-z0-9_-]/g, '')
+                .slice(0, CONFIG.SHARE_SLUG_MAX_LENGTH);
+            this.shareSlug = cleaned;
+            // Alpine repaints only when the bound value changes, and a rejected
+            // keystroke leaves it unchanged, so put the field back by hand.
+            if (el && el.value !== cleaned) el.value = cleaned;
+            this._scheduleShareSlugCheck();
+        },
+
+        onShareRandomLinkToggle() {
+            if (this.shareUseRandomLink) {
+                this.shareSlugState = '';
+                return;
+            }
+            if (!this.shareSlug) this.shareSlug = this._suggestShareSlug();
+            this._scheduleShareSlugCheck();
+        },
+
+        _scheduleShareSlugCheck() {
+            clearTimeout(this._shareSlugCheckTid);
+            const slug = this.shareSlug;
+            if (!slug) {
+                this.shareSlugState = '';
+                return;
+            }
+            if (slug.length < CONFIG.SHARE_SLUG_MIN_LENGTH) {
+                this.shareSlugState = 'too_short';
+                return;
+            }
+            this.shareSlugState = '';
+            this._shareSlugCheckTid = setTimeout(
+                () => this._checkShareSlug(slug),
+                CONFIG.SHARE_SLUG_CHECK_DEBOUNCE
+            );
+        },
+
+        /**
+         * Ask whether a name is free. Advisory only - saving re-checks server-side,
+         * so a failed check leaves the field neutral instead of blocking the button.
+         */
+        async _checkShareSlug(slug) {
+            if (!this.storyProjectReady()) return;
+            try {
+                const params = new URLSearchParams({ slug });
+                if (this.currentNote) {
+                    params.set('note_path', this.currentNote.replace(/\.md$/, ''));
+                }
+                const response = await fetch(this.projectApiUrl(`/api/share-slug?${params.toString()}`));
+                if (!response.ok) return;
+                const data = await response.json();
+                if (slug !== this.shareSlug) return;   // A later keystroke owns the field
+                this.shareSlugState = data.available ? 'ok' : (data.reason || 'taken');
+            } catch (error) {
+                console.warn('Could not check share link name:', error);
+            }
+        },
+
+        /** Full URL for what is currently typed, built the way the server builds it. */
+        shareSlugPreviewUrl() {
+            if (!this.shareSlug) return '';
+            const origin = this.sharePublicOrigin || window.location.origin;
+            return `${origin}/share/${this.shareSlug}`;
+        },
+
+        _shareSlugMessageFor(state) {
+            if (!state) return '';
+            if (state === 'ok') return this.t('share.slug_available');
+            if (state === 'taken') return this.t('share.slug_taken');
+            if (state === 'too_short') {
+                return this.t('share.slug_too_short', { min: CONFIG.SHARE_SLUG_MIN_LENGTH });
+            }
+            if (state === 'too_long') {
+                return this.t('share.slug_too_long', { max: CONFIG.SHARE_SLUG_MAX_LENGTH });
+            }
+            return this.t('share.slug_invalid_chars');
+        },
+
+        shareSlugMessage() {
+            return this._shareSlugMessageFor(this.shareSlugState);
+        },
+
+        shareSlugOk() {
+            return this.shareSlugState === 'ok';
+        },
+
+        /** A generated link is always fine; a typed one has to pass validation. */
+        canSubmitShareLink() {
+            if (this.shareUseRandomLink && !this.shareInfo?.shared) return true;
+            return this.shareSlug.length >= CONFIG.SHARE_SLUG_MIN_LENGTH
+                && !['taken', 'too_short', 'too_long', 'invalid_chars'].includes(this.shareSlugState);
+        },
+
+        /** True when the field holds a name the note is not actually shared under. */
+        shareSlugChanged() {
+            return !!this.shareInfo?.shared && this.shareSlug !== (this.shareInfo.token || '');
+        },
+
+        _shareSlugReason(detail) {
+            return detail && typeof detail === 'object' && typeof detail.reason === 'string'
+                ? detail.reason
+                : '';
+        },
+
+        _shareErrorText(detail) {
+            const reason = this._shareSlugReason(detail);
+            if (reason) return this._shareSlugMessageFor(reason);
+            return typeof detail === 'string' && detail ? detail : 'Unknown error';
+        },
+
+        // Open share modal and fetch current share status
+        async openShareModal() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            clearTimeout(this._shareResetTid);
+            // Reset state BEFORE showing modal to prevent flicker
+            this.showShareQR = false;
+            this.shareInfo = null;
+            this.shareLoading = true;
+            this.showShareModal = true;
+            this.shareUseRandomLink = true;
+            this.shareSlug = '';
+            this.shareSlugState = '';
+            
+            try {
+                const notePath = this.currentNote.replace('.md', '');
+                const encodedPath = notePath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                const response = await fetch(this.projectApiUrl(`/api/share/${encodedPath}`));
+                
+                if (response.ok) {
+                    this.shareInfo = this._localizeShareUrl(await response.json());
+                } else {
+                    this.shareInfo = { shared: false };
+                }
+            } catch (error) {
+                console.error('Failed to get share status:', error);
+                this.shareInfo = { shared: false };
+            } finally {
+                // An existing link's own name is what the field starts from, so editing
+                // it is a rename rather than a fresh choice.
+                this.shareSlug = this.shareInfo?.shared ? (this.shareInfo.token || '') : '';
+                this.shareLoading = false;
+            }
+        },
+        
+        // Create a share link for the current note (with current theme)
+        async createShareLink() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            this.shareLoading = true;
+            
+            try {
+                const notePath = this.currentNote.replace('.md', '');
+                const encodedPath = notePath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                const body = { theme: this.currentTheme || 'light' };
+                if (!this.shareUseRandomLink && this.shareSlug) body.slug = this.shareSlug;
+                const response = await fetch(this.projectApiUrl(`/api/share/${encodedPath}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(body)
+                });
+                
+                if (response.ok) {
+                    this.shareInfo = this._localizeShareUrl(await response.json());
+                    this.shareInfo.shared = true;
+                    this.shareSlug = this.shareInfo.token || '';
+                    this.shareSlugState = '';
+                    // Update the shared paths set
+                    this._sharedNotePaths.add(this.currentNote);
+                    this._syncSharedNotePathsList();
+                } else {
+                    const error = await response.json();
+                    // A rejected name belongs on the field, not only in a toast that
+                    // disappears while the dialog is still open.
+                    const reason = this._shareSlugReason(error.detail);
+                    if (reason) this.shareSlugState = reason;
+                    this.toast(this.t('share.error_creating', { error: this._shareErrorText(error.detail) }), { type: 'error' });
+                }
+            } catch (error) {
+                console.error('Failed to create share link:', error);
+                this.toast(this.t('share.error_creating', { error: error.message }), { type: 'error' });
+            } finally {
+                this.shareLoading = false;
+            }
+        },
+        
+        /**
+         * Move the note to a new link name.
+         *
+         * A note has one share token, so this is a swap: the previous URL stops
+         * resolving the moment the new one starts.
+         */
+        async updateShareLinkSlug() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || !this.shareSlugChanged() || !this.canSubmitShareLink()) return;
+            
+            const ok = await this.confirmModalAsk({
+                message: this.t('share.confirm_slug_change'),
+                danger: true,
+                confirmLabel: this.t('share.update_link'),
+            });
+            if (!ok) return;
+            
+            this.shareLoading = true;
+            
+            try {
+                const notePath = this.currentNote.replace('.md', '');
+                const encodedPath = notePath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                const response = await fetch(this.projectApiUrl(`/api/share/${encodedPath}`), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        theme: this.shareInfo?.theme || this.currentTheme || 'light',
+                        slug: this.shareSlug
+                    })
+                });
+                
+                if (response.ok) {
+                    this.shareInfo = this._localizeShareUrl(await response.json());
+                    this.shareInfo.shared = true;
+                    this.shareSlug = this.shareInfo.token || '';
+                    this.shareSlugState = '';
+                    this.shareLinkCopied = false;
+                } else {
+                    const error = await response.json();
+                    const reason = this._shareSlugReason(error.detail);
+                    if (reason) this.shareSlugState = reason;
+                    this.toast(this.t('share.error_updating', { error: this._shareErrorText(error.detail) }), { type: 'error' });
+                }
+            } catch (error) {
+                console.error('Failed to update share link:', error);
+                this.toast(this.t('share.error_updating', { error: error.message }), { type: 'error' });
+            } finally {
+                this.shareLoading = false;
+            }
+        },
+        
+        // Copy share link to clipboard
+        async copyShareLink() {
+            if (!this.shareInfo?.url) return;
+            
+            try {
+                await navigator.clipboard.writeText(this.shareInfo.url);
+            } catch (error) {
+                // Fallback for older browsers
+                const textArea = document.createElement('textarea');
+                textArea.value = this.shareInfo.url;
+                document.body.appendChild(textArea);
+                textArea.select();
+                document.execCommand('copy');
+                document.body.removeChild(textArea);
+            }
+            
+            this.shareLinkCopied = true;
+            setTimeout(() => {
+                this.shareLinkCopied = false;
+            }, 2000);
+        },
+        
+        // Revoke share link
+        async revokeShareLink() {
+            if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
+            
+            const ok = await this.confirmModalAsk({
+                message: this.t('share.confirm_revoke'),
+                danger: false,
+                confirmLabel: this.t('common.yes'),
+            });
+            if (!ok) return;
+            
+            this.shareLoading = true;
+            
+            try {
+                const notePath = this.currentNote.replace('.md', '');
+                const encodedPath = notePath.split('/').map(segment => encodeURIComponent(segment)).join('/');
+                const response = await fetch(this.projectApiUrl(`/api/share/${encodedPath}`), {
+                    method: 'DELETE'
+                });
+                
+                if (response.ok) {
+                    // Update the shared paths set
+                    this._sharedNotePaths.delete(this.currentNote);
+                    this._syncSharedNotePathsList();
+                    // Nothing is left to do here, and dropping back to the "create a
+                    // link" step offers to undo what was just confirmed.
+                    this.closeShareModal();
+                } else {
+                    const error = await response.json();
+                    this.toast(this.t('share.error_revoking', { error: error.detail || 'Unknown error' }), { type: 'error' });
+                }
+            } catch (error) {
+                console.error('Failed to revoke share link:', error);
+                this.toast(this.t('share.error_revoking', { error: error.message }), { type: 'error' });
+            } finally {
+                this.shareLoading = false;
+            }
+        },
+        
+        // Toggle Zen Mode (full immersive writing experience)
+        async toggleZenMode() {
+            if (!this.zenMode) {
+                // Entering Zen Mode
+                this.previousViewMode = this.viewMode;
+                this.viewMode = 'edit';
+                this.mobileSidebarOpen = false;
+                this.zenMode = true;
+                
+                // Request fullscreen
+                try {
+                    const elem = document.documentElement;
+                    if (elem.requestFullscreen) {
+                        await elem.requestFullscreen();
+                    } else if (elem.webkitRequestFullscreen) {
+                        await elem.webkitRequestFullscreen();
+                    } else if (elem.msRequestFullscreen) {
+                        await elem.msRequestFullscreen();
+                    }
+                } catch (e) {
+                    // Fullscreen not supported or denied, continue anyway
+                    console.log('Fullscreen not available:', e);
+                }
+                
+                // Focus editor after transition
+                setTimeout(() => {
+                    const editor = document.getElementById('note-editor');
+                    if (editor) editor.focus();
+                }, 300);
+            } else {
+                // Exiting Zen Mode
+                this.zenMode = false;
+                this.viewMode = this.previousViewMode;
+                
+                // Exit fullscreen
+                try {
+                    if (document.exitFullscreen) {
+                        await document.exitFullscreen();
+                    } else if (document.webkitExitFullscreen) {
+                        await document.webkitExitFullscreen();
+                    } else if (document.msExitFullscreen) {
+                        await document.msExitFullscreen();
+                    }
+                } catch (e) {
+                    console.log('Exit fullscreen error:', e);
+                }
+            }
+        },
+        
+        // Homepage folder navigation methods
+        goToHomepageFolder(folderPath) {
+            this.showGraph = false; // Close graph when navigating
+            this.selectedHomepageFolder = folderPath || '';
+            
+            // Clear editor state to show landing page
+            this.currentNote = '';
+            this.currentNoteName = '';
+            this.noteContent = '';
+            this.closeMediaViewer();
+            this.outline = [];
+            this.backlinks = [];
+            document.title = this.appName;
+            
+            // Invalidate cache to force recalculation
+            this._homepageCache = {
+                folderPath: null,
+                notes: null,
+                folders: null,
+                breadcrumb: null
+            };
+            
+            window.history.pushState({ homepageFolder: folderPath || '' }, '', '/');
+        },
+        
+        // Navigate to homepage root and clear all editor state
+        goHome() {
+            this.showGraph = false; // Close graph when going home
+            this.selectedHomepageFolder = '';
+            this.currentNote = '';
+            this.currentNoteName = '';
+            this.noteContent = '';
+            this.closeMediaViewer();
+            this.outline = [];
+            this.backlinks = [];
+            this.mobileSidebarOpen = false;
+            document.title = this.appName;
+            
+            // Clear undo/redo history
+            this.undoHistory = [];
+            this.redoHistory = [];
+            this.hasPendingHistoryChanges = false;
+            
+            // Invalidate cache to force recalculation
+            this._homepageCache = {
+                folderPath: null,
+                notes: null,
+                folders: null,
+                breadcrumb: null
+            };
+            
+            window.history.pushState({ homepageFolder: '' }, '', '/');
+        },
+        
+        // Mobile files/home tab - context-aware behavior
+        mobileFilesTabClick() {
+            if (this.currentNote || this.currentMedia || this.showGraph) {
+                // Leaving content lands in the folder the item lives in, not the vault
+                // root: this tab is the only way out of a note on mobile, and dropping
+                // the user at the root loses their place. Root stays one tap away on
+                // the homepage breadcrumb.
+                const openPath = this.currentNote || this.currentMedia;
+                const parentFolder = openPath
+                    ? openPath.split('/').slice(0, -1).join('/')
+                    : this.selectedHomepageFolder;
+                this.goToHomepageFolder(parentFolder);
+                this.mobileSidebarOpen = false;
+            } else {
+                // On homepage → toggle files sidebar
+                this.activePanel = 'files';
+                this.mobileSidebarOpen = !this.mobileSidebarOpen;
+            }
+        },
+        
+        // ==================== GRAPH VIEW ====================
+        
+        // Initialize the graph visualization
+        async initGraph() {
+            if (!this.requireProjectForDocumentAction()) return;
+            // Check if vis is loaded
+            if (typeof vis === 'undefined') {
+                console.error('vis-network library not loaded');
+                return;
+            }
+            
+            this.graphLoaded = false;
+            
+            try {
+                // Fetch graph data from API
+                const response = await fetch(this.projectApiUrl('/api/graph'));
+                if (!response.ok) throw new Error('Failed to fetch graph data');
+                const data = await response.json();
+                this.graphData = data;
+                
+                // Get container
+                const container = document.getElementById('graph-overlay');
+                if (!container) return;
+                
+                // Get theme colors (force reflow to ensure CSS is applied)
+                document.body.offsetHeight; // Force reflow
+                const style = getComputedStyle(document.documentElement);
+                
+                // Helper to get CSS variable with fallback
+                const getCssVar = (name, fallback) => {
+                    const value = style.getPropertyValue(name).trim();
+                    return value || fallback;
+                };
+                
+                const accentPrimary = getCssVar('--accent-primary', '#7c3aed');
+                const accentSecondary = getCssVar('--accent-secondary', '#a78bfa');
+                const textPrimary = getCssVar('--text-primary', '#111827');
+                const textSecondary = getCssVar('--text-secondary', '#6b7280');
+                const bgPrimary = getCssVar('--bg-primary', '#ffffff');
+                const bgSecondary = getCssVar('--bg-secondary', '#f3f4f6');
+                const borderColor = getCssVar('--border-primary', '#e5e7eb');
+                
+                // Prepare nodes with styling - all nodes same base color
+                const nodes = new vis.DataSet(data.nodes.map(n => ({
+                    id: n.id,
+                    label: n.label,
+                    title: n.id, // Tooltip shows full path
+                    color: {
+                        background: accentPrimary,
+                        border: accentPrimary,
+                        highlight: {
+                            background: accentPrimary,
+                            border: textPrimary  // Darker border when selected
+                        },
+                        hover: {
+                            background: accentSecondary,
+                            border: accentPrimary
+                        }
+                    },
+                    font: {
+                        color: textPrimary,
+                        size: 12,
+                        face: 'system-ui, -apple-system, sans-serif'
+                    },
+                    borderWidth: this.currentNote === n.id ? 4 : 2,
+                    chosen: {
+                        node: (values) => {
+                            values.size = 22;
+                            values.borderWidth = 4;
+                            values.borderColor = textPrimary;
+                        }
+                    }
+                })));
+                
+                // Prepare edges with styling based on type
+                const edges = new vis.DataSet(data.edges.map((e, i) => ({
+                    id: i,
+                    from: e.source,
+                    to: e.target,
+                    color: {
+                        color: e.type === 'wikilink' ? accentPrimary : borderColor,
+                        highlight: accentPrimary,
+                        hover: accentSecondary,
+                        opacity: 0.8
+                    },
+                    width: e.type === 'wikilink' ? 2 : 1,
+                    smooth: {
+                        type: 'continuous',
+                        roundness: 0.5
+                    },
+                    chosen: {
+                        edge: (values) => {
+                            values.width = 3;
+                            values.color = accentPrimary;
+                        }
+                    }
+                })));
+                
+                // Network options
+                const options = {
+                    nodes: {
+                        shape: 'dot',
+                        size: 16,
+                        borderWidth: 2,
+                        shadow: {
+                            enabled: true,
+                            color: 'rgba(0,0,0,0.1)',
+                            size: 5,
+                            x: 2,
+                            y: 2
+                        }
+                    },
+                    edges: {
+                        arrows: {
+                            to: {
+                                enabled: true,
+                                scaleFactor: 0.5,
+                                type: 'arrow'
+                            }
+                        }
+                    },
+                    physics: {
+                        enabled: true,
+                        solver: 'forceAtlas2Based',
+                        forceAtlas2Based: {
+                            gravitationalConstant: -50,
+                            centralGravity: 0.01,
+                            springLength: 100,
+                            springConstant: 0.08,
+                            damping: 0.4,
+                            avoidOverlap: 0.5
+                        },
+                        stabilization: {
+                            enabled: true,
+                            iterations: 200,
+                            updateInterval: 25
+                        }
+                    },
+                    interaction: {
+                        hover: true,
+                        tooltipDelay: 200,
+                        navigationButtons: false,  // Using custom buttons instead
+                        keyboard: {
+                            enabled: true,
+                            bindToWindow: false
+                        },
+                        zoomView: true,
+                        dragView: true
+                    },
+                    layout: {
+                        improvedLayout: true,
+                        randomSeed: 42
+                    }
+                };
+                
+                // Destroy existing instance if any
+                if (this.graphInstance) {
+                    this.graphInstance.destroy();
+                    this.graphInstance = null;
+                }
+                
+                // Clear container to ensure clean state
+                const graphCanvas = container.querySelector('canvas');
+                if (graphCanvas) graphCanvas.remove();
+                const visElements = container.querySelectorAll('.vis-network, .vis-navigation');
+                visElements.forEach(el => el.remove());
+                
+                // Create the network
+                this.graphInstance = new vis.Network(container, { nodes, edges }, options);
+                
+                // Store reference for callbacks
+                const graphRef = this.graphInstance;
+                const currentNoteRef = this.currentNote;
+                
+                // Wait for stabilization
+                this.graphInstance.once('stabilizationIterationsDone', () => {
+                    graphRef.setOptions({ physics: { enabled: false } });
+                    this.graphLoaded = true;
+                    
+                    // Focus and select current note if one is loaded
+                    if (currentNoteRef) {
+                        setTimeout(() => {
+                            try {
+                                if (graphRef && this.showGraph) {
+                                    const nodeIds = graphRef.body.data.nodes.getIds();
+                                    if (nodeIds.includes(currentNoteRef)) {
+                                        // Focus on the node
+                                        graphRef.focus(currentNoteRef, {
+                                            scale: 1.2,
+                                            animation: {
+                                                duration: 500,
+                                                easingFunction: 'easeInOutQuad'
+                                            }
+                                        });
+                                        // Select the node to highlight it
+                                        graphRef.selectNodes([currentNoteRef]);
+                                    }
+                                }
+                            } catch (e) {
+                                // Ignore - graph may have been destroyed
+                            }
+                        }, 150);
+                    }
+                });
+                
+                // Click event - open note
+                this.graphInstance.on('click', (params) => {
+                    if (params.nodes.length > 0) {
+                        const noteId = params.nodes[0];
+                        this.loadNote(noteId);
+                        // Node is already selected by vis-network on click, no need to call selectNodes
+                    }
+                });
+                
+                // Double-click event - open note and close graph
+                this.graphInstance.on('doubleClick', (params) => {
+                    if (params.nodes.length > 0) {
+                        const noteId = params.nodes[0];
+                        // Close graph and load note
+                        this.showGraph = false;
+                        this.loadNote(noteId);
+                    }
+                });
+                
+                // Hover event - highlight connections
+                this.graphInstance.on('hoverNode', (params) => {
+                    const nodeId = params.node;
+                    const connectedNodes = this.graphInstance.getConnectedNodes(nodeId);
+                    const connectedEdges = this.graphInstance.getConnectedEdges(nodeId);
+                    
+                    // Dim all nodes except hovered and connected
+                    const allNodes = nodes.getIds();
+                    const updates = allNodes.map(id => ({
+                        id,
+                        opacity: (id === nodeId || connectedNodes.includes(id)) ? 1 : 0.2
+                    }));
+                    nodes.update(updates);
+                });
+                
+                this.graphInstance.on('blurNode', () => {
+                    // Reset all nodes to full opacity
+                    const allNodes = nodes.getIds();
+                    const updates = allNodes.map(id => ({ id, opacity: 1 }));
+                    nodes.update(updates);
+                });
+                
+                // Add legend to container
+                this.addGraphLegend(container, accentPrimary, borderColor, textSecondary);
+                
+            } catch (error) {
+                console.error('Failed to initialize graph:', error);
+                this.graphLoaded = true; // Stop loading indicator
+            }
+        },
+        
+        // Add legend to graph container
+        addGraphLegend(container, wikiColor, mdColor, textColor) {
+            // Remove existing legend if any
+            const existingLegend = container.querySelector('.graph-legend');
+            if (existingLegend) existingLegend.remove();
+            
+            const legend = document.createElement('div');
+            legend.className = 'graph-legend';
+            legend.innerHTML = `
+                <div class="graph-legend-item">
+                    <span class="graph-legend-dot" style="background: ${wikiColor};"></span>
+                    <span style="color: ${textColor};">Wikilinks</span>
+                </div>
+                <div class="graph-legend-item">
+                    <span class="graph-legend-dot" style="background: ${mdColor};"></span>
+                    <span style="color: ${textColor};">${this.t('graph.markdown_links')}</span>
+                </div>
+                <div style="margin-top: 8px; font-size: 10px; color: ${textColor}; opacity: 0.7;">
+                    ${this.t('graph.click_hint')}
+                </div>
+            `;
+            container.appendChild(legend);
+        },
+        
+        // Refresh graph when theme changes
+        refreshGraph() {
+            if (this.viewMode === 'graph' && this.graphInstance) {
+                this.initGraph();
+            }
         }
-        setStatus(out.demo ? "Inserted demo draft" : "Draft inserted; review before saving");
-      };
-      actions.appendChild(draftBtn);
     }
-    area.appendChild(div);
-  }
 }
 
-async function loadCards() {
-  if (!currentChapterId) { $("#cards-area").innerHTML = ""; return; }
-  const data = await api(`/api/cards?chapter=${encodeURIComponent(currentChapterId)}`);
-  renderCards(data.cards);
-}
-
-// ---------- 叙事导演 (V1.1) ----------
-
-const NARRATIVE_TASK_LABELS = {
-  directions: "剧情方向", outline: "章节大纲", draft: "正文草稿", audit: "连续性审计",
-};
-
-function narrativeStepAvailable(stepId) {
-  return stepId === "cards" ||
-    (stepId === "directions" && Boolean(narrativeState.cardSet)) ||
-    (stepId === "outline" && Boolean(narrativeState.decision)) ||
-    (stepId === "draft" && Boolean(narrativeState.outline)) ||
-    (stepId === "audit" && Boolean(narrativeState.draft));
-}
-
-function activeNarrativeJob() {
-  return Object.entries(narrativeState.jobs).find(([, job]) => job && !isNarrativeJobTerminal(job.status));
-}
-
-function narrativeActionDisabled() {
-  return Boolean(narrativeState.busyTask || activeNarrativeJob());
-}
-
-function showApplyMessage(message) {
-  narrativeApplyMessage = message || "";
-  const target = $("#narrative-apply-message");
-  if (!target) return;
-  target.textContent = narrativeApplyMessage;
-  target.classList.toggle("hidden", !narrativeApplyMessage);
-}
-
-function setNarrativeApplyBusy(busy) {
-  narrativeApplyBusy = Boolean(busy);
-  ["#editor", "#f-title", "#f-pov", "#f-status", "#c-objective", "#c-forbidden", "#btn-save", "#btn-new-chapter"].forEach((selector) => {
-    const control = $(selector);
-    if (control) control.disabled = narrativeApplyBusy;
-  });
-  document.querySelectorAll("#chapter-list li").forEach((item) => {
-    item.setAttribute("aria-disabled", String(narrativeApplyBusy));
-  });
-  $("#narrative-director")?.setAttribute("aria-busy", String(narrativeApplyBusy));
-}
-
-function renderNarrativeJobBanner() {
-  const active = activeNarrativeJob();
-  const job = active?.[1];
-  const terminal = Object.entries(narrativeState.jobs).find(([, item]) =>
-    item?.status === "failed" || item?.status === "outcome_unknown" || item?.status === "canceled");
-  const visible = job ? [active[0], job] : terminal || null;
-  if (!visible) return "";
-  const [key, current] = visible;
-  const message = current.error?.message || (current.status === "outcome_unknown"
-    ? "Provider 已接收请求，但结果无法确认；请先检查状态，再决定是否重新生成。"
-    : `任务 ${current.id}`);
-  const recovery = current.status === "outcome_unknown"
-    ? "结果未知不会自动重试，也不会写入正文。"
-    : narrativeState.recoveryNotice || "";
-  return `<div class="director-job director-job-${escapeHTML(current.status)}"><div><b>${escapeHTML(NARRATIVE_TASK_LABELS[key] || key)}</b><span>${escapeHTML(narrativeStatusLabel(current.error?.code || current.status))}</span></div><small>${escapeHTML(message)}</small>${recovery ? `<small class="director-job-recovery">${escapeHTML(recovery)}</small>` : ""}<div class="director-job-actions">${current.status === "queued" || current.status === "running" ? `<button class="ghost" data-director-cancel="${escapeHTML(key)}">取消</button>` : ""}${current.status === "failed" ? `<button class="ghost" data-director-retry="${escapeHTML(key)}">重试</button>` : ""}${current.status === "outcome_unknown" ? `<button class="ghost" data-director-refresh="${escapeHTML(key)}">重新检查</button>` : ""}</div></div>`;
-}
-
-function renderNarrativeDirector() {
-  const stepper = $("#narrative-stepper");
-  const content = $("#narrative-content");
-  if (!stepper || !content) return;
-  const derivedStep = deriveNarrativeStep(narrativeState);
-  const activeStep = narrativeStepAvailable(narrativeState.activeStep) ? narrativeState.activeStep : derivedStep;
-  narrativeState.activeStep = activeStep;
-  $("#narrative-status").textContent = narrativeStatusLabel(narrativeState.error?.code || narrativeState.status);
-  $("#narrative-status").className = `director-status${narrativeState.error ? " director-status-error" : ""}`;
-  stepper.innerHTML = NARRATIVE_STEPS.map((step, index) => {
-    const available = narrativeStepAvailable(step.id);
-    const complete = index < NARRATIVE_STEPS.findIndex((item) => item.id === derivedStep);
-    return `<button type="button" class="narrative-step${activeStep === step.id ? " active" : ""}${complete ? " complete" : ""}" data-director-step="${step.id}"${available ? "" : " disabled"} aria-current="${activeStep === step.id ? "step" : "false"}"><span>${complete ? "✓" : index + 1}</span><b>${escapeHTML(step.title)}</b></button>`;
-  }).join("");
-
-  let panel = "";
-  if (activeStep === "cards") panel = renderNarrativeCardsStep();
-  if (activeStep === "directions") panel = renderNarrativeDirectionsStep();
-  if (activeStep === "outline") panel = renderNarrativeOutlineStep();
-  if (activeStep === "draft") panel = renderNarrativeDraftStep();
-  if (activeStep === "audit") panel = renderNarrativeAuditStep();
-  content.innerHTML = renderNarrativeJobBanner() + (narrativeState.error ? `<div class="director-error">${escapeHTML(narrativeErrorMessage(narrativeState.error))}</div>` : "") + panel;
-  bindNarrativeDirectorControls();
-  renderWorkspaceDock();
-  if (isNarrowWorkspace()) requestAnimationFrame(() => { $("#layout").scrollLeft = 0; });
-}
-
-function renderNarrativeCardsStep() {
-  if (!narrativeState.cardSet) {
-    return `<div class="director-empty"><span class="director-mark">01</span><h3>先给本章一组限制</h3><p>五类卡牌只负责制造入口，不会替你写正文。抽完后，方向会绑定当前章节版本。</p><button id="btn-director-draw" type="button">抽卡</button></div>`;
-  }
-  const cards = narrativeState.cardSet.cards || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">卡牌已绑定</span><h3>本章的五个压力点</h3></div><span class="director-muted">已绑定当前章节</span></div><div class="director-cards">${cards.map((card) => `<article class="director-card${card.locked ? " locked" : ""}"><div class="director-card-top"><span class="director-card-type">${escapeHTML(NARRATIVE_CARD_LABELS[card.type] || card.type)}</span><button type="button" class="director-icon-button" data-director-lock-card="${escapeHTML(card.id)}" aria-label="${card.locked ? "解锁" : "锁定"} ${escapeHTML(card.title)}">${card.locked ? "已锁" : "锁定"}</button></div><h4>${escapeHTML(card.title)}</h4><p>${escapeHTML(card.instruction)}</p></article>`).join("")}</div><div class="director-step-actions"><button id="btn-director-generate-directions" type="button"${narrativeActionDisabled() ? " disabled" : ""}>生成剧情方向</button></div>`;
-}
-
-function renderNarrativeDirectionsStep() {
-  if (!narrativeState.directions.length) {
-    return `<div class="director-empty"><span class="director-mark">02</span><h3>让模型提出三条路</h3><p>每条方向都会标出推进、人物影响、风险和下一章钩子。你只选择，不接受默认答案。</p><button id="btn-director-generate-directions" type="button">生成剧情方向</button></div>`;
-  }
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">三路比较</span><h3>哪一种代价更值得写？</h3></div><span class="director-muted">${narrativeState.decision ? "已选择一条" : "尚未选择"}</span></div><div class="director-options">${narrativeState.directions.map((direction, index) => {
-    const selected = narrativeState.selectedDirectionId === direction.id;
-    const beats = Array.isArray(direction.beats) ? direction.beats : [];
-    return `<article class="director-option${selected ? " selected" : ""}"><div class="director-option-index">方向 ${index + 1}</div><div class="director-option-head"><h3>${escapeHTML(direction.title)}</h3><span>${selected ? "已采用" : ""}</span></div><p class="director-logline">${escapeHTML(direction.logline)}</p><div class="director-beats"><span>关键节拍</span>${beats.map((beat) => { const text = typeof beat === "object" ? beat.title || beat.text || "" : beat; const beatKey = `${direction.id}::${text}`; const locked = narrativeState.lockedBeats.some((item) => item.key === beatKey); return `<button type="button" class="director-beat${locked ? " locked" : ""}" data-director-lock-beat="${escapeHTML(beatKey)}" aria-pressed="${locked ? "true" : "false"}">${locked ? "◆" : "◇"} ${escapeHTML(text)}</button>`; }).join("")}</div><div class="director-option-meta"><div><span>人物影响</span>${escapeHTML((direction.character_impacts || []).join("；") || "暂未标注")}</div><div><span>风险</span>${escapeHTML((direction.risks || []).join("；") || "暂未标注")}</div><div><span>下一钩子</span>${escapeHTML(direction.next_hook || "暂未标注")}</div></div><button type="button" class="director-select-button" data-director-select="${escapeHTML(direction.id)}">${selected ? "已采用此方向" : "采用此方向"}</button></article>`;
-  }).join("")}</div>${narrativeState.decision ? `<div class="director-step-actions"><button id="btn-director-generate-outline" type="button">生成章节大纲</button></div>` : ""}`;
-}
-
-function renderNarrativeOutlineStep() {
-  if (!narrativeState.outline) {
-    const selected = narrativeState.directions.find((item) => item.id === narrativeState.selectedDirectionId);
-    return `<div class="director-empty"><span class="director-mark">03</span><h3>把方向压成一章</h3><p>${escapeHTML(selected?.title || "方向已选择")}：先确认场景顺序和结尾状态，再生成正文。</p><button id="btn-director-generate-outline" type="button">生成章节大纲</button></div>`;
-  }
-  const payload = narrativeState.outline.result || narrativeState.outline;
-  const beats = payload.beats || payload.scenes || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">大纲草稿 · 待确认</span><h3>这一章要改变什么？</h3></div><span class="director-muted">不会写入正文</span></div><ol class="director-outline">${beats.map((beat, index) => `<li><span>${String(index + 1).padStart(2, "0")}</span><div><b>${escapeHTML(typeof beat === "object" ? beat.title || beat.name || "未命名节拍" : beat)}</b>${typeof beat === "object" && (beat.purpose || beat.goal) ? `<small>${escapeHTML(beat.purpose || beat.goal)}</small>` : ""}</div></li>`).join("")}</ol><div class="director-exit-state"><span>结尾状态</span><p>${escapeHTML(payload.exit_state || payload.ending_state || "未标注")}</p></div><div class="director-step-actions"><button id="btn-director-generate-draft" type="button">生成正文草稿</button></div>`;
-}
-
-function renderNarrativeDraftStep() {
-  if (!narrativeState.draft) {
-    return `<div class="director-empty"><span class="director-mark">04</span><h3>先看一版正文</h3><p>正文会先以只读预览出现。你可以对照当前正文审阅，接受前不会改动编辑器或正典。</p><button id="btn-director-generate-draft" type="button">生成正文草稿</button></div>`;
-  }
-  const body = draftPreviewBody(narrativeState.draft.result || narrativeState.draft);
-  const currentBody = editorAdapter?.getText?.() || $("#editor")?.value || "";
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">正文草稿 · ${narrativeState.draft.status === "applied" ? "已接受" : "待审"}</span><h3>先读，再决定是否接受</h3></div><span class="director-muted">只读对照</span></div><div class="director-draft-compare" aria-label="当前正文与 AI 草稿对照"><section><h4>当前正文</h4><pre class="director-draft-preview director-current-preview" data-director-current-body>${escapeHTML(currentBody || "（当前正文为空）")}</pre></section><section><h4>AI 草稿</h4><pre class="director-draft-preview" data-director-draft-body>${escapeHTML(body)}</pre></section></div><div class="director-draft-note">这里是只读对照。接受后会替换本章正文并创建新的工作 revision；不会自动提交正典。</div><div class="director-step-actions"><button id="btn-director-generate-audit" class="ghost" type="button">运行连续性审计</button></div>`;
-}
-
-function narrativeProposalSummary(proposal) {
-  const payload = proposal?.payload || {};
-  return payload.title || payload.name || payload.reason || payload.message || "需要人工确认的提案";
-}
-
-function renderNarrativeAuditStep() {
-  if (!narrativeState.audit) {
-    return `<div class="director-empty"><span class="director-mark">05</span><h3>在接受前检查连续性</h3><p>审计只会生成发现和 pending 提案，不会自动改正典。确认后再把草稿应用到章节。</p><button id="btn-director-generate-audit" type="button">运行连续性审计</button></div>`;
-  }
-  const report = narrativeState.audit.report || narrativeState.audit;
-  const findings = report.findings || [];
-  const proposals = report.proposals || [];
-  return `<div class="director-step-intro"><div><span class="director-eyebrow">审计完成</span><h3>${findings.length ? `发现 ${findings.length} 项需要留意` : "没有发现明显问题"}</h3></div><span class="director-muted">提案 ${proposals.length} 条</span></div><div class="director-audit-list">${findings.map((finding) => `<article class="director-finding director-finding-${escapeHTML(finding.severity || "warning")}"><div><span>${escapeHTML(finding.severity || "warning")}</span><b>${escapeHTML(finding.rule_id || "连续性检查")}</b></div><p>${escapeHTML(finding.message || "未提供说明")}</p>${finding.source_refs?.length ? `<small>来源：${escapeHTML(finding.source_refs.join("、"))}</small>` : ""}</article>`).join("") || `<div class="director-note">当前没有需要处理的发现。</div>`}</div>${proposals.length ? `<div class="director-pending"><b>待确认提案</b><span>保留为 pending，提交正典前仍需你逐条决定。</span>${proposals.map((proposal) => `<div><span>${escapeHTML(proposal.proposal_type || "提案")}</span>${escapeHTML(narrativeProposalSummary(proposal))}</div>`).join("")}</div>` : ""}<div class="director-step-actions"><button id="btn-director-apply-draft" type="button"${narrativeState.draft?.status === "applied" || narrativeApplyBusy ? " disabled" : ""}>${narrativeState.draft?.status === "applied" ? "已接受到章节" : "接受草稿到章节"}</button><div id="narrative-apply-message" class="director-apply-message${narrativeApplyMessage ? "" : " hidden"}" role="status" aria-live="polite">${escapeHTML(narrativeApplyMessage)}</div><small>这会替换本章正文并创建新的工作 revision；正典仍需底部“提交正典”。</small></div>`;
-}
-
-function bindNarrativeDirectorControls() {
-  const busy = narrativeActionDisabled();
-  document.querySelectorAll("[data-director-step]").forEach((button) => {
-    button.onclick = () => { narrativeState.activeStep = button.dataset.directorStep; renderNarrativeDirector(); };
-  });
-  $("#btn-director-draw")?.addEventListener("click", () => drawNarrativeCards().catch(setNarrativeError));
-  $("#btn-director-generate-directions")?.addEventListener("click", () => generateNarrativeDirections().catch(setNarrativeError));
-  $("#btn-director-generate-outline")?.addEventListener("click", () => generateNarrativeOutline().catch(setNarrativeError));
-  $("#btn-director-generate-draft")?.addEventListener("click", () => generateNarrativeDraft().catch(setNarrativeError));
-  $("#btn-director-generate-audit")?.addEventListener("click", () => generateNarrativeAudit().catch(setNarrativeError));
-  $("#btn-director-apply-draft")?.addEventListener("click", () => applyNarrativeDraft().catch(setNarrativeError));
-  document.querySelectorAll("[data-director-lock-card]").forEach((button) => {
-    button.onclick = () => toggleNarrativeCard(button.dataset.directorLockCard).catch(setNarrativeError);
-  });
-  document.querySelectorAll("[data-director-lock-beat]").forEach((button) => {
-    button.onclick = () => toggleNarrativeBeat(button.dataset.directorLockBeat);
-  });
-  document.querySelectorAll("[data-director-select]").forEach((button) => {
-    button.onclick = () => selectNarrativeDirection(button.dataset.directorSelect).catch(setNarrativeError);
-  });
-  document.querySelectorAll("[data-director-cancel]").forEach((button) => {
-    button.onclick = () => cancelNarrativeTask(button.dataset.directorCancel).catch(setNarrativeError);
-  });
-  document.querySelectorAll("[data-director-retry]").forEach((button) => {
-    button.onclick = () => retryNarrativeTask(button.dataset.directorRetry).catch(setNarrativeError);
-  });
-  document.querySelectorAll("[data-director-refresh]").forEach((button) => {
-    button.onclick = () => refreshNarrativeTask(button.dataset.directorRefresh).catch(setNarrativeError);
-  });
-  document.querySelectorAll("#narrative-content button").forEach((button) => {
-    const recoveryAction = button.dataset.directorCancel || button.dataset.directorRetry || button.dataset.directorRefresh;
-    if (busy && !recoveryAction) button.disabled = true;
-  });
-}
-
-function moveNarrativeStepper(event) {
-  if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
-  const buttons = [...document.querySelectorAll("#narrative-stepper [data-director-step]:not(:disabled)")];
-  if (!buttons.length) return;
-  const current = document.activeElement;
-  const index = buttons.indexOf(current);
-  let nextIndex = index < 0 ? 0 : index;
-  if (event.key === "Home") nextIndex = 0;
-  else if (event.key === "End") nextIndex = buttons.length - 1;
-  else if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = (index + 1) % buttons.length;
-  else nextIndex = (index - 1 + buttons.length) % buttons.length;
-  event.preventDefault();
-  buttons[nextIndex].click();
-  document.querySelector(`#narrative-stepper [data-director-step="${buttons[nextIndex].dataset.directorStep}"]`)?.focus();
-}
-
-function setNarrativeError(error) {
-  narrativeState.error = error?.code ? error : Object.assign(error || new Error("叙事任务失败"), { code: "failed" });
-  narrativeState.status = narrativeState.error.code;
-  renderNarrativeDirector();
-  setStatus(`叙事导演：${narrativeErrorMessage(narrativeState.error)}`);
-}
-
-function resetNarrativeDirector(chapterId, revisionId) {
-  narrativeContextVersion += 1;
-  narrativeState = createNarrativeState(chapterId);
-  narrativeState.chapterRevisionId = revisionId;
-  renderNarrativeDirector();
-}
-
-function captureNarrativeContext() {
-  return {
-    version: narrativeContextVersion,
-    epoch: narrativeContextEpoch,
-    chapterId: narrativeState.chapterId,
-    sessionId: narrativeState.session?.id || null,
-  };
-}
-
-function narrativeOperationIsCurrent(context, { requireSession = false } = {}) {
-  if (!context || context.version !== narrativeContextVersion) return false;
-  if (context.chapterId !== narrativeState.chapterId || context.chapterId !== currentChapterId) return false;
-  return !requireSession || context.sessionId === (narrativeState.session?.id || null);
-}
-
-function narrativeJobOperationIsCurrent(context) {
-  return narrativeOperationIsCurrent(context, { requireSession: true });
-}
-
-async function restoreNarrativeDirector(chapter) {
-  resetNarrativeDirector(chapter.id, chapter.current_revision_id || chapter.revision);
-  const context = captureNarrativeContext();
-  let sessionId = null;
-  try { sessionId = globalThis.sessionStorage?.getItem(narrativeStorageKey(chapter.id)); } catch (_) { /* ignore */ }
-  if (!sessionId) return;
-  try {
-    const session = await host.getNarrativeSession(sessionId);
-    if (!narrativeOperationIsCurrent(context)) return;
-    if (!session || session.chapter_id !== chapter.id || session.chapter_revision_id !== (chapter.current_revision_id || chapter.revision)) {
-      forgetNarrativeSession(chapter.id);
-      return;
-    }
-    const cardSet = await host.getCardSet(session.card_set_id);
-    if (!narrativeOperationIsCurrent(context)) return;
-    if (!cardSet) {
-      narrativeState.error = Object.assign(new Error("卡牌上下文暂时无法恢复"), { code: "recovery_unavailable" });
-      narrativeState.status = "recovery_unavailable";
-      narrativeState.recoveryNotice = "卡牌上下文暂时无法恢复，已保留本地任务记录。";
-      renderNarrativeDirector();
-      return;
-    }
-    const outline = [...(session.drafts || [])].reverse().find((item) => item.kind === "outline");
-    const draft = [...(session.drafts || [])].reverse().find((item) => item.kind === "draft");
-    narrativeState = { ...createNarrativeState(chapter.id), chapterRevisionId: session.chapter_revision_id, cardSet, session, directions: session.directions || [], selectedDirectionId: session.decision?.selected_ids?.[0] || null, lockedBeats: session.decision?.locked_beats || [], decision: session.decision || null, outline: outline || null, draft: draft || null, status: session.status || "ready", activeStep: deriveNarrativeStep({ cardSet, decision: session.decision, outline, draft }) };
-    const restoredJobs = await restoreNarrativeJobs(chapter.id, session.id);
-    if (!narrativeOperationIsCurrent(context)) return;
-    narrativeState.jobs = restoredJobs;
-    renderNarrativeDirector();
-    const active = activeNarrativeJob();
-    if (active) {
-      narrativeState.recoveryNotice = "正在恢复任务状态…";
-      renderNarrativeDirector();
-      resumeNarrativeJob(active[0], active[1], captureNarrativeContext()).catch(setNarrativeError);
-    }
-  } catch (error) {
-    if (!narrativeOperationIsCurrent(context)) return;
-    if (error?.code === "not_found") {
-      forgetNarrativeSession(chapter.id);
-      return;
-    }
-    narrativeState.error = Object.assign(error || new Error("恢复叙事会话失败"), { code: "recovery_unavailable" });
-    narrativeState.status = "recovery_unavailable";
-    narrativeState.recoveryNotice = "暂时无法连接到本地服务，已保留会话和任务记录；稍后重新打开章节即可恢复。";
-    renderNarrativeDirector();
-    setStatus("叙事会话暂时无法恢复，记录已保留");
-  }
-}
-
-async function drawNarrativeCards() {
-  if (!currentChapterId) { setStatus("请先打开一个章节"); return; }
-  if (narrativeActionDisabled()) { setStatus("已有叙事任务在运行，请先等待或取消"); return false; }
-  const requestedChapterId = currentChapterId;
-  let operationVersion = narrativeContextVersion;
-  narrativeState.busyTask = "cards";
-  renderNarrativeDirector();
-  try {
-    if (editorIsDirty()) await saveChapter();
-    if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
-    const chapter = await api(`/api/chapter?id=${encodeURIComponent(requestedChapterId)}`);
-    if (currentChapterId !== requestedChapterId || narrativeContextVersion !== operationVersion) return false;
-    resetNarrativeDirector(chapter.id, chapter.current_revision_id || chapter.revision);
-    operationVersion = narrativeContextVersion;
-    narrativeState.busyTask = "cards";
-    const context = captureNarrativeContext();
-    setStatus("正在为本章抽卡…");
-    const cardSet = await host.createCardSet({ chapter_id: chapter.id, expected_revision_id: chapter.current_revision_id || chapter.revision, count: 5, ...(DEMO ? { seed: 7 } : {}) });
-    if (!narrativeOperationIsCurrent(context)) return false;
-    const session = await host.createNarrativeSession({ chapter_id: chapter.id, card_set_id: cardSet.id });
-    if (!narrativeOperationIsCurrent(context)) return false;
-    narrativeState.cardSet = cardSet;
-    narrativeState.session = session;
-    narrativeState.chapterRevisionId = session.chapter_revision_id || chapter.current_revision_id || chapter.revision;
-    narrativeState.status = "ready";
-    rememberNarrativeSession(session);
-    renderNarrativeDirector();
-    setStatus("抽卡完成：可以生成三条剧情方向");
-    return true;
-  } catch (error) {
-    if (currentChapterId === requestedChapterId && narrativeContextVersion === operationVersion) throw error;
-    return false;
-  } finally {
-    if (narrativeContextVersion === operationVersion && narrativeState.busyTask === "cards") {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-function narrativeJobsStorageKey(chapterId) {
-  return `storyos:narrative-jobs:${chapterId}`;
-}
-
-function serializeNarrativeJob(job, sessionId = null, contextVersion = null, contextEpoch = null) {
-  return {
-    id: job.id,
-    status: job.status,
-    task: job.task,
-    attempt: job.attempt,
-    error: job.error || null,
-    session_id: sessionId,
-    context_version: contextVersion,
-    context_epoch: contextEpoch,
-  };
-}
-
-function storedNarrativeJobRecords(value) {
-  if (Array.isArray(value)) return value.filter((item) => item && typeof item === "object");
-  return value && typeof value === "object" ? [value] : [];
-}
-
-function readStoredNarrativeJobs(chapterId) {
-  try {
-    const saved = JSON.parse(globalThis.sessionStorage?.getItem(narrativeJobsStorageKey(chapterId)) || "null");
-    return saved && typeof saved === "object" ? saved : {};
-  } catch (_) {
-    return {};
-  }
-}
-
-function writeStoredNarrativeJob(snapshot, taskKey, job, sessionId, contextVersion = null, contextEpoch = null) {
-  const next = serializeNarrativeJob(job, sessionId, contextVersion, contextEpoch);
-  const records = storedNarrativeJobRecords(snapshot[taskKey]);
-  const normalizedSessionId = sessionId || null;
-  const existingIndex = records.findIndex((item) => (item.session_id || null) === normalizedSessionId || item.id === job.id);
-  const existing = existingIndex >= 0 ? records[existingIndex] : null;
-  if (existing && normalizedSessionId && existing.session_id === normalizedSessionId
-      && existing.context_epoch === contextEpoch
-      && Number.isFinite(existing.context_version) && Number.isFinite(contextVersion)
-      && existing.context_version > contextVersion) return;
-  if (existingIndex >= 0) records[existingIndex] = next;
-  else records.push(next);
-  snapshot[taskKey] = records.length === 1 ? records[0] : records;
-}
-
-function persistDetachedNarrativeJob(context, taskKey, job) {
-  if (!context?.chapterId || !job?.id) return;
-  try {
-    const snapshot = readStoredNarrativeJobs(context.chapterId);
-    writeStoredNarrativeJob(snapshot, taskKey, job, context.sessionId, context.version, context.epoch);
-    globalThis.sessionStorage?.setItem(narrativeJobsStorageKey(context.chapterId), JSON.stringify(snapshot));
-  } catch (_) {
-    // Job recovery is an enhancement; private browsing may disable storage.
-  }
-}
-
-function persistNarrativeJobs() {
-  if (!narrativeState.chapterId) return;
-  try {
-    const snapshot = readStoredNarrativeJobs(narrativeState.chapterId);
-    const sessionId = narrativeState.session?.id || null;
-    Object.entries(narrativeState.jobs).forEach(([key, job]) => {
-      if (job?.id) writeStoredNarrativeJob(snapshot, key, job, sessionId, narrativeContextVersion, narrativeContextEpoch);
-    });
-    globalThis.sessionStorage?.setItem(narrativeJobsStorageKey(narrativeState.chapterId), JSON.stringify(snapshot));
-  } catch (_) {
-    // Job recovery is an enhancement; private browsing may disable storage.
-  }
-}
-
-async function restoreNarrativeJobs(chapterId, sessionId = null) {
-  if (!sessionId) return {};
-  const saved = readStoredNarrativeJobs(chapterId);
-  const entries = await Promise.all(Object.entries(saved).map(async ([key, item]) => {
-    const candidates = storedNarrativeJobRecords(item).filter((candidate) => candidate.id && (!candidate.session_id || candidate.session_id === sessionId));
-    if (!candidates.length) return null;
-    const bound = candidates.filter((candidate) => candidate.session_id === sessionId).reverse();
-    const legacy = candidates.filter((candidate) => !candidate.session_id).reverse();
-    for (const candidate of [...bound, ...legacy]) {
-      try {
-        const job = await host.getNarrativeJob(candidate.id);
-        if (narrativeJobMatchesSession(job, sessionId)) return [key, job];
-      } catch (_) {
-        // Try the next candidate; an explicitly bound fallback may still be recoverable below.
-      }
-    }
-    const fallback = bound[0];
-    if (!fallback) return null;
-    const recovered = { ...fallback };
-    if (!recovered.error && (recovered.status === "queued" || recovered.status === "running")) {
-      recovered.error = { code: "recovery_unavailable", message: "暂时无法读取任务状态。" };
-    }
-    return [key, recovered];
-  }));
-  return Object.fromEntries(entries.filter(Boolean));
-}
-
-function narrativeJobSessionId(job) {
-  return job?.input?.generation_id || job?.generation_id || null;
-}
-
-function narrativeJobMatchesSession(job, sessionId) {
-  return Boolean(job && sessionId && narrativeJobSessionId(job) === sessionId);
-}
-
-function narrativeJobRecoveryError() {
-  return Object.assign(new Error("任务不属于当前叙事会话，已拒绝结果应用。"), { code: "recovery_unavailable" });
-}
-
-function applyNarrativeJobResult(taskKey, completed) {
-  if (taskKey === "directions") {
-    narrativeState.directions = narrativeArtifact(completed, "directions") || [];
-    narrativeState.activeStep = "directions";
-  } else if (taskKey === "outline") {
-    narrativeState.outline = narrativeArtifact(completed, "draft");
-    narrativeState.activeStep = "outline";
-  } else if (taskKey === "draft") {
-    narrativeState.draft = narrativeArtifact(completed, "draft");
-    narrativeState.activeStep = "draft";
-  } else if (taskKey === "audit") {
-    narrativeState.audit = narrativeArtifact(completed, "audit");
-    narrativeState.activeStep = "audit";
-  }
-}
-
-async function runNarrativeJob(taskKey, job, context = captureNarrativeContext()) {
-  if (!narrativeJobOperationIsCurrent(context)) return false;
-  if (!narrativeJobMatchesSession(job, context.sessionId)) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(narrativeJobRecoveryError());
-    return false;
-  }
-  narrativeState.jobs[taskKey] = job;
-  narrativeState.status = job.status;
-  narrativeState.error = null;
-  persistNarrativeJobs();
-  renderNarrativeDirector();
-  let current = job;
-  try {
-    for (let attempt = 0; !isNarrativeJobTerminal(current?.status) && attempt < 90; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, DEMO ? 0 : 350));
-      if (!narrativeJobOperationIsCurrent(context)) return false;
-      current = await host.getNarrativeJob(current.id);
-      if (!current) throw Object.assign(new Error("任务记录不存在"), { code: "not_found" });
-      if (!narrativeJobMatchesSession(current, context.sessionId)) throw narrativeJobRecoveryError();
-      if (!narrativeJobOperationIsCurrent(context)) return false;
-      narrativeState.jobs[taskKey] = current;
-      narrativeState.status = current.status;
-      persistNarrativeJobs();
-      renderNarrativeDirector();
-    }
-    if (!isNarrativeJobTerminal(current?.status)) throw Object.assign(new Error("任务等待超时"), { code: "provider_timeout" });
-    if (current.status !== "succeeded") {
-      if (!narrativeJobOperationIsCurrent(context)) return false;
-      const error = Object.assign(new Error(current.error?.message || narrativeStatusLabel(current.error?.code || current.status)), { code: current.error?.code || current.status });
-      setNarrativeError(error);
-      return false;
-    }
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    applyNarrativeJobResult(taskKey, current);
-    narrativeState.status = "ready";
-    narrativeState.error = null;
-    narrativeState.recoveryNotice = null;
-    persistNarrativeJobs();
-    renderNarrativeDirector();
-    return true;
-  } catch (error) {
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    setNarrativeError(error);
-    return false;
-  }
-}
-
-async function startNarrativeJob(taskKey, createJob) {
-  if (!canStartNarrativeTask(narrativeState)) {
-    setStatus("已有叙事任务在运行，请先等待或取消");
-    return false;
-  }
-  narrativeState.busyTask = taskKey;
-  narrativeState.recoveryNotice = null;
-  const context = captureNarrativeContext();
-  renderNarrativeDirector();
-  try {
-    const job = await createJob();
-    if (!narrativeJobOperationIsCurrent(context)) {
-      persistDetachedNarrativeJob(context, taskKey, job);
-      return false;
-    }
-    return await runNarrativeJob(taskKey, job, context);
-  } catch (error) {
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    setNarrativeError(error);
-    return false;
-  } finally {
-    if (narrativeJobOperationIsCurrent(context)) {
-      if (narrativeState.busyTask === taskKey) narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-async function resumeNarrativeJob(taskKey, job, context = captureNarrativeContext()) {
-  if (narrativeState.busyTask) return false;
-  if (!narrativeJobOperationIsCurrent(context)) return false;
-  narrativeState.busyTask = taskKey;
-  narrativeState.recoveryNotice = "刷新后已恢复追踪，任务仍由后台运行。";
-  renderNarrativeDirector();
-  try {
-    return await runNarrativeJob(taskKey, job, context);
-  } finally {
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-async function generateNarrativeDirections() {
-  if (!narrativeState.session) return drawNarrativeCards();
-  narrativeState.activeStep = "directions";
-  return startNarrativeJob("directions", () => host.generateDirections(narrativeState.session.id, { input_fingerprint: narrativeState.session.input_fingerprint, option_count: 3 }));
-}
-
-async function selectNarrativeDirection(directionId) {
-  if (!narrativeState.session) return;
-  if (!canStartNarrativeTask(narrativeState)) {
-    setStatus("叙事任务运行中，请先等待或取消");
-    return;
-  }
-  const context = captureNarrativeContext();
-  const sessionId = narrativeState.session.id;
-  narrativeState.busyTask = "direction-choice";
-  renderNarrativeDirector();
-  try {
-    const decision = await host.chooseDirection(narrativeState.session.id, { selected_ids: [directionId], locked_beats: narrativeState.lockedBeats, merged_payload: null });
-    if (!narrativeOperationIsCurrent(context) || narrativeState.session?.id !== sessionId) return false;
-    narrativeState = invalidateNarrativeDownstream(narrativeState, "directions");
-    narrativeState.selectedDirectionId = directionId;
-    narrativeState.decision = decision;
-    narrativeState.activeStep = "outline";
-    narrativeState.status = "ready";
-    persistNarrativeJobs();
-    renderNarrativeDirector();
-    setStatus("方向已采用，仍可锁定节拍后生成大纲");
-    return true;
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
-    return false;
-  } finally {
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "direction-choice") {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-function toggleNarrativeBeat(key) {
-  if (!canStartNarrativeTask(narrativeState)) {
-    setStatus("叙事任务运行中，请先等待或取消");
-    return;
-  }
-  const index = narrativeState.lockedBeats.findIndex((item) => item.key === key);
-  if (index >= 0) narrativeState.lockedBeats.splice(index, 1);
-  else narrativeState.lockedBeats.push({ key, direction_id: key.split("::")[0], beat: key.split("::").slice(1).join("::") });
-  narrativeState = invalidateNarrativeDownstream(narrativeState, "directions");
-  narrativeState.activeStep = "directions";
-  persistNarrativeJobs();
-  renderNarrativeDirector();
-}
-
-async function toggleNarrativeCard(cardId) {
-  if (!narrativeState.cardSet) return;
-  if (!canStartNarrativeTask(narrativeState)) {
-    setStatus("叙事任务运行中，请先等待或取消");
-    return;
-  }
-  const context = captureNarrativeContext();
-  narrativeState.busyTask = "cards";
-  renderNarrativeDirector();
-  const card = narrativeState.cardSet.cards.find((item) => item.id === cardId);
-  let cardSet;
-  try {
-    cardSet = await host.setCardLock(narrativeState.cardSet.id, cardId, !card?.locked);
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) {
-      setNarrativeError(error);
-      if (narrativeState.busyTask === "cards") narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-    return false;
-  }
-  if (!narrativeJobOperationIsCurrent(context) || narrativeState.cardSet?.id !== cardSet.id) return false;
-  narrativeState.cardSet = cardSet;
-  narrativeState = invalidateNarrativeDownstream(narrativeState, "cards");
-  persistNarrativeJobs();
-  renderNarrativeDirector();
-  if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "cards") {
-    narrativeState.busyTask = null;
-    renderNarrativeDirector();
-  }
-}
-
-async function generateNarrativeOutline() {
-  if (!narrativeState.session || !narrativeState.decision) return;
-  narrativeState.activeStep = "outline";
-  return startNarrativeJob("outline", () => host.generateOutline(narrativeState.session.id, { decision_id: narrativeState.decision.id, input_fingerprint: narrativeState.session.input_fingerprint }));
-}
-
-async function generateNarrativeDraft() {
-  if (!narrativeState.session || !narrativeState.outline) return;
-  narrativeState.activeStep = "draft";
-  return startNarrativeJob("draft", () => host.generateDraft(narrativeState.session.id, { draft_run_id: narrativeState.outline.id, input_fingerprint: narrativeState.session.input_fingerprint }));
-}
-
-async function generateNarrativeAudit() {
-  if (!narrativeState.session || !narrativeState.draft) return;
-  narrativeState.activeStep = "audit";
-  return startNarrativeJob("audit", () => host.generateAudit(narrativeState.session.id, { draft_run_id: narrativeState.draft.id, input_fingerprint: narrativeState.session.input_fingerprint }));
-}
-
-async function applyNarrativeDraft() {
-  if (!narrativeState.draft || !narrativeState.session) return;
-  const editorState = editorSession.getState();
-  if (editorState.dirty || editorState.saving) {
-    showApplyMessage("正文仍有未保存修改，请先保存；保存后可能需要重新生成草稿。");
-    return false;
-  }
-  if (narrativeState.session.chapter_revision_id && currentChapterRevisionId
-      && narrativeState.session.chapter_revision_id !== currentChapterRevisionId) {
-    showApplyMessage("正文已改变，请基于当前正文重新生成草稿。");
-    return false;
-  }
-  if (narrativeState.draft.status === "applied") {
-    showApplyMessage("这份草稿已经接受到章节，不能重复接受。");
-    return false;
-  }
-  if (!canStartNarrativeTask(narrativeState)) {
-    setStatus("叙事任务运行中，请先等待或取消");
-    return false;
-  }
-  const context = captureNarrativeContext();
-  showApplyMessage("");
-  setNarrativeApplyBusy(true);
-  narrativeState.busyTask = "apply";
-  renderNarrativeDirector();
-  try {
-    const result = await host.applyNarrativeDraft(narrativeState.draft.id, { expected_revision_id: narrativeState.session.chapter_revision_id, idempotency_key: `lite-narrative-apply-${narrativeState.draft.id}` });
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    narrativeState.draft.status = "applied";
-    narrativeState.chapterRevisionId = result.revision.id;
-    currentChapterRevisionId = result.revision.id;
-    narrativeState.session.status = "stale";
-    const appliedSnapshot = { ...chapterSnapshot(), body: result.revision.body };
-    const appliedRefId = documentRefIdForChapter(currentChapterId);
-    if (editorDocumentStore.has(appliedRefId)) {
-      const previousState = editorDocumentStore.get(appliedRefId);
-      editorDocumentStore.replace(appliedRefId, appliedSnapshot, {
-        sourceRevision: result.revision.id,
-        viewState: previousState.viewState,
-      });
-    } else {
-      editorDocumentStore.open({
-        documentRefId: appliedRefId,
-        chapterId: currentChapterId,
-        snapshot: appliedSnapshot,
-        sourceRevision: result.revision.id,
-      });
-    }
-    editorAdapter?.setDocument(appliedSnapshot, editorDocumentStore.get(appliedRefId).viewState);
-    editorSession.replaceContext(currentChapterId, appliedSnapshot);
-    syncWorkspaceDocumentState(appliedRefId);
-    forgetNarrativeSession(narrativeState.chapterId);
-    narrativeState.activeStep = "audit";
-    narrativeState.status = "ready";
-    showApplyMessage("草稿已接受到章节；正文仍需你继续编辑，正典尚未提交。");
-    renderNarrativeDirector();
-    await refreshState();
-    setStatus("草稿已写入新的工作 revision；请在底部提交正典");
-    return true;
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
-    return false;
-  } finally {
-    setNarrativeApplyBusy(false);
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === "apply") {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-async function cancelNarrativeTask(taskKey) {
-  const job = narrativeState.jobs[taskKey];
-  if (!job || narrativeState.busyTask) return false;
-  const context = captureNarrativeContext();
-  narrativeState.busyTask = taskKey;
-  renderNarrativeDirector();
-  try {
-    const canceled = await host.cancelNarrativeJob(job.id);
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    narrativeState.jobs[taskKey] = canceled;
-    narrativeState.status = canceled.status;
-    narrativeState.recoveryNotice = null;
-    narrativeState.error = null;
-    persistNarrativeJobs();
-    setStatus("叙事任务已取消，可以重新生成");
-    return true;
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
-    return false;
-  } finally {
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-async function refreshNarrativeTask(taskKey) {
-  const job = narrativeState.jobs[taskKey];
-  if (!job || narrativeState.busyTask) return false;
-  const context = captureNarrativeContext();
-  narrativeState.busyTask = taskKey;
-  renderNarrativeDirector();
-  try {
-    const current = await host.getNarrativeJob(job.id);
-    if (!current) throw Object.assign(new Error("任务记录不存在"), { code: "not_found" });
-    if (!narrativeJobOperationIsCurrent(context)) return false;
-    narrativeState.jobs[taskKey] = current;
-    narrativeState.status = current.status;
-    narrativeState.error = null;
-    if (current.status === "succeeded") {
-      applyNarrativeJobResult(taskKey, current);
-      narrativeState.status = "ready";
-      narrativeState.recoveryNotice = null;
-      setStatus("任务已完成，结果已恢复");
-    } else {
-      narrativeState.recoveryNotice = current.status === "outcome_unknown"
-        ? "结果仍无法确认，请检查 Provider 后再决定下一步。"
-        : "状态已刷新。";
-      setStatus(`叙事任务状态：${narrativeStatusLabel(current.error?.code || current.status)}`);
-    }
-    persistNarrativeJobs();
-    return true;
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
-    return false;
-  } finally {
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-async function retryNarrativeTask(taskKey) {
-  const job = narrativeState.jobs[taskKey];
-  if (!job || !canStartNarrativeTask(narrativeState)) return;
-  const context = captureNarrativeContext();
-  narrativeState.busyTask = taskKey;
-  narrativeState.recoveryNotice = null;
-  renderNarrativeDirector();
-  try {
-    const retried = await host.retryNarrativeJob(job.id, `lite-narrative-retry-${job.id}-${Date.now()}`);
-    let hydrated = retried;
-    if (!narrativeJobMatchesSession(hydrated, context.sessionId)) {
-      try {
-        hydrated = await host.getNarrativeJob(retried?.id);
-      } catch (error) {
-        if (!narrativeJobOperationIsCurrent(context)) {
-          persistDetachedNarrativeJob(context, taskKey, retried);
-          return false;
-        }
-        throw Object.assign(error || narrativeJobRecoveryError(), { code: "recovery_unavailable" });
-      }
-    }
-    if (!narrativeJobOperationIsCurrent(context)) {
-      persistDetachedNarrativeJob(context, taskKey, hydrated || retried);
-      return false;
-    }
-    if (!narrativeJobMatchesSession(hydrated, context.sessionId)) throw narrativeJobRecoveryError();
-    return await runNarrativeJob(taskKey, hydrated, context);
-  } catch (error) {
-    if (narrativeJobOperationIsCurrent(context)) setNarrativeError(error);
-    return false;
-  } finally {
-    if (narrativeJobOperationIsCurrent(context) && narrativeState.busyTask === taskKey) {
-      narrativeState.busyTask = null;
-      renderNarrativeDirector();
-    }
-  }
-}
-
-// ---------- 审查 (Slice 4) ----------
-
-const DISMISS_LABELS = { once: "本次忽略", chapter: "本章忽略", intent: "作者有意", whitelist: "加入白名单" };
-
-async function runAudit() {
-  if (!currentChapterId) return;
-  setStatus("Running version-bound review...");
-  const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
-  const proposalResult = await api("/api/proposals");
-  const revisionId = chapter.current_revision_id || chapter.revision;
-  const pending = (proposalResult.proposals || []).filter((proposal) => proposal.status === "pending" && (!proposal.input_revision || proposal.input_revision === revisionId));
-  const hadChoices = document.querySelectorAll("#audit-proposals input[data-proposal-id]").length > 0;
-  renderAuditProposals(pending);
-  if (pending.length && !hadChoices) {
-    setStatus("已加载待确认提案，请先选择要审阅的项目，再次运行审查。");
-    return;
-  }
-  const selectedProposalIds = [...document.querySelectorAll("#audit-proposals input[data-proposal-id]:checked")].map((input) => input.dataset.proposalId);
-  const report = await post("/api/audit", {
-    chapter_id: currentChapterId,
-    chapter_revision_id: revisionId,
-    selected_proposal_ids: selectedProposalIds,
-    run_rules: true,
-  });
-  currentAudit = { ...report, revisionId, selectedProposalIds };
-  renderFindings(report);
-  if (report.pending) {
-    setStatus("服务器规则尚未完成，当前报告不能提交正典。");
-    return;
-  }
-  setStatus(`Review complete: ${report.findings.length} findings; ${selectedProposalIds.length} proposals selected` +
-    (report.suppressed ? `, ${report.suppressed} waived` : "") +
-    (report.demo ? " (demo mode)" : ""));
-}
-
-const NARRATIVE_CARD_LABELS = {
-  event: "事件", conflict: "冲突", revelation: "揭示", cost: "代价", image: "意象",
-};
-
-function narrativeStorageKey(chapterId) {
-  return `storyos:narrative-session:${chapterId}`;
-}
-
-function rememberNarrativeSession(session) {
-  try {
-    if (session?.chapter_id && session?.id) globalThis.sessionStorage?.setItem(narrativeStorageKey(session.chapter_id), session.id);
-  } catch (_) {
-    // Session recovery is an enhancement; private browsing may disable storage.
-  }
-}
-
-function forgetNarrativeSession(chapterId) {
-  try {
-    globalThis.sessionStorage?.removeItem(narrativeStorageKey(chapterId));
-    globalThis.sessionStorage?.removeItem(narrativeJobsStorageKey(chapterId));
-  } catch (_) { /* ignore */ }
-}
-
-function narrativeArtifact(job, key) {
-  return job?.result?.artifact?.[key] ?? job?.result?.[key] ?? null;
-}
-
-function narrativeErrorMessage(error) {
-  const messages = {
-    provider_unavailable: "模型尚未配置。可以在设置里配置，也可以继续查看已有草稿。",
-    provider_timeout: "模型响应超时。可以重试，或先回到正文继续写。",
-    invalid_model_output: "模型返回的结果无法通过结构校验，正文没有被改动。",
-    provider_error: "模型服务返回错误，正文没有被改动。",
-    generation_stale: "章节已经发生变化，这个叙事会话需要重新开始。",
-    revision_conflict: "章节版本已经变化，草稿没有被应用。请刷新正文后重新开始叙事流程。",
-    not_found: "任务记录不存在，无法恢复这次生成。",
-    canceled: "叙事任务已取消，正文没有被改动。",
-    recovery_unavailable: "暂时无法恢复叙事会话，已保留本地任务记录。",
-    outcome_unknown: "模型调用结果未知，请人工确认后再决定是否重试。",
-  };
-  return messages[error?.code] || error?.message || "叙事任务没有完成。";
-}
-function renderFindings(report) {
-  const ul = $("#findings");
-  ul.innerHTML = "";
-  for (const f of (report.findings || [])) {
-    const li = document.createElement("li");
-    li.className = `finding sev-${f.severity}`;
-    li.innerHTML =
-      `<div class="f-head"><span class="sev">${escapeHTML(f.severity)}</span>${escapeHTML(f.message)}</div>` +
-      (f.source_span ? `<div class="f-span">${escapeHTML(f.source_span)}</div>` : "") +
-      (f.suggestion ? `<div class="f-sug">建议: ${escapeHTML(f.suggestion)}</div>` : "") +
-      `<div class="f-actions"></div>`;
-    const actions = li.querySelector(".f-actions");
-    for (const [scope, label] of Object.entries(DISMISS_LABELS)) {
-      const btn = document.createElement("button");
-      btn.textContent = label;
-      btn.onclick = async () => {
-        const reason = prompt("填写本次豁免理由", "作者确认并接受该问题");
-        if (!reason?.trim()) return;
-        if (f.id) await post("/api/audit/dismiss", { finding_id: f.id, scope: scope === "project" ? "project" : "chapter", reason });
-        else await post("/api/audit/dismiss", { rule_key: f.rule_key, scope, chapter_id: currentChapterId, reason });
-        li.remove();
-        setStatus(`已豁免: ${label}`);
-      };
-      actions.appendChild(btn);
-    }
-    ul.appendChild(li);
-  }
-  if (!(report.findings || []).length) {
-    const empty = document.createElement("li");
-    empty.className = "dim";
-    empty.textContent = report.pending ? "尚未完成服务器规则审查，不能判定为无问题" : "规则已执行，未发现阻断问题";
-    ul.appendChild(empty);
-  }
-  renderWorkspaceDock();
-}
-
-function renderAuditProposals(proposals) {
-  const box = $("#audit-proposals");
-  const previousSelection = new Set([...box.querySelectorAll("input[data-proposal-id]:checked")].map((input) => input.dataset.proposalId));
-  box.textContent = "";
-  if (!proposals.length) {
-    const empty = document.createElement("span");
-    empty.className = "dim";
-    empty.textContent = "当前章节没有可供审阅的 pending 提案。";
-    box.appendChild(empty);
-    return;
-  }
-  for (const proposal of proposals) {
-    const label = document.createElement("label");
-    label.className = "audit-proposal-option";
-    const input = document.createElement("input");
-    input.type = "checkbox";
-    input.dataset.proposalId = proposal.id;
-    input.checked = currentAudit?.selectedProposalIds?.includes(proposal.id) || previousSelection.has(proposal.id);
-    input.onchange = () => {
-      currentAudit = null;
-      setStatus("提案选择已变化，请重新运行服务器审查。");
-    };
-    const payload = proposal.payload || {};
-    const title = proposal.proposal_type === "relation"
-      ? `${payload.from || payload.from_entity_id || "?"} → ${payload.to || payload.to_entity_id || "?"} · ${payload.type || "关系"}`
-      : `${payload.subject || "?"} · ${payload.predicate || "?"} = ${payload.object || "?"}`;
-    label.append(input, document.createTextNode(title));
-    box.appendChild(label);
-  }
-}
-
-async function loadAuditProposals(revisionId) {
-  const result = await api("/api/proposals");
-  const pending = (result.proposals || []).filter((proposal) => proposal.status === "pending" && (!proposal.input_revision || proposal.input_revision === revisionId));
-  renderAuditProposals(pending);
-}
-
-// ---------- 提交 / 回滚 / 导出 (Slice 5) ----------
-
-async function commitCanon() {
-  if (!currentChapterId) return;
-  await saveChapter();
-  const chapter = await api(`/api/chapter?id=${encodeURIComponent(currentChapterId)}`);
-  const state = await api("/api/state");
-  const revisionId = chapter.current_revision_id || chapter.revision;
-  if (!currentAudit || currentAudit.revisionId !== revisionId || currentAudit.pending) {
-    throw jsonError("audit_required", "请先运行完成服务器规则审查，再提交正典。");
-  }
-  const m = await post("/api/commit", {
-    chapter_id: currentChapterId,
-    chapter_revision_id: revisionId,
-    audit_id: currentAudit.id,
-    selected_proposal_ids: currentAudit.selectedProposalIds || [],
-    expected_workspace_revision: state.project.workspace_revision,
-    idempotency_key: `lite-commit-${currentChapterId}-${revisionId}`,
-  });
-  setStatus(`Committed ${m.id}: ${m.files ?? Object.keys(m.file_hashes || {}).length} files; ` +
-    `${m.promoted_facts || 0} facts promoted`);
-}
-async function rollbackCanon() {
-  const data = await api("/api/snapshots");
-  if (!data.snapshots.length) { setStatus("No snapshots yet"); return; }
-  const menu = data.snapshots.map((s) => `${s.id} (chapter ${s.chapter_id || "-"})`).join("\n");
-  const pick = prompt(`Enter a snapshot id to restore:\n${menu}`, data.snapshots.at(-1).id);
-  if (!pick) return;
-  const state = await api("/api/state");
-  const snapshotId = pick.trim();
-  const preview = await api(`/api/snapshot-diff?id=${encodeURIComponent(snapshotId)}`);
-  const previewText = [
-    `恢复范围：${preview.restore_scope === "full" ? "完整故事状态" : "仅章节正文（旧版本）"}`,
-    `章节变化：${(preview.chapters || []).length}`,
-    `正典/提案变化：${(preview.state_changes || []).map((item) => `${item.kind} ${item.current_count}→${item.target_count}`).join("、") || "无"}`,
-  ].join("\n");
-  if (!confirm(`${previewText}\n\n确认创建新的恢复节点？`)) return;
-  const out = await post("/api/rollback", {
-    snapshot_id: snapshotId,
-    expected_workspace_revision: state.project.workspace_revision,
-    idempotency_key: `lite-restore-${snapshotId}-${state.project.workspace_revision}`,
-  });
-  setStatus(`Restored ${out.rolled_back_to}; ${out.snapshots_kept} snapshot retained`);
-  currentChapterId = null;
-  await refreshState();
-}
-async function exportProject() {
-  const out = await post("/api/export", {});
-  if (out.artifact_id && typeof host.downloadArtifact === "function") {
-    const destination = await host.downloadArtifact(out.artifact_id);
-    setStatus(`${TAURI ? "已保存" : "已下载"} ${out.files} 个文件 → ${destination}`);
-    return;
-  }
-  setStatus(out.path?.startsWith("演示模式") ? out.path : `已生成 ${out.files} 个导出文件`);
-}
-
-async function backupProject() {
-  const out = await post("/api/backup", {});
-  if (out.artifact_id && typeof host.downloadArtifact === "function") {
-    const destination = await host.downloadArtifact(out.artifact_id);
-    setStatus(`${TAURI ? "已保存" : "已下载"} 备份 → ${destination}`);
-    return;
-  }
-  setStatus("已生成备份");
-}
-
-async function restoreBackupProject() {
-  const out = await post("/api/backup", {});
-  if (!out.artifact_id) throw jsonError("backup_missing", "备份没有返回文件标识。");
-  const targetName = prompt("输入恢复副本目录名（仅允许单层目录名）", `restored-${Date.now()}`);
-  if (!targetName) return;
-  const restored = await post("/api/backup/restore", { artifact_id: out.artifact_id, target_name: targetName.trim() });
-  setStatus(`已恢复副本 ${restored.target_name}，${restored.recovery_jobs || 0} 个任务等待人工确认`);
-}
-
-mountWorkspaceDocuments();
-restoreWorkspaceUiState();
-workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
-applyWorkspaceUiState();
-restoreInspectorSectionState();
-applyInspectorSectionState();
-bindInspectorSectionControls();
-$("#workspace-scrim").onclick = () => {
-  workspaceReturnFocus = workspaceUiState.leftOpen ? $("#btn-toggle-left") : $("#btn-toggle-right");
-  updateWorkspaceUiState({ ...workspaceUiState, leftOpen: false, rightOpen: false, narrowSurface: null, focusMode: false });
-  setStatus("已关闭侧栏");
-};
-$("#btn-toggle-left").onclick = () => {
-  if (isNarrowWorkspace() && !workspaceUiState.leftOpen) workspaceReturnFocus = $("#btn-toggle-left");
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "left", { narrow: isNarrowWorkspace() }));
-  setStatus(workspaceUiState.leftOpen ? "已显示故事导航" : "已隐藏故事导航");
-};
-$("#btn-toggle-right").onclick = () => {
-  if (isNarrowWorkspace() && !workspaceUiState.rightOpen) workspaceReturnFocus = $("#btn-toggle-right");
-  updateWorkspaceUiState(toggleWorkspaceSurface(workspaceUiState, "right", { narrow: isNarrowWorkspace() }));
-  setStatus(workspaceUiState.rightOpen ? "已显示上下文检查器" : "已隐藏上下文检查器");
-};
-$("#btn-focus-mode").onclick = () => {
-  updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, !workspaceUiState.focusMode));
-  setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
-};
-$("#btn-editor-focus").onclick = () => {
-  updateWorkspaceUiState(setWorkspaceFocusMode(workspaceUiState, !workspaceUiState.focusMode));
-  setStatus(workspaceUiState.focusMode ? "已进入专注模式" : "已退出专注模式");
-};
-window.addEventListener("resize", () => {
-  workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
-  applyWorkspaceUiState();
-  persistWorkspaceUiState();
+// Alpine evaluates the body expression after this external script loads. Keep
+// the factory explicit on window so cache/runtime wrappers cannot hide it from
+// Alpine's expression scope.
+window.noteApp = noteApp;
+document.addEventListener('alpine:init', () => {
+    Alpine.data('noteApp', () => noteApp());
 });
-const workspaceMedia = globalThis.matchMedia?.("(max-width: 820px)");
-workspaceMedia?.addEventListener?.("change", () => {
-  workspaceUiState = normalizeWorkspaceUiState(workspaceUiState, { narrow: isNarrowWorkspace() });
-  applyWorkspaceUiState();
-  persistWorkspaceUiState();
-});
-
-bindDirectorWorkspace();
-window.addEventListener("storyos:director-close", () => {
-  if (currentDocumentView === "director") setDocumentView("chapter");
-});
-$("#btn-open-director").onclick = () => openDirectorDocument($("#btn-open-director"));
-$("#btn-cards").textContent = "抽卡";
-$("#btn-cards").onclick = () => drawNarrativeCards().catch(setNarrativeError);
-$("#btn-audit").onclick = () => runAudit().catch((e) => setStatus("审查失败: " + e.message));
-$("#btn-commit").onclick = () => commitCanon().catch((e) => setStatus("提交失败: " + e.message));
-$("#btn-rollback").onclick = () => rollbackCanon().catch((e) => setStatus("回滚失败: " + e.message));
-$("#btn-backup").onclick = () => backupProject().catch((e) => setStatus("备份失败: " + e.message));
-$("#btn-restore-backup").onclick = () => restoreBackupProject().catch((e) => setStatus("恢复失败: " + e.message));
-$("#btn-export").onclick = () => exportProject().catch((e) => setStatus("导出失败: " + e.message));
-
-async function desktopBoot() {
-  if (!TAURI) return true;
-  const current = await desktopInvoke("engine_status");
-  if (current.running) return true;
-  const started = await desktopInvoke("choose_and_start_engine");
-  if (!started) {
-    setStatus("未选择项目");
-    return false;
-  }
-  return true;
-}
-
-desktopBoot().then((ready) => {
-  if (!ready) return null;
-  return refreshState();
-}).then(() => {
-  if (!setupActive && currentChapterId) return refreshGraph();
-  return null;
-}).catch((e) => setStatus("加载失败: " + e.message));
