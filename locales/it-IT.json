@@ -5,7 +5,7 @@
     "flag": "🇮🇹"
   },
   "app": {
-    "tagline": "La tua base di conoscenza personale"
+    "tagline": "Uno spazio di scrittura locale per storie lunghe"
   },
   "common": {
     "save": "Salva",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Accesso",
-    "tagline": "La tua base di conoscenza personale",
+    "tagline": "Uno spazio di scrittura locale per storie lunghe",
     "password_placeholder": "Inserisci la tua password",
     "unlock_button": "🔓 Sblocca",
-    "footer": "🔒 Sicuro e ospitato localmente",
+    "footer": "🔒 Funziona nel tuo ambiente",
     "error_incorrect_password": "Password errata. Riprova."
   },
   "drawing": {

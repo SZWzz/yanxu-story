@@ -10,11 +10,11 @@ from typing import Any
 # Tool definitions following MCP schema specification
 TOOLS: list[dict[str, Any]] = [
     # =========================================================================
-    # Search & Discovery
+    # Document Search & Discovery
     # =========================================================================
     {
         "name": "search_notes",
-        "description": "Search through all notes using full-text search. Returns matching notes with snippets showing where the match was found. Use this to find notes by content, keywords, or phrases.",
+        "description": "Search workspace documents using full-text search. Returns matching documents with snippets showing where the match was found. Use this to find story material, project documents, or phrases.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -36,17 +36,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "list_notes",
-        "description": "List all notes in the knowledge base with their metadata (title, path, last modified date, size). Use this to get an overview of available notes or find notes by browsing.",
+        "description": "List workspace documents with their metadata (title, path, last modified date, size). Use this to get an overview of the StoryIDE writing workspace or browse its documents.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of notes to return. Useful for large vaults. If not specified, returns all notes."
+                    "description": "Maximum number of documents to return. Useful for large workspaces. If not specified, returns all documents."
                 },
                 "offset": {
                     "type": "integer",
-                    "description": "Number of notes to skip. Use with limit for pagination."
+                    "description": "Number of documents to skip. Use with limit for pagination."
                 }
             },
             "required": []
@@ -54,13 +54,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_note",
-        "description": "Read the full content of a specific note by its path. Returns the complete markdown content along with metadata. Use this after finding a note via search or list to read its contents.",
+        "description": "Read the full content of a specific document by its path. Returns the complete markdown content along with metadata. Use this after finding a document via search or list.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the note (e.g., 'folder/note.md' or 'note.md')"
+                    "description": "Path to the document (e.g., 'chapters/opening.md' or 'ideas.md')"
                 }
             },
             "required": ["path"]
@@ -72,7 +72,7 @@ TOOLS: list[dict[str, Any]] = [
     # =========================================================================
     {
         "name": "list_tags",
-        "description": "List all tags used across notes with the count of notes for each tag. Use this to understand how notes are organized and find topics.",
+        "description": "List all tags used across workspace documents with the count of documents for each tag. Use this to organize story material and find topics.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -81,7 +81,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_notes_by_tag",
-        "description": "Get all notes that have a specific tag. Use this to find related notes on a topic.",
+        "description": "Get all documents that have a specific tag. Use this to find related story material or project documents.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -91,11 +91,11 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of notes to return. Useful for large vaults. If not specified, returns all matches."
+                    "description": "Maximum number of documents to return. Useful for large workspaces. If not specified, returns all matches."
                 },
                 "offset": {
                     "type": "integer",
-                    "description": "Number of notes to skip. Use with limit for pagination."
+                    "description": "Number of documents to skip. Use with limit for pagination."
                 }
             },
             "required": ["tag"]
@@ -103,11 +103,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     
     # =========================================================================
-    # Knowledge Graph
+    # Document Relationships
     # =========================================================================
     {
         "name": "get_graph",
-        "description": "Get the knowledge graph showing relationships between notes. Returns nodes (notes) and edges (links between them). Use this to understand how notes connect to each other.",
+        "description": "Get the StoryIDE document graph showing relationships between workspace documents. Returns nodes and edges for links between them.",
         "inputSchema": {
             "type": "object",
             "properties": {},
@@ -116,13 +116,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_backlinks",
-        "description": "Get all notes that link TO a specific note (backlinks/reverse links). Use this to discover what other notes reference the current note, helping understand its importance and connections in the knowledge base.",
+        "description": "Get all workspace documents that link to a specific document (backlinks/reverse links). Use this to discover references and document relationships in the StoryIDE workspace.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the note to find backlinks for (e.g., 'folder/note.md' or 'note.md')"
+                    "description": "Path to the document to find backlinks for (e.g., 'chapters/opening.md' or 'ideas.md')"
                 }
             },
             "required": ["path"]
@@ -130,21 +130,21 @@ TOOLS: list[dict[str, Any]] = [
     },
     
     # =========================================================================
-    # Note Management (Write Operations)
+    # Document Management (Write Operations)
     # =========================================================================
     {
         "name": "create_note",
-        "description": "Create a new note or update an existing one. The note will be saved as a markdown file. Use this to save new information or update existing notes.",
+        "description": "Create a new document or update an existing one. The document is saved as a Markdown file in the StoryIDE workspace.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path for the note (e.g., 'folder/new-note.md'). Include .md extension."
+                    "description": "Path for the document (e.g., 'chapters/opening.md'). Include the .md extension."
                 },
                 "content": {
                     "type": "string",
-                    "description": "Markdown content for the note"
+                    "description": "Markdown content for the document"
                 }
             },
             "required": ["path", "content"]
@@ -152,13 +152,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "delete_note",
-        "description": "Delete a note permanently. Use with caution - this cannot be undone.",
+        "description": "Delete a document permanently. Use with caution - this cannot be undone.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the note to delete"
+                    "description": "Path to the document to delete"
                 }
             },
             "required": ["path"]
@@ -166,7 +166,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "create_folder",
-        "description": "Create a new folder for organizing notes.",
+        "description": "Create a new folder for organizing project documents.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -180,17 +180,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "append_to_note",
-        "description": "Append content to an existing note without overwriting. Perfect for journals, logs, meeting notes, or collecting ideas incrementally.",
+        "description": "Append content to an existing document without overwriting. Useful for drafts, logs, research, or collecting ideas incrementally.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the existing note"
+                    "description": "Path to the existing document"
                 },
                 "content": {
                     "type": "string",
-                    "description": "Content to append to the note"
+                    "description": "Content to append to the document"
                 },
                 "add_timestamp": {
                     "type": "boolean",
@@ -202,17 +202,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "move_note",
-        "description": "Move or rename a note to a different path. Use this to reorganize notes or rename them.",
+        "description": "Move or rename a document to a different path. Use this to reorganize project material.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "old_path": {
                     "type": "string",
-                    "description": "Current path of the note"
+                    "description": "Current path of the document"
                 },
                 "new_path": {
                     "type": "string",
-                    "description": "New path for the note (can be in a different folder)"
+                    "description": "New path for the document (can be in a different folder)"
                 }
             },
             "required": ["old_path", "new_path"]
@@ -220,17 +220,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "get_recent_notes",
-        "description": "Get recently modified notes. Useful for finding what you were working on recently.",
+        "description": "Get recently modified documents. Useful for finding the story material you were working on recently.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "days": {
                     "type": "integer",
-                    "description": "Get notes modified in the last N days (default: 7)"
+                    "description": "Get documents modified in the last N days (default: 7)"
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Maximum number of notes to return (default: 10)"
+                    "description": "Maximum number of documents to return (default: 10)"
                 }
             },
             "required": []
@@ -239,7 +239,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "create_note_from_template",
         "description": (
-            "Create a new note from a template. Built-in placeholders like "
+            "Create a new document from a template. Built-in placeholders like "
             "{{title}}, {{date}}, {{datetime}}, {{folder}}, {{date:FMT}} are "
             "substituted automatically (FMT is a Python strftime string). "
             "Use update_note afterwards if you need to inject custom content."
@@ -249,11 +249,11 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "template_name": {
                     "type": "string",
-                    "description": "Name of the template to use (e.g., 'meeting-notes', 'daily-journal')"
+                    "description": "Name of the template to use (e.g., 'chapter-draft', 'daily-log')"
                 },
                 "note_path": {
                     "type": "string",
-                    "description": "Path for the new note (e.g., 'meetings/2024-03-13.md')"
+                    "description": "Path for the new document (e.g., 'chapters/2024-03-13.md')"
                 }
             },
             "required": ["template_name", "note_path"]
@@ -265,7 +265,7 @@ TOOLS: list[dict[str, Any]] = [
     # =========================================================================
     {
         "name": "list_templates",
-        "description": "List available note templates. Templates provide pre-formatted structures for common note types.",
+        "description": "List available document templates. Templates provide pre-formatted structures for common writing tasks.",
         "inputSchema": {
             "type": "object",
             "properties": {},

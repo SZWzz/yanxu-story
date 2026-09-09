@@ -5,7 +5,7 @@
     "flag": "🇩🇪"
   },
   "app": {
-    "tagline": "Deine selbstgehostete Wissensdatenbank"
+    "tagline": "Lokaler Schreibarbeitsplatz für lange Geschichten"
   },
   "common": {
     "save": "Speichern",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Anmelden",
-    "tagline": "Deine selbstgehostete Wissensdatenbank",
+    "tagline": "Lokaler Schreibarbeitsplatz für lange Geschichten",
     "password_placeholder": "Passwort eingeben",
     "unlock_button": "🔓 Entsperren",
-    "footer": "🔒 Sicher & Selbstgehostet",
+    "footer": "🔒 Läuft in deiner Umgebung",
     "error_incorrect_password": "Falsches Passwort. Bitte versuche es erneut."
   },
   "drawing": {

@@ -81,12 +81,19 @@ def _json_value(value: Any, default: Any) -> Any:
 class StoryStateStore:
     """SQLite store scoped to one vault root and one project id."""
 
-    def __init__(self, vault_root: str | Path, project_id: str = "default") -> None:
+    def __init__(
+        self,
+        vault_root: str | Path,
+        project_id: str = "default",
+        *,
+        default_project_id: str = "default",
+    ) -> None:
         self.vault_root = Path(vault_root).expanduser().resolve()
         self.state_dir = self.vault_root / ".storyide"
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "story.sqlite3"
         self.project_id = self._validate_project_id(project_id)
+        self.default_project_id = self._validate_project_id(default_project_id)
         self._initialize()
 
     def _connect(self) -> sqlite3.Connection:
@@ -109,6 +116,7 @@ class StoryStateStore:
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
+                    is_implicit INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -279,6 +287,40 @@ class StoryStateStore:
             # Keep the local-first store upgradeable while it is still young.
             # SQLite's CREATE TABLE IF NOT EXISTS does not add columns to a
             # database created by an earlier development build.
+            project_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(projects)")
+            }
+            if "is_implicit" not in project_columns:
+                connection.execute(
+                    "ALTER TABLE projects ADD COLUMN is_implicit INTEGER NOT NULL DEFAULT 0"
+                )
+            # A legacy default row was created for API compatibility before the
+            # project catalog became an explicit author boundary. Mark it once,
+            # preserving all of its story data for the later claim flow.
+            migration_marker = "legacy_default_project_marked"
+            marker = connection.execute(
+                "SELECT 1 FROM schema_meta WHERE key = ?", (migration_marker,)
+            ).fetchone()
+            if marker is None:
+                connection.execute(
+                    """
+                    UPDATE projects
+                    SET is_implicit = 1
+                    WHERE id = ?
+                      AND name = 'Untitled Story'
+                      AND trim(description) = ''
+                      AND is_implicit = 0
+                    """,
+                    (self.default_project_id,),
+                )
+                connection.execute(
+                    """
+                    INSERT INTO schema_meta (key, value)
+                    VALUES (?, '1')
+                    ON CONFLICT(key) DO NOTHING
+                    """,
+                    (migration_marker,),
+                )
             relationship_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(relationships)")
             }
@@ -357,8 +399,8 @@ class StoryStateStore:
         with self._connect() as connection:
             connection.execute(
                 """
-                INSERT INTO projects (id, name, created_at, updated_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO projects (id, name, is_implicit, created_at, updated_at)
+                VALUES (?, ?, 1, ?, ?)
                 ON CONFLICT(id) DO NOTHING
                 """,
                 (self.project_id, "Untitled Story", now, now),
@@ -395,9 +437,8 @@ class StoryStateStore:
     def project_has_story_data(self, project_id: str | None = None) -> bool:
         """Return whether a project contains intentional Story state.
 
-        This lets the HTTP catalog hide a stale legacy placeholder while still
-        exposing an explicitly named project, including an explicitly created
-        project whose id happens to be ``default``.
+        This lets the HTTP catalog offer recovery for an implicit legacy row
+        without exposing its story content as an author-created project.
         """
         target = self._validate_project_id(project_id or self.project_id)
         tables = (
@@ -431,19 +472,59 @@ class StoryStateStore:
         now = _now()
         try:
             with self._connect() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO projects (id, name, description, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (project_id, name, str(description or "").strip(), now, now),
-                )
+                try:
+                    connection.execute(
+                        """
+                        INSERT INTO projects (id, name, description, is_implicit, created_at, updated_at)
+                        VALUES (?, ?, ?, 0, ?, ?)
+                        """,
+                        (project_id, name, str(description or "").strip(), now, now),
+                    )
+                except sqlite3.IntegrityError:
+                    legacy = connection.execute(
+                        "SELECT * FROM projects WHERE id = ?", (project_id,)
+                    ).fetchone()
+                    if legacy is None or not bool(legacy["is_implicit"]):
+                        raise
+                    connection.execute(
+                        """
+                        UPDATE projects
+                        SET name = ?, description = ?, is_implicit = 0, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (name, str(description or "").strip(), now, project_id),
+                    )
                 row = connection.execute(
                     "SELECT * FROM projects WHERE id = ?", (project_id,)
                 ).fetchone()
         except sqlite3.IntegrityError as exc:
             raise StoryStateError(f"project already exists: {project_id}") from exc
         return dict(row)
+
+    def claim_project(self, *, name: str, description: str = "") -> dict[str, Any]:
+        """Turn a legacy implicit project into an explicitly named project."""
+        name = self._required_text(name, "name")
+        now = _now()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM projects WHERE id = ?", (self.project_id,)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError(f"project not found: {self.project_id}")
+            if not bool(row["is_implicit"]):
+                return dict(row)
+            connection.execute(
+                """
+                UPDATE projects
+                SET name = ?, description = ?, is_implicit = 0, updated_at = ?
+                WHERE id = ?
+                """,
+                (name, str(description or "").strip(), now, self.project_id),
+            )
+            claimed = connection.execute(
+                "SELECT * FROM projects WHERE id = ?", (self.project_id,)
+            ).fetchone()
+        return dict(claimed)
 
     def update_project(self, *, name: str | None = None, description: str | None = None) -> dict[str, Any]:
         self.get_project()

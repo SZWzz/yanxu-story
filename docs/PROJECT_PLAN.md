@@ -8,7 +8,7 @@
 
 ## 当前实施状态
 
-当前版本标记为 `0.3.0`，本地重建已完成 0.2.2 → 0.3.0 的核心垂直切片；平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。当前重建执行分支为 `rebuild/0.2.1`，远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。已完成第一条基座垂直切片：
+当前版本标记为 `0.3.2`，本地重建已完成 0.2.2 → 0.3.0 的核心垂直切片并完成 0.3.1 基座/设置改造和 0.3.2 品牌系统收口；平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。当前重建执行分支为 `rebuild/0.2.1`，远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。已完成第一条基座垂直切片：
 
 - 现有底座的运行时、前端壳、主题、PWA 和本地 vendor 资源已复制并可启动。
 - Story state 已落在 `<notes_dir>/.storyide/story.sqlite3`，按 `project_id` 隔离实体、关系和提案。

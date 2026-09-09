@@ -27,7 +27,11 @@ class ProjectContext:
         self.vault_root = Path(vault_root).expanduser().resolve()
         self.project_id = StoryStateStore._validate_project_id(project_id)
         self.default_project_id = StoryStateStore._validate_project_id(default_project_id)
-        self._story_store = StoryStateStore(self.vault_root, project_id=self.project_id)
+        self._story_store = StoryStateStore(
+            self.vault_root,
+            project_id=self.project_id,
+            default_project_id=self.default_project_id,
+        )
 
     @property
     def notes_root(self) -> Path:

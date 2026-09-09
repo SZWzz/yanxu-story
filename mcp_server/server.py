@@ -208,7 +208,7 @@ class MCPServer:
         return json.dumps(response.data, indent=2, ensure_ascii=False)
     
     def _tool_search_notes(self, args: dict) -> str:
-        """Search notes by query."""
+        """Search workspace documents by query."""
         query = args.get("query", "").strip()
         limit = args.get("limit")
         offset = args.get("offset", 0)
@@ -227,7 +227,7 @@ class MCPServer:
         pagination = data.get("pagination")
         
         if not results:
-            return f"No notes found matching '{query}'"
+            return f"No documents found matching '{query}'"
         
         # Build header with pagination info if available
         if pagination:
@@ -259,7 +259,7 @@ class MCPServer:
         return "\n".join(output)
 
     def _tool_list_notes(self, args: dict) -> str:
-        """List all notes."""
+        """List all workspace documents."""
         limit = args.get("limit")
         offset = args.get("offset", 0)
 
@@ -267,7 +267,7 @@ class MCPServer:
         response = self.client.list_notes(limit=limit, offset=offset)
         
         if not response.success:
-            return f"Failed to list notes: {response.error}"
+            return f"Failed to list documents: {response.error}"
         
         data = response.data or {}
         notes = data.get("notes", [])
@@ -277,9 +277,9 @@ class MCPServer:
         # Build header with pagination info if available
         if pagination:
             total = pagination.get("total", len(notes))
-            output = [f"Found {total} note(s) in {len(folders)} folder(s) (showing {len(notes)}):\n"]
+            output = [f"Found {total} document(s) in {len(folders)} folder(s) (showing {len(notes)}):\n"]
         else:
-            output = [f"Found {len(notes)} note(s) in {len(folders)} folder(s):\n"]
+            output = [f"Found {len(notes)} document(s) in {len(folders)} folder(s):\n"]
         
         # Group notes by folder
         notes_by_folder: dict[str, list] = {}
@@ -295,17 +295,17 @@ class MCPServer:
             for note in notes_by_folder[folder]:
                 name = note.get("name", "unknown")
                 modified = note.get("modified", "")
-                output.append(f"   📝 {name} (modified: {modified})")
+                output.append(f"   📄 {name} (modified: {modified})")
             output.append("")
         
         # Add pagination hint if there are more results
         if pagination and pagination.get("has_more"):
-            output.append(f"... more notes available (use limit and offset to paginate)")
+            output.append(f"... more documents available (use limit and offset to paginate)")
 
         return "\n".join(output)
 
     def _tool_get_note(self, args: dict) -> str:
-        """Get note content."""
+        """Get document content."""
         path = args.get("path", "")
         is_valid, error = self._validate_path(path)
         if not is_valid:
@@ -314,7 +314,7 @@ class MCPServer:
         response = self.client.get_note(path)
         
         if not response.success:
-            return f"Failed to get note: {response.error}"
+            return f"Failed to get document: {response.error}"
         
         data = response.data or {}
         content = data.get("content", "")
@@ -340,7 +340,7 @@ class MCPServer:
         tags = data.get("tags", {})
         
         if not tags:
-            return "No tags found in any notes."
+            return "No tags found in any documents."
         
         output = [f"Found {len(tags)} tag(s):\n"]
         # tags is a dict: {"tag_name": count, ...}
@@ -350,7 +350,7 @@ class MCPServer:
         return "\n".join(output)
     
     def _tool_get_notes_by_tag(self, args: dict) -> str:
-        """Get notes with a specific tag."""
+        """Get documents with a specific tag."""
         tag = args.get("tag", "")
         limit = args.get("limit")
         offset = args.get("offset", 0)
@@ -362,7 +362,7 @@ class MCPServer:
         response = self.client.get_notes_by_tag(tag, limit=limit, offset=offset)
 
         if not response.success:
-            return f"Failed to get notes by tag: {response.error}"
+            return f"Failed to get documents by tag: {response.error}"
 
         data = response.data or {}
         notes = data.get("notes", [])
@@ -370,13 +370,13 @@ class MCPServer:
         pagination = data.get("pagination")
 
         if not notes:
-            return f"No notes found with tag '#{tag}'"
+            return f"No documents found with tag '#{tag}'"
 
         # Build header with pagination info if available
         if pagination:
-            output = [f"Notes with tag #{tag} ({count} total, showing {len(notes)}):\n"]
+            output = [f"Documents with tag #{tag} ({count} total, showing {len(notes)}):\n"]
         else:
-            output = [f"Notes with tag #{tag} ({count} total):\n"]
+            output = [f"Documents with tag #{tag} ({count} total):\n"]
         
         for note in notes:
             path = note.get("path", "unknown")
@@ -384,12 +384,12 @@ class MCPServer:
 
         # Add pagination hint if there are more results
         if pagination and pagination.get("has_more"):
-            output.append(f"\n... more notes available (use limit and offset to paginate)")
+            output.append(f"\n... more documents available (use limit and offset to paginate)")
 
         return "\n".join(output)
     
     def _tool_get_graph(self, args: dict) -> str:
-        """Get knowledge graph data."""
+        """Get document relationship graph data."""
         response = self.client.get_graph()
         
         if not response.success:
@@ -399,9 +399,9 @@ class MCPServer:
         nodes = data.get("nodes", [])
         edges = data.get("edges", [])
         
-        output = [f"Knowledge Graph: {len(nodes)} nodes, {len(edges)} connections\n"]
+        output = [f"Document Graph: {len(nodes)} nodes, {len(edges)} connections\n"]
         
-        # Find most connected notes
+        # Find the most connected documents
         connection_count: dict[str, int] = {}
         for edge in edges:
             source = edge.get("source", "")
@@ -410,7 +410,7 @@ class MCPServer:
             connection_count[target] = connection_count.get(target, 0) + 1
         
         if connection_count:
-            output.append("Most connected notes:")
+            output.append("Most connected documents:")
             sorted_notes = sorted(connection_count.items(), key=lambda x: x[1], reverse=True)[:10]
             for note, count in sorted_notes:
                 output.append(f"  {note}: {count} connections")
@@ -418,7 +418,7 @@ class MCPServer:
         return "\n".join(output)
 
     def _tool_get_backlinks(self, args: dict) -> str:
-        """Get backlinks (reverse links) for a note."""
+        """Get backlinks (reverse links) for a document."""
         path = args.get("path", "")
         is_valid, error = self._validate_path(path)
         if not is_valid:
@@ -434,9 +434,9 @@ class MCPServer:
         note_path = data.get("path", path)
 
         if not backlinks:
-            return f"No backlinks found for '{note_path}'. No other notes link to this note."
+            return f"No backlinks found for '{note_path}'. No other documents link to this document."
 
-        output = [f"Backlinks for '{note_path}': {len(backlinks)} note(s) link to this note\n"]
+        output = [f"Backlinks for '{note_path}': {len(backlinks)} document(s) link to this document\n"]
 
         for bl in backlinks:
             bl_path = bl.get("path", "unknown")
@@ -453,7 +453,7 @@ class MCPServer:
         return "\n".join(output)
     
     def _tool_create_note(self, args: dict) -> str:
-        """Create or update a note."""
+        """Create or update a document."""
         path = args.get("path", "")
         content = args.get("content", "")
         
@@ -466,12 +466,12 @@ class MCPServer:
         response = self.client.create_note(path, content)
         
         if not response.success:
-            return f"Failed to create note: {response.error}"
+            return f"Failed to create document: {response.error}"
         
-        return f"✅ Note created/updated: {path}"
+        return f"✅ Document created/updated: {path}"
     
     def _tool_delete_note(self, args: dict) -> str:
-        """Delete a note."""
+        """Delete a document."""
         path = args.get("path", "")
         is_valid, error = self._validate_path(path)
         if not is_valid:
@@ -480,9 +480,9 @@ class MCPServer:
         response = self.client.delete_note(path)
         
         if not response.success:
-            return f"Failed to delete note: {response.error}"
+            return f"Failed to delete document: {response.error}"
         
-        return f"🗑️ Note deleted: {path}"
+        return f"🗑️ Document deleted: {path}"
     
     def _tool_create_folder(self, args: dict) -> str:
         """Create a folder."""
@@ -496,7 +496,7 @@ class MCPServer:
         if not response.success:
             return f"Failed to create folder: {response.error}"
         
-        return f"📁 Folder created: {path}"
+        return f"📁 Document folder created: {path}"
     
     def _tool_list_templates(self, args: dict) -> str:
         """List templates."""
@@ -537,7 +537,7 @@ class MCPServer:
         return f"Template: {name}\n---\n{content}"
     
     def _tool_append_to_note(self, args: dict) -> str:
-        """Append content to an existing note."""
+        """Append content to an existing document."""
         path = args.get("path", "")
         content = args.get("content", "")
         add_timestamp = args.get("add_timestamp", False)
@@ -551,12 +551,12 @@ class MCPServer:
         response = self.client.append_to_note(path, content, add_timestamp)
         
         if not response.success:
-            return f"Failed to append to note: {response.error}"
+            return f"Failed to append to document: {response.error}"
         
-        return f"✅ Content appended to: {path}"
+        return f"✅ Content appended to document: {path}"
     
     def _tool_move_note(self, args: dict) -> str:
-        """Move or rename a note."""
+        """Move or rename a document."""
         old_path = args.get("old_path", "")
         new_path = args.get("new_path", "")
         
@@ -571,12 +571,12 @@ class MCPServer:
         response = self.client.move_note(old_path, new_path)
         
         if not response.success:
-            return f"Failed to move note: {response.error}"
+            return f"Failed to move document: {response.error}"
         
-        return f"✅ Note moved: {old_path} → {new_path}"
+        return f"✅ Document moved: {old_path} → {new_path}"
     
     def _tool_get_recent_notes(self, args: dict) -> str:
-        """Get recently modified notes."""
+        """Get recently modified documents."""
         days = args.get("days", 7)
         limit = args.get("limit", 10)
         
@@ -584,13 +584,13 @@ class MCPServer:
         response = self.client.list_notes()
         
         if not response.success:
-            return f"Failed to get notes: {response.error}"
+            return f"Failed to get documents: {response.error}"
         
         data = response.data or {}
         notes = data.get("notes", [])
         
         if not notes:
-            return "No notes found."
+            return "No documents found."
         
         # Filter by date
         from datetime import datetime, timedelta
@@ -613,9 +613,9 @@ class MCPServer:
         recent_notes = recent_notes[:limit]
         
         if not recent_notes:
-            return f"No notes modified in the last {days} day(s)."
+            return f"No documents modified in the last {days} day(s)."
         
-        output = [f"📅 Notes modified in the last {days} day(s) (showing {len(recent_notes)}):\n"]
+        output = [f"📅 Documents modified in the last {days} day(s) (showing {len(recent_notes)}):\n"]
         for note in recent_notes:
             path = note.get("path", "unknown")
             modified = note.get("modified", "")[:10]  # Just the date part
@@ -624,7 +624,7 @@ class MCPServer:
         return "\n".join(output)
     
     def _tool_create_note_from_template(self, args: dict) -> str:
-        """Create a note from a template."""
+        """Create a document from a template."""
         template_name = args.get("template_name", "")
         note_path = args.get("note_path", "")
 
@@ -638,9 +638,9 @@ class MCPServer:
         response = self.client.create_note_from_template(template_name, note_path)
 
         if not response.success:
-            return f"Failed to create note from template: {response.error}"
+            return f"Failed to create document from template: {response.error}"
 
-        return f"✅ Note created from template '{template_name}': {note_path}"
+        return f"✅ Document created from template '{template_name}': {note_path}"
     
     def _tool_health_check(self, args: dict) -> str:
         """Check server health."""

@@ -2,7 +2,7 @@
 
 StoryIDE is a local-first narrative writing workspace for long-form authors.
 
-The current rebuild is `0.3.0`. Markdown documents stay in the center, the resource navigation stays on the left, and Story context is an optional collapsible rail on the right. Story entities and relationships are stored in the local vault at `.storyide/story.sqlite3` and are scoped by `project_id`.
+The current rebuild is `0.3.2`. Markdown documents stay in the center, the resource navigation stays on the left, and Story context is an optional collapsible rail on the right. Story entities and relationships are stored in the local vault at `.storyide/story.sqlite3` and are scoped by `project_id`.
 
 ## Run locally
 

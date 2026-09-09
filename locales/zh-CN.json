@@ -5,7 +5,7 @@
     "flag": "🇨🇳"
   },
   "app": {
-    "tagline": "您的自托管知识库"
+    "tagline": "本地优先的故事创作工作台"
   },
   "common": {
     "save": "保存",
@@ -35,23 +35,23 @@
   "sidebar": {
     "title": "文件",
     "favorites_title": "收藏夹",
-    "folders_and_notes": "文件夹和笔记",
+    "folders_and_notes": "项目文档",
     "new_button": "+ 新建",
-    "new_note": "新建笔记",
+    "new_note": "新建文档",
     "new_folder": "新建文件夹",
-    "new_from_template": "从模板新建",
+    "new_from_template": "从模板新建文档",
     "new_drawing": "新建绘图",
     "rename_folder": "重命名文件夹",
     "delete_folder": "删除文件夹",
-    "search_placeholder": "搜索笔记...",
-    "search_hint": "输入以搜索您的笔记",
+    "search_placeholder": "搜索项目文档…",
+    "search_hint": "输入以搜索项目文档",
     "clear_search": "清除搜索",
     "drag_hint": "💡 拖动=移动",
     "root_folder": "📂 根文件夹",
-    "no_notes": "还没有笔记。创建您的第一篇笔记！",
-    "no_notes_yet": "还没有笔记或文件夹。",
-    "create_first": "创建您的第一篇笔记或文件夹！",
-    "loading_notes": "正在加载您的笔记…",
+    "no_notes": "尚无文档。创建第一份文档吧！",
+    "no_notes_yet": "尚无文档或文件夹。",
+    "create_first": "创建第一份文档或文件夹吧！",
+    "loading_notes": "正在加载项目文档…",
     "no_favorites": "还没有收藏夹",
     "no_results": "未找到结果",
     "expand_all": "展开所有文件夹",
@@ -71,7 +71,7 @@
     "search_title": "搜索",
     "settings": "设置",
     "settings_title": "设置",
-    "filtered_notes": "筛选的笔记"
+    "filtered_notes": "筛选后的文档"
   },
   "editor": {
     "placeholder": "开始用 Markdown 写作...",
@@ -89,21 +89,21 @@
   },
   "notes": {
     "confirm_delete": "删除 \"{{name}}\"？",
-    "already_exists": "此位置已存在名为 \"{{name}}\" 的笔记。\n请选择一个不同的名称。",
-    "prompt_name": "输入笔记名称：",
-    "input_placeholder": "笔记名称",
-    "prompt_name_in_folder": "在 \"{{folder}}\" 中创建笔记。",
-    "prompt_name_with_path": "可使用「文件夹/名称」将笔记放在多级文件夹中。",
+    "already_exists": "此位置已存在名为 \"{{name}}\" 的文档。\n请选择一个不同的名称。",
+    "prompt_name": "输入文档名称：",
+    "input_placeholder": "文档名称",
+    "prompt_name_in_folder": "在 \"{{folder}}\" 中创建文档。",
+    "prompt_name_with_path": "可使用「文件夹/名称」将文档放在多级文件夹中。",
     "prompt_rename": "输入新名称：",
-    "invalid_name": "无效的笔记名称。",
-    "empty_name": "笔记名称不能为空。",
-    "not_found": "未找到笔记：{{path}}",
-    "create_from_link": "笔记 \"{{path}}\" 不存在。\n\n是否要创建它？",
-    "no_content": "没有可导出的笔记内容",
-    "open_first": "请先打开一篇笔记，然后再上传图片。"
+    "invalid_name": "无效的文档名称。",
+    "empty_name": "文档名称不能为空。",
+    "not_found": "未找到文档：{{path}}",
+    "create_from_link": "文档 \"{{path}}\" 不存在。\n\n是否要创建它？",
+    "no_content": "没有可导出的文档内容",
+    "open_first": "请先打开一份文档，然后再上传图片。"
   },
   "folders": {
-    "confirm_delete": "⚠️ 警告 ⚠️\n\n您确定要删除文件夹 \"{{name}}\" 吗？\n\n这将永久删除：\n• 此文件夹内的所有笔记\n• 所有子文件夹及其内容\n\n此操作无法撤销！",
+    "confirm_delete": "⚠️ 警告 ⚠️\n\n您确定要删除文件夹 \"{{name}}\" 吗？\n\n这将永久删除：\n• 此文件夹内的所有文档\n• 所有子文件夹及其内容\n\n此操作无法撤销！",
     "already_exists": "此位置已存在名为 \"{{name}}\" 的文件夹。\n请选择一个不同的名称。",
     "prompt_name": "输入文件夹名称：",
     "folder_name": "文件夹名称",
@@ -121,7 +121,7 @@
   "toolbar": {
     "undo": "撤销 (Ctrl+Z)",
     "redo": "重做 (Ctrl+Y)",
-    "delete_note": "删除笔记",
+    "delete_note": "删除文档",
     "delete_image": "删除图片",
     "delete_drawing": "删除绘图",
     "export_html": "导出为 HTML",
@@ -137,23 +137,23 @@
     "exit_hint": "退出禅模式 (Esc)"
   },
   "share": {
-    "button_tooltip": "分享笔记",
-    "modal_title": "分享笔记",
-    "not_shared_description": "此笔记当前未分享。创建链接以与任何人分享。",
-    "shared_description": "任何拥有此链接的人都可以查看此笔记：",
+    "button_tooltip": "分享文档",
+    "modal_title": "分享文档",
+    "not_shared_description": "此文档当前未分享。创建链接以与任何人分享。",
+    "shared_description": "任何拥有此链接的人都可以查看此文档：",
     "create_link": "创建分享链接",
     "copy": "复制",
     "stop_sharing": "停止分享",
-    "confirm_revoke": "您确定要停止分享此笔记吗？分享链接将不再有效。",
+    "confirm_revoke": "您确定要停止分享此文档吗？分享链接将不再有效。",
     "error_creating": "创建分享链接失败：{{error}}",
     "error_revoking": "撤销分享链接失败：{{error}}",
     "show_qr": "显示二维码",
     "hide_qr": "隐藏二维码",
     "panel_title": "已分享",
-    "no_shared": "暂无已分享的笔记",
+    "no_shared": "暂无已分享的文档",
     "link_name": "链接名称",
     "use_random_link": "使用随机链接",
-    "custom_link_warning": "任何猜到名称的人都能打开笔记。敏感内容请使用随机链接。",
+    "custom_link_warning": "任何猜到名称的人都能打开文档。敏感内容请使用随机链接。",
     "slug_available": "名称可用",
     "slug_taken": "该名称已被其他链接使用",
     "slug_invalid_chars": "只能使用字母、数字、连字符和下划线",
@@ -165,9 +165,9 @@
     "error_updating": "更新分享链接失败：{{error}}"
   },
   "quick_switcher": {
-    "placeholder": "搜索笔记...",
+    "placeholder": "搜索项目文档…",
     "no_results": "无匹配结果",
-    "recent_hint": "显示最近笔记。输入以搜索全部。",
+    "recent_hint": "显示最近文档。输入以搜索全部。",
     "navigate": "导航",
     "open": "打开",
     "close": "关闭"
@@ -176,9 +176,9 @@
     "title": "标签",
     "no_tags": "未找到标签",
     "hint": "使用 YAML frontmatter 添加标签",
-    "no_matches": "没有笔记匹配所选标签",
+    "no_matches": "没有文档匹配所选标签",
     "clear_all": "清除所有标签过滤器",
-    "filter_by": "按 {{tag}} 过滤 ({{count}} 条笔记)"
+    "filter_by": "按 {{tag}} 过滤 ({{count}} 份文档)"
   },
   "outline": {
     "title": "大纲",
@@ -188,8 +188,8 @@
   "backlinks": {
     "title": "反向链接",
     "no_backlinks": "未找到反向链接",
-    "hint": "当其他笔记链接到此笔记时，它们将显示在这里",
-    "select_note": "选择一个笔记以查看反向链接",
+    "hint": "当其他文档链接到此文档时，它们将显示在这里",
+    "select_note": "选择一个文档以查看反向链接",
     "more_refs": "更多"
   },
   "stats": {
@@ -197,7 +197,7 @@
     "reading_time": "~{{minutes}}分钟阅读",
     "links": "{{count}} 个链接",
     "click_details": "▼ 点击查看详情",
-    "title": "笔记统计",
+    "title": "文档统计",
     "characters": "字符数",
     "reading_time_label": "阅读时间",
     "lines": "行数",
@@ -221,25 +221,25 @@
   "templates": {
     "title": "模板",
     "select": "选择一个模板...",
-    "prompt_name": "输入笔记名称：",
+    "prompt_name": "输入文档名称：",
     "no_templates": "未找到模板。在 _templates 文件夹中创建模板。",
-    "create_failed": "从模板创建笔记失败",
+    "create_failed": "从模板创建文档失败",
     "create_from_template": "从模板创建",
     "select_template": "选择模板",
     "choose_template": "选择一个模板",
-    "note_name": "笔记名称",
+    "note_name": "文档名称",
     "available_placeholders": "可用占位符",
-    "create_note": "创建笔记"
+    "create_note": "创建文档"
   },
   "export": {
     "failed": "导出 HTML 失败：{{error}}"
   },
   "login": {
     "title": "登录",
-    "tagline": "您的自托管知识库",
+    "tagline": "本地优先的故事创作工作台",
     "password_placeholder": "输入您的密码",
     "unlock_button": "🔓 解锁",
-    "footer": "🔒 安全且自托管",
+    "footer": "🔒 运行在你的环境中",
     "error_incorrect_password": "密码错误。请重试。"
   },
   "drawing": {
@@ -264,7 +264,7 @@
     "no_valid_files": "未找到有效文件。支持：{{formats}}"
   },
   "move": {
-    "failed_note": "移动笔记失败。",
+    "failed_note": "移动文档失败。",
     "failed_folder": "移动文件夹失败。",
     "failed_media": "移动媒体文件失败。"
   },
@@ -275,14 +275,15 @@
     "match_of": "第 {{current}} 个，共 {{total}} 个",
     "result_singular": "个结果",
     "result_plural": "个结果",
-    "no_results": "没有笔记包含\"{{query}}\"",
+    "no_results": "没有文档包含\"{{query}}\"",
     "searching": "正在搜索\"{{query}}\"..."
   },
   "theme": {
     "title": "主题"
   },
   "language": {
-    "title": "语言"
+    "title": "语言",
+    "fallback_label": "故事功能使用英文"
   },
   "syntax_highlight": {
     "title": "编辑器语法高亮",
@@ -314,7 +315,7 @@
     "backend_version": "版本",
     "backend_search": "搜索",
     "backend_autosave": "自动保存",
-    "backend_upload": "笔记上传上限",
+    "backend_upload": "文档上传上限",
     "backend_auth": "认证",
     "backend_plugins": "插件",
     "status_unknown": "未知",
@@ -353,9 +354,11 @@
     "new_button_action": "点击 + 时",
     "new_button_action_desc": "Shift+点击始终显示选择器。",
     "new_button_option_chooser": "显示选择器（默认）",
-    "new_button_option_note": "新建笔记",
+    "new_button_option_chapter": "新建章节",
+    "new_button_option_project": "新建项目",
+    "new_button_option_note": "新建文档",
     "new_button_option_folder": "新建文件夹",
-    "new_button_option_template": "从模板新建笔记",
+    "new_button_option_template": "从模板新建文档",
     "new_button_option_drawing": "新建绘图",
     "auto_fill_note_title": "用时间戳自动填充标题",
     "auto_fill_note_title_desc": "yyyymmddHHMMSS。Enter 接受，输入以替换。",
@@ -366,13 +369,13 @@
     "title": "首页",
     "welcome": "欢迎使用 StoryIDE",
     "get_started": "创建一些内容以开始使用",
-    "no_notes_title": "尚无笔记",
-    "no_notes_desc": "创建您的第一篇笔记或文件夹",
+    "no_notes_title": "尚无文档",
+    "no_notes_desc": "创建第一份文档或文件夹",
     "folder_empty": "此文件夹为空",
-    "showing_notes": "此文件夹显示 {{shown}} / {{total}} 篇笔记。",
+    "showing_notes": "此文件夹显示 {{shown}} / {{total}} 份文档。",
     "root": "根目录",
-    "note_singular": "笔记",
-    "note_plural": "笔记",
+    "note_singular": "文档",
+    "note_plural": "文档",
     "folder_singular": "文件夹",
     "folder_plural": "文件夹"
   },
@@ -422,7 +425,7 @@
     "setting_type": "设定类型",
     "name": "名称",
     "aliases": "别名，使用逗号分隔",
-    "definition": "定义或设定笔记",
+    "definition": "定义或设定内容",
     "status": "设定状态",
     "save_setting": "保存设定",
     "settings": "设定",
@@ -472,7 +475,7 @@
   "no_settings": "还没有故事设定。",
   "chapters": "章节正文",
   "chapter_base_hint": "章节继续使用当前 Markdown 文件和编辑器；这里仅绑定故事元数据。",
-  "chapter_path": "已有笔记路径（可留空）",
+  "chapter_path": "已有文档路径（可留空）",
   "chapter_title": "章节标题",
   "chapter_status": "章节状态",
   "chapter_status_planned": "计划中",
@@ -482,7 +485,7 @@
   "chapter_status_archived": "已归档",
   "bind_chapter": "绑定章节",
   "open_chapter": "打开正文",
-  "no_chapters": "还没有章节；可绑定当前笔记或创建空白 Markdown。",
+  "no_chapters": "还没有章节；可绑定当前文档或创建空白 Markdown。",
     "editing_relationship": "正在编辑关系",
     "cancel_edit": "取消编辑",
     "relationship_source": "关系来源设定",
@@ -612,8 +615,8 @@
     "relationship_updated": "关系已更新。",
     "relationship_added": "关系已添加。",
   "error_add_relationship": "无法添加关系。",
-  "chapter_path_required": "请选择当前笔记或填写章节路径。"
-  ,"chapter_bound": "章节已绑定到当前笔记基座。"
+  "chapter_path_required": "请选择当前文档或填写章节路径。"
+  ,"chapter_bound": "章节已绑定到当前文档基座。"
   ,"error_bind_chapter": "无法绑定章节。"
   ,"error_sync_chapter": "章节 revision 同步失败。"
   ,"chapter_revision_conflict": "章节已被其他操作更新，请重新加载后再保存。",
@@ -649,6 +652,12 @@
   "project_entry_title": "创建故事项目",
   "project_entry_heading": "从一个项目开始",
   "project_entry_description": "项目是故事正典、章节、审阅任务与备份的隔离边界。创建项目后，再从世界设定开始搭建故事。",
+  "claim_project": "认领故事项目",
+  "claim_project_description": "检测到旧版本留下的故事数据。它不会自动成为当前项目，请先为它设置项目名称。",
+  "claim_open_project": "认领并打开项目",
+  "unclaimed_project_title": "发现未认领的故事数据",
+  "unclaimed_project_desc": "旧版本留下的数据需要由作者明确认领，认领后才会显示在项目列表中。",
+  "unclaimed_project_action": "认领此故事",
   "project_id_hint": "例如 the-lantern",
   "project_id_help": "仅使用字母、数字、点、短横线或下划线。",
   "project_name_hint": "例如《灯塔之后》",
@@ -667,7 +676,7 @@
   "tool_backup": "备份恢复",
   "tool_data": "故事数据",
   "model_settings": "模型设置",
-  "model_settings_description": "配置仅保存到当前项目；密钥不会写入项目数据库或备份。",
+  "model_settings_description": "配置全局生效；密钥不会写入项目数据库或备份。",
   "model_provider": "模型提供方",
   "provider_offline": "离线（不调用模型）",
   "provider_fake": "测试提供方",
@@ -680,6 +689,9 @@
   "clear_api_key": "清除已保存的密钥",
   "save_model_settings": "保存模型设置",
   "model_status": "状态",
+  "model_status_offline": "离线",
+  "model_status_configured_unverified": "已配置，未验证",
+  "model_status_unknown": "未知",
   "test_provider": "测试模型连接",
   "test_provider_description": "测试结果只返回到当前界面，不会自动写入正典。",
   "test_task": "测试任务",
@@ -688,6 +700,8 @@
   "task_draft": "草稿",
   "task_review": "审阅",
   "test_output_mode": "输出格式",
+  "output_json": "结构化 JSON",
+  "output_text": "纯文本",
   "test_prompt": "测试提示",
   "test_prompt_hint": "描述你希望模型返回的内容…",
   "fake_response": "测试响应（离线/测试提供方）",
@@ -696,10 +710,15 @@
   "error_save_model_settings": "无法保存模型设置。",
   "error_test_provider": "模型测试未完成。",
   "rag_title": "故事上下文检索",
-  "rag_description": "在当前项目的笔记与已登记故事数据中检索，结果只作为可复核上下文。",
+    "rag_description": "在项目文档与已登记故事数据中检索（仅限当前项目），结果只作为可复核上下文。",
   "rag_query": "搜索故事上下文…",
   "rag_search": "检索",
   "rag_provider_status": "检索状态",
+  "rag_mode_lexical": "词法检索",
+  "rag_scope_project_notes": "当前项目文档",
+  "rag_status_offline": "离线",
+  "rag_status_disabled": "已停用",
+  "rag_status_unknown": "未知",
   "rag_result_count": "找到 {{count}} 条结果",
   "rag_source": "来源",
   "rag_no_results": "没有匹配的故事上下文。",

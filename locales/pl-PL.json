@@ -5,7 +5,7 @@
     "flag": "🇵🇱"
   },
   "app": {
-    "tagline": "Baza Wiedzy na Twoim serwerze!"
+    "tagline": "Lokalny warsztat do długich form pisarskich"
   },
   "common": {
     "save": "Zapisz",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Logowanie",
-    "tagline": "Twoja baza wiedzy na własnym serwerze",
+    "tagline": "Lokalny warsztat do długich form pisarskich",
     "password_placeholder": "Wprowadź hasło",
     "unlock_button": "🔓 Odblokuj",
-    "footer": "🔒 Bezpieczne i na własnym serwerze",
+    "footer": "🔒 Działa w Twoim środowisku",
     "error_incorrect_password": "Niepoprawne hasło. Spróbuj ponownie."
   },
   "drawing": {

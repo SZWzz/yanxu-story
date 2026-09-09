@@ -5,7 +5,7 @@
     "flag": "🇪🇸"
   },
   "app": {
-    "tagline": "Tu Base de Conocimientos Autoalojada"
+    "tagline": "Un espacio de escritura local para historias largas"
   },
   "common": {
     "save": "Guardar",
@@ -220,10 +220,10 @@
   },
   "login": {
     "title": "Iniciar sesión",
-    "tagline": "Tu Base de Conocimientos Autoalojada",
+    "tagline": "Un espacio de escritura local para historias largas",
     "password_placeholder": "Introduce tu contraseña",
     "unlock_button": "🔓 Desbloquear",
-    "footer": "🔒 Seguro y Autoalojado",
+    "footer": "🔒 Se ejecuta en tu entorno",
     "error_incorrect_password": "Contraseña incorrecta. Por favor, inténtalo de nuevo."
   },
   "drawing": {
