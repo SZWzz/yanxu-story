@@ -300,6 +300,9 @@ function noteApp() {
         backendPluginsError: '',
         settingsBackendState: 'loading',
         settingsBackendError: '',
+        settingsGlobalConfigLoading: false,
+        settingsGlobalConfigError: '',
+        settingsGlobalConfigRequestSeq: 0,
         // Optional public origin for share links; empty keeps window.location.origin.
         sharePublicOrigin: '',
         notes: [],
@@ -474,11 +477,21 @@ function noteApp() {
         projectWorkspaceError: '',
         _projectWorkspaceRequestSeq: 0,
         storyToolView: 'ai',
-        storyModelSettings: { provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
+        storyModelSettings: { scope: 'global', provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
         storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 },
         storyModelTestDraft: { task: 'direction', prompt: '', output_mode: 'json', fake_response: '{"status":"preview"}' },
         storyModelTestResult: null,
         storyModelBusy: false,
+        storyRagSettings: {
+            scope: 'global',
+            enabled: true,
+            max_results: 20,
+            include_story_data: true,
+            retrieval_mode: 'lexical',
+            index_scope: 'project_notes',
+            cjk_support: true
+        },
+        storyRagDraft: { enabled: true, max_results: 20, include_story_data: true },
         storyRagQuery: '',
         storyRagResults: [],
         storyRagStatus: '',
@@ -1268,8 +1281,6 @@ function noteApp() {
             this.storySemanticAnalysis = null;
             this.storySemanticError = '';
             this.storySemanticFoundReferences = [];
-            this.storyModelSettings = { provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' };
-            this.storyModelDraft = { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30 };
             this.storyModelTestResult = null;
             this.storyRagQuery = '';
             this.storyRagResults = [];
@@ -1448,6 +1459,23 @@ function noteApp() {
                 ? `${query ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`
                 : '';
             const response = await fetch(`/api/story/${path}${projectQuery}`, {
+                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                ...options
+            });
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch (_) {
+                payload = null;
+            }
+            if (!response.ok) {
+                throw new Error(payload?.detail || `Story request failed (${response.status})`);
+            }
+            return payload;
+        },
+
+        async globalStoryRequest(path, options = {}) {
+            const response = await fetch(`/api/story/${path}`, {
                 headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
                 ...options
             });
@@ -1790,7 +1818,7 @@ function noteApp() {
             if (!this.storyProjectReady()) return;
             try {
                 if (view === 'ai') await this.loadStoryModelSettings();
-                if (view === 'rag') return;
+                if (view === 'rag') await this.loadStoryRagSettings();
                 if (view === 'jobs') await this.loadStoryJobs();
                 if (view === 'review') await this.loadStoryAudits();
                 if (view === 'data') await this.loadStoryData();
@@ -1806,7 +1834,7 @@ function noteApp() {
         },
 
         async loadStoryModelSettings() {
-            const result = await this.storyRequest('model-settings');
+            const result = await this.globalStoryRequest('model-settings');
             this.storyModelSettings = result || this.storyModelSettings;
             this.storyModelDraft = {
                 provider: result?.provider || 'offline',
@@ -1816,6 +1844,74 @@ function noteApp() {
                 clear_api_key: false,
                 timeout_seconds: result?.timeout_seconds || 30
             };
+            return result;
+        },
+
+        async loadStoryRagSettings() {
+            const result = await this.globalStoryRequest('rag-settings');
+            this.storyRagSettings = result || this.storyRagSettings;
+            this.storyRagDraft = {
+                enabled: result?.enabled !== false,
+                max_results: Number(result?.max_results) || 20,
+                include_story_data: result?.include_story_data !== false
+            };
+            return result;
+        },
+
+        async loadSettingsPageConfiguration() {
+            const requestSeq = ++this.settingsGlobalConfigRequestSeq;
+            this.settingsGlobalConfigLoading = true;
+            this.settingsGlobalConfigError = '';
+            try {
+                const results = await Promise.allSettled([
+                    this.loadStoryModelSettings(),
+                    this.loadStoryRagSettings()
+                ]);
+                const failed = results.find(result => result.status === 'rejected');
+                if (failed) throw failed.reason || new Error(this.storyLabel('error_load_tools'));
+                return true;
+            } catch (error) {
+                if (requestSeq === this.settingsGlobalConfigRequestSeq) {
+                    this.settingsGlobalConfigError = error.message || this.storyLabel('error_load_tools');
+                }
+                return false;
+            } finally {
+                if (requestSeq === this.settingsGlobalConfigRequestSeq) {
+                    this.settingsGlobalConfigLoading = false;
+                }
+            }
+        },
+
+        async saveStoryRagSettings() {
+            if (this.storyRagBusy) return;
+            this.storyRagBusy = true;
+            try {
+                const draft = this.storyRagDraft;
+                const maxResults = Math.min(100, Math.max(1, Math.round(Number(draft.max_results) || 20)));
+                const result = await this.globalStoryRequest('rag-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify({
+                        enabled: Boolean(draft.enabled),
+                        max_results: maxResults,
+                        include_story_data: Boolean(draft.include_story_data)
+                    })
+                });
+                this.storyRagSettings = result;
+                this.storyRagDraft = {
+                    enabled: result?.enabled !== false,
+                    max_results: Number(result?.max_results) || maxResults,
+                    include_story_data: result?.include_story_data !== false
+                };
+                this.settingsGlobalConfigError = '';
+                this.storyError = '';
+                this.toast(this.t('settings.rag_settings_saved'), { type: 'success' });
+            } catch (error) {
+                this.settingsGlobalConfigError = error.message || this.storyLabel('error_load_tools');
+                this.storyError = this.settingsGlobalConfigError;
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyRagBusy = false;
+            }
         },
 
         async saveStoryModelSettings() {
@@ -1831,7 +1927,7 @@ function noteApp() {
                     clear_api_key: Boolean(draft.clear_api_key)
                 };
                 if (draft.api_key.trim()) payload.api_key = draft.api_key.trim();
-                const result = await this.storyRequest('model-settings', {
+                const result = await this.globalStoryRequest('model-settings', {
                     method: 'PUT',
                     body: JSON.stringify(payload)
                 });
@@ -1839,9 +1935,11 @@ function noteApp() {
                 this.storyModelDraft.api_key = '';
                 this.storyModelDraft.clear_api_key = false;
                 this.storyError = '';
+                this.settingsGlobalConfigError = '';
                 this.toast(this.storyLabel('model_settings_saved'), { type: 'success' });
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_save_model_settings');
+                this.settingsGlobalConfigError = this.storyError;
                 this.toast(this.storyError, { type: 'error' });
             } finally {
                 this.storyModelBusy = false;
@@ -1883,7 +1981,8 @@ function noteApp() {
             if (!query || this.storyRagBusy) return;
             this.storyRagBusy = true;
             try {
-                const result = await this.storyRequest(`rag/search?q=${encodeURIComponent(query)}&limit=20`);
+                const limit = Math.min(100, Math.max(1, Number(this.storyRagSettings?.max_results) || 20));
+                const result = await this.storyRequest(`rag/search?q=${encodeURIComponent(query)}&limit=${limit}`);
                 this.storyRagResults = result?.results || [];
                 this.storyRagStatus = result?.provider_status || 'offline';
                 this.storyError = '';
@@ -3001,6 +3100,7 @@ function noteApp() {
             if (isDesktop && this.sidebarPanelCollapsed) {
                 this.toggleSidebarPanel();
             }
+            if (panelName === 'settings') this.loadSettingsPageConfiguration();
         },
 
         // Handle Tab key in editor (inserts tab if setting enabled; Shift+Tab outdents matching lines)

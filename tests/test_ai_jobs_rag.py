@@ -40,6 +40,7 @@ def test_provider_contract_validates_json_and_keeps_settings_redacted(tmp_path):
     assert result.status == "succeeded"
     assert result.output["direction"] == "让灯塔成为冲突中心"
     assert get_model_settings(store)["model"] == "story-test"
+    assert get_model_settings(StoryStateStore(tmp_path, project_id="beta"))["model"] == "story-test"
 
     with pytest.raises(InvalidModelOutput):
         FakeProvider("不是 JSON").generate(request)

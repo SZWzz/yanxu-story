@@ -22,12 +22,20 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
   await page.getByRole("button", { name: "设置" }).first().click();
 
   await expect(page.locator("#settings-workspace-card")).toBeVisible();
+  await expect(page.locator("#settings-ai-api")).toBeVisible();
+  await expect(page.locator("#settings-rag")).toBeVisible();
   await expect(page.locator("#settings-device-preferences")).toBeVisible();
   await expect(page.locator("#settings-creation-preferences")).toBeVisible();
   await expect(page.locator("#settings-backend-status")).toBeVisible();
   await expect(page.locator("#settings-backend-status")).toContainText("后端与功能状态");
   await expect(page.locator("#settings-backend-status")).toContainText(/已连接|连接异常|读取中/);
   await expect(page.locator("#settings-workspace-card")).toContainText(/当前工作区|尚未选择故事项目/);
+  await expect(page.locator("#settings-ai-api")).toContainText("AI API");
+  await expect(page.locator("#settings-ai-api")).toContainText("全局生效");
+  await expect(page.locator("#settings-rag")).toContainText("RAG");
+  await expect(page.locator("#settings-rag")).toContainText("全局配置");
+  await expect(page.locator("#settings-ai-provider")).toBeVisible();
+  await expect(page.locator("#settings-rag-max-results")).toBeVisible();
 });
 
 test("中文章节在当前原生编辑器内完成语义识别与安全重构", async ({ page, request }) => {

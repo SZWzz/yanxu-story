@@ -112,9 +112,9 @@ active-project（中央故事工作区 + 右侧摘要栏）
 
 | 能力 | 前端入口 | API | 约束 |
 | --- | --- | --- | --- |
-| Provider 设置 | 故事工具 → 模型与 AI | `GET/PUT /api/story/model-settings` | API key 只提交，不回显；显示 offline/configured/failed |
+| Provider 设置 | 普通设置 → AI API；故事工具 → 模型与 AI | `GET/PUT /api/story/model-settings` | 两处共用全局配置；无项目也可设置；API key 只提交，不回显；显示 offline/configured/failed |
 | Provider 测试 | 模型与 AI → 测试连接 | `POST /api/story/ai/test` | 结果只显示状态、provider、model、错误码 |
-| CJK RAG | 故事工具 → 上下文检索 | `GET /api/story/rag/search` | 空查询不请求；显示 provider 状态和来源路径/片段 |
+| CJK RAG | 普通设置 → RAG 配置；故事工具 → 上下文检索 | `GET/PUT /api/story/rag-settings`、`GET /api/story/rag/search` | 配置是全局行为设置，检索使用当前项目；无项目也可设置；空查询不请求；显示 provider 状态和来源路径/片段 |
 | Durable jobs | 故事工具 → 任务队列 | `GET/POST /api/story/jobs`、`GET /{id}`、`GET /{id}/events`、`POST /{id}/run`、`cancel`、`retry` | 明确显示 queued/running/succeeded/failed/canceled/outcome_unknown；不伪造成功 |
 | 审计与 findings | 故事工具 → 审阅与审计 | `POST /api/story/audits`、`GET /api/story/audits/{id}` | 必须绑定当前章节 revision；显示发现项和 stale 状态 |
 | Finding 豁免 | 审阅与审计 → 说明并豁免 | `POST /api/story/findings/{id}/waive` | 原因必填；不改变正文 |

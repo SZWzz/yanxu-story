@@ -92,7 +92,7 @@ from .ai import (
 )
 from .story_jobs import DurableJobService, JobError
 from .story_job_worker import StoryJobWorker
-from .story_rag import retrieve_story_context
+from .story_rag import get_rag_settings, retrieve_story_context, update_rag_settings
 from .story_review import ReviewError, ReviewService
 from .story_backup import BackupError, create_story_backup, restore_story_backup
 from .story_semantics import (
@@ -788,6 +788,16 @@ def get_story_store(project_id: str | None = None) -> StoryStateStore:
     return get_project_context(project_id).story_store
 
 
+def get_global_story_store() -> StoryStateStore:
+    """Return the app-level settings store for the current vault.
+
+    The SQLite file is shared by all project contexts. Global AI/RAG settings
+    use this explicit default context while story data and search results keep
+    their caller-supplied project context.
+    """
+    return get_project_context().story_store
+
+
 def get_project_context(project_id: str | None = None):
     """Return a cached context while keeping the current single-app runtime."""
     return _project_contexts.get(
@@ -931,7 +941,7 @@ async def update_story_project(data: dict, project_id: str | None = None):
 @api_router.get("/story/model-settings", tags=["Story"])
 async def get_story_model_settings(project_id: str | None = None):
     try:
-        return get_model_settings(get_project_context(project_id).story_store)
+        return get_model_settings(get_global_story_store())
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -940,7 +950,7 @@ async def get_story_model_settings(project_id: str | None = None):
 async def update_story_model_settings(data: dict, project_id: str | None = None):
     try:
         return update_model_settings(
-            get_project_context(project_id).story_store,
+            get_global_story_store(),
             provider=data.get("provider"),
             base_url=data.get("base_url"),
             model=data.get("model"),
@@ -983,11 +993,45 @@ async def search_story_rag(
 ):
     try:
         context = get_project_context(project_id)
+        notes_dir = get_project_notes_dir(project_id, create=False)
+        settings = get_rag_settings(get_global_story_store())
+        if not settings["enabled"]:
+            return {
+                "project_id": context.project_id,
+                "query": q,
+                "provider_status": "disabled",
+                "retrieval_mode": settings["retrieval_mode"],
+                "input_fingerprint": "",
+                "results": [],
+                "story_results": [],
+            }
         return retrieve_story_context(
-            get_project_notes_dir(project_id, create=True),
+            notes_dir,
             context.story_store,
             q,
-            limit=limit,
+            limit=min(limit, settings["max_results"]),
+            include_story_data=settings["include_story_data"],
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/rag-settings", tags=["Search", "Story"])
+async def get_story_rag_settings(project_id: str | None = None):
+    try:
+        return get_rag_settings(get_global_story_store())
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/rag-settings", tags=["Search", "Story"])
+async def update_story_rag_settings(data: dict, project_id: str | None = None):
+    try:
+        return update_rag_settings(
+            get_global_story_store(),
+            enabled=data.get("enabled"),
+            max_results=data.get("max_results"),
+            include_story_data=data.get("include_story_data"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc

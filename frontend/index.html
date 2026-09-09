@@ -1947,6 +1947,7 @@
                                 <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);">
                                     <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.model_settings')"></h3>
                                     <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.model_settings_description')"></p>
+                                    <p class="mt-2 text-[11px]" style="color: var(--text-secondary);" x-text="t('settings.ai_global_scope')"></p>
                                 </div>
                                 <form class="p-4 space-y-3" @submit.prevent="saveStoryModelSettings()">
                                     <div>
@@ -2028,6 +2029,7 @@
                         <div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);">
                             <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.rag_title')"></h3>
                             <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.rag_description')"></p>
+                            <p class="mt-2 text-[11px]" style="color: var(--text-secondary);" x-text="t('settings.global_config_scope')"></p>
                         </div>
                         <form class="p-4 flex flex-col gap-2 sm:flex-row" @submit.prevent="searchStoryRag()">
                             <input x-model="storyRagQuery" class="flex-1 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.rag_query')" :aria-label="t('story.rag_query')">
@@ -3284,6 +3286,110 @@
                                             <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.no_workspace_project_desc')"></p>
                                             <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryProjectCreator()" x-text="t('settings.create_workspace_project')"></button>
                                         </div>
+                                    </template>
+                                </section>
+
+                                <section id="settings-ai-api" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-secondary); border: 1px solid var(--border-primary);" aria-live="polite">
+                                    <div class="mb-3">
+                                        <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.ai_api_title')"></h2>
+                                        <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.ai_api_description')"></p>
+                                    </div>
+                                    <div class="mb-3 rounded-md p-2" style="background-color: var(--bg-primary); border: 1px solid var(--border-secondary);">
+                                        <p class="text-[11px] leading-4" style="color: var(--text-secondary);" x-text="t('settings.global_config_scope')"></p>
+                                    </div>
+                                    <template x-if="settingsGlobalConfigLoading">
+                                        <p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>
+                                    </template>
+                                    <template x-if="!settingsGlobalConfigLoading && settingsGlobalConfigError">
+                                        <div role="alert">
+                                            <p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>
+                                            <button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>
+                                        </div>
+                                    </template>
+                                    <template x-if="!settingsGlobalConfigLoading && !settingsGlobalConfigError">
+                                        <form class="space-y-3" @submit.prevent="saveStoryModelSettings()">
+                                            <div>
+                                                <label class="block text-xs font-medium mb-1" for="settings-ai-provider" style="color: var(--text-secondary);" x-text="t('story.model_provider')"></label>
+                                                <select id="settings-ai-provider" x-model="storyModelDraft.provider" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                                    <option value="offline" x-text="t('story.provider_offline')"></option>
+                                                    <option value="fake" x-text="t('story.provider_fake')"></option>
+                                                    <option value="openai-compatible" x-text="t('story.provider_openai_compatible')"></option>
+                                                </select>
+                                            </div>
+                                            <div>
+                                                <label class="block text-xs font-medium mb-1" for="settings-ai-base-url" style="color: var(--text-secondary);" x-text="t('story.model_base_url')"></label>
+                                                <input id="settings-ai-base-url" x-model="storyModelDraft.base_url" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" placeholder="https://…">
+                                            </div>
+                                            <div>
+                                                <label class="block text-xs font-medium mb-1" for="settings-ai-model" style="color: var(--text-secondary);" x-text="t('story.model_name')"></label>
+                                                <input id="settings-ai-model" x-model="storyModelDraft.model" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" placeholder="model-name">
+                                            </div>
+                                            <div class="grid gap-3 sm:grid-cols-2">
+                                                <div>
+                                                    <label class="block text-xs font-medium mb-1" for="settings-ai-timeout" style="color: var(--text-secondary);" x-text="t('story.model_timeout')"></label>
+                                                    <input id="settings-ai-timeout" type="number" min="1" max="600" x-model.number="storyModelDraft.timeout_seconds" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                                </div>
+                                                <div>
+                                                    <label class="block text-xs font-medium mb-1" for="settings-ai-key" style="color: var(--text-secondary);" x-text="t('story.api_key')"></label>
+                                                    <input id="settings-ai-key" type="password" autocomplete="new-password" x-model="storyModelDraft.api_key" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="storyModelSettings.has_api_key ? t('story.api_key_set') : t('story.api_key')">
+                                                    <label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyModelDraft.clear_api_key"> <span x-text="t('story.clear_api_key')"></span></label>
+                                                </div>
+                                            </div>
+                                            <div class="flex items-center justify-between gap-2 text-[11px]" style="color: var(--text-tertiary);">
+                                                <span x-text="t('settings.ai_global_scope')"></span>
+                                                <button type="submit" class="rounded px-2.5 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyModelBusy" x-text="storyModelBusy ? t('common.saving') : t('story.save_model_settings')"></button>
+                                            </div>
+                                            <p class="text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.ai_key_storage')"></p>
+                                        </form>
+                                    </template>
+                                </section>
+
+                                <section id="settings-rag" class="mb-4 rounded-lg p-3" style="background-color: var(--bg-secondary); border: 1px solid var(--border-primary);" aria-live="polite">
+                                    <div class="mb-3">
+                                        <h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.rag_title')"></h2>
+                                        <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.rag_description')"></p>
+                                    </div>
+                                    <div class="mb-3 rounded-md p-2" style="background-color: var(--bg-primary); border: 1px solid var(--border-secondary);">
+                                        <p class="text-[11px] leading-4" style="color: var(--text-secondary);" x-text="t('settings.global_config_scope')"></p>
+                                    </div>
+                                    <template x-if="settingsGlobalConfigLoading">
+                                        <p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>
+                                    </template>
+                                    <template x-if="!settingsGlobalConfigLoading && settingsGlobalConfigError">
+                                        <div role="alert">
+                                            <p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>
+                                            <button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>
+                                        </div>
+                                    </template>
+                                    <template x-if="!settingsGlobalConfigLoading && !settingsGlobalConfigError">
+                                        <form class="space-y-3" @submit.prevent="saveStoryRagSettings()">
+                                            <label class="flex items-start justify-between gap-3 cursor-pointer">
+                                                <span class="min-w-0">
+                                                    <span class="block text-xs font-medium" style="color: var(--text-secondary);" x-text="t('settings.rag_enabled')"></span>
+                                                    <span class="mt-1 block text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.rag_enabled_desc')"></span>
+                                                </span>
+                                                <input type="checkbox" class="mt-0.5 flex-shrink-0" x-model="storyRagDraft.enabled" :aria-label="t('settings.rag_enabled')">
+                                            </label>
+                                            <div>
+                                                <label class="block text-xs font-medium mb-1" for="settings-rag-max-results" style="color: var(--text-secondary);" x-text="t('settings.rag_max_results')"></label>
+                                                <input id="settings-rag-max-results" type="number" min="1" max="100" step="1" x-model.number="storyRagDraft.max_results" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                                            </div>
+                                            <label class="flex items-start gap-2 cursor-pointer">
+                                                <input type="checkbox" class="mt-0.5 flex-shrink-0" x-model="storyRagDraft.include_story_data">
+                                                <span>
+                                                    <span class="block text-xs font-medium" style="color: var(--text-secondary);" x-text="t('settings.rag_include_story_data')"></span>
+                                                    <span class="mt-1 block text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.rag_include_story_data_desc')"></span>
+                                                </span>
+                                            </label>
+                                            <dl class="space-y-1.5 rounded-md p-2 text-[11px]" style="background: var(--bg-primary); border: 1px solid var(--border-secondary);">
+                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_retrieval_mode')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.retrieval_mode || t('settings.status_unknown')"></dd></div>
+                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_index_scope')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.index_scope || t('settings.status_unknown')"></dd></div>
+                                                <div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.rag_cjk_support')"></dt><dd style="color: var(--text-primary);" x-text="storyRagSettings.cjk_support ? t('settings.status_enabled') : t('settings.status_disabled')"></dd></div>
+                                            </dl>
+                                            <div class="flex justify-end">
+                                                <button type="submit" class="rounded px-2.5 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyRagBusy" x-text="storyRagBusy ? t('common.saving') : t('settings.save_rag')"></button>
+                                            </div>
+                                        </form>
                                     </template>
                                 </section>
 
