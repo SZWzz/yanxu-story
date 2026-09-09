@@ -978,6 +978,13 @@
         .icon-rail-spacer {
             flex: 1;
         }
+
+        .icon-rail-divider {
+            width: 20px;
+            height: 1px;
+            margin: 5px 0 7px;
+            background-color: var(--border-primary);
+        }
         
         .icon-rail-logo {
             width: 28px;
@@ -1126,17 +1133,45 @@
             display: none;
         }
 
-        .story-context-toggle {
-            border: 1px solid var(--border-primary);
-            background: var(--bg-secondary);
-            color: var(--text-secondary);
+        .story-context-toggle-wrap {
+            position: fixed;
+            top: 84px;
+            right: 20px;
+            z-index: 40;
         }
 
-        .story-context-toggle:hover,
+        .story-context-toggle {
+            width: 46px;
+            height: 46px;
+            padding: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid var(--accent-primary);
+            border-radius: 9999px;
+            background: var(--accent-primary);
+            color: #fff;
+            box-shadow: 0 4px 10px rgba(15, 23, 42, 0.2);
+            cursor: grab;
+            touch-action: none;
+            user-select: none;
+            transition: transform 120ms ease, box-shadow 120ms ease;
+        }
+
+        .story-context-toggle:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 5px 12px rgba(15, 23, 42, 0.24);
+        }
+
+        .story-context-toggle.is-dragging {
+            cursor: grabbing;
+            transform: scale(0.96);
+            box-shadow: 0 3px 8px rgba(15, 23, 42, 0.24);
+        }
+
         .story-context-toggle:focus-visible {
-            color: var(--text-primary);
-            border-color: var(--accent-primary);
-            outline: none;
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 3px;
         }
 
         /* Story task dock: a compact status surface attached to the document
@@ -1174,7 +1209,8 @@
         @media (prefers-reduced-motion: reduce) {
             .story-context-rail,
             .mobile-sidebar,
-            .story-context-toggle {
+            .story-context-toggle,
+            .story-context-toggle-wrap {
                 transition: none !important;
             }
         }
@@ -1574,8 +1610,8 @@
             }
 
             .story-context-toggle-wrap {
-                top: 0.75rem;
-                right: 0.75rem;
+                top: 72px;
+                right: 12px;
             }
             
             /* Touch-friendly but compact */
@@ -1636,7 +1672,7 @@
     <!-- Main Container -->
     <div class="relative flex h-screen overflow-hidden">
 
-        <!-- Story settings central document view. This stays inside the same
+        <!-- Project overview central view. This stays inside the same
              workspace instead of creating a second application. -->
         <section
             x-show="storyWorkspaceOpen"
@@ -1648,7 +1684,7 @@
         >
             <header class="flex items-center justify-between gap-3 px-5 py-3 flex-shrink-0" style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
                 <div>
-                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.new_project')) : t('story.title')"></div>
+                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.new_project')) : t('story.project_overview')"></div>
                     <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.project_entry_title')) : storyProject.name"></h1>
                 </div>
                 <div class="flex items-center gap-2">
@@ -1873,6 +1909,7 @@
                                             <div class="text-xs text-right max-w-[16rem]" style="color: var(--text-secondary);" x-text="entity.summary"></div>
                                             <button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="insertStoryLink(entity)" x-show="currentNote" x-text="t('story.insert_story_link')"></button>
                                             <button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntity(entity)" x-text="t('story.open')"></button>
+                                            <button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t('story.delete_setting')"></button>
                                         </div>
                                     </div>
                                 </template>
@@ -1890,6 +1927,7 @@
                                         <div class="font-medium text-sm" style="color: var(--text-primary);" x-text="storyRelationshipLabel(relationship)"></div>
                                         <div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipMeta(relationship)"></div>
                                         <div class="text-xs mt-1" style="color: var(--text-secondary);" x-text="relationship.evidence?.length ? relationship.evidence.map(item => storyEvidenceLabel(item)).join(' · ') : t('story.evidence_not_attached')"></div>
+                                        <button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading') : t('story.delete_relationship')"></button>
                                     </div>
                                 </template>
                             </div>
@@ -2084,10 +2122,54 @@
                             <template x-for="(result, index) in storyRagResults" :key="result.id || result.path || index">
                                 <article class="rounded p-3" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
                                     <div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);"><span x-text="result.path || result.source || t('story.rag_source')"></span><span x-show="result.score !== undefined" x-text="result.score"></span></div>
-                                    <p class="mt-2 text-sm whitespace-pre-wrap" style="color: var(--text-secondary);" x-text="result.excerpt || result.text || result.content || ''"></p>
+                                    <p class="mt-2 text-sm whitespace-pre-wrap" style="color: var(--text-secondary);" x-text="result.snippet || result.excerpt || result.text || result.content || ''"></p>
+                                    <div class="mt-2 flex flex-wrap gap-2">
+                                        <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openGraphNode({ type: 'note', id: result.id || ('note:' + result.path), path: result.path })" x-show="result.path || (result.id && result.id.startsWith('note:'))" x-text="t('graph.open_source')"></button>
+                                        <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="graphQuery = storyRagQuery; openStoryGraph('rag')" x-text="t('graph.view_in_graph')"></button>
+                                    </div>
                                 </article>
                             </template>
                         </div>
+                        <section id="story-context-builder" class="mx-4 mb-4 rounded border" style="background: var(--bg-primary); border-color: var(--border-primary);">
+                            <div class="px-3 py-3" style="border-bottom: 1px solid var(--border-primary);">
+                                <h3 class="font-semibold text-sm" style="color: var(--text-primary);" x-text="t('story.context_builder_title')"></h3>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.context_builder_description')"></p>
+                            </div>
+                            <form class="p-3 space-y-2" @submit.prevent="previewStoryContext()">
+                                <div class="grid gap-2 sm:grid-cols-2">
+                                    <select x-model="storyContextDraft.scene" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.context_scene')">
+                                        <option value="chapter_generation" x-text="t('story.scene_chapter_generation')"></option>
+                                        <option value="relationship_analysis" x-text="t('story.scene_relationship_analysis')"></option>
+                                        <option value="continuity_review" x-text="t('story.scene_continuity_review')"></option>
+                                        <option value="outline_direction" x-text="t('story.scene_outline_direction')"></option>
+                                    </select>
+                                    <select x-model="storyContextDraft.chapter_id" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.select_chapter')">
+                                        <option value="" x-text="t('story.context_any_chapter')"></option>
+                                        <template x-for="chapter in storyChapters" :key="'context-' + chapter.id"><option :value="chapter.id" x-text="chapter.title"></option></template>
+                                    </select>
+                                </div>
+                                <input x-model="storyContextDraft.query" class="w-full rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.context_query')" :aria-label="t('story.context_query')">
+                                <div class="grid gap-2 sm:grid-cols-2">
+                                    <input x-model="storyContextDraft.tag_filters" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.context_tags')" :aria-label="t('story.context_tags')">
+                                    <input x-model="storyContextDraft.source_ids" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.context_sources')" :aria-label="t('story.context_sources')">
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <label class="flex-1 text-xs" style="color: var(--text-secondary);"><span class="sr-only" x-text="t('story.context_budget')"></span><input type="number" min="128" max="50000" step="128" x-model.number="storyContextDraft.max_chars" class="w-full rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.context_budget')"></label>
+                                    <button type="submit" class="rounded px-3 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyContextBusy" x-text="storyContextBusy ? t('common.loading') : t('story.context_preview')"></button>
+                                </div>
+                            </form>
+                            <div x-show="storyContextBundle" x-cloak class="px-3 pb-3" aria-live="polite">
+                                <div class="rounded p-2 text-xs" style="background: var(--bg-secondary); color: var(--text-secondary);">
+                                    <span x-text="t('story.context_ready', { count: (storyContextBundle?.visible_sources || []).length })"></span>
+                                    <span class="ml-2" x-text="t('story.context_fingerprint') + ': ' + (storyContextBundle?.fingerprint || '').slice(0, 12)"></span>
+                                </div>
+                                <div class="mt-2 flex flex-wrap gap-1.5">
+                                    <template x-for="source in (storyContextBundle?.manifest || []).slice(0, 8)" :key="'context-source-' + source.source_id">
+                                        <button type="button" class="rounded-full px-2 py-1 text-[11px]" style="background: var(--accent-light); color: var(--accent-primary);" @click="openGraphNode({ type: source.source_id.startsWith('note:') ? 'note' : source.source_id.split(':')[0], id: source.source_id, path: source.source_id.startsWith('note:') ? source.source_id.slice(5) : '' })" x-text="source.title || source.source_id"></button>
+                                    </template>
+                                </div>
+                            </div>
+                        </section>
                     </section>
 
                     <section id="story-tool-jobs" role="tabpanel" x-show="storyToolView === 'jobs'" x-cloak class="space-y-5">
@@ -2164,7 +2246,33 @@
                             <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.facts')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryFact()"><select x-model="storyDataDraft.subject_entity_id" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.fact_subject')"><option value="" x-text="t('story.fact_subject')"></option><template x-for="entity in storyEntities" :key="'fact-subject-' + entity.id"><option :value="entity.id" x-text="entity.name"></option></template></select><input x-model="storyDataDraft.predicate" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_predicate')"><select x-model="storyDataDraft.object_entity_id" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="" x-text="t('story.fact_object_entity')"></option><template x-for="entity in storyEntities" :key="'fact-object-' + entity.id"><option :value="entity.id" x-text="entity.name"></option></template></select><input x-model="storyDataDraft.object_value" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_object_value')"><textarea x-model="storyDataDraft.notes" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.fact_notes')"></textarea><button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyDataBusy" x-text="t('story.create_fact')"></button></form><div class="px-4 pb-4 space-y-2"><template x-for="fact in storyFacts" :key="fact.id"><div class="rounded p-2 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="fact.predicate + ' · ' + (fact.object_value || fact.object_entity_id || '')"></div></template></div></section>
                             <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.threads')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryThread()"><input x-model="storyThreadDraft.title" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.thread_title')"><textarea x-model="storyThreadDraft.summary" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.thread_summary')"></textarea><select x-model="storyThreadDraft.status" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);"><option value="open" x-text="t('story.thread_status_open')"></option><option value="closed" x-text="t('story.thread_status_closed')"></option></select><button type="submit" class="rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="storyDataBusy" x-text="t('story.create_thread')"></button></form><div class="px-4 pb-4 space-y-2"><template x-for="thread in storyThreads" :key="thread.id"><div class="rounded p-2" style="background: var(--bg-primary);"><div class="text-sm" style="color: var(--text-primary);" x-text="thread.title"></div><div class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="thread.summary"></div></div></template></div></section>
                         </div>
-                        <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.story_graph')"></h3></div><div class="p-4 text-sm" style="color: var(--text-secondary);" x-text="t('story.graph_nodes', { count: (storyGraph.nodes || []).length }) + ' · ' + t('story.graph_edges', { count: (storyGraph.edges || []).length })"></div></section>
+                        <section id="story-unified-graph" class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                            <div class="px-4 py-3 flex items-start justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);">
+                                <div>
+                                    <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.unified_graph')"></h3>
+                                    <p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.unified_graph_description')"></p>
+                                </div>
+                                <button type="button" class="shrink-0 rounded px-3 py-1.5 text-xs font-medium" style="background: var(--accent-light); color: var(--accent-primary);" @click="openStoryGraph('unified')" x-text="t('story.open_unified_graph')"></button>
+                            </div>
+                            <div class="p-4">
+                                <div class="flex flex-wrap items-center gap-2 text-xs" style="color: var(--text-secondary);">
+                                    <span x-text="t('graph.nodes_count', { count: (storyUnifiedGraph.nodes || []).length })"></span>
+                                    <span aria-hidden="true">·</span>
+                                    <span x-text="t('graph.edges_count', { count: (storyUnifiedGraph.edges || []).length })"></span>
+                                    <span x-show="storyUnifiedGraphLoading" role="status" x-text="t('common.loading')"></span>
+                                </div>
+                                <p x-show="storyUnifiedGraphError" x-cloak class="mt-2 text-xs" style="color: var(--error);" role="alert" x-text="storyUnifiedGraphError"></p>
+                                <div x-show="!storyUnifiedGraphLoading && !storyUnifiedGraphError && !(storyUnifiedGraph.nodes || []).length" class="mt-3 rounded p-3 text-sm" style="background: var(--bg-primary); color: var(--text-tertiary);" x-text="t('graph.no_nodes')"></div>
+                                <div x-show="(storyUnifiedGraph.nodes || []).length" class="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                                    <template x-for="node in (storyUnifiedGraph.nodes || []).slice(0, 6)" :key="'story-graph-node-' + node.id">
+                                        <button type="button" class="rounded p-2 text-left" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click="openGraphNode(node)">
+                                            <span class="block text-[11px] uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="graphNodeTypeLabel(node.type)"></span>
+                                            <span class="mt-1 block truncate text-sm" style="color: var(--text-primary);" x-text="node.label || node.id"></span>
+                                        </button>
+                                    </template>
+                                </div>
+                            </div>
+                        </section>
                     </section>
                 </div>
             </div>
@@ -2181,17 +2289,27 @@
             aria-hidden="true"
         ></div>
 
-        <div class="story-context-toggle-wrap absolute top-3 right-3 z-30 zen-hide" x-show="!storyContextOpen" x-cloak>
+        <div class="story-context-toggle-wrap zen-hide" x-show="!storyContextOpen" x-cloak :style="storyContextToggleStyle()">
             <button
+                id="story-context-toggle"
                 type="button"
-                class="story-context-toggle flex items-center gap-2 rounded px-3 py-2 text-sm shadow-sm"
-                @click="toggleStoryContext()"
+                class="story-context-toggle"
+                :class="{ 'is-dragging': storyContextDrag.active }"
+                @click="activateStoryContextToggle()"
+                @pointerdown.prevent="startStoryContextDrag($event)"
+                @pointermove.window="moveStoryContextDrag($event)"
+                @pointerup.window="endStoryContextDrag($event)"
+                @pointercancel.window="cancelStoryContextDrag()"
                 aria-controls="story-context-rail"
                 :aria-expanded="storyContextOpen.toString()"
+                :aria-label="t('story.open_context')"
                 :title="t('story.open_context')"
             >
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 5h16v14H4zM15 5v14"/></svg>
-                <span x-text="t('story.context')"></span>
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3" stroke-width="1.8"></circle>
+                    <path stroke-linecap="round" stroke-width="1.6" d="M4.5 12a7.5 7.5 0 0115 0M4.5 12a7.5 7.5 0 0015 0M12 4.5a7.5 7.5 0 000 15M12 4.5a7.5 7.5 0 000 15"></path>
+                </svg>
+                <span class="storyide-visually-hidden" x-text="t('story.context')"></span>
             </button>
         </div>
 
@@ -2273,6 +2391,7 @@
                         <input x-model="storyProjectDraft.name" class="w-full rounded px-2 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_name')" :aria-label="t('story.project_name')">
                         <textarea x-model="storyProjectDraft.description" rows="2" class="w-full rounded px-2 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.project_description')" :aria-label="t('story.project_description')"></textarea>
                         <button type="submit" class="w-full rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" x-text="t('story.save_project')"></button>
+                        <button type="button" class="w-full rounded px-3 py-2 text-sm font-medium" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyProjectDeleteBusy || storyProject.id === storyDefaultProjectId" :title="storyProject.id === storyDefaultProjectId ? t('story.default_project_protected') : ''" @click="deleteStoryProject()" x-text="storyProjectDeleteBusy ? t('common.loading') : t('story.delete_project')"></button>
                     </form>
                 </details>
 
@@ -2327,6 +2446,7 @@
                                     <div class="flex items-center gap-2">
                                         <span class="text-[10px] uppercase" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>
                                         <button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntity(entity)" x-text="t('story.open')"></button>
+                                        <button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t('story.delete_setting')"></button>
                                     </div>
                                 </div>
                                 <p x-show="entity.summary" class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="entity.summary"></p>
@@ -2417,6 +2537,7 @@
                                 <div class="flex items-start justify-between gap-2">
                                     <div x-text="storyRelationshipLabel(relationship)"></div>
                                     <button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="startEditingStoryRelationship(relationship)" x-text="t('story.edit')"></button>
+                                    <button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading') : t('story.delete_relationship')"></button>
                                 </div>
                                 <div class="mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipTimeline(relationship)"></div>
                                 <div class="mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipSourceMeta(relationship)"></div>
@@ -2560,6 +2681,7 @@
                 
                 <!-- Files -->
                     <button
+                    data-nav-icon="files" data-icon-role="file-folder"
                     class="icon-rail-btn" 
                     :class="{'active': activePanel === 'files'}"
                     @click="openSidebarPanel('files')"
@@ -2573,6 +2695,7 @@
                 
                 <!-- Search -->
                         <button
+                    data-nav-icon="search" data-icon-role="search-lens"
                     class="icon-rail-btn relative" 
                     :class="{'active': activePanel === 'search'}"
                     @click="openSidebarPanel('search')"
@@ -2594,6 +2717,7 @@
                 
                 <!-- Tags -->
                         <button
+                    data-nav-icon="tags" data-icon-role="taxonomy-tag"
                     class="icon-rail-btn relative" 
                     :class="{'active': activePanel === 'tags'}"
                     @click="openSidebarPanel('tags')"
@@ -2615,14 +2739,18 @@
                 
                 <!-- Outline (TOC) -->
                 <button
+                    data-nav-icon="outline" data-icon-role="ordered-outline"
                     class="icon-rail-btn relative" 
                     :class="{'active': activePanel === 'outline'}"
                     @click="openSidebarPanel('outline')"
                     :title="t('outline.title')"
                     :aria-label="t('outline.title')"
                 >
-                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 10h16M4 14h16M4 18h16"></path>
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="5" cy="6" r="1" fill="currentColor" stroke="none"></circle>
+                        <circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"></circle>
+                        <circle cx="5" cy="18" r="1" fill="currentColor" stroke="none"></circle>
+                        <path stroke-linecap="round" stroke-width="1.8" d="M9 6h10M9 12h7M9 18h10"></path>
                     </svg>
                     <!-- Heading count badge -->
                     <span 
@@ -2636,6 +2764,7 @@
 
                 <!-- Backlinks -->
                 <button
+                    data-nav-icon="backlinks" data-icon-role="bidirectional-link"
                     class="icon-rail-btn relative"
                     :class="{'active': activePanel === 'backlinks'}"
                     @click="openSidebarPanel('backlinks')"
@@ -2663,6 +2792,7 @@
 
                 <!-- Shared notes (public links) -->
                 <button
+                    data-nav-icon="shared" data-icon-role="share-export"
                     class="icon-rail-btn relative"
                     :class="{'active': activePanel === 'shared'}"
                     @click="openSidebarPanel('shared')"
@@ -2670,7 +2800,8 @@
                     :aria-label="t('share.panel_title')"
                 >
                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M14 5h5v5M19 5l-8 8"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M18 13v4a2 2 0 01-2 2H6a2 2 0 01-2-2V7a2 2 0 012-2h4"></path>
                     </svg>
                     <span
                         x-show="_sharedNotePathsList.length > 0"
@@ -2681,11 +2812,130 @@
                     ></span>
                 </button>
                 
+                <div class="icon-rail-divider" role="separator" aria-hidden="true"></div>
+
+        <!-- Project overview -->
+                <button
+                    data-nav-icon="story-overview" data-icon-role="project-dashboard"
+                    class="icon-rail-btn"
+                    :class="{'active': storyWorkspaceOpen}"
+                    @click="openStoryWorkspace()"
+                    :title="t('story.project_overview')"
+                    :aria-label="t('story.project_overview')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="4" y="4" width="6" height="6" rx="1" stroke-width="1.7"></rect>
+                        <rect x="14" y="4" width="6" height="6" rx="1" stroke-width="1.7"></rect>
+                        <rect x="4" y="14" width="6" height="6" rx="1" stroke-width="1.7"></rect>
+                        <rect x="14" y="14" width="6" height="6" rx="1" stroke-width="1.7"></rect>
+                    </svg>
+                </button>
+
+                <!-- World settings -->
+                <button
+                    data-nav-icon="story-world" data-icon-role="world-globe"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-world'}"
+                    @click="openStorySidebarPanel('world')"
+                    :title="t('story.sidebar_world')"
+                    :aria-label="t('story.sidebar_world')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="12" cy="12" r="8.5" stroke-width="1.8"></circle>
+                        <path stroke-linecap="round" stroke-width="1.5" d="M3.8 12h16.4M12 3.5c2 2.2 3 5 3 8.5s-1 6.3-3 8.5c-2-2.2-3-5-3-8.5s1-6.3 3-8.5z"></path>
+                    </svg>
+                </button>
+
+                <!-- Characters -->
+                <button
+                    data-nav-icon="story-entities" data-icon-role="character-pair"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-entities'}"
+                    @click="openStorySidebarPanel('entities')"
+                    :title="t('story.sidebar_entities')"
+                    :aria-label="t('story.sidebar_entities')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="9" cy="8.5" r="2.6" stroke-width="1.7"></circle>
+                        <circle cx="16.5" cy="9.5" r="2.1" stroke-width="1.7"></circle>
+                        <path stroke-linecap="round" stroke-width="1.7" d="M3.8 19.5c.6-3.1 2.4-4.8 5.2-4.8s4.7 1.7 5.2 4.8M13.2 16c.9-.8 2-1.2 3.3-1.2 2.2 0 3.5 1.5 3.9 4.7"></path>
+                    </svg>
+                </button>
+
+                <!-- Relationships and facts -->
+                <button
+                    data-nav-icon="story-relations" data-icon-role="relation-map"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-relations'}"
+                    @click="openStorySidebarPanel('relations')"
+                    :title="t('story.sidebar_relations')"
+                    :aria-label="t('story.sidebar_relations')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle cx="6" cy="12" r="2" stroke-width="1.7"></circle>
+                        <circle cx="18" cy="7" r="2" stroke-width="1.7"></circle>
+                        <circle cx="18" cy="17" r="2" stroke-width="1.7"></circle>
+                        <path stroke-linecap="round" stroke-width="1.7" d="M7.8 11.3l8.3-3.5M7.8 12.7l8.3 3.5"></path>
+                    </svg>
+                </button>
+
+                <!-- Story threads -->
+                <button
+                    data-nav-icon="story-threads" data-icon-role="plot-curve"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-threads'}"
+                    @click="openStorySidebarPanel('threads')"
+                    :title="t('story.sidebar_threads')"
+                    :aria-label="t('story.sidebar_threads')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M5 5.5c4 0 3 5.5 7 5.5s3 5.5 7 5.5"></path>
+                        <circle cx="5" cy="5.5" r="1.5" fill="currentColor" stroke="none"></circle>
+                        <circle cx="12" cy="11" r="1.5" fill="currentColor" stroke="none"></circle>
+                        <circle cx="19" cy="16.5" r="1.5" fill="currentColor" stroke="none"></circle>
+                        <path stroke-linecap="round" stroke-width="1.5" d="M16.8 16.5H19v-2.2"></path>
+                    </svg>
+                </button>
+
+                <!-- RAG and context -->
+                <button
+                    data-nav-icon="story-rag" data-icon-role="retrieval-stack"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-rag'}"
+                    @click="openStorySidebarPanel('rag')"
+                    :title="t('story.sidebar_rag')"
+                    :aria-label="t('story.sidebar_rag')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                        <path stroke-linejoin="round" stroke-width="1.6" d="M4.5 7l7.5-3 7.5 3-7.5 3zM4.5 12l7.5 3 7.5-3M4.5 17l7.5 3 7.5-3"></path>
+                        <path stroke-linecap="round" stroke-width="1.5" d="M17.5 4.5v3M16 6h3"></path>
+                    </svg>
+                </button>
+
+        <!-- Story graph -->
+                        <button
+                    data-nav-icon="story-graph" data-icon-role="knowledge-graph"
+                    class="icon-rail-btn"
+                    :class="{'active': activePanel === 'story-graph' || showGraph}"
+                    @click="openStorySidebarPanel('graph')"
+                    :title="t('story.sidebar_graph')"
+                    :aria-label="t('story.sidebar_graph')"
+                >
+                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <circle cx="12" cy="5" r="2" stroke-width="1.7"></circle>
+                        <circle cx="6" cy="17" r="2" stroke-width="1.7"></circle>
+                        <circle cx="18" cy="17" r="2" stroke-width="1.7"></circle>
+                        <circle cx="12" cy="13" r="1.5" stroke-width="1.5"></circle>
+                        <path stroke-linecap="round" stroke-width="1.7" d="M11.2 6.8l.4 4.7M7.8 16l2.8-2M16.2 16l-2.8-2"></path>
+                    </svg>
+                </button>
+
                 <div class="icon-rail-spacer"></div>
 
-                <!-- Toggle sidebar panel (hides files/search/outline/etc.; icon rail stays).
+                <!-- Sidebar toggle belongs to the bottom control group, directly above Settings.
                      Hidden on small screens where the sidebar is an overlay drawer instead. -->
                 <button
+                    data-nav-icon="panel-toggle" data-icon-role="workspace-toggle"
                     class="icon-rail-btn hidden md:flex"
                     @click="toggleSidebarPanel()"
                     :title="t(sidebarPanelCollapsed ? 'sidebar.show_panel' : 'sidebar.hide_panel')"
@@ -2703,38 +2953,9 @@
                     </svg>
                 </button>
 
-        <!-- Graph -->
-        <!-- Story settings: use the same icon rail to open the
-                     central settings workspace while preserving the current
-                     document and the collapsible context rail. -->
-                <button
-                    class="icon-rail-btn"
-                    :class="{'active': storyWorkspaceOpen}"
-                    @click="openStoryWorkspace()"
-                    :title="t('story.title')"
-                    :aria-label="t('story.title')"
-                >
-                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M5 4.5h14A1.5 1.5 0 0120.5 6v12a1.5 1.5 0 01-1.5 1.5H5A1.5 1.5 0 013.5 18V6A1.5 1.5 0 015 4.5z"></path>
-                        <path stroke-linecap="round" stroke-width="1.8" d="M8 8h8M8 12h8M8 16h5"></path>
-                    </svg>
-                </button>
-
-        <!-- Graph -->
-                        <button 
-                    class="icon-rail-btn"
-                    :class="{'active': showGraph}"
-                    @click="showGraph = true; initGraph()"
-                    :title="t('graph.title')"
-                    :aria-label="t('graph.title')"
-                >
-                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1"></path>
-                            </svg>
-                        </button>
-                    
-                <!-- Settings -->
+        <!-- Settings -->
                             <button 
+                    data-nav-icon="settings" data-icon-role="settings-gear"
                     class="icon-rail-btn" 
                     :class="{'active': activePanel === 'settings'}"
                     @click="openSidebarPanel('settings')"
@@ -2763,7 +2984,7 @@
                 <button 
                     id="global-new-button"
                     type="button"
-                    @click="dropdownTargetFolder = ''; toggleNewDropdown($event)"
+                    @click="dropdownTargetFolder = null; toggleNewDropdown($event)"
                     :aria-expanded="showNewDropdown.toString()"
                     aria-haspopup="menu"
                     :aria-label="t('sidebar.new_button')"
@@ -2790,7 +3011,17 @@
                         </template>
 
                         <div x-show="storyProjectReady()">
-                        
+                        <div x-show="projectRoot" class="mb-2 rounded-lg" style="border: 1px solid var(--border-primary); background: var(--bg-secondary);">
+                            <div class="flex items-center gap-1 px-2 py-1.5">
+                                <button type="button" class="flex min-w-0 flex-1 items-center gap-1.5 text-left text-sm font-semibold" @click="toggleProjectRoot()" :aria-expanded="projectRootExpanded" :aria-label="(projectRoot?.id || storyProjectId) + ' ' + t('sidebar.project_root')">
+                                    <svg class="h-3.5 w-3.5 shrink-0 transition-transform" :class="{'rotate-90': projectRootExpanded}" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path></svg>
+                                    <svg class="h-4 w-4 shrink-0" style="color: var(--warning, #d97706);" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H3a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h18a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-9l-2-2z"></path></svg>
+                                    <span class="truncate" x-text="projectRoot?.id || storyProjectId"></span>
+                                </button>
+                                <button type="button" class="rounded px-1.5 py-0.5 text-xs" style="color: var(--accent-primary);" @click.stop="openCreateNameModal('note', '')" :title="t('sidebar.new_note')" :aria-label="t('sidebar.new_note')">+</button>
+                            </div>
+                            <div x-show="projectRootExpanded" x-transition class="border-t px-1.5 pb-1.5" style="border-color: var(--border-primary);">
+
                         <!-- Favorites Section -->
                         <div x-show="favoriteNotes.length > 0" class="mb-3">
                             <div 
@@ -2957,10 +3188,279 @@
                                 <span x-text="t('sidebar.create_first')"></span>
                             </div>
                         </template>
+                            </div>
+                        </div>
                         </div>
                     </div>
                 </div>
                 <!-- END FILES PANEL -->
+
+                <!-- ==================== STORY WORLD PANEL ==================== -->
+                <div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_world')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <div>
+                                    <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="storyProject.name"></div>
+                                    <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_world_hint')"></p>
+                                </div>
+                                <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="min-w-0">
+                                            <div class="text-sm font-medium truncate" style="color: var(--text-primary);">世界.md</div>
+                                            <div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entry_file')"></div>
+                                        </div>
+                                        <span class="text-xs" :style="storyRuleStatusStyle('world')" x-text="storyRuleStatusLabel('world')"></span>
+                                    </div>
+                                    <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('world')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_entry_open')"></button>
+                                    <div class="mt-3 text-xs" style="color: var(--text-secondary);">
+                                        <span x-text="t('story.rule_items_count', { count: storyRuleCount('world') })"></span>
+                                    </div>
+                                    <div x-show="storyRuleCount('world') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>
+                                    <div x-show="storyRuleCount('world')" class="mt-2 space-y-1">
+                                        <template x-for="rule in storyRuleEntries('world').slice(0, 5)" :key="rule.id || rule.text">
+                                            <div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="rule.text || (rule.name + '：' + rule.value)"></div>
+                                        </template>
+                                    </div>
+                                </div>
+                                <div x-show="storyWorldEntities().length" class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.world_records')"></div>
+                                    <div class="mt-2 space-y-2">
+                                        <template x-for="entity in storyWorldEntities()" :key="'world-entity-' + entity.id">
+                                            <div class="flex items-center justify-between gap-2 rounded px-2 py-1.5" style="background: var(--bg-primary);" :data-story-entity-id="entity.id">
+                                                <div class="min-w-0">
+                                                    <div class="truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></div>
+                                                    <div class="text-[10px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></div>
+                                                </div>
+                                                <button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t('story.delete_setting')"></button>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>
+                    </div>
+                </div>
+                <!-- END STORY WORLD PANEL -->
+
+                <!-- ==================== STORY ENTITIES PANEL ==================== -->
+                <div id="story-entities-panel" x-show="activePanel === 'story-entities'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entities')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entities_hint')"></p>
+                                <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-sm font-medium" style="color: var(--text-primary);">人物.md</span>
+                                        <span class="text-xs" style="color: var(--text-secondary);" x-text="storyCharacterEntities().length + ' ' + t('story.settings')"></span>
+                                    </div>
+                                    <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('entities')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_entry_open')"></button>
+                                    <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>
+                                    <div class="mt-3 text-xs" style="color: var(--text-secondary);">
+                                        <span :style="storyRuleStatusStyle('entities')" x-text="storyRuleStatusLabel('entities')"></span>
+                                        <span aria-hidden="true"> · </span>
+                                        <span x-text="t('story.rule_items_count', { count: storyRuleCount('entities') })"></span>
+                                    </div>
+                                    <div x-show="storyRuleCount('entities') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>
+                                    <div x-show="storyRuleCount('entities')" class="mt-2 space-y-1">
+                                        <template x-for="entry in storyRuleEntries('entities').slice(0, 5)" :key="entry.id">
+                                            <div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="entry.name + (entry.summary ? ' · ' + entry.summary : '')"></div>
+                                        </template>
+                                    </div>
+                                    <div x-show="storyCharacterEntities().length" class="mt-3 space-y-2">
+                                        <div class="text-xs font-medium" style="color: var(--text-secondary);" x-text="t('story.character_records')"></div>
+                                        <template x-for="entity in storyCharacterEntities()" :key="'sidebar-character-' + entity.id">
+                                            <div class="flex items-center justify-between gap-2 rounded px-2 py-1.5" style="background: var(--bg-primary);" :data-story-entity-id="entity.id">
+                                                <div class="min-w-0">
+                                                    <div class="truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></div>
+                                                    <div class="text-[10px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></div>
+                                                </div>
+                                                <button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t('story.delete_setting')"></button>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>
+                    </div>
+                </div>
+                <!-- END STORY ENTITIES PANEL -->
+
+                <!-- ==================== STORY RELATIONS PANEL ==================== -->
+                <div id="story-relations-panel" x-show="activePanel === 'story-relations'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_relations')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_relations_hint')"></p>
+                                <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-sm font-medium" style="color: var(--text-primary);">关系.md</span>
+                                        <span class="text-xs" style="color: var(--text-secondary);" x-text="storyRelationships.length + ' ' + t('story.relationships')"></span>
+                                    </div>
+                                    <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('relations')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_entry_open')"></button>
+                                    <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>
+                                    <div class="mt-3 text-xs" style="color: var(--text-secondary);">
+                                        <span :style="storyRuleStatusStyle('relations')" x-text="storyRuleStatusLabel('relations')"></span>
+                                        <span aria-hidden="true"> · </span>
+                                        <span x-text="t('story.rule_items_count', { count: storyRuleCount('relations') })"></span>
+                                    </div>
+                                    <div x-show="storyRuleCount('relations') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>
+                                    <div x-show="storyRuleCount('relations')" class="mt-2 space-y-1">
+                                        <template x-for="entry in storyRuleEntries('relations').slice(0, 5)" :key="entry.id">
+                                            <div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="entry.source_name ? entry.source_name + ' → ' + storyRuleRelationLabel(entry.relation_type || entry.predicate) + ' → ' + entry.target_name : entry.subject_name + ' · ' + entry.predicate + ' · ' + entry.object_name"></div>
+                                        </template>
+                                    </div>
+                                    <div x-show="storyRelationships.length" class="mt-3 space-y-2">
+                                        <div class="text-xs font-medium" style="color: var(--text-secondary);" x-text="t('story.relationship_records')"></div>
+                                        <template x-for="relationship in storyRelationships" :key="'sidebar-relationship-' + relationship.id">
+                                            <div class="flex items-start justify-between gap-2 rounded px-2 py-1.5" style="background: var(--bg-primary);" :data-story-relationship-id="relationship.id">
+                                                <div class="min-w-0 text-xs" style="color: var(--text-secondary);" x-text="storyRelationshipLabel(relationship)"></div>
+                                                <button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading') : t('story.delete_relationship')"></button>
+                                            </div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>
+                    </div>
+                </div>
+                <!-- END STORY RELATIONS PANEL -->
+
+                <!-- ==================== STORY THREADS PANEL ==================== -->
+                <div id="story-threads-panel" x-show="activePanel === 'story-threads'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_threads')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_threads_hint')"></p>
+                                <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-sm font-medium" style="color: var(--text-primary);">故事线.md</span>
+                                        <span class="text-xs" style="color: var(--text-secondary);" x-text="storyThreads.length + ' ' + t('story.threads')"></span>
+                                    </div>
+                                    <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('threads')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_entry_open')"></button>
+                                    <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>
+                                    <div class="mt-3 text-xs" style="color: var(--text-secondary);">
+                                        <span :style="storyRuleStatusStyle('threads')" x-text="storyRuleStatusLabel('threads')"></span>
+                                        <span aria-hidden="true"> · </span>
+                                        <span x-text="t('story.rule_items_count', { count: storyRuleCount('threads') })"></span>
+                                    </div>
+                                    <div x-show="storyRuleCount('threads') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>
+                                    <div x-show="storyRuleCount('threads')" class="mt-2 space-y-1">
+                                        <template x-for="entry in storyRuleEntries('threads').slice(0, 5)" :key="entry.id">
+                                            <div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="entry.title + (entry.summary ? ' · ' + entry.summary : '')"></div>
+                                        </template>
+                                    </div>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>
+                    </div>
+                </div>
+                <!-- END STORY THREADS PANEL -->
+
+                <!-- ==================== STORY RAG PANEL ==================== -->
+                <div id="story-rag-panel" x-show="activePanel === 'story-rag'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_rag')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_rag_hint')"></p>
+                                <form @submit.prevent="searchStoryRag()" class="space-y-2">
+                                    <label class="sr-only" for="story-sidebar-rag-query" x-text="t('story.story_search')"></label>
+                                    <textarea id="story-sidebar-rag-query" x-model="storyRagQuery" rows="3" class="w-full rounded px-2 py-2 text-xs resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.sidebar_rag_placeholder')"></textarea>
+                                    <button type="submit" class="w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyRagBusy" x-text="storyRagBusy ? t('common.loading') : t('story.sidebar_search')"></button>
+                                </form>
+                                <div x-show="storyRagStatus || storyRagResults.length" class="text-xs" style="color: var(--text-tertiary);" x-text="storyRagResults.length + ' · ' + (storyRagStatus || 'offline')"></div>
+                                <button type="button" class="w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.sidebar_open_rag')"></button>
+                            </div>
+                        </template>
+                        <div x-show="storyError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>
+                    </div>
+                </div>
+                <!-- END STORY RAG PANEL -->
+
+                <!-- ==================== STORY GRAPH PANEL ==================== -->
+                <div id="story-graph-panel" x-show="activePanel === 'story-graph'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
+                    <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
+                        <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_graph')"></span>
+                    </div>
+                    <div class="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-3">
+                        <template x-if="!storyProjectReady()">
+                            <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px dashed var(--border-primary);">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>
+                                <p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>
+                                <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>
+                            </div>
+                        </template>
+                        <template x-if="storyProjectReady()">
+                            <div class="space-y-3">
+                                <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_graph_hint')"></p>
+                                <div class="rounded-lg p-3" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <span class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.unified_graph')"></span>
+                                        <span class="text-xs" style="color: var(--text-secondary);" x-text="storyUnifiedGraph.nodes.length + ' / ' + storyUnifiedGraph.edges.length"></span>
+                                    </div>
+                                    <button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryGraph('unified')" x-text="t('story.sidebar_open_graph')"></button>
+                                    <button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="loadStoryKnowledgeGraph('unified')" :disabled="storyUnifiedGraphLoading" x-text="storyUnifiedGraphLoading ? t('common.loading') : t('graph.reload')"></button>
+                                </div>
+                            </div>
+                        </template>
+                        <div x-show="storyUnifiedGraphError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyUnifiedGraphError"></div>
+                    </div>
+                </div>
+                <!-- END STORY GRAPH PANEL -->
                 
                 <!-- ==================== SEARCH PANEL ==================== -->
                 <div x-show="activePanel === 'search'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
@@ -3798,6 +4298,21 @@
                 class="absolute inset-0"
                 style="background-color: var(--bg-primary); z-index: 50;"
             >
+                <div class="absolute top-4 left-1/2 -translate-x-1/2 z-20 w-[min(42rem,calc(100%-7rem))] rounded-lg p-2 shadow-sm" style="background: color-mix(in srgb, var(--bg-secondary) 94%, transparent); border: 1px solid var(--border-primary);">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <label class="sr-only" for="graph-view-select" x-text="t('graph.view')"></label>
+                        <select id="graph-view-select" x-model="graphView" @change="initGraph()" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);">
+                            <option value="documents" x-text="t('graph.view_documents')"></option>
+                            <option value="story" x-text="t('graph.view_story')"></option>
+                            <option value="unified" x-text="t('graph.view_unified')"></option>
+                            <option value="rag" x-text="t('graph.view_rag')"></option>
+                        </select>
+                        <input x-model="graphQuery" @keydown.enter.prevent="initGraph()" class="min-w-0 flex-1 rounded px-2 py-1.5 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('graph.query_placeholder')" :aria-label="t('graph.query_placeholder')">
+                        <input x-model="graphTagFilter" @keydown.enter.prevent="initGraph()" class="w-28 rounded px-2 py-1.5 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('graph.tag_placeholder')" :aria-label="t('graph.tag_placeholder')">
+                        <button type="button" class="rounded px-2 py-1.5 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="initGraph()" x-text="t('graph.reload')"></button>
+                    </div>
+                    <p x-show="graphError" x-cloak class="mt-1 px-1 text-xs" style="color: var(--error);" role="alert" x-text="graphError"></p>
+                </div>
                 <!-- Graph renders here via vis-network -->
                 <div x-show="!graphLoaded" class="flex items-center justify-center h-full">
                     <div class="text-center" style="color: var(--text-secondary);">
@@ -3806,6 +4321,14 @@
                             <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                         </svg>
                         <p x-text="t('story.loading_graph')"></p>
+                    </div>
+                </div>
+                <div x-show="graphLoaded && graphData && graphData.nodes && graphData.nodes.length" x-cloak class="absolute bottom-4 left-4 z-10 max-w-xs rounded-lg p-2 shadow-sm" style="background: color-mix(in srgb, var(--bg-secondary) 94%, transparent); border: 1px solid var(--border-primary);">
+                    <div class="px-1 pb-1 text-[11px] font-semibold" style="color: var(--text-tertiary);" x-text="t('graph.source_list')"></div>
+                    <div class="max-h-40 overflow-y-auto space-y-1 custom-scrollbar">
+                        <template x-for="node in (graphData?.nodes || []).slice(0, 10)" :key="'graph-source-' + node.id">
+                            <button type="button" class="block w-full rounded px-2 py-1 text-left text-xs" style="color: var(--text-primary);" @click="openGraphNode(node)" x-text="graphNodeTypeLabel(node.type) + ' · ' + (node.label || node.id)"></button>
+                        </template>
                     </div>
                 </div>
                 <!-- Close button -->
@@ -4050,7 +4573,7 @@
                 <!-- Editor Area -->
                 <div class="flex-1 flex flex-col overflow-hidden" :class="{'zen-editor-container': zenMode}" style="background-color: var(--bg-primary);">
                     <!-- Toolbar -->
-                    <div class="px-4 py-3 flex items-center justify-between mobile-toolbar zen-hide" style="background-color: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
+                    <div id="editor-toolbar" class="px-4 py-3 flex items-center justify-between mobile-toolbar zen-hide" style="background-color: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
                         <div class="flex items-center space-x-2">
                             <!-- Mobile Menu Button -->
                             <button 
@@ -4118,7 +4641,8 @@
                                 </svg>
                             </button>
                             <span x-show="isSaving" class="text-xs" style="color: var(--text-secondary);" x-text="t('common.saving')"></span>
-                            <span x-show="!isSaving && lastSaved" class="text-xs" style="color: var(--success);" x-text="t('common.saved')"></span>
+                            <span x-show="!isSaving && storyRuleSyncPending && currentNote" class="text-xs" style="color: var(--warning, #a16207);" x-text="t('editor.story_sync_pending')"></span>
+                            <span x-show="!isSaving && !storyRuleSyncPending && lastSaved" class="text-xs" style="color: var(--success);" x-text="t('common.saved')"></span>
                             <span x-show="!isSaving && !lastSaved && lastEditedText" class="text-xs hidden md:inline" style="color: var(--text-tertiary);" x-text="t('editor.edited', {time: lastEditedText})"></span>
                         </div>
                         
@@ -4483,6 +5007,9 @@
                                     id="note-editor"
                                     x-model="noteContent"
                                     @input="autoSave(); updateSyntaxHighlight(); refreshStorySemanticsDebounced()"
+                                    @blur="flushStoryRuleSync()"
+                                    @compositionstart="editorCompositionStart()"
+                                    @compositionend="editorCompositionEnd()"
                                     @scroll="syncOverlayScroll()"
                                     @keydown.enter="handleEditorEnterKey($event)"
                                     @keydown.tab="handleTabKey($event)"
@@ -4518,7 +5045,7 @@
                         >
                             <!-- Note Properties/Metadata Panel -->
                             <div 
-                                x-show="getHasMetadata() && currentNote"
+                                x-show="(getHasMetadata() || currentNote) && currentNote"
                                 class="note-properties mx-6 mt-4 mb-2"
                             >
                                 <!-- Collapsed View -->
@@ -4582,23 +5109,24 @@
                                     <!-- Properties Grid -->
                                     <div class="px-3 py-2 space-y-2">
                                         <!-- Tags row -->
-                                        <template x-if="getMetadataTags().length > 0">
-                                            <div class="flex flex-wrap gap-1.5 items-start">
-                                                <span class="text-xs w-16 shrink-0 pt-0.5" style="color: var(--text-tertiary);">tags</span>
+                                        <div class="flex flex-wrap gap-1.5 items-start">
+                                            <span class="text-xs w-16 shrink-0 pt-0.5" style="color: var(--text-tertiary);" x-text="t('tags.title')"></span>
+                                            <div class="min-w-0 flex-1">
                                                 <div class="flex flex-wrap gap-1">
                                                     <template x-for="tag in getMetadataTags()" :key="tag">
-                                                        <span 
-                                                            @click="toggleTag(tag.toLowerCase())"
-                                                            class="metadata-tag px-2 py-0.5 text-xs rounded-full cursor-pointer transition-colors"
-                                                            style="background-color: var(--accent-light, rgba(124, 58, 237, 0.15)); color: var(--accent-primary);"
-                                                            onmouseover="this.style.backgroundColor='var(--accent-primary)'; this.style.color='white'"
-                                                            onmouseout="this.style.backgroundColor='var(--accent-light, rgba(124, 58, 237, 0.15))'; this.style.color='var(--accent-primary)'"
-                                                            x-text="'#' + tag"
-                                                        ></span>
+                                                        <span class="metadata-tag inline-flex items-center gap-1 px-2 py-0.5 text-xs rounded-full" style="background-color: var(--accent-light, rgba(124, 58, 237, 0.15)); color: var(--accent-primary);">
+                                                            <button type="button" class="cursor-pointer" @click="toggleTag(tag.toLowerCase())" x-text="'#' + tag" :aria-label="t('tags.filter_by', { tag: tag, count: '' })"></button>
+                                                            <button type="button" class="opacity-70 hover:opacity-100" @click="removeCurrentNoteTag(tag)" :aria-label="t('tags.remove', { tag: tag })" :title="t('tags.remove', { tag: tag })">×</button>
+                                                        </span>
                                                     </template>
+                                                    <span x-show="!getMetadataTags().length" class="text-xs" style="color: var(--text-tertiary);" x-text="t('tags.no_note_tags')"></span>
                                                 </div>
+                                                <form class="mt-2 flex gap-1.5" @submit.prevent="addCurrentNoteTag()">
+                                                    <input x-model="noteTagDraft" class="min-w-0 flex-1 rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('tags.add_placeholder')" :aria-label="t('tags.add_placeholder')">
+                                                    <button type="submit" class="rounded px-2 py-1 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="noteTagBusy || !noteTagDraft.trim()" x-text="noteTagBusy ? t('common.saving') : t('tags.add')"></button>
+                                                </form>
                                             </div>
-                                        </template>
+                                        </div>
                                         
                                         <!-- Other fields -->
                                         <template x-for="field in getAllMetadataFields()" :key="field.key">
@@ -4923,7 +5451,7 @@
                 <button
                     type="button"
                     role="menuitem"
-                    @click="openStoryChapterCreator()"
+                    @click="createChapterNote()"
                     class="w-full px-2 py-2 text-sm text-left flex items-center gap-3 rounded transition-colors"
                     style="color: var(--text-primary);"
                     onmouseover="this.style.backgroundColor='var(--bg-hover)'"
@@ -5099,7 +5627,7 @@
                     id="create-name-modal-input"
                     type="text"
                     x-model="createNameModalInput"
-                    :placeholder="createNameModalKind === 'folder' ? t('folders.input_placeholder') : t('notes.input_placeholder')"
+                    :placeholder="createNameModalKind === 'folder' ? t('folders.input_placeholder') : (createNameModalKind === 'chapter' ? t('story.chapter_title') : t('notes.input_placeholder'))"
                     class="w-full px-3 py-2 rounded border"
                     style="background-color: var(--bg-tertiary); color: var(--text-primary); border-color: var(--border-primary);"
                     @keydown.enter="submitCreateNameModal()"
@@ -5521,7 +6049,7 @@
         <button 
             class="mobile-bottom-tab"
             :class="{'active': showGraph && !mobileSidebarOpen}"
-            @click="showGraph = true; initGraph(); mobileSidebarOpen = false;"
+            @click="openStoryGraph('documents'); mobileSidebarOpen = false;"
             :aria-label="t('graph.title')"
         >
             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -5548,7 +6076,7 @@
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__&ui=6"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=18"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

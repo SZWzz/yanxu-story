@@ -178,6 +178,7 @@ class StoryStateStore:
                     confidence TEXT NOT NULL DEFAULT 'confirmed',
                     revision_id TEXT NOT NULL DEFAULT 'initial',
                     notes TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY(subject_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
@@ -193,6 +194,7 @@ class StoryStateStore:
                     entity_ids_json TEXT NOT NULL DEFAULT '[]',
                     chapter_ids_json TEXT NOT NULL DEFAULT '[]',
                     revision_id TEXT NOT NULL DEFAULT 'initial',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -213,6 +215,7 @@ class StoryStateStore:
                     confidence TEXT NOT NULL DEFAULT 'confirmed',
                     revision_id TEXT NOT NULL DEFAULT 'initial',
                     notes TEXT NOT NULL DEFAULT '',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL,
                     FOREIGN KEY(source_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
@@ -333,6 +336,21 @@ class StoryStateStore:
             }.items():
                 if column not in relationship_columns:
                     connection.execute(f"ALTER TABLE relationships ADD COLUMN {column} {definition}")
+            for table in ("facts", "threads"):
+                columns = {
+                    row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+                }
+                if "metadata_json" not in columns:
+                    connection.execute(
+                        f"ALTER TABLE {table} ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{{}}'"
+                    )
+            relationship_columns = {
+                row[1] for row in connection.execute("PRAGMA table_info(relationships)")
+            }
+            if "metadata_json" not in relationship_columns:
+                connection.execute(
+                    "ALTER TABLE relationships ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
+                )
 
     def schema_info(self) -> dict[str, Any]:
         """Return the versioned schema contract for this project database."""
@@ -394,20 +412,23 @@ class StoryStateStore:
             "project_id": self.project_id,
         }
 
-    def get_project(self) -> dict[str, Any]:
+    def get_project(self, *, create_if_missing: bool = True) -> dict[str, Any]:
         now = _now()
         with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO projects (id, name, is_implicit, created_at, updated_at)
-                VALUES (?, ?, 1, ?, ?)
-                ON CONFLICT(id) DO NOTHING
-                """,
-                (self.project_id, "Untitled Story", now, now),
-            )
+            if create_if_missing:
+                connection.execute(
+                    """
+                    INSERT INTO projects (id, name, is_implicit, created_at, updated_at)
+                    VALUES (?, ?, 1, ?, ?)
+                    ON CONFLICT(id) DO NOTHING
+                    """,
+                    (self.project_id, "Untitled Story", now, now),
+                )
             row = connection.execute(
                 "SELECT * FROM projects WHERE id = ?", (self.project_id,)
             ).fetchone()
+        if row is None:
+            raise StoryStateError(f"project not found: {self.project_id}")
         return dict(row)
 
     @staticmethod
@@ -527,7 +548,7 @@ class StoryStateStore:
         return dict(claimed)
 
     def update_project(self, *, name: str | None = None, description: str | None = None) -> dict[str, Any]:
-        self.get_project()
+        self.get_project(create_if_missing=False)
         values: dict[str, Any] = {}
         if name is not None:
             values["name"] = self._required_text(name, "name")
@@ -542,6 +563,98 @@ class StoryStateStore:
                     (*values.values(), self.project_id),
                 )
         return self.get_project()
+
+    def _project_scoped_tables(self, connection: sqlite3.Connection) -> list[str]:
+        """Return current and optional tables that carry project-scoped rows.
+
+        Review and job tables are created lazily by their services. Discovering
+        the column instead of maintaining a second hard-coded list means a
+        later project-scoped table is removed by the same operation, while the
+        database metadata and global settings remain untouched.
+        """
+        table_names = [
+            row[0]
+            for row in connection.execute(
+                """
+                SELECT name
+                FROM sqlite_master
+                WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+                ORDER BY name
+                """
+            ).fetchall()
+        ]
+        scoped: list[str] = []
+        for table in table_names:
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            columns = connection.execute(f"PRAGMA table_info({quoted_table})").fetchall()
+            if any(column[1] == "project_id" for column in columns):
+                scoped.append(table)
+        return scoped
+
+    def delete_project(self, project_id: str | None = None) -> dict[str, Any]:
+        """Delete one explicit project and all of its project-scoped state.
+
+        The default document workspace is deliberately protected. The caller
+        that owns the filesystem root removes the matching project directory
+        after this database transaction succeeds.
+        """
+        target = self._validate_project_id(project_id or self.project_id)
+        if target == self.default_project_id:
+            raise StoryStateError("default project cannot be deleted")
+
+        deletion_priority = (
+            "story_job_events",
+            "story_findings",
+            "story_waivers",
+            "story_proposal_meta",
+            "story_review_idempotency",
+            "story_job_idempotency",
+            "story_audits",
+            "story_jobs",
+            "facts",
+            "relationships",
+            "threads",
+            "chapter_revisions",
+            "chapters",
+            "proposals",
+            "story_commits",
+            "entities",
+            "story_rag_settings",
+        )
+
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM projects WHERE id = ?", (target,)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError(f"project not found: {target}")
+            if bool(row["is_implicit"]):
+                raise StoryStateError("implicit project cannot be deleted")
+
+            tables = self._project_scoped_tables(connection)
+            ordered_tables = [
+                table for table in deletion_priority if table in tables
+            ]
+            ordered_tables.extend(
+                table for table in tables if table not in ordered_tables
+            )
+            deleted_rows: dict[str, int] = {}
+            for table in ordered_tables:
+                quoted_table = '"' + table.replace('"', '""') + '"'
+                cursor = connection.execute(
+                    f"DELETE FROM {quoted_table} WHERE project_id = ?",
+                    (target,),
+                )
+                deleted_rows[table] = max(0, int(cursor.rowcount))
+            connection.execute("DELETE FROM projects WHERE id = ?", (target,))
+
+        return {
+            "deleted": True,
+            "id": target,
+            "name": row["name"],
+            "description": row["description"],
+            "deleted_rows": deleted_rows,
+        }
 
     @staticmethod
     def _required_text(value: Any, field: str) -> str:
@@ -894,6 +1007,7 @@ class StoryStateStore:
     def _fact(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["evidence"] = _json_value(item.pop("evidence_json"), [])
+        item["metadata"] = _json_value(item.pop("metadata_json"), {})
         return item
 
     @staticmethod
@@ -901,6 +1015,7 @@ class StoryStateStore:
         item = dict(row)
         item["entity_ids"] = _json_value(item.pop("entity_ids_json"), [])
         item["chapter_ids"] = _json_value(item.pop("chapter_ids_json"), [])
+        item["metadata"] = _json_value(item.pop("metadata_json"), {})
         return item
 
     def _validate_fact_values(
@@ -980,6 +1095,7 @@ class StoryStateStore:
         confidence: str = "confirmed",
         revision_id: str = "initial",
         notes: str = "",
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         (
             subject_entity_id,
@@ -1017,8 +1133,8 @@ class StoryStateStore:
                     INSERT INTO facts
                     (id, project_id, subject_entity_id, predicate, object_entity_id,
                      object_value, status, evidence_json, valid_from, valid_to,
-                     source, confidence, revision_id, notes, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     source, confidence, revision_id, notes, metadata_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         fact_id,
@@ -1035,6 +1151,7 @@ class StoryStateStore:
                         confidence,
                         revision_id,
                         notes,
+                        json.dumps(dict(metadata or {}), ensure_ascii=False),
                         now,
                         now,
                     ),
@@ -1098,6 +1215,7 @@ class StoryStateStore:
             "confidence",
             "revision_id",
             "notes",
+            "metadata",
         }
         unknown = set(changes) - allowed
         if unknown:
@@ -1122,6 +1240,7 @@ class StoryStateStore:
             "confidence": current["confidence"],
             "revision_id": current["revision_id"],
             "notes": current["notes"],
+            "metadata": current["metadata"],
         }
         merged.update(changes)
         return self._replace_fact(fact_id, current, merged, expected_revision_id)
@@ -1149,12 +1268,14 @@ class StoryStateStore:
             raise StoryStateError(f"unsupported fact confidence: {merged['confidence']}")
         evidence = self._normalize_evidence(merged["evidence"])
         revision_id = self._required_text(merged["revision_id"], "revision_id")
+        metadata = dict(merged.get("metadata") or {})
         with self._connect() as connection:
             cursor = connection.execute(
                 """
                 UPDATE facts SET subject_entity_id = ?, predicate = ?, object_entity_id = ?,
                     object_value = ?, status = ?, evidence_json = ?, valid_from = ?,
                     valid_to = ?, source = ?, confidence = ?, revision_id = ?, notes = ?,
+                    metadata_json = ?,
                     updated_at = ?
                 WHERE id = ? AND project_id = ?
                   AND (? IS NULL OR revision_id = ?)
@@ -1163,13 +1284,37 @@ class StoryStateStore:
                     subject, predicate, object_entity, object_value, merged["status"],
                     json.dumps(evidence, ensure_ascii=False), merged["valid_from"],
                     merged["valid_to"], merged["source"], merged["confidence"],
-                    revision_id, str(merged["notes"] or "").strip(), _now(), fact_id,
+                    revision_id, str(merged["notes"] or "").strip(),
+                    json.dumps(metadata, ensure_ascii=False), _now(), fact_id,
                     self.project_id, expected_revision_id, expected_revision_id,
                 ),
             )
             if cursor.rowcount != 1:
                 raise StoryStateError("revision conflict: fact changed before it was saved")
         return self.get_fact(fact_id)  # type: ignore[return-value]
+
+    def delete_fact(
+        self,
+        fact_id: str,
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete one project-scoped fact after an optional revision check."""
+        current = self.get_fact(fact_id)
+        if current is None:
+            raise StoryStateError("fact not found")
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM facts
+                WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR revision_id = ?)
+                """,
+                (fact_id, self.project_id, expected_revision_id, expected_revision_id),
+            )
+        if cursor.rowcount != 1:
+            raise StoryStateError("revision conflict: fact changed before it was deleted")
+        return current
 
     def create_thread(
         self,
@@ -1180,6 +1325,7 @@ class StoryStateStore:
         entity_ids: Iterable[str] | None = None,
         chapter_ids: Iterable[str] | None = None,
         revision_id: str = "initial",
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         title = self._required_text(title, "title")
         if status not in THREAD_STATUSES:
@@ -1197,13 +1343,14 @@ class StoryStateStore:
                 """
                 INSERT INTO threads
                 (id, project_id, title, summary, status, entity_ids_json,
-                 chapter_ids_json, revision_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 chapter_ids_json, revision_id, metadata_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     thread_id, self.project_id, title, str(summary or "").strip(), status,
                     json.dumps(entity_ids, ensure_ascii=False),
-                    json.dumps(chapter_ids, ensure_ascii=False), revision_id, now, now,
+                    json.dumps(chapter_ids, ensure_ascii=False), revision_id,
+                    json.dumps(dict(metadata or {}), ensure_ascii=False), now, now,
                 ),
             )
         return self.get_thread(thread_id)  # type: ignore[return-value]
@@ -1249,6 +1396,104 @@ class StoryStateStore:
                 params,
             ).fetchall()
         return [self._thread(row) for row in rows]
+
+    def update_thread(
+        self,
+        thread_id: str,
+        *,
+        expected_revision_id: str | None = None,
+        **changes: Any,
+    ) -> dict[str, Any]:
+        """Update a story line while preserving its project boundary."""
+
+        allowed = {
+            "title",
+            "summary",
+            "status",
+            "entity_ids",
+            "chapter_ids",
+            "revision_id",
+            "metadata",
+        }
+        unknown = set(changes) - allowed
+        if unknown:
+            raise StoryStateError(f"unsupported thread fields: {', '.join(sorted(unknown))}")
+        current = self.get_thread(thread_id)
+        if current is None:
+            raise StoryStateError("thread not found")
+        if expected_revision_id is not None and expected_revision_id != current["revision_id"]:
+            raise StoryStateError(
+                f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
+            )
+
+        merged = {
+            "title": current["title"],
+            "summary": current["summary"],
+            "status": current["status"],
+            "entity_ids": current["entity_ids"],
+            "chapter_ids": current["chapter_ids"],
+            "revision_id": current["revision_id"],
+            "metadata": current["metadata"],
+        }
+        merged.update(changes)
+        title = self._required_text(merged["title"], "title")
+        summary = str(merged["summary"] or "").strip()
+        status = merged["status"]
+        if status not in THREAD_STATUSES:
+            raise StoryStateError(f"unsupported thread status: {status}")
+        entity_ids = self._normalize_entity_ids(merged["entity_ids"], "entity_id")
+        chapter_ids = self._normalize_entity_ids(merged["chapter_ids"], "chapter_id")
+        self._validate_chapter_ids(chapter_ids)
+        for entity_id in entity_ids:
+            self._validate_entity_reference(entity_id, "entity_id")
+        revision_id = self._required_text(merged["revision_id"], "revision_id")
+
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE threads SET title = ?, summary = ?, status = ?,
+                    entity_ids_json = ?, chapter_ids_json = ?, revision_id = ?,
+                    metadata_json = ?,
+                    updated_at = ?
+                WHERE id = ? AND project_id = ?
+                """,
+                (
+                    title,
+                    summary,
+                    status,
+                    json.dumps(entity_ids, ensure_ascii=False),
+                    json.dumps(chapter_ids, ensure_ascii=False),
+                    revision_id,
+                    json.dumps(dict(merged.get("metadata") or {}), ensure_ascii=False),
+                    _now(),
+                    thread_id,
+                    self.project_id,
+                ),
+            )
+        return self.get_thread(thread_id)  # type: ignore[return-value]
+
+    def delete_thread(
+        self,
+        thread_id: str,
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete one project-scoped story line after an optional revision check."""
+        current = self.get_thread(thread_id)
+        if current is None:
+            raise StoryStateError("thread not found")
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM threads
+                WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR revision_id = ?)
+                """,
+                (thread_id, self.project_id, expected_revision_id, expected_revision_id),
+            )
+        if cursor.rowcount != 1:
+            raise StoryStateError("revision conflict: story line changed before it was deleted")
+        return current
 
     def story_graph(self) -> dict[str, list[dict[str, Any]]]:
         nodes: list[dict[str, Any]] = []
@@ -1364,6 +1609,7 @@ class StoryStateStore:
     def _relationship(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["evidence"] = _json_value(item.pop("evidence_json"), [])
+        item["metadata"] = _json_value(item.pop("metadata_json"), {})
         return item
 
     @staticmethod
@@ -1545,6 +1791,29 @@ class StoryStateStore:
             raise StoryStateError("entity update would create a duplicate") from exc
         return self.get_entity(entity_id)  # type: ignore[return-value]
 
+    def delete_entity(
+        self,
+        entity_id: str,
+        *,
+        expected_updated_at: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete one entity and let SQLite remove its dependent facts/relations."""
+        current = self.get_entity(entity_id)
+        if current is None:
+            raise StoryStateError("entity not found")
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM entities
+                WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR updated_at = ?)
+                """,
+                (entity_id, self.project_id, expected_updated_at, expected_updated_at),
+            )
+        if cursor.rowcount != 1:
+            raise StoryStateError("revision conflict: entity changed before it was deleted")
+        return current
+
     def get_relationship(self, relationship_id: str) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
@@ -1569,6 +1838,7 @@ class StoryStateStore:
         confidence: str,
         revision_id: str,
         notes: str,
+        metadata: Mapping[str, Any] | None = None,
     ) -> tuple[str, str, list[dict[str, Any]], str, str | None, str | None, str, str, str, str, str]:
         source_entity_id = self._validate_entity_reference(
             self._required_text(source_entity_id, "source_entity_id"),
@@ -1665,6 +1935,7 @@ class StoryStateStore:
         confidence: str = "confirmed",
         revision_id: str = "initial",
         notes: str = "",
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         (
             relation_type,
@@ -1702,8 +1973,8 @@ class StoryStateStore:
                     INSERT INTO relationships
                     (id, project_id, source_entity_id, target_entity_id, relation_type,
                      direction, status, evidence_json, valid_from, valid_to, visibility,
-                     source, confidence, revision_id, notes, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     source, confidence, revision_id, notes, metadata_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         relationship_id,
@@ -1721,6 +1992,7 @@ class StoryStateStore:
                         confidence,
                         self._required_text(revision_id, "revision_id"),
                         str(notes).strip(),
+                        json.dumps(dict(metadata or {}), ensure_ascii=False),
                         now,
                         now,
                     ),
@@ -1753,6 +2025,7 @@ class StoryStateStore:
             "confidence",
             "revision_id",
             "notes",
+            "metadata",
         }
         unknown = set(changes) - allowed
         if unknown:
@@ -1778,6 +2051,7 @@ class StoryStateStore:
             "confidence": current["confidence"],
             "revision_id": current["revision_id"],
             "notes": current["notes"],
+            "metadata": current["metadata"],
         }
         merged.update(changes)
         (
@@ -1801,7 +2075,7 @@ class StoryStateStore:
                         source_entity_id = ?, target_entity_id = ?, relation_type = ?,
                         direction = ?, status = ?, evidence_json = ?, valid_from = ?,
                         valid_to = ?, visibility = ?, source = ?, confidence = ?,
-                        revision_id = ?, notes = ?, updated_at = ?
+                        revision_id = ?, notes = ?, metadata_json = ?, updated_at = ?
                     WHERE id = ? AND project_id = ?
                     """,
                     (
@@ -1818,6 +2092,7 @@ class StoryStateStore:
                         confidence,
                         revision_id,
                         notes,
+                        json.dumps(dict(merged.get("metadata") or {}), ensure_ascii=False),
                         _now(),
                         relationship_id,
                         self.project_id,
@@ -1826,6 +2101,29 @@ class StoryStateStore:
             except sqlite3.IntegrityError as exc:
                 raise StoryStateError("relationship update would create a duplicate") from exc
         return self.get_relationship(relationship_id)  # type: ignore[return-value]
+
+    def delete_relationship(
+        self,
+        relationship_id: str,
+        *,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Delete one project-scoped relationship after an optional revision check."""
+        current = self.get_relationship(relationship_id)
+        if current is None:
+            raise StoryStateError("relationship not found")
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM relationships
+                WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR revision_id = ?)
+                """,
+                (relationship_id, self.project_id, expected_revision_id, expected_revision_id),
+            )
+        if cursor.rowcount != 1:
+            raise StoryStateError("revision conflict: relationship changed before it was deleted")
+        return current
 
     def list_relationships(
         self,
@@ -2527,8 +2825,8 @@ class StoryStateStore:
                         INSERT INTO facts
                         (id, project_id, subject_entity_id, predicate, object_entity_id,
                          object_value, status, evidence_json, valid_from, valid_to, source,
-                         confidence, revision_id, notes, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         confidence, revision_id, notes, metadata_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             self._required_text(fact.get("id"), "fact.id"),
@@ -2545,6 +2843,7 @@ class StoryStateStore:
                             fact.get("confidence", "confirmed"),
                             self._required_text(fact.get("revision_id", "initial"), "fact.revision_id"),
                             str(fact.get("notes") or ""),
+                            json.dumps(fact.get("metadata", {}), ensure_ascii=False),
                             fact.get("created_at", _now()),
                             fact.get("updated_at", _now()),
                         ),
@@ -2560,8 +2859,8 @@ class StoryStateStore:
                         INSERT INTO relationships
                         (id, project_id, source_entity_id, target_entity_id, relation_type,
                          direction, status, evidence_json, valid_from, valid_to, visibility,
-                         source, confidence, revision_id, notes, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         source, confidence, revision_id, notes, metadata_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             relationship["id"], self.project_id, relationship["source_entity_id"],
@@ -2571,7 +2870,9 @@ class StoryStateStore:
                             relationship.get("valid_from"), relationship.get("valid_to"),
                             relationship.get("visibility", "public"), relationship.get("source", "author"),
                             relationship.get("confidence", "confirmed"), relationship.get("revision_id", "initial"),
-                            relationship.get("notes", ""), relationship.get("created_at", _now()),
+                            relationship.get("notes", ""),
+                            json.dumps(relationship.get("metadata", {}), ensure_ascii=False),
+                            relationship.get("created_at", _now()),
                             relationship.get("updated_at", _now()),
                         ),
                     )
@@ -2593,8 +2894,8 @@ class StoryStateStore:
                         """
                         INSERT INTO threads
                         (id, project_id, title, summary, status, entity_ids_json,
-                         chapter_ids_json, revision_id, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         chapter_ids_json, revision_id, metadata_json, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             self._required_text(thread.get("id"), "thread.id"),
@@ -2605,6 +2906,7 @@ class StoryStateStore:
                             json.dumps(thread_entity_ids, ensure_ascii=False),
                             json.dumps(thread_chapter_ids, ensure_ascii=False),
                             self._required_text(thread.get("revision_id", "initial"), "thread.revision_id"),
+                            json.dumps(thread.get("metadata", {}), ensure_ascii=False),
                             thread.get("created_at", _now()),
                             thread.get("updated_at", _now()),
                         ),

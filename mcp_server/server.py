@@ -16,7 +16,7 @@ from typing import Any, Optional
 from . import __version__
 from .config import load_config, MCPConfig
 from .client import StoryIDEClient, APIResponse
-from .tools import TOOLS, get_tool_names
+from .tools import PROJECT_SCOPED_TOOLS, TOOLS, get_tool_names
 
 
 # MCP Protocol version
@@ -130,7 +130,7 @@ class MCPServer:
         Dispatches to the appropriate tool handler based on tool name.
         """
         name = params.get("name", "")
-        arguments = params.get("arguments", {})
+        arguments = params.get("arguments", {}) or {}
         
         self._log(f"Calling tool: {name}")
         
@@ -144,15 +144,35 @@ class MCPServer:
                 }],
                 "isError": True,
             }
-        
+
+        # The MCP process may serve multiple StoryIDE projects. Bind the
+        # selected project only for this call, then restore the previous
+        # context even when a handler raises.
+        project_scoped = name in PROJECT_SCOPED_TOOLS
+        previous_project_id = getattr(self.client, "active_project_id", None)
+        if project_scoped:
+            project_id = str(arguments.get("project_id", "")).strip()
+            if not project_id:
+                return {
+                    "content": [{
+                        "type": "text",
+                        "text": f"Error: project_id is required for project-scoped tool '{name}'.",
+                    }],
+                    "isError": True,
+                }
+            self.client.active_project_id = project_id
+
         try:
             result = handler(arguments)
-            return {
+            response = {
                 "content": [{
                     "type": "text",
                     "text": result,
                 }],
             }
+            if isinstance(result, str) and result.startswith("Error:"):
+                response["isError"] = True
+            return response
         except Exception as e:
             self._log(f"Tool error: {e}")
             return {
@@ -162,6 +182,9 @@ class MCPServer:
                 }],
                 "isError": True,
             }
+        finally:
+            if project_scoped:
+                self.client.active_project_id = previous_project_id
     
     # =========================================================================
     # Tool Implementations
@@ -472,6 +495,8 @@ class MCPServer:
     
     def _tool_delete_note(self, args: dict) -> str:
         """Delete a document."""
+        if args.get("confirm") is not True:
+            return "Error: confirm must be true before deleting a document."
         path = args.get("path", "")
         is_valid, error = self._validate_path(path)
         if not is_valid:
@@ -483,6 +508,48 @@ class MCPServer:
             return f"Failed to delete document: {response.error}"
         
         return f"🗑️ Document deleted: {path}"
+
+    def _tool_search_story(self, args: dict) -> str:
+        """Search confirmed story objects in the selected project."""
+        query = str(args.get("query", "")).strip()
+        if not query:
+            return "Error: query is required"
+        response = self.client.search_story(
+            query,
+            limit=args.get("limit", 50),
+            project_id=str(args.get("project_id", "")).strip() or None,
+        )
+        return self._format_response(response)
+
+    def _tool_get_unified_graph(self, args: dict) -> str:
+        """Read the combined document/story graph for one project."""
+        response = self.client.get_unified_graph(
+            view=args.get("view", "unified"),
+            query=str(args.get("query", "")).strip(),
+            tag=str(args.get("tag", "")).strip(),
+            root=str(args.get("root", "")).strip(),
+            depth=args.get("depth", 1),
+            limit=args.get("limit", 500),
+            project_id=str(args.get("project_id", "")).strip() or None,
+        )
+        return self._format_response(response)
+
+    def _tool_preview_story_context(self, args: dict) -> str:
+        """Build a bounded context preview without changing project state."""
+        scene = str(args.get("scene", "")).strip()
+        if not scene:
+            return "Error: scene is required"
+        response = self.client.preview_story_context(
+            scene=scene,
+            chapter_id=args.get("chapter_id"),
+            query=str(args.get("query", "")).strip(),
+            tag_filters=args.get("tag_filters") or [],
+            source_ids=args.get("source_ids") or [],
+            max_chars=args.get("max_chars", 12_000),
+            scope=args.get("scope", "pov"),
+            project_id=str(args.get("project_id", "")).strip() or None,
+        )
+        return self._format_response(response)
     
     def _tool_create_folder(self, args: dict) -> str:
         """Create a folder."""

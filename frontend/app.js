@@ -324,6 +324,10 @@ function noteApp() {
         graphInstance: null,
         graphLoaded: false,
         graphData: null,
+        graphView: 'documents',
+        graphQuery: '',
+        graphTagFilter: '',
+        graphError: '',
         searchResults: [],
         currentSearchHighlight: '', // Track current highlighted search term
         currentMatchIndex: 0, // Current match being viewed
@@ -342,6 +346,12 @@ function noteApp() {
         favoritesSet: new Set(), // For O(1) lookups
         favoritesExpanded: true,
         saveTimeout: null,
+        // Rule Markdown is saved continuously, but its structured Story import
+        // waits for an explicit save or editor blur. This prevents IME/copy
+        // drafts such as “gu → 顾yuan → 顾源” becoming separate entities.
+        storyRuleSyncPending: false,
+        storyRuleCompositionActive: false,
+        storyRuleSyncPromise: null,
         
         // Note lookup maps for O(1) wikilink resolution (built on loadNotes)
         _noteLookup: {
@@ -393,12 +403,16 @@ function noteApp() {
         sortMode: localStorage.getItem('sortMode') || 'a-z',
 
         // Icon rail / panel state
-        activePanel: 'files', // 'files', 'search', 'tags', 'outline', 'backlinks', 'shared', 'settings'
+        activePanel: 'files', // document panels plus story-world/entities/relations/threads/rag/graph
         
         // Folder state
         folderTree: [],
         allFolders: [],
         expandedFolders: new Set(),
+        // A project is shown as the single visible root of the Files panel;
+        // note paths remain relative to that root for API compatibility.
+        projectRoot: null,
+        projectRootExpanded: true,
         dragOverFolder: null,  // Track which folder is being hovered during drag
         
         // Tags state
@@ -406,6 +420,8 @@ function noteApp() {
         selectedTags: [],
         tagsExpanded: false,
         tagReloadTimeout: null, // For debouncing tag reloads
+        noteTagDraft: '',
+        noteTagBusy: false,
 
         // Search state
         searchDebounceTimeout: null,
@@ -457,8 +473,20 @@ function noteApp() {
         // StoryIDE context rail state.  This stays additive to the document
         // shell so the existing editor remains the center of the workspace.
         storyContextOpen: false,
+        // The context trigger is a movable utility, not part of the document
+        // toolbar. Coordinates are viewport-relative and persisted locally.
+        storyContextPosition: { left: null, top: null },
+        storyContextDrag: { active: false, pointerId: null, offsetX: 0, offsetY: 0, startX: 0, startY: 0, moved: false },
+        storyContextClickSuppressed: false,
         storyTaskDockOpen: false,
         storyWorkspaceOpen: false,
+        // Story capabilities are separate left-sidebar panels. The right
+        // context rail and the central Story workspace remain secondary
+        // surfaces that panels can open when a larger view is useful.
+        storySidebarPanel: '',
+        pendingStorySidebarPanel: '',
+        storySidebarBusy: false,
+        storySidebarError: '',
         storyLoading: false,
         storyError: '',
         // A story project is deliberately empty until the author creates or
@@ -470,8 +498,12 @@ function noteApp() {
         storyProjects: [],
         storyUnclaimedProjects: [],
         storyDefaultProjectId: 'default',
+        storyProjectDeleteBusy: false,
+        storyDeleteBusyId: '',
         storyNewProjectDraft: { project_id: '', name: '', description: '' },
         storyProjectClaimId: '',
+        // New chapters are Markdown files in the active file-tree context;
+        // the visible project root is the fallback when no folder is active.
         storyWorkspaceView: 'overview',
         storyPendingCreateAction: '',
         pendingProjectAction: '',
@@ -519,7 +551,23 @@ function noteApp() {
         storyBackupBusy: false,
         storyFacts: [],
         storyThreads: [],
+        storyRuleDocuments: { project_id: '', format_version: 1, documents: {}, summary: {} },
+        storyRuleLoading: false,
         storyGraph: { nodes: [], edges: [] },
+        storyUnifiedGraph: { project_id: '', view: 'unified', nodes: [], edges: [] },
+        storyUnifiedGraphLoading: false,
+        storyUnifiedGraphError: '',
+        storyContextDraft: {
+            scene: 'chapter_generation',
+            chapter_id: '',
+            query: '',
+            tag_filters: '',
+            source_ids: '',
+            max_chars: 12000,
+            scope: 'pov'
+        },
+        storyContextBundle: null,
+        storyContextBusy: false,
         storySearchQuery: '',
         storySearchResults: [],
         storyDataDraft: { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' },
@@ -857,6 +905,8 @@ function noteApp() {
             
             await this.loadConfig();
             this.loadLocalSettings();
+            this.loadStoryContextPosition();
+            window.addEventListener('resize', () => this.keepStoryContextToggleInViewport(), { passive: true });
             await this.loadStoryProjects();
             if (this.storyProjectReady()) {
                 await this.loadStoryState();
@@ -990,7 +1040,7 @@ function noteApp() {
                             this.drawingSave();
                         } else {
                             e.preventDefault();
-                            this.saveNote();
+                            this.saveNote({ syncStoryRules: true });
                         }
                     }
                     
@@ -1299,8 +1349,15 @@ function noteApp() {
             this.storyRestoreResult = null;
             this.storyFacts = [];
             this.storyThreads = [];
+            this.storyRuleDocuments = { project_id: '', format_version: 1, documents: {}, summary: {} };
+            this.storyRuleLoading = false;
             this.storyGraph = { nodes: [], edges: [] };
+            this.storyUnifiedGraph = { project_id: '', view: 'unified', nodes: [], edges: [] };
+            this.storyUnifiedGraphError = '';
+            this.storyContextBundle = null;
             this.storySearchResults = [];
+            this.pendingStorySidebarPanel = '';
+            this.storySidebarError = '';
         },
 
         /**
@@ -1315,6 +1372,8 @@ function noteApp() {
             this.allFolders = [];
             this.folderTree = [];
             this.expandedFolders = new Set();
+            this.projectRoot = null;
+            this.projectRootExpanded = true;
             this.allTags = {};
             this.selectedTags = [];
             this.availableTemplates = [];
@@ -1325,6 +1384,7 @@ function noteApp() {
             this.statsExpanded = false;
             this.showGraph = false;
             this.graphData = null;
+            this.graphError = '';
             this.showTemplateModal = false;
             this.showCreateNameModal = false;
             this.createNameModalInput = '';
@@ -1434,6 +1494,18 @@ function noteApp() {
             const value = this.storyLabel(`relation_${relationTypeId}`);
             if (value !== `story.relation_${relationTypeId}`) return value;
             return this.storyRelationTypes.find(item => item.id === relationTypeId)?.label || relationTypeId;
+        },
+
+        storyRuleRelationLabel(value) {
+            const raw = String(value || '').trim();
+            if (!raw) return '';
+            const direct = this.storyRelationTypeLabel(raw);
+            if (direct !== raw) return direct;
+            const definition = this.storyRelationTypes.find(item => [
+                item.id,
+                item.label,
+            ].some(candidate => String(candidate || '').trim().toLowerCase() === raw.toLowerCase()));
+            return definition ? this.storyRelationTypeLabel(definition.id) : raw;
         },
 
         storyDiagnosticLabel(code) {
@@ -1616,7 +1688,7 @@ function noteApp() {
             this.storyLoading = true;
             this.storyError = '';
             try {
-            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits] = await Promise.all([
+            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits, rules] = await Promise.all([
                 this.storyRequest('project'),
                 this.storyRequest('chapters'),
                 this.storyRequest('entities'),
@@ -1624,7 +1696,8 @@ function noteApp() {
                 this.storyRequest('relationships'),
                 this.storyRequest('proposals?status=pending'),
                 this.storyRequest('diagnostics'),
-                this.storyRequest('commits')
+                this.storyRequest('commits'),
+                this.storyRequest('rules')
             ]);
                 this.storyProject = project;
                 this.storyProjectDraft = {
@@ -1638,6 +1711,7 @@ function noteApp() {
             this.storyProposals = proposals?.proposals || [];
             this.storyDiagnostics = diagnostics?.diagnostics || [];
             this.storyCommits = commits?.commits || [];
+            this.storyRuleDocuments = rules || { project_id: this.storyProjectId, format_version: 1, documents: {}, summary: {} };
             this.storyCommitDiff = null;
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_load_context');
@@ -1648,6 +1722,40 @@ function noteApp() {
             }
         },
 
+        async loadStoryRules() {
+            if (!this.storyProjectReady()) {
+                this.storyRuleDocuments = { project_id: '', format_version: 1, documents: {}, summary: {} };
+                return null;
+            }
+            this.storyRuleLoading = true;
+            try {
+                const result = await this.storyRequest('rules');
+                this.storyRuleDocuments = result || {
+                    project_id: this.storyProjectId,
+                    format_version: 1,
+                    documents: {},
+                    summary: {}
+                };
+                return this.storyRuleDocuments;
+            } catch (error) {
+                this.storySidebarError = error.message || this.storyLabel('error_load_rules');
+                return null;
+            } finally {
+                this.storyRuleLoading = false;
+            }
+        },
+
+        async refreshStoryAuthorDocuments() {
+            if (!this.storyProjectReady()) return;
+            // Story creation is persisted by the backend first. Refresh both
+            // views so the author can immediately see the generated Markdown
+            // in the Files panel and the parsed entry in the Story panel.
+            await Promise.allSettled([
+                this.loadNotes({ silent: true }),
+                this.loadStoryRules()
+            ]);
+        },
+
         async openStoryProject(projectId) {
             if (!projectId) return;
             const selected = this.storyProjects.find(project => project.id === projectId);
@@ -1656,11 +1764,13 @@ function noteApp() {
                 return;
             }
             if (projectId === this.storyProjectId && this.storyProjectReady()) {
+                if (this.pendingStorySidebarPanel) await this.resumePendingStorySidebarPanel();
                 if (this.pendingProjectAction) await this.resumePendingProjectAction();
                 return;
             }
             const pendingAction = this.storyPendingCreateAction;
             const pendingProjectAction = this.pendingProjectAction;
+            const pendingSidebarPanel = this.pendingStorySidebarPanel;
             this.storyProjectId = projectId;
             localStorage.setItem('storyProjectId', projectId);
             this.storyProject = selected;
@@ -1684,6 +1794,9 @@ function noteApp() {
             this.storyFacts = [];
             this.storyThreads = [];
             this.storyGraph = { nodes: [], edges: [] };
+            this.storyUnifiedGraph = { project_id: '', view: 'unified', nodes: [], edges: [] };
+            this.storyUnifiedGraphError = '';
+            this.storyContextBundle = null;
             this.storySearchResults = [];
             this.cancelEditingStoryRelationship();
             this.clearProjectDocumentState();
@@ -1691,7 +1804,11 @@ function noteApp() {
             await this.refreshProjectWorkspace();
             this.storyWorkspaceView = 'overview';
             this.storyPendingCreateAction = '';
-            if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+            if (pendingAction === 'chapter') await this.createChapterNote();
+            if (pendingSidebarPanel) {
+                this.pendingStorySidebarPanel = '';
+                await this.openStorySidebarPanel(pendingSidebarPanel);
+            }
             if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
         },
 
@@ -1707,6 +1824,7 @@ function noteApp() {
             try {
                 const pendingAction = this.storyPendingCreateAction;
                 const pendingProjectAction = this.pendingProjectAction;
+                const pendingSidebarPanel = this.pendingStorySidebarPanel;
                 const project = await this.storyRequest('projects', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -1727,9 +1845,11 @@ function noteApp() {
                 this.storyWorkspaceView = 'overview';
                 this.storyPendingCreateAction = '';
                 this.pendingProjectAction = '';
+                this.pendingStorySidebarPanel = '';
                 this.storyError = '';
                 this.toast(this.storyLabel('project_created'), { type: 'success' });
-                if (pendingAction === 'chapter') this.focusStoryChapterCreator();
+                if (pendingAction === 'chapter') await this.createChapterNote();
+                if (pendingSidebarPanel) await this.openStorySidebarPanel(pendingSidebarPanel);
                 if (pendingProjectAction) await this.resumePendingProjectAction(pendingProjectAction);
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_create_project');
@@ -1748,6 +1868,121 @@ function noteApp() {
         closeStoryContext() {
             this.storyContextOpen = false;
             localStorage.setItem('storyContextOpen', 'false');
+        },
+
+        storyContextToggleStyle() {
+            const position = this.storyContextPosition || {};
+            if (!Number.isFinite(position.left) || !Number.isFinite(position.top)) return '';
+            return `left: ${position.left}px; top: ${position.top}px; right: auto;`;
+        },
+
+        loadStoryContextPosition() {
+            try {
+                const saved = JSON.parse(localStorage.getItem('storyContextPosition') || 'null');
+                if (!saved || !Number.isFinite(saved.left) || !Number.isFinite(saved.top)) return;
+                this.storyContextPosition = { left: saved.left, top: saved.top };
+                this.$nextTick(() => this.keepStoryContextToggleInViewport());
+            } catch (error) {
+                console.warn('Failed to load story context position:', error);
+            }
+        },
+
+        persistStoryContextPosition() {
+            const position = this.storyContextPosition || {};
+            if (!Number.isFinite(position.left) || !Number.isFinite(position.top)) return;
+            localStorage.setItem('storyContextPosition', JSON.stringify({
+                left: Math.round(position.left),
+                top: Math.round(position.top)
+            }));
+        },
+
+        clampStoryContextPosition(left, top, width = 46, height = 46) {
+            const margin = 12;
+            const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+            const maxTop = Math.max(margin, window.innerHeight - height - margin);
+            return {
+                left: Math.min(maxLeft, Math.max(margin, Number(left) || margin)),
+                top: Math.min(maxTop, Math.max(margin, Number(top) || margin))
+            };
+        },
+
+        keepStoryContextToggleInViewport() {
+            const position = this.storyContextPosition || {};
+            if (!Number.isFinite(position.left) || !Number.isFinite(position.top)) return;
+            const toggle = document.getElementById('story-context-toggle');
+            const rect = toggle?.getBoundingClientRect();
+            const next = this.clampStoryContextPosition(
+                position.left,
+                position.top,
+                rect?.width || 46,
+                rect?.height || 46
+            );
+            if (next.left === position.left && next.top === position.top) return;
+            this.storyContextPosition = next;
+            this.persistStoryContextPosition();
+        },
+
+        startStoryContextDrag(event) {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            const toggle = event.currentTarget;
+            if (!toggle) return;
+            const rect = toggle.getBoundingClientRect();
+            this.storyContextDrag = {
+                active: true,
+                pointerId: event.pointerId,
+                offsetX: event.clientX - rect.left,
+                offsetY: event.clientY - rect.top,
+                startX: event.clientX,
+                startY: event.clientY,
+                moved: false
+            };
+            toggle.setPointerCapture?.(event.pointerId);
+        },
+
+        moveStoryContextDrag(event) {
+            const drag = this.storyContextDrag;
+            if (!drag?.active || (drag.pointerId !== null && event.pointerId !== drag.pointerId)) return;
+            const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+            if (!drag.moved && distance < 4) return;
+            drag.moved = true;
+            const toggle = document.getElementById('story-context-toggle');
+            const rect = toggle?.getBoundingClientRect();
+            this.storyContextPosition = this.clampStoryContextPosition(
+                event.clientX - drag.offsetX,
+                event.clientY - drag.offsetY,
+                rect?.width || 46,
+                rect?.height || 46
+            );
+        },
+
+        endStoryContextDrag(event) {
+            const drag = this.storyContextDrag;
+            if (!drag?.active || (drag.pointerId !== null && event.pointerId !== drag.pointerId)) return;
+            const toggle = document.getElementById('story-context-toggle');
+            try {
+                toggle?.releasePointerCapture?.(drag.pointerId);
+            } catch (error) {
+                // The pointer may already have been released by the browser.
+            }
+            const moved = drag.moved;
+            this.storyContextDrag = { active: false, pointerId: null, offsetX: 0, offsetY: 0, startX: 0, startY: 0, moved: false };
+            if (!moved) return;
+            this.persistStoryContextPosition();
+            this.storyContextClickSuppressed = true;
+            window.setTimeout(() => { this.storyContextClickSuppressed = false; }, 0);
+        },
+
+        cancelStoryContextDrag() {
+            if (!this.storyContextDrag?.active) return;
+            this.storyContextDrag = { active: false, pointerId: null, offsetX: 0, offsetY: 0, startX: 0, startY: 0, moved: false };
+        },
+
+        activateStoryContextToggle() {
+            if (this.storyContextClickSuppressed) {
+                this.storyContextClickSuppressed = false;
+                return;
+            }
+            this.toggleStoryContext();
         },
 
         openStoryProjectCreator(pendingAction = '') {
@@ -1807,8 +2042,7 @@ function noteApp() {
 
         requireProjectForDocumentAction(action = '') {
             if (this.storyProjectReady()) return true;
-            if (action) this.pendingProjectAction = action;
-            this.openStoryProjectCreator();
+            this.openStoryProjectCreator(action);
             this.toast(this.storyLabel('project_required'), { type: 'warning' });
             return false;
         },
@@ -1824,9 +2058,158 @@ function noteApp() {
                     return this.openTemplateModal();
                 case 'drawing':
                     return this.createNewDrawing();
+                case 'chapter':
+                    return this.createChapterNote();
                 default:
                     return undefined;
             }
+        },
+
+        storySidebarPanelName(module) {
+            return `story-${module}`;
+        },
+
+        storyEntryDocument(module) {
+            return {
+                world: '世界.md',
+                entities: '人物.md',
+                relations: '关系.md',
+                threads: '故事线.md'
+            }[module] || '';
+        },
+
+        storyRuleModuleForPath(path) {
+            return ['world', 'entities', 'relations', 'threads']
+                .find(module => this.storyEntryDocument(module) === path) || '';
+        },
+
+        storyRuleDocument(module) {
+            return this.storyRuleDocuments?.documents?.[module] || {
+                module,
+                path: this.storyEntryDocument(module),
+                exists: false,
+                valid: true,
+                status: 'missing',
+                entries: [],
+                rules: [],
+                entry_count: 0,
+                errors: [],
+                warnings: []
+            };
+        },
+
+        storyRuleEntries(module) {
+            const document = this.storyRuleDocument(module);
+            return Array.isArray(document.entries) ? document.entries : [];
+        },
+
+        storyRuleCount(module) {
+            return Number(this.storyRuleDocument(module).entry_count || this.storyRuleEntries(module).length || 0);
+        },
+
+        storyRuleStatusLabel(module) {
+            const document = this.storyRuleDocument(module);
+            if (this.storyRuleLoading) return this.t('common.loading');
+            if (document.status === 'invalid') return this.storyLabel('rule_document_invalid');
+            if (!document.exists) return this.storyLabel('rule_document_missing');
+            if (document.status === 'empty' || this.storyRuleCount(module) === 0) {
+                return this.storyLabel('rule_document_empty');
+            }
+            return this.storyLabel('rule_document_ready');
+        },
+
+        storyRuleStatusStyle(module) {
+            const document = this.storyRuleDocument(module);
+            if (this.storyRuleLoading || !document.exists) {
+                return 'color: var(--text-tertiary);';
+            }
+            if (document.status === 'invalid') {
+                return 'color: var(--error, #b91c1c);';
+            }
+            if (document.status === 'empty' || this.storyRuleCount(module) === 0) {
+                return 'color: var(--warning, #b45309);';
+            }
+            return 'color: var(--success, #15803d);';
+        },
+
+        async ensureStoryEntry(module) {
+            if (!this.storyProjectReady()) {
+                throw new Error(this.storyLabel('project_required'));
+            }
+            return this.storyRequest('scaffold', {
+                method: 'POST',
+                body: JSON.stringify({ module })
+            });
+        },
+
+        async openStoryEntryDocument(module) {
+            const path = this.storyEntryDocument(module);
+            if (!path) return false;
+            if (!this.storyProjectReady()) {
+                this.pendingStorySidebarPanel = module;
+                this.openStoryProjectCreator();
+                return false;
+            }
+            this.storySidebarBusy = true;
+            this.storySidebarError = '';
+            try {
+                const result = await this.ensureStoryEntry(module);
+                await this.loadNotes({ silent: true });
+                await this.loadNote(result.path || path);
+                await this.loadStoryRules();
+                return true;
+            } catch (error) {
+                this.storySidebarError = error.message || this.storyLabel('error_story_entry');
+                this.toast(this.storySidebarError, { type: 'error' });
+                return false;
+            } finally {
+                this.storySidebarBusy = false;
+            }
+        },
+
+        async openStorySidebarPanel(module) {
+            const allowed = ['world', 'entities', 'relations', 'threads', 'rag', 'graph'];
+            if (!allowed.includes(module)) return false;
+            const panelName = this.storySidebarPanelName(module);
+            this.storySidebarPanel = module;
+            this.storySidebarError = '';
+            this.storyWorkspaceOpen = false;
+            this.storyContextOpen = false;
+            if (this.activePanel !== panelName || this.sidebarPanelCollapsed) {
+                this.openSidebarPanel(panelName);
+            } else {
+                this.activePanel = panelName;
+            }
+            if (!this.storyProjectReady()) {
+                this.pendingStorySidebarPanel = module;
+                this.openStoryProjectCreator();
+                return false;
+            }
+            if (this.storyEntryDocument(module)) {
+                const opened = await this.openStoryEntryDocument(module);
+                if (opened && ['entities', 'relations', 'threads'].includes(module)) {
+                    await this.loadStoryData();
+                }
+                return opened;
+            }
+            if (module === 'rag') {
+                try {
+                    await this.loadStoryRagSettings();
+                } catch (error) {
+                    this.storySidebarError = error.message || this.storyLabel('error_load_tools');
+                }
+            }
+            if (module === 'graph') {
+                await this.loadStoryKnowledgeGraph('unified');
+            }
+            return true;
+        },
+
+        async resumePendingStorySidebarPanel() {
+            const module = this.pendingStorySidebarPanel;
+            if (!module) return false;
+            this.pendingStorySidebarPanel = '';
+            return this.openStorySidebarPanel(module);
         },
 
         focusStoryChapterCreator() {
@@ -1842,13 +2225,22 @@ function noteApp() {
         },
 
         openStoryChapterCreator() {
-            this.closeDropdown();
+            // Keep old callers compatible while using the single Files-panel
+            // chapter flow. A chapter is a Markdown document plus its Story
+            // metadata, never a second editor surface.
+            return this.createChapterNote();
+        },
+
+        // Chapters are Markdown documents in the current project's visible
+        // file tree. Reuse the active folder context so a folder-level + menu
+        // creates the chapter beside the author's other documents; when there
+        // is no folder context, the project root remains the fallback.
+        createChapterNote() {
             if (!this.storyProjectReady()) {
                 this.openStoryProjectCreator('chapter');
-                return;
+                return false;
             }
-            this.storyPendingCreateAction = '';
-            this.focusStoryChapterCreator();
+            return this.openCreateNameModal('chapter', this.inferredNewItemTargetFolder());
         },
 
         storyTaskDockCount() {
@@ -2074,6 +2466,149 @@ function noteApp() {
                 this.toast(this.storyError, { type: 'error' });
             } finally {
                 this.storyRagBusy = false;
+            }
+        },
+
+        async previewStoryContext() {
+            if (!this.storyProjectReady() || this.storyContextBusy) return;
+            const draft = this.storyContextDraft;
+            const splitValues = value => String(value || '')
+                .split(/[\n,，]/)
+                .map(item => item.trim())
+                .filter(Boolean);
+            this.storyContextBusy = true;
+            this.storyContextBundle = null;
+            try {
+                this.storyContextBundle = await this.storyRequest('context/preview', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        scene: draft.scene,
+                        chapter_id: draft.chapter_id || null,
+                        query: draft.query.trim(),
+                        tag_filters: splitValues(draft.tag_filters),
+                        source_ids: splitValues(draft.source_ids),
+                        max_chars: Math.min(50000, Math.max(128, Math.round(Number(draft.max_chars) || 12000))),
+                        scope: draft.scope
+                    })
+                });
+                this.storyError = '';
+            } catch (error) {
+                this.storyContextBundle = null;
+                this.storyError = error.message || this.storyLabel('error_context_preview');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyContextBusy = false;
+            }
+        },
+
+        async loadStoryKnowledgeGraph(view = 'unified') {
+            if (!this.storyProjectReady()) return null;
+            this.storyUnifiedGraphLoading = true;
+            this.storyUnifiedGraphError = '';
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/graph?view=${encodeURIComponent(view)}&limit=500`));
+                let payload = null;
+                try {
+                    payload = await response.json();
+                } catch (_) {
+                    payload = null;
+                }
+                if (!response.ok) throw new Error(payload?.detail || this.storyLabel('error_load_graph'));
+                this.storyUnifiedGraph = payload || { project_id: this.storyProjectId, view, nodes: [], edges: [] };
+                return this.storyUnifiedGraph;
+            } catch (error) {
+                this.storyUnifiedGraph = { project_id: this.storyProjectId, view, nodes: [], edges: [] };
+                this.storyUnifiedGraphError = error.message || this.storyLabel('error_load_graph');
+                return null;
+            } finally {
+                this.storyUnifiedGraphLoading = false;
+            }
+        },
+
+        openStoryGraph(view = 'documents') {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.graphView = view;
+            this.graphError = '';
+            this.showGraph = true;
+            this.$nextTick(() => this.initGraph());
+        },
+
+        graphNodeTypeLabel(type) {
+            const key = `graph.node_${type}`;
+            const translated = this.t(key);
+            return translated === key ? String(type || '') : translated;
+        },
+
+        graphNodeById(nodeId) {
+            return (this.graphData?.nodes || []).find(node => String(node.id) === String(nodeId)) || null;
+        },
+
+        graphNodePath(node) {
+            if (!node) return '';
+            if (node.type === 'note') return node.path || String(node.id || '').replace(/^note:/, '');
+            if (node.type === 'retrieval_hit') {
+                const source = String(node.source_ref || '');
+                return source.startsWith('note:') ? source.slice(5) : '';
+            }
+            return node.note_path || '';
+        },
+
+        openGraphNode(nodeOrId) {
+            const node = typeof nodeOrId === 'object' ? nodeOrId : this.graphNodeById(nodeOrId);
+            if (!node) return;
+            const type = node.type || '';
+            if (type === 'retrieval_hit') {
+                const source = String(node.source_ref || '');
+                if (source.startsWith('note:')) return this.openGraphNode({ type: 'note', id: source, path: source.slice(5) });
+                const separator = source.indexOf(':');
+                if (separator > 0) return this.openGraphNode({
+                    type: source.slice(0, separator),
+                    id: source.slice(separator + 1),
+                    source_ref: source
+                });
+            }
+            if (type === 'note') {
+                const path = this.graphNodePath(node);
+                if (path) {
+                    this.showGraph = false;
+                    this.loadNote(path);
+                }
+                return;
+            }
+            if (type === 'folder') {
+                this.showGraph = false;
+                this.goToHomepageFolder(node.label || '');
+                return;
+            }
+            if (type === 'tag') {
+                this.showGraph = false;
+                this.activePanel = 'tags';
+                this.selectedTags = [node.label];
+                this.applyFilters();
+                return;
+            }
+            if (type === 'chapter') {
+                const chapterId = String(node.id || '').replace(/^chapter:/, '');
+                const chapter = this.storyChapters.find(item => item.id === chapterId);
+                if (chapter) return this.openStoryChapter(chapter);
+                if (node.note_path) {
+                    this.showGraph = false;
+                    this.loadNote(node.note_path);
+                }
+                return;
+            }
+            if (type === 'entity') {
+                const entityId = String(node.id || '').replace(/^entity:/, '');
+                const entity = this.storyEntities.find(item => item.id === entityId);
+                if (entity) this.openStoryEntity(entity);
+                return;
+            }
+            if (['fact', 'relationship', 'thread'].includes(type)) {
+                this.showGraph = false;
+                this.openStoryTools('data');
             }
         },
 
@@ -2370,6 +2905,7 @@ function noteApp() {
             this.storyFacts = facts?.facts || [];
             this.storyThreads = threads?.threads || [];
             this.storyGraph = graph || { nodes: [], edges: [] };
+            await this.loadStoryKnowledgeGraph('unified');
         },
 
         async createStoryFact() {
@@ -2392,6 +2928,7 @@ function noteApp() {
                 });
                 this.storyFacts = [...this.storyFacts, fact];
                 this.storyDataDraft = { subject_entity_id: '', predicate: '', object_entity_id: '', object_value: '', notes: '' };
+                await this.refreshStoryAuthorDocuments();
                 this.storyError = '';
                 this.toast(this.storyLabel('fact_created'), { type: 'success' });
             } catch (error) {
@@ -2416,6 +2953,7 @@ function noteApp() {
                 });
                 this.storyThreads = [...this.storyThreads, thread];
                 this.storyThreadDraft = { title: '', summary: '', status: 'open' };
+                await this.refreshStoryAuthorDocuments();
                 this.storyError = '';
                 this.toast(this.storyLabel('thread_created'), { type: 'success' });
             } catch (error) {
@@ -2788,6 +3326,45 @@ function noteApp() {
             }
         },
 
+        async deleteStoryProject() {
+            if (!this.storyProjectReady() || this.storyProjectDeleteBusy) return;
+            const project = this.storyProject;
+            const projectId = project.id;
+            const confirmed = await this.confirmModalAsk({
+                title: this.storyLabel('delete_project_title'),
+                message: this.storyLabel('delete_project_confirm', {
+                    name: project.name || projectId,
+                    id: projectId,
+                }),
+                confirmLabel: this.storyLabel('delete_project_confirm_button'),
+            });
+            if (!confirmed) return;
+
+            this.storyProjectDeleteBusy = true;
+            try {
+                await this.storyRequest(`projects/${encodeURIComponent(projectId)}`, {
+                    method: 'DELETE',
+                    body: JSON.stringify({ confirm: true }),
+                });
+                localStorage.removeItem('storyProjectId');
+                this.resetStoryProjectState();
+                this.storyWorkspaceOpen = false;
+                this.storyWorkspaceView = 'overview';
+                this.storyContextOpen = true;
+                await this.loadStoryProjects();
+                if (this.storyProjectReady()) {
+                    await this.loadStoryState();
+                    await this.refreshProjectWorkspace();
+                }
+                this.toast(this.storyLabel('project_deleted'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_delete_project');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyProjectDeleteBusy = false;
+            }
+        },
+
         storyEntityName(entityId) {
             const entity = this.storyEntities.find(item => item.id === entityId);
             return entity?.name || entityId || this.storyLabel('unknown_entity');
@@ -2802,6 +3379,18 @@ function noteApp() {
                 entity.summary,
                 ...(entity.aliases || [])
             ].some(value => String(value || '').toLowerCase().includes(needle)));
+        },
+
+        storyWorldEntities() {
+            return this.storyEntities.filter(entity => [
+                'world', 'world_rule', 'place', 'location', 'term', 'object', 'item', 'event'
+            ].includes(entity.kind));
+        },
+
+        storyCharacterEntities() {
+            return this.storyEntities.filter(entity => [
+                'character', 'organization', 'faction'
+            ].includes(entity.kind));
         },
 
         openStoryEntity(entity) {
@@ -2872,6 +3461,40 @@ function noteApp() {
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_save_setting');
                 this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async deleteStoryEntity(entity) {
+            if (!entity?.id || this.storyDeleteBusyId) return;
+            const confirmed = await this.confirmModalAsk({
+                title: this.storyLabel('delete_setting_title'),
+                message: this.storyLabel('delete_setting_confirm', {
+                    name: entity.name || this.storyLabel('unknown_entity'),
+                    kind: this.storyKindLabel(entity.kind),
+                }),
+                confirmLabel: this.storyLabel('delete_setting_confirm_button'),
+            });
+            if (!confirmed) return;
+
+            this.storyDeleteBusyId = entity.id;
+            try {
+                await this.storyRequest(`entities/${encodeURIComponent(entity.id)}`, {
+                    method: 'DELETE',
+                    body: JSON.stringify({
+                        confirm: true,
+                        expected_updated_at: entity.updated_at || undefined,
+                    }),
+                });
+                if (this.storySelectedEntityId === entity.id) this.closeStoryEntityEditor();
+                await this.loadStoryState();
+                await this.refreshStoryAuthorDocuments();
+                this.storyError = '';
+                this.toast(this.storyLabel('setting_deleted'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_delete_setting');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDeleteBusyId = '';
             }
         },
 
@@ -2951,6 +3574,7 @@ function noteApp() {
                     if (typeof picker.refreshOptions === 'function') picker.refreshOptions();
                 });
                 this.storyEntityDraft = { kind: draft.kind, name: '', summary: '' };
+                await this.refreshStoryAuthorDocuments();
                 this.storyError = '';
                 this.toast(this.storyLabel('setting_added'), { type: 'success' });
             } catch (error) {
@@ -3017,11 +3641,45 @@ function noteApp() {
                     ? this.storyRelationships.map(item => item.id === relationship.id ? relationship : item)
                     : [...this.storyRelationships, relationship];
                 this.cancelEditingStoryRelationship();
+                await this.refreshStoryAuthorDocuments();
                 this.storyError = '';
                 this.toast(editing ? this.storyLabel('relationship_updated') : this.storyLabel('relationship_added'), { type: 'success' });
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_add_relationship');
                 this.toast(this.storyError, { type: 'error' });
+            }
+        },
+
+        async deleteStoryRelationship(relationship) {
+            if (!relationship?.id || this.storyDeleteBusyId) return;
+            const confirmed = await this.confirmModalAsk({
+                title: this.storyLabel('delete_relationship_title'),
+                message: this.storyLabel('delete_relationship_confirm', {
+                    name: this.storyRelationshipLabel(relationship),
+                }),
+                confirmLabel: this.storyLabel('delete_relationship_confirm_button'),
+            });
+            if (!confirmed) return;
+
+            this.storyDeleteBusyId = relationship.id;
+            try {
+                await this.storyRequest(`relationships/${encodeURIComponent(relationship.id)}`, {
+                    method: 'DELETE',
+                    body: JSON.stringify({
+                        confirm: true,
+                        expected_revision_id: relationship.revision_id || undefined,
+                    }),
+                });
+                if (this.storyRelationshipEditingId === relationship.id) this.cancelEditingStoryRelationship();
+                await this.loadStoryState();
+                await this.refreshStoryAuthorDocuments();
+                this.storyError = '';
+                this.toast(this.storyLabel('relationship_deleted'), { type: 'success' });
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_delete_relationship');
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyDeleteBusyId = '';
             }
         },
         
@@ -3649,6 +4307,8 @@ function noteApp() {
                 if (!this.projectSessionIsActive(projectId, effectiveRequestSeq)) return false;
                 this.notes = data.notes;
                 this.allFolders = data.folders || [];
+                this.projectRoot = data.project_root || { id: projectId, path: '' };
+                this.projectRootExpanded = true;
                 this.buildNoteLookupMaps();
                 this.buildFolderTree();
                 return await this.loadTags({ projectId, requestSeq: effectiveRequestSeq });
@@ -3815,6 +4475,84 @@ function noteApp() {
                 ErrorHandler.handle('load tags', error, false); // Optional: no toast
                 return false;
             }
+        },
+
+        updateTagsInContent(content, tags) {
+            const newline = String(content || '').includes('\r\n') ? '\r\n' : '\n';
+            const source = String(content || '');
+            const lines = source.split(/\r?\n/);
+            const serialized = `tags: ${JSON.stringify(tags)}`;
+            let frontmatterEnd = -1;
+            if (lines[0]?.trim() === '---') {
+                frontmatterEnd = lines.slice(1).findIndex(line => line.trim() === '---');
+                if (frontmatterEnd >= 0) frontmatterEnd += 1;
+            }
+            if (frontmatterEnd < 0) {
+                const body = source ? `${source}${source.endsWith(newline) ? '' : newline}` : '';
+                return ['---', serialized, '---', body].join(newline);
+            }
+            const tagIndex = lines.slice(1, frontmatterEnd).findIndex(line => /^\s*tags\s*:/i.test(line));
+            if (tagIndex >= 0) {
+                const absoluteIndex = tagIndex + 1;
+                lines[absoluteIndex] = serialized;
+                let nextIndex = absoluteIndex + 1;
+                while (nextIndex < frontmatterEnd && /^\s*-\s+/.test(lines[nextIndex])) {
+                    lines.splice(nextIndex, 1);
+                    frontmatterEnd -= 1;
+                }
+            } else {
+                lines.splice(1, 0, serialized);
+            }
+            return lines.join(newline);
+        },
+
+        async updateCurrentNoteTags(add = [], remove = []) {
+            if (!this.currentNote || !this.requireProjectForDocumentAction() || this.noteTagBusy) return;
+            const current = this.getMetadataTags().map(tag => String(tag).trim()).filter(Boolean);
+            const removeSet = new Set(remove.map(tag => String(tag).trim()).filter(Boolean));
+            const next = [...new Set([
+                ...current.filter(tag => !removeSet.has(tag)),
+                ...add.map(tag => String(tag).trim()).filter(Boolean)
+            ])];
+            if (JSON.stringify(current) === JSON.stringify(next)) return;
+            const encodedPath = this.currentNote.split('/').map(segment => encodeURIComponent(segment)).join('/');
+            this.noteTagBusy = true;
+            try {
+                const response = await fetch(this.projectApiUrl(`/api/notes/${encodedPath}/tags`), {
+                    method: 'PATCH',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        add: add.map(tag => String(tag).trim()).filter(Boolean),
+                        remove: [...removeSet]
+                    })
+                });
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.detail || this.t('tags.update_failed'));
+                const updatedTags = payload.tags || next;
+                this.noteContent = this.updateTagsInContent(this.noteContent, updatedTags);
+                this.parseMetadata();
+                this.notes = this.notes.map(note => note.path === this.currentNote
+                    ? { ...note, tags: updatedTags }
+                    : note);
+                await this.loadTags();
+                if (this.showGraph) this.initGraph();
+                this.toast(this.t('tags.updated'), { type: 'success' });
+            } catch (error) {
+                this.toast(error.message || this.t('tags.update_failed'), { type: 'error' });
+            } finally {
+                this.noteTagBusy = false;
+            }
+        },
+
+        async addCurrentNoteTag() {
+            const tag = this.noteTagDraft.trim();
+            if (!tag) return;
+            await this.updateCurrentNoteTags([tag], []);
+            this.noteTagDraft = '';
+        },
+
+        async removeCurrentNoteTag(tag) {
+            await this.updateCurrentNoteTags([], [tag]);
         },
         
         // Debounced tag reload (prevents excessive API calls during typing)
@@ -4772,6 +5510,14 @@ function noteApp() {
         },
         
         // Toggle folder expansion
+        toggleProjectRoot() {
+            this.projectRootExpanded = !this.projectRootExpanded;
+        },
+
+        isProjectRootExpanded() {
+            return this.projectRootExpanded;
+        },
+
         toggleFolder(folderPath) {
             if (this.expandedFolders.has(folderPath)) {
                 this.expandedFolders.delete(folderPath);
@@ -6682,6 +7428,13 @@ function noteApp() {
         async loadNote(notePath, updateHistory = true, searchQuery = '') {
             if (!this.requireProjectForDocumentAction()) return;
             try {
+                // A note switch is another explicit boundary for a rule
+                // document. Finish its pending structured import before the
+                // current-note pointer changes, so the save cannot land on the
+                // newly selected file.
+                if (this.currentNote && this.storyRuleSyncPending) {
+                    await this.flushStoryRuleSync();
+                }
                 // Close mobile sidebar when a note is selected
                 this.mobileSidebarOpen = false;
 
@@ -6704,6 +7457,8 @@ function noteApp() {
                 const data = await response.json();
 
                 this.currentNote = notePath;
+                this.storyRuleSyncPending = false;
+                this.storyRuleCompositionActive = false;
                 this._lastRenderedContent = ''; // Clear render cache for new note
                 this._lastRenderedNote = '';
                 this._cachedRenderedHTML = '';
@@ -7072,7 +7827,7 @@ function noteApp() {
             }
             
             switch (this.newButtonAction) {
-                case 'chapter':  this.openStoryChapterCreator(); break;
+                case 'chapter':  this.createChapterNote();    break;
                 case 'project':  this.openStoryProjectCreator(); break;
                 case 'note':     this.createNote();         break;
                 case 'folder':   this.createFolder();       break;
@@ -7137,6 +7892,12 @@ function noteApp() {
             if (this.dropdownTargetFolder !== null && this.dropdownTargetFolder !== undefined) {
                 return this.dropdownTargetFolder;
             }
+            // An open document is the strongest context: it lets the global
+            // + New action keep creating beside the chapter currently being
+            // edited, even when the note was opened from the tree or search.
+            if (this.currentNote) {
+                return this._folderFromPath(this.currentNote);
+            }
             return this.selectedHomepageFolder || '';
         },
         
@@ -7175,7 +7936,7 @@ function noteApp() {
         },
         
         /**
-         * @param {'note'|'folder'} kind
+         * @param {'note'|'folder'|'chapter'} kind
          * @param {string|undefined} explicitTargetFolder - if set, use as parent folder context ("" = root)
          */
         openCreateNameModal(kind, explicitTargetFolder = undefined) {
@@ -7218,6 +7979,9 @@ function noteApp() {
         
         createNameModalHelpText() {
             const tf = this.createNameModalTargetFolder;
+            if (this.createNameModalKind === 'chapter') {
+                return this.t('story.new_chapter_help', { folder: tf || this.projectRoot?.id || this.storyProjectId });
+            }
             if (this.createNameModalKind === 'note') {
                 return tf
                     ? this.t('notes.prompt_name_in_folder', { folder: tf })
@@ -7229,12 +7993,14 @@ function noteApp() {
         },
         
         createNameModalTitle() {
+            if (this.createNameModalKind === 'chapter') return this.t('story.new_chapter');
             return this.createNameModalKind === 'note'
                 ? this.t('sidebar.new_note')
                 : this.t('sidebar.new_folder');
         },
         
         createNameModalLabel() {
+            if (this.createNameModalKind === 'chapter') return this.t('story.chapter_title');
             return this.createNameModalKind === 'note'
                 ? this.t('notes.prompt_name')
                 : this.t('folders.prompt_name');
@@ -7249,7 +8015,7 @@ function noteApp() {
             const targetFolder = this.createNameModalTargetFolder;
             const kind = this.createNameModalKind;
             
-            if (kind === 'note') {
+            if (kind === 'note' || kind === 'chapter') {
                 const validation = targetFolder
                     ? FilenameValidator.validateFilename(rawName)
                     : FilenameValidator.validatePath(rawName);
@@ -7258,15 +8024,20 @@ function noteApp() {
                     return;
                 }
                 const validatedName = validation.sanitized;
+                const fileName = validatedName.toLowerCase().endsWith('.md')
+                    ? validatedName
+                    : `${validatedName}.md`;
                 const notePath = targetFolder
-                    ? `${targetFolder}/${validatedName}.md`
-                    : (validatedName.endsWith('.md') ? validatedName : `${validatedName}.md`);
+                    ? `${targetFolder}/${fileName}`
+                    : fileName;
                 const existingNote = this.notes.find(note => note.path === notePath);
                 if (existingNote) {
                     this.toast(this.t('notes.already_exists', { name: notePath }), { type: 'warning' });
                     return;
                 }
-                const ok = await this._finalizeCreateNote(notePath);
+                const ok = kind === 'chapter'
+                    ? await this._finalizeCreateChapter(notePath, validatedName.replace(/\.md$/i, ''))
+                    : await this._finalizeCreateNote(notePath);
                 if (ok) this.closeCreateNameModal();
                 return;
             }
@@ -7309,6 +8080,36 @@ function noteApp() {
                 return true;
             } catch (error) {
                 ErrorHandler.handle('create note', error);
+                await this.loadNotes({ silent: true });
+                return false;
+            }
+        },
+
+        async _finalizeCreateChapter(notePath, title) {
+            try {
+                const chapter = await this.storyRequest('chapters', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        note_path: notePath,
+                        title: title || notePath.split('/').pop().replace(/\.md$/i, ''),
+                        status: 'planned',
+                        content: ''
+                    })
+                });
+                this.storyChapters = [...this.storyChapters, chapter]
+                    .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')) || a.id.localeCompare(b.id));
+                this.storyCurrentChapterId = chapter.id;
+                this.storySemanticAnalysis = null;
+                this.storySemanticError = '';
+                this.storyError = '';
+                await this.loadNotes({ silent: true });
+                await this.loadNote(notePath);
+                this.focusEditorForNewNote();
+                this.toast(this.t('story.chapter_created'), { type: 'success' });
+                return true;
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_bind_chapter');
+                this.toast(this.storyError, { type: 'error' });
                 await this.loadNotes({ silent: true });
                 return false;
             }
@@ -7531,14 +8332,56 @@ function noteApp() {
             
             // Update outline (TOC) in real-time
             this.extractOutline(this.noteContent);
+
+            const storyRuleModule = this.storyRuleModuleForPath(this.currentNote);
+            if (storyRuleModule) {
+                this.storyRuleSyncPending = true;
+            }
             
             this.saveTimeout = setTimeout(() => {
                 // Commit to undo history when autosave triggers (same debounce timing)
                 if (this.hasPendingHistoryChanges) {
                     this.commitToHistory();
                 }
-                this.saveNote();
+                // Keep the author's draft safe on disk. Rule documents are
+                // imported into structured Story state only on explicit save
+                // or blur (see flushStoryRuleSync()).
+                this.saveNote({ syncStoryRules: !storyRuleModule });
             }, this.autosaveDelayMs);
+        },
+
+        editorCompositionStart() {
+            this.storyRuleCompositionActive = true;
+        },
+
+        editorCompositionEnd() {
+            this.storyRuleCompositionActive = false;
+            // Some browsers dispatch blur before compositionend. If focus has
+            // already left the editor, finish the pending import now.
+            if (document.activeElement?.id !== 'note-editor') {
+                this.flushStoryRuleSync();
+            }
+        },
+
+        async flushStoryRuleSync() {
+            if (this.storyRuleCompositionActive) return;
+            if (!this.currentNote || !this.storyRuleModuleForPath(this.currentNote)) return;
+            if (!this.storyRuleSyncPending) return;
+            if (this.storyRuleSyncPromise) return this.storyRuleSyncPromise;
+
+            if (this.saveTimeout) {
+                clearTimeout(this.saveTimeout);
+                this.saveTimeout = null;
+            }
+            if (this.hasPendingHistoryChanges) {
+                this.commitToHistory();
+            }
+            this.storyRuleSyncPromise = this.saveNote({ syncStoryRules: true });
+            try {
+                await this.storyRuleSyncPromise;
+            } finally {
+                this.storyRuleSyncPromise = null;
+            }
         },
         
         // Mark that we have pending changes (called on each keystroke)
@@ -7865,19 +8708,30 @@ function noteApp() {
         },
         
         // Save current note
-        async saveNote() {
+        async saveNote({ syncStoryRules = true } = {}) {
             if (!this.currentNote || !this.requireProjectForDocumentAction()) return;
             
             this.isSaving = true;
+            const savedStoryRuleModule = this.storyRuleModuleForPath(this.currentNote);
             
             try {
             const response = await fetch(this.projectApiUrl(`/api/notes/${this.currentNote}`), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ content: this.noteContent })
+                    body: JSON.stringify({
+                        content: this.noteContent,
+                        ...(savedStoryRuleModule ? { sync_story_rules: syncStoryRules } : {})
+                    })
                 });
                 
                 if (response.ok) {
+                    let savedPayload = null;
+                    try {
+                        savedPayload = await response.json();
+                    } catch (_) {
+                        // Older/local API responses may not include JSON. The
+                        // file save itself is still successful in that case.
+                    }
                     this.lastSaved = true;
                     
                     // Update only the modified timestamp for the current note (no full reload needed)
@@ -7892,6 +8746,28 @@ function noteApp() {
                     
                     // Reload tags to update sidebar counts (debounced to prevent spam)
                     this.loadTagsDebounced();
+
+                    // Rule documents are ordinary Markdown sources. Keep the
+                    // visible story panel synchronized when the author edits
+                    // one in the native editor instead of requiring a panel
+                    // reopen or a full page reload.
+                    if (savedStoryRuleModule) {
+                        if (savedPayload?.story_sync?.status === 'synced') {
+                            this.storyRuleSyncPending = false;
+                            // The backend has reconciled the author document
+                            // into Story state. Reload the structured lists and
+                            // graph as well as the parsed Markdown view so the
+                            // side panels never show a stale split-brain state.
+                            await Promise.allSettled([
+                                this.loadStoryState(),
+                                this.loadStoryData()
+                            ]);
+                        } else if (savedPayload?.story_sync?.status === 'deferred') {
+                            this.storyRuleSyncPending = true;
+                        } else if (syncStoryRules) {
+                            await this.loadStoryRules();
+                        }
+                    }
 
                     // A chapter is still the current Markdown document. The
                     // adapter records revision metadata after the note write;
@@ -10902,6 +11778,9 @@ function noteApp() {
             this.currentNote = '';
             this.currentNoteName = '';
             this.noteContent = '';
+            this.storyRuleSyncPending = false;
+            this.storyRuleCompositionActive = false;
+            this.storyRuleSyncPromise = null;
             this.closeMediaViewer();
             this.outline = [];
             this.backlinks = [];
@@ -10979,12 +11858,20 @@ function noteApp() {
             }
             
             this.graphLoaded = false;
+            this.graphError = '';
             
             try {
                 // Fetch graph data from API
-                const response = await fetch(this.projectApiUrl('/api/graph'));
-                if (!response.ok) throw new Error('Failed to fetch graph data');
-                const data = await response.json();
+                const params = new URLSearchParams({
+                    view: this.graphView || 'documents',
+                    limit: '500'
+                });
+                if (this.graphQuery.trim()) params.set('q', this.graphQuery.trim());
+                if (this.graphTagFilter.trim()) params.set('tag', this.graphTagFilter.trim());
+                const response = await fetch(this.projectApiUrl(`/api/graph?${params.toString()}`));
+                const payload = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(payload.detail || this.t('graph.load_failed'));
+                const data = payload;
                 this.graphData = data;
                 
                 // Get container
@@ -11005,25 +11892,40 @@ function noteApp() {
                 const accentSecondary = getCssVar('--accent-secondary', '#a78bfa');
                 const textPrimary = getCssVar('--text-primary', '#111827');
                 const textSecondary = getCssVar('--text-secondary', '#6b7280');
-                const bgPrimary = getCssVar('--bg-primary', '#ffffff');
                 const bgSecondary = getCssVar('--bg-secondary', '#f3f4f6');
                 const borderColor = getCssVar('--border-primary', '#e5e7eb');
-                
-                // Prepare nodes with styling - all nodes same base color
+
+                const nodeColors = {
+                    note: accentPrimary,
+                    folder: getCssVar('--text-tertiary', '#6b7280'),
+                    tag: getCssVar('--accent-secondary', '#a78bfa'),
+                    chapter: getCssVar('--success', '#16a34a'),
+                    entity: getCssVar('--warning', '#d97706'),
+                    fact: getCssVar('--info', '#0284c7'),
+                    relationship: getCssVar('--accent-danger', '#dc2626'),
+                    thread: getCssVar('--accent-secondary', '#7c3aed'),
+                    retrieval_hit: getCssVar('--text-secondary', '#64748b')
+                };
+                const currentGraphNodeId = this.graphView === 'documents'
+                    ? this.currentNote
+                    : (this.currentNote ? `note:${this.currentNote}` : '');
+
+                // Keep the node shape familiar while using type colors and
+                // translated tooltips to make the unified view scannable.
                 const nodes = new vis.DataSet(data.nodes.map(n => ({
                     id: n.id,
-                    label: n.label,
-                    title: n.id, // Tooltip shows full path
+                    label: n.label || n.id,
+                    title: `${this.graphNodeTypeLabel(n.type)} · ${n.label || n.id}`,
                     color: {
-                        background: accentPrimary,
-                        border: accentPrimary,
+                        background: nodeColors[n.type] || accentPrimary,
+                        border: nodeColors[n.type] || accentPrimary,
                         highlight: {
-                            background: accentPrimary,
+                            background: nodeColors[n.type] || accentPrimary,
                             border: textPrimary  // Darker border when selected
                         },
                         hover: {
                             background: accentSecondary,
-                            border: accentPrimary
+                            border: nodeColors[n.type] || accentPrimary
                         }
                     },
                     font: {
@@ -11031,7 +11933,7 @@ function noteApp() {
                         size: 12,
                         face: 'system-ui, -apple-system, sans-serif'
                     },
-                    borderWidth: this.currentNote === n.id ? 4 : 2,
+                    borderWidth: currentGraphNodeId === n.id ? 4 : 2,
                     chosen: {
                         node: (values) => {
                             values.size = 22;
@@ -11046,8 +11948,9 @@ function noteApp() {
                     id: i,
                     from: e.source,
                     to: e.target,
+                    title: this.t('graph.edge_type', { type: e.type }),
                     color: {
-                        color: e.type === 'wikilink' ? accentPrimary : borderColor,
+                        color: ['wikilink', 'markdown_link', 'backlink'].includes(e.type) ? accentPrimary : borderColor,
                         highlight: accentPrimary,
                         hover: accentSecondary,
                         opacity: 0.8
@@ -11139,7 +12042,7 @@ function noteApp() {
                 
                 // Store reference for callbacks
                 const graphRef = this.graphInstance;
-                const currentNoteRef = this.currentNote;
+                const currentNoteRef = currentGraphNodeId;
                 
                 // Wait for stabilization
                 this.graphInstance.once('stabilizationIterationsDone', () => {
@@ -11150,8 +12053,8 @@ function noteApp() {
                     if (currentNoteRef) {
                         setTimeout(() => {
                             try {
-                                if (graphRef && this.showGraph) {
-                                    const nodeIds = graphRef.body.data.nodes.getIds();
+                                        if (graphRef && this.showGraph) {
+                                            const nodeIds = graphRef.body.data.nodes.getIds();
                                     if (nodeIds.includes(currentNoteRef)) {
                                         // Focus on the node
                                         graphRef.focus(currentNoteRef, {
@@ -11172,11 +12075,10 @@ function noteApp() {
                     }
                 });
                 
-                // Click event - open note
+                // Click event - open the source behind a document/story node.
                 this.graphInstance.on('click', (params) => {
                     if (params.nodes.length > 0) {
-                        const noteId = params.nodes[0];
-                        this.loadNote(noteId);
+                        this.openGraphNode(params.nodes[0]);
                         // Node is already selected by vis-network on click, no need to call selectNodes
                     }
                 });
@@ -11184,10 +12086,7 @@ function noteApp() {
                 // Double-click event - open note and close graph
                 this.graphInstance.on('doubleClick', (params) => {
                     if (params.nodes.length > 0) {
-                        const noteId = params.nodes[0];
-                        // Close graph and load note
-                        this.showGraph = false;
-                        this.loadNote(noteId);
+                        this.openGraphNode(params.nodes[0]);
                     }
                 });
                 
@@ -11218,11 +12117,12 @@ function noteApp() {
                 
             } catch (error) {
                 console.error('Failed to initialize graph:', error);
+                this.graphError = error.message || this.t('graph.load_failed');
                 this.graphLoaded = true; // Stop loading indicator
             }
         },
         
-        // Add legend to graph container
+        // Add a compact legend to graph container
         addGraphLegend(container, wikiColor, mdColor, textColor) {
             // Remove existing legend if any
             const existingLegend = container.querySelector('.graph-legend');
@@ -11233,11 +12133,11 @@ function noteApp() {
             legend.innerHTML = `
                 <div class="graph-legend-item">
                     <span class="graph-legend-dot" style="background: ${wikiColor};"></span>
-                    <span style="color: ${textColor};">Wikilinks</span>
+                    <span style="color: ${textColor};">${this.t('graph.legend_document')}</span>
                 </div>
                 <div class="graph-legend-item">
                     <span class="graph-legend-dot" style="background: ${mdColor};"></span>
-                    <span style="color: ${textColor};">${this.t('graph.markdown_links')}</span>
+                    <span style="color: ${textColor};">${this.t('graph.legend_story')}</span>
                 </div>
                 <div style="margin-top: 8px; font-size: 10px; color: ${textColor}; opacity: 0.7;">
                     ${this.t('graph.click_hint')}
@@ -11248,7 +12148,7 @@ function noteApp() {
         
         // Refresh graph when theme changes
         refreshGraph() {
-            if (this.viewMode === 'graph' && this.graphInstance) {
+            if (this.showGraph && this.graphInstance) {
                 this.initGraph();
             }
         }

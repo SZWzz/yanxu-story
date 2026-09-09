@@ -20,6 +20,7 @@ import yaml
 import json
 import logging
 import zipfile
+import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import List, Optional
@@ -93,6 +94,20 @@ from .ai import (
 from .story_jobs import DurableJobService, JobError
 from .story_job_worker import StoryJobWorker
 from .story_rag import get_rag_settings, retrieve_story_context, update_rag_settings
+from .story_knowledge import (
+    apply_tag_batch,
+    build_unified_graph,
+    ensure_story_entry,
+    get_note_backlink_view,
+    preview_tag_batch,
+    read_story_rule_documents,
+    story_rule_module_for_path,
+    delete_story_record,
+    sync_story_rule_documents,
+    sync_story_record,
+    update_note_tags,
+)
+from .context_builder import build_context
 from .story_review import ReviewError, ReviewService
 from .story_backup import BackupError, create_story_backup, restore_story_backup
 from .story_semantics import (
@@ -785,7 +800,12 @@ pages_router = APIRouter(
 
 def get_story_store(project_id: str | None = None) -> StoryStateStore:
     """Return a project-scoped StoryIDE store for the current document vault."""
-    return get_project_context(project_id).story_store
+    store = get_project_context(project_id).story_store
+    # Keep the legacy implicit default available to old callers, but do not
+    # allow an arbitrary deleted/unknown project id to recreate Story rows.
+    if project_id is not None and project_id != _story_project_id:
+        store.get_project(create_if_missing=False)
+    return store
 
 
 def get_global_story_store() -> StoryStateStore:
@@ -819,6 +839,75 @@ def get_project_notes_dir(project_id: str | None = None, *, create: bool = False
     if create:
         context.ensure_notes_root()
     return str(notes_dir)
+
+
+def ensure_story_project_document_structure(project_id: str) -> str:
+    """Provision the current project's document root.
+
+    The returned directory is the project document root. The Files panel
+    renders it as a visible ``<project_id>/`` root, while implementation files
+    remain outside the author-facing tree.
+    """
+    notes_dir = get_project_notes_dir(project_id, create=True)
+    return notes_dir
+
+
+def sync_saved_story_rule_document(
+    notes_dir: str,
+    note_path: str,
+    project_id: str | None,
+) -> dict | None:
+    """Reconcile a saved root rule document without failing the file save."""
+
+    module = story_rule_module_for_path(note_path)
+    if module is None:
+        return None
+    resolved_project_id = project_id or _story_project_id
+    try:
+        result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
+        result["trigger_module"] = module
+        return result
+    except Exception as exc:
+        # Markdown remains the author's saved source even if a structured
+        # import encounters an unexpected storage/parser problem. Surface an
+        # explicit state to the UI and keep the next save retryable.
+        logger.exception("Story rule sync failed for project %s (%s)", resolved_project_id, module)
+        return {
+            "project_id": resolved_project_id,
+            "trigger_module": module,
+            "status": "error",
+            "changed": False,
+            "created": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "updated": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "deleted": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "errors": [safe_error_message(exc, "规则文档未能同步到故事数据")],
+            "warnings": [],
+            "documents": {},
+        }
+
+
+def defer_story_rule_document_sync(
+    note_path: str,
+    project_id: str | None,
+) -> dict | None:
+    """Describe a rule-document save that only persisted Markdown.
+
+    The editor uses this for autosave.  A draft must remain recoverable on
+    disk, but it must not become Story canon until the author explicitly saves
+    or leaves the editor.
+    """
+
+    module = story_rule_module_for_path(note_path)
+    if module is None:
+        return None
+    return {
+        "project_id": project_id or _story_project_id,
+        "trigger_module": module,
+        "status": "deferred",
+        "changed": False,
+        "reason": "author_draft",
+    }
 
 
 def get_chapter_adapter(project_id: str | None = None) -> ChapterDocumentAdapter:
@@ -911,8 +1000,43 @@ async def create_story_project(data: dict):
             name=data.get("name", ""),
             description=data.get("description", ""),
         )
-        get_project_notes_dir(project["id"], create=True)
+        ensure_story_project_document_structure(project["id"])
         return project
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/projects/{project_id}", tags=["Story"])
+async def delete_story_project(project_id: str, data: dict | None = None):
+    """Delete an explicit project after an author-confirmed request."""
+    try:
+        if not isinstance(data, dict) or data.get("confirm") is not True:
+            raise StoryStateError("project deletion requires confirm=true")
+        context = get_project_context(project_id)
+        project = context.story_store.get_project(create_if_missing=False)
+
+        project_parent = (context.vault_root / ".storyide" / "projects").resolve()
+        project_root = project_parent / project_id
+        if project_root.is_symlink() or project_root.resolve() != project_root:
+            raise StoryStateError("project storage path is invalid")
+        document_count = 0
+        if project_root.exists():
+            if not project_root.is_dir():
+                raise StoryStateError("project storage path is not a directory")
+            document_count = sum(1 for item in project_root.rglob("*") if item.is_file())
+
+        deleted = context.story_store.delete_project(project_id)
+        if project_root.exists():
+            shutil.rmtree(project_root)
+        _scan_cache_invalidate()
+        _project_contexts.discard(context.vault_root, project_id)
+        return {
+            **deleted,
+            "project_id": project_id,
+            "documents_removed": document_count,
+            "storage_removed": True,
+            "project": project,
+        }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -924,8 +1048,36 @@ async def claim_story_project(project_id: str, data: dict):
             name=data.get("name", ""),
             description=data.get("description", ""),
         )
-        get_project_notes_dir(project["id"], create=True)
+        ensure_story_project_document_structure(project["id"])
         return project
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/scaffold", tags=["Story"])
+async def scaffold_story_entry(data: dict, project_id: str | None = None):
+    """Provision one stable, author-visible Story document or folder."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        result = ensure_story_entry(
+            get_project_notes_dir(resolved_project_id, create=True),
+            data.get("module", ""),
+        )
+        result["project_id"] = resolved_project_id
+        return result
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/rules", tags=["Story"])
+async def list_story_rule_documents(project_id: str | None = None):
+    """Read the four author-facing Markdown rule documents for a project."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        return read_story_rule_documents(
+            get_project_notes_dir(resolved_project_id, create=True),
+            resolved_project_id,
+        )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -933,7 +1085,7 @@ async def claim_story_project(project_id: str, data: dict):
 @api_router.get("/story/project", tags=["Story"])
 async def get_story_project(project_id: str | None = None):
     try:
-        return get_story_store(project_id).get_project()
+        return get_story_store(project_id).get_project(create_if_missing=project_id is None)
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1022,6 +1174,26 @@ async def search_story_rag(
             q,
             limit=min(limit, settings["max_results"]),
             include_story_data=settings["include_story_data"],
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/context/preview", tags=["Search", "Story"])
+async def preview_story_context(data: dict, project_id: str | None = None):
+    """Assemble a bounded, traceable context bundle without writing state."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        return build_context(
+            get_project_notes_dir(resolved_project_id, create=False),
+            get_story_store(resolved_project_id),
+            scene=data.get("scene", ""),
+            chapter_id=data.get("chapter_id"),
+            query=data.get("query", ""),
+            tag_filters=data.get("tag_filters", []),
+            source_ids=data.get("source_ids", []),
+            max_chars=data.get("max_chars", 12_000),
+            scope=data.get("scope", "pov"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -1539,7 +1711,8 @@ async def list_story_relation_types():
 @api_router.post("/story/entities", tags=["Story"])
 async def create_story_entity(data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).create_entity(
+        store = get_story_store(project_id)
+        entity = store.create_entity(
             kind=data.get("kind", ""),
             name=data.get("name", ""),
             summary=data.get("summary", ""),
@@ -1547,6 +1720,13 @@ async def create_story_entity(data: dict, project_id: str | None = None):
             status=data.get("status", "active"),
             metadata=data.get("metadata", {}),
         )
+        entity["document_sync"] = sync_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "entity",
+            entity,
+        )
+        return entity
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1555,6 +1735,33 @@ async def create_story_entity(data: dict, project_id: str | None = None):
 async def update_story_entity(entity_id: str, data: dict, project_id: str | None = None):
     try:
         return get_story_store(project_id).update_entity(entity_id, **data)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/entities/{entity_id}", tags=["Story"])
+async def delete_story_entity(
+    entity_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Delete a character/world setting and its author-document block."""
+    try:
+        if not isinstance(data, dict) or data.get("confirm") is not True:
+            raise StoryStateError("setting deletion requires confirm=true")
+        store = get_story_store(project_id)
+        entity = store.get_entity(entity_id)
+        if entity is None:
+            raise HTTPException(status_code=404, detail="entity not found")
+        return delete_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "entity",
+            entity_id,
+            expected_updated_at=data.get("expected_updated_at"),
+        )
+    except HTTPException:
+        raise
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1585,7 +1792,8 @@ async def list_story_relationships(
 @api_router.post("/story/relationships", tags=["Story"])
 async def create_story_relationship(data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).create_relationship(
+        store = get_story_store(project_id)
+        relationship = store.create_relationship(
             source_entity_id=data.get("source_entity_id", ""),
             target_entity_id=data.get("target_entity_id", ""),
             relation_type=data.get("relation_type", ""),
@@ -1600,6 +1808,13 @@ async def create_story_relationship(data: dict, project_id: str | None = None):
             revision_id=data.get("revision_id", "initial"),
             notes=data.get("notes", ""),
         )
+        relationship["document_sync"] = sync_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "relationship",
+            relationship,
+        )
+        return relationship
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1617,6 +1832,33 @@ async def update_story_relationship(
             expected_revision_id=expected_revision_id,
             **data,
         )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/relationships/{relationship_id}", tags=["Story"])
+async def delete_story_relationship(
+    relationship_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    """Delete a relationship and its author-document block."""
+    try:
+        if not isinstance(data, dict) or data.get("confirm") is not True:
+            raise StoryStateError("relationship deletion requires confirm=true")
+        store = get_story_store(project_id)
+        relationship = store.get_relationship(relationship_id)
+        if relationship is None:
+            raise HTTPException(status_code=404, detail="relationship not found")
+        return delete_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "relationship",
+            relationship_id,
+            expected_revision_id=data.get("expected_revision_id"),
+        )
+    except HTTPException:
+        raise
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1643,7 +1885,8 @@ async def list_story_facts(
 @api_router.post("/story/facts", tags=["Story"])
 async def create_story_fact(data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).create_fact(
+        store = get_story_store(project_id)
+        fact = store.create_fact(
             subject_entity_id=data.get("subject_entity_id", ""),
             predicate=data.get("predicate", ""),
             object_entity_id=data.get("object_entity_id"),
@@ -1657,6 +1900,13 @@ async def create_story_fact(data: dict, project_id: str | None = None):
             revision_id=data.get("revision_id", "initial"),
             notes=data.get("notes", ""),
         )
+        fact["document_sync"] = sync_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "fact",
+            fact,
+        )
+        return fact
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -1704,7 +1954,8 @@ async def list_story_threads(
 @api_router.post("/story/threads", tags=["Story"])
 async def create_story_thread(data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).create_thread(
+        store = get_story_store(project_id)
+        thread = store.create_thread(
             title=data.get("title", ""),
             summary=data.get("summary", ""),
             status=data.get("status", "open"),
@@ -1712,6 +1963,13 @@ async def create_story_thread(data: dict, project_id: str | None = None):
             chapter_ids=data.get("chapter_ids", []),
             revision_id=data.get("revision_id", "initial"),
         )
+        thread["document_sync"] = sync_story_record(
+            get_project_notes_dir(project_id, create=True),
+            store,
+            "thread",
+            thread,
+        )
+        return thread
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -2367,6 +2625,47 @@ async def list_tags(project_id: str | None = None):
         raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to load tags"))
 
 
+@api_router.post("/tags/preview", tags=["Tags"])
+async def preview_tag_batch_endpoint(data: dict, project_id: str | None = None):
+    """Preview a tag rename/merge using current document fingerprints."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        result = preview_tag_batch(
+            get_project_notes_dir(resolved_project_id),
+            operation=data.get("operation", "rename"),
+            source_tag=data.get("from_tag"),
+            target_tag=data.get("to_tag"),
+            paths=data.get("paths"),
+        )
+        result["project_id"] = resolved_project_id
+        return result
+    except StoryStateError as exc:
+        raise workflow_http_error(exc) from exc
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to preview tag update"))
+
+
+@api_router.post("/tags/apply", tags=["Tags"])
+async def apply_tag_batch_endpoint(data: dict, project_id: str | None = None):
+    """Apply a previously previewed tag batch only if it is still fresh."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        result = apply_tag_batch(
+            get_project_notes_dir(resolved_project_id),
+            operation=data.get("operation", "rename"),
+            source_tag=data.get("from_tag"),
+            target_tag=data.get("to_tag"),
+            preview_id=data.get("preview_id", ""),
+            paths=data.get("paths"),
+        )
+        result["project_id"] = resolved_project_id
+        return result
+    except StoryStateError as exc:
+        raise workflow_http_error(exc) from exc
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to apply tag update"))
+
+
 @api_router.get("/tags/{tag_name}", tags=["Tags"])
 async def get_notes_by_tag_endpoint(
     tag_name: str,
@@ -2543,7 +2842,8 @@ async def list_notes(
         GET /api/notes?limit=20&offset=20 -> Notes 21-40
     """
     try:
-        notes_dir = get_project_notes_dir(project_id)
+        resolved_project_id = project_id or _story_project_id
+        notes_dir = get_project_notes_dir(resolved_project_id)
         notes, folders = scan_notes_fast_walk(notes_dir, include_media=True)
         
         # Apply pagination with consistent sorting by path for stable results
@@ -2555,6 +2855,12 @@ async def list_notes(
         )
         
         response = {
+            "project_id": resolved_project_id,
+            # The API paths remain relative to the project document root. The
+            # frontend presents this descriptor as the visible <project_id>/
+            # folder, so users can work with a programming-project-shaped tree
+            # without leaking the internal storage path.
+            "project_root": {"id": resolved_project_id, "path": ""},
             "notes": result.items,
             "folders": folders
         }
@@ -2566,6 +2872,50 @@ async def list_notes(
         return response
     except Exception as e:
         raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to list notes"))
+
+
+@api_router.patch("/notes/{note_path:path}/tags", tags=["Tags", "Notes"])
+@limiter.limit("60/minute")
+async def update_note_tags_endpoint(
+    note_path: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    """Add or remove frontmatter tags without replacing the note body."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        result = update_note_tags(
+            get_project_notes_dir(resolved_project_id),
+            note_path,
+            add=data.get("add", []),
+            remove=data.get("remove", []),
+            expected_fingerprint=data.get("expected_fingerprint"),
+        )
+        result["project_id"] = resolved_project_id
+        return result
+    except StoryStateError as exc:
+        raise workflow_http_error(exc) from exc
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to update note tags"))
+
+
+@api_router.get("/notes/{note_path:path}/backlinks", tags=["Graph", "Notes"])
+async def get_note_backlinks_endpoint(
+    note_path: str,
+    project_id: str | None = None,
+):
+    """Return reverse links as a first-class, project-scoped view."""
+    try:
+        resolved_project_id = project_id or _story_project_id
+        return get_note_backlink_view(
+            get_project_notes_dir(resolved_project_id),
+            note_path,
+            resolved_project_id,
+        )
+    except StoryStateError as exc:
+        raise workflow_http_error(exc) from exc
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to load backlinks"))
 
 
 @api_router.get("/notes/{note_path:path}", tags=["Notes"])
@@ -2636,12 +2986,19 @@ async def create_or_update_note(
         if not success:
             raise HTTPException(status_code=500, detail="Failed to save note")
         
-        return {
+        response = {
             "success": True,
             "path": note_path,
             "message": "Note created successfully" if is_new_note else "Note saved successfully",
             "content": note_content  # Return the (potentially modified) content
         }
+        if content.get("sync_story_rules", True) is False:
+            story_sync = defer_story_rule_document_sync(note_path, project_id)
+        else:
+            story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
+        if story_sync is not None:
+            response["story_sync"] = story_sync
+        return response
     except HTTPException:
         raise
     except Exception as e:
@@ -2697,11 +3054,18 @@ async def append_to_note(
         if not success:
             raise HTTPException(status_code=500, detail="Failed to append to note")
         
-        return {
+        response = {
             "success": True,
             "path": note_path,
             "message": "Content appended successfully"
         }
+        if data.get("sync_story_rules", True) is False:
+            story_sync = defer_story_rule_document_sync(note_path, project_id)
+        else:
+            story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
+        if story_sync is not None:
+            response["story_sync"] = story_sync
+        return response
     except HTTPException:
         raise
     except Exception as e:
@@ -3016,17 +3380,34 @@ async def search(
 
 
 @api_router.get("/graph", tags=["Graph"])
-async def get_graph(project_id: str | None = None):
-    """Graph data (nodes + resolved wikilink/markdown edges) for the visualizer."""
+async def get_graph(
+    project_id: str | None = None,
+    view: str = "documents",
+    node_types: str = "",
+    edge_types: str = "",
+    tag: str = "",
+    root: str = "",
+    depth: int = 1,
+    q: str = "",
+    limit: int = 500,
+):
+    """Return the selected project graph, preserving the document view shape."""
     try:
-        notes_dir = get_project_notes_dir(project_id)
-        if not note_index.get_index(notes_dir).is_built():
-            scan_notes_fast_walk(notes_dir, include_media=False)
-        nodes_paths, edges_tuples = note_index.get_graph_data(notes_dir)
-        return {
-            "nodes": [{"id": p, "label": Path(p).stem} for p in nodes_paths],
-            "edges": [{"source": s, "target": t, "type": et} for (s, t, et) in edges_tuples],
-        }
+        resolved_project_id = project_id or _story_project_id
+        return build_unified_graph(
+            get_project_notes_dir(resolved_project_id),
+            get_story_store(resolved_project_id),
+            view=view,
+            node_types=[item for item in node_types.split(",") if item.strip()],
+            edge_types=[item for item in edge_types.split(",") if item.strip()],
+            tag=tag or None,
+            root=root or None,
+            depth=depth,
+            query=q,
+            limit=limit,
+        )
+    except StoryStateError as exc:
+        raise workflow_http_error(exc) from exc
     except Exception as e:
         raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to generate graph data"))
 

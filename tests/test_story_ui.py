@@ -24,6 +24,8 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert 'x-model="storyEntityQuery"' in index
     assert 'x-for="entity in filteredStoryEntities()"' in index
     assert '@click="openStoryEntity(entity)"' in index
+    assert '@click="deleteStoryEntity(entity)"' in index
+    assert '@click="deleteStoryRelationship(relationship)"' in index
     assert 'x-model="storyTaskDockOpen"' in index
     assert "toggleStoryTaskDock()" in index
     assert "storyProposals.length" in index
@@ -40,6 +42,10 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert "filteredStoryEntities" in app
     assert "noteMetadata?.modified" in app
     assert "storyEvidenceLabel" in app
+    assert "deleteStoryEntity" in app
+    assert "deleteStoryRelationship" in app
+    assert "method: 'DELETE'" in app
+    assert "storyRuleRelationLabel" in app
     assert "toggleStoryTaskDock" in app
     assert ":kind=\"storyRelationshipAllowedKinds('source')\"" in index
     assert 'x-model="storyRelationshipDraft.evidence_source"' in index
@@ -70,13 +76,13 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert 'id="story-workspace-tools"' in index
     assert 'storyProjectReady() && storyWorkspaceView !== \'project-setup\'' in index
     assert 'id="story-new-story-actions"' in index
-    assert '@click="openStoryChapterCreator()"' in index
+    assert '@click="createChapterNote()"' in index
     assert '@click="openStoryProjectCreator()"' in index
     assert '@click="createNewDrawing()"' in index
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=6' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=18' in index
     for path in (
         "model-settings",
         "ai/test",
@@ -184,3 +190,106 @@ def test_031_settings_exposes_global_ai_and_rag_configuration():
     assert "rag-settings" in app
     assert "global_config_scope" in settings
     assert "project_config_requires_project" not in settings
+
+
+def test_033_story_knowledge_layer_is_connected_to_the_current_workspace():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="story-unified-graph"' in index
+    assert 'id="story-context-builder"' in index
+    assert 'x-model="graphView"' in index
+    assert 'x-model="storyContextDraft.scene"' in index
+    assert 'x-model="noteTagDraft"' in index
+    assert "openStoryGraph(" in app
+    assert "loadStoryKnowledgeGraph" in app
+    assert "previewStoryContext" in app
+    assert "updateCurrentNoteTags" in app
+    assert "storyRequest('context/preview'" in app
+    assert "/api/notes/${encodedPath}/tags" in app
+
+
+def test_034_story_capabilities_are_entered_from_one_left_sidebar_panel():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    for panel_id in (
+        "story-world-panel",
+        "story-entities-panel",
+        "story-relations-panel",
+        "story-threads-panel",
+        "story-rag-panel",
+        "story-graph-panel",
+    ):
+        assert f'id="{panel_id}"' in index
+    for panel_name in (
+        "story-world",
+        "story-entities",
+        "story-relations",
+        "story-threads",
+        "story-rag",
+        "story-graph",
+    ):
+        assert f"activePanel === '{panel_name}'" in index
+    assert "openStorySidebarPanel" in index
+    assert "openStorySidebarPanel" in app
+    assert "storySidebarPanel" in app
+    assert "project_overview" in index
+    assert "世界.md" in app
+    assert "人物.md" in app
+    assert "关系.md" in app
+    assert "故事线.md" in app
+    assert "storyRuleModuleForPath" in app
+    assert "storyRequest('scaffold'" in app
+    assert "storyRequest('rules'" in app
+    assert "storyRuleRelationLabel(entry.relation_type || entry.predicate)" in index
+    assert "projectRoot" in app
+    assert 'x-text="projectRoot?.id || storyProjectId"' in index
+
+
+def test_035_sidebar_navigation_keeps_all_features_above_settings():
+    index = INDEX.read_text(encoding="utf-8")
+    rail_start = index.index("<!-- Icon Rail -->")
+    rail = index[rail_start:index.index("<!-- Sidebar Panel -->", rail_start)]
+
+    spacer_position = rail.index('class="icon-rail-spacer"')
+    settings_position = rail.index("<!-- Settings -->")
+    assert settings_position > spacer_position
+    for panel_name in (
+        "story-world",
+        "story-entities",
+        "story-relations",
+        "story-threads",
+        "story-rag",
+        "story-graph",
+    ):
+        assert rail.index(panel_name) < spacer_position
+    toggle_position = rail.index('data-nav-icon="panel-toggle"')
+    assert spacer_position < toggle_position < settings_position
+
+
+def test_036_story_navigation_icons_have_distinct_semantic_shapes():
+    index = INDEX.read_text(encoding="utf-8")
+    rail_start = index.index("<!-- Icon Rail -->")
+    rail = index[rail_start:index.index("<!-- Sidebar Panel -->", rail_start)]
+
+    expected_roles = {
+        "story-overview": "project-dashboard",
+        "story-world": "world-globe",
+        "story-entities": "character-pair",
+        "story-relations": "relation-map",
+        "story-threads": "plot-curve",
+        "story-rag": "retrieval-stack",
+        "story-graph": "knowledge-graph",
+    }
+    icon_markup = {}
+    for icon_name, role in expected_roles.items():
+        marker = f'data-nav-icon="{icon_name}" data-icon-role="{role}"'
+        marker_position = rail.index(marker)
+        svg_start = rail.index("<svg", marker_position)
+        svg_end = rail.index("</svg>", svg_start) + len("</svg>")
+        icon_markup[icon_name] = rail[svg_start:svg_end]
+
+    assert len(set(icon_markup.values())) == len(expected_roles)
+    assert "M5 5.5c4 0 3 5.5 7 5.5s3 5.5 7 5.5" in icon_markup["story-threads"]
+    assert "retrieval-stack" in rail
