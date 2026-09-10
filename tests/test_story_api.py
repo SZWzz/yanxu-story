@@ -1,6 +1,8 @@
 from fastapi.testclient import TestClient
 
 from backend import main
+from backend import story_job_worker
+from backend.ai import FakeProvider
 
 
 def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
@@ -218,6 +220,169 @@ def test_story_api_can_create_and_open_a_project(monkeypatch, tmp_path):
     assert client.get("/api/story/project?project_id=alpha").json()["name"] == "Alpha story"
     assert client.get("/api/story/entities?project_id=default").json()["entities"] == []
     assert client.get("/api/story/entities?project_id=alpha").json()["entities"][0]["name"] == "Luna"
+
+
+def test_story_api_exposes_reviewable_narrative_director_and_delivery(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    chapter = client.post(
+        "/api/story/chapters",
+        json={"note_path": "01.md", "title": "第一章", "content": "雾从河面升起。", "status": "completed"},
+    )
+    assert chapter.status_code == 200
+    chapter = chapter.json()
+
+    card_set = client.post(
+        "/api/story/card-sets",
+        json={"chapter_id": chapter["id"], "seed": 11, "count": 3},
+    )
+    assert card_set.status_code == 200
+    payload = card_set.json()
+    assert payload["card_set"]["project_id"] == "default"
+    card = payload["cards"][0]
+
+    locked = client.patch(
+        f"/api/story/card-sets/{payload['card_set']['id']}/cards/{card['id']}",
+        json={"locked": True},
+    )
+    assert locked.status_code == 200
+    assert locked.json()["locked"] is True
+
+    selected = client.post(
+        f"/api/story/card-sets/{payload['card_set']['id']}/select",
+        json={"card_id": card["id"]},
+    )
+    assert selected.status_code == 200
+    assert selected.json()["card_set"]["status"] == "selected"
+
+    run = client.post(
+        "/api/story/narrative-runs",
+        json={
+            "chapter_id": chapter["id"],
+            "kind": "draft",
+            "card_set_id": payload["card_set"]["id"],
+            "selected_card_id": card["id"],
+            "author_instruction": "保持克制。",
+        },
+    )
+    assert run.status_code == 200
+    assert run.json()["status"] == "queued"
+    assert run.json()["input"]["chapter_revision_id"] == chapter["current_revision_id"]
+
+    staged = client.post(
+        f"/api/story/narrative-runs/{run.json()['id']}/stage-draft",
+        json={"title": "第一章候选", "content": "灯塔从雾里露出轮廓。"},
+    )
+    assert staged.status_code == 200
+    candidate = staged.json()
+    applied = client.post(f"/api/story/draft-candidates/{candidate['id']}/apply", json={})
+    assert applied.status_code == 200
+    assert "灯塔" in applied.json()["chapter"]["content"]
+
+    delivery = client.post("/api/story/deliveries", json={"format": "markdown", "title": "雾中灯塔"})
+    assert delivery.status_code == 200
+    assert delivery.json()["status"] == "generated"
+    assert delivery.json()["chapter_order"] == ["01.md"]
+    assert delivery.json()["manifest"]["revisions"][chapter["id"]]
+    downloaded = client.get(f"/api/story/deliveries/{delivery.json()['id']}/download")
+    assert downloaded.status_code == 200
+    assert "第一章" in downloaded.text
+
+
+def test_story_api_blocks_delivery_until_every_chapter_is_completed(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    chapter = client.post(
+        "/api/story/chapters",
+        json={"note_path": "01.md", "title": "第一章", "content": "草稿", "status": "drafting"},
+    ).json()
+    preview = client.get("/api/story/deliveries/preview", params={"format": "html"})
+    assert preview.status_code == 200
+    assert preview.json()["status"] == "blocked"
+    assert preview.json()["issues"][0]["chapter_id"] == chapter["id"]
+    response = client.post("/api/story/deliveries", json={"format": "html"})
+    assert response.status_code == 400
+    assert response.json()["detail"]["code"] == "delivery_blocked"
+
+
+def test_story_api_returns_stable_narrative_error_codes(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    chapter = client.post(
+        "/api/story/chapters",
+        json={"note_path": "01.md", "title": "第一章", "content": "正文", "status": "drafting"},
+    ).json()
+    card_set = client.post(
+        "/api/story/card-sets",
+        json={"chapter_id": chapter["id"], "expected_revision_id": "wrong", "count": 3},
+    )
+    assert card_set.status_code == 409
+    assert card_set.json()["detail"]["code"] == "card_stale"
+
+    preview = client.post("/api/story/deliveries/preview", json={"format": "markdown"})
+    assert preview.status_code == 200
+    assert preview.json()["preflight"]["blocking"]
+
+
+def test_story_api_generates_reviewable_setting_candidates(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(
+        story_job_worker,
+        "provider_for",
+        lambda _store: FakeProvider(
+            '{"candidates":[{"kind":"entity","payload":{"kind":"character","name":"顾宁","summary":"守灯人"},"risks":[{"code":"unconfirmed","severity":"warning"}]},{"kind":"entity","payload":{"kind":"world","name":"雾港","summary":"被潮雾包围的港城"},"risks":[]},{"kind":"relationship","payload":{"source_name":"顾宁","target_name":"雾港","relation_type":"hostile_to","direction":"directed","notes":"雾港拒绝放行"},"risks":[]}]}'
+        ),
+    )
+    client = TestClient(main.app)
+
+    generated = client.post(
+        "/api/story/setting-runs",
+        json={"run": True, "author_instruction": "生成一个人物和一个世界锚点"},
+    )
+    assert generated.status_code == 200
+    run = generated.json()
+    assert run["kind"] == "setting"
+    assert run["status"] == "succeeded"
+    assert len(run["candidates"]) == 3
+    assert run["context_fingerprint"]
+
+    listed = client.get("/api/story/setting-candidates", params={"run_id": run["id"]})
+    assert listed.status_code == 200
+    candidates = listed.json()["candidates"]
+    assert all(item["status"] == "staged" for item in candidates)
+    assert client.get("/api/story/entities").json()["entities"] == []
+
+    entity_candidates = [item for item in candidates if item["kind"] == "entity"]
+    relationship_candidate = next(item for item in candidates if item["kind"] == "relationship")
+    for candidate in entity_candidates:
+        applied = client.post(
+            f"/api/story/setting-candidates/{candidate['id']}/apply",
+            json={"author_message": f"作者确认 {candidate['payload']['name']}"},
+        )
+        assert applied.status_code == 200
+        assert applied.json()["candidate"]["status"] == "applied"
+        assert applied.json()["entity"]["name"] == candidate["payload"]["name"]
+        assert applied.json()["commit"]["message"]
+
+    relationship = client.post(
+        f"/api/story/setting-candidates/{relationship_candidate['id']}/apply",
+        json={"author_message": "作者确认关系候选"},
+    )
+    assert relationship.status_code == 200
+    assert relationship.json()["relationship"]["source"] == "ai-proposal"
+
+
+def test_story_api_keeps_invalid_setting_output_failed(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store: FakeProvider('{"candidates":[]}'))
+    client = TestClient(main.app)
+
+    response = client.post("/api/story/setting-runs", json={"run": True})
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+    assert response.json()["error"]["code"] == "invalid_model_output"
+    assert response.json()["candidates"] == []
 
 
 def test_story_project_catalog_keeps_implicit_default_unclaimed_until_author_claims_it(monkeypatch, tmp_path):

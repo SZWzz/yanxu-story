@@ -7,6 +7,7 @@ from typing import Any
 
 from .ai import (
     ModelRequest,
+    InvalidModelOutput,
     ProviderError,
     StoryTaskContract,
     provider_for,
@@ -71,7 +72,7 @@ class StoryJobWorker:
             request, task, output_mode = self._request(job)
             model_result = provider_for(self.store).generate(request)
             output = model_result.output
-            if task in {"direction", "outline", "review"}:
+            if task in {"setting", "direction", "outline", "review"}:
                 output = validate_story_output(
                     StoryTaskContract(
                         task=task,
@@ -84,6 +85,11 @@ class StoryJobWorker:
                     ),
                     output,
                 )
+                if task == "setting" and (
+                    not isinstance(output.get("candidates"), list)
+                    or not output["candidates"]
+                ):
+                    raise InvalidModelOutput("setting output candidates must be a non-empty array")
             elif task == "draft" and output_mode == "text":
                 output = model_result.text
             finished = self.jobs.finish(

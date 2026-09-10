@@ -26,7 +26,7 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert '@click="openStoryEntity(entity)"' in index
     assert '@click="deleteStoryEntity(entity)"' in index
     assert '@click="deleteStoryRelationship(relationship)"' in index
-    assert 'x-model="storyTaskDockOpen"' in index
+    assert 'x-show="storyTaskDockOpen"' in index
     assert "toggleStoryTaskDock()" in index
     assert "storyProposals.length" in index
     assert "storyDiagnostics.length" in index
@@ -82,7 +82,7 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=18' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=21' in index
     for path in (
         "model-settings",
         "ai/test",
@@ -136,7 +136,7 @@ def test_simplified_chinese_covers_story_surfaces_and_runtime_fallback():
 
     assert "fallbackTranslations" in app
     assert "document.documentElement.lang" in app
-    assert "t('story.title')" in index
+    assert "t('story.global_settings')" in index
     assert "_translate('story.search_setting'" in picker
 
 
@@ -293,3 +293,134 @@ def test_036_story_navigation_icons_have_distinct_semantic_shapes():
     assert len(set(icon_markup.values())) == len(expected_roles)
     assert "M5 5.5c4 0 3 5.5 7 5.5s3 5.5 7 5.5" in icon_markup["story-threads"]
     assert "retrieval-stack" in rail
+
+
+def test_037_editor_is_the_anchor_for_chapter_cards_and_global_agent():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="editor-story-actions"' in index
+    assert 'id="editor-story-draw-cards"' in index
+    assert '@click="openAgentAndDrawCards()"' in index[index.index('id="editor-story-actions"'):]
+    assert 'id="story-task-dock-director"' not in index
+    assert 'id="story-workspace-agent"' in index
+    assert 'id="story-current-chapter-context"' in index
+    assert 'id="story-continue-writing"' in index
+    assert "t('story.story_map')" in index
+    assert 'id="story-director-chapter"' not in index
+    assert "storyTaskDockMode" in app
+    assert "storyCurrentChapter()" in app
+
+
+def test_038_story_context_is_inline_to_the_chapter_editor_with_global_fallback():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="editor-story-context-drawer"' in index
+    assert 'id="editor-story-context"' in index
+    assert '@click="toggleStoryEditorContext()"' in index
+    assert ':aria-expanded="storyEditorContextOpen.toString()"' in index
+    assert 'aria-controls="editor-story-context-drawer"' in index
+    assert 'storyEditorContextOpen' in app
+    assert 'storyEditorHasChapter()' in app
+    assert 'storyContextOpen && !agentOpen && !storyEditorHasChapter()' in index
+    assert 'id="agent-toggle"' in index
+    assert '@click="toggleAgentStoryContext()"' in index
+    assert 'class="story-context-toggle-wrap zen-hide" x-show="false"' in index
+
+
+def test_039_agent_is_the_global_story_tool_surface():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    zh = json.loads(ZH.read_text(encoding="utf-8"))
+
+    assert 'id="agent-toggle"' in index
+    assert 'id="agent-panel"' in index
+    assert 'id="agent-messages"' in index
+    assert 'id="agent-input"' in index
+    assert '@click="openAgent()"' in index
+    assert 'sendAgentIntent(\'plan_workflow\'' in index
+    assert "['draw_cards', 'plan_workflow'].includes(agentToolResult(message)?.tool_name)" in index
+    assert 'async agentRequest' in app
+    assert 'agentContextPayload' in app
+    assert 'async sendAgentMessage' in app
+    assert 'async selectAgentCard' in app
+    assert 'story.agent' in index
+    for key in (
+        "agent",
+        "agent_open",
+        "agent_welcome_title",
+        "agent_input_placeholder",
+        "agent_quick_cards",
+    ):
+        assert zh["story"][key]
+
+
+def test_040_editor_exposes_draft_to_chapter_promotion():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="editor-draft-actions"' in index
+    assert 'id="editor-promote-draft"' in index
+    assert 'promoteCurrentDraftToChapter()' in index
+    assert "async promoteCurrentDraftToChapter" in app
+    assert "storyRequest('drafts/promote'" in app
+
+
+def test_041_agent_first_hardening_has_one_accessible_tool_surface():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert '<main id="app-main"' in index
+    assert 'id="agent-panel"' in index
+    assert 'role="dialog"' in index
+    assert 'aria-modal="true"' in index
+    assert 'x-for="session in agentSessions"' in index
+    assert 'id="agent-session-select"' in index
+    assert 'id="agent-confirm-action"' not in index
+    assert 'lockAgentCard' in app
+    assert 'replaceAgentCard' in app
+    assert 'confirmAgentTool' in app
+    assert 'pollAgentTask' in app
+    assert 'agent_search_results' in index
+    assert 'agent_delivery_issues' in index
+    assert 'agent-task-status' in index
+    assert 'plan_workflow' in index
+    assert 'plan_workflow' in app
+    assert "promote_draft_to_chapter" in app
+    assert "apply_draft" in app
+
+
+def test_042_agent_core_closure_contract_is_present():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    agent = (ROOT / "backend" / "agent.py").read_text(encoding="utf-8")
+
+    assert '"plan_workflow"' in agent
+    assert "agentResultPresentation" in app
+    assert "agentRunAction" in app
+    assert "source.path" in index
+    assert "data-agent-message-id" in index
+    assert "inert" in app
+    assert 'id="story-task-dock-director"' not in index
+
+
+def test_043_legacy_director_state_and_dead_methods_are_removed():
+    app = APP.read_text(encoding="utf-8")
+    index = INDEX.read_text(encoding="utf-8")
+
+    assert "storyWorkflow" in app
+    assert "storyDirector" not in app
+    for method in (
+        "drawStoryCards",
+        "loadStoryDirector",
+        "updateStoryDirectorCard",
+        "replaceStoryDirectorCard",
+        "selectStoryDirectorCard",
+        "runStoryNarrativeStep",
+        "storyDirectorResultText",
+        "applyStoryDirectorDraft",
+        "rejectStoryDirectorDraft",
+    ):
+        assert method not in app
+    assert "story-task-dock-director" not in index

@@ -82,27 +82,6 @@
     <!-- Sanitizes rendered Markdown (XSS prevention) -->
     <script src="/static/vendor/dompurify/purify.min.js"></script>
     
-    <script>
-        MathJax = {
-            tex: {
-                inlineMath: [['\\(', '\\)'], ['$', '$']],
-                displayMath: [['\\[', '\\]'], ['$$', '$$']],
-                processEscapes: true,
-                processEnvironments: true
-            },
-            options: {
-                skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code']
-            },
-            startup: {
-                pageReady: () => {
-                    return MathJax.startup.defaultPageReady();
-                }
-            }
-        };
-    </script>
-    <!-- Fonts and TeX extensions load relative to this script's path -->
-    <script src="/static/vendor/mathjax/tex-mml-chtml.js"></script>
-    
     <!-- Theme set by app.js to match the active app theme -->
     <link rel="stylesheet" id="highlight-theme" href="">
     <script src="/static/vendor/highlight.js/highlight.min.js"></script>
@@ -119,8 +98,7 @@
     <script src="/static/vendor/highlight.js/languages/css.min.js"></script>
     <script src="/static/vendor/highlight.js/languages/http.min.js"></script>
     
-    <!-- Mermaid is not loaded here: renderMermaid() imports it on first diagram -->
-    <script src="/static/vendor/vis-network/vis-network.min.js"></script>
+    <!-- Mermaid and vis-network load only when a diagram or graph is opened. -->
     <script src="/static/vendor/qrcode-generator/qrcode.min.js"></script>
     
     <!-- Theme styles will be loaded dynamically -->
@@ -134,6 +112,21 @@
         body {
             background-color: var(--bg-primary, #ffffff);
             color: var(--text-primary, #111827);
+        }
+
+        :where(button, a, input, textarea, select, [tabindex]):focus-visible {
+            outline: 2px solid var(--accent-primary);
+            outline-offset: 2px;
+        }
+
+        .text-white {
+            color: var(--on-accent, #ffffff) !important;
+        }
+
+        /* A few legacy action buttons still declare their foreground inline;
+           keep the accent foreground readable across every theme. */
+        button[style*="var(--accent-primary)"] {
+            color: var(--on-accent, #ffffff) !important;
         }
         
         /* Truncate utility for long text */
@@ -1129,6 +1122,77 @@
             background: var(--bg-primary);
         }
 
+        /* Global Agent surface. It shares the application shell with the
+           story context rail, so only one right-side mode is open at a time. */
+        .agent-rail {
+            flex: 0 0 380px;
+            width: 380px;
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            background-color: var(--bg-secondary);
+            border-left: 1px solid var(--border-primary);
+            transition: flex-basis 180ms ease, width 180ms ease, opacity 120ms ease;
+        }
+
+        .agent-content {
+            flex: 1;
+            min-height: 0;
+            overflow-y: auto;
+            overflow-x: hidden;
+        }
+
+        .agent-message {
+            max-width: 92%;
+            border: 1px solid var(--border-primary);
+            background: var(--bg-primary);
+        }
+
+        .agent-message-user {
+            margin-left: auto;
+            background: var(--accent-light);
+            border-color: var(--accent-primary);
+        }
+
+        .agent-tool-result {
+            border-top: 1px solid var(--border-primary);
+        }
+
+        .agent-toggle-wrap {
+            position: fixed;
+            top: 50%;
+            right: 0;
+            transform: translateY(-50%);
+            z-index: 42;
+        }
+
+        .agent-toggle {
+            min-width: 44px;
+            min-height: 116px;
+            padding: 10px 8px;
+            border: 1px solid var(--accent-primary);
+            border-right: 0;
+            border-radius: 10px 0 0 10px;
+            background: var(--accent-primary);
+            color: var(--on-accent, #fff);
+            box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
+            cursor: pointer;
+        }
+
+        .agent-toggle:hover,
+        .agent-toggle:focus-visible {
+            outline: none;
+            background: var(--accent-hover);
+        }
+
+        .agent-toggle-label {
+            writing-mode: vertical-rl;
+            letter-spacing: 0.04em;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
         .story-context-backdrop {
             display: none;
         }
@@ -1174,6 +1238,19 @@
             outline-offset: 3px;
         }
 
+        /* Chapter context is part of the editor flow. It consumes document
+           height instead of covering prose or competing with the global rail. */
+        .editor-story-context-drawer {
+            flex-shrink: 0;
+            background: var(--bg-secondary);
+            border-bottom: 1px solid var(--border-primary);
+        }
+
+        .editor-story-context-scroll {
+            max-height: min(38vh, 360px);
+            overflow-y: auto;
+        }
+
         /* Story task dock: a compact status surface attached to the document
            workspace, not a second workspace or floating system. */
         .story-task-dock {
@@ -1208,6 +1285,7 @@
 
         @media (prefers-reduced-motion: reduce) {
             .story-context-rail,
+            .agent-rail,
             .mobile-sidebar,
             .story-context-toggle,
             .story-context-toggle-wrap {
@@ -1543,11 +1621,11 @@
                 right: -100%;
                 height: 100vh;
                 height: 100dvh;
-                width: min(86vw, 360px);
-                max-width: 360px;
+                width: 100vw;
+                max-width: none;
                 flex-basis: auto;
                 z-index: 1000;
-                box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+                box-shadow: none;
                 transition: right 220ms ease;
             }
 
@@ -1556,11 +1634,33 @@
             }
 
             .story-context-rail.story-context-rail-collapsed {
-                width: min(86vw, 360px);
+                width: 100vw;
                 flex-basis: auto;
                 opacity: 1;
                 pointer-events: auto;
                 border-left-color: var(--border-primary);
+            }
+
+            .agent-rail {
+                position: fixed;
+                top: 0;
+                right: 0;
+                height: 100vh;
+                height: 100dvh;
+                width: 100vw;
+                max-width: none;
+                flex-basis: auto;
+                z-index: 1001;
+                box-shadow: none;
+            }
+
+            .agent-toggle-wrap {
+                top: 50%;
+                right: 0;
+            }
+
+            .agent-toggle {
+                min-height: 104px;
             }
             
             /* Hamburger button */
@@ -1612,6 +1712,10 @@
             .story-context-toggle-wrap {
                 top: 72px;
                 right: 12px;
+            }
+
+            .editor-story-context-scroll {
+                max-height: min(46vh, 380px);
             }
             
             /* Touch-friendly but compact */
@@ -1670,7 +1774,7 @@
     </div>
 
     <!-- Main Container -->
-    <div class="relative flex h-screen overflow-hidden">
+    <main id="app-main" class="relative flex h-screen overflow-hidden">
 
         <!-- Project overview central view. This stays inside the same
              workspace instead of creating a second application. -->
@@ -1684,10 +1788,30 @@
         >
             <header class="flex items-center justify-between gap-3 px-5 py-3 flex-shrink-0" style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);">
                 <div>
-                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.new_project')) : t('story.project_overview')"></div>
-                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.project_entry_title')) : storyProject.name"></h1>
+                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.new_project')) : storyWorkspaceView === 'delivery' ? t('story.delivery') : t('story.story_map')"></div>
+                    <h1 class="text-xl font-semibold" style="color: var(--text-primary);" x-text="storyWorkspaceView === 'project-setup' ? (storyProjectClaimId ? t('story.claim_project') : t('story.project_entry_title')) : storyWorkspaceView === 'delivery' ? t('story.delivery') : storyProject.name"></h1>
                 </div>
-                <div class="flex items-center gap-2">
+                <div class="flex flex-wrap items-center justify-end gap-2">
+                    <button
+                        id="story-workspace-agent"
+                        type="button"
+                        class="rounded px-3 py-2 text-sm"
+                        style="color: var(--accent-primary); border: 1px solid var(--accent-primary);"
+                        x-show="storyProjectReady() && storyWorkspaceView !== 'project-setup'"
+                        x-cloak
+                        @click="openAgent()"
+                        x-text="t('story.agent')"
+                    ></button>
+                    <button
+                        id="story-workspace-delivery"
+                        type="button"
+                        class="rounded px-3 py-2 text-sm"
+                        style="color: var(--text-secondary); border: 1px solid var(--border-primary);"
+                        x-show="storyProjectReady() && storyWorkspaceView !== 'project-setup'"
+                        x-cloak
+                        @click="openStoryDelivery()"
+                        x-text="t('story.delivery')"
+                    ></button>
                     <button
                         id="story-workspace-tools"
                         type="button"
@@ -1731,6 +1855,19 @@
             </div>
             <div class="flex-1 overflow-y-auto custom-scrollbar px-5 py-5" x-show="storyWorkspaceView !== 'project-setup'" x-cloak>
                 <div class="max-w-5xl mx-auto space-y-5" x-show="storyWorkspaceView === 'overview'" x-cloak>
+                    <section id="story-continue-writing" class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div class="min-w-0">
+                                <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.continue_writing')"></div>
+                                <div class="mt-1 text-sm truncate" style="color: var(--text-secondary);" x-text="storyCurrentChapter()?.title || t('story.choose_chapter_to_continue')"></div>
+                                <div x-show="storyCurrentChapter()" x-cloak class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="storyTaskDockHeadline()"></div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0">
+                                <button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" x-show="storyCurrentChapter()" x-cloak @click="openStoryChapter(storyCurrentChapter())" x-text="t('story.open_chapter')"></button>
+                                <button type="button" class="min-h-[44px] rounded px-3 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" x-show="storyCurrentChapter()" x-cloak @click="openAgent()" x-text="t('story.agent')"></button>
+                            </div>
+                        </div>
+                    </section>
                     <div class="flex flex-wrap items-center gap-3 text-sm" style="color: var(--text-secondary);">
                         <span x-text="t('story.settings_count', { count: storyEntities.length })"></span>
                         <span x-text="t('story.chapters_count', { count: storyChapters.length })"></span>
@@ -1886,6 +2023,46 @@
                         </form>
                     </section>
 
+                    <section id="story-setting-generation" class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);">
+                            <div>
+                                <div class="font-semibold" style="color: var(--text-primary);" x-text="t('story.setting_ai_title')"></div>
+                                <div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('story.setting_ai_description')"></div>
+                            </div>
+                            <span class="text-xs" style="color: var(--text-secondary);" x-show="storyWorkflow.settingRun" x-text="storyWorkflow.settingRun?.status"></span>
+                        </div>
+                        <div class="p-4">
+                            <div x-show="storyWorkflow.error" x-cloak class="mb-3 rounded border px-3 py-2 text-sm" style="border-color: var(--error, #b91c1c); color: var(--error, #b91c1c);" role="alert" x-text="storyWorkflow.error"></div>
+                            <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+                                <div class="flex-1">
+                                    <label class="block text-sm font-medium mb-1" for="story-setting-instruction" x-text="t('story.setting_ai_instruction')"></label>
+                                    <textarea id="story-setting-instruction" x-model="storyWorkflow.settingInstruction" rows="2" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.setting_ai_instruction_hint')" :aria-label="t('story.setting_ai_instruction')"></textarea>
+                                </div>
+                                <button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="runStorySettingCandidates()" :disabled="storyWorkflow.busy" x-text="storyWorkflow.busy ? t('common.loading') : t('story.setting_ai_generate')"></button>
+                            </div>
+                            <p class="mt-3 text-xs" style="color: var(--text-tertiary);" x-text="t('story.setting_ai_boundary')"></p>
+                            <div x-show="storyWorkflow.settingCandidates.length" x-cloak class="mt-4 grid gap-3 lg:grid-cols-3">
+                                <template x-for="candidate in storyWorkflow.settingCandidates" :key="candidate.id">
+                                    <article class="rounded border p-4" :style="candidate.status === 'staged' ? 'background: var(--accent-light); border-color: var(--accent-primary);' : 'background: var(--bg-primary); border-color: var(--border-primary);'">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <div>
+                                                <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--accent-primary);" x-text="candidate.kind"></div>
+                                                <h3 class="mt-1 font-semibold" style="color: var(--text-primary);" x-text="candidate.kind === 'entity' ? candidate.payload?.name : (candidate.payload?.relation_type || candidate.payload?.predicate || candidate.kind)"></h3>
+                                            </div>
+                                            <span class="text-xs" style="color: var(--text-tertiary);" x-text="candidate.status"></span>
+                                        </div>
+                                        <p class="mt-3 text-sm leading-6" style="color: var(--text-secondary);" x-text="candidate.payload?.summary || candidate.payload?.notes || ''"></p>
+                                        <div x-show="candidate.risks?.length" x-cloak class="mt-3 text-xs" style="color: var(--warning, #a16207);" x-text="t('story.setting_ai_risks', { count: candidate.risks?.length || 0 })"></div>
+                                        <div class="mt-4 flex flex-wrap gap-2">
+                                            <button type="button" class="min-h-[44px] rounded px-3 py-2 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="applyStorySettingCandidate(candidate)" :disabled="storyWorkflow.busy || candidate.status !== 'staged'" x-text="t('story.setting_ai_apply')"></button>
+                                            <button type="button" class="min-h-[44px] rounded px-3 py-2 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="rejectStorySettingCandidate(candidate)" :disabled="storyWorkflow.busy || candidate.status !== 'staged'" x-text="t('story.setting_ai_reject')"></button>
+                                        </div>
+                                    </article>
+                                </template>
+                            </div>
+                        </div>
+                    </section>
+
                     <div class="grid gap-5 lg:grid-cols-2">
                         <section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
                             <div class="px-4 py-3 flex items-center gap-3" style="color: var(--text-primary); border-bottom: 1px solid var(--border-primary);">
@@ -1988,6 +2165,69 @@
                                     </div>
                                 </div>
                                 <div x-show="storyCommitDiff && storyCommitDiff.base_commit_id === commit.id" x-cloak class="pb-2 text-xs" style="color: var(--text-secondary);" x-text="storyCommitDiffSummary(storyCommitDiff)"></div>
+                            </template>
+                        </div>
+                    </section>
+                </div>
+
+                <div id="story-delivery" class="max-w-5xl mx-auto space-y-5" x-show="storyWorkspaceView === 'delivery'" x-cloak>
+                    <header class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div>
+                                <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.delivery')"></div>
+                                <h2 class="mt-1 text-lg font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_description')"></h2>
+                                <p class="mt-2 text-sm" style="color: var(--text-secondary);" x-text="t('story.delivery_boundary')"></p>
+                            </div>
+                            <button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceView = 'overview'" x-text="t('story.back_to_story')"></button>
+                        </div>
+                    </header>
+                    <div x-show="storyWorkflow.error" x-cloak class="rounded border px-4 py-3 text-sm" style="background: var(--bg-secondary); border-color: var(--error, #b91c1c); color: var(--error, #b91c1c);" role="alert" x-text="storyWorkflow.error"></div>
+                    <section class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <div class="flex flex-wrap items-end gap-3">
+                            <div>
+                                <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-delivery-format" x-text="t('story.delivery_format')"></label>
+                                <select id="story-delivery-format" class="min-h-[44px] rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" x-model="storyWorkflow.deliveryFormat" @change="previewStoryDelivery()">
+                                    <option value="markdown">Markdown</option>
+                                    <option value="html">HTML</option>
+                                </select>
+                            </div>
+                            <div class="min-w-[16rem] flex-1">
+                                <label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-delivery-title" x-text="t('story.delivery_title')"></label>
+                                <input id="story-delivery-title" class="min-h-[44px] w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" x-model="storyWorkflow.deliveryTitle">
+                            </div>
+                            <button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm" style="color: var(--accent-primary); border: 1px solid var(--accent-primary);" @click="previewStoryDelivery()" x-text="t('story.delivery_refresh')"></button>
+                            <button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="createStoryDelivery()" :disabled="storyWorkflow.busy || storyWorkflow.deliveryPreview?.status !== 'ready'" x-text="storyWorkflow.busy ? t('common.loading') : t('story.create_delivery')"></button>
+                        </div>
+                        <div class="mt-4 flex flex-wrap items-center gap-3 text-sm">
+                            <span style="color: var(--text-primary);" x-text="t('story.delivery_status')"></span>
+                            <span class="rounded-full px-2.5 py-1 text-xs" :style="storyWorkflow.deliveryPreview?.status === 'ready' ? 'background: var(--accent-light); color: var(--accent-primary);' : 'background: var(--bg-tertiary); color: var(--error, #b91c1c);'" x-text="storyWorkflow.deliveryPreview?.status || t('common.loading')"></span>
+                            <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyWorkflow.deliveryPreview ? t('story.delivery_chapter_count', { count: storyWorkflow.deliveryPreview.chapter_count }) : ''"></span>
+                        </div>
+                        <div x-show="storyWorkflow.deliveryPreview?.issues?.length" x-cloak class="mt-4 space-y-2" role="alert">
+                            <template x-for="issue in (storyWorkflow.deliveryPreview?.issues || [])" :key="issue.code + '-' + (issue.chapter_id || '')">
+                                <div class="rounded border px-3 py-2 text-sm" style="border-color: var(--error, #b91c1c); color: var(--error, #b91c1c);" x-text="issue.code + (issue.note_path ? ' · ' + issue.note_path : '')"></div>
+                            </template>
+                        </div>
+                    </section>
+                    <section class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_order')"></h3>
+                        <div class="mt-3 space-y-2">
+                            <template x-for="chapter in (storyWorkflow.deliveryPreview?.chapters || [])" :key="'delivery-' + chapter.id">
+                                <div class="flex items-center justify-between gap-3 rounded border px-3 py-3" style="background: var(--bg-primary); border-color: var(--border-primary);">
+                                    <span class="min-w-0 truncate text-sm" style="color: var(--text-primary);" x-text="chapter.title"></span>
+                                    <span class="shrink-0 text-xs" style="color: var(--text-tertiary);" x-text="chapter.note_path"></span>
+                                </div>
+                            </template>
+                        </div>
+                    </section>
+                    <section class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);">
+                        <h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_history')"></h3>
+                        <template x-if="!storyWorkflow.deliveries.length">
+                            <p class="mt-3 text-sm" style="color: var(--text-tertiary);" x-text="t('story.delivery_empty')"></p>
+                        </template>
+                        <div class="mt-3 space-y-2">
+                            <template x-for="artifact in storyWorkflow.deliveries" :key="artifact.id">
+                                <a class="flex min-h-[44px] items-center justify-between gap-3 rounded border px-3 py-2 text-sm" style="color: var(--accent-primary); border-color: var(--border-primary);" :href="'/api/story/deliveries/' + encodeURIComponent(artifact.id) + '/download?project_id=' + encodeURIComponent(storyProjectId)" target="_blank" rel="noopener" x-text="artifact.manifest?.title + ' · ' + artifact.format"></a>
                             </template>
                         </div>
                     </section>
@@ -2278,18 +2518,247 @@
             </div>
         </section>
 
+        <!-- Global Agent entry and sidecar. Every page reaches the same
+             project-scoped conversation; editor buttons only prefill intent. -->
+        <div
+            x-show="agentOpen && !mobileSidebarOpen"
+            @click="closeAgent()"
+            class="story-context-backdrop"
+            x-cloak
+            aria-hidden="true"
+        ></div>
+
+        <div class="agent-toggle-wrap zen-hide" x-show="!agentOpen" x-cloak>
+            <button
+                id="agent-toggle"
+                type="button"
+                class="agent-toggle flex items-center justify-center"
+                @click="openAgent()"
+                :aria-expanded="agentOpen.toString()"
+                aria-controls="agent-panel"
+                :aria-label="t('story.agent_open')"
+                :title="t('story.agent_open')"
+            >
+                <span class="agent-toggle-label" x-text="t('story.agent')"></span>
+            </button>
+        </div>
+
+        <aside
+            id="agent-panel"
+            class="agent-rail zen-hide order-3"
+            x-show="agentOpen"
+            x-cloak
+            role="dialog"
+            aria-modal="true"
+            :aria-label="t('story.agent')"
+        >
+            <div class="flex items-center justify-between gap-2 px-3 py-3 flex-shrink-0" style="border-bottom: 1px solid var(--border-primary);">
+                <div class="min-w-0">
+                    <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--accent-primary);" x-text="t('story.agent')"></div>
+                    <div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title || storyProject?.name || t('story.agent_product_help')"></div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                    <label class="storyide-visually-hidden" for="agent-session-select" x-text="t('story.agent_session_select')"></label>
+                    <select id="agent-session-select" x-show="agentSessions.length" x-model="agentSessionId" @change="loadAgentSession(agentSessionId)" class="max-w-[132px] rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.agent_session_select')">
+                        <template x-for="session in agentSessions" :key="session.id">
+                            <option :value="session.id" x-text="session.title || t('story.agent_new_session')"></option>
+                        </template>
+                    </select>
+                    <button type="button" class="min-h-[40px] rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="createAgentSession()" x-text="t('story.agent_new_session')"></button>
+                    <button type="button" class="min-h-[40px] rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" x-show="agentSessionId" @click="archiveAgentSession()" x-text="t('story.agent_archive_session')"></button>
+                    <button type="button" class="p-1.5 rounded" style="color: var(--text-secondary);" @click="closeAgent()" :aria-label="t('story.close_agent')" :title="t('story.close_agent')">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+            </div>
+
+            <div class="px-3 py-2 space-y-2 flex-shrink-0" style="border-bottom: 1px solid var(--border-primary);">
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]" style="color: var(--text-secondary);">
+                    <span class="rounded-full px-2 py-1" style="background: var(--accent-light); color: var(--accent-primary);" x-text="storyProjectReady() ? storyProject.name : t('story.agent_product_help')"></span>
+                    <span class="rounded-full px-2 py-1" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" x-text="agentContextPayload().page"></span>
+                    <span x-show="storyCurrentChapter()" class="rounded-full px-2 py-1" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" x-text="storyCurrentChapter()?.title"></span>
+                    <span x-show="agentLastContext?.revision_id" class="rounded-full px-2 py-1" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" x-text="agentLastContext?.revision_id"></span>
+                </div>
+                <div class="flex items-center justify-between gap-2 text-xs" style="color: var(--text-tertiary);">
+                    <span x-text="agentLastContext?.sources?.length ? t('story.agent_source_count', { count: agentLastContext.sources.length }) : t('story.agent_context_hint')"></span>
+                    <button type="button" class="rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="toggleAgentStoryContext()" x-text="t('story.agent_view_context')"></button>
+                </div>
+            </div>
+
+            <div class="agent-content custom-scrollbar px-3 py-3 space-y-3" id="agent-messages">
+                <template x-if="agentMessages.length === 0">
+                    <div class="rounded px-3 py-3 text-sm leading-6" style="background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--text-secondary);">
+                        <div class="font-medium" style="color: var(--text-primary);" x-text="t('story.agent_welcome_title')"></div>
+                        <p class="mt-1" x-text="t('story.agent_welcome_description')"></p>
+                        <div class="mt-3 flex flex-wrap gap-2">
+                            <button type="button" class="rounded px-2 py-1.5 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="sendAgentIntent('get_current_context', t('story.agent_prompt_context'))" x-text="t('story.agent_quick_context')"></button>
+                            <button type="button" class="min-h-[44px] rounded px-2 py-1.5 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="storyCurrentChapter()" @click="sendAgentIntent('plan_workflow', t('story.agent_prompt_workflow'), { count: 3, chapter_id: storyCurrentChapter()?.id })" x-text="t('story.agent_start_workflow')"></button>
+                            <button type="button" class="rounded px-2 py-1.5 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="sendAgentIntent('check_delivery', t('story.agent_prompt_delivery'))" x-text="t('story.agent_quick_delivery')"></button>
+                        </div>
+                    </div>
+                </template>
+                <template x-for="message in agentMessages" :key="message.id">
+                    <article class="agent-message rounded px-3 py-2 text-sm leading-6" :data-agent-message-id="message.id" :class="message.role === 'user' ? 'agent-message-user' : ''">
+                        <div class="text-[11px] font-semibold" style="color: var(--text-tertiary);" x-text="message.role === 'user' ? t('story.agent_you') : t('story.agent')"></div>
+                        <div class="mt-1 whitespace-pre-wrap" style="color: var(--text-primary);" x-text="agentMessageText(message)"></div>
+                        <template x-if="['draw_cards', 'plan_workflow'].includes(agentToolResult(message)?.tool_name) && agentToolResult(message)?.result?.cards?.length">
+                            <div class="agent-tool-result mt-3 pt-3 space-y-2">
+                                <div class="flex items-center justify-between gap-2 text-xs">
+                                    <span class="font-semibold" style="color: var(--text-primary);" x-text="t('story.card_set')"></span>
+                                    <button type="button" class="min-h-[44px] rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="toggleAgentStoryContext()" x-text="t('story.agent_view_context')"></button>
+                                </div>
+                                <template x-for="card in agentToolResult(message).result.cards.filter(item => ['active', 'selected'].includes(item.status))" :key="'agent-card-' + card.id">
+                                    <div class="rounded px-2 py-2" :style="card.status === 'selected' ? 'background: var(--accent-light); border: 1px solid var(--accent-primary);' : 'background: var(--bg-secondary); border: 1px solid var(--border-primary);'">
+                                        <div class="flex items-start justify-between gap-2">
+                                            <span class="text-xs font-semibold" style="color: var(--text-primary);" x-text="card.title"></span>
+                                            <span class="text-[10px]" style="color: var(--text-tertiary);" x-text="card.type"></span>
+                                        </div>
+                                        <p class="mt-1 text-xs leading-5" style="color: var(--text-secondary);" x-text="card.premise"></p>
+                                        <div class="mt-2 grid grid-cols-3 gap-1.5">
+                                            <button type="button" class="min-h-[44px] rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="selectAgentCard(agentToolResult(message), card)" x-text="card.status === 'selected' ? t('story.card_selected') : t('story.select_card')"></button>
+                                            <button type="button" class="min-h-[44px] rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="lockAgentCard(agentToolResult(message), card)" x-text="card.locked ? t('story.unlock_card') : t('story.lock_card')"></button>
+                                            <button type="button" class="min-h-[44px] rounded px-2 py-1 text-[11px]" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="replaceAgentCard(agentToolResult(message), card)" x-text="t('story.replace_card')"></button>
+                                        </div>
+                                    </div>
+                                </template>
+                                <button
+                                    type="button"
+                                    class="w-full rounded px-2 py-2 text-xs font-medium"
+                                    style="background: var(--accent-primary); color: var(--on-accent, #fff);"
+                                    x-show="agentToolResult(message).result.card_set.selected_card_id"
+                                    @click="sendAgentIntent('generate_direction', t('story.agent_prompt_direction'), { chapter_id: agentToolResult(message).result.card_set.chapter_id, card_set_id: agentToolResult(message).result.card_set.id, selected_card_id: agentToolResult(message).result.card_set.selected_card_id, workflow_id: agentToolResult(message).result.workflow?.id })"
+                                    x-text="t('story.agent_quick_direction')"
+                                ></button>
+                            </div>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'plan_workflow' && agentToolResult(message)?.result?.plan?.length">
+                            <section class="agent-tool-result mt-3 pt-3 space-y-2" aria-label="Agent workflow plan">
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_workflow_plan')"></div>
+                                <ol class="space-y-1">
+                                    <template x-for="(step, index) in agentToolResult(message).result.plan" :key="'agent-workflow-step-' + step.stage">
+                                        <li class="flex items-start gap-2 rounded px-2 py-1.5 text-xs" :style="step.stage === agentToolResult(message).result.workflow?.stage ? 'background: var(--accent-light); color: var(--accent-primary);' : 'background: var(--bg-secondary); color: var(--text-secondary);'">
+                                            <span class="font-semibold" x-text="(index + 1) + '.'"></span>
+                                            <span x-text="step.label"></span>
+                                        </li>
+                                    </template>
+                                </ol>
+                            </section>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'search_project'">
+                            <section id="agent_search_results" class="agent-tool-result mt-3 pt-3 space-y-2" aria-label="Search results">
+                                <div class="flex items-center justify-between gap-2">
+                                    <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_search_results')"></div>
+                                    <span class="text-[11px]" style="color: var(--text-tertiary);" x-text="agentToolResult(message).result?.results?.length || 0"></span>
+                                </div>
+                                <template x-if="!(agentToolResult(message).result?.results || []).length">
+                                    <p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.agent_search_empty')"></p>
+                                </template>
+                                <template x-for="(result, index) in (agentToolResult(message).result?.results || [])" :key="'agent-search-' + (result.id || result.path || index)">
+                                    <button type="button" class="w-full min-h-[44px] rounded px-2 py-2 text-left" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);" @click="openAgentSource({ ...result, path: result.note_path || result.path, source_id: result.source_id || ((result.type || '') + ':' + (result.id || '')) })" :disabled="!(result.note_path || result.path || result.source_id)">
+                                        <span class="block text-xs font-medium" style="color: var(--text-primary);" x-text="result.title || result.label || result.path || result.note_path || result.id"></span>
+                                        <span class="mt-1 block text-[11px] leading-5" style="color: var(--text-secondary);" x-text="result.snippet || result.preview || result.content || ''"></span>
+                                    </button>
+                                </template>
+                            </section>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'check_delivery'">
+                            <section id="agent_delivery_issues" class="agent-tool-result mt-3 pt-3 space-y-2" aria-label="Delivery issues">
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_delivery_issues')"></div>
+                                <template x-if="!(agentToolResult(message).result?.issues || []).length">
+                                    <p class="text-xs" style="color: var(--text-secondary);" x-text="t('story.agent_delivery_clear')"></p>
+                                </template>
+                                <template x-for="(issue, index) in (agentToolResult(message).result?.issues || [])" :key="'agent-delivery-' + (issue.code || issue.id || index)">
+                                    <div class="rounded px-2 py-2 text-xs" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                        <div class="font-medium" style="color: var(--error);" x-text="issue.message || issue.code || issue.title"></div>
+                                        <div class="mt-1" style="color: var(--text-secondary);" x-text="issue.note_path || issue.detail || ''"></div>
+                                    </div>
+                                </template>
+                                <button type="button" class="min-h-[40px] rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryDelivery()" x-text="t('story.open_delivery')"></button>
+                            </section>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'promote_draft_to_chapter' && agentToolResult(message)?.result?.preview">
+                            <section class="agent-tool-result mt-3 pt-3 space-y-2 rounded px-2 py-2" style="background: var(--bg-secondary);" aria-label="Draft promotion confirmation">
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_confirm_promote_prompt')"></div>
+                                <div class="text-xs" style="color: var(--text-secondary);" x-text="agentToolResult(message).result.title + ' · ' + agentToolResult(message).result.note_path"></div>
+                                <button type="button" class="min-h-[44px] w-full rounded px-3 py-2 text-xs font-medium" style="background: var(--accent-primary); color: var(--on-accent, #fff);" @click="confirmAgentTool(message, { note_path: agentToolResult(message).result.note_path, title: agentToolResult(message).result.title, status: agentToolResult(message).result.status, confirm: true })" x-text="t('story.agent_confirm_promote_action')"></button>
+                            </section>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'apply_draft' && agentToolResult(message)?.result?.preview">
+                            <section class="agent-tool-result mt-3 pt-3 space-y-2 rounded px-2 py-2" style="background: var(--bg-secondary);" aria-label="Draft apply confirmation">
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_confirm_apply_prompt')"></div>
+                                <div class="text-xs" style="color: var(--text-secondary);" x-text="agentToolResult(message).result.candidate?.title || agentToolResult(message).result.candidate?.id"></div>
+                                <button type="button" class="min-h-[44px] w-full rounded px-3 py-2 text-xs font-medium" style="background: var(--accent-primary); color: var(--on-accent, #fff);" @click="confirmAgentTool(message, { candidate_id: agentToolResult(message).result.candidate.id, expected_revision_id: agentToolResult(message).result.candidate.revision_id, confirm: true })" x-text="t('story.agent_confirm_apply_action')"></button>
+                            </section>
+                        </template>
+                        <template x-if="['generate_direction', 'generate_outline', 'generate_draft', 'review_continuity', 'get_task_status'].includes(agentToolResult(message)?.tool_name)">
+                            <section class="agent-task-status agent-tool-result mt-3 pt-3 space-y-2" :data-agent-run-id="agentToolResult(message).result?.run?.id || ''" aria-label="Agent task status">
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_task_status')"></span>
+                                    <span class="text-xs" style="color: var(--text-secondary);" x-text="agentToolResult(message).result?.run?.status || agentToolResult(message).result?.status || 'unknown'"></span>
+                                </div>
+                                <p x-show="agentToolResult(message).result?.run?.error" class="text-xs" style="color: var(--error);" role="alert" x-text="agentToolResult(message).result.run.error.message"></p>
+                                <pre x-show="agentResultPresentation(message).output" class="max-h-64 overflow-auto whitespace-pre-wrap rounded px-2 py-2 text-xs leading-5" style="background: var(--bg-secondary); color: var(--text-primary);" x-text="agentResultPresentation(message).output"></pre>
+                                <div x-show="agentResultPresentation(message).findings.length" class="space-y-1">
+                                    <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_findings')"></div>
+                                    <template x-for="finding in agentResultPresentation(message).findings" :key="'agent-finding-' + finding.id">
+                                        <div class="rounded px-2 py-2 text-xs" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                            <div style="color: var(--error);" x-text="finding.message"></div>
+                                            <div x-show="finding.detail" class="mt-1" style="color: var(--text-secondary);" x-text="finding.detail"></div>
+                                        </div>
+                                    </template>
+                                </div>
+                                <template x-if="agentToolResult(message).result?.candidate">
+                                    <div class="rounded px-2 py-2 text-xs whitespace-pre-wrap" style="background: var(--bg-secondary); color: var(--text-secondary);" x-text="agentToolResult(message).result.candidate.content || agentToolResult(message).result.candidate.preview || ''"></div>
+                                </template>
+                                <div class="flex flex-wrap gap-2">
+                                    <button type="button" class="min-h-[44px] rounded px-3 py-2 text-xs" style="color: var(--error); border: 1px solid var(--error);" x-show="['queued', 'running'].includes(agentToolResult(message).result?.run?.status)" @click="agentRunAction(message, 'cancel')" :disabled="agentBusy" x-text="t('story.agent_cancel_task')"></button>
+                                    <button type="button" class="min-h-[44px] rounded px-3 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="['failed', 'canceled', 'stale', 'unknown'].includes(agentToolResult(message).result?.run?.status)" @click="agentRunAction(message, 'retry')" :disabled="agentBusy" x-text="t('story.agent_retry_task')"></button>
+                                </div>
+                            </section>
+                        </template>
+                        <template x-if="agentToolResult(message)?.tool_name === 'get_current_context' && agentToolResult(message)?.result?.sources?.length">
+                            <div class="agent-tool-result mt-3 pt-3 space-y-1">
+                                <div class="flex flex-wrap gap-2 text-[11px]" style="color: var(--text-tertiary);">
+                                    <span x-show="agentToolResult(message).result.revision_id" x-text="agentToolResult(message).result.revision_id"></span>
+                                    <span x-show="agentToolResult(message).result.fingerprint" x-text="agentToolResult(message).result.fingerprint"></span>
+                                </div>
+                                <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="t('story.agent_sources')"></div>
+                                <template x-for="source in agentToolResult(message).result.sources.slice(0, 6)" :key="'agent-source-' + source.source_id">
+                                    <button type="button" class="w-full min-h-[44px] rounded px-2 py-1.5 text-left text-xs" style="background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openAgentSource(source)" :disabled="!(source.path || source.note_path || source.source_id)" x-text="source.label"></button>
+                                </template>
+                                <button type="button" class="min-h-[40px] rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="sendAgentIntent('get_current_context', t('story.agent_prompt_context'))" x-text="t('story.agent_refresh_context')"></button>
+                            </div>
+                        </template>
+                    </article>
+                </template>
+                <div x-show="agentBusy" class="text-xs" style="color: var(--text-tertiary);" role="status" x-text="t('story.agent_thinking')"></div>
+                <div x-show="agentError" x-cloak class="rounded px-3 py-2 text-xs" style="background: var(--bg-primary); color: var(--error); border: 1px solid var(--error);" role="alert" x-text="agentError"></div>
+            </div>
+
+            <form class="flex-shrink-0 px-3 py-3 space-y-2" style="border-top: 1px solid var(--border-primary);" @submit.prevent="sendAgentMessage()">
+                <textarea id="agent-input" x-model="agentDraft" rows="3" class="w-full rounded px-3 py-2 text-sm resize-none" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.agent_input_placeholder')" :aria-label="t('story.agent_input_placeholder')"></textarea>
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex flex-wrap gap-1.5">
+                        <button type="button" class="min-h-[44px] rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="storyCurrentChapter()" @click="sendAgentIntent('plan_workflow', t('story.agent_prompt_workflow'), { count: 3, chapter_id: storyCurrentChapter()?.id })" x-text="t('story.agent_start_workflow')"></button>
+                        <button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="sendAgentIntent('check_delivery', t('story.agent_prompt_delivery'))" x-text="t('story.agent_quick_delivery')"></button>
+                    </div>
+                        <button type="submit" class="min-h-[44px] rounded px-3 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="agentBusy || !agentDraft.trim()" x-text="agentBusy ? t('common.loading') : t('story.agent_send')"></button>
+                </div>
+            </form>
+        </aside>
+
         <!-- StoryIDE context drawer/backdrop. The center remains the document
              workspace; this rail only adds on-demand
              story state and review surfaces. -->
         <div
-            x-show="storyContextOpen && !mobileSidebarOpen"
+            x-show="storyContextOpen && !agentOpen && !storyEditorHasChapter() && !mobileSidebarOpen"
             @click="closeStoryContext()"
             class="story-context-backdrop"
             x-cloak
             aria-hidden="true"
         ></div>
 
-        <div class="story-context-toggle-wrap zen-hide" x-show="!storyContextOpen" x-cloak :style="storyContextToggleStyle()">
+        <div class="story-context-toggle-wrap zen-hide" x-show="false" x-cloak :style="storyContextToggleStyle()">
             <button
                 id="story-context-toggle"
                 type="button"
@@ -2320,12 +2789,13 @@
                 'story-context-rail-collapsed': !storyContextOpen,
                 'story-context-rail-open': storyContextOpen
             }"
+            x-show="storyContextOpen && !agentOpen && !storyEditorHasChapter()"
             :aria-label="t('story.context')"
         >
             <div class="flex items-center justify-between gap-2 px-3 py-3 flex-shrink-0" style="border-bottom: 1px solid var(--border-primary);">
                 <div class="min-w-0">
                     <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.context')"></div>
-                    <div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyProjectReady() ? storyProject.name : t('story.project_entry_title')"></div>
+                    <div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title || (storyProjectReady() ? storyProject.name : t('story.project_entry_title'))"></div>
                 </div>
                 <div class="flex items-center gap-1">
                     <button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" x-cloak x-show="storyProjectReady()" @click="openStoryWorkspace()" x-text="t('story.open_workspace')"></button>
@@ -2377,6 +2847,58 @@
                 </template>
 
                 <div x-show="storyProjectReady()" x-cloak>
+                <section id="story-current-chapter-context" class="story-context-section px-3 py-3" x-show="storyCurrentChapter()" x-cloak>
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.chapter_context')"></div>
+                            <div class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="storyCurrentChapter()?.status ? t('story.chapter_status_' + storyCurrentChapter().status) : ''"></div>
+                            <div class="mt-1 text-xs truncate" style="color: var(--text-tertiary);" x-text="storyCurrentChapter()?.current_revision_id ? t('story.card_set_revision', { revision: storyCurrentChapter().current_revision_id }) : ''"></div>
+                        </div>
+                        <button type="button" class="shrink-0 min-h-[44px] rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openAgent()" x-text="t('story.agent')"></button>
+                    </div>
+                    <div class="mt-3 grid grid-cols-2 gap-2 text-xs">
+                        <div class="rounded px-2 py-2" style="background: var(--bg-primary); color: var(--text-secondary);">
+                            <span class="block" style="color: var(--text-tertiary);" x-text="t('story.card_set')"></span>
+                            <span class="block mt-1" style="color: var(--text-primary);" x-text="storyWorkflow.cardSet ? t('story.card_set_short', { count: storyWorkflow.cards.length }) : t('story.card_set_empty')"></span>
+                        </div>
+                        <div class="rounded px-2 py-2" style="background: var(--bg-primary); color: var(--text-secondary);">
+                            <span class="block" style="color: var(--text-tertiary);" x-text="t('story.pending_review')"></span>
+                            <span class="block mt-1" style="color: var(--text-primary);" x-text="storyWorkflow.candidate?.status === 'staged' ? t('story.draft_candidate') : t('story.no_pending_proposals')"></span>
+                        </div>
+                    </div>
+                    <p class="mt-3 text-xs leading-5" style="color: var(--text-tertiary);" x-text="storyLabel('chapter_context_hint')"></p>
+                </section>
+                <details id="story-context-linked-entities" class="story-context-section" open x-show="storyCurrentChapter()" x-cloak>
+                    <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
+                        <span x-text="t('story.chapter_entities')"></span>
+                        <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyContextEntities().length"></span>
+                    </summary>
+                    <div class="px-3 pb-3 space-y-2">
+                        <template x-if="storyContextEntities().length === 0">
+                            <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_links')"></p>
+                        </template>
+                        <template x-for="entity in storyContextEntities()" :key="'chapter-context-entity-' + entity.id">
+                            <button type="button" class="w-full rounded px-3 py-2 text-left" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click="openStoryEntity(entity)">
+                                <span class="block text-sm font-medium truncate" style="color: var(--text-primary);" x-text="entity.name"></span>
+                                <span class="block mt-1 text-xs" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>
+                            </button>
+                        </template>
+                    </div>
+                </details>
+                <details id="story-context-linked-relationships" class="story-context-section" x-show="storyCurrentChapter()" x-cloak>
+                    <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
+                        <span x-text="t('story.chapter_relationships')"></span>
+                        <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyContextRelationships().length"></span>
+                    </summary>
+                    <div class="px-3 pb-3 space-y-2">
+                        <template x-if="storyContextRelationships().length === 0">
+                            <p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_relationships')"></p>
+                        </template>
+                        <template x-for="relationship in storyContextRelationships()" :key="'chapter-context-relationship-' + relationship.id">
+                            <div class="rounded px-3 py-2 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--text-secondary);" x-text="storyRelationshipLabel(relationship)"></div>
+                        </template>
+                    </div>
+                </details>
                 <details class="story-context-section" open>
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
                         <span x-text="t('story.project')"></span>
@@ -2395,25 +2917,25 @@
                     </form>
                 </details>
 
-                <section class="story-context-section px-3 py-3" style="border-top: 1px solid var(--border-primary);">
-                    <div class="flex items-center justify-between gap-2">
-                        <div>
-                            <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.tools')"></div>
-                            <div class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.tools_short_description')"></div>
-                        </div>
-                        <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryTools('ai')" x-text="t('story.open_tools')"></button>
-                    </div>
+                <details class="story-context-section">
+                    <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
+                        <span x-text="t('story.tools')"></span>
+                        <span class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.tools_short_description')"></span>
+                    </summary>
+                    <div class="px-3 pb-3">
+                        <button type="button" class="w-full rounded px-2 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryTools('ai')" x-text="t('story.open_tools')"></button>
                     <div class="mt-3 grid grid-cols-2 gap-2">
                         <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.tool_rag')"></button>
                         <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('story.tool_jobs')"></button>
                         <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('review')" x-text="t('story.tool_review')"></button>
                         <button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('backup')" x-text="t('story.tool_backup')"></button>
                     </div>
-                </section>
+                    </div>
+                </details>
 
                 <details class="story-context-section">
                     <summary class="flex items-center justify-between px-3 py-3 text-sm font-semibold" style="color: var(--text-primary);">
-                        <span x-text="t('story.title')"></span>
+                        <span x-text="t('story.global_settings')"></span>
                         <span class="text-xs" style="color: var(--text-tertiary);" x-text="storyEntities.length"></span>
                     </summary>
                     <form class="px-3 pb-3 space-y-2" @submit.prevent="createStoryEntity()">
@@ -4248,46 +4770,66 @@
 
             <!-- Story task dock: review, checks and checkpoint status stay
                  reachable without making the right context rail grow forever. -->
-            <section id="story-task-dock" class="story-task-dock zen-hide" x-show="storyProjectReady()" x-cloak :aria-label="t('story.task_dock')">
-                <div class="flex items-center gap-2 px-3 py-2">
+            <section
+                id="story-task-dock"
+                class="story-task-dock zen-hide"
+                x-show="storyProjectReady()"
+                x-cloak
+                :aria-label="t('story.task_dock')"
+            >
+                <div class="flex flex-wrap items-center gap-2 px-3 py-2">
                     <div class="min-w-0 flex-1">
                         <div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.task_dock')"></div>
                         <div class="text-sm truncate" style="color: var(--text-primary);">
-                            <span x-text="t('story.items_need_attention', { count: storyTaskDockCount() })"></span>
+                            <span x-show="storyCurrentChapter()" x-text="storyCurrentChapter()?.title"></span>
+                            <span x-show="!storyCurrentChapter()" x-text="storyTaskDockHeadline()"></span>
+                            <span x-show="storyCurrentChapter()" class="ml-2 text-xs" style="color: var(--text-secondary);" x-text="storyTaskDockHeadline()"></span>
                         </div>
                     </div>
-                    <div class="hidden sm:flex items-center gap-3 text-xs" style="color: var(--text-secondary);">
-                        <span x-text="t('story.review_stat', { count: storyProposals.length })"></span>
-                        <span x-text="t('story.checks_stat', { count: storyDiagnostics.length })"></span>
-                        <span x-text="t('story.checkpoints_stat', { count: storyCommits.length })"></span>
+                    <div class="flex items-center gap-1">
+                        <button
+                            type="button"
+                            class="story-task-dock-toggle min-h-[44px] rounded px-2 py-1.5 text-xs"
+                            :style="storyTaskDockMode === 'summary' ? 'color: var(--accent-primary); border-color: var(--accent-primary);' : ''"
+                            @click="openStoryTaskDock('summary')"
+                            :aria-pressed="(storyTaskDockMode === 'summary').toString()"
+                            x-text="t('story.pending_review')"
+                        ></button>
+                        <button type="button" class="story-task-dock-toggle min-h-[44px] inline-flex items-center gap-2 rounded px-2 py-1.5 text-xs" @click="toggleStoryTaskDock()" :aria-expanded="storyTaskDockOpen.toString()" aria-controls="story-task-dock-content">
+                            <span x-text="storyTaskDockOpen ? t('story.hide_details') : t('story.show_details')"></span>
+                        </button>
                     </div>
-                    <input type="checkbox" x-model="storyTaskDockOpen" @change="persistStoryTaskDock()" class="sr-only" aria-hidden="true" tabindex="-1">
-                    <button type="button" class="story-task-dock-toggle inline-flex items-center gap-2 rounded px-2 py-1.5 text-xs" @click="toggleStoryTaskDock()" :aria-expanded="storyTaskDockOpen.toString()">
-                        <span x-text="storyTaskDockOpen ? t('story.hide_details') : t('story.show_details')"></span>
-                    </button>
                 </div>
-                <div x-show="storyTaskDockOpen" x-cloak class="px-3 pb-3 space-y-3" style="border-top: 1px solid var(--border-primary);">
-                    <div class="grid gap-2 sm:grid-cols-4 pt-3">
-                        <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
-                            <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.pending_review')"></span>
-                            <span style="color: var(--text-secondary);" x-text="storyProposals.length ? t('story.staged_proposals', { count: storyProposals.length }) : t('story.no_staged_proposals')"></span>
-                        </button>
-                        <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="refreshStoryDiagnostics()">
-                            <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.deterministic_checks')"></span>
-                            <span style="color: var(--text-secondary);" x-text="storyDiagnostics.length ? t('story.findings_count_short', { count: storyDiagnostics.length }) : t('story.run_checks')"></span>
-                        </button>
-                        <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
-                            <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.story_control')"></span>
-                            <span style="color: var(--text-secondary);" x-text="storyCommits.length ? t('story.checkpoint_count', { count: storyCommits.length }) : t('story.create_checkpoint_short')"></span>
-                        </button>
-                        <button type="button" class="story-task-dock-toggle rounded px-3 py-2 text-left text-xs" @click="openStoryTools('jobs')">
-                            <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.tool_jobs')"></span>
-                            <span style="color: var(--text-secondary);" x-text="storyJobs.length ? t('story.jobs_count_short', { count: storyJobs.length }) : t('story.open_tools')"></span>
-                        </button>
+                <div id="story-task-dock-content" x-show="storyTaskDockOpen" x-cloak class="px-3 pb-3 space-y-3" style="border-top: 1px solid var(--border-primary);">
+                    <div x-show="storyTaskDockMode === 'summary'" x-cloak class="space-y-3 pt-3">
+                        <div class="grid gap-2 sm:grid-cols-4">
+                            <button type="button" class="story-task-dock-toggle min-h-[44px] rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
+                                <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.pending_review')"></span>
+                                <span style="color: var(--text-secondary);" x-text="storyProposals.length ? t('story.staged_proposals', { count: storyProposals.length }) : t('story.no_staged_proposals')"></span>
+                            </button>
+                            <button type="button" class="story-task-dock-toggle min-h-[44px] rounded px-3 py-2 text-left text-xs" @click="refreshStoryDiagnostics()">
+                                <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.deterministic_checks')"></span>
+                                <span style="color: var(--text-secondary);" x-text="storyDiagnostics.length ? t('story.findings_count_short', { count: storyDiagnostics.length }) : t('story.run_checks')"></span>
+                            </button>
+                            <button type="button" class="story-task-dock-toggle min-h-[44px] rounded px-3 py-2 text-left text-xs" @click="openStoryWorkspace()">
+                                <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.story_control')"></span>
+                                <span style="color: var(--text-secondary);" x-text="storyCommits.length ? t('story.checkpoint_count', { count: storyCommits.length }) : t('story.create_checkpoint_short')"></span>
+                            </button>
+                            <button type="button" class="story-task-dock-toggle min-h-[44px] rounded px-3 py-2 text-left text-xs" @click="openStoryTools('jobs')">
+                                <span class="block font-semibold" style="color: var(--text-primary);" x-text="t('story.tool_jobs')"></span>
+                                <span style="color: var(--text-secondary);" x-text="storyJobs.length ? t('story.jobs_count_short', { count: storyJobs.length }) : t('story.open_tools')"></span>
+                            </button>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-3 text-xs" style="color: var(--text-secondary);">
+                            <span x-text="t('story.review_stat', { count: storyProposals.length })"></span>
+                            <span x-text="t('story.checks_stat', { count: storyDiagnostics.length })"></span>
+                            <span x-text="t('story.checkpoints_stat', { count: storyCommits.length })"></span>
+                        </div>
+                        <div x-show="storyProposals.length || storyDiagnostics.length" class="text-xs" style="color: var(--text-tertiary);">
+                            <span x-text="t('story.staged_checks_note')"></span>
+                        </div>
                     </div>
-                    <div x-show="storyProposals.length || storyDiagnostics.length" class="text-xs" style="color: var(--text-tertiary);">
-                        <span x-text="t('story.staged_checks_note')"></span>
-                    </div>
+
                 </div>
             </section>
             
@@ -4355,6 +4897,7 @@
                             onmouseover="this.style.backgroundColor='var(--bg-hover)'"
                             onmouseout="this.style.backgroundColor='transparent'"
                             :title="t('sidebar.toggle_sidebar')"
+                            :aria-label="t('sidebar.toggle_sidebar')"
                         >
                             <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
@@ -4583,6 +5126,7 @@
                                 onmouseover="this.style.backgroundColor='var(--bg-hover)'"
                                 onmouseout="this.style.backgroundColor='transparent'"
                                 :title="t('sidebar.toggle_sidebar')"
+                                :aria-label="t('sidebar.toggle_sidebar')"
                             >
                                 <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path>
@@ -4590,6 +5134,7 @@
                             </button>
                             <input 
                                 type="text" 
+                                :aria-label="t('editor.document_title')"
                                 :value="currentNote ? currentNoteName : (currentMedia ? currentMedia.split('/').pop() : '')"
                                 @input="if (currentNote) currentNoteName = $event.target.value"
                                 @blur="if (currentNote) renameNote()"
@@ -4606,6 +5151,7 @@
                                 onmouseover="if(!this.disabled) this.style.backgroundColor='var(--bg-hover)'"
                                 onmouseout="this.style.backgroundColor='transparent'"
                                 :title="t('toolbar.undo')"
+                                :aria-label="t('toolbar.undo')"
                             >
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 10h10a8 8 0 018 8v2M3 10l6 6m-6-6l6-6"></path>
@@ -4621,6 +5167,7 @@
                                 onmouseover="if(!this.disabled) this.style.backgroundColor='var(--bg-hover)'"
                                 onmouseout="this.style.backgroundColor='transparent'"
                                 :title="t('toolbar.redo')"
+                                :aria-label="t('toolbar.redo')"
                             >
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 10h-10a8 8 0 00-8 8v2m18-10l-6 6m6-6l-6-6"></path>
@@ -4635,6 +5182,7 @@
                                 onmouseover="this.style.backgroundColor='var(--bg-hover)'"
                                 onmouseout="this.style.backgroundColor='transparent'"
                                 :title="currentMedia ? (currentMediaType === 'drawing' ? t('toolbar.delete_drawing') : t('toolbar.delete_image')) : t('toolbar.delete_note')"
+                                :aria-label="currentMedia ? (currentMediaType === 'drawing' ? t('toolbar.delete_drawing') : t('toolbar.delete_image')) : t('toolbar.delete_note')"
                             >
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path>
@@ -4696,6 +5244,7 @@
                                     @click="toggleFavorite()"
                                     class="p-2 transition"
                                     :title="isFavorite(currentNote) ? t('toolbar.remove_favorite') : t('toolbar.add_favorite')"
+                                    :aria-label="isFavorite(currentNote) ? t('toolbar.remove_favorite') : t('toolbar.add_favorite')"
                                     :style="'color: ' + (isFavorite(currentNote) ? 'var(--warning, #eab308)' : 'var(--text-secondary)') + ';'"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
@@ -4715,6 +5264,7 @@
                                     class="p-2 transition"
                                     style="color: var(--text-secondary);"
                                     :title="t('toolbar.export_html')"
+                                    :aria-label="t('toolbar.export_html')"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
                                 >
@@ -4727,6 +5277,7 @@
                                     class="p-2 transition"
                                     style="color: var(--text-secondary);"
                                     :title="t('toolbar.print_preview')"
+                                    :aria-label="t('toolbar.print_preview')"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
                                 >
@@ -4739,6 +5290,7 @@
                                     @click="copyNoteLink()"
                                     class="p-2 transition hover:bg-opacity-80"
                                     :title="linkCopied ? t('common.copied') : t('toolbar.copy_link')"
+                                    :aria-label="linkCopied ? t('common.copied') : t('toolbar.copy_link')"
                                     :style="'color: ' + (linkCopied ? 'var(--success, #22c55e)' : 'var(--text-secondary)') + ';'"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
@@ -4758,6 +5310,7 @@
                                     @click="openShareModal()"
                                     class="p-2 transition hover:bg-opacity-80"
                                     :title="t('share.button_tooltip')"
+                                    :aria-label="t('share.button_tooltip')"
                                     style="color: var(--text-secondary);"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
@@ -4773,6 +5326,7 @@
                                     class="p-2 transition"
                                     style="color: var(--text-secondary);"
                                     :title="t('zen_mode.tooltip')"
+                                    :aria-label="t('zen_mode.tooltip')"
                                     @mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"
                                     @mouseleave="$el.style.backgroundColor = 'transparent'"
                                 >
@@ -4934,7 +5488,7 @@
                     </div>
                     
                     <!-- Editor/Preview/Graph -->
-                    <div class="flex-1 flex relative" style="min-height: 0;">
+                        <div class="flex-1 flex relative" style="min-height: 0;">
                         <!-- Editor -->
                         <div 
                             x-show="!currentMedia && (viewMode === 'edit' || viewMode === 'split')"
@@ -4942,6 +5496,175 @@
                             style="min-height: 0;"
                             :style="viewMode === 'split' ? `width: ${editorWidth}%;` : 'width: 100%;'"
                         >
+                            <!-- Chapter actions keep narrative work attached to the document. -->
+                            <div
+                                id="editor-story-actions"
+                                x-show="currentNote && storyCurrentChapter()"
+                                x-cloak
+                                class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 flex-shrink-0"
+                                style="background: var(--bg-primary); border-bottom: 1px solid var(--border-primary);"
+                            >
+                                <div class="min-w-0 flex items-center gap-2 text-xs" style="color: var(--text-secondary);">
+                                    <span class="shrink-0" x-text="t('story.editor_chapter')"></span>
+                                    <span class="font-semibold truncate" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title"></span>
+                                    <span class="shrink-0 rounded-full px-2 py-0.5" style="background: var(--bg-tertiary);" x-text="storyCurrentChapter()?.status ? t('story.chapter_status_' + storyCurrentChapter().status) : ''"></span>
+                                    <span class="hidden md:inline shrink-0" style="color: var(--text-tertiary);" x-text="storyWorkflow.cardSet ? t('story.card_set_short', { count: storyWorkflow.cards.length }) : t('story.card_set_empty')"></span>
+                                </div>
+                                <div class="flex items-center gap-2 shrink-0">
+                                    <button
+                                        id="editor-agent"
+                                        type="button"
+                                        class="min-h-[44px] rounded px-3 py-1.5 text-xs"
+                                        style="color: var(--accent-primary); border: 1px solid var(--accent-primary);"
+                                        @click="openAgent()"
+                                        x-text="t('story.agent')"
+                                    ></button>
+                                    <button
+                                        id="editor-story-context"
+                                        type="button"
+                                        class="min-h-[44px] rounded px-3 py-1.5 text-xs"
+                                        style="color: var(--text-secondary); border: 1px solid var(--border-primary);"
+                                        @click="toggleStoryEditorContext()"
+                                        :aria-expanded="storyEditorContextOpen.toString()"
+                                        aria-controls="editor-story-context-drawer"
+                                        x-text="storyEditorContextOpen ? t('story.close_context') : t('story.open_context')"
+                                    ></button>
+                                    <button
+                                        id="editor-story-draw-cards"
+                                        type="button"
+                                        class="min-h-[44px] rounded px-3 py-1.5 text-xs font-medium text-white"
+                                        style="background: var(--accent-primary);"
+                                        @click="openAgentAndDrawCards()"
+                                        :disabled="storyWorkflow.busy"
+                                        x-text="storyEditorDirty() ? t('story.save_and_draw_cards') : t('story.draw_cards')"
+                                    ></button>
+                                </div>
+                            </div>
+                            <div
+                                id="editor-draft-actions"
+                                x-show="currentNote && storyProjectReady() && !storyCurrentChapter()"
+                                x-cloak
+                                class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 flex-shrink-0"
+                                style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-primary);"
+                            >
+                                <div class="min-w-0 text-xs" style="color: var(--text-secondary);">
+                                    <span class="font-medium" style="color: var(--text-primary);" x-text="t('story.draft_document')"></span>
+                                    <span class="ml-2" x-text="t('story.draft_document_hint')"></span>
+                                </div>
+                                <button
+                                    id="editor-promote-draft"
+                                    type="button"
+                                    class="min-h-[44px] rounded px-3 py-1.5 text-xs font-medium"
+                                    style="color: var(--accent-primary); border: 1px solid var(--accent-primary);"
+                                    @click="promoteCurrentDraftToChapter()"
+                                    x-text="t('story.promote_draft')"
+                                ></button>
+                            </div>
+                            <section
+                                id="editor-story-context-drawer"
+                                class="editor-story-context-drawer"
+                                x-show="storyEditorContextOpen && storyEditorHasChapter()"
+                                x-cloak
+                                role="region"
+                                aria-labelledby="editor-story-context-title"
+                            >
+                                <div class="flex flex-wrap items-start justify-between gap-3 px-3 py-3">
+                                    <div class="min-w-0">
+                                        <div id="editor-story-context-title" class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.editor_context')"></div>
+                                        <div class="mt-1 text-xs leading-5" style="color: var(--text-secondary);" x-text="t('story.editor_context_hint')"></div>
+                                        <div class="mt-2 flex flex-wrap items-center gap-2 text-xs" style="color: var(--text-tertiary);">
+                                            <span class="font-medium" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title"></span>
+                                            <span x-text="storyCurrentChapter()?.status ? t('story.chapter_status_' + storyCurrentChapter().status) : ''"></span>
+                                            <span x-show="storyCurrentChapter()?.current_revision_id" x-text="storyCurrentChapter()?.current_revision_id"></span>
+                                        </div>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                                        <button type="button" class="min-h-[44px] rounded px-3 py-1.5 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openAgent()" x-text="t('story.agent')"></button>
+                                        <button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryWorkspace()" x-text="t('story.open_story_map')"></button>
+                                        <button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryEditorContext()" x-text="t('story.close_context')"></button>
+                                    </div>
+                                </div>
+                                <div class="editor-story-context-scroll px-3 pb-3 space-y-3">
+                                    <div class="grid grid-cols-2 gap-2 md:grid-cols-4">
+                                        <div class="rounded px-3 py-2" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
+                                            <span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.card_set')"></span>
+                                            <span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storyWorkflow.cardSet ? t('story.card_set_short', { count: storyWorkflow.cards.length }) : t('story.card_set_empty')"></span>
+                                        </div>
+                                        <div class="rounded px-3 py-2" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
+                                            <span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.pending_review')"></span>
+                                            <span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storyWorkflow.candidate?.status === 'staged' ? t('story.draft_candidate') : t('story.no_pending_proposals')"></span>
+                                        </div>
+                                        <div class="rounded px-3 py-2" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
+                                            <span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.semantic_references')"></span>
+                                            <span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storySemanticReferences().length"></span>
+                                        </div>
+                                        <div class="rounded px-3 py-2" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">
+                                            <span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.semantic_diagnostics')"></span>
+                                            <span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storySemanticDiagnostics().length"></span>
+                                        </div>
+                                    </div>
+
+                                    <div x-show="storySemanticError" x-cloak class="rounded px-3 py-2 text-xs" style="color: var(--error); background: var(--bg-primary); border: 1px solid var(--error);" role="alert" x-text="storySemanticError"></div>
+                                    <details class="rounded" style="border: 1px solid var(--border-primary); background: var(--bg-primary);" open>
+                                        <summary class="flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold" style="color: var(--text-primary);">
+                                            <span x-text="t('story.semantic_diagnostics')"></span>
+                                            <span style="color: var(--text-tertiary);" x-text="storySemanticDiagnostics().length"></span>
+                                        </summary>
+                                        <div class="px-3 pb-3 space-y-1">
+                                            <template x-if="storySemanticLoading">
+                                                <p class="text-xs" style="color: var(--text-tertiary);" role="status" x-text="t('common.loading')"></p>
+                                            </template>
+                                            <template x-if="!storySemanticLoading && storySemanticDiagnostics().length === 0">
+                                                <p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.semantic_no_diagnostics')"></p>
+                                            </template>
+                                            <template x-for="diagnostic in storySemanticDiagnostics()" :key="'editor-context-diagnostic-' + diagnostic.id">
+                                                <button type="button" class="w-full flex items-center justify-between gap-3 rounded px-2 py-1.5 text-left text-xs" style="border: 1px solid var(--border-primary);" @click="navigateStorySemantic(diagnostic)">
+                                                    <span class="min-w-0 truncate" style="color: var(--text-primary);" x-text="diagnostic.message"></span>
+                                                    <span class="shrink-0" style="color: var(--text-tertiary);" x-text="diagnostic.severity === 'error' ? t('story.semantic_error') : t('story.semantic_warning')"></span>
+                                                </button>
+                                            </template>
+                                        </div>
+                                    </details>
+
+                                    <details id="editor-story-linked-entities" class="rounded" style="border: 1px solid var(--border-primary); background: var(--bg-primary);" open>
+                                        <summary class="flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold" style="color: var(--text-primary);">
+                                            <span x-text="t('story.chapter_entities')"></span>
+                                            <span style="color: var(--text-tertiary);" x-text="storyContextEntities().length"></span>
+                                        </summary>
+                                        <div class="px-3 pb-3 space-y-1">
+                                            <template x-if="storyContextEntities().length === 0">
+                                                <p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_links')"></p>
+                                            </template>
+                                            <template x-for="entity in storyContextEntities()" :key="'editor-context-entity-' + entity.id">
+                                                <button type="button" class="w-full rounded px-2 py-1.5 text-left" style="border: 1px solid var(--border-primary);" @click="openStoryEntity(entity)">
+                                                    <span class="block truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></span>
+                                                    <span class="block mt-0.5 text-[11px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>
+                                                </button>
+                                            </template>
+                                        </div>
+                                    </details>
+
+                                    <details id="editor-story-linked-relationships" class="rounded" style="border: 1px solid var(--border-primary); background: var(--bg-primary);">
+                                        <summary class="flex items-center justify-between gap-2 px-3 py-2 text-xs font-semibold" style="color: var(--text-primary);">
+                                            <span x-text="t('story.chapter_relationships')"></span>
+                                            <span style="color: var(--text-tertiary);" x-text="storyContextRelationships().length"></span>
+                                        </summary>
+                                        <div class="px-3 pb-3 space-y-1">
+                                            <template x-if="storyContextRelationships().length === 0">
+                                                <p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_relationships')"></p>
+                                            </template>
+                                            <template x-for="relationship in storyContextRelationships()" :key="'editor-context-relationship-' + relationship.id">
+                                                <div class="rounded px-2 py-1.5 text-xs" style="border: 1px solid var(--border-primary); color: var(--text-secondary);" x-text="storyRelationshipLabel(relationship)"></div>
+                                            </template>
+                                        </div>
+                                    </details>
+
+                                    <div class="flex flex-wrap items-center justify-between gap-2 rounded px-3 py-2 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary); color: var(--text-secondary);">
+                                        <span x-text="t('story.editor_context_global_hint')"></span>
+                                        <button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryWorkspace()" x-text="t('story.open_story_map')"></button>
+                                    </div>
+                                </div>
+                            </section>
                             <!-- Markdown Formatting Toolbar -->
                             <div class="flex items-center gap-1 px-2 py-1.5 border-b flex-shrink-0" style="background-color: var(--bg-secondary); border-color: var(--border-primary);">
                                 <button @click="formatText('bold')" class="format-btn" :title="t('format.bold') + ' (Ctrl+B)'">
@@ -5022,6 +5745,7 @@
                                     :class="'flex-1 w-full resize-none focus:outline-none editor-textarea' + ((draggedItem || externalDragActive) && dropTarget === 'editor' ? ' link-drop-target' : '')"
                                     :style="'background-color: var(--bg-primary); color: var(--text-primary);' + ((draggedItem || externalDragActive) && dropTarget === 'editor' ? ' outline: 2px dashed var(--accent-primary); outline-offset: -2px; box-shadow: 0 0 20px var(--accent-light);' : '')"
                                     :placeholder="(draggedItem || externalDragActive) && dropTarget === 'editor' ? t('editor.drop_hint') : t('editor.placeholder')"
+                                    :aria-label="t('editor.note_editor')"
                                 ></textarea>
                             </div>
                         </div>
@@ -5955,6 +6679,7 @@
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
                         </svg>
                     </button>
+                    <template x-if="showShareQR && shareInfo?.url">
                     <div x-show="showShareQR" 
                          x-transition:enter="transition ease-out duration-200"
                          x-transition:enter-start="opacity-0 transform scale-95"
@@ -5963,9 +6688,10 @@
                          x-transition:leave-start="opacity-100 transform scale-100"
                          x-transition:leave-end="opacity-0 transform scale-95"
                          class="p-3 rounded-lg" 
-                         style="background-color: white;">
+                        style="background-color: white;">
                         <img :src="generateQRCode(shareInfo?.url)" alt="QR Code" class="w-32 h-32" />
                     </div>
+                    </template>
                 </div>
                 
                 <!-- Revoke sharing -->
@@ -6070,13 +6796,14 @@
             <span x-text="t('sidebar.settings')"></span>
         </button>
     </nav>
+    </main>
     
     <!-- ?v= is the app version, so a release cannot be served from a stale cache -->
     <script src="/static/editor-markdown-continue.js?v=__APP_VERSION__"></script>
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__&ui=18"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=21"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

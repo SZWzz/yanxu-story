@@ -93,6 +93,7 @@ from .ai import (
 )
 from .story_jobs import DurableJobService, JobError
 from .story_job_worker import StoryJobWorker
+from .story_narrative import NarrativeError, NarrativeStore
 from .story_rag import get_rag_settings, retrieve_story_context, update_rag_settings
 from .story_knowledge import (
     apply_tag_batch,
@@ -108,6 +109,7 @@ from .story_knowledge import (
     update_note_tags,
 )
 from .context_builder import build_context
+from .agent import AgentError, AgentService, AgentStore
 from .story_review import ReviewError, ReviewService
 from .story_backup import BackupError, create_story_backup, restore_story_backup
 from .story_semantics import (
@@ -922,6 +924,64 @@ def get_story_jobs(project_id: str | None = None) -> DurableJobService:
     return DurableJobService(get_project_context(project_id).story_store)
 
 
+def get_story_narrative(project_id: str | None = None) -> NarrativeStore:
+    """Return the author-controlled narrative director for one project."""
+    context = get_project_context(project_id)
+    return NarrativeStore(
+        context.story_store,
+        notes_root=get_project_notes_dir(project_id, create=True),
+    )
+
+
+def get_agent_service(project_id: str | None = None) -> AgentService:
+    """Return the global Agent envelope with an optional project scope."""
+    normalized_project_id = str(project_id or "").strip()
+    if normalized_project_id:
+        context = get_project_context(normalized_project_id)
+        context.story_store.get_project(create_if_missing=False)
+        project_store = context.story_store
+        notes_root = get_project_notes_dir(normalized_project_id, create=True)
+    else:
+        project_store = None
+        notes_root = None
+    return AgentService(
+        AgentStore(get_global_story_store()),
+        project_store=project_store,
+        notes_root=notes_root,
+    )
+
+
+def build_story_narrative_context(project_id: str | None, data: dict, chapter_id: str) -> dict:
+    """Build the bounded context captured by every director action.
+
+    Callers may replay a previously previewed context bundle, but the normal
+    UI path builds one from the current project and chapter so the run cannot
+    silently operate on an untracked prompt.
+    """
+    supplied = data.get("context_manifest")
+    if isinstance(supplied, dict) and supplied.get("fingerprint"):
+        return dict(supplied)
+    context = build_context(
+        get_project_notes_dir(project_id, create=False),
+        get_story_store(project_id),
+        scene=data.get("scene", "chapter_generation"),
+        chapter_id=chapter_id,
+        query=data.get("query", ""),
+        tag_filters=data.get("tag_filters", []),
+        source_ids=data.get("source_ids", []),
+        max_chars=data.get("max_chars", 12_000),
+        scope=data.get("scope", "pov"),
+    )
+    return {
+        "fingerprint": context["fingerprint"],
+        "manifest": context["manifest"],
+        "budget": context["budget"],
+        "model_input": context["model_input"],
+        "scene": context["scene"],
+        "scope": context["scope"],
+    }
+
+
 def get_story_review(project_id: str | None = None) -> ReviewService:
     context = get_project_context(project_id)
     return ReviewService(
@@ -937,8 +997,19 @@ def story_http_error(error: StoryStateError) -> HTTPException:
 
 def workflow_http_error(error: Exception) -> HTTPException:
     """Map provider/job validation to a stable, non-secret API detail."""
+    if isinstance(error, NarrativeError):
+        return narrative_http_error(error)
     detail = getattr(error, "code", None) or str(error)
-    return HTTPException(status_code=400, detail=detail)
+    status_code = 404 if detail in {"agent_session_not_found"} else 400
+    return HTTPException(status_code=status_code, detail=detail)
+
+
+def narrative_http_error(error: Exception) -> HTTPException:
+    """Return a stable code/message pair for the final director contract."""
+    code = getattr(error, "code", None) or "invalid_payload"
+    message = str(error)
+    status_code = 409 if code in {"card_stale", "stale_result", "revision_conflict"} else 400
+    return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 
 
 # ============================================================================
@@ -1474,6 +1545,482 @@ async def retry_story_job(job_id: str, data: dict, project_id: str | None = None
         raise workflow_http_error(exc) from exc
 
 
+@api_router.post("/agent/sessions", tags=["Agent"])
+async def create_agent_session(data: dict | None = None, project_id: str | None = None):
+    payload = data or {}
+    normalized_project_id = str(project_id or payload.get("project_id") or "").strip()
+    try:
+        service = get_agent_service(normalized_project_id or None)
+        return service.store.create_session(
+            normalized_project_id,
+            title=str(payload.get("title") or "").strip(),
+        )
+    except (AgentError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions", tags=["Agent"])
+async def list_agent_sessions(project_id: str | None = None, limit: int = 30):
+    normalized_project_id = str(project_id or "").strip()
+    try:
+        return {"sessions": get_agent_service(normalized_project_id or None).store.list_sessions(normalized_project_id, limit=limit)}
+    except (AgentError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}", tags=["Agent"])
+async def get_agent_session(session_id: str, project_id: str | None = None):
+    normalized_project_id = str(project_id or "").strip()
+    try:
+        return get_agent_service(normalized_project_id or None).store.get_session(session_id, normalized_project_id)
+    except (AgentError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.patch("/agent/sessions/{session_id}", tags=["Agent"])
+async def update_agent_session(session_id: str, data: dict | None = None, project_id: str | None = None):
+    payload = data or {}
+    normalized_project_id = str(project_id or payload.get("project_id") or "").strip()
+    try:
+        return get_agent_service(normalized_project_id or None).store.update_session_status(
+            session_id,
+            normalized_project_id,
+            str(payload.get("status") or "").strip(),
+        )
+    except (AgentError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/messages", tags=["Agent"])
+async def send_agent_message(session_id: str, data: dict, project_id: str | None = None):
+    normalized_project_id = str(project_id or data.get("project_id") or "").strip()
+    try:
+        service = get_agent_service(normalized_project_id or None)
+        return service.reply(
+            project_id=normalized_project_id,
+            session_id=session_id,
+            content=data.get("content", ""),
+            intent=data.get("intent", ""),
+            context_payload=data.get("context") or {},
+            arguments=data.get("arguments") or {},
+        )
+    except (AgentError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/runs/{run_id}/cancel", tags=["Agent"])
+async def cancel_agent_run(run_id: str, project_id: str | None = None):
+    try:
+        return get_agent_service(project_id).cancel_run(run_id)
+    except (AgentError, NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/runs/{run_id}/retry", tags=["Agent"])
+async def retry_agent_run(run_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        return get_agent_service(project_id).retry_run(
+            run_id,
+            idempotency_key=(data or {}).get("idempotency_key", ""),
+        )
+    except (AgentError, NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/card-sets", tags=["Story Director"])
+async def create_story_card_set(data: dict, project_id: str | None = None):
+    try:
+        chapter_id = data.get("chapter_id", "")
+        context = build_story_narrative_context(project_id, data, chapter_id)
+        return get_story_narrative(project_id).create_card_set(
+            chapter_id=chapter_id,
+            expected_revision_id=data.get("expected_revision_id"),
+            count=data.get("count", 3),
+            seed=data.get("seed"),
+            context_manifest=context,
+            story_commit_id=data.get("story_commit_id"),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/card-sets", tags=["Story Director"])
+async def list_story_card_sets(
+    chapter_id: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {"card_sets": get_story_narrative(project_id).list_card_sets(chapter_id=chapter_id, limit=limit)}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/card-sets/{card_set_id}", tags=["Story Director"])
+async def get_story_card_set(card_set_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).get_card_set(card_set_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.patch("/story/card-sets/{card_set_id}/cards/{card_id}", tags=["Story Director"])
+async def update_story_card(card_set_id: str, card_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).update_card(
+            card_set_id,
+            card_id,
+            locked=data.get("locked"),
+            author_notes=data.get("author_notes"),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/card-sets/{card_set_id}/cards/{card_id}/replace", tags=["Story Director"])
+async def replace_story_card(card_set_id: str, card_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).replace_card(
+            card_set_id,
+            card_id,
+            seed=(data or {}).get("seed"),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/card-sets/{card_set_id}/select", tags=["Story Director"])
+async def select_story_card(card_set_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).select_card(card_set_id, data.get("card_id", ""))
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/card-sets/{card_set_id}/discard", tags=["Story Director"])
+async def discard_story_card_set(card_set_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).discard_card_set(card_set_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+def _narrative_draft_text(run: dict) -> str:
+    result = run.get("result") or {}
+    output = result.get("output") if isinstance(result, dict) else None
+    if isinstance(output, str) and output.strip():
+        return output
+    if isinstance(result, dict) and isinstance(result.get("text"), str) and result["text"].strip():
+        return result["text"]
+    if isinstance(output, dict):
+        for key in ("content", "draft", "text", "markdown"):
+            if isinstance(output.get(key), str) and output[key].strip():
+                return output[key]
+    return ""
+
+
+@api_router.post("/story/narrative-runs", tags=["Story Director"])
+async def create_story_narrative_run(data: dict, project_id: str | None = None):
+    try:
+        narrative = get_story_narrative(project_id)
+        chapter_id = data.get("chapter_id", "")
+        context = build_story_narrative_context(project_id, data, chapter_id)
+        run = narrative.create_run(
+            chapter_id=chapter_id,
+            kind=data.get("kind", data.get("task", "")),
+            card_set_id=data.get("card_set_id"),
+            selected_card_id=data.get("selected_card_id", data.get("card_id")),
+            author_instruction=data.get("author_instruction", data.get("prompt", "")),
+            context_manifest=context,
+            story_commit_id=data.get("story_commit_id"),
+            idempotency_key=data.get("idempotency_key"),
+            max_tokens=data.get("max_tokens"),
+        )
+        if data.get("run") is True and run.get("job") and run["job"].get("status") == "queued":
+            context = get_project_context(project_id)
+            StoryJobWorker(
+                context.story_store,
+                worker_id=data.get("worker_id", "storyide-api-worker"),
+                lease_seconds=data.get("lease_seconds", 120),
+            ).run_once(run["job"]["id"])
+            run = narrative.sync_run(run["id"])
+        return run
+    except (NarrativeError, StoryStateError, JobError, ProviderError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/setting-runs", tags=["Story Director"])
+async def create_story_setting_run(data: dict, project_id: str | None = None):
+    """Generate project setting candidates without touching canon."""
+    try:
+        narrative = get_story_narrative(project_id)
+        context_request = dict(data)
+        context_request.setdefault("scene", "relationship_analysis")
+        context_request.setdefault("scope", "project")
+        context = build_story_narrative_context(project_id, context_request, "")
+        run = narrative.create_run(
+            chapter_id=None,
+            kind="setting",
+            author_instruction=data.get("author_instruction", data.get("prompt", "")),
+            context_manifest=context,
+            story_commit_id=data.get("story_commit_id"),
+            idempotency_key=data.get("idempotency_key"),
+            max_tokens=data.get("max_tokens"),
+        )
+        if data.get("run") is True and run.get("job") and run["job"].get("status") == "queued":
+            app_context = get_project_context(project_id)
+            StoryJobWorker(
+                app_context.story_store,
+                worker_id=data.get("worker_id", "storyide-api-worker"),
+                lease_seconds=data.get("lease_seconds", 120),
+            ).run_once(run["job"]["id"])
+            run = narrative.sync_run(run["id"])
+        run["candidates"] = (
+            narrative.stage_setting_candidates(run["id"])["candidates"]
+            if run.get("status") == "succeeded"
+            else []
+        )
+        return run
+    except (NarrativeError, StoryStateError, JobError, ProviderError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/setting-runs", tags=["Story Director"])
+async def list_story_setting_runs(limit: int = 50, project_id: str | None = None):
+    try:
+        runs = [run for run in get_story_narrative(project_id).list_runs(limit=limit) if run["kind"] == "setting"]
+        return {"runs": runs}
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{run_id}/stage-settings", tags=["Story Director"])
+async def stage_story_setting_candidates(run_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).stage_setting_candidates(run_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/setting-candidates", tags=["Story Director"])
+async def list_story_setting_candidates(
+    run_id: str | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "candidates": get_story_narrative(project_id).list_setting_candidates(
+                run_id=run_id,
+                status=status,
+                limit=limit,
+            )
+        }
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/setting-candidates/{candidate_id}", tags=["Story Director"])
+async def get_story_setting_candidate(candidate_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).get_setting_candidate(candidate_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/setting-candidates/{candidate_id}/apply", tags=["Story Director"])
+async def apply_story_setting_candidate(candidate_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        payload = data or {}
+        return get_story_narrative(project_id).apply_setting_candidate(
+            candidate_id,
+            author=payload.get("author", "author"),
+            author_message=payload.get("author_message", ""),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/setting-candidates/{candidate_id}/reject", tags=["Story Director"])
+async def reject_story_setting_candidate(candidate_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).reject_setting_candidate(candidate_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/narrative-runs", tags=["Story Director"])
+async def list_story_narrative_runs(
+    chapter_id: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {"runs": get_story_narrative(project_id).list_runs(chapter_id=chapter_id, limit=limit)}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/narrative-runs/{run_id}", tags=["Story Director"])
+async def get_story_narrative_run(run_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).get_run(run_id)
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{run_id}/run", tags=["Story Director"])
+async def run_story_narrative(run_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        narrative = get_story_narrative(project_id)
+        run = narrative.get_run(run_id)
+        if run.get("job") and run["job"].get("status") == "queued":
+            context = get_project_context(project_id)
+            StoryJobWorker(
+                context.story_store,
+                worker_id=(data or {}).get("worker_id", "storyide-api-worker"),
+                lease_seconds=(data or {}).get("lease_seconds", 120),
+            ).run_once(run["job"]["id"])
+        return narrative.sync_run(run_id)
+    except (NarrativeError, StoryStateError, JobError, ProviderError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{run_id}/cancel", tags=["Story Director"])
+async def cancel_story_narrative(run_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).cancel_run(run_id)
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{run_id}/retry", tags=["Story Director"])
+async def retry_story_narrative(run_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).retry_run(run_id, idempotency_key=data.get("idempotency_key", ""))
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{run_id}/stage-draft", tags=["Story Director"])
+async def stage_story_draft(run_id: str, data: dict, project_id: str | None = None):
+    try:
+        narrative = get_story_narrative(project_id)
+        run = narrative.get_run(run_id)
+        content = data.get("content") or _narrative_draft_text(run)
+        return narrative.stage_draft_candidate(
+            run_id,
+            title=data.get("title", ""),
+            content=content,
+            risks=data.get("risks", []),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/draft-candidates", tags=["Story Director"])
+async def list_story_draft_candidates(
+    chapter_id: str | None = None,
+    status: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return {"candidates": get_story_narrative(project_id).list_candidates(chapter_id=chapter_id, status=status)}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/draft-candidates/{candidate_id}", tags=["Story Director"])
+async def get_story_draft_candidate(candidate_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).get_candidate(candidate_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/draft-candidates/{candidate_id}/apply", tags=["Story Director"])
+async def apply_story_draft_candidate(candidate_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).apply_draft(
+            candidate_id,
+            adapter=get_chapter_adapter(project_id),
+            author=(data or {}).get("author", "author"),
+            expected_revision_id=(data or {}).get("expected_revision_id"),
+            author_message=(data or {}).get("author_message", ""),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/draft-candidates/{candidate_id}/reject", tags=["Story Director"])
+async def reject_story_draft_candidate(candidate_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).reject_candidate(candidate_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/deliveries/preview", tags=["Story Delivery"])
+async def preview_story_delivery(format: str = "markdown", project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).preview_delivery(format=format)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/deliveries/preview", tags=["Story Delivery"])
+async def preview_story_delivery_post(data: dict, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).preview_delivery(format=data.get("format", "markdown"))
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/deliveries", tags=["Story Delivery"])
+async def create_story_delivery(data: dict, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).create_delivery(
+            format=data.get("format", "markdown"),
+            title=data.get("title"),
+            source_story_commit_id=data.get("source_story_commit_id"),
+        )
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/deliveries", tags=["Story Delivery"])
+async def list_story_deliveries(limit: int = 50, project_id: str | None = None):
+    try:
+        return {"deliveries": get_story_narrative(project_id).list_deliveries(limit=limit)}
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/deliveries/{artifact_id}", tags=["Story Delivery"])
+async def get_story_delivery(artifact_id: str, project_id: str | None = None):
+    try:
+        return get_story_narrative(project_id).get_delivery(artifact_id)
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/deliveries/{artifact_id}/download", tags=["Story Delivery"])
+async def download_story_delivery(artifact_id: str, project_id: str | None = None):
+    try:
+        artifact = get_story_narrative(project_id).get_delivery(artifact_id)
+        path = Path(artifact.get("artifact_path") or "").expanduser().resolve()
+        root = (get_project_context(project_id).vault_root / ".storyide" / "deliveries" / (project_id or _story_project_id)).resolve()
+        if root not in path.parents or not path.is_file():
+            raise NarrativeError("delivery artifact file is unavailable")
+        media_type = "text/html" if artifact["format"] == "html" else "text/markdown"
+        return FileResponse(path, media_type=media_type, filename=path.name)
+    except HTTPException:
+        raise
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
 @api_router.get("/story/chapters", tags=["Story"])
 async def list_story_chapters(
     status: str | None = None,
@@ -1481,6 +2028,31 @@ async def list_story_chapters(
 ):
     try:
         return {"chapters": get_chapter_adapter(project_id).list(status=status)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/drafts/promote", tags=["Story"])
+async def promote_story_draft(data: dict, project_id: str | None = None):
+    """Promote an existing Markdown draft without copying its document."""
+    try:
+        note_path = str(data.get("note_path") or "").strip()
+        if not note_path:
+            raise StoryStateError("note_path is required")
+        adapter = get_chapter_adapter(project_id)
+        existing = next((item for item in adapter.list() if item.get("note_path") == note_path), None)
+        if existing is not None:
+            return adapter.get(existing["id"], include_content=True)
+        notes_root = get_project_notes_dir(project_id, create=True)
+        content = data.get("content")
+        if content is None:
+            content = get_note_content(notes_root, note_path) or ""
+        return adapter.create(
+            note_path=note_path,
+            title=str(data.get("title") or Path(note_path).stem),
+            content=str(content),
+            status=str(data.get("status") or "drafting"),
+        )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

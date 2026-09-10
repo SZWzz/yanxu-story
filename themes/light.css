@@ -18,14 +18,15 @@
   --border-secondary: #d1d5db;
   
   /* Accent colors */
-  --accent-primary: #3b82f6;
-  --accent-hover: #2563eb;
+  --accent-primary: #1d4ed8;
+  --accent-hover: #1e40af;
   --accent-light: #dbeafe;
+  --on-accent: #ffffff;
   
   /* Status colors */
-  --success: #10b981;
-  --error: #ef4444;
-  --warning: #f59e0b;
+  --success: #047857;
+  --error: #b91c1c;
+  --warning: #b45309;
 
   /* Bold + italic — warm emphasis + deeper primary for italic (cohesive on white) */
   --syntax-bold:   #b45309; /* deep amber */
@@ -36,4 +37,3 @@
   --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
 }
-

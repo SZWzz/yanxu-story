@@ -17,7 +17,7 @@ test("StoryIDE brand assets and PWA metadata are served from the current workspa
     "href",
     "/static/apple-touch-icon.png",
   );
-  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=18/);
+  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=21/);
 
   const manifestResponse = await page.request.get("/manifest.json");
   expect(manifestResponse.ok()).toBeTruthy();
@@ -101,7 +101,7 @@ test("故事侧栏入口点击后切换到对应面板", async ({ page, request 
   }
 });
 
-test("故事上下文入口是可拖动悬浮球且不占用编辑器标题栏", async ({ page, request }) => {
+test("章节编辑器内联故事上下文，普通页面保留全局 fallback", async ({ page, request }) => {
   const projectId = `contextfloat${Date.now()}`;
   const notePath = `第一章-${Date.now()}.md`;
   const projectResponse = await request.post("/api/story/projects", {
@@ -113,6 +113,10 @@ test("故事上下文入口是可拖动悬浮球且不占用编辑器标题栏",
     data: { content: "# 第一章\n\n正文内容。" },
   });
   expect(noteResponse.ok()).toBeTruthy();
+  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
+    data: { note_path: notePath, title: "第一章", content: "# 第一章\n\n正文内容。", status: "drafting" },
+  });
+  expect(chapterResponse.ok()).toBeTruthy();
 
   await page.addInitScript((id) => {
     localStorage.setItem("storyProjectId", id);
@@ -123,33 +127,110 @@ test("故事上下文入口是可拖动悬浮球且不占用编辑器标题栏",
   await page.goto(noteUrl);
   await expect(page.locator("#note-editor")).toHaveValue("# 第一章\n\n正文内容。");
 
-  const wrapper = page.locator(".story-context-toggle-wrap");
-  const toggle = page.locator("#story-context-toggle");
-  await expect(wrapper).toHaveCSS("position", "fixed");
-  await expect(toggle).toHaveAttribute("aria-label", "打开故事上下文");
-  await expect(page.locator("#editor-toolbar #story-context-toggle")).toHaveCount(0);
+  await expect(page.locator("#editor-story-actions")).toBeVisible();
+  await expect(page.locator("#editor-story-context")).toBeVisible();
+  await expect(page.locator(".story-context-toggle-wrap")).toBeHidden();
+  await expect(page.locator("#story-context-rail")).toBeHidden();
 
-  const before = await toggle.boundingBox();
-  expect(before).not.toBeNull();
-  const startX = before.x + before.width / 2;
-  const startY = before.y + before.height / 2;
-  const targetX = Math.max(12, before.x - 120);
-  const targetY = before.y + 90;
-  await page.mouse.move(startX, startY);
-  await page.mouse.down();
-  await page.mouse.move(targetX + before.width / 2, targetY + before.height / 2, { steps: 6 });
-  await page.mouse.up();
+  await page.locator("#editor-story-context").click();
+  const inlineContext = page.locator("#editor-story-context-drawer");
+  await expect(inlineContext).toBeVisible();
+  await expect(inlineContext).toContainText("本章上下文");
+  await expect(inlineContext).toContainText("本章涉及设定");
+  await expect(page.locator("#note-editor")).toHaveValue("# 第一章\n\n正文内容。");
 
-  await expect.poll(async () => {
-    const box = await wrapper.boundingBox();
-    return box ? { x: Math.round(box.x), y: Math.round(box.y) } : null;
-  }).toEqual({ x: Math.round(targetX), y: Math.round(targetY) });
-  await expect(toggle).toBeVisible();
-  await expect(page.locator("#story-context-rail")).toHaveClass(/story-context-rail-collapsed/);
-  await expect.poll(() => page.evaluate(() => {
-    const position = JSON.parse(localStorage.getItem("storyContextPosition") || "null");
-    return position ? { left: Math.round(position.left), top: Math.round(position.top) } : null;
-  })).toEqual({ left: Math.round(targetX), top: Math.round(targetY) });
+  await page.locator("#editor-story-context").click();
+  await expect(inlineContext).toBeHidden();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(noteUrl);
+  await expect(page.locator("#editor-story-actions")).toBeVisible();
+  await page.locator("#editor-story-context").click();
+  await expect(page.locator("#editor-story-context-drawer")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
+
+  await page.goto("/");
+  await expect(page.locator("#agent-toggle")).toBeVisible();
+  await page.locator("#agent-toggle").click();
+  await page.locator("#agent-panel").getByRole("button", { name: "查看故事上下文", exact: true }).click();
+  await expect(page.locator("#story-context-rail")).toBeVisible();
+});
+
+test("全局 Agent 统一页面上下文并把抽卡作为工具结果展示", async ({ page, request }) => {
+  const projectId = `agentui${Date.now()}`;
+  const notePath = `第一章-${Date.now()}.md`;
+  const projectResponse = await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `Agent 回归 ${projectId}` },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  await request.post(`/api/notes/${encodeURIComponent(notePath)}?project_id=${encodeURIComponent(projectId)}`, {
+    data: { content: "# 第一章\n\n雨落在灯塔上。" },
+  });
+  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
+    data: { note_path: notePath, title: "第一章", content: "# 第一章\n\n雨落在灯塔上。", status: "drafting" },
+  });
+  expect(chapterResponse.ok()).toBeTruthy();
+
+  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
+  await page.goto(`/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`);
+  await expect(page.locator("#editor-agent")).toBeVisible();
+  await expect(page.locator("#agent-toggle")).toBeVisible();
+  await page.locator("#agent-toggle").click();
+  await expect(page.locator("#agent-panel")).toBeVisible();
+  await expect(page.locator("#agent-panel")).toContainText("Agent");
+  await expect(page.locator("#agent-panel")).toContainText("第一章");
+
+  await page.locator("#agent-input").fill("给本章抽三张卡");
+  const messageResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST" && response.url().includes("/api/agent/sessions/") && response.url().includes("/messages"),
+  );
+  await page.locator("#agent-panel").getByRole("button", { name: "发送", exact: true }).click();
+  expect((await messageResponse).ok()).toBeTruthy();
+  await expect(page.locator("#agent-panel")).toContainText("已生成 3 张卡片");
+  await expect(page.locator("#agent-panel").locator(".agent-tool-result")).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator("#agent-panel").locator("button[title=\"关闭 Agent\"]").click();
+  await page.locator("#agent-toggle").click();
+  await expect(page.locator("#agent-panel")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
+});
+
+test("Agent 抽屉具备焦点恢复、会话选择器和默认主题可读性", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("#agent-toggle").click();
+  await expect(page.locator("#agent-panel")).toBeVisible();
+  await expect(page.locator("#agent-panel")).toHaveAttribute("role", "dialog");
+  await expect(page.locator("#agent-panel")).toHaveAttribute("aria-modal", "true");
+  await expect(page.locator("#agent-input")).toBeFocused();
+  expect(await page.evaluate(() => {
+    const ids = [...document.querySelectorAll("[id]")].map((element) => element.id).filter(Boolean);
+    return ids.length === new Set(ids).size;
+  })).toBeTruthy();
+  expect(await page.evaluate(() => [...document.querySelectorAll("#app-main > *")]
+    .filter((element) => element.id !== "agent-panel" && !element.contains(document.querySelector("#agent-panel")) && !element.classList.contains("story-context-backdrop"))
+    .every((element) => element.inert))).toBeTruthy();
+
+  for (let index = 0; index < 8; index += 1) {
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#agent-panel")).toContainText("Agent");
+    expect(await page.evaluate(() => Boolean(document.activeElement?.closest("#agent-panel")))).toBeTruthy();
+  }
+
+  const contrast = await page.locator("#agent-toggle").evaluate((element) => {
+    const parse = (value) => value.match(/\d+/g).slice(0, 3).map(Number).map((part) => part / 255);
+    const luminance = (rgb) => {
+      const linear = rgb.map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
+    };
+    const background = luminance(parse(getComputedStyle(element).backgroundColor));
+    const foreground = luminance(parse(getComputedStyle(element).color));
+    return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+
+  await page.locator("#agent-panel").getByRole("button", { name: "关闭 Agent", exact: true }).click();
+  await expect(page.locator("#agent-toggle")).toBeFocused();
 });
 
 test("故事上下文新建人物和世界会同步到对应 Markdown", async ({ page, request }) => {
@@ -164,7 +245,8 @@ test("故事上下文新建人物和世界会同步到对应 Markdown", async ({
     localStorage.setItem("storyContextOpen", "false");
   }, projectId);
   await page.goto("/");
-  await page.locator("#story-context-toggle").click();
+  await page.locator("#agent-toggle").click();
+  await page.locator("#agent-panel").getByRole("button", { name: "查看故事上下文", exact: true }).click();
 
   const rail = page.locator("#story-context-rail");
   await expect(rail).toBeVisible();
@@ -607,4 +689,94 @@ test("中文章节在当前原生编辑器内完成语义识别与安全重构",
   await expect.poll(() => page.evaluate(() => window.$root.storyCurrentChapter()?.current_revision_id)).not.toBe(
     "",
   );
+});
+
+test("编辑器直接抽取本章卡片并在全局 Agent 中完成选择", async ({ page, request }) => {
+  const projectId = `director${Date.now()}`;
+  const projectResponse = await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `导演回归 ${projectId}` },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
+    data: { note_path: "01.md", title: "第一章", content: "雾从河面升起。", status: "drafting" },
+  });
+  expect(chapterResponse.ok()).toBeTruthy();
+
+  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
+  await page.goto("/");
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  await page.locator("#story-chapters").getByRole("button", { name: "打开正文" }).click();
+  await expect(page.locator("#note-editor")).toHaveValue("雾从河面升起。");
+  await expect(page.locator("#editor-story-actions")).toBeVisible();
+  await page.locator("#editor-story-draw-cards").click();
+  await expect(page.locator("#agent-panel")).toBeVisible();
+  await expect(page.locator("#agent-panel")).toContainText("已生成 3 张卡片");
+  await expect(page.locator("#agent-panel")).toContainText("叙事卡片集");
+  const selectCard = page.locator("#agent-panel").getByRole("button", { name: "选择", exact: true }).first();
+  await expect(selectCard).toBeVisible();
+  await selectCard.click();
+  await expect(page.locator("#agent-panel")).toContainText("已选择");
+
+  await page.locator("#agent-input").fill("看看当前故事上下文");
+  const contextResponse = page.waitForResponse((response) =>
+    response.request().method() === "POST" && response.url().includes("/api/agent/sessions/") && response.url().includes("/messages"),
+  );
+  await page.locator("#agent-panel").getByRole("button", { name: "发送", exact: true }).click();
+  expect((await contextResponse).ok()).toBeTruthy();
+  await expect(page.locator("#agent-panel")).toContainText("已整理");
+  const chapterSource = page.locator("#agent-panel button").filter({ hasText: "第一章" }).last();
+  await expect(chapterSource).toBeVisible();
+  await chapterSource.click();
+  await expect(page.locator("#agent-panel")).toBeHidden();
+  await expect(page.locator("#note-editor")).toHaveValue("雾从河面升起。");
+});
+
+test("AI 设定候选入口保持作者确认边界并显式呈现离线状态", async ({ page, request }) => {
+  const projectId = `setting-ai${Date.now()}`;
+  const projectResponse = await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `设定候选回归 ${projectId}` },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const settingsResponse = await request.put("/api/story/model-settings", {
+    data: { provider: "offline" },
+  });
+  expect(settingsResponse.ok()).toBeTruthy();
+
+  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
+  await page.goto("/");
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  const panel = page.locator("#story-setting-generation");
+  await expect(panel).toBeVisible();
+  await panel.locator("#story-setting-instruction").fill("生成一个人物和一个世界锚点");
+  await panel.getByRole("button", { name: "生成候选" }).click();
+  await expect(panel).toContainText("failed");
+  await expect(page.locator("#story-workspace")).toContainText("0 个设定");
+});
+
+test("小说交付在预检通过后生成可下载的有序文件", async ({ page, request }) => {
+  const projectId = `delivery${Date.now()}`;
+  const projectResponse = await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `交付回归 ${projectId}` },
+  });
+  expect(projectResponse.ok()).toBeTruthy();
+  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
+    data: { note_path: "01.md", title: "第一章", content: "交付正文。", status: "completed" },
+  });
+  expect(chapterResponse.ok()).toBeTruthy();
+
+  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
+  await page.goto("/");
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  await page.locator("#story-workspace-delivery").click();
+  await expect(page.locator("#story-delivery")).toBeVisible();
+  await expect(page.locator("#story-delivery")).toContainText("ready");
+  await page.locator("#story-delivery").getByRole("button", { name: "生成交付文件" }).click();
+  const downloadLink = page.locator("#story-delivery a").first();
+  await expect(downloadLink).toBeVisible();
+  await expect(downloadLink).toContainText("markdown");
+
+  await page.reload();
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  await page.locator("#story-workspace-delivery").click();
+  await expect(page.locator("#story-delivery a").first()).toContainText("markdown");
 });

@@ -20,14 +20,15 @@
     --border-secondary: #a2bf60;
     
     /* Accent colors - Vibrant Green */
-    --accent-primary: #5da60a; /* Strong Green */
-    --accent-hover: #468205;
+    --accent-primary: #3f7000; /* Accessible deep matcha */
+    --accent-hover: #315a00;
     --accent-light: rgba(93, 166, 10, 0.15);
+    --on-accent: #ffffff;
     
     /* Status colors */
-    --success: #5da60a;
-    --error: #d9534f;
-    --warning: #f0ad4e;
+    --success: #3f7000;
+    --error: #a33b36;
+    --warning: #7a4b00;
 
     /* Bold + italic — deep amber + deeper matcha green (cohesive with green heading on lime) */
     --syntax-bold:   #a16207; /* deep amber — warm contrast on lime */

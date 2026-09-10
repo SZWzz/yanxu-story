@@ -23,6 +23,7 @@
     --accent-primary: #42b883;
     --accent-hover: #4fc896;
     --accent-light: rgba(66, 184, 131, 0.2);
+    --on-accent: #111827;
     
     /* Status colors */
     --success: #4caf50;
@@ -38,4 +39,3 @@
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.7);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.8);
 }
-

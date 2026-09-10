@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 PROVIDERS = {"offline", "fake", "openai-compatible"}
 STORY_TASK_CONTRACTS: dict[str, tuple[str, ...]] = {
+    "setting": ("candidates",),
     "direction": ("direction",),
     "outline": ("outline",),
     "draft": ("draft",),

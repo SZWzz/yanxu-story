@@ -23,10 +23,11 @@
     --accent-primary: #66d9ef;
     --accent-hover: #a6e22e;
     --accent-light: rgba(102, 217, 239, 0.15);
+    --on-accent: #111827;
     
     /* Status colors */
     --success: #a6e22e;
-    --error: #f92672;
+    --error: #ff5c8a;
     --warning: #e6db74;
 
     /* Bold + italic — Monokai yellow + lighter cyan (cohesive with cyan heading) */
@@ -38,4 +39,3 @@
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4);
     --shadow-lg: 0 10px 15px -3px rgba(0, 0, 0, 0.5);
 }
-
