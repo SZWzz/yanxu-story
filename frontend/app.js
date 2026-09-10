@@ -473,12 +473,32 @@ function noteApp() {
         // StoryIDE context rail state.  This stays additive to the document
         // shell so the existing editor remains the center of the workspace.
         storyContextOpen: false,
+        // Agent is the single global AI surface. Story tools continue to own
+        // their domain state, while this envelope owns sessions, messages and
+        // the current context snapshot.
+        agentOpen: false,
+        agentSessionId: '',
+        agentSessions: [],
+        agentMessages: [],
+        agentDraft: '',
+        agentBusy: false,
+        agentError: '',
+        agentPendingIntent: '',
+        agentLastContext: null,
+        agentPreviousFocusId: '',
+        agentInertTargets: [],
+        agentTaskPolling: {},
+        // Chapter-scoped context belongs to the editor surface. Keep it
+        // separate from the global fallback rail so opening the story map
+        // cannot accidentally reopen an editor drawer on return.
+        storyEditorContextOpen: false,
         // The context trigger is a movable utility, not part of the document
         // toolbar. Coordinates are viewport-relative and persisted locally.
         storyContextPosition: { left: null, top: null },
         storyContextDrag: { active: false, pointerId: null, offsetX: 0, offsetY: 0, startX: 0, startY: 0, moved: false },
         storyContextClickSuppressed: false,
         storyTaskDockOpen: false,
+        storyTaskDockMode: 'summary',
         storyWorkspaceOpen: false,
         // Story capabilities are separate left-sidebar panels. The right
         // context rail and the central Story workspace remain secondary
@@ -576,6 +596,23 @@ function noteApp() {
         storyChapters: [],
         storyCurrentChapterId: '',
         storyChapterDraft: { note_path: '', title: '', status: 'planned' },
+        storyWorkflow: {
+            cardSet: null,
+            cards: [],
+            run: null,
+            candidate: null,
+            kind: 'direction',
+            instruction: '',
+            busy: false,
+            error: '',
+            deliveryPreview: null,
+            deliveries: [],
+            deliveryFormat: 'markdown',
+            deliveryTitle: '',
+            settingRun: null,
+            settingCandidates: [],
+            settingInstruction: ''
+        },
         _storyChapterSyncPromise: null,
         storySemanticAnalysis: null,
         storySemanticLoading: false,
@@ -878,6 +915,7 @@ function noteApp() {
             previewContainer: null,
             previewContent: null
         },
+        _storyGetInFlight: {},
         
         // Initialize app
         async init() {
@@ -892,8 +930,29 @@ function noteApp() {
                 if (this.storyCurrentChapterId) this.refreshStorySemantics();
             }, { once: true });
             
-            // ESC key to cancel drag operations
+            // Keyboard ownership for modal Agent and drag operations.
             document.addEventListener('keydown', (e) => {
+                if (e.key === 'Tab' && this.agentOpen) {
+                    const focusable = this.agentFocusableElements();
+                    if (focusable.length) {
+                        const currentIndex = focusable.indexOf(document.activeElement);
+                        const nextIndex = e.shiftKey
+                            ? (currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1)
+                            : (currentIndex === focusable.length - 1 ? 0 : currentIndex + 1);
+                        e.preventDefault();
+                        focusable[nextIndex].focus();
+                    }
+                    return;
+                }
+                if (e.key === 'Escape' && this.agentOpen) {
+                    e.preventDefault();
+                    this.closeAgent();
+                    return;
+                }
+                if (e.key === 'Escape' && this.storyEditorContextOpen) {
+                    this.closeStoryEditorContext();
+                    return;
+                }
                 if (e.key === 'Escape' && this.storyContextOpen) {
                     this.closeStoryContext();
                     return;
@@ -911,8 +970,12 @@ function noteApp() {
             if (this.storyProjectReady()) {
                 await this.loadStoryState();
                 await this.refreshProjectWorkspace({ preserveUrl: true });
+                await this.loadAgentSessions();
             } else {
                 this.clearProjectDocumentState();
+                this.agentSessions = [];
+                this.agentSessionId = '';
+                this.agentMessages = [];
             }
             await this.loadThemes();
             await this.initTheme();
@@ -1306,6 +1369,483 @@ function noteApp() {
             return this.t(`story.${key}`, params);
         },
 
+        agentContextPayload(overrides = {}) {
+            const editor = document.getElementById('note-editor');
+            let selection = '';
+            if (editor && typeof editor.selectionStart === 'number' && editor.selectionEnd > editor.selectionStart) {
+                selection = String(editor.value || '').slice(editor.selectionStart, editor.selectionEnd).slice(0, 4000);
+            }
+            const activePage = this.currentNote
+                ? 'editor'
+                : (this.storyWorkspaceOpen ? `story:${this.storyWorkspaceView}` : (this.activePanel || 'workspace'));
+            return {
+                page: activePage,
+                note_path: this.currentNote || '',
+                chapter_id: this.storyCurrentChapter()?.id || this.storyCurrentChapterId || '',
+                selection,
+                scope: this.storyCurrentChapter() ? 'chapter' : 'project',
+                ...overrides
+            };
+        },
+
+        async loadAgentSessions() {
+            try {
+                const result = await this.agentRequest('sessions');
+                this.agentSessions = result?.sessions || [];
+                if (this.agentSessions.length && !this.agentSessionId) {
+                    this.agentSessionId = this.agentSessions[0].id;
+                    await this.loadAgentSession(this.agentSessionId);
+                }
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_error');
+            }
+        },
+
+        async loadAgentSession(sessionId) {
+            if (!sessionId) return false;
+            try {
+                const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}`);
+                this.agentSessionId = result.id;
+                this.agentMessages = result.messages || [];
+                const latest = this.agentMessages[this.agentMessages.length - 1];
+                this.agentLastContext = latest?.context_snapshot || null;
+                this.agentError = '';
+                return true;
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_error');
+                return false;
+            }
+        },
+
+        async ensureAgentSession() {
+            if (this.agentSessionId) {
+                const known = this.agentSessions.some(item => item.id === this.agentSessionId);
+                if (known || this.agentMessages.length) return this.agentSessionId;
+            }
+            const title = this.storyCurrentChapter()?.title || this.storyProject?.name || this.storyLabel('agent_new_session');
+            const result = await this.agentRequest('sessions', {
+                method: 'POST',
+                body: JSON.stringify({ title })
+            });
+            this.agentSessionId = result.id;
+            this.agentSessions = [result, ...this.agentSessions.filter(item => item.id !== result.id)];
+            this.agentMessages = [];
+            return result.id;
+        },
+
+        async openAgent(prompt = '', intent = '', argumentsPayload = {}) {
+            if (!this.agentOpen) {
+                this.agentPreviousFocusId = document.activeElement?.id || '';
+            }
+            this.agentOpen = true;
+            this.storyContextOpen = false;
+            this.storyEditorContextOpen = false;
+            this.storyWorkspaceOpen = false;
+            // An intent without a prompt is an entry hint only; it must not
+            // hijack the user's next free-form message.
+            this.agentPendingIntent = prompt ? (intent || '') : '';
+            this.agentError = '';
+            if (!this.agentSessions.length) await this.loadAgentSessions();
+            if (prompt) {
+                this.agentDraft = prompt;
+                if (intent) await this.sendAgentMessage(argumentsPayload);
+            }
+            if (window.innerWidth <= 768) this.mobileSidebarOpen = false;
+            this.$nextTick(() => {
+                this.setAgentBackgroundInert(true);
+                document.getElementById('agent-input')?.focus();
+            });
+        },
+
+        closeAgent() {
+            this.agentOpen = false;
+            this.agentPendingIntent = '';
+            this.setAgentBackgroundInert(false);
+            const target = this.agentPreviousFocusId
+                ? document.getElementById(this.agentPreviousFocusId)
+                : document.getElementById('agent-toggle');
+            if (target && typeof target.focus === 'function') this.$nextTick(() => target.focus());
+        },
+
+        setAgentBackgroundInert(isOpen) {
+            const panel = document.getElementById('agent-panel');
+            if (isOpen) {
+                if (this.agentInertTargets.length) return;
+                const targets = [...document.querySelectorAll('#app-main > *')]
+                    .filter(element => element !== panel && !element.contains(panel) && !element.classList.contains('story-context-backdrop'));
+                this.agentInertTargets = targets.map(element => ({
+                    element,
+                    inert: Boolean(element.inert),
+                    ariaHidden: element.getAttribute('aria-hidden')
+                }));
+                targets.forEach(element => {
+                    element.inert = true;
+                    element.setAttribute('aria-hidden', 'true');
+                });
+                return;
+            }
+            this.agentInertTargets.forEach(({ element, inert, ariaHidden }) => {
+                element.inert = inert;
+                if (ariaHidden === null) element.removeAttribute('aria-hidden');
+                else element.setAttribute('aria-hidden', ariaHidden);
+            });
+            this.agentInertTargets = [];
+        },
+
+        agentFocusableElements() {
+            const panel = document.getElementById('agent-panel');
+            if (!panel) return [];
+            return [...panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+                .filter(element => element.offsetParent !== null && !element.hasAttribute('aria-hidden'));
+        },
+
+        async createAgentSession() {
+            try {
+                const result = await this.agentRequest('sessions', {
+                    method: 'POST',
+                    body: JSON.stringify({ title: this.storyCurrentChapter()?.title || this.storyLabel('agent_new_session') })
+                });
+                this.agentSessions = [result, ...this.agentSessions];
+                this.agentSessionId = result.id;
+                this.agentMessages = [];
+                this.agentError = '';
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_error');
+            }
+        },
+
+        async archiveAgentSession() {
+            if (!this.agentSessionId) return;
+            try {
+                await this.agentRequest(`sessions/${encodeURIComponent(this.agentSessionId)}`, {
+                    method: 'PATCH',
+                    body: JSON.stringify({ status: 'archived' })
+                });
+                const nextSessions = this.agentSessions.filter(session => session.id !== this.agentSessionId);
+                this.agentSessions = nextSessions;
+                this.agentSessionId = nextSessions[0]?.id || '';
+                this.agentMessages = [];
+                this.agentLastContext = null;
+                if (this.agentSessionId) await this.loadAgentSession(this.agentSessionId);
+                this.toast(this.storyLabel('agent_archived'), { type: 'success' });
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_error');
+            }
+        },
+
+        agentMessageText(message) {
+            const content = message?.content;
+            if (typeof content === 'string') return content;
+            if (!content) return '';
+            if (content.type === 'text') return content.text || '';
+            if (content.type === 'tool_result') {
+                if (content.status === 'failed') return content.error?.message || this.storyLabel('agent_tool_failed');
+                const result = content.result || {};
+                if (content.tool_name === 'draw_cards') return this.storyLabel('agent_cards_ready', { count: result.cards?.length || 0 });
+                if (content.tool_name === 'plan_workflow') return this.storyLabel('agent_workflow_ready', { count: result.cards?.length || 0 });
+                if (content.tool_name === 'get_current_context') return this.storyLabel('agent_context_ready', { count: result.sources?.length || 0 });
+                if (content.tool_name === 'check_delivery') return result.status === 'blocked' ? this.storyLabel('agent_delivery_blocked') : this.storyLabel('agent_delivery_ready');
+                if (content.tool_name === 'search_project') return this.storyLabel('agent_search_ready', { count: result.results?.length || 0 });
+                if (content.tool_name === 'ask_agent') return result.text || this.storyLabel('agent_tool_failed');
+                if (content.tool_name === 'promote_draft_to_chapter') return result.preview ? this.storyLabel('agent_confirm_promote') : this.storyLabel('agent_draft_promoted');
+                if (content.tool_name === 'apply_draft') return result.preview ? this.storyLabel('agent_confirm_apply') : this.storyLabel('agent_draft_applied');
+                if (content.tool_name === 'get_task_status') return this.storyLabel('agent_task_status', { status: result.run?.status || 'unknown' });
+                if (['generate_direction', 'generate_outline', 'generate_draft', 'review_continuity'].includes(content.tool_name)) {
+                    if (result.run?.status === 'succeeded') return this.storyLabel('agent_task_succeeded', { task: content.tool_name });
+                    if (result.run?.status === 'failed' || result.run?.status === 'stale' || result.run?.status === 'canceled') {
+                        return result.run?.error?.message || this.storyLabel('agent_tool_failed');
+                    }
+                    return this.storyLabel('agent_task_queued', { task: content.tool_name });
+                }
+            }
+            return '';
+        },
+
+        agentRunOutput(run) {
+            const result = run?.result;
+            if (!result) return '';
+            if (typeof result === 'string') return result;
+            for (const key of ['output', 'text', 'direction', 'outline', 'content', 'summary']) {
+                if (typeof result[key] === 'string' && result[key].trim()) return result[key];
+            }
+            return '';
+        },
+
+        agentRunFindings(run) {
+            const result = run?.result;
+            if (!result || typeof result !== 'object') return [];
+            const findings = Array.isArray(result.findings)
+                ? result.findings
+                : (Array.isArray(result.issues) ? result.issues : []);
+            return findings.map((finding, index) => {
+                if (typeof finding === 'string') return { id: `finding-${index}`, message: finding };
+                return {
+                    id: finding.id || finding.code || `finding-${index}`,
+                    message: finding.message || finding.title || finding.code || this.storyLabel('agent_finding_unknown'),
+                    detail: finding.detail || finding.note_path || finding.suggestion || ''
+                };
+            });
+        },
+
+        agentResultPresentation(message) {
+            const content = this.agentToolResult(message);
+            const result = content?.result || {};
+            const run = result.run || null;
+            return {
+                status: run?.status || result.status || content?.status || 'unknown',
+                output: this.agentRunOutput(run),
+                findings: this.agentRunFindings(run),
+                candidate: result.candidate?.content || result.candidate?.preview || '',
+                confirmationRequired: Boolean(content?.author_confirmation_required || result.author_confirmation_required)
+            };
+        },
+
+        agentToolResult(message) {
+            return message?.content?.type === 'tool_result' ? message.content : null;
+        },
+
+        agentToolMessageIndex(messageId) {
+            return this.agentMessages.findIndex(message => message.id === messageId);
+        },
+
+        updateAgentToolMessage(messageId, updater) {
+            this.agentMessages = this.agentMessages.map(message => {
+                if (message.id !== messageId) return message;
+                const content = this.agentToolResult(message);
+                if (!content) return message;
+                return { ...message, content: { ...content, result: updater(content.result || {}) } };
+            });
+        },
+
+        async agentRunAction(message, action) {
+            const content = this.agentToolResult(message);
+            const run = content?.result?.run;
+            if (!run?.id || !['cancel', 'retry'].includes(action) || this.agentBusy) return;
+            this.agentBusy = true;
+            this.agentError = '';
+            try {
+                const payload = action === 'retry'
+                    ? { idempotency_key: `agent-retry-${run.id}-${Date.now()}` }
+                    : {};
+                const updated = await this.agentRequest(`runs/${encodeURIComponent(run.id)}/${action}`, {
+                    method: 'POST',
+                    body: JSON.stringify(payload)
+                });
+                this.updateAgentToolMessage(message.id, result => ({
+                    ...result,
+                    run: updated,
+                    workflow: result.workflow ? {
+                        ...result.workflow,
+                        status: ['queued', 'running'].includes(updated.status) ? 'awaiting_task' : 'awaiting_author',
+                        run_id: updated.id
+                    } : result.workflow
+                }));
+                if (action === 'retry' && ['queued', 'running'].includes(updated.status)) {
+                    this.pollAgentTask(message.id, updated.id);
+                }
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_task_action_error');
+            } finally {
+                this.agentBusy = false;
+            }
+        },
+
+        openAgentSource(source) {
+            const item = source || {};
+            const path = item.path || item.note_path || '';
+            if (path) {
+                this.closeAgent();
+                return this.loadNote(path);
+            }
+            const sourceId = String(item.source_id || item.id || '');
+            const separator = sourceId.indexOf(':');
+            const type = separator > 0 ? sourceId.slice(0, separator) : String(item.type || '');
+            const id = separator > 0 ? sourceId.slice(separator + 1) : String(item.id || '');
+            if (type === 'chapter') {
+                const chapter = this.storyChapters.find(entry => entry.id === id);
+                if (chapter) return this.closeAgent(), this.openStoryChapter(chapter);
+            }
+            if (type === 'entity') {
+                const entity = this.storyEntities.find(entry => entry.id === id);
+                if (entity) return this.closeAgent(), this.openStoryEntity(entity);
+            }
+            return false;
+        },
+
+        async pollAgentTask(messageId, runId) {
+            if (!messageId || !runId || this.agentTaskPolling[runId]) return;
+            this.agentTaskPolling = { ...this.agentTaskPolling, [runId]: true };
+            try {
+                for (let attempt = 0; attempt < 30; attempt += 1) {
+                    await new Promise(resolve => setTimeout(resolve, 800));
+                    const run = await this.storyRequest(`narrative-runs/${encodeURIComponent(runId)}`);
+                    this.storyWorkflow.run = run;
+                    this.updateAgentToolMessage(messageId, result => ({ ...result, run }));
+                    if (!['queued', 'running'].includes(run.status)) {
+                        if (run.kind === 'draft' && run.status === 'succeeded' && run.result && !run.candidate) {
+                            const output = typeof run.result.output === 'string'
+                                ? run.result.output
+                                : (typeof run.result.text === 'string' ? run.result.text : '');
+                            if (output.trim()) {
+                                const candidate = await this.storyRequest(`narrative-runs/${encodeURIComponent(run.id)}/stage-draft`, {
+                                    method: 'POST',
+                                    body: JSON.stringify({ title: this.storyCurrentChapter()?.title || this.t('story.new_chapter'), content: output })
+                                });
+                                this.storyWorkflow.candidate = candidate;
+                                this.updateAgentToolMessage(messageId, result => ({ ...result, run, candidate }));
+                            }
+                        }
+                        break;
+                    }
+                }
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_tool_failed');
+            } finally {
+                const next = { ...this.agentTaskPolling };
+                delete next[runId];
+                this.agentTaskPolling = next;
+            }
+        },
+
+        async mutateAgentCard(result, card, action) {
+            const cardSetId = result?.result?.card_set?.id;
+            if (!cardSetId || !card?.id || this.agentBusy) return;
+            try {
+                const endpoint = action === 'replace'
+                    ? `card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(card.id)}/replace`
+                    : `card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(card.id)}`;
+                const response = await this.storyRequest(endpoint, {
+                    method: action === 'replace' ? 'POST' : 'PATCH',
+                    body: JSON.stringify(action === 'replace' ? {} : { locked: !card.locked })
+                });
+                const cards = action === 'replace'
+                    ? (this.storyWorkflow.cards || []).map(item => item.id === card.id ? response : item)
+                    : (this.storyWorkflow.cards || []).map(item => item.id === card.id ? response : item);
+                this.storyWorkflow.cards = cards;
+                this.updateAgentToolMessage(result.message_id, current => ({
+                    ...current,
+                    cards: cards,
+                    card_set: this.storyWorkflow.cardSet || current.card_set
+                }));
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_tool_failed');
+            }
+        },
+
+        async lockAgentCard(result, card) {
+            await this.mutateAgentCard(result, card, 'lock');
+        },
+
+        async replaceAgentCard(result, card) {
+            await this.mutateAgentCard(result, card, 'replace');
+        },
+
+        async confirmAgentTool(message, argumentsPayload) {
+            const content = this.agentToolResult(message);
+            if (!content) return;
+            this.agentDraft = content.tool_name === 'apply_draft'
+                ? this.storyLabel('agent_confirm_apply_prompt')
+                : this.storyLabel('agent_confirm_promote_prompt');
+            this.agentPendingIntent = content.tool_name;
+            await this.sendAgentMessage(argumentsPayload);
+        },
+
+        async sendAgentMessage(argumentsPayload = {}) {
+            const content = String(this.agentDraft || '').trim();
+            if (!content || this.agentBusy) return;
+            this.agentBusy = true;
+            this.agentError = '';
+            try {
+                const sessionId = await this.ensureAgentSession();
+                const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}/messages`, {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        content,
+                        intent: this.agentPendingIntent || '',
+                        arguments: argumentsPayload,
+                        context: this.agentContextPayload()
+                    })
+                });
+                const assistantMessage = result.assistant?.content?.type === 'tool_result'
+                    ? {
+                        ...result.assistant,
+                        content: { ...result.assistant.content, message_id: result.assistant.id }
+                    }
+                    : result.assistant;
+                this.agentMessages = [...this.agentMessages, result.user, assistantMessage];
+                this.agentLastContext = result.context_snapshot || null;
+                const tool = this.agentToolResult(assistantMessage);
+                if (['draw_cards', 'plan_workflow'].includes(tool?.tool_name) && tool.result) {
+                    this.storyWorkflow.cardSet = tool.result.card_set || null;
+                    this.storyWorkflow.cards = tool.result.cards || [];
+                    this.storyCurrentChapterId = tool.result.card_set?.chapter_id || this.storyCurrentChapterId;
+                    this.storyTaskDockMode = 'summary';
+                }
+                if (tool?.result?.run?.id && ['generate_direction', 'generate_outline', 'generate_draft', 'review_continuity'].includes(tool.tool_name)) {
+                    this.pollAgentTask(result.assistant.id, tool.result.run.id);
+                }
+                this.agentDraft = '';
+                this.agentPendingIntent = '';
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_send_error');
+            } finally {
+                this.agentBusy = false;
+            }
+        },
+
+        async sendAgentIntent(intent, prompt, argumentsPayload = {}) {
+            this.agentDraft = prompt;
+            this.agentPendingIntent = intent;
+            await this.sendAgentMessage(argumentsPayload);
+        },
+
+        async selectAgentCard(result, card) {
+            if (!result?.result?.card_set?.id || !card?.id || this.storyWorkflow.busy) return;
+            try {
+                const selected = await this.storyRequest(`card-sets/${encodeURIComponent(result.result.card_set.id)}/select`, {
+                    method: 'POST',
+                    body: JSON.stringify({ card_id: card.id })
+                });
+                this.storyWorkflow.cardSet = selected.card_set;
+                this.storyWorkflow.cards = selected.cards || [];
+                this.storyCurrentChapterId = selected.card_set?.chapter_id || this.storyCurrentChapterId;
+                this.agentMessages = this.agentMessages.map(message => {
+                    const tool = this.agentToolResult(message);
+                    if (!['draw_cards', 'plan_workflow'].includes(tool?.tool_name) || !tool.result?.card_set || tool.result.card_set.id !== selected.card_set.id) return message;
+                    return {
+                        ...message,
+                        content: {
+                            ...message.content,
+                            result: {
+                                ...tool.result,
+                                card_set: selected.card_set,
+                                cards: selected.cards || [],
+                                workflow: tool.result.workflow ? {
+                                    ...tool.result.workflow,
+                                    stage: 'direction',
+                                    status: 'awaiting_author',
+                                    next_actions: ['generate_direction', 'review_continuity']
+                                } : tool.result.workflow,
+                                next_actions: ['generate_direction', 'review_continuity']
+                            }
+                        }
+                    };
+                });
+                this.toast(this.storyLabel('card_selected'), { type: 'success' });
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_tool_failed');
+            }
+        },
+
+        async toggleAgentStoryContext() {
+            this.closeAgent();
+            if (this.storyEditorHasChapter()) {
+                this.storyEditorContextOpen = true;
+            } else {
+                this.storyContextOpen = true;
+            }
+        },
+
         storyProjectReady() {
             return Boolean(
                 this.storyProjectId
@@ -1321,9 +1861,35 @@ function noteApp() {
             this.storyProject = { id: '', name: '', description: '' };
             this.storyProjectDraft = { name: '', description: '' };
             this.storyProjectClaimId = '';
+            this.agentOpen = false;
+            this.agentSessionId = '';
+            this.agentSessions = [];
+            this.agentMessages = [];
+            this.agentDraft = '';
+            this.agentError = '';
             this.storyCurrentChapterId = '';
+            this.storyEditorContextOpen = false;
+            this.storyTaskDockMode = 'summary';
+            this.storyTaskDockOpen = false;
             this.storySelectedEntityId = '';
             this.storyChapters = [];
+            this.storyWorkflow = {
+                cardSet: null,
+                cards: [],
+                run: null,
+                candidate: null,
+                kind: 'direction',
+                instruction: '',
+                busy: false,
+                error: '',
+                deliveryPreview: null,
+                deliveries: [],
+                deliveryFormat: 'markdown',
+                deliveryTitle: '',
+                settingRun: null,
+                settingCandidates: [],
+                settingInstruction: ''
+            };
             this.storyEntities = [];
             this.storyRelationships = [];
             this.storyRelationTypes = [];
@@ -1563,7 +2129,39 @@ function noteApp() {
             const projectQuery = projectScoped && this.storyProjectId
                 ? `${query ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`
                 : '';
-            const response = await fetch(`/api/story/${path}${projectQuery}`, {
+            const request = async () => {
+                const response = await fetch(`/api/story/${path}${projectQuery}`, {
+                    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                    ...options
+                });
+                let payload = null;
+                try {
+                    payload = await response.json();
+                } catch (_) {
+                    payload = null;
+                }
+                if (!response.ok) {
+                    const detail = payload?.detail;
+                    throw new Error(typeof detail === 'object' ? (detail.message || detail.code || `Story request failed (${response.status})`) : (detail || `Story request failed (${response.status})`));
+                }
+                return payload;
+            };
+            const method = String(options.method || 'GET').toUpperCase();
+            if (method !== 'GET') return request();
+            const key = `${this.storyProjectId}|${resource}?${query}`;
+            if (this._storyGetInFlight[key]) return this._storyGetInFlight[key];
+            const promise = request().finally(() => {
+                delete this._storyGetInFlight[key];
+            });
+            this._storyGetInFlight[key] = promise;
+            return promise;
+        },
+
+        async agentRequest(path, options = {}) {
+            const query = this.storyProjectId
+                ? `?project_id=${encodeURIComponent(this.storyProjectId)}`
+                : '';
+            const response = await fetch(`/api/agent/${path}${query}`, {
                 headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
                 ...options
             });
@@ -1574,7 +2172,10 @@ function noteApp() {
                 payload = null;
             }
             if (!response.ok) {
-                throw new Error(payload?.detail || `Story request failed (${response.status})`);
+                const detail = payload?.detail;
+                throw new Error(typeof detail === 'object'
+                    ? (detail.message || detail.code || `Agent request failed (${response.status})`)
+                    : (detail || `Agent request failed (${response.status})`));
             }
             return payload;
         },
@@ -1591,7 +2192,8 @@ function noteApp() {
                 payload = null;
             }
             if (!response.ok) {
-                throw new Error(payload?.detail || `Story request failed (${response.status})`);
+                const detail = payload?.detail;
+                throw new Error(typeof detail === 'object' ? (detail.message || detail.code || `Story request failed (${response.status})`) : (detail || `Story request failed (${response.status})`));
             }
             return payload;
         },
@@ -1688,7 +2290,7 @@ function noteApp() {
             this.storyLoading = true;
             this.storyError = '';
             try {
-            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits, rules] = await Promise.all([
+            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits, rules, settingCandidates] = await Promise.all([
                 this.storyRequest('project'),
                 this.storyRequest('chapters'),
                 this.storyRequest('entities'),
@@ -1697,7 +2299,8 @@ function noteApp() {
                 this.storyRequest('proposals?status=pending'),
                 this.storyRequest('diagnostics'),
                 this.storyRequest('commits'),
-                this.storyRequest('rules')
+                this.storyRequest('rules'),
+                this.storyRequest('setting-candidates?status=staged&limit=20')
             ]);
                 this.storyProject = project;
                 this.storyProjectDraft = {
@@ -1705,6 +2308,7 @@ function noteApp() {
                     description: project?.description || ''
                 };
                 this.storyChapters = chapters?.chapters || [];
+                this.syncStoryChapterToCurrentNote();
                 this.storyEntities = entities?.entities || [];
                 this.storyRelationTypes = relationTypes?.relation_types || [];
             this.storyRelationships = relationships?.relationships || [];
@@ -1712,6 +2316,7 @@ function noteApp() {
             this.storyDiagnostics = diagnostics?.diagnostics || [];
             this.storyCommits = commits?.commits || [];
             this.storyRuleDocuments = rules || { project_id: this.storyProjectId, format_version: 1, documents: {}, summary: {} };
+            this.storyWorkflow.settingCandidates = settingCandidates?.candidates || [];
             this.storyCommitDiff = null;
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_load_context');
@@ -1772,11 +2377,32 @@ function noteApp() {
             const pendingProjectAction = this.pendingProjectAction;
             const pendingSidebarPanel = this.pendingStorySidebarPanel;
             this.storyProjectId = projectId;
+            this.agentOpen = false;
+            this.agentSessionId = '';
+            this.agentSessions = [];
+            this.agentMessages = [];
             localStorage.setItem('storyProjectId', projectId);
             this.storyProject = selected;
             this.storySelectedEntityId = '';
             this.storyCurrentChapterId = '';
             this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
+            this.storyWorkflow = {
+                cardSet: null,
+                cards: [],
+                run: null,
+                candidate: null,
+                kind: 'direction',
+                instruction: '',
+                busy: false,
+                error: '',
+                deliveryPreview: null,
+                deliveries: [],
+                deliveryFormat: 'markdown',
+                deliveryTitle: '',
+                settingRun: null,
+                settingCandidates: [],
+                settingInstruction: ''
+            };
             this.storySemanticAnalysis = null;
             this.storySemanticError = '';
             this.storySemanticFoundReferences = [];
@@ -1802,6 +2428,7 @@ function noteApp() {
             this.clearProjectDocumentState();
             await this.loadStoryState(true);
             await this.refreshProjectWorkspace();
+            await this.loadAgentSessions();
             this.storyWorkspaceView = 'overview';
             this.storyPendingCreateAction = '';
             if (pendingAction === 'chapter') await this.createChapterNote();
@@ -1842,6 +2469,7 @@ function noteApp() {
                 this.clearProjectDocumentState();
                 await this.loadStoryState();
                 await this.refreshProjectWorkspace();
+                await this.loadAgentSessions();
                 this.storyWorkspaceView = 'overview';
                 this.storyPendingCreateAction = '';
                 this.pendingProjectAction = '';
@@ -1863,6 +2491,26 @@ function noteApp() {
             if (this.storyContextOpen && window.innerWidth <= 768 && this.mobileSidebarOpen) {
                 this.mobileSidebarOpen = false;
             }
+        },
+
+        storyEditorHasChapter() {
+            return Boolean(this.currentNote && this.storyCurrentChapter());
+        },
+
+        toggleStoryEditorContext() {
+            if (!this.storyEditorHasChapter()) {
+                this.toggleStoryContext();
+                return;
+            }
+            this.storyEditorContextOpen = !this.storyEditorContextOpen;
+            if (this.storyEditorContextOpen) {
+                this.storyContextOpen = false;
+                this.setLocalPreference('storyContextOpen', false);
+            }
+        },
+
+        closeStoryEditorContext() {
+            this.storyEditorContextOpen = false;
         },
 
         closeStoryContext() {
@@ -2248,8 +2896,34 @@ function noteApp() {
             return this.storyProposals.length + this.storyDiagnostics.length + activeJobs;
         },
 
-        toggleStoryTaskDock() {
+        storyTaskDockHeadline() {
+            const chapter = this.storyCurrentChapter();
+            if (!chapter) return this.storyLabel('task_dock_project_hint');
+            const cardSet = this.storyWorkflow.cardSet;
+            if (this.storyWorkflow.candidate?.status === 'staged') return this.storyLabel('task_dock_draft_pending');
+            if (cardSet?.selected_card_id) return this.storyLabel('task_dock_card_selected');
+            if (cardSet) return this.storyLabel('task_dock_cards_ready');
+            return this.storyLabel('task_dock_chapter_hint', { title: chapter.title });
+        },
+
+        storyEditorDirty() {
+            if (!this.currentNote) return false;
+            const lastRevision = this.undoHistory[this.undoHistory.length - 1];
+            return Boolean(
+                this.hasPendingHistoryChanges
+                || (lastRevision && lastRevision.content !== this.noteContent)
+            );
+        },
+
+        toggleStoryTaskDock(mode = null) {
+            if (mode) this.storyTaskDockMode = mode;
             this.storyTaskDockOpen = !this.storyTaskDockOpen;
+            this.persistStoryTaskDock();
+        },
+
+        openStoryTaskDock(mode = 'summary') {
+            this.storyTaskDockMode = 'summary';
+            this.storyTaskDockOpen = true;
             this.persistStoryTaskDock();
         },
 
@@ -2262,9 +2936,128 @@ function noteApp() {
                 this.openStoryProjectCreator();
                 return;
             }
+            this.storyEditorContextOpen = false;
             this.storyWorkspaceView = 'overview';
             this.storyWorkspaceOpen = true;
             this.storyContextOpen = true;
+            this.storyTaskDockOpen = false;
+        },
+
+        async openAgentAndDrawCards() {
+            await this.openAgent();
+            if (this.storyCurrentChapter()) await this.sendAgentIntent('draw_cards', this.storyLabel('agent_prompt_cards'), { count: 3 });
+        },
+
+        async runStorySettingCandidates() {
+            if (this.storyWorkflow.busy || !this.storyProjectReady()) return;
+            this.storyWorkflow.busy = true;
+            this.storyWorkflow.error = '';
+            try {
+                const run = await this.storyRequest('setting-runs', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        author_instruction: this.storyWorkflow.settingInstruction,
+                        run: true
+                    })
+                });
+                this.storyWorkflow.settingRun = run;
+                this.storyWorkflow.settingCandidates = run.candidates || [];
+                if (run.status !== 'succeeded') {
+                    this.storyWorkflow.error = run.error?.message || this.storyLabel('setting_generate_error');
+                }
+                await this.loadStoryState();
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('setting_generate_error');
+            } finally {
+                this.storyWorkflow.busy = false;
+            }
+        },
+
+        async applyStorySettingCandidate(candidate) {
+            if (!candidate || candidate.status !== 'staged' || this.storyWorkflow.busy) return;
+            this.storyWorkflow.busy = true;
+            this.storyWorkflow.error = '';
+            try {
+                const result = await this.storyRequest(`setting-candidates/${encodeURIComponent(candidate.id)}/apply`, {
+                    method: 'POST',
+                    body: JSON.stringify({ author: 'author', author_message: this.storyLabel('setting_confirm_message') })
+                });
+                this.storyWorkflow.settingCandidates = this.storyWorkflow.settingCandidates.map(item => item.id === candidate.id ? result.candidate : item);
+                await this.loadStoryState();
+                this.toast(this.storyLabel('setting_candidate_applied'), { type: 'success' });
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('setting_apply_error');
+            } finally {
+                this.storyWorkflow.busy = false;
+            }
+        },
+
+        async rejectStorySettingCandidate(candidate) {
+            if (!candidate || candidate.status !== 'staged' || this.storyWorkflow.busy) return;
+            this.storyWorkflow.busy = true;
+            this.storyWorkflow.error = '';
+            try {
+                const result = await this.storyRequest(`setting-candidates/${encodeURIComponent(candidate.id)}/reject`, {
+                    method: 'POST', body: JSON.stringify({})
+                });
+                this.storyWorkflow.settingCandidates = this.storyWorkflow.settingCandidates.map(item => item.id === candidate.id ? result : item);
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('setting_apply_error');
+            } finally {
+                this.storyWorkflow.busy = false;
+            }
+        },
+
+
+        async openStoryDelivery() {
+            if (!this.storyProjectReady()) {
+                this.openStoryProjectCreator();
+                return;
+            }
+            this.storyWorkspaceView = 'delivery';
+            this.storyWorkspaceOpen = true;
+            this.storyEditorContextOpen = false;
+            this.storyContextOpen = true;
+            this.storyTaskDockOpen = false;
+            this.storyTaskDockMode = 'summary';
+            this.storyWorkflow.deliveryTitle = this.storyProject.name || '';
+            await Promise.all([this.previewStoryDelivery(), this.loadStoryDeliveries()]);
+        },
+
+        async loadStoryDeliveries() {
+            try {
+                const result = await this.storyRequest('deliveries?limit=20');
+                this.storyWorkflow.deliveries = result?.deliveries || [];
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('delivery_preview_error');
+            }
+        },
+
+        async previewStoryDelivery() {
+            try {
+                this.storyWorkflow.deliveryPreview = await this.storyRequest(`deliveries/preview?format=${encodeURIComponent(this.storyWorkflow.deliveryFormat)}`);
+                this.storyWorkflow.error = '';
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('delivery_preview_error');
+            }
+        },
+
+        async createStoryDelivery() {
+            const preview = this.storyWorkflow.deliveryPreview;
+            if (!preview || preview.status !== 'ready' || this.storyWorkflow.busy) return;
+            this.storyWorkflow.busy = true;
+            try {
+                const artifact = await this.storyRequest('deliveries', {
+                    method: 'POST',
+                    body: JSON.stringify({ format: this.storyWorkflow.deliveryFormat, title: this.storyWorkflow.deliveryTitle })
+                });
+                this.storyWorkflow.deliveries = [artifact, ...(this.storyWorkflow.deliveries || [])];
+                this.toast(this.storyLabel('delivery_created'), { type: 'success' });
+            } catch (error) {
+                this.storyWorkflow.error = error.message || this.storyLabel('delivery_create_error');
+            } finally {
+                this.storyWorkflow.busy = false;
+            }
         },
 
         closeStoryWorkspace() {
@@ -2283,6 +3076,7 @@ function noteApp() {
             this.storyToolView = view;
             this.storyWorkspaceView = 'tools';
             this.storyWorkspaceOpen = true;
+            this.storyEditorContextOpen = false;
             this.storyContextOpen = true;
             await this.loadStoryToolView(view);
         },
@@ -3016,13 +3810,56 @@ function noteApp() {
             if (!chapter?.id || !chapter.note_path) return;
             this.storyCurrentChapterId = chapter.id;
             this.storySemanticFoundReferences = [];
+            this.storyEditorContextOpen = false;
+            this.storyTaskDockOpen = false;
+            this.storyTaskDockMode = 'summary';
             this.closeStoryWorkspace();
             await this.loadNote(chapter.note_path);
             this.refreshStorySemantics();
         },
 
+        async promoteCurrentDraftToChapter() {
+            if (!this.currentNote || !this.storyProjectReady() || this.storyCurrentChapter()) return false;
+            const title = String(this.currentNote).split('/').pop().replace(/\.md$/i, '') || this.t('story.new_chapter');
+            try {
+                await this.saveNote({ syncStoryRules: false });
+                const chapter = await this.storyRequest('drafts/promote', {
+                    method: 'POST',
+                    body: JSON.stringify({ note_path: this.currentNote, title, content: this.noteContent, status: 'drafting' })
+                });
+                this.storyChapters = [...this.storyChapters.filter(item => item.id !== chapter.id), chapter]
+                    .sort((a, b) => String(a.updated_at || '').localeCompare(String(b.updated_at || '')) || a.id.localeCompare(b.id));
+                this.storyCurrentChapterId = chapter.id;
+                this.storySemanticAnalysis = null;
+                this.storySemanticError = '';
+                await this.loadStoryState();
+                this.toast(this.storyLabel('draft_promoted'), { type: 'success' });
+                return true;
+            } catch (error) {
+                this.storyError = error.message || this.storyLabel('error_promote_draft');
+                this.toast(this.storyError, { type: 'error' });
+                return false;
+            }
+        },
+
         storyCurrentChapter() {
             return this.storyChapters.find(chapter => chapter.id === this.storyCurrentChapterId) || null;
+        },
+
+        syncStoryChapterToCurrentNote(notePath = this.currentNote) {
+            const chapter = this.storyChapters.find(item => item.note_path === notePath) || null;
+            const nextId = chapter?.id || '';
+            if (nextId === this.storyCurrentChapterId) return chapter;
+            this.storyCurrentChapterId = nextId;
+            this.storyEditorContextOpen = false;
+            this.storyWorkflow.cardSet = null;
+            this.storyWorkflow.cards = [];
+            this.storyWorkflow.run = null;
+            this.storyWorkflow.candidate = null;
+            this.storyWorkflow.error = '';
+            this.storyTaskDockOpen = false;
+            this.storyTaskDockMode = 'summary';
+            return chapter;
         },
 
         async syncCurrentStoryChapter() {
@@ -3067,6 +3904,22 @@ function noteApp() {
         storySemanticEntity(reference) {
             const entityId = reference?.entityId || reference?.entity_id;
             return this.storyEntities.find(entity => entity.id === entityId) || null;
+        },
+
+        storyContextEntityIds() {
+            return new Set(this.storySemanticReferences()
+                .map(reference => reference?.entityId || reference?.entity_id)
+                .filter(Boolean));
+        },
+
+        storyContextEntities() {
+            const ids = this.storyContextEntityIds();
+            return this.storyEntities.filter(entity => ids.has(entity.id));
+        },
+
+        storyContextRelationships() {
+            const ids = this.storyContextEntityIds();
+            return this.storyRelationships.filter(relationship => ids.has(relationship.source_entity_id) || ids.has(relationship.target_entity_id));
         },
 
         storySemanticHover(reference) {
@@ -7459,6 +8312,7 @@ function noteApp() {
                 this.currentNote = notePath;
                 this.storyRuleSyncPending = false;
                 this.storyRuleCompositionActive = false;
+                this.syncStoryChapterToCurrentNote(notePath);
                 this._lastRenderedContent = ''; // Clear render cache for new note
                 this._lastRenderedNote = '';
                 this._cachedRenderedHTML = '';
@@ -8785,11 +9639,14 @@ function noteApp() {
                     setTimeout(() => {
                         this.lastSaved = false;
                     }, CONFIG.SAVE_INDICATOR_DURATION);
+                    return true;
                 } else {
                     ErrorHandler.handle('save note', new Error('Server returned error'));
+                    return false;
                 }
             } catch (error) {
                 ErrorHandler.handle('save note', error);
+                return false;
             } finally {
                 this.isSaving = false;
             }
@@ -8939,19 +9796,64 @@ function noteApp() {
             await this.applyFilters();
         },
         
-        // Trigger MathJax typesetting after DOM update
+        loadExternalScript(src, key) {
+            const cache = window.__storyideScriptPromises || (window.__storyideScriptPromises = {});
+            if (cache[key]) return cache[key];
+            cache[key] = new Promise((resolve, reject) => {
+                const existing = document.querySelector(`script[data-storyide-script="${key}"]`);
+                if (existing) {
+                    existing.addEventListener('load', () => resolve(true), { once: true });
+                    existing.addEventListener('error', () => reject(new Error(`${key} failed to load`)), { once: true });
+                    return;
+                }
+                const script = document.createElement('script');
+                script.src = src;
+                script.async = true;
+                script.dataset.storyideScript = key;
+                script.onload = () => resolve(true);
+                script.onerror = () => reject(new Error(`${key} failed to load`));
+                document.head.appendChild(script);
+            });
+            return cache[key];
+        },
+
+        ensureMathJax() {
+            if (window.MathJax?.typesetPromise) return Promise.resolve(window.MathJax);
+            window.MathJax = window.MathJax || {
+                tex: {
+                    inlineMath: [['\\(', '\\)'], ['$', '$']],
+                    displayMath: [['\\[', '\\]'], ['$$', '$$']],
+                    processEscapes: true,
+                    processEnvironments: true
+                },
+                options: { skipHtmlTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'] }
+            };
+            return this.loadExternalScript('/static/vendor/mathjax/tex-mml-chtml.js', 'mathjax')
+                .then(() => window.MathJax);
+        },
+
+        ensureVisNetwork() {
+            if (window.vis?.Network) return Promise.resolve(window.vis);
+            return this.loadExternalScript('/static/vendor/vis-network/vis-network.min.js', 'vis-network')
+                .then(() => window.vis);
+        },
+
+        // Trigger MathJax typesetting after DOM update. The renderer is loaded
+        // only for notes that actually contain math, so the editor's first
+        // paint does not pay for TeX support.
         typesetMath() {
-            if (typeof MathJax !== 'undefined' && MathJax.typesetPromise) {
-                // Use a small delay to ensure DOM is updated
+            if (!/\\\(|\\\[|\$\$|\$[^$\n]+\$/.test(this.noteContent || '')) return;
+            this.ensureMathJax().then((mathJax) => {
+                if (!mathJax?.typesetPromise) return;
                 setTimeout(() => {
                     const previewContent = document.querySelector('.markdown-preview');
                     if (previewContent) {
-                        MathJax.typesetPromise([previewContent]).catch((err) => {
+                        mathJax.typesetPromise([previewContent]).catch((err) => {
                             console.error('MathJax typesetting failed:', err);
                         });
                     }
                 }, 10);
-            }
+            }).catch((error) => console.error('MathJax failed to load:', error));
         },
         
         /**
@@ -10476,33 +11378,37 @@ function noteApp() {
         
         // Check if stats plugin is enabled
         async checkStatsPlugin() {
-            try {
-                const response = await fetch('/api/plugins');
-                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
-                const data = await response.json();
-                this.backendPlugins = data.plugins || [];
-                this.backendPluginsError = '';
-                const statsPlugin = this.backendPlugins.find(p => p.id === 'note_stats');
-                this.statsPluginEnabled = statsPlugin && statsPlugin.enabled;
-                
-                // Calculate stats for current note if enabled
-                if (this.statsPluginEnabled && this.noteContent) {
-                    this.calculateStats();
+            if (this._statsPluginPromise) return this._statsPluginPromise;
+            this._statsPluginPromise = (async () => {
+                try {
+                    const response = await fetch('/api/plugins');
+                    if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+                    const data = await response.json();
+                    this.backendPlugins = data.plugins || [];
+                    this.backendPluginsError = '';
+                    const statsPlugin = this.backendPlugins.find(p => p.id === 'note_stats');
+                    this.statsPluginEnabled = statsPlugin && statsPlugin.enabled;
+
+                    // Calculate stats for current note if enabled
+                    if (this.statsPluginEnabled && this.noteContent) {
+                        this.calculateStats();
+                    }
+                    if (this.backendConfig && !this.backendConfigError) {
+                        this.settingsBackendState = 'ready';
+                        this.settingsBackendError = '';
+                    }
+                    return true;
+                } catch (error) {
+                    console.error('Failed to check stats plugin:', error);
+                    this.backendPlugins = [];
+                    this.backendPluginsError = error.message || 'plugins unavailable';
+                    this.settingsBackendState = 'error';
+                    this.settingsBackendError = this.backendPluginsError;
+                    this.statsPluginEnabled = false;
+                    return false;
                 }
-                if (this.backendConfig && !this.backendConfigError) {
-                    this.settingsBackendState = 'ready';
-                    this.settingsBackendError = '';
-                }
-                return true;
-            } catch (error) {
-                console.error('Failed to check stats plugin:', error);
-                this.backendPlugins = [];
-                this.backendPluginsError = error.message || 'plugins unavailable';
-                this.settingsBackendState = 'error';
-                this.settingsBackendError = this.backendPluginsError;
-                this.statsPluginEnabled = false;
-                return false;
-            }
+            })();
+            return this._statsPluginPromise;
         },
         
         // Calculate note statistics (client-side)
@@ -11851,6 +12757,12 @@ function noteApp() {
         // Initialize the graph visualization
         async initGraph() {
             if (!this.requireProjectForDocumentAction()) return;
+            try {
+                await this.ensureVisNetwork();
+            } catch (error) {
+                this.graphError = error.message || this.t('graph.load_failed');
+                return;
+            }
             // Check if vis is loaded
             if (typeof vis === 'undefined') {
                 console.error('vis-network library not loaded');

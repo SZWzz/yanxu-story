@@ -611,6 +611,12 @@ class StoryStateStore:
             "story_job_idempotency",
             "story_audits",
             "story_jobs",
+            "narrative_runs",
+            "draft_candidates",
+            "setting_candidates",
+            "story_cards",
+            "card_sets",
+            "delivery_artifacts",
             "facts",
             "relationships",
             "threads",
@@ -2519,6 +2525,12 @@ class StoryStateStore:
 
     def _story_snapshot(self) -> dict[str, Any]:
         chapters = self.list_chapters()
+        # Narrative tables are additive and initialized lazily so existing
+        # vaults remain readable.  Once present, they are part of every Story
+        # Commit just like chapters, jobs, and review findings.
+        from .story_narrative import NarrativeStore
+
+        narrative = NarrativeStore(self).snapshot()
         return {
             "project": self.get_project(),
             "entities": self.list_entities(status=None),
@@ -2538,6 +2550,7 @@ class StoryStateStore:
             "proposal_meta": self._workflow_snapshot_rows("story_proposal_meta"),
             "jobs": self._workflow_snapshot_rows("story_jobs"),
             "job_events": self._workflow_snapshot_rows("story_job_events"),
+            "narrative": narrative,
         }
 
     def create_commit(self, *, message: str, author: str = "author") -> dict[str, Any]:
@@ -2673,6 +2686,30 @@ class StoryStateStore:
             "job_events": self._diff_collection(
                 base_snapshot.get("job_events", []), target_snapshot.get("job_events", [])
             ),
+            "card_sets": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("card_sets", []),
+                (target_snapshot.get("narrative") or {}).get("card_sets", []),
+            ),
+            "story_cards": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("story_cards", []),
+                (target_snapshot.get("narrative") or {}).get("story_cards", []),
+            ),
+            "narrative_runs": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("narrative_runs", []),
+                (target_snapshot.get("narrative") or {}).get("narrative_runs", []),
+            ),
+            "draft_candidates": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("draft_candidates", []),
+                (target_snapshot.get("narrative") or {}).get("draft_candidates", []),
+            ),
+            "setting_candidates": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("setting_candidates", []),
+                (target_snapshot.get("narrative") or {}).get("setting_candidates", []),
+            ),
+            "delivery_artifacts": self._diff_collection(
+                (base_snapshot.get("narrative") or {}).get("delivery_artifacts", []),
+                (target_snapshot.get("narrative") or {}).get("delivery_artifacts", []),
+            ),
         }
 
     def list_commits(self, *, limit: int = 50) -> list[dict[str, Any]]:
@@ -2700,6 +2737,9 @@ class StoryStateStore:
         if project.get("id") != self.project_id:
             raise StoryStateError("commit belongs to another project")
 
+        from .story_narrative import NarrativeStore
+
+        narrative = NarrativeStore(self)
         checkpoint = self.create_commit(message=f"Checkpoint before restoring {commit_id}")
         try:
             with self._connect() as connection:
@@ -2939,6 +2979,7 @@ class StoryStateStore:
                     revision_ids=revision_ids,
                     proposal_ids=proposal_ids,
                 )
+                narrative.restore_snapshot(connection, snapshot.get("narrative"))
         except (KeyError, sqlite3.IntegrityError) as exc:
             raise StoryStateError("commit restore failed; current state was not published") from exc
 

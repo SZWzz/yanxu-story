@@ -89,8 +89,8 @@ def test_032_raster_assets_and_build_cache_are_complete():
     sw = (ROOT / "frontend" / "sw.js").read_text(encoding="utf-8")
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-light"' in index
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-reversed"' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=18' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=18' in sw
+    assert '/static/app.js?v=__APP_VERSION__&ui=21' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=21' in sw
     assert "/static/icon-192.png" in sw
     assert "/static/icon-512.png" in sw
 

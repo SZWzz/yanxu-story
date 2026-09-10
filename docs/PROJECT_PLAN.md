@@ -8,7 +8,9 @@
 
 ## 当前实施状态
 
-当前版本标记为 `0.3.2`，本地重建已完成 0.2.2 → 0.3.0 的核心垂直切片并完成 0.3.1 基座/设置改造和 0.3.2 品牌系统收口；平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。当前重建执行分支为 `rebuild/0.2.1`，远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。已完成第一条基座垂直切片：
+当前版本标记为 `0.3.2`，本地重建已完成 M0-M6 的 Web 核心闭环，并完成 0.3.1 基座/设置改造和 0.3.2 品牌系统收口；M7 及之后的 Tauri、协作、多 Agent、云端能力冻结，平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。历史执行分支记录为 `rebuild/0.2.1`，当前实施以工作区实际分支和本文件的退出条件为准。远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。最终实施以 [`最终实施计划`](superpowers/plans/2026-09-10-storyide-final-stabilization-plan.md) 和 [`最终产品与技术 Spec`](superpowers/specs/2026-09-10-storyide-final-product-spec.md) 为准。已完成第一条基座垂直切片：
+
+2026-09-10 起，本轮最终实施以 [`最终实施计划`](superpowers/plans/2026-09-10-storyide-final-stabilization-plan.md) 和 [`最终产品与技术 Spec`](superpowers/specs/2026-09-10-storyide-final-product-spec.md) 为执行基线。它们将 M5/M6 定义为当前已承诺范围，将 M7 及之后的桌面、协作、多 Agent 和云端能力冻结。
 
 - 现有底座的运行时、前端壳、主题、PWA 和本地 vendor 资源已复制并可启动。
 - Story state 已落在 `<notes_dir>/.storyide/story.sqlite3`，按 `project_id` 隔离实体、关系和提案。
@@ -387,11 +389,12 @@ Story Commit 记录正文、契约、正典和相关提案的完整状态。恢�
 
 退出条件：搜索、跳转、图谱和诊断都携带项目与版本指纹；未配置向量模型时核心功能完整可用。
 
-### M5：AI 叙事导演
+### M5：AI 叙事导演（已完成）
 
 目标：完成作者可控的生成闭环，而不是做自动连写系统。
 
 - 五类首批卡牌：事件、冲突、揭示、代价、意象。
+- AI 设定候选：人物、世界、关系和事实进入 staged candidate，作者确认后才写入 Story 状态。
 - 分层上下文：全书地图、情节线/伏笔账本、章节记忆、实体状态和原文证据。
 - 方向、大纲、正文、审计任务的类型化输入输出。
 - durable jobs、事件回放、取消、重试和 unknown outcome。
@@ -399,7 +402,7 @@ Story Commit 记录正文、契约、正典和相关提案的完整状态。恢�
 
 退出条件：无模型时手写流程完整；Provider 失败、超时、取消、无效 JSON、断线和章节变化都能真实恢复；AI 不能越过作者确认。
 
-### M6：Web Beta 与发布基础
+### M6：Web Beta 与发布基础（Web 核心已完成）
 
 目标：让作者可以长时间使用和恢复项目。
 
@@ -407,9 +410,11 @@ Story Commit 记录正文、契约、正典和相关提案的完整状态。恢�
 - Docker 镜像、持久卷、健康检查和宿主端口 smoke。
 - 性能基线：冷启动、保存、切换文档、搜索、备份。
 - 三章原创中文写作循环和故障矩阵。
+- Markdown/HTML 小说交付、全书预检、章节顺序和 delivery manifest。
 - 用户指南、迁移说明、备份说明和发布清单。
 
-退出条件：安装/启动/重启/恢复/导出流程可复现；没有把单元测试绿灯冒充真实运行时验收。
+退出条件：Web 运行时的启动/恢复/导出流程可复现；Docker daemon、真实 Provider 和
+Tauri 原生发布另按环境证据验收，没有把单元测试绿灯冒充真实运行时验收。
 
 ### M7：桌面与长期路线
 

@@ -23,10 +23,11 @@
     --accent-primary: #fe8019;
     --accent-hover: #d65d0e;
     --accent-light: rgba(254, 128, 25, 0.15);
+    --on-accent: #111827;
     
     /* Status colors */
     --success: #b8bb26; /* Green */
-    --error: #fb4934;   /* Red */
+    --error: #ff6653;   /* Accessible red */
     --warning: #fabd2f; /* Yellow */
 
     /* Bold + italic — Gruvbox yellow + lighter peach (cohesive with orange heading) */

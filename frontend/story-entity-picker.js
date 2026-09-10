@@ -102,10 +102,22 @@
             if (status) params.set('status', status);
             params.set('limit', '50');
             this._select.disabled = true;
+            const requestUrl = `/api/story/entities?${params.toString()}`;
+            const requests = window.__storyideEntityRequests || (window.__storyideEntityRequests = {});
             try {
-                const response = await fetch(`/api/story/entities?${params.toString()}`);
-                if (!response.ok) throw new Error(`Entity search failed (${response.status})`);
-                const payload = await response.json();
+                let request = requests[requestUrl];
+                if (!request) {
+                    const responseRequest = fetch(requestUrl).then(async response => {
+                        if (!response.ok) throw new Error(`Entity search failed (${response.status})`);
+                        return response.json();
+                    });
+                    const trackedRequest = responseRequest.finally(() => {
+                        if (requests[requestUrl] === trackedRequest) delete requests[requestUrl];
+                    });
+                    request = trackedRequest;
+                    requests[requestUrl] = trackedRequest;
+                }
+                const payload = await request;
                 if (requestId !== this._requestId) return;
                 this.options = payload.options || [];
                 this._renderOptions(projectId);

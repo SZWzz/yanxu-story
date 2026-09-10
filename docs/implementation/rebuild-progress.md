@@ -6,6 +6,25 @@
 - 当前版本：`0.3.2`（项目基座、设置页、全局 AI/RAG 配置与 StoryIDE 品牌系统完成）
 - 当前基座：`backend.main:app`、`.storyide/story.sqlite3`、`frontend/index.html` + `app.js`
 
+> 状态更新（2026-09-10）：M5/M6 已完成本轮承诺的 Web 核心闭环；M7 及之后的 Tauri、协作、多 Agent、云端能力继续冻结。真实 Provider、Docker daemon 和 Tauri 原生发布仍按环境证据单独记录，不将未验证平台能力伪装成已交付。
+
+## 2026-09-10 最终实施收口
+
+- M5 AI 叙事导演已落地：`card_sets`、`story_cards`、`narrative_runs`、`draft_candidates` 和 `setting_candidates` 提供项目隔离、确定性 seed、AI 人物/世界/关系候选、锁定/替换/选择、方向→大纲→草稿→审阅的前序结果传递、revision stale、durable job 绑定和作者应用闸门；应用草稿会通过 `ChapterDocumentAdapter` 生成新的章节 revision，设定候选确认后生成 Story Commit。
+- M6 小说交付已落地：`delivery_artifacts` 支持 Markdown/HTML，交付前检查章节完成状态、正文可读性、待处理 proposal、阻断 finding 和 stale result；产物写入项目受控 `.storyide/deliveries/<project_id>/`，并带章节顺序、revision 和 manifest。
+- Story Commit/restore 与 ZIP backup 已覆盖新增叙事表；删除项目会清理新增状态。新导演 API 返回稳定 `detail.code/message`，stale 状态使用 409，旧 `/api/story/jobs/*` 保持兼容。
+- 当前工作区新增一级“AI 导演”和“小说交付”入口；AI 结果仍显示为候选，作者必须明确应用；移动端上下文 drawer 改为全屏 scrim，编辑器、主工具栏图标按钮补充可访问名称。
+
+### 最终收口验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Narrative director focused | `python -m pytest -q tests/test_narrative_director.py tests/test_story_api.py` | **22 passed**；设定候选、卡片、步骤链路、stale、项目隔离、草稿新 revision、invalid output、commit restore、交付预检/下载和稳定错误码通过 |
+| Python full | `python -m pytest -q` | **103 passed**；仅保留既有 httpx deprecation warnings |
+| Frontend type/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 通过；单测 **3 passed** |
+| Frontend browser | `npm --prefix frontend run test:browser` | **18 passed**；新增 AI 设定离线边界、AI 导演卡片选择和小说交付下载/历史回归 |
+| Config/diff | `docker compose config --quiet`; `git diff --check` | 通过 |
+
 ## 版本完成情况
 
 ### 0.2.1 品牌与中文化：完成
@@ -213,8 +232,164 @@
 - 浏览器 Chromium 已通过 Playwright 安装到本机缓存；它不进入仓库。CI 需执行 `npx playwright install --with-deps chromium` 或使用预装浏览器镜像。
 - 未调用真实外部 Provider；fake/offline/OpenAI-compatible adapter 的协议和失败状态已验证，真实网络、密钥和模型行为留给部署环境验证。
 
+## 0.4.1 Agent-first 全面收口：完成
+
+- 已按全面审计结论写入权威 Spec 与实施计划：[`2026-09-10-storyide-agent-first-hardening-spec.md`](../superpowers/specs/2026-09-10-storyide-agent-first-hardening-spec.md) 与 [`2026-09-10-storyide-agent-first-hardening-plan.md`](../superpowers/plans/2026-09-10-storyide-agent-first-hardening-plan.md)。
+- Agent 会话现在把同一项目内最近最多 12 条消息和上一工具结果带入 `ask_agent`，工具清单补齐选卡、锁卡、替换卡、任务状态、草稿应用和草稿转章节；所有写入工具保持 `author_confirmation_required` 协议。
+- Agent 结果不再只显示计数：检索结果支持来源片段和打开文档，交付预检显示阻断项，任务显示 queued/running/succeeded/failed/stale/canceled，抽卡结果直接支持选择/锁定/替换/下一步生成，草稿转章节和应用草稿均在 Agent 内展示明确确认动作。
+- 会话顶部增加切换、新建和归档；归档只影响当前项目的 active 列表，API 仍按 `project_id` 校验，跨项目更新返回 404。
+- 旧 Director 表单已从 Task Dock 隐藏；编辑器抽卡、AI 导演和历史入口统一转到全局 Agent，Task Dock 保留摘要和状态。Agent 抽屉补齐 dialog/ARIA、键盘 Escape、打开聚焦和关闭焦点恢复，文档标题补齐可读标签，增加 `<main>` landmark。
+- 默认浅色主题 accent 改为满足普通文本 AA 的深蓝，错误/成功/警告色同步加深；关键按钮补齐可见 focus ring 和触控尺寸，二维码在 URL 生成前不挂载空 `src`。
+- MathJax 与 vis-network 改为按需加载，插件状态请求增加 in-flight 缓存，前端资源缓存版本更新为 `ui=20`。
+
+### 0.4.1 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Agent hardening RED → GREEN | `python -m pytest -q tests/test_agent.py` | **6 passed**，含历史上下文、工具闭环、草稿确认和会话归档；新增归档测试先以 405 RED，再实现后 GREEN |
+| Python full | `python -m pytest -q` | **113 passed**，50 个既有 httpx deprecation warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 全部通过；单测 **3 passed** |
+| Story UI focused | `python -m pytest -q tests/test_agent.py tests/test_story_ui.py` | **20 passed** |
+| Browser clean data | `npm --prefix frontend run test:browser` | **20 passed**，含 Agent 焦点/主题可读性门禁 |
+| Browser live user instance | `STORYIDE_BROWSER_URL=http://127.0.0.1:4174 npm --prefix frontend run test:browser -- --grep "Agent|编辑器直接抽取本章卡片"` | **3 passed** |
+| Compose | `docker compose config --quiet` | 通过 |
+| Locale/diff | `python -m json.tool locales/zh-CN.json`; `python -m json.tool locales/en-US.json`; `git diff --check` | 通过 |
+
+### 环境边界
+
+- `cargo fmt --check` 仍未执行：当前仓库没有 `frontend/src-tauri`，命令返回 `zsh:cd:1: no such file or directory: frontend/src-tauri`。
+- 未调用真实外部 Provider；Agent 继续保留 provider unavailable、失败、stale、canceled 和未知状态，真实模型与密钥需在部署环境验证。
+
 ## 已知限制与下一入口
 
 - 0.3.0 不做三方语义合并、多 Agent、云同步、第二后端或自动接受 proposal。
 - 结构化 Story commit restore 不伪造 Markdown 正文；完整正文与状态恢复由 ZIP backup 链提供，章节正文修改仍通过新 revision 保留历史。
 - 下一步若继续产品化，应在拥有 Tauri 工程和运行中的 Docker daemon 后分别补平台证据，再扩展可选向量/Reranker 与真实 Provider 端到端测试。
+
+## 0.3.4 编辑器中心化故事工作区：完成 Web UI 垂直切片
+
+- 当前章节成为编辑器内的唯一故事工作锚点；绑定章节时，编辑器标题区直接显示章节状态、卡片状态、上下文入口和“抽取卡片”动作。
+- 抽卡动作会先识别编辑器脏状态，必要时先保存 Markdown 和章节 revision；保存失败时不会启动生成，也不会伪造卡片成功。
+- 原全屏 AI 导演视图已移入现有 Story Task Dock；卡片集、选择/锁定/替换、方向、大纲、草稿候选和作者应用都在正文下方连续完成，保留同一套 narrative run 与作者确认边界。
+- Task Dock 增加摘要/导演模式，收起后保留当前章节和下一步状态；打开导演时不离开当前正文，不新增第二编辑器或第二 SPA。
+- 右侧上下文栏增加当前章节上下文摘要，并按章节语义引用显示关联人物、世界和关系；项目管理保持兼容可访问，全局设定与工作流工具降为可展开的辅助区，避免默认与章节写作竞争。
+- 项目概览改为故事地图入口，增加“继续写作”深链，能回到当前章节或直接打开本章导演；交付仍保持独立最终预检流程。
+- 文档切换时按 `note_path` 重新绑定章节并清理旧卡组、运行和候选，避免普通笔记沿用上一章的 AI 状态。
+
+### 0.3.4 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | `python -m pytest -q tests/test_story_ui.py::test_037_editor_is_the_anchor_for_chapter_cards_and_director_dock` | 先失败于缺少编辑器抽卡入口，实施后通过 |
+| Story UI focused | `python -m pytest -q tests/test_story_ui.py` | **10 passed** |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend build | `npm --prefix frontend run build` | 通过 |
+| Locale/compile/diff | `python -m json.tool locales/zh-CN.json`; `python -m json.tool locales/en-US.json`; `git diff --check` | 通过 |
+| Browser | `npm --prefix frontend run test:browser` | **18 passed**，包含编辑器直接抽卡、Story Dock 选择、当前章节上下文和故事地图继续写作流程 |
+
+### 环境边界
+
+- 曾有一次浏览器回归因重复运行遗留的 `.playwright-data` 测试项目导致删除项目断言污染；该目录已移动到 `/tmp/StoryIDE-playwright-data-recovery-20260910-01` 至 `/tmp/StoryIDE-playwright-data-recovery-20260910-05` 备份，并在干净目录下重新验证通过。
+- `RTK.md`：`AGENTS.md` 引用的仓库根目录文件当前不存在，本阶段未自行补造该说明文件。
+
+## 0.3.5 编辑器内故事上下文融合：完成
+
+- 评审结论为分层融合：本章上下文进入编辑器，全局设定、项目管理、工作流和交付继续留在故事地图/全局 fallback，不把完整管理表单复制到正文区域。
+- 章节动作条的“本章上下文”现在打开编辑器内联抽屉，显示章节状态、revision、卡片集、待审阅草稿、语义引用/诊断、关联人物/世界和本章关系，并可直接打开导演或故事地图。
+- 当前章节打开时隐藏拖动悬浮球、全局上下文 rail 和 backdrop，避免同一章节出现两套入口；首页、普通文档和项目管理流程继续保留全局 fallback。
+- 新增 `storyEditorContextOpen` 与 `storyEditorHasChapter()`，与已有 `storyContextOpen` 解耦；章节/项目切换、故事地图、导演、交付和工具入口会关闭编辑器局部上下文，保持状态边界清晰。
+- 桌面和移动端均使用普通文档流内联区域，不遮挡正文、不使用模态框；移动端回归覆盖 390px 视口无横向溢出，保留键盘 Escape、ARIA 展开状态和 reduced-motion 策略。
+- 方案与验收标准见 [`2026-09-10-story-editor-context-integration-spec.md`](../superpowers/specs/2026-09-10-story-editor-context-integration-spec.md)，实施步骤见 [`2026-09-10-story-editor-context-integration-plan.md`](../superpowers/plans/2026-09-10-story-editor-context-integration-plan.md)。
+
+### 0.3.5 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | `python -m pytest -q tests/test_story_ui.py::test_038_story_context_is_inline_to_the_chapter_editor_with_global_fallback` | 先失败于缺少内联抽屉，实施后通过 |
+| Story UI focused | `python -m pytest -q tests/test_story_ui.py` | **11 passed** |
+| Python full | `python -m pytest -q` | **104 passed**；44 个既有 httpx deprecation warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 全部通过；单测 **3 passed** |
+| Browser focused | `npm --prefix frontend run test:browser -- --grep "章节编辑器内联故事上下文"` | **1 passed**；含移动端无横向溢出断言 |
+| Browser full | `npm --prefix frontend run test:browser` | **18 passed**，干净 Playwright 数据 |
+| Locale/diff | `python -m json.tool locales/zh-CN.json`; `python -m json.tool locales/en-US.json`; `git diff --check` | 通过 |
+
+## 0.4.0 Agent-first 核心纵切：完成
+
+- 已将 Agent 定义为唯一 AI 产品入口：右侧中部固定入口在编辑器、人物页和项目概览复用同一会话模型；编辑器按钮只负责预填意图，不再创建第二套 AI 对话。
+- 新增项目隔离的 `agent_sessions`、`agent_messages`、`agent_tool_calls` 存储与 API；会话、消息、上下文快照和工具结果均携带 `project_id`，删除项目时一并清理。
+- 已接入 `get_current_context`、`search_project`、`draw_cards`、`check_delivery`，并把方向/大纲/草稿/连续性检查接到既有 durable narrative job；Provider 不可用、任务失败和未知状态保持显式，不伪造成功。
+- 抽卡结果直接进入 Agent 消息流，保留卡片选择、下一步生成方向和现有 Story Dock 的作者确认边界；卡片与生成结果继续受章节 revision/stale 规则保护。
+- 旧故事上下文悬浮球已关闭重复展示，改由 Agent 的“查看故事上下文”进入兼容 rail；编辑器保留紧凑的本章上下文和草稿转章节入口，普通文档可由作者确认转为章节并创建首个 revision。
+- 权威方案见 [`2026-09-10-storyide-agent-first-spec.md`](../superpowers/specs/2026-09-10-storyide-agent-first-spec.md)，实施步骤见 [`2026-09-10-storyide-agent-first-plan.md`](../superpowers/plans/2026-09-10-storyide-agent-first-plan.md)。
+
+### 0.4.0 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Agent RED → GREEN | `python -m pytest -q tests/test_agent.py` | 新增会话隔离、上下文/交付、抽卡/生成/草稿转章节回归，**3 passed** |
+| Story UI focused | `python -m pytest -q tests/test_agent.py tests/test_story_ui.py` | **16 passed** |
+| Python full | `python -m pytest -q` | **109 passed**；47 个既有 httpx deprecation warnings |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend build | `npm --prefix frontend run build` | 通过 |
+| Browser | `STORYIDE_BROWSER_URL=http://127.0.0.1:8765 npm --prefix frontend run test:browser` | **19 passed**，包含 Agent 抽卡、编辑器上下文、移动端无横向溢出 |
+| Compose config | `docker compose config --quiet` | 通过 |
+| Locale/diff | `python -m json.tool locales/zh-CN.json`; `python -m json.tool locales/en-US.json`; `git diff --check` | 通过 |
+
+### 环境边界
+
+- 当前用户浏览器已有的 `127.0.0.1:4174` 进程保持未重启；新代码已在独立 `127.0.0.1:8765` 实例完成浏览器验证。若 4174 仍使用未 reload 的旧进程，需要重启该进程后才能调用新增 Agent 后端路由。
+- 本轮未调用真实外部 Provider；需要模型的 Agent 工具继续遵守显式 Provider 状态和作者确认边界。
+
+## 0.4.2 Agent 核心收口与全面审计：完成
+
+- 已将“开始本章创作”收口为 Agent 的可审阅工作流：`plan_workflow` 会复用或生成卡片集，并返回阶段、下一步动作、工具轨迹、章节和 workflow id；卡片选择后继续进入方向、大纲、草稿、连续性检查，所有写入仍需作者确认。
+- Agent 任务结果不再只显示排队文案：方向、大纲、草稿和连续性检查会在消息流中展示输出、候选正文和审阅发现；任务明确显示 queued/running/succeeded/failed/canceled/stale/unknown，并提供取消和带幂等键重试。
+- 上下文来源统一采用 `path` / `source_id` 定位协议。Agent 检索结果和当前上下文来源可以直接回到 Markdown 正文、章节或设定实体，不再依赖失效的 `note_path` 字段。
+- 删除 Task Dock 中隐藏的旧 Director 表单和 Director 切换入口；概览、编辑器和 Task Dock 均回到唯一的全局 Agent 表面，编辑器仍保留抽卡和本章上下文的快捷入口。
+- Agent 对话框补齐焦点循环、背景 inert 隔离、关闭后的焦点恢复和动态消息标识，移除 x-for 中重复 DOM id；关键 Agent、Task Dock、编辑器动作统一到 44px 最小触控高度。
+- 修正所有主题的 accent/status 文本对比度，并引入 `on-accent`，保证强调色按钮在浅色、深色和高对比主题中可读；实体选择器增加共享 in-flight 请求去重，减少初始化重复请求。
+- 前端资源查询串升级为 `ui=21`，让已安装 PWA/service worker 在本轮 UI 收口后主动拉取新 Agent 代码。
+- Spec 与计划：[`2026-09-10-storyide-agent-core-closure-spec.md`](../superpowers/specs/2026-09-10-storyide-agent-core-closure-spec.md)、[`2026-09-10-storyide-agent-core-closure-plan.md`](../superpowers/plans/2026-09-10-storyide-agent-core-closure-plan.md)。
+
+### 0.4.2 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Agent workflow RED → GREEN | `python -m pytest -q tests/test_agent.py tests/test_story_ui.py` | **23 passed**；新增工作流、取消/重试、唯一 Agent 表面、结果展示和来源定位契约 |
+| Python full | `python -m pytest -q` | **116 passed**，52 个既有 httpx deprecation warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 全部通过；单测 **3 passed** |
+| Browser clean data | `npm --prefix frontend run test:browser` | **20 passed**，含 Agent 来源回正文、焦点循环、背景 inert 和重复 id 门禁 |
+| Browser live user instance | `STORYIDE_BROWSER_URL=http://127.0.0.1:4174 npm --prefix frontend run test:browser -- --grep "StoryIDE brand assets|Agent 抽屉具备焦点恢复|编辑器直接抽取本章卡片"` | **3 passed**；4174 已重启并运行当前代码 |
+| Theme contrast | 全部 `themes/*.css` 的 accent/status 对 primary/secondary background 与 `on-accent` 计算 | 全部达到 **4.5:1** |
+| Compose/locale/diff | `docker compose config --quiet`; 两个 locale `json.tool`; `git diff --check` | 全部通过 |
+
+### 环境边界
+
+- `cargo fmt --check` 仍未执行：仓库当前没有 `frontend/src-tauri`，命令会返回 `no such file or directory`；本次收口范围为现有 Web runtime。
+- 未调用真实外部 Provider；真实模型结果仍需在配置 Provider 的环境中验证，离线/超时/无效输出不会被伪造成成功。
+
+## 0.4.3 Agent 工作流内部状态清理：完成
+
+- 针对全面验收发现的残留问题，先新增前端回归断言，确保旧 `storyDirector` 状态和死方法不再回到运行时代码。
+- 将设置候选、章节卡片摘要、Agent 任务和交付状态统一命名为 `storyWorkflow`，编辑器抽卡入口改为直接调用全局 Agent 的抽卡工具。
+- 删除旧 Director 的卡片集 CRUD、叙事步骤、草稿应用/拒绝和旧加载流程；避免隐藏的第二条 AI 工作流重新出现。
+- 编辑器入口仍保留作者可见的“抽取本章卡片”快捷动作，但动作只打开全局 Agent 并发送 `draw_cards` 意图，结果回到统一消息流。
+
+### 0.4.3 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | `python -m pytest -q tests/test_story_ui.py::test_043_legacy_director_state_and_dead_methods_are_removed` | 先验证失败（仍存在旧状态），清理后通过 |
+| Agent/UI focused | `python -m pytest -q tests/test_story_ui.py tests/test_agent.py` | **24 passed** |
+| Python full | `python -m pytest -q` | **117 passed**，52 个既有 httpx deprecation warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 全部通过；单测 **3 passed** |
+| Browser clean data | `npm --prefix frontend run test:browser` | **20 passed** |
+| Browser live user instance | `STORYIDE_BROWSER_URL=http://127.0.0.1:4174 npm --prefix frontend run test:browser -- --grep "Agent 抽屉具备焦点恢复|编辑器直接抽取本章卡片|小说交付在预检通过后生成可下载的有序文件"` | **3 passed** |
+| Compose/locale/diff | `docker compose config --quiet`; 两个 locale `json.tool`; `git diff --check` | 全部通过 |
+
+### 环境边界
+
+- `cargo fmt --check` 仍无法执行：`frontend/src-tauri` 在当前仓库不存在（`zsh:cd:1: no such file or directory: frontend/src-tauri`）；本次验收涉及的 Web runtime 已完成对应门禁。
+- 4174 当前实例健康检查返回 `{"status":"healthy","app":"StoryIDE","version":"0.3.2"}`。

@@ -22,6 +22,7 @@
   --accent-primary: #fa8d3e;
   --accent-hover: #ffce6b;
   --accent-light: rgba(250, 141, 62, 0.22);
+  --on-accent: #111827;
 
   /* Status — errorForeground, list.warning, list.highlight (teal) */
   --success: #4cbf99;

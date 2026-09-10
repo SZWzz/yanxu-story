@@ -36,7 +36,20 @@ def _safe_member(name: str) -> bool:
 
 def _counts(store: StoryStateStore) -> dict[str, int]:
     names = ("chapters", "chapter_revisions", "entities", "facts", "relationships", "threads", "proposals")
-    optional_names = ("story_audits", "story_findings", "story_waivers", "story_proposal_meta", "story_jobs", "story_job_events")
+    optional_names = (
+        "story_audits",
+        "story_findings",
+        "story_waivers",
+        "story_proposal_meta",
+        "story_jobs",
+        "story_job_events",
+        "card_sets",
+        "story_cards",
+        "narrative_runs",
+        "draft_candidates",
+        "setting_candidates",
+        "delivery_artifacts",
+    )
     with store._connect() as connection:
         counts = {
             name: int(
