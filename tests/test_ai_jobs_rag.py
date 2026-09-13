@@ -10,7 +10,7 @@ from backend.ai import (
 )
 from backend.story_jobs import DurableJobService, JobError
 from backend.story_job_worker import StoryJobWorker
-from backend.story_rag import lexical_search, retrieve_story_context
+from backend.story_rag import lexical_search, retrieve_story_context, update_rag_settings
 from backend.story_state import StoryStateStore
 
 
@@ -114,6 +114,7 @@ def test_cjk_lexical_rag_is_available_without_a_provider(tmp_path):
     )
     (notes / "chapters" / "other.md").write_text("没有相关内容。", encoding="utf-8")
     store = StoryStateStore(tmp_path, project_id="alpha")
+    update_rag_settings(store, retrieval_mode="lexical")
 
     results = lexical_search(notes, "潮汐表")
     assert results[0]["path"] == "chapters/opening.md"
@@ -123,6 +124,57 @@ def test_cjk_lexical_rag_is_available_without_a_provider(tmp_path):
     assert context["provider_status"] == "offline"
     assert context["project_id"] == "alpha"
     assert context["results"][0]["path"] == "chapters/opening.md"
+
+
+def test_hybrid_rag_fuses_local_dense_graph_and_backlinks_with_local_reranking(tmp_path):
+    notes = tmp_path / "notes"
+    (notes / "chapters").mkdir(parents=True)
+    (notes / "设定").mkdir(parents=True)
+    (notes / "chapters" / "opening.md").write_text(
+        "顾宁回到旧港。\n\n[[设定/灯塔.md]]",
+        encoding="utf-8",
+    )
+    (notes / "设定" / "灯塔.md").write_text(
+        "灯塔规则：潮汐改变时，灯火必须熄灭。",
+        encoding="utf-8",
+    )
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    entity = store.create_entity(kind="character", name="顾宁", summary="守灯人")
+    store.create_chapter(note_path="chapters/opening.md", title="开场", pov_entity_id=entity["id"])
+
+    context = retrieve_story_context(notes, store, "灯塔")
+
+    assert context["retrieval_mode"] == "hybrid"
+    assert context["reranker"]["provider"] == "builtin-local"
+    assert context["reranker"]["status"] == "succeeded"
+    assert context["index"]["chunk_count"] >= 2
+    assert any(item["path"] == "设定/灯塔.md" for item in context["results"])
+    assert any(
+        item["path"] == "chapters/opening.md" and "backlink" in item["channels"]
+        for item in context["results"]
+    )
+    assert any(item["type"] == "entity" and item["label"] == "顾宁" for item in context["graph_results"])
+
+
+def test_hybrid_rag_can_use_cloud_reranker_contract_without_persisting_key(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    from backend.story_rag import get_reranker_settings, update_reranker_settings
+
+    configured = update_reranker_settings(
+        store,
+        provider="openai-compatible",
+        base_url="https://rerank.example/v1",
+        model="rerank-v1",
+        api_key="rerank-secret",
+    )
+    assert configured["provider"] == "openai-compatible"
+    assert configured["runtime"] == "remote"
+    assert configured["has_api_key"] is True
+    assert "rerank-secret" not in str(configured)
+    persisted = get_reranker_settings(store)
+    assert persisted["base_url"] == "https://rerank.example/v1"
+    assert persisted["model"] == "rerank-v1"
+    assert persisted["has_api_key"] is True
 
 
 def test_story_job_worker_records_provider_outcomes_without_mutating_story_state(tmp_path):

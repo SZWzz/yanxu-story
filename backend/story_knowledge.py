@@ -2780,6 +2780,41 @@ def _add_edge(
     edges.append(edge)
 
 
+def _derive_backlink_edges(
+    edges: Iterable[Mapping[str, Any]],
+    node_ids: set[str],
+) -> list[dict[str, Any]]:
+    """Expose incoming document references as a graph dimension.
+
+    The canonical graph keeps one directed link edge. Backlinks are a
+    reversible projection of those edges, so this DTO never creates a second
+    persisted fact or changes the graph's canonical edge list.
+    """
+    derived: list[dict[str, Any]] = []
+    for edge in edges:
+        reference_type = str(edge.get("type", ""))
+        if reference_type not in {"wikilink", "markdown_link"}:
+            continue
+        source = str(edge.get("source", ""))
+        target = str(edge.get("target", ""))
+        if source not in node_ids or target not in node_ids:
+            continue
+        derived.append(
+            {
+                "id": f"backlink:{source}:{target}",
+                "source": source,
+                "target": target,
+                "type": "backlink",
+                "metadata": {
+                    "direction": "incoming",
+                    "reference_type": reference_type,
+                    "canonical_edge_id": edge.get("id", ""),
+                },
+            }
+        )
+    return sorted(derived, key=lambda item: (item["source"], item["target"]))
+
+
 def _evidence_source_path(evidence: Mapping[str, Any]) -> str:
     source = str(evidence.get("source", "")).strip().replace("\\", "/")
     return source
@@ -3203,11 +3238,18 @@ def build_unified_graph(
         (edge for edge in edges if edge["source"] in node_ids and edge["target"] in node_ids),
         key=lambda item: (str(item.get("type", "")), item["source"], item["target"]),
     )
+    backlink_edges = _derive_backlink_edges(sorted_edges, node_ids)
     return {
         "project_id": store.project_id,
         "view": view,
         "nodes": sorted_nodes,
         "edges": sorted_edges,
+        "dimensions": {
+            "backlinks": {
+                "edges": backlink_edges,
+                "count": len(backlink_edges),
+            }
+        },
         "filters": {
             "node_types": sorted(requested_nodes),
             "edge_types": sorted(requested_edges),

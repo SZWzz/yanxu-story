@@ -5,13 +5,14 @@ Main FastAPI application
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Request, Form, Depends, APIRouter, Response
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, FileResponse, RedirectResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials, APIKeyHeader
 from starlette.middleware.sessions import SessionMiddleware
 from starlette.background import BackgroundTask
 import os
+import asyncio
 import re
 import mimetypes
 import tempfile
@@ -21,9 +22,10 @@ import json
 import logging
 import zipfile
 import shutil
-from contextlib import asynccontextmanager
+import threading
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, List, Mapping, Optional
 from html import escape as html_escape
 from urllib.parse import quote_plus, parse_qs, urlparse
 import hashlib
@@ -31,6 +33,8 @@ import aiofiles
 from datetime import datetime
 import bcrypt
 import secrets
+import uuid
+from pydantic import ValidationError
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -88,13 +92,23 @@ from .ai import (
     ModelRequest,
     ProviderError,
     get_model_settings,
+    list_provider_models,
+    normalize_reasoning_effort,
     test_provider as run_provider_test,
     update_model_settings,
 )
 from .story_jobs import DurableJobService, JobError
 from .story_job_worker import StoryJobWorker
 from .story_narrative import NarrativeError, NarrativeStore
-from .story_rag import get_rag_settings, retrieve_story_context, update_rag_settings
+from .story_rag import (
+    get_embedding_settings,
+    get_rag_settings,
+    get_reranker_settings,
+    retrieve_story_context,
+    update_embedding_settings,
+    update_rag_settings,
+    update_reranker_settings,
+)
 from .story_knowledge import (
     apply_tag_batch,
     build_unified_graph,
@@ -110,6 +124,14 @@ from .story_knowledge import (
 )
 from .context_builder import build_context
 from .agent import AgentError, AgentService, AgentStore
+from .agent_models import build_agent_model
+from .agent_runtime import AgentRuntime
+from .agent_runtime_config import AgentRuntimeConfigError, get_agent_runtime_mode
+from .agent_runtime_store import AgentRuntimeStore, RuntimeStoreError
+from .agent_runtime_worker import AgentRuntimeWorker
+from .agent_canon import AgentCanonService, CanonProposalError
+from .agent_policy import AgentPolicyError, normalize_tool_arguments
+from .agent_tools import TOOL_SPECS
 from .story_review import ReviewError, ReviewService
 from .story_backup import BackupError, create_story_backup, restore_story_backup
 from .story_semantics import (
@@ -234,6 +256,13 @@ _story_project_id = os.getenv(
 ).strip() or 'default'
 logger.info("Story project id: %s", _story_project_id)
 _project_contexts = ProjectContextRegistry(default_project_id=_story_project_id)
+
+# Agent Runtime workers are process-local executors; their queues are only a
+# wake-up optimization. Attempts, leases and events remain durable in SQLite.
+_agent_runtime_workers: dict[str, AgentRuntimeWorker] = {}
+_agent_runtime_tasks: set[asyncio.Task] = set()
+_agent_runtime_threads: set[threading.Thread] = set()
+_agent_runtime_thread_projects: dict[threading.Thread, str] = {}
 
 # OpenAPI tag metadata for grouping endpoints in Swagger UI
 tags_metadata = [
@@ -951,6 +980,300 @@ def get_agent_service(project_id: str | None = None) -> AgentService:
     )
 
 
+def get_agent_runtime_store() -> AgentRuntimeStore:
+    """Bind runtime tables to the same shared SQLite file as AgentStore."""
+
+    return AgentRuntimeStore(get_global_story_store())
+
+
+def _agent_runtime_worker(project_id: str) -> AgentRuntimeWorker:
+    normalized_project_id = str(project_id or "").strip()
+    worker = _agent_runtime_workers.get(normalized_project_id)
+    if worker is not None:
+        return worker
+    service = get_agent_service(normalized_project_id)
+    runtime_store = get_agent_runtime_store()
+    runtime = AgentRuntime(
+        runtime_store=runtime_store,
+        service=service,
+        model_factory=build_agent_model,
+        worker_id=f"storyide:{uuid.uuid4().hex[:12]}",
+    )
+    worker = AgentRuntimeWorker(
+        runtime=runtime,
+        runtime_store=runtime_store,
+        project_id=normalized_project_id,
+    )
+    _agent_runtime_workers[normalized_project_id] = worker
+    return worker
+
+
+async def _run_agent_runtime_task(worker: AgentRuntimeWorker, attempt_id: str) -> None:
+    try:
+        await worker.run_once(attempt_id)
+    except Exception:
+        logger.exception("Agent Runtime worker failed for attempt %s", attempt_id)
+
+
+def _run_agent_runtime_thread(worker: AgentRuntimeWorker, attempt_id: str) -> None:
+    """Run one attempt on a detached event loop so request cancellation is harmless."""
+
+    try:
+        asyncio.run(_run_agent_runtime_task(worker, attempt_id))
+    finally:
+        current = threading.current_thread()
+        _agent_runtime_threads.discard(current)
+        _agent_runtime_thread_projects.pop(current, None)
+
+
+def enqueue_agent_runtime_attempt(project_id: str, attempt_id: str) -> None:
+    """Wake a detached worker without making the HTTP request wait for it."""
+
+    worker = _agent_runtime_worker(project_id)
+    thread = threading.Thread(
+        target=_run_agent_runtime_thread,
+        args=(worker, attempt_id),
+        name=f"agent-runtime-{str(attempt_id)[:24]}",
+        daemon=True,
+    )
+    _agent_runtime_threads.add(thread)
+    _agent_runtime_thread_projects[thread] = str(project_id or "").strip()
+    thread.start()
+
+
+def _agent_runtime_project_busy(project_id: str) -> bool:
+    """Return whether a detached worker is already servicing this project.
+
+    The supervisor may dispatch different projects concurrently, but it should
+    not create a new process-local worker for the same project on every poll
+    while the previous thread is still claiming its durable attempt.
+    """
+
+    normalized_project_id = str(project_id or "").strip()
+    busy = False
+    for thread, thread_project_id in list(_agent_runtime_thread_projects.items()):
+        if not thread.is_alive():
+            _agent_runtime_thread_projects.pop(thread, None)
+            _agent_runtime_threads.discard(thread)
+            continue
+        if thread_project_id == normalized_project_id:
+            busy = True
+    return busy
+
+
+def _runtime_public_run(run: Mapping[str, Any]) -> dict[str, Any]:
+    """Project a durable run without exposing protocol history or leases."""
+
+    context = run.get("context_snapshot_json")
+    if isinstance(context, str):
+        try:
+            context = json.loads(context)
+        except json.JSONDecodeError:
+            context = {}
+    context = context if isinstance(context, Mapping) else {}
+    attempts = []
+    for raw_attempt in run.get("attempts", []) if isinstance(run.get("attempts"), list) else []:
+        usage = raw_attempt.get("usage_json", "{}")
+        error = raw_attempt.get("error_json")
+        try:
+            usage = json.loads(usage) if isinstance(usage, str) else usage
+        except json.JSONDecodeError:
+            usage = {}
+        try:
+            error = json.loads(error) if isinstance(error, str) else error
+        except json.JSONDecodeError:
+            error = None
+        attempts.append({
+            "id": raw_attempt.get("id"),
+            "attempt_no": raw_attempt.get("attempt_no"),
+            "trigger": raw_attempt.get("trigger"),
+            "status": raw_attempt.get("status"),
+            "pydantic_run_id": raw_attempt.get("pydantic_run_id"),
+            "approval_batch_id": raw_attempt.get("approval_batch_id"),
+            "usage": usage if isinstance(usage, Mapping) else {},
+            "error": error,
+            "started_at": raw_attempt.get("started_at"),
+            "completed_at": raw_attempt.get("completed_at"),
+        })
+    return {
+        "run_id": run.get("id"),
+        "project_id": run.get("project_id"),
+        "session_id": run.get("session_id"),
+        "user_message_id": run.get("user_message_id"),
+        "status": run.get("status"),
+        "runtime": run.get("runtime"),
+        "conversation_id": run.get("conversation_id"),
+        "provider": run.get("provider"),
+        "model": run.get("model"),
+        "requested_reasoning_effort": run.get("requested_reasoning_effort"),
+        "effective_reasoning_effort": run.get("effective_reasoning_effort"),
+        "reasoning_fallback": run.get("reasoning_fallback"),
+        "context": {
+            "project_id": context.get("project_id"),
+            "fingerprint": context.get("fingerprint"),
+            "sources": context.get("sources", []),
+            "retrieval": context.get("retrieval", {}),
+            "retrieval_mode": context.get("retrieval_mode"),
+            "project_summary": context.get("project_summary", {}),
+            "requested_action": context.get("requested_action"),
+        },
+        "current_attempt_no": run.get("current_attempt_no"),
+        "model_request_count": run.get("model_request_count", 0),
+        "tool_call_count": run.get("tool_call_count", 0),
+        "active_elapsed_ms": run.get("active_elapsed_ms", 0),
+        "created_at": run.get("created_at"),
+        "updated_at": run.get("updated_at"),
+        "completed_at": run.get("completed_at"),
+        "error": run.get("error"),
+        "attempts": attempts,
+    }
+
+
+_RUNTIME_CANON_ACTION_FIELDS: dict[str, frozenset[str]] = {
+    "preview_entity_merge": frozenset({"source_entity_id", "target_entity_id", "archive_source"}),
+    "preview_relationship_batch": frozenset({"items"}),
+    "preview_chapter_update": frozenset({
+        "chapter_id", "pov_entity_id", "participant_entity_ids", "contract", "status",
+        "title", "content_hash", "content_length",
+    }),
+    "preview_rule_document_patch": frozenset({"path", "content", "expected_fingerprint"}),
+    "preview_canon_reconciliation": frozenset({"proposal_id", "resolution"}),
+    "apply_canon_proposal": frozenset({"proposal_id"}),
+    "apply_setting_candidate": frozenset({"candidate_id"}),
+    "apply_draft": frozenset({"candidate_id", "expected_revision_id"}),
+    "promote_draft_to_chapter": frozenset({"candidate_id"}),
+}
+_RUNTIME_ACTION_NAMES = frozenset(TOOL_SPECS) | frozenset(_RUNTIME_CANON_ACTION_FIELDS)
+
+
+def _runtime_selected_action(payload: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Validate an optional UI action hint without granting it authority."""
+
+    intent = str(payload.get("intent") or "").strip()
+    if not intent:
+        return None
+    if intent not in _RUNTIME_ACTION_NAMES:
+        raise RuntimeStoreError(
+            f"unsupported runtime action: {intent}",
+            "unsupported_runtime_action",
+            400,
+        )
+    raw_arguments = payload.get("arguments") or {}
+    try:
+        arguments = normalize_tool_arguments(raw_arguments)
+    except (AgentPolicyError, TypeError, ValueError) as exc:
+        code = getattr(exc, "code", "invalid_tool_arguments")
+        raise RuntimeStoreError(str(exc), code, 400) from exc
+    spec = TOOL_SPECS.get(intent)
+    if spec is not None:
+        try:
+            arguments = spec.args_model.model_validate(arguments).model_dump(exclude_none=True)
+        except ValidationError as exc:
+            fields = ", ".join(str(item.get("loc", ["argument"])[0]) for item in exc.errors())
+            raise RuntimeStoreError(
+                f"invalid arguments for {intent}: {fields}",
+                "invalid_tool_arguments",
+                400,
+            ) from exc
+    else:
+        allowed = _RUNTIME_CANON_ACTION_FIELDS[intent]
+        unexpected = sorted(set(arguments) - allowed)
+        if unexpected:
+            raise RuntimeStoreError(
+                f"invalid arguments for {intent}: {', '.join(unexpected)}",
+                "invalid_tool_arguments",
+                400,
+            )
+    return {"tool_name": intent, "arguments": arguments}
+
+
+def _runtime_prompt(content: str, action: Mapping[str, Any] | None) -> str:
+    if not action:
+        return str(content or "")[:20_000]
+    directive = (
+        "\n\n[StoryIDE server-validated author-selected action]\n"
+        "The following action is a request hint, not an authority override. "
+        "Use the named visible tool with these arguments when appropriate; all normal policy and approval checks still apply.\n"
+        + json.dumps(dict(action), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    )
+    return (str(content or "")[: max(0, 20_000 - len(directive))] + directive)[:20_000]
+
+
+def _runtime_public_approval(approval: Mapping[str, Any]) -> dict[str, Any]:
+    preview = approval.get("preview_json", {})
+    decision = approval.get("decision_json")
+    for key, value in (("preview", preview), ("decision", decision)):
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                value = {}
+        if key == "preview":
+            preview = value if isinstance(value, Mapping) else {}
+        else:
+            decision = value if isinstance(value, Mapping) else None
+    return {
+        "id": approval.get("id"),
+        "run_id": approval.get("run_id"),
+        "attempt_id": approval.get("attempt_id"),
+        "project_id": approval.get("project_id"),
+        "tool_call_id": approval.get("tool_call_id"),
+        "tool_name": approval.get("tool_name"),
+        "args_hash": approval.get("args_hash"),
+        "proposal_id": approval.get("proposal_id"),
+        "batch_id": approval.get("batch_id"),
+        "status": approval.get("status"),
+        "version": approval.get("version"),
+        "preview": preview,
+        "decision": decision,
+        "created_at": approval.get("created_at"),
+        "expires_at": approval.get("expires_at"),
+        "resolved_at": approval.get("resolved_at"),
+        "resume_attempt_id": approval.get("resume_attempt_id"),
+    }
+
+
+def get_agent_canon_service(project_id: str) -> AgentCanonService:
+    context = get_project_context(str(project_id or "").strip())
+    return AgentCanonService(
+        store=context.story_store,
+        runtime_store=get_agent_runtime_store(),
+        notes_root=get_project_notes_dir(str(project_id or "").strip(), create=True),
+    )
+
+
+def _runtime_public_proposal(proposal: Mapping[str, Any]) -> dict[str, Any]:
+    def bounded(value: Any, limit: int = 20_000) -> Any:
+        if isinstance(value, str):
+            return value[:limit]
+        if isinstance(value, Mapping):
+            return {str(key): bounded(item, limit) for key, item in list(value.items())[:100]}
+        if isinstance(value, list):
+            return [bounded(item, limit) for item in value[:100]]
+        return value
+
+    return {
+        "id": proposal.get("id"),
+        "project_id": proposal.get("project_id"),
+        "kind": proposal.get("kind"),
+        "status": proposal.get("status"),
+        "source_revision": proposal.get("source_revision"),
+        "payload_hash": proposal.get("payload_hash"),
+        "payload": bounded(proposal.get("payload") or {}),
+        "before": bounded(proposal.get("before") or {}),
+        "after": bounded(proposal.get("after") or {}),
+        "affected": bounded(proposal.get("affected") or {}),
+        "conflicts": bounded(proposal.get("conflicts") or []),
+        "risks": bounded(proposal.get("risks") or []),
+        "source_fingerprint": proposal.get("source_fingerprint"),
+        "idempotency_key": proposal.get("idempotency_key"),
+        "commit_message": proposal.get("commit_message"),
+        "operation_id": proposal.get("operation_id"),
+        "created_at": proposal.get("created_at"),
+        "updated_at": proposal.get("updated_at"),
+    }
+
+
 def build_story_narrative_context(project_id: str | None, data: dict, chapter_id: str) -> dict:
     """Build the bounded context captured by every director action.
 
@@ -1000,7 +1323,9 @@ def workflow_http_error(error: Exception) -> HTTPException:
     if isinstance(error, NarrativeError):
         return narrative_http_error(error)
     detail = getattr(error, "code", None) or str(error)
-    status_code = 404 if detail in {"agent_session_not_found"} else 400
+    status_code = getattr(error, "status", None)
+    if not isinstance(status_code, int) or status_code < 400:
+        status_code = 404 if detail in {"agent_session_not_found", "agent_run_not_found", "agent_attempt_not_found"} else 400
     return HTTPException(status_code=status_code, detail=detail)
 
 
@@ -1034,6 +1359,9 @@ async def get_config():
             "projectId": _story_project_id,
             "proposalsRequireReview": True,
             "schemaVersion": get_project_context().schema_info()["schema_version"],
+        },
+        "agentRuntime": {
+            "mode": get_agent_runtime_mode(),
         },
         "authentication": {
             "enabled": config.get('authentication', {}).get('enabled', False)
@@ -1196,6 +1524,22 @@ async def update_story_model_settings(data: dict, project_id: str | None = None)
         raise workflow_http_error(exc) from exc
 
 
+@api_router.post("/story/model-settings/models", tags=["Story"])
+async def list_story_model_settings_models(data: dict, project_id: str | None = None):
+    try:
+        return list_provider_models(
+            get_global_story_store(),
+            provider=data.get("provider"),
+            base_url=data.get("base_url"),
+            model=data.get("model"),
+            api_key=data.get("api_key"),
+            timeout_seconds=data.get("timeout_seconds"),
+            project_id=project_id or _story_project_id,
+        )
+    except (StoryStateError, ProviderError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
 @api_router.post("/story/ai/test", tags=["Story"])
 async def test_story_provider(data: dict, project_id: str | None = None):
     try:
@@ -1238,6 +1582,10 @@ async def search_story_rag(
                 "input_fingerprint": "",
                 "results": [],
                 "story_results": [],
+                "graph_results": [],
+                "reranker": {"status": "skipped", "reason": "rag_disabled"},
+                "index": {"status": "skipped", "chunk_count": 0},
+                "trace": {"mode": settings["retrieval_mode"], "status": "disabled"},
             }
         return retrieve_story_context(
             notes_dir,
@@ -1286,6 +1634,58 @@ async def update_story_rag_settings(data: dict, project_id: str | None = None):
             enabled=data.get("enabled"),
             max_results=data.get("max_results"),
             include_story_data=data.get("include_story_data"),
+            retrieval_mode=data.get("retrieval_mode"),
+            lexical_weight=data.get("lexical_weight"),
+            dense_weight=data.get("dense_weight"),
+            graph_weight=data.get("graph_weight"),
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/embedding-settings", tags=["Search", "Story"])
+async def get_story_embedding_settings(project_id: str | None = None):
+    try:
+        return get_embedding_settings(get_global_story_store())
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/embedding-settings", tags=["Search", "Story"])
+async def update_story_embedding_settings(data: dict, project_id: str | None = None):
+    try:
+        return update_embedding_settings(
+            get_global_story_store(),
+            provider=data.get("provider"),
+            base_url=data.get("base_url"),
+            model=data.get("model"),
+            api_key=data.get("api_key"),
+            clear_api_key=bool(data.get("clear_api_key", False)),
+            timeout_seconds=data.get("timeout_seconds"),
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/reranker-settings", tags=["Search", "Story"])
+async def get_story_reranker_settings(project_id: str | None = None):
+    try:
+        return get_reranker_settings(get_global_story_store())
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/reranker-settings", tags=["Search", "Story"])
+async def update_story_reranker_settings(data: dict, project_id: str | None = None):
+    try:
+        return update_reranker_settings(
+            get_global_story_store(),
+            provider=data.get("provider"),
+            base_url=data.get("base_url"),
+            model=data.get("model"),
+            api_key=data.get("api_key"),
+            clear_api_key=bool(data.get("clear_api_key", False)),
+            timeout_seconds=data.get("timeout_seconds"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -1603,6 +2003,9 @@ async def send_agent_message(session_id: str, data: dict, project_id: str | None
             intent=data.get("intent", ""),
             context_payload=data.get("context") or {},
             arguments=data.get("arguments") or {},
+            model=data.get("model", ""),
+            reasoning_effort=data.get("reasoning_effort", "none"),
+            attachments=data.get("attachments") or [],
         )
     except (AgentError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
@@ -1625,6 +2028,442 @@ async def retry_agent_run(run_id: str, data: dict | None = None, project_id: str
         )
     except (AgentError, NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/runtime-runs", tags=["Agent Runtime"])
+async def list_agent_runtime_runs(session_id: str, project_id: str | None = None, limit: int = 50):
+    try:
+        normalized_project_id = str(project_id or "").strip()
+        runs = get_agent_runtime_store().list_runs(
+            project_id=normalized_project_id,
+            session_id=session_id,
+            limit=limit,
+        )
+        return {"session_id": session_id, "runs": [_runtime_public_run(run) for run in runs]}
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/runtime-runs", status_code=202, tags=["Agent Runtime"])
+async def create_agent_runtime_run(
+    session_id: str,
+    data: dict,
+    request: Request,
+    project_id: str | None = None,
+):
+    """Queue a PydanticAI logical run and return before model execution finishes."""
+
+    try:
+        if get_agent_runtime_mode() != "pydanticai":
+            raise RuntimeStoreError(
+                "PydanticAI Agent Runtime is disabled; set STORYIDE_AGENT_RUNTIME=pydanticai",
+                "agent_runtime_disabled",
+                409,
+            )
+        payload = data or {}
+        normalized_project_id = str(project_id or payload.get("project_id") or "").strip()
+        content = str(payload.get("content") or payload.get("prompt") or "").strip()
+        if not normalized_project_id or not content:
+            raise RuntimeStoreError("project_id and content are required", "invalid_payload", 400)
+        runtime_store = get_agent_runtime_store()
+        request_id = str(
+            payload.get("request_id")
+            or request.headers.get("X-Request-ID")
+            or ""
+        ).strip()[:200]
+        service = get_agent_service(normalized_project_id)
+        service.store.get_session(session_id, normalized_project_id, include_children=False)
+        selected_action = _runtime_selected_action(payload)
+        context = service.context_snapshot(payload.get("context") or {}, content=content)
+        if selected_action:
+            context = dict(context)
+            context["requested_action"] = selected_action
+        settings = get_model_settings(get_global_story_store())
+        provider = str(payload.get("provider") or settings.get("provider") or "offline").strip().lower()
+        model = str(payload.get("model") or settings.get("model") or "").strip()
+        requested_effort = str(payload.get("reasoning_effort") or "none").strip().lower()
+        allowed_efforts = {"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
+        if requested_effort not in allowed_efforts:
+            requested_effort = "none"
+        effective_effort, reasoning_fallback = normalize_reasoning_effort(
+            provider,
+            model,
+            requested_effort,
+        )
+        created = runtime_store.create_logical_run(
+            project_id=normalized_project_id,
+            session_id=session_id,
+            prompt=_runtime_prompt(content, selected_action),
+            request_id=request_id or None,
+            runtime="pydanticai",
+            provider=provider,
+            model=model,
+            requested_reasoning_effort=requested_effort,
+            effective_reasoning_effort=effective_effort,
+            reasoning_fallback=reasoning_fallback,
+            context_fingerprint=str(context.get("fingerprint") or ""),
+            context_snapshot=context,
+        )
+        if created.get("idempotent_replay"):
+            existing_run = runtime_store.get_run(created["run"]["id"], project_id=normalized_project_id) or created["run"]
+            response = _runtime_public_run(existing_run)
+            messages = service.store.get_session(session_id, normalized_project_id).get("messages", [])
+            response["user_message"] = next(
+                (message for message in messages if message.get("id") == existing_run.get("user_message_id")),
+                None,
+            )
+            events = runtime_store.events(
+                project_id=normalized_project_id,
+                run_id=created["run"]["id"],
+                after_sequence=0,
+                limit=1_000,
+            )
+            response["event_cursor"] = events[-1]["sequence"] if events else 0
+            return response
+        user = service.store.add_message(
+            project_id=normalized_project_id,
+            session_id=session_id,
+            role="user",
+            content={
+                "type": "text",
+                "text": content[:20_000],
+                "attachments": service._attachments(payload.get("attachments") or []),
+                "runtime": "pydanticai",
+            },
+            context_snapshot=context,
+        )
+        runtime_store.attach_user_message(
+            project_id=normalized_project_id,
+            run_id=created["run"]["id"],
+            message_id=user["id"],
+        )
+        if not created.get("idempotent_replay"):
+            enqueue_agent_runtime_attempt(normalized_project_id, created["attempt"]["id"])
+        run = runtime_store.get_run(created["run"]["id"], project_id=normalized_project_id) or created["run"]
+        response = _runtime_public_run(run)
+        response["user_message"] = user
+        response["event_cursor"] = int((created.get("event") or {}).get("sequence") or 0)
+        return response
+    except (AgentError, RuntimeStoreError, AgentRuntimeConfigError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/runtime-runs/{run_id}", tags=["Agent Runtime"])
+async def get_agent_runtime_run(run_id: str, project_id: str | None = None):
+    try:
+        normalized_project_id = str(project_id or "").strip()
+        run = get_agent_runtime_store().get_run(run_id, project_id=normalized_project_id)
+        if run is None:
+            raise RuntimeStoreError("agent runtime run not found", "agent_run_not_found", 404)
+        return _runtime_public_run(run)
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/runtime-runs/{run_id}/events", tags=["Agent Runtime"])
+async def get_agent_runtime_events(
+    run_id: str,
+    project_id: str | None = None,
+    after_sequence: int = 0,
+    limit: int = 200,
+):
+    try:
+        events = get_agent_runtime_store().events(
+            project_id=str(project_id or "").strip(),
+            run_id=run_id,
+            after_sequence=after_sequence,
+            limit=limit,
+        )
+        return {
+            "run_id": run_id,
+            "events": events,
+            "next_sequence": events[-1]["sequence"] if events else max(0, int(after_sequence)),
+            "has_more": len(events) >= limit,
+        }
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/runtime-runs/{run_id}/approvals", tags=["Agent Runtime"])
+async def list_agent_runtime_approvals(
+    run_id: str,
+    project_id: str | None = None,
+    batch_id: str | None = None,
+):
+    try:
+        approvals = get_agent_runtime_store().list_approvals(
+            project_id=str(project_id or "").strip(),
+            run_id=run_id,
+            batch_id=batch_id,
+        )
+        return {"run_id": run_id, "approvals": [_runtime_public_approval(item) for item in approvals]}
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/runtime-runs/{run_id}/approvals/{approval_id}", tags=["Agent Runtime"])
+async def get_agent_runtime_approval(run_id: str, approval_id: str, project_id: str | None = None):
+    try:
+        approval = get_agent_runtime_store().get_approval(
+            approval_id,
+            project_id=str(project_id or "").strip(),
+            run_id=run_id,
+        )
+        if approval is None:
+            raise RuntimeStoreError("approval not found", "approval_not_found", 404)
+        return _runtime_public_approval(approval)
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/runtime-runs/{run_id}/approvals/{approval_id}/resolve", tags=["Agent Runtime"])
+async def resolve_agent_runtime_approval(
+    run_id: str,
+    approval_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        normalized_project_id = str(project_id or "").strip()
+        allowed_fields = {"decision", "decision_version", "author_message"}
+        unexpected_fields = sorted(set(data or {}) - allowed_fields)
+        if unexpected_fields:
+            raise RuntimeStoreError(
+                "approval decisions cannot include tool arguments or authority overrides",
+                "invalid_payload",
+                400,
+            )
+        runtime_store = get_agent_runtime_store()
+        approval_before = runtime_store.get_approval(
+            approval_id,
+            project_id=normalized_project_id,
+            run_id=run_id,
+        )
+        if approval_before is None:
+            raise RuntimeStoreError("approval not found", "approval_not_found", 404)
+        resolved = runtime_store.resolve_approval(
+            project_id=normalized_project_id,
+            run_id=run_id,
+            approval_id=approval_id,
+            decision=str(data.get("decision") or ""),
+            decision_version=int(data.get("decision_version", approval_before.get("version", 1))),
+            decided_by="author",
+            author_message=str(data.get("author_message") or ""),
+        )
+        if not resolved.get("idempotent_replay"):
+            runtime_store.append_event(
+                project_id=normalized_project_id,
+                run_id=run_id,
+                attempt_id=str(resolved.get("attempt_id") or "") or None,
+                event_type="approval_resolved",
+                status=str(resolved.get("status") or "resolved"),
+                payload={
+                    "approval_id": resolved.get("id"),
+                    "batch_id": resolved.get("batch_id"),
+                    "decision": resolved.get("status"),
+                    "tool_name": resolved.get("tool_name"),
+                    "tool_call_id": resolved.get("tool_call_id"),
+                },
+            )
+        resume_attempt = None
+        if runtime_store.approval_batch_ready(
+            project_id=normalized_project_id,
+            run_id=run_id,
+            batch_id=str(resolved.get("batch_id") or ""),
+        ):
+            resume_attempt = runtime_store.create_approval_resume_attempt(
+                project_id=normalized_project_id,
+                run_id=run_id,
+                batch_id=str(resolved.get("batch_id") or ""),
+            )
+            if resume_attempt and not resume_attempt.get("idempotent_replay"):
+                enqueue_agent_runtime_attempt(normalized_project_id, resume_attempt["id"])
+        run = runtime_store.get_run(run_id, project_id=normalized_project_id) or {}
+        return {
+            "approval": _runtime_public_approval(resolved),
+            "resume_attempt_id": (resume_attempt or {}).get("id"),
+            "run": _runtime_public_run(run),
+        }
+    except (RuntimeStoreError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/runtime-runs/{run_id}/events/stream", tags=["Agent Runtime"])
+async def stream_agent_runtime_events(request: Request, run_id: str, project_id: str | None = None, after_sequence: int = 0):
+    normalized_project_id = str(project_id or "").strip()
+    runtime_store = get_agent_runtime_store()
+    # Resolve the project/run relationship before opening a long-lived response.
+    if runtime_store.get_run(run_id, project_id=normalized_project_id) is None:
+        raise workflow_http_error(RuntimeStoreError("agent runtime run not found", "agent_run_not_found", 404))
+    try:
+        cursor = max(0, int(request.headers.get("Last-Event-ID") or after_sequence or 0))
+    except (TypeError, ValueError):
+        cursor = max(0, int(after_sequence or 0))
+
+    async def event_stream():
+        nonlocal cursor
+        while True:
+            if await request.is_disconnected():
+                return
+            events = runtime_store.events(
+                project_id=normalized_project_id,
+                run_id=run_id,
+                after_sequence=cursor,
+                limit=200,
+            )
+            for event in events:
+                cursor = int(event["sequence"])
+                yield f"id: {cursor}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            run = runtime_store.get_run(run_id, project_id=normalized_project_id) or {}
+            if run.get("status") in {"waiting_approval", "succeeded", "failed", "canceled", "outcome_unknown"}:
+                return
+            yield ": heartbeat\n\n"
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+    )
+
+
+@api_router.post("/agent/runtime-runs/{run_id}/cancel", tags=["Agent Runtime"])
+async def cancel_agent_runtime_run(run_id: str, project_id: str | None = None):
+    try:
+        normalized_project_id = str(project_id or "").strip()
+        runtime_store = get_agent_runtime_store()
+        run = runtime_store.request_cancel(project_id=normalized_project_id, run_id=run_id)
+        worker = _agent_runtime_workers.get(normalized_project_id)
+        if worker is not None:
+            worker.runtime.cancel(run_id)
+        return _runtime_public_run(runtime_store.get_run(run_id, project_id=normalized_project_id) or run)
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/runtime-runs/{run_id}/approvals/{approval_id}/approve", tags=["Agent Runtime"])
+async def approve_agent_runtime_approval(
+    run_id: str,
+    approval_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    payload = dict(data or {})
+    payload["decision"] = "approved"
+    return await resolve_agent_runtime_approval(run_id, approval_id, payload, project_id)
+
+
+@api_router.post("/agent/runtime-runs/{run_id}/approvals/{approval_id}/reject", tags=["Agent Runtime"])
+async def reject_agent_runtime_approval(
+    run_id: str,
+    approval_id: str,
+    data: dict | None = None,
+    project_id: str | None = None,
+):
+    payload = dict(data or {})
+    payload["decision"] = "rejected"
+    return await resolve_agent_runtime_approval(run_id, approval_id, payload, project_id)
+
+
+@api_router.post("/agent/runtime-runs/{run_id}/retry", status_code=202, tags=["Agent Runtime"])
+async def retry_agent_runtime_run(run_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        if get_agent_runtime_mode() != "pydanticai":
+            raise RuntimeStoreError("PydanticAI Agent Runtime is disabled", "agent_runtime_disabled", 409)
+        normalized_project_id = str(project_id or "").strip()
+        runtime_store = get_agent_runtime_store()
+        attempt = runtime_store.retry_attempt(project_id=normalized_project_id, run_id=run_id)
+        enqueue_agent_runtime_attempt(normalized_project_id, attempt["id"])
+        run = runtime_store.get_run(run_id, project_id=normalized_project_id)
+        return _runtime_public_run(run or {})
+    except RuntimeStoreError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/canon-proposals/preview", tags=["Agent Runtime"])
+async def preview_agent_canon_proposal(data: dict, project_id: str | None = None):
+    try:
+        normalized_project_id = str(project_id or data.get("project_id") or "").strip()
+        proposal = get_agent_canon_service(normalized_project_id).preview(
+            kind=data.get("kind", ""),
+            payload=data.get("payload") or {},
+            idempotency_key=str(data.get("idempotency_key") or ""),
+            commit_message=str(data.get("commit_message") or ""),
+            actor="author",
+        )
+        return _runtime_public_proposal(proposal)
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/canon-proposals", tags=["Agent Runtime"])
+async def list_agent_canon_proposals(status: str | None = None, project_id: str | None = None):
+    try:
+        service = get_agent_canon_service(str(project_id or "").strip())
+        return {"proposals": [_runtime_public_proposal(item) for item in service.store.list_proposals(status=status)]}
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/agent/canon-proposals/{proposal_id}", tags=["Agent Runtime"])
+async def get_agent_canon_proposal(proposal_id: str, project_id: str | None = None):
+    try:
+        proposal = get_agent_canon_service(str(project_id or "").strip()).store.get_proposal(proposal_id)
+        if proposal is None:
+            raise CanonProposalError("proposal not found", "proposal_not_found", 404)
+        return _runtime_public_proposal(proposal)
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/canon-proposals/{proposal_id}/apply", tags=["Agent Runtime"])
+async def apply_agent_canon_proposal(proposal_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        payload = data or {}
+        result = get_agent_canon_service(str(project_id or "").strip()).apply(
+            proposal_id,
+            idempotency_key=str(payload.get("idempotency_key") or ""),
+            actor="author",
+        )
+        result["proposal"] = _runtime_public_proposal(result["proposal"])
+        return result
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/canon-proposals/{proposal_id}/reject", tags=["Agent Runtime"])
+async def reject_agent_canon_proposal(proposal_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        result = get_agent_canon_service(str(project_id or "").strip()).reject(
+            proposal_id, author_message=str((data or {}).get("author_message") or "")
+        )
+        return _runtime_public_proposal(result)
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/canon-proposals/{proposal_id}/reconcile", tags=["Agent Runtime"])
+async def reconcile_agent_canon_proposal(proposal_id: str, data: dict | None = None, project_id: str | None = None):
+    try:
+        result = get_agent_canon_service(str(project_id or "").strip()).reconcile(proposal_id, actor="author")
+        result["proposal"] = _runtime_public_proposal(result["proposal"])
+        return result
+    except (CanonProposalError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/agent/proposals/{proposal_id}/reject", tags=["Agent Runtime"])
+async def reject_agent_proposal_alias(proposal_id: str, data: dict | None = None, project_id: str | None = None):
+    """Stable runtime contract alias for author rejection of a proposal."""
+
+    return await reject_agent_canon_proposal(proposal_id, data, project_id)
+
+
+@api_router.post("/agent/proposals/{proposal_id}/reconcile", tags=["Agent Runtime"])
+async def reconcile_agent_proposal_alias(proposal_id: str, data: dict | None = None, project_id: str | None = None):
+    """Stable runtime contract alias for durable Saga reconciliation."""
+
+    return await reconcile_agent_canon_proposal(proposal_id, data, project_id)
 
 
 @api_router.post("/story/card-sets", tags=["Story Director"])
@@ -4429,13 +5268,60 @@ def _recover_story_jobs() -> None:
         logger.warning("Story job recovery skipped: %s", exc)
 
 
+async def _agent_runtime_supervisor(stop_event: asyncio.Event) -> None:
+    """Recover queued/expired attempts after a process restart."""
+
+    while not stop_event.is_set():
+        try:
+            if get_agent_runtime_mode() == "pydanticai":
+                runtime_store = get_agent_runtime_store()
+                for project in get_global_story_store().list_projects(ensure_default=False):
+                    project_id = str(project.get("id") or "").strip()
+                    if not project_id:
+                        continue
+                    runtime_store.recover_expired_attempts(project_id=project_id)
+                    # HTTP requests already dispatch detached threads.  The
+                    # supervisor only wakes durable queued work after restart;
+                    # it must never run model I/O on the FastAPI event loop.
+                    if _agent_runtime_project_busy(project_id):
+                        continue
+                    queued = runtime_store.next_queued_attempt(project_id=project_id)
+                    if queued:
+                        enqueue_agent_runtime_attempt(project_id, str(queued["id"]))
+        except AgentRuntimeConfigError:
+            raise
+        except Exception:
+            logger.exception("Agent Runtime supervisor cycle failed")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=0.5)
+        except asyncio.TimeoutError:
+            continue
+
+
 @asynccontextmanager
 async def _runtime_lifespan(_application):
     """Keep the existing FastAPI app as the only runtime lifecycle boundary."""
+    get_agent_runtime_mode()  # Invalid values fail startup instead of silently falling back.
     _sweep_stale_archives()
     _recover_story_jobs()
     _warmup_note_index()
-    yield
+    stop_event = asyncio.Event()
+    supervisor = None
+    if get_agent_runtime_mode() == "pydanticai":
+        supervisor = asyncio.create_task(_agent_runtime_supervisor(stop_event))
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if supervisor is not None:
+            supervisor.cancel()
+            with suppress(asyncio.CancelledError):
+                await supervisor
+        for worker in _agent_runtime_workers.values():
+            worker.stop()
+        for task in list(_agent_runtime_tasks):
+            task.cancel()
+        _agent_runtime_tasks.clear()
 
 
 # Assigning the lifespan after all route setup keeps the current module layout

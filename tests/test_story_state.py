@@ -310,6 +310,49 @@ def test_project_catalog_can_delete_named_project_without_touching_default(tmp_p
         raise AssertionError("the default project was deleted")
 
 
+def test_project_delete_cleans_agent_runtime_tables(tmp_path):
+    from backend.agent import AgentStore
+    from backend.agent_runtime_store import AgentRuntimeStore
+
+    catalog = StoryStateStore(tmp_path, project_id="default")
+    catalog.get_project()
+    catalog.create_project(project_id="agent-delete", name="Agent delete")
+    scoped = StoryStateStore(tmp_path, project_id="agent-delete")
+    session = AgentStore(scoped).create_session("agent-delete")
+    runtime = AgentRuntimeStore(scoped)
+    created = runtime.create_logical_run(
+        project_id="agent-delete",
+        session_id=session["id"],
+        prompt="只属于待删除项目",
+        request_id="delete-runtime-1",
+    )
+    runtime.create_operation(
+        project_id="agent-delete",
+        run_id=created["run"]["id"],
+        kind="test",
+        args_hash="hash",
+        idempotency_key="delete-operation-1",
+    )
+
+    deleted = catalog.delete_project("agent-delete")
+
+    assert deleted["deleted"] is True
+    with catalog._connect() as connection:
+        for table in (
+            "agent_sessions",
+            "agent_runs",
+            "agent_run_attempts",
+            "agent_events",
+            "agent_event_sequences",
+            "agent_operations",
+            "agent_runtime_requests",
+        ):
+            assert connection.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE project_id = ?", ("agent-delete",)
+            ).fetchone()[0] == 0
+    assert catalog.get_project(create_if_missing=False)["id"] == "default"
+
+
 def test_legacy_marker_only_marks_the_configured_implicit_project(tmp_path):
     state_dir = tmp_path / ".storyide"
     state_dir.mkdir()

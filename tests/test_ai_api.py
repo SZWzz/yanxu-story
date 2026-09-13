@@ -134,9 +134,10 @@ def test_global_rag_settings_are_available_without_project_and_applied_to_search
         "enabled": True,
         "max_results": 20,
         "include_story_data": True,
-        "retrieval_mode": "lexical",
+        "retrieval_mode": "hybrid",
         "index_scope": "project_notes",
         "cjk_support": True,
+        "weights": {"lexical": 0.45, "dense": 0.35, "graph": 0.20},
     }
 
     updated = client.put(
@@ -168,3 +169,88 @@ def test_global_rag_settings_are_available_without_project_and_applied_to_search
     beta_settings = client.get("/api/story/rag-settings?project_id=beta")
     assert beta_settings.status_code == 200
     assert beta_settings.json() == updated.json()
+
+
+def test_global_embedding_settings_are_available_and_keep_api_keys_redacted(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    defaults = client.get("/api/story/embedding-settings")
+    assert defaults.status_code == 200
+    assert defaults.json() == {
+        "scope": "global",
+        "provider": "builtin-local",
+        "base_url": "",
+        "model": "storyide-local-hash-384",
+        "timeout_seconds": 30.0,
+        "has_api_key": False,
+        "status": "ready",
+        "runtime": "builtin",
+        "dimensions": 384,
+        "secret_storage": "process-memory",
+    }
+
+    local = client.put(
+        "/api/story/embedding-settings",
+        json={"provider": "builtin-local"},
+    )
+    assert local.status_code == 200
+    assert local.json()["provider"] == "builtin-local"
+    assert local.json()["model"] == "storyide-local-hash-384"
+    assert local.json()["status"] == "ready"
+
+    from backend.story_rag import builtin_local_embeddings
+
+    vectors = builtin_local_embeddings(["潮汐表", "潮汐表"])
+    assert len(vectors) == 2
+    assert len(vectors[0]) == 384
+    assert vectors[0] == vectors[1]
+    assert abs(sum(value * value for value in vectors[0]) - 1.0) < 1e-6
+
+    updated = client.put(
+        "/api/story/embedding-settings",
+        json={
+            "provider": "openai-compatible",
+            "base_url": "https://embedding.example/v1",
+            "model": "text-embedding-3-small",
+            "timeout_seconds": 45,
+            "api_key": "embedding-secret",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["scope"] == "global"
+    assert updated.json()["provider"] == "openai-compatible"
+    assert updated.json()["model"] == "text-embedding-3-small"
+    assert updated.json()["has_api_key"] is True
+    assert updated.json()["status"] == "configured_unverified"
+    assert "embedding-secret" not in updated.text
+
+    persisted = client.get("/api/story/embedding-settings")
+    assert persisted.status_code == 200
+    assert persisted.json()["base_url"] == "https://embedding.example/v1"
+    assert persisted.json()["has_api_key"] is True
+
+
+def test_global_reranker_settings_are_available_and_keep_api_keys_redacted(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    defaults = client.get("/api/story/reranker-settings")
+    assert defaults.status_code == 200
+    assert defaults.json()["provider"] == "builtin-local"
+    assert defaults.json()["model"] == "storyide-local-reranker-v1"
+    assert defaults.json()["status"] == "ready"
+
+    updated = client.put(
+        "/api/story/reranker-settings",
+        json={
+            "provider": "openai-compatible",
+            "base_url": "https://rerank.example/v1",
+            "model": "rerank-v1",
+            "api_key": "reranker-secret",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["runtime"] == "remote"
+    assert updated.json()["has_api_key"] is True
+    assert "reranker-secret" not in updated.text

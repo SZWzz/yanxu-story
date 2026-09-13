@@ -20,13 +20,58 @@ import uuid
 from typing import Any, Iterable, Mapping
 
 from .story_jobs import DurableJobService, JobError
+from .story_knowledge import sync_story_record
 from .story_state import StoryStateError
 
 
 CARD_TYPES = ("event", "conflict", "reveal", "cost", "image")
 CARD_SET_STATUSES = {"ready", "selected", "discarded", "stale"}
 CARD_STATUSES = {"active", "selected", "replaced", "discarded"}
-SETTING_CANDIDATE_KINDS = {"entity", "relationship", "fact"}
+
+# The card payload owns its presentation contract so clients can render a
+# card set without baking the available fields or author actions into a
+# particular surface.  The action ids are intentionally stable API ids; the
+# client still decides whether it has a handler for an action before showing
+# it.
+NARRATIVE_CARD_SCHEMA = {
+    "version": 1,
+    "kind": "narrative_card",
+    "layout": {
+        "mode": "responsive-actions",
+        "min_action_width": "5rem",
+    },
+    "fields": [
+        {"id": "title", "role": "title", "source": "title"},
+        {
+            "id": "type",
+            "role": "meta",
+            "source": "type",
+            "translation_prefix": "story.card_type_",
+        },
+        {"id": "premise", "role": "body", "source": "premise"},
+    ],
+    "actions": [
+        {
+            "id": "select_card",
+            "label_key": "story.select_card",
+            "selected_label_key": "story.card_selected",
+            "variant": "outline",
+        },
+        {
+            "id": "lock_card",
+            "label_key": "story.lock_card",
+            "locked_label_key": "story.unlock_card",
+            "variant": "outline",
+        },
+        {
+            "id": "replace_card",
+            "label_key": "story.replace_card",
+            "variant": "secondary",
+            "disabled_when": ["locked"],
+        },
+    ],
+}
+SETTING_CANDIDATE_KINDS = {"entity", "relationship", "fact", "thread"}
 SETTING_CANDIDATE_STATUSES = {"staged", "applied", "rejected", "stale"}
 NARRATIVE_KINDS = {"setting", "direction", "outline", "draft", "review"}
 NARRATIVE_STATUSES = {"queued", "running", "succeeded", "failed", "canceled", "outcome_unknown", "stale"}
@@ -105,6 +150,8 @@ class NarrativeStore:
                     story_commit_id TEXT,
                     context_fingerprint TEXT NOT NULL,
                     input_fingerprint TEXT NOT NULL,
+                    idempotency_key TEXT,
+                    context_manifest_json TEXT NOT NULL DEFAULT '{}',
                     seed INTEGER NOT NULL,
                     count INTEGER NOT NULL,
                     status TEXT NOT NULL,
@@ -193,6 +240,7 @@ class NarrativeStore:
                     applied_entity_id TEXT,
                     applied_relationship_id TEXT,
                     applied_fact_id TEXT,
+                    applied_thread_id TEXT,
                     author_message TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -216,6 +264,21 @@ class NarrativeStore:
                 connection.execute(
                     "ALTER TABLE draft_candidates ADD COLUMN author_message TEXT NOT NULL DEFAULT ''"
                 )
+            setting_candidate_columns = {row[1] for row in connection.execute("PRAGMA table_info(setting_candidates)")}
+            if "applied_thread_id" not in setting_candidate_columns:
+                connection.execute("ALTER TABLE setting_candidates ADD COLUMN applied_thread_id TEXT")
+            card_set_columns = {row[1] for row in connection.execute("PRAGMA table_info(card_sets)")}
+            if "idempotency_key" not in card_set_columns:
+                connection.execute("ALTER TABLE card_sets ADD COLUMN idempotency_key TEXT")
+            if "context_manifest_json" not in card_set_columns:
+                connection.execute("ALTER TABLE card_sets ADD COLUMN context_manifest_json TEXT NOT NULL DEFAULT '{}'")
+            connection.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_card_sets_project_idempotency
+                ON card_sets(project_id, idempotency_key)
+                WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''
+                """
+            )
 
     @staticmethod
     def _decode_card(row: Any) -> dict[str, Any]:
@@ -227,7 +290,15 @@ class NarrativeStore:
 
     @staticmethod
     def _decode_card_set(row: Any) -> dict[str, Any]:
-        return dict(row)
+        item = dict(row)
+        item["context_manifest"] = _parse(item.get("context_manifest_json"), {})
+        return item
+
+    @staticmethod
+    def _card_schema() -> dict[str, Any]:
+        # Return a detached payload so an API consumer cannot mutate the
+        # module-level contract for later responses in this process.
+        return json.loads(_json(NARRATIVE_CARD_SCHEMA))
 
     @staticmethod
     def _decode_run(row: Any) -> dict[str, Any]:
@@ -333,7 +404,9 @@ class NarrativeStore:
         count: int = 3,
         seed: int | None = None,
         context_manifest: Mapping[str, Any] | None = None,
+        card_contents: Iterable[Mapping[str, Any]] | None = None,
         story_commit_id: str | None = None,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         chapter = self._chapter(chapter_id)
         if expected_revision_id is not None and str(expected_revision_id) != chapter["current_revision_id"]:
@@ -341,18 +414,22 @@ class NarrativeStore:
         if not isinstance(count, int) or not 1 <= count <= len(CARD_TYPES):
             raise NarrativeError(f"card count must be between 1 and {len(CARD_TYPES)}")
         manifest = dict(context_manifest or {})
+        supplied_cards = [dict(item) for item in (card_contents or [])]
+        if supplied_cards and len(supplied_cards) != count:
+            raise NarrativeError("model card output count does not match the requested count", code="invalid_model_output")
         if seed is None:
             seed = int(hashlib.sha256(
                 f"{self.store.project_id}:{chapter_id}:{chapter['current_revision_id']}".encode("utf-8")
             ).hexdigest()[:12], 16)
         seed = int(seed)
         rng = random.Random(seed)
-        selected_types = rng.sample(list(CARD_TYPES), count)
+        selected_types = [str(item.get("type") or "") for item in supplied_cards] if supplied_cards else rng.sample(list(CARD_TYPES), count)
         input_data = {
             "chapter_id": chapter_id,
             "chapter_revision_id": chapter["current_revision_id"],
             "contract": chapter.get("contract") or {},
             "context_manifest": manifest,
+            "card_contents": supplied_cards,
             "seed": seed,
             "count": count,
             "story_commit_id": story_commit_id,
@@ -361,14 +438,25 @@ class NarrativeStore:
         card_set_id = f"cardset_{uuid.uuid4().hex}"
         context_fp = str(manifest.get("fingerprint") or _fingerprint(manifest))
         input_fp = _fingerprint(input_data)
+        normalized_idempotency = str(idempotency_key or "").strip() or None
+        if normalized_idempotency:
+            with self.store._connect() as connection:
+                previous = connection.execute(
+                    "SELECT * FROM card_sets WHERE project_id = ? AND idempotency_key = ?",
+                    (self.store.project_id, normalized_idempotency),
+                ).fetchone()
+            if previous is not None:
+                if str(previous["input_fingerprint"] or "") != input_fp:
+                    raise NarrativeError("card generation idempotency conflict", code="idempotency_conflict")
+                return self.get_card_set(previous["id"])
         with self.store._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO card_sets
                 (id, project_id, chapter_id, chapter_revision_id, contract_revision_id,
-                 story_commit_id, context_fingerprint, input_fingerprint, seed, count,
+                 story_commit_id, context_fingerprint, input_fingerprint, idempotency_key, context_manifest_json, seed, count,
                  status, selected_card_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', NULL, ?, ?)
                 """,
                 (
                     card_set_id,
@@ -379,6 +467,8 @@ class NarrativeStore:
                     story_commit_id,
                     context_fp,
                     input_fp,
+                    normalized_idempotency,
+                    _json(manifest),
                     seed,
                     count,
                     now,
@@ -387,7 +477,7 @@ class NarrativeStore:
             )
             for position, card_type in enumerate(selected_types, start=1):
                 card_id = f"card_{uuid.uuid4().hex}"
-                content = self._card_content(chapter, card_type, seed=seed + position)
+                content = supplied_cards[position - 1] if supplied_cards else self._card_content(chapter, card_type, seed=seed + position)
                 connection.execute(
                     """
                     INSERT INTO story_cards
@@ -426,6 +516,7 @@ class NarrativeStore:
         return {
             "card_set": self._decode_card_set(row),
             "cards": [self._decode_card(card) for card in cards],
+            "card_schema": self._card_schema(),
         }
 
     def list_card_sets(self, *, chapter_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
@@ -877,8 +968,9 @@ class NarrativeStore:
                     INSERT INTO setting_candidates
                     (id, project_id, narrative_run_id, kind, payload_json, risks_json,
                      context_fingerprint, input_fingerprint, status, applied_entity_id,
-                     applied_relationship_id, applied_fact_id, author_message, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, NULL, NULL, '', ?, ?)
+                     applied_relationship_id, applied_fact_id, applied_thread_id,
+                     author_message, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, NULL, NULL, NULL, '', ?, ?)
                     """,
                     (
                         candidate_id,
@@ -917,6 +1009,19 @@ class NarrativeStore:
         if len(matches) != 1:
             raise NarrativeError(f"setting relationship {label} must reference one existing entity")
         return matches[0]["id"]
+
+    def _resolve_setting_entities(self, values: Any) -> list[str]:
+        if values is None:
+            return []
+        if isinstance(values, str):
+            values = [values]
+        if not isinstance(values, (list, tuple, set)):
+            raise NarrativeError("setting thread entity_ids must be a list")
+        return [
+            self._resolve_setting_entity(value, label="thread entity")
+            for value in values
+            if str(value or "").strip()
+        ]
 
     def apply_setting_candidate(
         self,
@@ -969,7 +1074,7 @@ class NarrativeStore:
                 metadata=metadata,
             )
             applied_field = "applied_relationship_id"
-        else:
+        elif candidate["kind"] == "fact":
             created = self.store.create_fact(
                 subject_entity_id=self._resolve_setting_entity(
                     payload.get("subject_entity_id", payload.get("subject_name")), label="subject"
@@ -988,6 +1093,25 @@ class NarrativeStore:
                 metadata=metadata,
             )
             applied_field = "applied_fact_id"
+        elif candidate["kind"] == "thread":
+            created = self.store.create_thread(
+                title=payload.get("title", payload.get("name", "")),
+                summary=payload.get("summary", ""),
+                status=payload.get("status", "open"),
+                entity_ids=self._resolve_setting_entities(payload.get("entity_ids")),
+                chapter_ids=payload.get("chapter_ids", []),
+                revision_id=revision_id,
+                metadata=metadata,
+            )
+            applied_field = "applied_thread_id"
+        else:
+            raise NarrativeError(f"unsupported setting candidate kind: {candidate['kind']}")
+        document_sync = sync_story_record(
+            self.notes_root,
+            self.store,
+            candidate["kind"],
+            created,
+        )
         with self.store._connect() as connection:
             connection.execute(
                 f"UPDATE setting_candidates SET status = 'applied', {applied_field} = ?, author_message = ?, updated_at = ? WHERE id = ? AND project_id = ?",
@@ -1002,6 +1126,7 @@ class NarrativeStore:
             "created": created,
             candidate["kind"]: created,
             "commit": commit,
+            "document_sync": document_sync,
         }
 
     def stage_draft_candidate(

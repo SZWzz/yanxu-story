@@ -9,6 +9,7 @@ as pending proposals until an author reviews them.
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import sqlite3
@@ -269,6 +270,31 @@ class StoryStateStore:
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value
                 """,
                 (SCHEMA_NAME,),
+            )
+            # Rich proposal metadata is additive so existing story databases
+            # keep their old proposals while Agent Runtime can record the
+            # before/after, affected resources and idempotency facts required
+            # by an apply Saga.
+            proposal_columns = {row[1] for row in connection.execute("PRAGMA table_info(proposals)")}
+            proposal_additions = {
+                "payload_hash": "TEXT NOT NULL DEFAULT ''",
+                "before_json": "TEXT NOT NULL DEFAULT '{}'",
+                "after_json": "TEXT NOT NULL DEFAULT '{}'",
+                "affected_json": "TEXT NOT NULL DEFAULT '{}'",
+                "conflicts_json": "TEXT NOT NULL DEFAULT '[]'",
+                "risks_json": "TEXT NOT NULL DEFAULT '[]'",
+                "source_fingerprint": "TEXT NOT NULL DEFAULT ''",
+                "idempotency_key": "TEXT NOT NULL DEFAULT ''",
+                "commit_message": "TEXT NOT NULL DEFAULT ''",
+                "actor": "TEXT NOT NULL DEFAULT 'author'",
+                "operation_id": "TEXT",
+            }
+            for column, definition in proposal_additions.items():
+                if column not in proposal_columns:
+                    connection.execute(f"ALTER TABLE proposals ADD COLUMN {column} {definition}")
+            connection.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_project_idempotency "
+                "ON proposals(project_id, idempotency_key) WHERE idempotency_key <> ''"
             )
             connection.execute(
                 """
@@ -1622,6 +1648,15 @@ class StoryStateStore:
     def _proposal(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
         item["payload"] = _json_value(item.pop("payload_json"), {})
+        for raw, public in (
+            ("before_json", "before"),
+            ("after_json", "after"),
+            ("affected_json", "affected"),
+            ("conflicts_json", "conflicts"),
+            ("risks_json", "risks"),
+        ):
+            if raw in item:
+                item[public] = _json_value(item.pop(raw), [] if public in {"conflicts", "risks"} else {})
         return item
 
     def create_entity(
@@ -2210,17 +2245,43 @@ class StoryStateStore:
         kind: str,
         payload: Mapping[str, Any],
         source_revision: str | None = None,
+        before: Mapping[str, Any] | None = None,
+        after: Mapping[str, Any] | None = None,
+        affected: Mapping[str, Any] | None = None,
+        conflicts: Iterable[Mapping[str, Any]] | None = None,
+        risks: Iterable[Mapping[str, Any]] | None = None,
+        source_fingerprint: str = "",
+        idempotency_key: str = "",
+        commit_message: str = "",
+        actor: str = "author",
+        operation_id: str | None = None,
     ) -> dict[str, Any]:
         kind = self._required_text(kind, "kind")
         source_revision = self._required_text(source_revision, "source_revision")
         proposal_id = self._new_id("proposal")
+        payload_hash = hashlib.sha256(
+            json.dumps(dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        idempotency_key = str(idempotency_key or "").strip()
         now = _now()
         with self._connect() as connection:
+            if idempotency_key:
+                previous = connection.execute(
+                    "SELECT * FROM proposals WHERE project_id = ? AND idempotency_key = ?",
+                    (self.project_id, idempotency_key),
+                ).fetchone()
+                if previous is not None:
+                    if str(previous["payload_hash"] or "") != payload_hash:
+                        raise StoryStateError("proposal idempotency conflict")
+                    return self._proposal(previous)
             connection.execute(
                 """
                 INSERT INTO proposals
-                (id, project_id, kind, payload_json, status, source_revision, created_at, updated_at)
-                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)
+                (id, project_id, kind, payload_json, status, source_revision,
+                 payload_hash, before_json, after_json, affected_json, conflicts_json,
+                 risks_json, source_fingerprint, idempotency_key, commit_message,
+                 actor, operation_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     proposal_id,
@@ -2228,6 +2289,17 @@ class StoryStateStore:
                     kind,
                     json.dumps(dict(payload), ensure_ascii=False),
                     source_revision,
+                    payload_hash,
+                    json.dumps(dict(before or {}), ensure_ascii=False),
+                    json.dumps(dict(after or {}), ensure_ascii=False),
+                    json.dumps(dict(affected or {}), ensure_ascii=False),
+                    json.dumps(list(conflicts or []), ensure_ascii=False),
+                    json.dumps(list(risks or []), ensure_ascii=False),
+                    str(source_fingerprint or ""),
+                    idempotency_key,
+                    str(commit_message or "").strip(),
+                    str(actor or "author").strip() or "author",
+                    operation_id,
                     now,
                     now,
                 ),
@@ -2251,6 +2323,14 @@ class StoryStateStore:
                 params,
             ).fetchall()
         return [self._proposal(row) for row in rows]
+
+    def get_proposal(self, proposal_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposals WHERE id = ? AND project_id = ?",
+                (str(proposal_id), self.project_id),
+            ).fetchone()
+        return self._proposal(row) if row else None
 
     def set_proposal_status(self, proposal_id: str, status: str) -> dict[str, Any]:
         if status not in PROPOSAL_STATUSES:
@@ -2960,13 +3040,27 @@ class StoryStateStore:
                     connection.execute(
                         """
                         INSERT INTO proposals
-                        (id, project_id, kind, payload_json, status, source_revision, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, project_id, kind, payload_json, status, source_revision,
+                         payload_hash, before_json, after_json, affected_json, conflicts_json,
+                         risks_json, source_fingerprint, idempotency_key, commit_message,
+                         actor, operation_id, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             proposal["id"], self.project_id, proposal["kind"],
                             json.dumps(proposal.get("payload", {}), ensure_ascii=False),
                             proposal.get("status", "pending"), proposal.get("source_revision"),
+                            proposal.get("payload_hash", ""),
+                            json.dumps(proposal.get("before", {}), ensure_ascii=False),
+                            json.dumps(proposal.get("after", {}), ensure_ascii=False),
+                            json.dumps(proposal.get("affected", {}), ensure_ascii=False),
+                            json.dumps(proposal.get("conflicts", []), ensure_ascii=False),
+                            json.dumps(proposal.get("risks", []), ensure_ascii=False),
+                            proposal.get("source_fingerprint", ""),
+                            proposal.get("idempotency_key", ""),
+                            proposal.get("commit_message", ""),
+                            proposal.get("actor", "author"),
+                            proposal.get("operation_id"),
                             proposal.get("created_at", _now()), proposal.get("updated_at", _now()),
                         ),
                     )
