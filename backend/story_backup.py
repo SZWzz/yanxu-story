@@ -49,23 +49,56 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
         "draft_candidates",
         "setting_candidates",
         "delivery_artifacts",
+        # Agent Runtime is part of the project-owned durable state. Keep the
+        # product session/message tables and the model execution journal in
+        # the same checksum-verified archive as canon and Narrative jobs.
+        "agent_sessions",
+        "agent_messages",
+        "agent_tool_calls",
+        "agent_runs",
+        "agent_run_attempts",
+        "agent_events",
+        "agent_event_sequences",
+        "agent_approvals",
+        "agent_operations",
+        "agent_runtime_requests",
     )
     with store._connect() as connection:
+        def count_project_rows(table: str) -> int:
+            quoted_table = '"' + table.replace('"', '""') + '"'
+            columns = {
+                row[1]
+                for row in connection.execute(
+                    f"PRAGMA table_info({quoted_table})"
+                ).fetchall()
+            }
+            if "project_id" in columns:
+                query = f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id = ?"
+                return int(connection.execute(query, (store.project_id,)).fetchone()[0])
+            # Older Agent Runtime databases keyed this counter only by run_id.
+            # Resolve its project through the durable run table when available;
+            # never let a legacy optional table break an otherwise valid backup.
+            if table == "agent_event_sequences" and StoryStateStore._table_exists(connection, "agent_runs"):
+                return int(
+                    connection.execute(
+                        """
+                        SELECT COUNT(*)
+                        FROM agent_event_sequences AS sequence
+                        JOIN agent_runs AS run ON run.id = sequence.run_id
+                        WHERE run.project_id = ?
+                        """,
+                        (store.project_id,),
+                    ).fetchone()[0]
+                )
+            return 0
+
         counts = {
-            name: int(
-                connection.execute(
-                    f"SELECT COUNT(*) FROM {name} WHERE project_id = ?", (store.project_id,)
-                ).fetchone()[0]
-            )
+            name: count_project_rows(name)
             for name in names
         }
         for name in optional_names:
             if StoryStateStore._table_exists(connection, name):
-                counts[name] = int(
-                    connection.execute(
-                        f"SELECT COUNT(*) FROM {name} WHERE project_id = ?", (store.project_id,)
-                    ).fetchone()[0]
-                )
+                counts[name] = count_project_rows(name)
         return counts
 
 
@@ -195,6 +228,31 @@ def restore_story_backup(
                         lease_expires_at = NULL, worker_id = NULL,
                         error_json = ?, updated_at = datetime('now')
                     WHERE status IN ('queued', 'running') AND project_id = ?
+                    """,
+                    (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
+                )
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_run_attempts'"
+            ).fetchone():
+                connection.execute(
+                    """
+                    UPDATE agent_run_attempts
+                    SET status = 'outcome_unknown', worker_id = NULL,
+                        lease_token = NULL, lease_expires_at = NULL,
+                        error_json = ?, completed_at = datetime('now')
+                    WHERE status IN ('queued', 'running') AND project_id = ?
+                    """,
+                    (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
+                )
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'"
+            ).fetchone():
+                connection.execute(
+                    """
+                    UPDATE agent_runs
+                    SET status = 'outcome_unknown',
+                        error_json = ?, completed_at = datetime('now'), updated_at = datetime('now')
+                    WHERE status IN ('queued', 'running', 'cancel_requested') AND project_id = ?
                     """,
                     (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
                 )

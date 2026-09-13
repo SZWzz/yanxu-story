@@ -1,7 +1,9 @@
 """Author-reviewable StoryIDE context assembly.
 
-This is intentionally lexical-first. It provides a stable ContextBundle
-contract now, while leaving embedding and reranker channels as future adapters.
+Context sources are assembled from the hybrid RAG contract. Every retrieved
+note keeps its channel and graph/backlink evidence in the review manifest so
+the Agent can explain why a source was included before any author-controlled
+write is proposed.
 """
 
 from __future__ import annotations
@@ -11,9 +13,9 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .story_rag import lexical_search
+from .story_rag import retrieve_story_context
 from .story_state import StoryStateError, StoryStateStore
-from .story_knowledge import normalize_tag
+from .story_knowledge import STORY_ENTRY_DEFINITIONS, normalize_tag
 from .utils import get_note_content, get_notes_by_tag, scan_notes_fast_walk
 
 
@@ -104,7 +106,14 @@ def _entity_source(store: StoryStateStore, entity_id: str, *, priority: int, rea
     )
 
 
-def _story_sources(store: StoryStateStore, *, query: str, scene: str, chapter: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+def _story_sources(
+    store: StoryStateStore,
+    *,
+    query: str,
+    scene: str,
+    chapter: Mapping[str, Any] | None,
+    scope: str,
+) -> list[dict[str, Any]]:
     sources: list[dict[str, Any]] = []
     entities = {item["id"]: item for item in store.list_entities(status=None)}
     if chapter:
@@ -113,6 +122,32 @@ def _story_sources(store: StoryStateStore, *, query: str, scene: str, chapter: M
             participant_ids.insert(0, chapter["pov_entity_id"])
         for entity_id in dict.fromkeys(participant_ids):
             entity_source = _entity_source(store, entity_id, priority=20, reason="当前章节视角或参与者")
+            if entity_source:
+                sources.append(entity_source)
+
+    # Agent and author-level context must be able to see the current canon,
+    # not only entities explicitly linked to the open chapter. Keep the
+    # chapter and its linked entities highest priority, then add the rest of
+    # the project-scoped entities as traceable sources.
+    if scope in {"author", "project"}:
+        linked_ids = {
+            str(item).strip()
+            for item in (
+                list(chapter.get("participant_entity_ids") or []) if chapter else []
+            )
+            if str(item).strip()
+        }
+        if chapter and chapter.get("pov_entity_id"):
+            linked_ids.add(str(chapter["pov_entity_id"]).strip())
+        for entity in entities.values():
+            if entity.get("status") in {"archived", "deleted"} or entity["id"] in linked_ids:
+                continue
+            entity_source = _entity_source(
+                store,
+                entity["id"],
+                priority=25,
+                reason="项目故事正典",
+            )
             if entity_source:
                 sources.append(entity_source)
 
@@ -200,11 +235,32 @@ def _note_sources(
     scene: str,
     chapter: Mapping[str, Any] | None,
     tag_filters: Iterable[str],
+    scope: str,
+    rag_context: Mapping[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     root = Path(notes_root).expanduser().resolve()
     notes, _folders = scan_notes_fast_walk(str(root), include_media=False)
     note_map = {note.get("path", ""): note for note in notes if note.get("type") == "note"}
     sources: list[dict[str, Any]] = []
+
+    if scope in {"author", "project"}:
+        for definition in STORY_ENTRY_DEFINITIONS.values():
+            path = _text(definition.get("path")).replace("\\", "/")
+            if path not in note_map:
+                continue
+            content = get_note_content(str(root), path) or ""
+            sources.append(
+                _source(
+                    f"note:{path}",
+                    "story_document",
+                    definition.get("title", Path(path).stem),
+                    content,
+                    priority=35,
+                    reason="项目故事设定文档",
+                    project_id=store.project_id,
+                    path=path,
+                )
+            )
 
     if chapter:
         note_path = _text(chapter.get("note_path")).replace("\\", "/")
@@ -270,24 +326,122 @@ def _note_sources(
             )
 
     if query.strip():
-        for result in lexical_search(root, query, limit=100):
+        for result in (rag_context or {}).get("results", []):
             path = _text(result.get("path")).replace("\\", "/")
             if path not in note_map:
                 continue
+            channels = [str(item) for item in (result.get("channels") or []) if str(item)]
+            channel_label = "、".join(channels) if channels else "词法"
+            graph_evidence = result.get("graph_evidence") or []
+            evidence_lines = [
+                f"检索通道：{channel_label}",
+                *(
+                    f"关联证据：{item.get('edge_type') or item.get('type') or 'graph'}"
+                    for item in graph_evidence[:4]
+                    if isinstance(item, Mapping)
+                ),
+            ]
+            source = _source(
+                f"note:{path}",
+                "note",
+                result.get("title", Path(path).stem),
+                "\n".join(item for item in (result.get("snippet", ""), *evidence_lines) if item),
+                priority=70,
+                reason=f"混合 RAG 命中：{channel_label}",
+                project_id=store.project_id,
+                path=path,
+                locator="search-snippet",
+            )
+            source.update(
+                {
+                    "channels": channels,
+                    "retrieval_score": result.get("score", 0),
+                    "graph_evidence": graph_evidence,
+                    "lexical_score": result.get("lexical_score", 0),
+                    "dense_score": result.get("dense_score", 0),
+                    "graph_score": result.get("graph_score", 0),
+                }
+            )
             sources.append(
-                _source(
-                    f"note:{path}",
-                    "note",
-                    result.get("title", Path(path).stem),
-                    result.get("snippet", ""),
-                    priority=70,
-                    reason="中文词法 RAG 命中",
-                    project_id=store.project_id,
-                    path=path,
-                    locator="search-snippet",
-                )
+                source
             )
     return sources
+
+
+def _project_inventory(notes_root: str | Path, store: StoryStateStore) -> dict[str, Any]:
+    """Return existence/provenance facts for the bounded initial prompt.
+
+    This is deliberately a compact inventory rather than a second copy of the
+    canon. Detailed records remain tool-readable and all document fingerprints
+    are tied to the current project root.
+    """
+
+    root = Path(notes_root).expanduser().resolve()
+    documents: dict[str, dict[str, Any]] = {}
+    for module, definition in STORY_ENTRY_DEFINITIONS.items():
+        relative_path = str(definition.get("path") or "").replace("\\", "/")
+        target = (root / relative_path).resolve()
+        exists = target.is_file() and root in target.parents
+        content = ""
+        if exists:
+            try:
+                content = target.read_text(encoding="utf-8")
+            except (OSError, UnicodeError):
+                content = ""
+        documents[module] = {
+            "path": relative_path,
+            "title": definition.get("title", module),
+            "exists": exists,
+            "status": "present" if exists else "missing",
+            "fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest() if exists else "",
+            "content_length": len(content),
+        }
+
+    entities = store.list_entities(status=None)
+    relationships = store.list_relationships()
+    facts = store.list_facts()
+    threads = store.list_threads()
+    chapters = store.list_chapters()
+    return {
+        "documents": documents,
+        "entities": {
+            "exists": bool(entities),
+            "count": len(entities),
+            "summary": [{"id": item.get("id"), "kind": item.get("kind"), "name": item.get("name"), "status": item.get("status")} for item in entities[:20]],
+        },
+        "relationships": {
+            "exists": bool(relationships),
+            "count": len(relationships),
+            "summary": [{"id": item.get("id"), "relation_type": item.get("relation_type"), "status": item.get("status")} for item in relationships[:20]],
+        },
+        "facts": {"exists": bool(facts), "count": len(facts)},
+        "threads": {
+            "exists": bool(threads),
+            "count": len(threads),
+            "summary": [{"id": item.get("id"), "title": item.get("title"), "status": item.get("status")} for item in threads[:20]],
+        },
+        "chapters": {
+            "exists": bool(chapters),
+            "count": len(chapters),
+            "current": [
+                {
+                    "id": item.get("id"),
+                    "title": item.get("title"),
+                    "note_path": item.get("note_path", ""),
+                    "revision_id": item.get("current_revision_id"),
+                    "status": item.get("status"),
+                    "pov_entity_id": item.get("pov_entity_id"),
+                    "participant_entity_ids": list(item.get("participant_entity_ids") or []),
+                    "contract": dict(item.get("contract") or {}),
+                    "content_summary": _short(
+                        get_note_content(str(root), str(item.get("note_path") or "")) or "",
+                        1_000,
+                    ),
+                }
+                for item in chapters[:20]
+            ],
+        },
+    }
 
 
 def build_context(
@@ -317,6 +471,14 @@ def build_context(
     if chapter_id and chapter is None:
         raise StoryStateError("chapter not found")
 
+    rag_context = retrieve_story_context(
+        notes_root,
+        store,
+        _text(query),
+        limit=100,
+        include_story_data=False,
+    )
+
     candidates: list[dict[str, Any]] = []
     if chapter:
         contract = json.dumps(chapter.get("contract") or {}, ensure_ascii=False, sort_keys=True)
@@ -334,7 +496,15 @@ def build_context(
             )
         )
 
-    candidates.extend(_story_sources(store, query=_text(query), scene=scene, chapter=chapter))
+    candidates.extend(
+        _story_sources(
+            store,
+            query=_text(query),
+            scene=scene,
+            chapter=chapter,
+            scope=scope,
+        )
+    )
     candidates.extend(
         _note_sources(
             notes_root,
@@ -343,6 +513,8 @@ def build_context(
             scene=scene,
             chapter=chapter,
             tag_filters=tag_filters,
+            scope=scope,
+            rag_context=rag_context,
         )
     )
 
@@ -452,6 +624,7 @@ def build_context(
             "tag_filters": sorted(normalize_tag(tag) for tag in tag_filters if normalize_tag(tag)),
             "source_ids": sorted(requested_source_ids),
             "scope": scope,
+            "retrieval": rag_context.get("trace", {}),
             "manifest": [
                 (item["source_id"], item["selected"], item["included_chars"], item["omitted_reason"])
                 for item in manifest
@@ -463,8 +636,13 @@ def build_context(
         "scene": scene,
         "chapter_id": chapter_id or "",
         "scope": scope,
-        "retrieval_mode": "lexical",
-        "provider_status": "offline",
+        "retrieval_mode": rag_context.get("retrieval_mode", "hybrid"),
+        "provider_status": rag_context.get("provider_status", "offline"),
+        "retrieval": rag_context.get("trace", {}),
+        "retrieval_index": rag_context.get("index", {}),
+        "reranker": rag_context.get("reranker", {}),
+        "graph_result_count": len(rag_context.get("graph_results", [])),
+        "project_summary": _project_inventory(notes_root, store),
         "fingerprint": fingerprint,
         "manifest": manifest,
         "visible_sources": visible_sources,

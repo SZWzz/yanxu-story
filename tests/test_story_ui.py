@@ -74,6 +74,12 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert 'x-show="storyProjectReady()" @click="openStoryWorkspace()"' in index
     assert 'storyWorkspaceView' in index
     assert 'id="story-workspace-tools"' in index
+    assert 'id="story-workspace-header"' in index
+    assert "story-workspace-layout" in index
+    assert 'id="story-overview-nav"' in index
+    assert 'id="story-overview-summary"' in index
+    assert 'id="story-overview-content"' in index
+    assert "scrollStoryWorkspaceTo" in app
     assert 'storyProjectReady() && storyWorkspaceView !== \'project-setup\'' in index
     assert 'id="story-new-story-actions"' in index
     assert '@click="createChapterNote()"' in index
@@ -82,10 +88,12 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=21' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=53' in index
     for path in (
         "model-settings",
         "ai/test",
+        "embedding-settings",
+        "reranker-settings",
         "rag/search",
         "jobs",
         "audits",
@@ -102,6 +110,8 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     for method in (
         "loadStoryTools",
         "saveStoryModelSettings",
+        "loadStoryEmbeddingSettings",
+        "saveStoryEmbeddingSettings",
         "testStoryProvider",
         "searchStoryRag",
         "createStoryJob",
@@ -154,6 +164,13 @@ def test_031_project_session_and_settings_surface_are_explicit():
     assert "projectWorkspaceLoading" in app
     assert "if (!this.storyProjectReady() || !projectId)" in app[app.index("async loadNotes"):app.index("// Build lookup maps")]
     assert 'id="settings-workspace-card"' in settings
+    assert 'id="settings-page-header"' in settings
+    assert 'id="settings-section-nav"' in settings
+    assert 'id="settings-model-grid"' in settings
+    assert 'id="settings-global-notice"' in settings
+    assert 'id="settings-unsaved-indicator"' in settings
+    assert 'settings-focus-layout' in index
+    assert 'id="main-content-area"' in index
     assert 'id="settings-device-preferences"' in settings
     assert 'id="settings-creation-preferences"' in settings
     assert 'id="settings-backend-status"' in settings
@@ -162,6 +179,7 @@ def test_031_project_session_and_settings_surface_are_explicit():
     assert "story.open_workspace" in settings or "openStoryWorkspace()" in settings
     assert 'id="settings-ai-api"' in settings
     assert 'id="settings-rag"' in settings
+    assert 'id="settings-reranker"' in settings
     assert "storyModelDraft.provider" in settings
     assert "storyRagDraft.max_results" in settings
 
@@ -178,6 +196,8 @@ def test_031_settings_exposes_global_ai_and_rag_configuration():
     assert 'id="settings-rag"' in settings
     assert 'x-model="storyModelDraft.provider"' in settings
     assert 'x-model="storyRagDraft.max_results"' in settings or 'x-model.number="storyRagDraft.max_results"' in settings
+    assert 'x-model="storyRagDraft.retrieval_mode"' in settings
+    assert '@submit.prevent="saveStoryRerankerSettings()"' in settings
     assert '@submit.prevent="saveStoryModelSettings()"' in settings
     assert '@submit.prevent="saveStoryRagSettings()"' in settings
     assert "loadSettingsPageConfiguration" in app
@@ -244,7 +264,8 @@ def test_034_story_capabilities_are_entered_from_one_left_sidebar_panel():
     assert "storyRequest('rules'" in app
     assert "storyRuleRelationLabel(entry.relation_type || entry.predicate)" in index
     assert "projectRoot" in app
-    assert 'x-text="projectRoot?.id || storyProjectId"' in index
+    assert 'id="project-root-label"' in index
+    assert 'x-text="storyProject?.name || projectRoot?.id || storyProjectId"' in index
 
 
 def test_035_sidebar_navigation_keeps_all_features_above_settings():
@@ -326,7 +347,8 @@ def test_038_story_context_is_inline_to_the_chapter_editor_with_global_fallback(
     assert 'storyContextOpen && !agentOpen && !storyEditorHasChapter()' in index
     assert 'id="agent-toggle"' in index
     assert '@click="toggleAgentStoryContext()"' in index
-    assert 'class="story-context-toggle-wrap zen-hide" x-show="false"' in index
+    assert 'class="story-context-toggle-wrap zen-hide" x-show="false"' not in index
+    assert 'id="editor-agent"' not in index
 
 
 def test_039_agent_is_the_global_story_tool_surface():
@@ -403,6 +425,132 @@ def test_042_agent_core_closure_contract_is_present():
     assert "data-agent-message-id" in index
     assert "inert" in app
     assert 'id="story-task-dock-director"' not in index
+
+
+def test_044_agent_card_panel_renders_backend_schema():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'x-for="field in agentCardFields(agentToolResult(message), card)"' in index
+    assert 'x-for="action in agentCardActions(agentToolResult(message))"' in index
+    assert '@click="runAgentCardAction(agentToolResult(message), card, action)"' in index
+    assert 'agentCardSchema' in app
+    assert 'agentCardActionHandlers' in app
+
+    card_start = index.index('class="agent-tool-result mt-3 pt-3 space-y-2"')
+    card_end = index.index('agentToolResult(message)?.tool_name === \'plan_workflow\'', card_start)
+    card_section = index[card_start:card_end]
+    assert 'grid-cols-3' not in card_section
+    assert '@click="selectAgentCard(agentToolResult(message), card)"' not in card_section
+
+
+def test_045_agent_composer_exposes_codex_like_controls_and_activity_trace():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    for element_id in ("agent-fullscreen", "agent-upload", "agent-model", "agent-reasoning"):
+        assert f'id="{element_id}"' in index
+    assert 'id="agent-attachment-input"' in index
+    assert 'x-for="activity in agentMessageActivity(message)"' in index
+    assert 'x-for="(attachment, index) in agentAttachments"' in index
+    assert 'agentFullscreen' in app
+    assert 'agentReasoningEffort' in app
+    assert 'agentAttachments' in app
+    assert 'activity_trace' in app
+
+
+def test_046_agent_composer_exposes_max_reasoning_and_compact_control_groups():
+    index = INDEX.read_text(encoding="utf-8")
+    zh = json.loads(ZH.read_text(encoding="utf-8"))
+
+    assert '<option value="max" x-text="t(\'story.agent_reasoning_max\')"></option>' in index
+    assert 'class="agent-composer-control"' in index
+    assert 'class="agent-composer-control-label"' in index
+    assert 'agent-panel-fullscreen' in index
+    assert zh["story"]["agent_reasoning_max"] == "最高"
+
+
+def test_047_agent_composer_has_one_visual_surface_and_provider_status():
+    index = INDEX.read_text(encoding="utf-8")
+
+    assert 'class="agent-composer-shell"' in index
+    assert 'class="agent-composer-status"' in index
+    assert 'class="agent-provider-dot"' in index
+
+
+def test_048_agent_composer_matches_reference_console_layout():
+    index = INDEX.read_text(encoding="utf-8")
+
+    assert 'agent-composer-reference-input' in index
+    assert 'class="agent-composer-icon-actions"' in index
+    assert 'id="agent-context"' in index
+    assert 'id="agent-send"' in index
+    assert 'class="agent-composer-primary-actions"' in index
+
+
+def test_049_agent_composer_keeps_storyide_light_theme():
+    index = INDEX.read_text(encoding="utf-8")
+    composer_start = index.index(".agent-composer-shell {")
+    composer_end = index.index(".agent-composer-input {", composer_start)
+    composer_css = index[composer_start:composer_end]
+
+    assert "background: #272727" not in composer_css
+    assert "border: 1px solid #3b3b3b" not in composer_css
+    assert "color: #f5f5f5" not in composer_css
+    assert "var(--bg-primary)" in composer_css
+    assert "var(--text-primary)" in composer_css
+
+
+def test_050_agent_quick_actions_put_secondary_check_before_primary_workflow():
+    index = INDEX.read_text(encoding="utf-8")
+    quick_actions_start = index.index('class="agent-composer-quick-actions')
+    quick_actions_end = index.index('</div>', quick_actions_start)
+    quick_actions = index[quick_actions_start:quick_actions_end]
+
+    assert quick_actions.index("agent_quick_delivery") < quick_actions.index("agent_start_workflow")
+
+
+def test_051_agent_workflow_preserves_and_requires_chapter_context():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert "agentChapterContextId()" in app
+    assert "agentChapterContextReady()" in app
+    assert "const agentContext = this.agentContextPayload();" in app
+    assert "chapter_context_required" in app
+    assert 'x-show="agentChapterContextReady()"' in index
+    assert ':disabled="!agentChapterContextReady()"' in index
+
+
+def test_051_agent_quick_actions_are_compact_and_above_the_dialog_input():
+    index = INDEX.read_text(encoding="utf-8")
+    quick_actions_position = index.index('class="agent-composer-quick-actions')
+    input_position = index.index('id="agent-input"')
+
+    assert quick_actions_position < input_position
+    assert "agent-composer-quick-actions-top" in index
+
+
+def test_052_agent_context_is_above_input_and_send_follows_reasoning_control():
+    index = INDEX.read_text(encoding="utf-8")
+    context_position = index.index('id="agent-context"')
+    input_position = index.index('id="agent-input"')
+    reasoning_position = index.index('id="agent-reasoning"')
+    send_position = index.index('id="agent-send"')
+
+    assert context_position < input_position
+    assert reasoning_position < send_position
+    assert "agent-composer-context-icon" in index
+
+
+def test_053_settings_reranker_card_keeps_the_shared_two_column_width():
+    index = INDEX.read_text(encoding="utf-8")
+    grid_start = index.index(".settings-page-content > #settings-ai-api")
+    grid_end = index.index("@media (max-width: 900px)", grid_start)
+    settings_grid_css = index[grid_start:grid_end]
+
+    assert ".settings-page-content > #settings-reranker" in settings_grid_css
+    assert "grid-column: span 6" in settings_grid_css
 
 
 def test_043_legacy_director_state_and_dead_methods_are_removed():

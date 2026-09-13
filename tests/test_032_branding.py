@@ -89,8 +89,8 @@ def test_032_raster_assets_and_build_cache_are_complete():
     sw = (ROOT / "frontend" / "sw.js").read_text(encoding="utf-8")
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-light"' in index
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-reversed"' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=21' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=21' in sw
+    assert '/static/app.js?v=__APP_VERSION__&ui=53' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=53' in sw
     assert "/static/icon-192.png" in sw
     assert "/static/icon-512.png" in sw
 
@@ -151,8 +151,8 @@ def test_storyide_copy_and_status_labels_match_the_current_product_model():
 
     assert zh["story"]["model_settings_description"] == "配置全局生效；密钥不会写入项目数据库或备份。"
     assert en["story"]["model_settings_description"] == "This configuration applies globally; the API key is not written to project databases or backups."
-    assert "项目文档与已登记故事数据" in zh["story"]["rag_description"]
-    assert "project documents and registered story data" in en["story"]["rag_description"]
+    assert "知识图谱和反向链接" in zh["story"]["rag_description"]
+    assert "graph nodes, and backlinks" in en["story"]["rag_description"]
     assert zh["settings"]["backend_upload"] == "文档上传上限"
     assert en["settings"]["backend_upload"] == "Document upload limit"
     assert zh["sidebar"]["folders_and_notes"] == "项目文档"

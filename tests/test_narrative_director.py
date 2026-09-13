@@ -37,6 +37,25 @@ def test_card_set_is_deterministic_and_project_scoped(tmp_path):
         other_narrative.get_card_set(first["card_set"]["id"])
 
 
+def test_card_set_exposes_client_rendering_schema(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store)
+
+    result = narrative.create_card_set(chapter_id=chapter["id"], count=2, seed=17)
+    schema = result["card_schema"]
+
+    assert schema["version"] == 1
+    assert schema["kind"] == "narrative_card"
+    assert schema["layout"]["mode"] == "responsive-actions"
+    assert [field["source"] for field in schema["fields"]] == ["title", "type", "premise"]
+    assert [action["id"] for action in schema["actions"]] == [
+        "select_card",
+        "lock_card",
+        "replace_card",
+    ]
+    assert len(result["cards"]) == 2
+
+
 def test_card_lock_replace_select_and_stale_rejection(tmp_path):
     store, adapter, chapter = make_chapter(tmp_path)
     narrative = NarrativeStore(store)

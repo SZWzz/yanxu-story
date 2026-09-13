@@ -116,6 +116,47 @@ def test_stale_audit_and_corrupt_backup_never_publish_partial_state(tmp_path):
     assert (restore_target / "chapters" / "opening.md").read_text(encoding="utf-8") == "新的正文"
 
 
+def test_backup_counts_and_restore_recover_agent_runtime_leases(tmp_path):
+    from backend.agent import AgentStore
+    from backend.agent_runtime_store import AgentRuntimeStore
+
+    source = tmp_path / "source"
+    source.mkdir()
+    store = StoryStateStore(source, project_id="alpha")
+    session = AgentStore(store).create_session("alpha")
+    runtime = AgentRuntimeStore(store)
+    created = runtime.create_logical_run(
+        project_id="alpha",
+        session_id=session["id"],
+        prompt="恢复前的运行",
+        request_id="backup-agent-run-1",
+    )
+
+    artifact = create_story_backup(store, source, tmp_path / "agent-runtime.zip")
+    report = restore_story_backup(artifact, tmp_path / "restored-agent", project_id="alpha")
+
+    assert report["counts"]["agent_runs"] == 1
+    restored_store = StoryStateStore(tmp_path / "restored-agent", project_id="alpha")
+    restored = AgentRuntimeStore(restored_store).get_run(created["run"]["id"], project_id="alpha")
+    assert restored is not None
+    assert restored["status"] == "outcome_unknown"
+    assert restored["attempts"][0]["status"] == "outcome_unknown"
+
+
+def test_backup_counts_legacy_agent_event_sequence_schema_without_project_column(tmp_path):
+    from backend.story_backup import create_story_backup
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with store._connect() as connection:
+        connection.execute(
+            "CREATE TABLE agent_event_sequences (run_id TEXT PRIMARY KEY, next_sequence INTEGER NOT NULL)"
+        )
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "legacy-sequence.zip")
+
+    assert artifact.exists()
+
+
 def test_review_commit_preflights_all_canon_proposals_before_mutating(tmp_path):
     store, _adapter, chapter = _review_project(tmp_path)
     subject = store.create_entity(kind="character", name="顾宁")

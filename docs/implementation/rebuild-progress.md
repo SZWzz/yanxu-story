@@ -8,6 +8,22 @@
 
 > 状态更新（2026-09-10）：M5/M6 已完成本轮承诺的 Web 核心闭环；M7 及之后的 Tauri、协作、多 Agent、云端能力继续冻结。真实 Provider、Docker daemon 和 Tauri 原生发布仍按环境证据单独记录，不将未验证平台能力伪装成已交付。
 
+## 2026-09-13 混合 RAG 与 Agent 检索收口
+
+- `backend/story_rag.py` 已从词法占位实现扩展为项目级混合检索：CJK/ASCII 词法、惰性 chunk/vector 索引、内置本地向量基线、统一知识图谱邻域和 wikilink/Markdown link 反向链接证据共同参与候选融合。
+- 图谱和反向链接是检索维度，不是第二份正典：图谱读取 `build_unified_graph(view="unified")` 的当前节点/边，反向链接由规范文档链接派生，返回 `channels`、`graph_evidence` 和可追溯分数。
+- Agent 的 `ContextBundle`、`context_snapshot`、`ask_agent` 与 `search_project` 已使用同一 RAG 入口，并透传索引、图谱、反向链接及 reranker 状态；所有写入仍需作者确认。
+- 重排序支持标准库本地可解释基线和 OpenAI 兼容 `/rerank` 云端适配。远端未配置、超时、无效响应会明确返回 `unavailable/fallback`，不会伪造成功；密钥不写入项目数据库。
+- 设置页新增混合模式/权重和重排序配置，Embedding 仍支持内置本地或 OpenAI 兼容接口。
+
+### 本阶段验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Python full | `python -m pytest -q` | **133 passed**；仅保留既有 httpx deprecation warnings |
+| Frontend type/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 通过；单测 **3 passed** |
+| Diff/locale | `git diff --check`; JSON parse `locales/zh-CN.json`, `locales/en-US.json` | 通过 |
+
 ## 2026-09-10 最终实施收口
 
 - M5 AI 叙事导演已落地：`card_sets`、`story_cards`、`narrative_runs`、`draft_candidates` 和 `setting_candidates` 提供项目隔离、确定性 seed、AI 人物/世界/关系候选、锁定/替换/选择、方向→大纲→草稿→审阅的前序结果传递、revision stale、durable job 绑定和作者应用闸门；应用草稿会通过 `ChapterDocumentAdapter` 生成新的章节 revision，设定候选确认后生成 Story Commit。
@@ -393,3 +409,358 @@
 
 - `cargo fmt --check` 仍无法执行：`frontend/src-tauri` 在当前仓库不存在（`zsh:cd:1: no such file or directory: frontend/src-tauri`）；本次验收涉及的 Web runtime 已完成对应门禁。
 - 4174 当前实例健康检查返回 `{"status":"healthy","app":"StoryIDE","version":"0.3.2"}`。
+
+## 0.4.4 内置离线 Embedding provider：完成
+
+- 将 Embedding 设置页的“离线（不调用在线服务）”改为真正可用的“内置本地模型（无需下载）”，默认模型为 `storyide-local-hash-384`，固定输出 384 维归一化向量。
+- 新增零依赖的确定性特征哈希向量运行时；它不是预训练语义模型，因此 UI 和 provider 名称明确保留 lightweight/local/hash 边界，避免把词法回退或伪造的模型成功状态展示成云端语义能力。
+- 保留 OpenAI-compatible provider；选择内置本地模型时，接口地址、超时和 API Key 控件禁用，切换远程 provider 后恢复编辑。旧数据库中的 `offline` provider 会兼容映射到内置本地模型。
+- 设置接口返回 `runtime`、`dimensions`、`status=ready` 等可审阅状态，并继续保证 API Key 只驻留进程内、不写入数据库。
+- 增加后端向量确定性/归一化回归、设置页内置模型选项回归；资源查询串推进至 `ui=29`，确保运行中的 Service Worker 拉取新前端。
+
+### 0.4.4 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Embedding RED → GREEN | `python -m pytest -q tests/test_ai_api.py::test_global_embedding_settings_are_available_and_keep_api_keys_redacted`; `npm --prefix frontend run test:browser -- --grep "设置页按工作区、设备偏好和后端状态分组呈现"` | 先分别验证默认 provider/选项缺失，实施后 **1 passed / 1 passed** |
+| Python full | `python -m pytest -q` | **120 passed**；53 个既有 httpx deprecation warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend test`; `npm --prefix frontend run build` | 全部通过；单测 **3 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **38 passed** |
+| Locale/diff | `python -m json.tool locales/zh-CN.json`; `python -m json.tool locales/en-US.json`; `git diff --check` | 全部通过 |
+
+### 环境边界
+
+- 项目当前没有随仓库分发的 `sentence-transformers`、`transformers`、ONNX 模型文件或 Qwen/BGE 预训练权重；本轮没有联网下载大模型，也没有把未安装的模型标成已就绪。
+- 8765 本地实例已重启并展示新的内置模型设置；真实云端 provider 仍未调用。
+
+## 0.4.5 设置页工作区化与状态收口：完成
+
+- 将设置页从左侧窄栏提升为主工作区页面：保留左侧图标导航，隐藏编辑主区与调整柄，避免表单被压缩成侧边抽屉。
+- 增加设置页标题、全局配置说明、分区锚点导航和统一的“设置已同步 / 有未保存更改”状态；模型、Embedding、RAG 草稿变化会统一反馈。
+- 将工作区、模型连接、检索配置、编辑体验、创建行为和系统状态组织为响应式网格；模型与检索、Embedding 与设备偏好在宽屏并排，窄屏自动单列。
+- 删除 AI、RAG、Embedding 卡片内重复的全局范围说明；保留单一全局边界提示，Agent 入口继续保持全局可见。
+- 资源查询串推进至 `ui=30`，避免 Service Worker 继续复用旧 UI。
+
+### 0.4.5 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Settings RED → GREEN | `tests/test_story_ui.py` 设置页静态断言；新增布局/状态/导航标记后通过 | **2 passed** |
+| Frontend typecheck/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend run build` | 全部通过 |
+| Settings live interaction | 设置页专项浏览器回归；手动验证草稿改动显示“有未保存更改”、恢复后显示“设置已同步”、分区导航滚动和 Agent 全局入口 | 通过 |
+| Browser focused | `npm --prefix frontend run test:browser -- --grep "设置页按工作区、设备偏好和后端状态分组呈现"` | **1 passed** |
+| Python/frontend full | `python -m pytest -q`; `npm --prefix frontend test`; `npm --prefix frontend run test:browser` | **120 passed / 3 passed / 38 passed** |
+| Locale/diff | 两个 locale `json.tool`; `git diff --check` | 全部通过 |
+
+## 0.4.6 故事概览连续工作区收口：完成
+
+- 故事概览页沿用设置页的页头、内容宽度、分区导航、摘要状态和响应式间距，不再使用割裂的全屏工作区视觉。
+- 故事概览只替换中间内容区，左侧文件树、故事导航、调整柄和 Agent 全局入口保持可见，编辑器与项目地图之间可以连续切换。
+- 增加章节正文、AI 设定候选、设定、关系和确定性检查的页内导航；锚点滚动兼容 reduced-motion，并修正“确定性检查”锚点目标。
+- 保留原有章节绑定、设定候选、关系、检查点和交付工具行为，没有改变作者确认边界。
+
+### 0.4.6 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | `test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces`; 故事概览专项浏览器回归 | 先验证缺少连续工作区标记失败，实施后静态测试 **1 passed**、专项浏览器 **1 passed** |
+| Full Python/frontend | `python -m pytest -q`; `npm --prefix frontend run typecheck`; `npm --prefix frontend run build`; `npm --prefix frontend test` | **120 passed / 通过 / 通过 / 3 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **38 passed** |
+| Live 8765 | 浏览器确认项目概览显示左侧文件树，故事工作区使用中心区布局 | 通过 |
+| Diff | `git diff --check` | 通过 |
+
+## 0.4.7 故事/设置工作区互斥收口：完成
+
+- 修正从故事概览进入设置、再返回故事概览时的状态残留：`activePanel=settings` 与 `storyWorkspaceOpen=true` 不再同时存在。
+- 进入故事概览时恢复文件面板作为左侧资源导航；进入设置或其他侧栏面板时关闭故事工作区及其上下文/任务坞，避免两个主工作区并排渲染。
+- 新增浏览器回归覆盖“设置 → 故事概览 → 设置页隐藏、文件侧栏保留”的完整切换路径。
+- 资源查询串推进至 `ui=31`，让已有 Service Worker 失效并重新拉取互斥状态逻辑。
+
+### 0.4.7 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | 故事概览互斥切换浏览器回归 | 先复现设置页仍可见，修正后 **1 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **38 passed** |
+| Diff | `git diff --check` | 通过 |
+
+## 0.4.8 故事主画布扩展收口：完成
+
+- 故事页改为与设置页一致的工作区级布局：保留最左侧图标轨道，折叠原文件面板和调整柄，故事主画布扩展到右侧全部核心区域。
+- 故事上下文栏不再默认占用右侧空间；“切换上下文栏”仍可按需打开，Agent 入口继续保持全局可见。
+- 项目列表刷新增加请求序列保护，删除后立即移除旧项目选项，避免异步响应把已删除项目重新写回上下文栏。
+- 增加布局回归，覆盖文件面板、上下文栏隐藏以及“设置 → 故事概览”切换后的全宽画布状态。
+- 资源查询串推进至 `ui=32`，确保 Service Worker 拉取新的故事工作区脚本。
+
+### 0.4.8 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| UI RED → GREEN | 故事主画布布局浏览器回归 | 先复现三栏布局，修正后 **1 passed** |
+| Live 8765 | 新实例确认图标轨道 + 全宽故事主画布，文件面板和上下文栏默认收起 | 通过 |
+| Python/frontend full | `python -m pytest -q`; `npm --prefix frontend run typecheck`; `npm --prefix frontend run build`; `npm --prefix frontend test` | **120 passed / 通过 / 通过 / 3 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **38 passed**；项目删除用例改用唯一名称，避免持久化测试数据同名误判 |
+| Diff | `git diff --check` | 通过 |
+
+## 0.4.9 反向链接融合统一知识图谱：完成
+
+- 将反向链接入口收口到统一图谱工作区：导航入口打开图谱，不再维护独立的重复关系页面。
+- 在图谱响应中增加 `dimensions.backlinks` 关系维度；它是 Wikilink/Markdown link 的入链投影，保留 canonical `edges` 不变，避免把同一条引用持久化两次。
+- 图谱支持“关系网络 / 反向链接”两个视图；反向链接视图以当前文档为根，右侧检查器展示入链来源、引用类型和上下文，并可回到来源文档。
+- 修正 vis-network 初始化容器边界：画布单独挂载到 `#graph-canvas`，重绘不会再删除图谱模式工具栏或反向链接检查器。
+- 资源查询串推进至 `ui=36`，确保 Service Worker 拉取新的图谱工作区脚本。
+
+### 0.4.9 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| API RED → GREEN | `python -m pytest -q tests/test_story_knowledge.py::test_unified_graph_connects_tags_documents_story_objects_and_backlinks` | 先验证缺少 `dimensions.backlinks` 失败，实施后 **1 passed** |
+| Browser RED → GREEN | `npm --prefix frontend run test:browser -- browser-tests/ui-repair.spec.mjs -g "反向链接入口与统一图谱共享关系工作区"` | 先复现入口打开旧面板及图谱重绘清空外层 UI，修正后 **1 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **39 passed**；并确认统一图谱打开时旧反向链接窄栏不再重复显示 |
+| Live 8765 | 刷新当前章节，点击“知识图谱与反向链接”入口 | 通过；`ui=35`、画布/工具栏/检查器均正常，左侧保留文件资源导航 |
+| 环境边界 | 未调用真实外部模型；反向链接复用本地笔记索引与现有 backlinks API | 符合本地优先边界 |
+
+## 0.4.10 统一图谱工作区视觉收口：完成
+
+- 为图谱画布预留底部来源列表空间，网络视图不再与来源卡片重叠；窄屏时恢复全高画布并隐藏非核心来源列表。
+- 节点标签统一显示“名称 + 类型”，初次稳定后按视图自动适配全图；反向链接视图只对当前文档做轻量聚焦，关系网络保持完整概览。
+- 资源查询串推进至 `ui=36`，确保当前浏览器和 Service Worker 获取本次图谱视觉修复。
+
+### 0.4.10 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Python 全量 | `python -m pytest -q` | **120 passed**，53 warnings |
+| Frontend 静态与单测 | `npm --prefix frontend run typecheck && npm --prefix frontend run build && npm --prefix frontend test` | 全部通过；Node 单测 **3 passed** |
+| Browser 全量 | `npm --prefix frontend run test:browser` | **39 passed** |
+| Live 8765 | 当前章节打开统一图谱，分别检查关系网络与反向链接视图 | 通过；`ui=36`，画布、来源列表、右侧检查器无重叠，节点标签带类型 |
+| Diff hygiene | `git diff --check` | 通过 |
+
+## 0.4.11 图谱检查器分栏收口：完成
+
+- 反向链接视图的顶部工具栏改为只占用主画布区域，不再横跨右侧检查器。
+- 搜索条件在窄主画布中改为两行布局，右侧检查器继续独立承载当前文档的入链信息。
+- 资源查询串推进至 `ui=37`，避免旧样式缓存继续覆盖分栏修复。
+
+### 0.4.11 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | `npm --prefix frontend run test:browser -- browser-tests/ui-repair.spec.mjs -g "反向链接入口与统一图谱共享关系工作区"` | 先验证工具栏越过检查器失败，修正后通过 |
+| Live 8765 | 当前章节反向链接视图 | 通过；工具栏右边界停在检查器之前，右栏不再被顶部 UI 压住 |
+
+## 0.4.12 图谱工具栏与画布纵向关系收口：完成
+
+- 关闭按钮固定在工具栏右上角，主画布在反向链接视图中从工具栏下方开始，避免按钮换行和画布内容被顶栏遮挡。
+- 资源查询串推进至 `ui=38`，确保最终样式在本地开发服务中立即生效。
+
+### 0.4.12 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 统一图谱工作区几何边界断言 | 先验证工具栏越过检查器失败，修正后 **1 passed** |
+| Browser full | `npm --prefix frontend run test:browser -- --reporter=dot` | **39 passed** |
+| Live 8765 | 当前章节反向链接视图 | 通过；关闭按钮固定，画布从工具栏下方开始，右栏独立显示 |
+
+## 0.4.13 反向链接检查器尺寸收口：完成
+
+- 右侧检查器从整屏高度改为紧凑内容面板，桌面端限制为 `28rem`，入链内容超出时只在面板内部滚动。
+- 空状态不再产生大面积垂直留白，继续保留右侧独立栏位与当前文档上下文。
+- 资源查询串推进至 `ui=40`。
+
+### 0.4.13 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 统一图谱工作区检查器高度断言 | 从 `580px` 失败，收口后通过 |
+| Browser full | `npm --prefix frontend run test:browser -- --reporter=dot` | **39 passed** |
+| Live 8765 | 当前章节反向链接视图 | 通过；检查器缩小为内容面板，不再占满右侧 |
+
+## 0.4.14 图谱与反向链接卡片顶线对齐：完成
+
+- 反向链接检查器与图谱工具卡共享同一顶线，形成平行的双栏工作区。
+- 移动端仍按原有规则转为底部浮层，不影响窄屏操作。
+- 资源查询串推进至 `ui=41`。
+
+### 0.4.14 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 图谱工具栏与反向链接检查器顶线断言 | 先验证垂直偏移 `108px` 失败，修正后通过 |
+| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片顶部平行对齐 |
+
+## 0.4.15 图谱与反向链接卡片等宽：完成
+
+- 桌面端将主图谱工具卡与反向链接检查卡收口为等宽双栏，避免右卡显得更窄。
+- 图谱画布同步避让右侧半栏；窄屏恢复全宽画布和底部检查器。
+- 资源查询串推进至 `ui=41`。
+
+### 0.4.15 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 图谱与反向链接卡片宽度断言 | 先验证宽度差 `220px` 失败，等宽双栏后通过 |
+| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片等宽并保持顶线对齐 |
+
+## 0.4.16 图谱与反向链接卡片等高：完成
+
+- 桌面端将图谱工具卡与反向链接检查卡统一为 `15rem` 高度，保持同一顶线、底线和视觉层级。
+- 图谱画布从卡片下方开始渲染，避免节点被顶部工具卡遮挡；窄屏继续使用自适应工具卡和底部检查器。
+- 资源查询串推进至 `ui=42`。
+
+### 0.4.16 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 图谱与反向链接卡片高度断言 | 先验证高度差 `261.5px` 失败，统一固定高度后通过 |
+| Live 8765 | 当前章节反向链接视图 | 通过；两个卡片等高，画布从卡片下方开始 |
+
+## 0.4.17 图谱入口去重：完成
+
+- 左侧导航移除独立的“反向链接”入口，保留故事工具组中的“统一图谱”作为唯一关系工作区入口。
+- 统一图谱内部继续提供“关系网络 / 反向链接”视图切换，反向链接数量徽标迁移到唯一图谱入口，原有能力不丢失。
+- 点击唯一图谱入口直接打开统一图谱，不再先进入重复的图谱侧栏面板。
+- 资源查询串推进至 `ui=43`。
+
+### 0.4.17 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Browser RED → GREEN | 左侧图谱入口唯一性与视图切换断言 | 先验证旧反向链接入口仍存在失败，移除重复入口后通过 |
+| Live 8765 | 当前章节左侧导航与统一图谱 | 通过；仅保留一个图谱入口，内部可切换反向链接 |
+
+## 0.4.18 多供应商模型适配：完成
+
+- 新增 OpenAI、DeepSeek、GLM/智谱、OpenCode Go、MiniMax、Grok 六个具名模型提供方；均复用 OpenAI 兼容 Chat Completions 适配层，仍支持自定义接口地址和模型名覆盖。
+- OpenCode Go 自动补充 StoryIDE \`User-Agent\` 与稳定的 \`x-opencode-session\`，请求密钥继续只保存在进程内存。
+- 设置页和故事工具页的提供方选择会自动填充对应默认地址与推荐模型；模型字段按供应商显示下拉选项，兼容接口仍保留手动输入。
+- 填写 API Key 后可直接获取供应商 \`/models\` 远程列表；草稿密钥只用于本次请求，不写入配置，获取失败时保留推荐模型。
+- 如果供应商返回 \`context_length\`、\`context_window\` 或等价字段，会同步展示上下文窗口，并自动限制 Chat Completions 的请求预算；未提供时明确显示未知，不猜测数值。
+- 资源查询串推进至 \`ui=46\`，避免旧浏览器缓存覆盖新增供应商配置界面。
+
+### 0.4.18 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | \`python -m pytest -q tests/test_ai_providers.py\` | 先验证新 provider 不受支持失败，适配后 **4 passed** |
+| Model list contract | \`python -m pytest -q tests/test_ai_providers.py\` | **4 passed**；验证远程模型元数据、预算上限和草稿 API Key 不落盘 |
+| Python focused | AI API、任务/RAG、品牌与 Story UI | **36 passed**，3 warnings |
+| Python full | \`python -m pytest -q\` | **124 passed**，53 warnings |
+| Frontend | \`npm --prefix frontend run typecheck && npm --prefix frontend run build\` | 通过 |
+| Browser focused | 设置页供应商、模型下拉、OpenCode Go 默认值 | **1 passed** |
+| Browser full | \`npm --prefix frontend run test:browser -- --reporter=dot\` | 两次各 **38 passed / 1 failed**；失败点为既有 UI 颜色断言与故事工作区点击拦截，供应商设置用例单独通过 |
+| Diff hygiene | \`git diff --check\` | 通过 |
+
+## 0.4.19 Agent 卡片接入真实模型：完成
+
+- 修复 Agent 抽卡仍使用前端/后端固定示例内容的问题。配置非离线 provider 后，`draw_cards` 会把当前章节正文、故事上下文和作者要求提交给已配置模型。
+- 模型必须返回严格的卡片 JSON；数量、类型、标题和前提校验失败时，Agent 明确进入失败状态，不回退为伪造的本地成功。
+- 本地离线模式保留规则预览，并在卡片集上明确标注“未调用模型”；模型生成结果显示实际 provider 与 model。
+- `plan_workflow` 不再复用与当前 provider/model 不匹配的旧本地卡片；已被作者选中的卡片仍保持不变。
+- 资源查询串推进至 `ui=47`，确保新的 Agent 卡片来源标识在浏览器中生效。
+
+### 0.4.19 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `python -m pytest -q tests/test_agent.py -k configured_provider_output` | 先确认 provider 未被调用失败，接入后通过 |
+| Python full | `python -m pytest -q` | **125 passed**，54 warnings |
+| Frontend | `npm --prefix frontend run typecheck && npm --prefix frontend run build` | 通过 |
+| Diff hygiene | `git diff --check` | 通过 |
+
+## 0.4.20 Agent 故事正典工具补齐与全工具审计：完成
+
+- Agent 工具补齐人物、关系、事实、故事线和统一图谱读取：`get_story_entities`、`get_story_relationships`、`get_story_facts`、`get_story_threads`、`get_graph_context`；返回稳定 ID、对象端点、类型目录、筛选结果和反向链接维度。
+- Agent 接入当前设定候选链：`generate_setting_candidates`、`list_setting_candidates`、`apply_setting_candidate`、`reject_setting_candidate`。生成只进入 staged，应用复用 `NarrativeStore.apply_setting_candidate`，支持 `entity/relationship/fact/thread` 四类，必须 preview → `confirm: true`，并沿用 Story Commit。
+- Agent 工具层完成一次全量审阅：显式未知 intent 不再静默回退；常见“人物关系 / 世界观 / 事实”表达会映射到结构化正典工具；写入确认改为严格布尔值；读取和图谱工具限制结果规模；失败、取消、stale、outcome_unknown 不再暴露错误的应用动作。
+- Agent 应用候选后统一调用 `sync_story_record`：人物实体落到 `人物.md`，世界实体落到 `世界.md`，关系与事实落到 `关系.md`，故事线落到 `故事线.md`，结构化 Story 状态与作者可见 Markdown 不再分叉。
+- 修复 Agent 普通问答只读取当前章节的问题：项目级上下文现在保留当前章节优先级，并自动纳入人物、世界、关系/事实、故事线文档和结构化实体。
+- Agent UI 接入实体/关系/事实/故事线/图谱摘要、设定候选预览/确认/拒绝，以及异步设定任务完成后的候选 stage；资源查询串升级为 `ui=48`。
+- 详细审计记录见 [`0.4.20-agent-tool-audit.md`](../audits/0.4.20-agent-tool-audit.md)。
+
+### 0.4.20 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Agent RED → GREEN | `python -m pytest -q tests/test_agent.py -k story_tools` | 工具未接入时失败；接入后通过 |
+| Agent focused | `python -m pytest -q tests/test_agent.py` | **13 passed** |
+| Story/Agent focused | `python -m pytest -q tests/test_agent.py tests/test_story_api.py tests/test_story_ui.py` | **46 passed** |
+| Python full | `python -m pytest -q` | **129 passed**，57 warnings |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend | `npm --prefix frontend run typecheck && npm --prefix frontend run build` | 通过 |
+| Browser Agent/graph focused | `npm --prefix frontend run test:browser -- --grep 'Agent|候选|图谱入口'` | **11 passed** |
+| Browser full | `npm --prefix frontend run test:browser` | **39 passed** |
+| Diff hygiene | `git diff --check` | 通过 |
+
+### 0.4.20 Agent 项目正典上下文补丁
+
+- RED：新增 Agent 问答上下文回归，确认模型请求中缺少 `[entity]` 正典和 `世界.md` 等故事文档。
+- GREEN：改为项目级上下文，当前章节仍保持最高优先级；运行服务实测来源数由 2 个提升到 18 个。
+- 回归：`python -m pytest -q`：**129 passed**，57 warnings；`git diff --check`：通过。
+
+## 0.4.21 OpenCode Go 模型级推理适配：完成
+
+- 对齐 Hermes Agent 的 OpenCode Go provider 适配：DeepSeek V4、Kimi K2、GLM-5/5.2 按模型使用不同的推理等级集合，不再把同一个 `reasoning_effort` 原样发给所有模型。
+- `xhigh` 对 DeepSeek 和 GLM 映射为 `max`；不支持的等级按模型能力向下收敛，不提升作者请求的推理成本。
+- DeepSeek/Kimi 在选择 `none` 时发送顶层 `thinking: {type: "disabled"}`；启用推理时只发送顶层 `reasoning_effort`，保证两个字段互斥。
+- OpenCode Go 不再首选发送容易被 relay 拒绝的 `response_format`，改由提示词约束 JSON，并保留无推理降级重试。
+- 请求头补齐 `HTTP-Referer` 与 `X-Title`，保留 StoryIDE User-Agent 和稳定会话标识。
+
+### 0.4.21 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `python -m pytest -q tests/test_ai_providers.py::test_opencode_go_maps_deepseek_reasoning_to_plain_json_wire_contract` | 先验证 `xhigh` 原样发送失败，按模型映射后通过 |
+| Provider focused | `python -m pytest -q tests/test_ai_providers.py` | **11 passed** |
+| Python full | `python -m pytest -q` | **149 passed**，61 warnings |
+| Diff hygiene | `git diff --check` | 通过 |
+
+## 0.4.22 PydanticAI Agent Runtime 阶段 0–3：完成
+
+- 锁定 `pydantic-ai-slim[openai]==2.43.0`，补充许可证和依赖记录；同步把 FastAPI 最低版本提升到 `0.115.0`，避免 PydanticAI 的 AnyIO 4 依赖与旧 FastAPI `anyio<4` 约束冲突。
+- 新增独立的 `agent_runs`、`agent_run_attempts`、`agent_events`、审批、操作和请求幂等存储；产品 `agent_messages` 与 PydanticAI protocol history 分离，history 通过 `ModelMessagesTypeAdapter` 保存和恢复。
+- 新增 provider/model 适配、可信运行元数据、OpenCode Go 请求头隔离、错误归一化、项目级工具注册和累计限额策略；模型不可提交 `project_id`、`session_id`、`run_id` 等服务端权威字段。
+- 新增 PydanticAI 流式执行器、detached worker 和 `/api/agent/runtime-runs/*` 查询、SSE、取消、重试、审批 API；旧 `/api/agent/sessions/{id}/messages` 与旧 runs API 保持不变。
+- 审批恢复创建新的 attempt 和新的 PydanticAI run ID，共享同一 `conversation_id`；批准前不会执行 deferred tool，API 只返回安全事件 DTO，不返回原始 PydanticAI event、完整请求或密钥。
+- `STORYIDE_AGENT_RUNTIME` 默认仍为 `legacy`；`pydanticai` 为显式 opt-in，非法值在应用 lifespan 启动时失败。
+
+### 0.4.22 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `python -m pytest -q tests/test_agent_runtime_executor.py` | 执行器模块缺失时先失败；完成执行器后 **4 passed** |
+| Runtime focused | `python -m pytest -q tests/test_agent_runtime_store.py tests/test_agent_runtime_executor.py tests/test_agent_runtime_worker.py tests/test_agent_runtime.py tests/test_agent_models.py tests/test_agent_tools.py tests/test_agent_runtime_config.py tests/test_agent_api.py` | **28 passed** |
+| Legacy regression | `python -m pytest -q tests/test_agent.py tests/test_ai_api.py` | **23 passed** |
+| Static | `python -m py_compile backend/agent_runtime.py backend/agent_runtime_store.py backend/agent_tools.py backend/main.py` | 通过 |
+
+## 0.4.22 PydanticAI Agent Runtime 阶段 4–8：完成
+
+- Deferred approval 已收敛为尾部结果确认后的单事务：attempt history、deferred requests/results、累计 usage、`waiting_approval`、approval batch 和 `approval_required` 事件一起落库，不再产生可批准的孤儿请求；审批恢复使用新的 attempt/PydanticAI run ID，并保持同一产品 conversation ID。
+- Canon proposal 已覆盖 `entity_create/update/merge`、`relationship_batch`、`fact_create`、`thread_create`、`chapter_update`、`rule_document_patch` 和 `canon_reconciliation`；所有应用先写 `agent_operations(planned)`，按 DB/Markdown 步骤记录 progress，完成后创建 Story Commit。DB 已成功而文档/commit 结果不确定时进入 `outcome_unknown`，`reconcile` 只复用原 proposal、payload hash 和幂等键；未知 candidate operation 也不会自动重放。
+- 正典应用会调用现有 `sync_story_record` / `sync_story_rule_documents`，保持 SQLite、作者 Markdown 和 Story Commit 的可追溯边界；同时补充跨媒体提交失败恢复、旧版 `agent_event_sequences` 备份统计兼容、proposal 已 committed 但状态尚未回写时的收尾恢复。
+- 生成工具统一通过项目级 `AgentGenerationService` 复用既有 Narrative durable job/card set/candidate 链，服务端派生逻辑幂等键；setting/draft/direction/outline/review 仍是可审阅产物，不在模型工具内嵌套 provider，不自动写正文或正典。上下文继续复用 ContextBuilder、混合 RAG、统一图谱、反向链接和四份规则文档，并返回 fingerprint/provenance/fallback 状态。
+- 前端 runtime 页面已支持 202 创建、持久化事件 cursor、SSE 断线后 polling、重复 sequence 去重、刷新恢复、approval 逐项决策、取消/重试/reconcile；执行拒绝与永久拒绝 proposal 的动作和文案分离，reasoning requested/effective/fallback、风险和来源可见，原始 PydanticAI event、请求头和 secret 不出现在 UI。
+- 阶段 8 已补齐模型失败、lease 过期、审批取消/重复决定、commit 失败 reconcile、旧备份 schema、跨项目 worker 并发和 legacy 回滚路径的自动化回归；worker 与 SSE 生命周期保持解耦，runtime 表随项目删除/备份隔离。
+
+### 0.4.22 阶段 4–8 验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Runtime/canon/generation focused | `PYDANTIC_AI_NO_BANNER=1 python -m pytest -q tests/test_agent_runtime_store.py tests/test_agent_runtime.py tests/test_agent_tools.py tests/test_agent_models.py tests/test_agent_api.py tests/test_ai_providers.py tests/test_agent_canon.py tests/test_agent_generation.py` | **62 passed**，8 warnings |
+| Legacy focused | `PYDANTIC_AI_NO_BANNER=1 python -m pytest -q tests/test_agent.py tests/test_ai_api.py` | **20 passed**，20 warnings |
+| Story/recovery focused | `PYDANTIC_AI_NO_BANNER=1 python -m pytest -q tests/test_story_api.py tests/test_ai_jobs_rag.py tests/test_story_knowledge.py tests/test_review_backup.py tests/test_story_snapshot_extensions.py` | **40 passed**，26 warnings |
+| Python 全量 | `PYDANTIC_AI_NO_BANNER=1 python -m pytest -q` | **220 passed**，69 warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`；`npm --prefix frontend test`；`npm --prefix frontend run build` | 全部通过；Node 单测 **3 passed** |
+| Frontend browser gate | `npm --prefix frontend run test:browser` | **39 passed** |
+| Docker/config/static | `docker compose config --quiet`；changed backend `py_compile`；locale JSON/`node --check frontend/app.js`；`git diff --check` | 全部通过 |
+| Dependency lock | `importlib.metadata.version` | `pydantic-ai-slim==2.43.0`、`pydantic-graph==2.43.0` |
+
+### 阶段 8 环境边界
+
+- `frontend/src-tauri` 当前不存在，因此 `cargo fmt --check` 无可执行目标，已明确跳过；没有伪造 Rust 验证结果。
+- 本轮未提供真实 provider 临时凭证，真实 provider canary 未执行；默认 `STORYIDE_AGENT_RUNTIME` 仍保持 `legacy`，只有显式设置 `pydanticai` 才启用新运行时。
+
+### 最终事件语义修正
+
+- 延迟工具调用在首个 attempt 中只持久化 `tool_requested`，并在完整 `AgentRunResultEvent` 确认后进入 `approval_required`；未实际执行的 deferred tool 不再伪造 `tool_started` / `tool_finished`。
+- 修正后最终 Python 全量回归仍为 **220 passed**；runtime/store/canon 回归为 **27 passed**，`git diff --check` 与 changed-backend `py_compile` 均通过。

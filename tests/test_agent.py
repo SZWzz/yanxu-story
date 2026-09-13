@@ -1,8 +1,11 @@
+import json
+
 from fastapi.testclient import TestClient
 
 from backend import agent as agent_module
 from backend.ai import ModelResult
 from backend import main
+from backend import story_job_worker
 
 
 def _project(client: TestClient, project_id: str) -> None:
@@ -61,6 +64,10 @@ def test_agent_session_is_project_scoped_and_draws_cards_as_a_tool(monkeypatch, 
     assert payload["assistant"]["content"]["tool_name"] == "draw_cards"
     assert len(payload["assistant"]["content"]["result"]["cards"]) == 3
     assert payload["context_snapshot"]["chapter_id"] == chapter_id
+    assert payload["activity_trace"]
+    assert payload["activity_trace"][0]["type"] == "thinking"
+    assert any(item["type"] == "tool" and item["tool_name"] == "draw_cards" for item in payload["activity_trace"])
+    assert payload["assistant"]["content"]["activity_trace"] == payload["activity_trace"]
 
     listed = client.get(
         f"/api/agent/sessions/{session_id}",
@@ -77,6 +84,111 @@ def test_agent_session_is_project_scoped_and_draws_cards_as_a_tool(monkeypatch, 
         params={"project_id": other_project},
     )
     assert leaked.status_code == 404
+
+
+def test_agent_reply_accepts_model_reasoning_and_attachments_without_persisting_secrets(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-composer-contract"
+    _project(client, project_id)
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "读取当前故事线",
+            "model": "deepseek-v4-flash",
+            "reasoning_effort": "high",
+            "attachments": [{"name": "参考.md", "type": "text/markdown", "text": "灯塔规则"}],
+            "context": {"page": "editor"},
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["request_profile"] == {"model": "deepseek-v4-flash", "reasoning_effort": "high"}
+    assert payload["context_snapshot"]["attachments"][0]["name"] == "参考.md"
+    assert payload["assistant"]["content"]["activity_trace"][-1]["type"] == "thinking"
+    assert "api_key" not in json.dumps(payload, ensure_ascii=False).lower()
+
+def test_draw_cards_uses_configured_provider_output(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-model-cards"
+    _project(client, project_id)
+    chapter = client.post(
+        f"/api/story/chapters?project_id={project_id}",
+        json={
+            "note_path": "第一章.md",
+            "title": "第一章",
+            "content": "灯塔在雨中熄灭，顾宁听见门外有脚步。",
+            "status": "drafting",
+        },
+    ).json()
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+    requests = []
+
+    class FakeConfiguredProvider:
+        name = "opencode-go"
+
+        def generate(self, request):
+            requests.append(request)
+            output = {
+                "cards": [
+                    {
+                        "type": "event",
+                        "title": "模型生成的熄灯信号",
+                        "premise": "模型根据本章正文提出一个不可逆的时间异常。",
+                        "instruction": "让异常改变顾宁下一步的选择。",
+                        "beats": ["异常出现", "顾宁回应", "留下新线索"],
+                    },
+                    {
+                        "type": "conflict",
+                        "title": "模型生成的门外条件",
+                        "premise": "模型把门外脚步转化为必须回应的交换条件。",
+                        "instruction": "让回应带来明确代价。",
+                        "beats": ["条件提出", "选择被迫收窄", "代价落地"],
+                    },
+                    {
+                        "type": "reveal",
+                        "title": "模型生成的旧时刻",
+                        "premise": "模型揭开熄灯事件与顾宁记忆之间的一层关系。",
+                        "instruction": "只揭示一层，不直接解释全部真相。",
+                        "beats": ["线索重现", "旧判断动摇", "真相留白"],
+                    },
+                ]
+            }
+            return ModelResult(
+                status="succeeded",
+                text=json.dumps(output, ensure_ascii=False),
+                output=output,
+                provider=self.name,
+                model="deepseek-v4.1-flash",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr(agent_module, "provider_for", lambda store: FakeConfiguredProvider())
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "根据正文和压迫感要求抽三张卡",
+            "intent": "draw_cards",
+            "context": {"page": "editor", "chapter_id": chapter["id"]},
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()["assistant"]["content"]["result"]
+    assert len(requests) == 1
+    assert requests[0].output_mode == "json"
+    assert "灯塔在雨中熄灭" in requests[0].prompt
+    assert result["generation"]["source"] == "model"
+    assert result["generation"]["provider"] == "opencode-go"
+    assert result["generation"]["model"] == "deepseek-v4.1-flash"
+    assert result["cards"][0]["title"] == "模型生成的熄灯信号"
 
 
 def test_agent_context_tool_returns_sources_and_delivery_tool_is_deterministic(monkeypatch, tmp_path):
@@ -115,6 +227,107 @@ def test_agent_context_tool_returns_sources_and_delivery_tool_is_deterministic(m
     delivery_result = delivery_response.json()["assistant"]["content"]
     assert delivery_result["tool_name"] == "check_delivery"
     assert delivery_result["result"]["status"] in {"ready", "blocked"}
+
+
+def test_agent_search_project_uses_hybrid_graph_and_backlink_retrieval(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-hybrid-search"
+    _project(client, project_id)
+    for path, content in {
+        "章节.md": "顾宁回到旧港。\n\n[[世界.md]]",
+        "世界.md": "灯塔规则：潮汐改变时必须熄灯。",
+    }.items():
+        response = client.post(
+            f"/api/notes/{path}?project_id={project_id}",
+            json={"content": content},
+        )
+        assert response.status_code == 200
+
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "搜索灯塔",
+            "intent": "search_project",
+            "context": {"page": "workspace"},
+        },
+    )
+    assert response.status_code == 200
+    result = response.json()["assistant"]["content"]["result"]
+    assert result["retrieval"]["channels"] == ["lexical", "dense", "graph", "backlink"]
+    assert any(
+        item["path"] == "章节.md" and "backlink" in item["channels"]
+        for item in result["results"]
+    )
+
+
+def test_agent_ask_agent_receives_project_canon_context(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-canon-context"
+    _project(client, project_id)
+    chapter = client.post(
+        f"/api/story/chapters?project_id={project_id}",
+        json={
+            "note_path": "第一章.md",
+            "title": "第一章",
+            "content": "雾气从门缝涌入。",
+            "status": "drafting",
+        },
+    ).json()
+    for path, content in {
+        "世界.md": "# 世界设定\n\n玄黄界的潮汐会改变航路。",
+        "人物.md": "# 人物设定\n\n顾宁：灯塔守望者。",
+        "关系.md": "# 关系与事实\n\n顾宁守护灯塔。",
+        "故事线.md": "# 故事线\n\n灯塔的秘密仍未揭开。",
+    }.items():
+        response = client.post(
+            f"/api/notes/{path}?project_id={project_id}",
+            json={"content": content},
+        )
+        assert response.status_code == 200
+    for payload in (
+        {"kind": "character", "name": "顾宁", "summary": "灯塔守望者"},
+        {"kind": "world", "name": "玄黄界", "summary": "潮汐改变航路"},
+    ):
+        assert client.post(f"/api/story/entities?project_id={project_id}", json=payload).status_code == 200
+
+    requests = []
+
+    class FakeAgentProvider:
+        name = "fake-agent"
+
+        def generate(self, request):
+            requests.append(request)
+            return ModelResult(
+                status="succeeded",
+                text="已读取项目正典。",
+                output="已读取项目正典。",
+                provider=self.name,
+                model="fake-agent-model",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr(agent_module, "provider_for", lambda _store: FakeAgentProvider())
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "看看故事线、人物、关系和世界设定",
+            "intent": "ask_agent",
+            "context": {"page": "editor", "chapter_id": chapter["id"]},
+        },
+    )
+    assert response.status_code == 200
+    assert len(requests) == 1
+    assert "[entity] 顾宁" in requests[0].prompt
+    assert "[entity] 玄黄界" in requests[0].prompt
+    assert "来源：世界.md" in requests[0].prompt
+    assert "灯塔的秘密仍未揭开" in requests[0].prompt
 
 
 def test_agent_can_stage_generation_and_promote_a_markdown_draft(monkeypatch, tmp_path):
@@ -283,6 +496,29 @@ def test_agent_plan_workflow_starts_with_cards_and_returns_continuation(monkeypa
     assert "generate_direction" in result["workflow"]["next_actions"]
 
 
+def test_agent_plan_workflow_reports_missing_chapter_context(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-workflow-context-required"
+    _project(client, project_id)
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "开始本章创作",
+            "intent": "plan_workflow",
+            "context": {"page": "editor", "chapter_id": ""},
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    content = response.json()["assistant"]["content"]
+    assert content["status"] == "failed"
+    assert content["error"]["code"] == "chapter_context_required"
+
+
 def test_agent_run_facade_cancels_and_retries_the_same_run(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
@@ -344,7 +580,7 @@ def test_agent_can_stage_draft_promotion_as_an_author_confirmed_tool(monkeypatch
         json={
             "content": "把这个草稿转成章节",
             "intent": "promote_draft_to_chapter",
-            "arguments": {"note_path": note_path, "title": "自由草稿"},
+            "arguments": {"note_path": note_path, "title": "自由草稿", "confirm": "false"},
             "context": {"page": "editor", "note_path": note_path},
         },
     )
@@ -395,3 +631,346 @@ def test_agent_sessions_can_be_archived_without_leaking_project_scope(monkeypatc
         json={"status": "active"},
     )
     assert wrong_project.status_code == 404
+
+
+def test_agent_story_tools_cover_canon_reads_graph_and_reviewable_setting_writes(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-story-tools"
+    _project(client, project_id)
+
+    hero = client.post(
+        f"/api/story/entities?project_id={project_id}",
+        json={"kind": "character", "name": "顾宁", "summary": "守灯人"},
+    ).json()
+    rival = client.post(
+        f"/api/story/entities?project_id={project_id}",
+        json={"kind": "character", "name": "示例人物", "summary": "追踪者"},
+    ).json()
+    client.post(
+        f"/api/story/relationships?project_id={project_id}",
+        json={
+            "source_entity_id": hero["id"],
+            "target_entity_id": rival["id"],
+            "relation_type": "rival",
+        },
+    )
+    client.post(
+        f"/api/story/facts?project_id={project_id}",
+        json={
+            "subject_entity_id": hero["id"],
+            "predicate": "守护",
+            "object_value": "灯塔",
+        },
+    )
+
+    existing_thread = client.post(
+        f"/api/story/threads?project_id={project_id}",
+        json={"title": "旧线索", "summary": "等待作者推进", "entity_ids": [hero["id"]]},
+    )
+    assert existing_thread.status_code == 200
+
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+
+    entities = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={"content": "查看人物", "intent": "get_story_entities"},
+    )
+    assert entities.status_code == 200
+    entity_result = entities.json()["assistant"]["content"]["result"]
+    assert {item["name"] for item in entity_result["entities"]} == {"顾宁", "示例人物"}
+    assert {item["id"] for item in entity_result["options"]} == {hero["id"], rival["id"]}
+
+    relationships = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={"content": "查看关系", "intent": "get_story_relationships"},
+    )
+    assert relationships.status_code == 200
+    assert len(relationships.json()["assistant"]["content"]["result"]["relationships"]) == 1
+
+    facts = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={"content": "查看事实", "intent": "get_story_facts"},
+    )
+    assert facts.status_code == 200
+    assert facts.json()["assistant"]["content"]["result"]["facts"][0]["predicate"] == "守护"
+
+    threads = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={"content": "查看故事线", "intent": "get_story_threads"},
+    )
+    assert threads.status_code == 200
+    assert any(
+        item["title"] == "旧线索"
+        for item in threads.json()["assistant"]["content"]["result"]["threads"]
+    )
+
+    graph = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={"content": "查看图谱", "intent": "get_graph_context"},
+    )
+    assert graph.status_code == 200
+    assert graph.json()["assistant"]["content"]["result"]["graph"]["project_id"] == project_id
+
+    class FakeSettingProvider:
+        name = "fake-setting"
+
+        def generate(self, request):
+            output = {
+                "candidates": [
+                    {
+                        "kind": "entity",
+                        "payload": {"kind": "world", "name": "雾港", "summary": "潮雾中的港城"},
+                        "risks": [],
+                    },
+                    {
+                        "kind": "relationship",
+                        "payload": {
+                            "source_entity_id": hero["id"],
+                            "target_name": "雾港",
+                            "relation_type": "hostile_to",
+                            "notes": "顾宁无法进入雾港",
+                        },
+                        "risks": [{"code": "unconfirmed", "severity": "warning"}],
+                    },
+                    {
+                        "kind": "entity",
+                        "payload": {"kind": "character", "name": "林澈", "summary": "雾港的引路人"},
+                        "risks": [],
+                    },
+                    {
+                        "kind": "fact",
+                        "payload": {
+                            "subject_entity_id": hero["id"],
+                            "predicate": "守护",
+                            "object_value": "灯塔",
+                        },
+                        "risks": [],
+                    },
+                    {
+                        "kind": "relationship",
+                        "payload": {
+                            "source_entity_id": hero["id"],
+                            "target_name": "雾港",
+                            "relation_type": "allied_with",
+                            "notes": "顾宁与雾港暂时合作",
+                        },
+                        "risks": [],
+                    },
+                    {
+                        "kind": "thread",
+                        "payload": {
+                            "title": "灯塔的秘密",
+                            "summary": "顾宁必须查明灯塔熄灭原因",
+                            "status": "open",
+                            "entity_ids": [hero["id"]],
+                        },
+                        "risks": [],
+                    },
+                ]
+            }
+            return ModelResult(
+                status="succeeded",
+                text=json.dumps(output, ensure_ascii=False),
+                output=output,
+                provider=self.name,
+                model="setting-model",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store: FakeSettingProvider())
+    generated = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "生成一个世界观和一条关系候选",
+            "intent": "generate_setting_candidates",
+            "arguments": {"instruction": "补充雾港设定"},
+        },
+    )
+    assert generated.status_code == 200
+    generated_result = generated.json()["assistant"]["content"]["result"]
+    assert generated_result["run"]["kind"] == "setting"
+    assert [item["status"] for item in generated_result["candidates"]] == ["staged"] * 6
+    assert {item["name"] for item in client.get(f"/api/story/entities?project_id={project_id}").json()["entities"]} == {"顾宁", "示例人物"}
+
+    entity_candidate = next(item for item in generated_result["candidates"] if item["kind"] == "entity")
+    preview = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "预览应用世界观候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {"candidate_id": entity_candidate["id"]},
+        },
+    )
+    assert preview.status_code == 200
+    preview_result = preview.json()["assistant"]["content"]["result"]
+    assert preview_result["preview"] is True
+    assert preview_result["author_confirmation_required"] is True
+
+    applied = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "确认应用世界观候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {
+                "candidate_id": entity_candidate["id"],
+                "confirm": True,
+                "author_message": "作者确认雾港",
+            },
+        },
+    )
+    assert applied.status_code == 200
+    assert applied.json()["assistant"]["content"]["result"]["entity"]["name"] == "雾港"
+    world_document = client.get(
+        f"/api/notes/世界.md?project_id={project_id}"
+    )
+    assert world_document.status_code == 200
+    assert "雾港" in world_document.json()["content"]
+
+    person_candidate = next(
+        item for item in generated_result["candidates"]
+        if item["kind"] == "entity" and item["payload"].get("name") == "林澈"
+    )
+    applied_person = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "确认应用人物候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {"candidate_id": person_candidate["id"], "confirm": True},
+        },
+    )
+    assert applied_person.status_code == 200
+    person_document = client.get(f"/api/notes/人物.md?project_id={project_id}")
+    assert person_document.status_code == 200
+    assert "林澈" in person_document.json()["content"]
+
+    fact_candidate = next(item for item in generated_result["candidates"] if item["kind"] == "fact")
+    applied_fact = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "确认应用事实候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {"candidate_id": fact_candidate["id"], "confirm": True},
+        },
+    )
+    assert applied_fact.status_code == 200
+    fact_document = client.get(f"/api/notes/关系.md?project_id={project_id}")
+    assert fact_document.status_code == 200
+    assert "守护" in fact_document.json()["content"]
+
+    applied_relationship_candidate = next(
+        item for item in generated_result["candidates"]
+        if item["kind"] == "relationship" and item["payload"].get("relation_type") == "allied_with"
+    )
+    applied_relationship = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "确认应用关系候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {"candidate_id": applied_relationship_candidate["id"], "confirm": True},
+        },
+    )
+    assert applied_relationship.status_code == 200
+    relationship_document = client.get(f"/api/notes/关系.md?project_id={project_id}")
+    assert "雾港" in relationship_document.json()["content"]
+
+    thread_candidate = next(item for item in generated_result["candidates"] if item["kind"] == "thread")
+    applied_thread = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "确认应用故事线候选",
+            "intent": "apply_setting_candidate",
+            "arguments": {
+                "candidate_id": thread_candidate["id"],
+                "confirm": True,
+                "author_message": "作者确认灯塔故事线",
+            },
+        },
+    )
+    assert applied_thread.status_code == 200
+    assert applied_thread.json()["assistant"]["content"]["result"]["thread"]["title"] == "灯塔的秘密"
+    storyline_document = client.get(
+        f"/api/notes/故事线.md?project_id={project_id}"
+    )
+    assert storyline_document.status_code == 200
+    assert "灯塔的秘密" in storyline_document.json()["content"]
+
+    relationship_candidate = next(item for item in generated_result["candidates"] if item["kind"] == "relationship")
+    rejected = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "拒绝这条关系候选",
+            "intent": "reject_setting_candidate",
+            "arguments": {"candidate_id": relationship_candidate["id"]},
+        },
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["assistant"]["content"]["result"]["candidate"]["status"] == "rejected"
+
+    other_project = "agent-story-tools-other"
+    _project(client, other_project)
+    leaked = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": other_project},
+        json={"content": "读取人物", "intent": "get_story_entities"},
+    )
+    assert leaked.status_code == 404
+
+
+def test_agent_infers_canon_read_intents_from_common_story_phrases():
+    assert agent_module.AgentService.infer_intent("查看人物关系") == "get_story_relationships"
+    assert agent_module.AgentService.infer_intent("查看世界观") == "get_story_entities"
+    assert agent_module.AgentService.infer_intent("查看事实") == "get_story_facts"
+    assert agent_module.AgentService.infer_intent("查看故事线") == "get_story_threads"
+
+
+def test_agent_setting_generation_failure_exposes_retry_instead_of_apply(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    project_id = "agent-setting-failure"
+    _project(client, project_id)
+
+    class InvalidSettingProvider:
+        name = "invalid-setting"
+
+        def generate(self, request):
+            output = {"candidates": []}
+            return ModelResult(
+                status="succeeded",
+                text=json.dumps(output),
+                output=output,
+                provider=self.name,
+                model="setting-model",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store: InvalidSettingProvider())
+    session = client.post("/api/agent/sessions", params={"project_id": project_id}, json={}).json()
+    response = client.post(
+        f"/api/agent/sessions/{session['id']}/messages",
+        params={"project_id": project_id},
+        json={
+            "content": "生成设定候选",
+            "intent": "generate_setting_candidates",
+        },
+    )
+    assert response.status_code == 200
+    content = response.json()["assistant"]["content"]
+    assert content["status"] == "succeeded"
+    assert content["result"]["run"]["status"] == "failed"
+    assert content["result"]["next_actions"] == ["get_task_status", "retry"]

@@ -92,6 +92,15 @@ def test_unified_graph_connects_tags_documents_story_objects_and_backlinks(monke
     )
     assert any(edge["type"] == "chapter_document" for edge in payload["edges"])
     assert any(edge["type"] == "tag_document" for edge in payload["edges"])
+    backlink_edges = payload["dimensions"]["backlinks"]["edges"]
+    assert any(
+        edge["type"] == "backlink"
+        and edge["source"] == "note:chapters/第一章.md"
+        and edge["target"] == "note:资料/顾宁.md"
+        and edge["metadata"]["direction"] == "incoming"
+        and edge["metadata"]["reference_type"] == "wikilink"
+        for edge in backlink_edges
+    )
 
     backlinks = client.get(
         "/api/notes/资料%2F顾宁.md/backlinks?project_id=alpha"

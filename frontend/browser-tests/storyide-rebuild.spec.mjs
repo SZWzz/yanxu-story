@@ -17,7 +17,7 @@ test("StoryIDE brand assets and PWA metadata are served from the current workspa
     "href",
     "/static/apple-touch-icon.png",
   );
-  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=21/);
+  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=53/);
 
   const manifestResponse = await page.request.get("/manifest.json");
   expect(manifestResponse.ok()).toBeTruthy();
@@ -72,7 +72,7 @@ test("故事能力入口集中在左侧上部且图标语义不重复", async ({
   }
 });
 
-test("故事侧栏入口点击后切换到对应面板", async ({ page, request }) => {
+test("故事侧栏入口点击后进入对应工作区", async ({ page, request }) => {
   const projectId = `sidebar${Date.now()}`;
   const projectResponse = await request.post("/api/story/projects", {
     data: { project_id: projectId, name: `侧栏回归 ${projectId}` },
@@ -94,11 +94,14 @@ test("故事侧栏入口点击后切换到对应面板", async ({ page, request 
     ["relations", "关系与事实"],
     ["threads", "故事线"],
     ["rag", "检索与上下文"],
-    ["graph", "统一图谱"],
   ]) {
     await page.locator(`button[data-nav-icon="story-${module}"]`).click();
     await expect(page.locator(`#story-${module}-panel`), label).toBeVisible();
   }
+
+  await page.locator('button[data-nav-icon="story-graph"]').click();
+  await expect(page.locator("#graph-overlay"), "统一图谱").toBeVisible();
+  await expect(page.locator("#story-graph-panel")).toBeHidden();
 });
 
 test("章节编辑器内联故事上下文，普通页面保留全局 fallback", async ({ page, request }) => {
@@ -129,7 +132,7 @@ test("章节编辑器内联故事上下文，普通页面保留全局 fallback",
 
   await expect(page.locator("#editor-story-actions")).toBeVisible();
   await expect(page.locator("#editor-story-context")).toBeVisible();
-  await expect(page.locator(".story-context-toggle-wrap")).toBeHidden();
+  await expect(page.locator(".story-context-toggle-wrap")).toHaveCount(0);
   await expect(page.locator("#story-context-rail")).toBeHidden();
 
   await page.locator("#editor-story-context").click();
@@ -173,7 +176,7 @@ test("全局 Agent 统一页面上下文并把抽卡作为工具结果展示", a
 
   await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
   await page.goto(`/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`);
-  await expect(page.locator("#editor-agent")).toBeVisible();
+  await expect(page.locator("#editor-agent")).toHaveCount(0);
   await expect(page.locator("#agent-toggle")).toBeVisible();
   await page.locator("#agent-toggle").click();
   await expect(page.locator("#agent-panel")).toBeVisible();
@@ -485,7 +488,9 @@ test("无项目新建章节会在项目创建后继续进入章节命名", async
 test("项目管理可以在确认后删除当前项目并切换到剩余项目", async ({ page, request }) => {
   const removableId = `remove${Date.now()}`;
   const remainingId = `keep${Date.now()}`;
-  for (const [projectId, name] of [[removableId, "待删除故事"], [remainingId, "保留故事"]]) {
+  const removableName = `待删除故事 ${removableId}`;
+  const remainingName = `保留故事 ${remainingId}`;
+  for (const [projectId, name] of [[removableId, removableName], [remainingId, remainingName]]) {
     const response = await request.post("/api/story/projects", {
       data: { project_id: projectId, name },
     });
@@ -505,7 +510,7 @@ test("项目管理可以在确认后删除当前项目并切换到剩余项目",
   const context = page.locator("#story-context-rail");
   await expect(context).toContainText("删除项目");
   await context.getByRole("button", { name: "删除项目", exact: true }).click();
-  await expect(page.locator('[role="alertdialog"]')).toContainText("待删除故事");
+  await expect(page.locator('[role="alertdialog"]')).toContainText(removableName);
   await page.getByRole("button", { name: "永久删除项目", exact: true }).click();
 
   await expect.poll(async () => {
@@ -517,8 +522,8 @@ test("项目管理可以在确认后删除当前项目并切换到剩余项目",
       remaining: projectIds.includes(remainingId),
     };
   }).toEqual({ removed: true, remaining: true });
-  await expect(context).toContainText("保留故事");
-  await expect(context).not.toContainText("待删除故事");
+  await expect(context).toContainText(remainingName);
+  await expect(context).not.toContainText(removableName);
 });
 
 test("设置页按工作区、设备偏好和后端状态分组呈现", async ({ page }) => {
@@ -526,6 +531,14 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
   await page.getByRole("button", { name: "设置" }).first().click();
 
   await expect(page.locator("#settings-workspace-card")).toBeVisible();
+  await expect(page.locator("#app-main.settings-focus-layout")).toBeVisible();
+  await expect(page.locator("#settings-page-header")).toBeVisible();
+  await expect(page.locator("#settings-page-header")).toContainText("设置");
+  await expect(page.locator("#settings-section-nav")).toBeVisible();
+  await expect(page.locator("#main-content-area")).toBeHidden();
+  await expect(page.locator("#settings-model-grid")).toBeVisible();
+  await expect(page.locator("#settings-global-notice")).toHaveCount(1);
+  await expect(page.locator("#settings-unsaved-indicator")).toContainText("设置已同步");
   await expect(page.locator("#settings-ai-api")).toBeVisible();
   await expect(page.locator("#settings-rag")).toBeVisible();
   await expect(page.locator("#settings-device-preferences")).toBeVisible();
@@ -535,11 +548,38 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
   await expect(page.locator("#settings-backend-status")).toContainText(/已连接|连接异常|读取中/);
   await expect(page.locator("#settings-workspace-card")).toContainText(/当前工作区|尚未选择故事项目/);
   await expect(page.locator("#settings-ai-api")).toContainText("AI API");
-  await expect(page.locator("#settings-ai-api")).toContainText("全局生效");
+  await expect(page.locator("#settings-ai-api")).not.toContainText("全局配置");
   await expect(page.locator("#settings-rag")).toContainText("RAG");
-  await expect(page.locator("#settings-rag")).toContainText("全局配置");
+  await expect(page.locator("#settings-rag")).not.toContainText("全局配置");
+  await expect(page.locator("#settings-embedding")).toBeVisible();
+  await expect(page.locator("#settings-embedding")).toContainText("Embedding 模型");
+  await expect(page.locator("#settings-embedding-provider")).toBeVisible();
+  await expect(page.locator("#settings-embedding-provider option[value='builtin-local']")).toHaveCount(1);
+  await expect(page.locator("#settings-embedding")).toContainText("内置本地模型");
+  await expect(page.locator("#settings-embedding-model")).toBeVisible();
+  await expect(page.locator("#settings-embedding button[type='submit']")).toHaveText("保存 Embedding 配置");
+  await expect(page.locator("a[href*='ko-fi.com']")).toHaveCount(0);
   await expect(page.locator("#settings-ai-provider")).toBeVisible();
+  for (const provider of ["openai", "deepseek", "glm", "opencode-go", "minimax", "grok"]) {
+    await expect(page.locator("#settings-ai-provider option[value='" + provider + "']")).toHaveCount(1);
+  }
+  await page.locator("#settings-ai-provider").selectOption("opencode-go");
+  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://opencode.ai/zen/go/v1");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4.1-flash");
+  await expect(page.locator("#settings-ai-model option[value='deepseek-v4.1-flash']")).toHaveCount(1);
+  await expect(page.locator("#settings-ai-model option[value='kimi-k2.5']")).toHaveCount(1);
+  await page.locator("#settings-ai-provider").selectOption("deepseek");
+  await expect(page.locator("#settings-ai-model option[value='deepseek-v4-pro']")).toHaveCount(1);
+  await page.locator("#settings-ai-provider").selectOption("opencode-go");
+  await expect(page.locator("#settings-ai-api")).toContainText("User-Agent");
+  await expect(page.locator("#settings-ai-api")).toContainText("上下文窗口");
   await expect(page.locator("#settings-rag-max-results")).toBeVisible();
+
+  // Settings is a workspace surface, so re-clicking its rail entry must not
+  // collapse the only visible content area into a blank canvas.
+  await page.getByRole("button", { name: "设置" }).first().click();
+  await expect(page.locator("#settings-page-header")).toBeVisible();
+  await expect(page.locator("#settings-workspace-card")).toBeVisible();
 });
 
 test("四个规则面板不会把空模板伪装成已识别内容", async ({ page, request }) => {
@@ -712,6 +752,17 @@ test("编辑器直接抽取本章卡片并在全局 Agent 中完成选择", asyn
   await expect(page.locator("#agent-panel")).toBeVisible();
   await expect(page.locator("#agent-panel")).toContainText("已生成 3 张卡片");
   await expect(page.locator("#agent-panel")).toContainText("叙事卡片集");
+  const cardSchema = await page.evaluate(() => {
+    const message = window.$root.agentMessages.find((item) => (
+      item.content?.type === "tool_result" && ["draw_cards", "plan_workflow"].includes(item.content.tool_name)
+    ));
+    return message?.content?.result?.card_schema;
+  });
+  expect(cardSchema?.version).toBe(1);
+  expect(cardSchema?.fields.map((field) => field.source)).toEqual(["title", "type", "premise"]);
+  expect(cardSchema?.actions.map((action) => action.id)).toEqual(["select_card", "lock_card", "replace_card"]);
+  await expect(page.locator("#agent-panel .agent-card")).toHaveCount(3);
+  await expect(page.locator("#agent-panel .agent-card-action")).toHaveCount(9);
   const selectCard = page.locator("#agent-panel").getByRole("button", { name: "选择", exact: true }).first();
   await expect(selectCard).toBeVisible();
   await selectCard.click();
