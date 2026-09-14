@@ -501,7 +501,7 @@ function noteApp() {
         agentRuntimeCursors: {},
         agentRuntimeEvents: {},
         agentRuntimeApprovals: {},
-        agentRuntimeFinalized: {},
+        agentRuntimeActionBusy: {},
         agentRuntimePolling: {},
         agentRuntimeEventSources: {},
         agentPreviousFocusId: '',
@@ -1494,6 +1494,12 @@ function noteApp() {
 
         async loadAgentSession(sessionId) {
             if (!sessionId) return false;
+            this.closeAgentRuntimeSources();
+            this.agentRuntimeRuns = {};
+            this.agentRuntimeCursors = {};
+            this.agentRuntimeEvents = {};
+            this.agentRuntimeApprovals = {};
+            this.agentRuntimeActionBusy = {};
             try {
                 const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}`);
                 this.agentSessionId = result.id;
@@ -1501,6 +1507,7 @@ function noteApp() {
                 const latest = this.agentMessages[this.agentMessages.length - 1];
                 this.agentLastContext = latest?.context_snapshot || null;
                 if (this.agentRuntimeEnabled()) await this.hydrateAgentRuntimeRuns(this.agentSessionId);
+                this.scrollAgentMessagesToEnd();
                 this.agentError = '';
                 return true;
             } catch (error) {
@@ -1515,7 +1522,7 @@ function noteApp() {
                 const result = await this.agentRequest(
                     `sessions/${encodeURIComponent(sessionId)}/runtime-runs?limit=50`
                 );
-                for (const run of (result?.runs || []).filter(item => item.status !== 'succeeded')) {
+                for (const run of (result?.runs || [])) {
                     const runId = this.upsertAgentRuntimeRun(run);
                     if (!runId) continue;
                     await this.pullAgentRuntimeSnapshot(runId);
@@ -1625,6 +1632,36 @@ function noteApp() {
             return ['waiting_approval', 'succeeded', 'failed', 'canceled', 'outcome_unknown'].includes(String(status || ''));
         },
 
+        agentRuntimeActive(run = null) {
+            const activeStatuses = new Set(['queued', 'running', 'waiting_approval', 'cancel_requested']);
+            if (this.agentBusy) return true;
+            if (run) return activeStatuses.has(String(run.status || ''));
+            return Object.values(this.agentRuntimeRuns || {}).some(item => {
+                if (!item || (this.agentSessionId && item.session_id && item.session_id !== this.agentSessionId)) return false;
+                return activeStatuses.has(String(item.status || ''));
+            });
+        },
+
+        agentRuntimePanelState() {
+            const current = Object.values(this.agentRuntimeRuns || {})
+                .filter(item => !this.agentSessionId || !item?.session_id || item.session_id === this.agentSessionId)
+                .sort((left, right) => String(right?.updated_at || '').localeCompare(String(left?.updated_at || '')))[0];
+            if (this.agentBusy || ['queued', 'running', 'cancel_requested'].includes(String(current?.status || ''))) return 'working';
+            if (current?.status === 'waiting_approval') return 'attention';
+            return this.agentRuntimeMode === 'pydanticai' ? 'ready' : 'idle';
+        },
+
+        agentRuntimePanelStatusLabel() {
+            const current = Object.values(this.agentRuntimeRuns || {})
+                .filter(item => !this.agentSessionId || !item?.session_id || item.session_id === this.agentSessionId)
+                .sort((left, right) => String(right?.updated_at || '').localeCompare(String(left?.updated_at || '')))[0];
+            if (current?.status === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_waiting_approval', 'Waiting for author approval');
+            if (this.agentRuntimeActive()) return this.storyLabel('agent_thinking');
+            return this.agentRuntimeMode === 'pydanticai'
+                ? this.agentRuntimeLabel('agent_runtime_ready', 'Runtime ready')
+                : this.agentRuntimeLabel('agent_runtime_author_controlled', 'Author-controlled');
+        },
+
         agentRuntimeRequestId() {
             try {
                 if (window.crypto?.randomUUID) return window.crypto.randomUUID();
@@ -1663,6 +1700,164 @@ function noteApp() {
             return detail ? `${name} · ${detail}` : name;
         },
 
+        // Runtime events are product telemetry, not model chain-of-thought.
+        // Keep the UI useful by mapping them to safe phase labels and bounded
+        // summaries from the persisted event allowlist.
+        agentRuntimeEventTitle(event) {
+            const labels = {
+                run_queued: ['agent_runtime_step_queued', 'Queued'],
+                run_started: ['agent_runtime_step_started', 'Started'],
+                context_ready: ['agent_runtime_step_context', 'Context ready'],
+                model_started: ['agent_runtime_step_reasoning', 'Working through the request'],
+                model_progress: ['agent_runtime_step_progress', 'Making progress'],
+                reasoning_summary: ['agent_runtime_step_summary', 'Reasoning summary'],
+                tool_requested: ['agent_runtime_step_tool_requested', 'Tool requested'],
+                tool_started: ['agent_runtime_step_tool_started', 'Tool running'],
+                tool_finished: ['agent_runtime_step_tool_finished', 'Tool finished'],
+                approval_required: ['agent_runtime_step_approval', 'Waiting for approval'],
+                approval_resolved: ['agent_runtime_step_approval_resolved', 'Approval resolved'],
+                final_message: ['agent_runtime_step_final', 'Response ready'],
+                run_failed: ['agent_runtime_step_failed', 'Run failed'],
+                run_canceled: ['agent_runtime_step_canceled', 'Run canceled'],
+                run_outcome_unknown: ['agent_runtime_step_unknown', 'Outcome needs review']
+            };
+            const entry = labels[String(event?.type || '')] || ['agent_runtime_step_default', 'Runtime update'];
+            return this.agentRuntimeLabel(entry[0], entry[1]);
+        },
+
+        agentRuntimeEventDetail(event) {
+            const payload = event?.payload || {};
+            const type = String(event?.type || '');
+            const phaseDetails = {
+                run_queued: ['agent_runtime_step_queued', 'Queued for execution'],
+                run_started: ['agent_runtime_step_started', 'Worker started'],
+                context_ready: ['agent_runtime_context_ready', 'Project context is ready'],
+                model_started: ['agent_runtime_model_started', 'Preparing a model response'],
+                model_progress: ['agent_runtime_model_progress', 'Generating a response'],
+                approval_resolved: ['agent_runtime_step_approval_resolved', 'Approval was recorded']
+            };
+            if (phaseDetails[type]) return this.agentRuntimeLabel(phaseDetails[type][0], phaseDetails[type][1]);
+            const values = type === 'tool_requested' || type === 'tool_started' || type === 'tool_finished'
+                ? [payload.tool_name, payload.result_summary]
+                : [payload.summary, payload.message, payload.content_summary, payload.fingerprint];
+            const detail = values.find(value => typeof value === 'string' && value.trim());
+            if (detail) return String(detail).slice(0, 240);
+            if (typeof payload.summary_key === 'string' && payload.summary_key.trim()) {
+                return this.agentRuntimeLabel(payload.summary_key, 'Model response assembled');
+            }
+            if (type === 'approval_required') return this.agentRuntimeLabel('agent_runtime_approval_required', 'Author approval required');
+            return this.agentRuntimeEventLabel(event).replace(`${String(payload.tool_name || event?.type || 'runtime')} · `, '').slice(0, 240);
+        },
+
+        agentRuntimeEventPhase(event) {
+            const status = String(event?.status || '').trim().toLowerCase();
+            if (['queued', 'pending', 'ready', 'requested', 'running', 'waiting_approval', 'succeeded', 'completed', 'finished', 'failed', 'canceled', 'outcome_unknown'].includes(status)) {
+                return status;
+            }
+            const phases = {
+                run_queued: 'queued',
+                run_started: 'running',
+                context_ready: 'ready',
+                model_started: 'running',
+                model_progress: 'running',
+                reasoning_summary: 'ready',
+                tool_requested: 'pending',
+                tool_started: 'running',
+                tool_finished: 'succeeded',
+                approval_required: 'waiting_approval',
+                approval_resolved: 'ready',
+                final_message: 'succeeded',
+                run_failed: 'failed',
+                run_canceled: 'canceled',
+                run_outcome_unknown: 'outcome_unknown'
+            };
+            return phases[String(event?.type || '')] || 'pending';
+        },
+
+        agentRuntimeEventStatusLabel(event) {
+            const phase = this.agentRuntimeEventPhase(event);
+            if (['failed', 'canceled', 'outcome_unknown'].includes(phase)) {
+                return this.agentRuntimeLabel(`agent_runtime_${phase}`, phase);
+            }
+            if (['running', 'requested'].includes(phase)) return this.agentRuntimeLabel('agent_activity_running', 'Running');
+            if (phase === 'queued') return this.agentRuntimeLabel('agent_runtime_queued', 'Queued');
+            if (phase === 'pending') return this.agentRuntimeLabel('agent_runtime_pending', 'Pending');
+            if (phase === 'ready') return this.agentRuntimeLabel('agent_runtime_event_ready', 'Ready');
+            if (phase === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_waiting_approval', 'Waiting for approval');
+            if (['succeeded', 'completed', 'finished'].includes(phase)) return this.agentRuntimeLabel('agent_runtime_succeeded', 'Completed');
+            return this.agentRuntimeLabel('agent_runtime_pending', 'Pending');
+        },
+
+        agentRuntimeEventMarker(event) {
+            const phase = this.agentRuntimeEventPhase(event);
+            if (phase === 'failed' || phase === 'outcome_unknown') return '!';
+            if (phase === 'canceled') return '–';
+            if (['running', 'requested'].includes(phase)) return '';
+            if (['queued', 'pending', 'ready', 'waiting_approval'].includes(phase)) return '·';
+            return '✓';
+        },
+
+        agentRuntimeRunMetadata(run) {
+            if (!run) return '';
+            const provider = String(run.provider || '').trim();
+            const model = String(run.model || '').trim();
+            const requested = String(run.requested_reasoning_effort || '').trim();
+            const effective = String(run.effective_reasoning_effort || '').trim();
+            const parts = [provider, model].filter(Boolean);
+            if (requested || effective) {
+                const effort = requested && effective && requested !== effective
+                    ? `${requested} → ${effective}`
+                    : (effective || requested);
+                parts.push(`${this.agentRuntimeLabel('agent_runtime_reasoning', 'Reasoning')} ${effort}`);
+            }
+            if (run.reasoning_fallback) parts.push(String(run.reasoning_fallback).slice(0, 180));
+            return parts.join(' · ');
+        },
+
+        agentRuntimeActionKey(runId, action, itemId = '') {
+            return [String(runId || ''), String(action || ''), String(itemId || '')].join(':');
+        },
+
+        agentRuntimeActionIsBusy(runId, action, itemId = '') {
+            return Boolean(this.agentRuntimeActionBusy?.[this.agentRuntimeActionKey(runId, action, itemId)]);
+        },
+
+        agentRuntimeTraceEvents(content) {
+            return Array.isArray(content?.events)
+                ? content.events.filter(event => event && event.type)
+                : [];
+        },
+
+        agentRuntimeReasoningSummary(content) {
+            const events = this.agentRuntimeTraceEvents(content);
+            const summaryEvent = [...events].reverse().find(event => (
+                event.type === 'reasoning_summary'
+                && (typeof event.payload?.summary === 'string' || typeof event.payload?.summary_key === 'string')
+            ));
+            if (summaryEvent?.payload?.summary) return String(summaryEvent.payload.summary).slice(0, 420);
+            if (summaryEvent?.payload?.summary_key) {
+                return this.agentRuntimeLabel(summaryEvent.payload.summary_key, 'Model response assembled');
+            }
+            const current = [...events].reverse().find(event => ['model_started', 'model_progress', 'tool_started', 'approval_required'].includes(event.type));
+            if (current) return this.agentRuntimeEventDetail(current);
+            const status = String(content?.run?.status || '');
+            if (status === 'queued') return this.agentRuntimeLabel('agent_runtime_step_queued', 'Queued');
+            if (status === 'running') return this.agentRuntimeLabel('agent_runtime_working_summary', 'Reviewing context and preparing the next step');
+            if (status === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_approval_summary', 'The next action is ready for your approval');
+            if (status === 'succeeded') return this.agentRuntimeLabel('agent_runtime_completed_summary', 'The response has been prepared');
+            return '';
+        },
+
+        agentRuntimeReasoningLabel(content) {
+            const hasSummary = this.agentRuntimeTraceEvents(content).some(event => (
+                event.type === 'reasoning_summary' && typeof event.payload?.summary === 'string' && event.payload.summary.trim()
+            ));
+            return this.agentRuntimeLabel(
+                hasSummary ? 'agent_runtime_reasoning_summary' : 'agent_runtime_progress_summary',
+                hasSummary ? 'Reasoning summary' : 'Current progress'
+            );
+        },
+
         agentRuntimeApprovalSummary(approval) {
             const preview = approval?.preview || {};
             return [
@@ -1698,6 +1893,14 @@ function noteApp() {
                     ...message,
                     content: updater(message.content) || message.content
                 };
+            });
+        },
+
+        scrollAgentMessagesToEnd() {
+            this.$nextTick(() => {
+                const target = document.getElementById('agent-messages');
+                if (!target) return;
+                target.scrollTop = target.scrollHeight;
             });
         },
 
@@ -1740,6 +1943,7 @@ function noteApp() {
                 messages = [...messages, { id: assistantId, role: 'assistant', content: runtimeContent }];
             }
             this.agentMessages = messages;
+            this.scrollAgentMessagesToEnd();
             return runId;
         },
 
@@ -1756,7 +1960,15 @@ function noteApp() {
             const eventStatus = {
                 run_queued: 'queued',
                 run_started: 'running',
+                context_ready: 'running',
+                model_started: 'running',
+                model_progress: 'running',
+                reasoning_summary: 'running',
+                tool_requested: 'running',
+                tool_started: 'running',
+                tool_finished: 'running',
                 approval_required: 'waiting_approval',
+                approval_resolved: 'running',
                 final_message: 'succeeded',
                 run_failed: 'failed',
                 run_canceled: 'canceled',
@@ -1803,11 +2015,6 @@ function noteApp() {
                 cursor: this.agentRuntimeCursors[runId]
             }));
             if (run.status === 'waiting_approval') await this.refreshAgentRuntimeApprovals(runId);
-            if (run.status === 'succeeded' && !this.agentRuntimeFinalized?.[runId] && this.agentSessionId) {
-                this.agentRuntimeFinalized = { ...this.agentRuntimeFinalized, [runId]: true };
-                const session = await this.agentRequest(`sessions/${encodeURIComponent(this.agentSessionId)}`);
-                if (Array.isArray(session?.messages)) this.agentMessages = session.messages;
-            }
             return run;
         },
 
@@ -1887,6 +2094,9 @@ function noteApp() {
 
         async agentRuntimeAction(runId, action) {
             if (!runId || !['cancel', 'retry'].includes(action)) return;
+            const busyKey = this.agentRuntimeActionKey(runId, action);
+            if (this.agentRuntimeActionBusy?.[busyKey]) return;
+            this.agentRuntimeActionBusy = { ...this.agentRuntimeActionBusy, [busyKey]: true };
             try {
                 const payload = action === 'retry' ? { request_id: this.agentRuntimeRequestId() } : {};
                 const result = await this.agentRequest(`runtime-runs/${encodeURIComponent(runId)}/${action}`, {
@@ -1897,11 +2107,18 @@ function noteApp() {
                 if (action === 'retry') await this.startAgentRuntimeRun(result);
             } catch (error) {
                 this.agentError = error.message || this.storyLabel('agent_task_action_error');
+            } finally {
+                const next = { ...this.agentRuntimeActionBusy };
+                delete next[busyKey];
+                this.agentRuntimeActionBusy = next;
             }
         },
 
         async resolveAgentRuntimeApproval(runId, approval, decision) {
             if (!runId || !approval?.id || !['approve', 'reject'].includes(decision)) return;
+            const busyKey = this.agentRuntimeActionKey(runId, 'approval', approval.id);
+            if (this.agentRuntimeActionBusy?.[busyKey]) return;
+            this.agentRuntimeActionBusy = { ...this.agentRuntimeActionBusy, [busyKey]: true };
             try {
                 const result = await this.agentRequest(
                     `runtime-runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approval.id)}/${decision}`,
@@ -1923,6 +2140,10 @@ function noteApp() {
                 if (result?.resume_attempt_id && !this.agentRuntimeTerminal(run.status)) this.startAgentRuntimeEventStream(runId);
             } catch (error) {
                 this.agentError = error.message || this.storyLabel('agent_task_action_error');
+            } finally {
+                const next = { ...this.agentRuntimeActionBusy };
+                delete next[busyKey];
+                this.agentRuntimeActionBusy = next;
             }
         },
 
@@ -2642,7 +2863,7 @@ function noteApp() {
             this.agentRuntimeCursors = {};
             this.agentRuntimeEvents = {};
             this.agentRuntimeApprovals = {};
-            this.agentRuntimeFinalized = {};
+            this.agentRuntimeActionBusy = {};
             this.storyCurrentChapterId = '';
             this.storyEditorContextOpen = false;
             this.storyTaskDockMode = 'summary';
@@ -3284,11 +3505,17 @@ function noteApp() {
             const pendingAction = this.storyPendingCreateAction;
             const pendingProjectAction = this.pendingProjectAction;
             const pendingSidebarPanel = this.pendingStorySidebarPanel;
+            this.closeAgentRuntimeSources();
             this.storyProjectId = projectId;
             this.agentOpen = false;
             this.agentSessionId = '';
             this.agentSessions = [];
             this.agentMessages = [];
+            this.agentRuntimeRuns = {};
+            this.agentRuntimeCursors = {};
+            this.agentRuntimeEvents = {};
+            this.agentRuntimeApprovals = {};
+            this.agentRuntimeActionBusy = {};
             localStorage.setItem('storyProjectId', projectId);
             this.storyProject = selected;
             this.storyShowHiddenEntities = false;
@@ -3361,6 +3588,7 @@ function noteApp() {
                 const pendingAction = this.storyPendingCreateAction;
                 const pendingProjectAction = this.pendingProjectAction;
                 const pendingSidebarPanel = this.pendingStorySidebarPanel;
+                this.closeAgentRuntimeSources();
                 const project = await this.storyRequest('projects', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -3374,6 +3602,15 @@ function noteApp() {
                 this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
                 this.storyProjectId = project.id;
                 this.storyProject = project;
+                this.agentOpen = false;
+                this.agentSessionId = '';
+                this.agentSessions = [];
+                this.agentMessages = [];
+                this.agentRuntimeRuns = {};
+                this.agentRuntimeCursors = {};
+                this.agentRuntimeEvents = {};
+                this.agentRuntimeApprovals = {};
+                this.agentRuntimeActionBusy = {};
                 this.storyShowHiddenEntities = false;
                 localStorage.setItem('storyProjectId', project.id);
                 this.clearProjectDocumentState();

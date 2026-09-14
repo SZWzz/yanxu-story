@@ -88,7 +88,7 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=53' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=58' in index
     for path in (
         "model-settings",
         "ai/test",

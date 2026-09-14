@@ -8,6 +8,7 @@
     "typecheck": "node --check build.mjs && node --check playwright.config.mjs && node --check app.js && node --check editor-markdown-continue.js && node --check story-entity-picker.js && node --check host-adapter.js && node --check story-language-runtime.js && node --check story-language-service.js && node --check editor-document.js",
     "test": "node --test",
     "test:browser": "playwright test",
+    "test:browser:runtime": "playwright test -c playwright.agent-runtime.config.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },

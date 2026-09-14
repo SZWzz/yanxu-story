@@ -300,3 +300,96 @@ def test_expired_attempt_lease_becomes_outcome_unknown_instead_of_being_retried(
     assert attempt["status"] == "outcome_unknown"
     assert runtime.next_queued_attempt(project_id="alpha") is None
     assert runtime.events(project_id="alpha", run_id=run["id"])[-1]["type"] == "run_outcome_unknown"
+
+
+def test_late_success_cannot_overwrite_recovered_outcome_unknown(tmp_path) -> None:
+    story_store, runtime, session_id = _runtime(tmp_path)
+    created = runtime.create_logical_run(
+        project_id="alpha", session_id=session_id, prompt="可能已经完成的请求", request_id="request-late-success"
+    )
+    claimed = runtime.claim_attempt(
+        project_id="alpha", attempt_id=created["attempt"]["id"], worker_id="worker-late-success"
+    )
+    assert claimed is not None
+
+    with story_store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_run_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (created["attempt"]["id"],),
+        )
+    runtime.recover_expired_attempts(project_id="alpha")
+
+    with pytest.raises(RuntimeStoreError, match="lease"):
+        runtime.finalize_success(
+            project_id="alpha",
+            run_id=created["run"]["id"],
+            attempt_id=created["attempt"]["id"],
+            lease_token=claimed.lease_token,
+            session_id=session_id,
+            output="迟到的成功结果",
+            message_history=[],
+            context_snapshot={"project_id": "alpha"},
+            usage={"requests": 1},
+        )
+
+    run = runtime.get_run(created["run"]["id"], project_id="alpha")
+    assert run["status"] == "outcome_unknown"
+    assert run["attempts"][0]["status"] == "outcome_unknown"
+    assert story_store is not None
+
+
+def test_finalize_success_commits_product_message_and_final_event_together(tmp_path) -> None:
+    _story_store, runtime, session_id = _runtime(tmp_path)
+    created = runtime.create_logical_run(
+        project_id="alpha", session_id=session_id, prompt="完成一次安全回复", request_id="request-finalize-success"
+    )
+    claimed = runtime.claim_attempt(
+        project_id="alpha", attempt_id=created["attempt"]["id"], worker_id="worker-finalize-success"
+    )
+    assert claimed is not None
+
+    finalized = runtime.finalize_success(
+        project_id="alpha",
+        run_id=created["run"]["id"],
+        attempt_id=created["attempt"]["id"],
+        lease_token=claimed.lease_token,
+        session_id=session_id,
+        output="已完成安全回复",
+        message_history=[],
+        context_snapshot={"project_id": "alpha"},
+        usage={"requests": 1, "tool_calls": 0},
+    )
+
+    assert finalized["run"]["status"] == "succeeded"
+    assert finalized["attempt"]["status"] == "succeeded"
+    assert finalized["message"]["role"] == "assistant"
+    assert finalized["message"]["content"]["text"] == "已完成安全回复"
+    assert finalized["event"]["type"] == "final_message"
+    assert finalized["event"]["payload"]["message_id"] == finalized["message"]["id"]
+
+
+def test_generic_terminal_helpers_cannot_reopen_outcome_unknown(tmp_path) -> None:
+    story_store, runtime, session_id = _runtime(tmp_path)
+    created = runtime.create_logical_run(
+        project_id="alpha", session_id=session_id, prompt="需要人工核对", request_id="request-terminal-guard"
+    )
+    claimed = runtime.claim_attempt(
+        project_id="alpha", attempt_id=created["attempt"]["id"], worker_id="worker-terminal-guard"
+    )
+    assert claimed is not None
+    with story_store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_run_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (created["attempt"]["id"],),
+        )
+    runtime.recover_expired_attempts(project_id="alpha")
+
+    with pytest.raises(RuntimeStoreError, match="outcome_unknown"):
+        runtime.complete_attempt(
+            project_id="alpha",
+            attempt_id=created["attempt"]["id"],
+            status="succeeded",
+            message_history=[],
+        )
+    with pytest.raises(RuntimeStoreError, match="outcome_unknown"):
+        runtime.set_run_status(project_id="alpha", run_id=created["run"]["id"], status="succeeded")

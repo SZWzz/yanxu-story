@@ -17,7 +17,7 @@ test("StoryIDE brand assets and PWA metadata are served from the current workspa
     "href",
     "/static/apple-touch-icon.png",
   );
-  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=53/);
+  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=58/);
 
   const manifestResponse = await page.request.get("/manifest.json");
   expect(manifestResponse.ok()).toBeTruthy();

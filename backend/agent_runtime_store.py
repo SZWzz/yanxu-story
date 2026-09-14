@@ -668,8 +668,8 @@ class AgentRuntimeStore:
                 ),
             )
             connection.execute(
-                "UPDATE agent_runs SET current_attempt_no = ?, status = 'queued', updated_at = ? WHERE id = ?",
-                (attempt_no, now, run_id),
+                "UPDATE agent_runs SET current_attempt_no = ?, status = 'queued', updated_at = ? WHERE id = ? AND project_id = ?",
+                (attempt_no, now, run_id, project_id),
             )
             self._append_event_locked(
                 connection,
@@ -680,7 +680,10 @@ class AgentRuntimeStore:
                 status="queued",
                 payload={"attempt_no": attempt_no},
             )
-            row = connection.execute("SELECT * FROM agent_run_attempts WHERE id = ?", (attempt_id,)).fetchone()
+            row = connection.execute(
+                "SELECT * FROM agent_run_attempts WHERE id = ? AND project_id = ?",
+                (attempt_id, project_id),
+            ).fetchone()
         return self._row(row) or {}
 
     def retry_attempt(self, *, project_id: str, run_id: str) -> dict[str, Any]:
@@ -729,7 +732,7 @@ class AgentRuntimeStore:
                 """
                 SELECT id FROM agent_runs
                 WHERE project_id = ? AND session_id = ?
-                ORDER BY created_at, id
+                ORDER BY created_at DESC, id DESC
                 LIMIT ?
                 """,
                 (project_id, session_id, bounded_limit),
@@ -755,6 +758,7 @@ class AgentRuntimeStore:
         deferred_results: Any = None,
         usage: Mapping[str, Any] | None = None,
         error: Any = None,
+        lease_token: str | None = None,
     ) -> dict[str, Any]:
         if status not in ATTEMPT_STATUSES:
             raise RuntimeStoreError("unsupported attempt status")
@@ -770,28 +774,346 @@ class AgentRuntimeStore:
             ).fetchone()
             if row is None:
                 raise RuntimeStoreError("agent attempt not found", "agent_attempt_not_found", 404)
-            connection.execute(
-                """
+            if str(row["status"] or "") == "outcome_unknown":
+                raise RuntimeStoreError(
+                    "outcome_unknown attempt requires reconciliation",
+                    "outcome_unknown",
+                    409,
+                )
+            if lease_token is not None:
+                self._assert_live_attempt_lease_locked(
+                    connection,
+                    project_id=project_id,
+                    attempt_id=attempt_id,
+                    lease_token=lease_token,
+                )
+            where = "id = ? AND project_id = ? AND status <> 'outcome_unknown'"
+            params: list[Any] = [
+                status,
+                history,
+                requests,
+                results,
+                _json(dict(usage or {})),
+                _error_json(error),
+                now,
+            ]
+            if lease_token is not None:
+                where += " AND status = 'running' AND lease_token = ?"
+            params.extend([attempt_id, project_id])
+            if lease_token is not None:
+                params.append(lease_token)
+            cursor = connection.execute(
+                f"""
                 UPDATE agent_run_attempts
                 SET status = ?, message_history_json = COALESCE(?, message_history_json),
                     deferred_requests_json = ?, deferred_results_json = ?, usage_json = ?,
                     error_json = ?, completed_at = ?, lease_token = NULL, lease_expires_at = NULL
-                WHERE id = ? AND project_id = ?
+                WHERE {where}
+                """,
+                params,
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeStoreError(
+                    "agent attempt lease is no longer valid",
+                    "attempt_lease_lost",
+                    409,
+                )
+            updated = connection.execute(
+                "SELECT * FROM agent_run_attempts WHERE id = ? AND project_id = ?",
+                (attempt_id, project_id),
+            ).fetchone()
+        return self._row(updated) or {}
+
+    @staticmethod
+    def _product_message(row: sqlite3.Row | Mapping[str, Any] | None) -> dict[str, Any]:
+        if row is None:
+            return {}
+        item = dict(row)
+        item["content"] = _parse(item.pop("content_json", "{}"), {})
+        item["context_snapshot"] = _parse(item.pop("context_snapshot_json", "{}"), {})
+        return item
+
+    def _assert_live_attempt_lease_locked(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        project_id: str,
+        attempt_id: str,
+        lease_token: str,
+    ) -> sqlite3.Row:
+        row = connection.execute(
+            """
+            SELECT * FROM agent_run_attempts
+            WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+            """,
+            (attempt_id, project_id, lease_token),
+        ).fetchone()
+        if row is None:
+            raise RuntimeStoreError(
+                "agent attempt lease is no longer valid",
+                "attempt_lease_lost",
+                409,
+            )
+        try:
+            expires_at = datetime.fromisoformat(str(row["lease_expires_at"]))
+        except (TypeError, ValueError):
+            raise RuntimeStoreError(
+                "agent attempt lease is no longer valid",
+                "attempt_lease_lost",
+                409,
+            )
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            raise RuntimeStoreError(
+                "agent attempt lease is no longer valid",
+                "attempt_lease_lost",
+                409,
+            )
+        return row
+
+    def finalize_success(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        attempt_id: str,
+        lease_token: str,
+        session_id: str,
+        output: str,
+        message_history: Any,
+        context_snapshot: Mapping[str, Any] | None = None,
+        deferred_results: Any = None,
+        usage: Mapping[str, Any] | None = None,
+        active_elapsed_ms: int = 0,
+    ) -> dict[str, Any]:
+        """Atomically publish a successful attempt and its product message.
+
+        The lease check, attempt/run terminal state, assistant message and
+        final event share one SQLite transaction. A worker that lost its lease
+        cannot manufacture a later success after recovery marked the outcome
+        unknown.
+        """
+
+        history = _pydantic_history_json(message_history)
+        results = self.encode_deferred_results(deferred_results)
+        usage_dict = dict(usage or {})
+        now = _now()
+        output_text = str(output or "")
+        message_id = _id("agent_msg")
+        with self.store._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            run = self._require_run(connection, project_id, run_id)
+            self._assert_live_attempt_lease_locked(
+                connection,
+                project_id=project_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+            )
+            if str(run["session_id"]) != str(session_id):
+                raise RuntimeStoreError("agent session does not match runtime run", "agent_session_mismatch", 409)
+            session = connection.execute(
+                "SELECT 1 FROM agent_sessions WHERE id = ? AND project_id = ?",
+                (session_id, project_id),
+            ).fetchone()
+            if session is None:
+                raise RuntimeStoreError("agent session not found", "agent_session_not_found", 404)
+            content = {
+                "type": "text",
+                "text": output_text,
+                "runtime": "pydanticai",
+                "run_id": run_id,
+            }
+            connection.execute(
+                """
+                INSERT INTO agent_messages
+                (id, project_id, session_id, role, content_json, context_snapshot_json, created_at)
+                VALUES (?, ?, ?, 'assistant', ?, ?, ?)
                 """,
                 (
-                    status,
+                    message_id,
+                    project_id,
+                    session_id,
+                    _json(content),
+                    _json(dict(context_snapshot or {})),
+                    now,
+                ),
+            )
+            connection.execute(
+                "UPDATE agent_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
+                (now, session_id, project_id),
+            )
+            attempt_cursor = connection.execute(
+                """
+                UPDATE agent_run_attempts
+                SET status = 'succeeded', message_history_json = ?, deferred_results_json = ?,
+                    usage_json = ?, error_json = NULL, completed_at = ?,
+                    lease_token = NULL, lease_expires_at = NULL
+                WHERE id = ? AND run_id = ? AND project_id = ?
+                  AND status = 'running' AND lease_token = ?
+                """,
+                (
                     history,
-                    requests,
                     results,
-                    _json(dict(usage or {})),
-                    _error_json(error),
+                    _json(usage_dict),
                     now,
                     attempt_id,
+                    run_id,
+                    project_id,
+                    lease_token,
+                ),
+            )
+            if attempt_cursor.rowcount != 1:
+                raise RuntimeStoreError("agent attempt lease is no longer valid", "attempt_lease_lost", 409)
+            run_cursor = connection.execute(
+                """
+                UPDATE agent_runs
+                SET status = 'succeeded', updated_at = ?, completed_at = ?, error_json = NULL,
+                    active_elapsed_ms = ?, model_request_count = ?, tool_call_count = ?
+                WHERE id = ? AND project_id = ?
+                  AND status IN ('queued', 'running', 'cancel_requested')
+                """,
+                (
+                    now,
+                    now,
+                    max(0, int(active_elapsed_ms)),
+                    max(0, int(usage_dict.get("requests") or run["model_request_count"] or 0)),
+                    max(0, int(usage_dict.get("tool_calls") or run["tool_call_count"] or 0)),
+                    run_id,
                     project_id,
                 ),
             )
-            updated = connection.execute("SELECT * FROM agent_run_attempts WHERE id = ?", (attempt_id,)).fetchone()
-        return self._row(updated) or {}
+            if run_cursor.rowcount != 1:
+                raise RuntimeStoreError("agent runtime run cannot be finalized", "run_transition_conflict", 409)
+            event = self._append_event_locked(
+                connection,
+                run_id=run_id,
+                project_id=project_id,
+                attempt_id=attempt_id,
+                event_type="final_message",
+                status="succeeded",
+                payload={
+                    "message_id": message_id,
+                    "content_summary": output_text[:1_000],
+                    "content_length": len(output_text),
+                },
+            )
+            updated_attempt = connection.execute(
+                "SELECT * FROM agent_run_attempts WHERE id = ? AND project_id = ?",
+                (attempt_id, project_id),
+            ).fetchone()
+            updated_run = connection.execute(
+                "SELECT * FROM agent_runs WHERE id = ? AND project_id = ?",
+                (run_id, project_id),
+            ).fetchone()
+            message = connection.execute(
+                "SELECT * FROM agent_messages WHERE id = ? AND project_id = ?",
+                (message_id, project_id),
+            ).fetchone()
+        return {
+            "run": self._row(updated_run) or {},
+            "attempt": self._row(updated_attempt) or {},
+            "message": self._product_message(message),
+            "event": event,
+        }
+
+    def finalize_failure(
+        self,
+        *,
+        project_id: str,
+        run_id: str,
+        attempt_id: str,
+        lease_token: str,
+        status: str,
+        error: Mapping[str, Any],
+        active_elapsed_ms: int = 0,
+    ) -> dict[str, Any]:
+        """Atomically publish failed/canceled attempt and its terminal event."""
+
+        if status not in {"failed", "canceled"}:
+            raise RuntimeStoreError("unsupported terminal failure status")
+        now = _now()
+        error_dict = dict(error or {})
+        event_type = "run_canceled" if status == "canceled" else "run_failed"
+        payload = (
+            {"reason": str(error_dict.get("message") or "run canceled")}
+            if status == "canceled"
+            else {
+                "code": str(error_dict.get("code") or "provider_failed"),
+                "message": str(error_dict.get("message") or "Agent Runtime failed"),
+                "retryable": bool(error_dict.get("retryable", False)),
+            }
+        )
+        with self.store._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_run(connection, project_id, run_id)
+            self._assert_live_attempt_lease_locked(
+                connection,
+                project_id=project_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+            )
+            attempt_cursor = connection.execute(
+                """
+                UPDATE agent_run_attempts
+                SET status = ?, error_json = ?, completed_at = ?,
+                    lease_token = NULL, lease_expires_at = NULL
+                WHERE id = ? AND run_id = ? AND project_id = ?
+                  AND status = 'running' AND lease_token = ?
+                """,
+                (
+                    status,
+                    _error_json(error_dict),
+                    now,
+                    attempt_id,
+                    run_id,
+                    project_id,
+                    lease_token,
+                ),
+            )
+            if attempt_cursor.rowcount != 1:
+                raise RuntimeStoreError("agent attempt lease is no longer valid", "attempt_lease_lost", 409)
+            run_cursor = connection.execute(
+                """
+                UPDATE agent_runs
+                SET status = ?, error_json = ?, updated_at = ?, completed_at = ?, active_elapsed_ms = ?
+                WHERE id = ? AND project_id = ?
+                  AND status IN ('queued', 'running', 'cancel_requested')
+                """,
+                (
+                    status,
+                    _error_json(error_dict),
+                    now,
+                    now,
+                    max(0, int(active_elapsed_ms)),
+                    run_id,
+                    project_id,
+                ),
+            )
+            if run_cursor.rowcount != 1:
+                raise RuntimeStoreError("agent runtime run cannot be finalized", "run_transition_conflict", 409)
+            event = self._append_event_locked(
+                connection,
+                run_id=run_id,
+                project_id=project_id,
+                attempt_id=attempt_id,
+                event_type=event_type,
+                status=status,
+                payload=payload,
+            )
+            updated_attempt = connection.execute(
+                "SELECT * FROM agent_run_attempts WHERE id = ? AND project_id = ?",
+                (attempt_id, project_id),
+            ).fetchone()
+            updated_run = connection.execute(
+                "SELECT * FROM agent_runs WHERE id = ? AND project_id = ?",
+                (run_id, project_id),
+            ).fetchone()
+        return {
+            "run": self._row(updated_run) or {},
+            "attempt": self._row(updated_attempt) or {},
+            "event": event,
+        }
 
     def complete_deferred_attempt(
         self,
@@ -959,13 +1281,27 @@ class AgentRuntimeStore:
             if value is not None:
                 assignments.append(f"{column} = ?")
                 params.append(max(0, int(value)))
-        params.extend([run_id, project_id])
+        params.extend([run_id, project_id, status])
         with self.store._connect() as connection:
             cursor = connection.execute(
-                f"UPDATE agent_runs SET {', '.join(assignments)} WHERE id = ? AND project_id = ?",
+                f"""
+                UPDATE agent_runs SET {', '.join(assignments)}
+                WHERE id = ? AND project_id = ?
+                  AND (status <> 'outcome_unknown' OR ? = 'outcome_unknown')
+                """,
                 params,
             )
             if cursor.rowcount == 0:
+                existing = connection.execute(
+                    "SELECT status FROM agent_runs WHERE id = ? AND project_id = ?",
+                    (run_id, project_id),
+                ).fetchone()
+                if existing is not None and str(existing["status"] or "") == "outcome_unknown" and status != "outcome_unknown":
+                    raise RuntimeStoreError(
+                        "outcome_unknown run requires reconciliation",
+                        "outcome_unknown",
+                        409,
+                    )
                 raise RuntimeStoreError("agent runtime run not found", "agent_run_not_found", 404)
             row = connection.execute("SELECT * FROM agent_runs WHERE id = ? AND project_id = ?", (run_id, project_id)).fetchone()
         return self._row(row) or {}

@@ -764,3 +764,53 @@
 
 - 延迟工具调用在首个 attempt 中只持久化 `tool_requested`，并在完整 `AgentRunResultEvent` 确认后进入 `approval_required`；未实际执行的 deferred tool 不再伪造 `tool_started` / `tool_finished`。
 - 修正后最终 Python 全量回归仍为 **220 passed**；runtime/store/canon 回归为 **27 passed**，`git diff --check` 与 changed-backend `py_compile` 均通过。
+
+## 2026-09-14 Agent 侧栏工作进展可视化：完成
+
+- Agent 侧栏完成一轮视觉收口：头部增加运行状态、作者控制边界和安全摘要标识；上下文区、消息区、输入区和审批卡统一为克制的工作面板层级。
+- legacy activity 与 PydanticAI runtime event 统一为 Codex 风格的安全阶段时间线，展示排队、上下文、模型处理摘要、工具、审批、结果和失败状态；不渲染隐藏 chain-of-thought、原始 provider payload 或敏感字段。
+- 新增中英文阶段文案、推理摘要和工具/审批状态样式；前端脚本 cache-buster 升级为 `ui=54`，确保 Service Worker 不再复用旧版 Agent 脚本。
+
+### 本阶段验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `python -m pytest -q tests/test_agent_ui.py` | 先失败后 **4 passed** |
+| Python full | `python -m pytest -q` | **221 passed**，69 warnings |
+| Frontend typecheck/build | `npm --prefix frontend run typecheck`；`npm --prefix frontend run build` | 通过 |
+| Frontend unit | `npm --prefix frontend test` | **3 passed** |
+| Frontend browser | `npm --prefix frontend run test:browser` | **39 passed** |
+| Browser smoke | `127.0.0.1:8765` Agent 侧栏截图/AX/console 复核 | 新版脚本加载、状态行可见；无新增 Alpine 表达式错误 |
+| Diff/locale | `git diff --check`；两份 locale JSON parse | 通过 |
+
+### 环境边界
+
+- 本地服务由 `python -m uvicorn backend.main:app --host 127.0.0.1 --port 8765` 保持运行；真实 PydanticAI runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，当前截图使用默认 legacy 模式。
+
+## 2026-09-14 Agent Runtime + Beautiful UI 融合实施（目标模式）：完成
+
+- Runtime 正确性先于视觉：新增 lease token、project scope 和 `outcome_unknown` 终态保护；成功路径把产品 assistant message、attempt/run terminal state 与 `final_message` 收敛到同一 SQLite finalize transaction，失败/取消也使用 lease-aware finalize。
+- 事件语义改为显式阶段：`queued`、`running`、`ready`、`pending`、`waiting_approval`、`succeeded`、`failed`、`canceled`、`outcome_unknown` 不再由通用“Done”兜底；后端只追加 allowlist 的 `model_progress` 与安全 `reasoning_summary`，不写入原始思考内容。
+- Agent UI 吸收 `/Volumes/etx/coding/beautiful-ui` 的 compact header、可折叠 trace、紧凑工具行、审批决策区、上下文摘要和 composer hierarchy；继续使用 StoryIDE 静态 HTML + Alpine 状态模型，不引入第二套 React/Next runtime、商业图标或远程素材。
+- runtime card 保留 completed 历史 trace；session/project 切换前关闭 EventSource、清除 polling 与旧 projection；cancel/retry/approval 进入请求时禁用并显示进行中；panel 使用 `aria-busy`、状态 live region、inert/focus 约束和 reduced-motion 规则。
+- 修复浏览器旧脚本命中问题：HTML 与 Service Worker 的 app.js 地址统一为 `ui=58`；独立 runtime browser config 使用 `.playwright-data/agent-runtime`，并从 legacy browser config 排除 runtime suite。
+- 新增 `docs/design/agent-beautiful-ui-adaptation.md`，记录参考版本、token 映射、采用/排除模式和隐私/授权边界；`beautiful-ui` 本地 clone 保持在 `/Volumes/etx/coding/beautiful-ui`。
+
+### 本阶段验证记录
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN runtime | `python -m pytest -q tests/test_agent_runtime_store.py tests/test_agent_runtime_executor.py tests/test_agent_runtime_worker.py tests/test_agent_runtime.py` | lease race、finalize atomicity、unknown protection 与执行器回归通过；合计 **24 passed** |
+| UI focused | `python -m pytest -q tests/test_agent_ui.py tests/test_story_ui.py tests/test_032_branding.py` | 与 runtime UI 合同及 cache-buster 断言合计 **68 passed**（联合命令） |
+| Python full | `python -m pytest -q` | **229 passed**，69 warnings |
+| Frontend typecheck/unit/build | `npm --prefix frontend run typecheck`；`npm --prefix frontend test`；`npm --prefix frontend run build` | 全部通过；Node 单测 **3 passed** |
+| Legacy browser | `npm --prefix frontend run test:browser` | **39 passed** |
+| Runtime browser | `npm --prefix frontend run test:browser:runtime` | **1 passed**；完成态安全 trace、阶段标签、无原始 payload/CoT、刷新恢复和 390px 无溢出通过 |
+| Docker/static | `docker compose config --quiet`；`node --check frontend/app.js`；两份 locale JSON parse；`git diff --check` | 全部通过 |
+| Live UI smoke | 8766 显式 PydanticAI fixture 页面刷新、打开 Agent、展开工作进展、AX/截图/console 复核 | 加载 `ui=58`；显示 `queued/running/ready/completed`；`aria-busy="false"`；刷新后无新增 Alpine 表达式错误 |
+
+### 本阶段环境边界
+
+- 8765 上的现有服务继续以 `/api/config -> mode=legacy` 运行；新 runtime 仍需显式 `STORYIDE_AGENT_RUNTIME=pydanticai`，未改变默认行为。
+- `/Volumes/etx/coding/StoryIDE/frontend/src-tauri` 不存在，`cargo fmt --check` 无可执行目标；未伪造 Rust 验证结果。
+- 本轮未提供真实 provider 临时凭证，真实 provider canary 保留为后续发布阶段；fake provider 仅存在于独立浏览器回归配置，不作为生产状态来源。

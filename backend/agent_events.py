@@ -40,8 +40,8 @@ _PAYLOAD_FIELDS: dict[str, frozenset[str]] = {
     "run_started": frozenset({"attempt_no", "worker_id"}),
     "context_ready": frozenset({"fingerprint", "source_count", "retrieval"}),
     "model_started": frozenset({"provider", "model", "attempt_no"}),
-    "model_progress": frozenset({"stage", "elapsed_ms"}),
-    "reasoning_summary": frozenset({"summary", "provider"}),
+    "model_progress": frozenset({"stage", "elapsed_ms", "request_count"}),
+    "reasoning_summary": frozenset({"summary", "summary_key", "provider", "request_count", "tool_call_count"}),
     "tool_requested": frozenset(
         {"tool_name", "tool_call_id", "args_summary", "args_hash", "requires_confirmation"}
     ),

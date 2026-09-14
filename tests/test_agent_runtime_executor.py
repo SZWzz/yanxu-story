@@ -86,9 +86,11 @@ def test_runtime_persists_pydantic_events_and_product_assistant_message(tmp_path
         "run_started",
         "context_ready",
         "model_started",
+        "model_progress",
         "tool_requested",
         "tool_started",
         "tool_finished",
+        "reasoning_summary",
         "final_message",
     ]
     assert service.store.get_session(created["run"]["session_id"], "alpha")["messages"][-1]["content"]["text"] == "上下文已读取"
