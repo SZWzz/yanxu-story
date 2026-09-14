@@ -2550,6 +2550,55 @@
             white-space: nowrap;
         }
 
+        .agent-panel-status-line {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            min-width: 0;
+            color: var(--text-tertiary);
+            font-size: 0.6875rem;
+            line-height: 1rem;
+        }
+
+        .agent-panel-status-dot {
+            width: 7px;
+            height: 7px;
+            flex: 0 0 auto;
+            border-radius: 50%;
+            background: var(--text-tertiary);
+        }
+
+        .agent-panel-status-dot[data-state="working"] {
+            background: var(--accent-primary);
+            box-shadow: 0 0 0 3px var(--accent-light);
+        }
+
+        .agent-panel-status-dot[data-state="ready"] {
+            background: var(--success);
+        }
+
+        .agent-panel-status-dot[data-state="attention"] {
+            background: var(--warning, #a16207);
+            box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning, #a16207) 14%, transparent);
+        }
+
+        .agent-panel-status-copy {
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .agent-panel-runtime-chip {
+            flex: 0 0 auto;
+            padding: 1px 6px;
+            border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, var(--border-primary));
+            border-radius: 999px;
+            color: var(--accent-primary);
+            font-size: 0.625rem;
+            line-height: 1rem;
+        }
+
         .agent-panel-close {
             margin-left: auto;
             flex: 0 0 auto;
@@ -2731,6 +2780,360 @@
 
         .agent-activity-item[data-status="failed"] .agent-activity-dot { background: var(--error); }
         .agent-activity-item[data-type="tool"] .agent-activity-dot { background: var(--success); }
+
+        /* Codex-like work trace: show safe, product-level progress without
+           exposing hidden chain-of-thought or provider payloads. */
+        .agent-codex-trace {
+            margin-top: 12px;
+            padding: 0;
+            border: 1px solid var(--border-primary);
+            border-radius: 10px;
+            background: var(--bg-secondary);
+            overflow: hidden;
+        }
+
+        .agent-codex-trace-summary {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            min-height: 38px;
+            padding: 0 11px;
+            color: var(--text-secondary);
+            font-size: 0.6875rem;
+            font-weight: 650;
+            cursor: pointer;
+            list-style: none;
+            user-select: none;
+        }
+
+        .agent-codex-trace-summary::-webkit-details-marker {
+            display: none;
+        }
+
+        .agent-codex-trace-summary::after {
+            width: 7px;
+            height: 7px;
+            border-right: 1px solid currentColor;
+            border-bottom: 1px solid currentColor;
+            transform: rotate(45deg) translateY(-2px);
+            transition: transform 150ms ease;
+            content: '';
+        }
+
+        .agent-codex-trace[open] > .agent-codex-trace-summary::after {
+            transform: rotate(225deg) translate(-1px, -1px);
+        }
+
+        .agent-codex-trace-count {
+            min-width: 19px;
+            padding: 1px 6px;
+            border: 1px solid var(--border-primary);
+            border-radius: 999px;
+            color: var(--text-tertiary);
+            font-size: 0.625rem;
+            font-variant-numeric: tabular-nums;
+            line-height: 1rem;
+            text-align: center;
+        }
+
+        .agent-codex-step-list {
+            display: grid;
+            gap: 0;
+            margin: 0;
+            padding: 0 11px 10px;
+            list-style: none;
+        }
+
+        .agent-codex-step {
+            position: relative;
+            display: grid;
+            grid-template-columns: 20px minmax(0, 1fr);
+            gap: 8px;
+            min-width: 0;
+            padding: 8px 0;
+            color: var(--text-secondary);
+            font-size: 0.6875rem;
+            line-height: 1.1rem;
+        }
+
+        .agent-codex-step:not(:last-child)::before {
+            position: absolute;
+            top: 25px;
+            bottom: -5px;
+            left: 9px;
+            width: 1px;
+            background: var(--border-primary);
+            content: '';
+        }
+
+        .agent-codex-step-marker {
+            position: relative;
+            z-index: 1;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 18px;
+            height: 18px;
+            margin-top: 1px;
+            border: 1px solid var(--border-primary);
+            border-radius: 50%;
+            background: var(--bg-secondary);
+            color: var(--text-tertiary);
+            font-size: 0.6rem;
+            line-height: 1;
+        }
+
+        .agent-codex-step[data-status="running"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="requested"] .agent-codex-step-marker {
+            border-color: color-mix(in srgb, var(--accent-primary) 42%, var(--border-primary));
+            background: var(--accent-light);
+            color: var(--accent-primary);
+        }
+
+        .agent-codex-step[data-status="queued"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="pending"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="ready"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="waiting_approval"] .agent-codex-step-marker {
+            border-color: color-mix(in srgb, var(--accent-primary) 24%, var(--border-primary));
+            color: var(--accent-primary);
+        }
+
+        .agent-codex-step[data-status="succeeded"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="completed"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="finished"] .agent-codex-step-marker {
+            border-color: color-mix(in srgb, var(--success) 40%, var(--border-primary));
+            color: var(--success);
+        }
+
+        .agent-codex-step[data-status="failed"] .agent-codex-step-marker,
+        .agent-codex-step[data-status="canceled"] .agent-codex-step-marker {
+            border-color: color-mix(in srgb, var(--error) 42%, var(--border-primary));
+            color: var(--error);
+        }
+
+        .agent-codex-step[data-status="running"] .agent-codex-step-marker::before,
+        .agent-codex-step[data-status="requested"] .agent-codex-step-marker::before {
+            width: 5px;
+            height: 5px;
+            border-radius: 50%;
+            background: currentColor;
+            box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 12%, transparent);
+            content: '';
+        }
+
+        .agent-codex-step-copy {
+            min-width: 0;
+        }
+
+        .agent-codex-step-heading {
+            display: flex;
+            align-items: baseline;
+            justify-content: space-between;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .agent-codex-step-title {
+            min-width: 0;
+            overflow: hidden;
+            color: var(--text-primary);
+            font-weight: 650;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .agent-codex-step-status {
+            flex: 0 0 auto;
+            color: var(--text-tertiary);
+            font-size: 0.625rem;
+            white-space: nowrap;
+        }
+
+        .agent-codex-step-detail {
+            margin-top: 1px;
+            overflow: hidden;
+            color: var(--text-tertiary);
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .agent-runtime-reasoning {
+            margin-top: 12px;
+            padding: 10px 11px;
+            border: 1px solid color-mix(in srgb, var(--accent-primary) 20%, var(--border-primary));
+            border-radius: 10px;
+            background: color-mix(in srgb, var(--accent-light) 42%, var(--bg-primary));
+        }
+
+        .agent-runtime-reasoning-label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--accent-primary);
+            font-size: 0.625rem;
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            line-height: 1rem;
+        }
+
+        .agent-runtime-reasoning-label::before {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: currentColor;
+            content: '';
+        }
+
+        .agent-runtime-reasoning-copy {
+            margin-top: 4px;
+            color: var(--text-secondary);
+            font-size: 0.75rem;
+            line-height: 1.25rem;
+        }
+
+        .agent-codex-run {
+            margin-top: 12px;
+            padding-top: 0;
+            border-top: 0;
+        }
+
+        .agent-codex-run-header {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 11px;
+            border: 1px solid var(--border-primary);
+            border-radius: 10px;
+            background: var(--bg-secondary);
+        }
+
+        .agent-codex-run-identity {
+            display: flex;
+            align-items: flex-start;
+            gap: 9px;
+            min-width: 0;
+        }
+
+        .agent-codex-run-mark {
+            width: 9px;
+            height: 9px;
+            margin-top: 4px;
+            flex: 0 0 auto;
+            border-radius: 50%;
+            background: var(--text-tertiary);
+        }
+
+        .agent-codex-run-mark[data-status="running"],
+        .agent-codex-run-mark[data-status="queued"],
+        .agent-codex-run-mark[data-status="cancel_requested"] {
+            background: var(--accent-primary);
+            box-shadow: 0 0 0 4px var(--accent-light);
+        }
+
+        .agent-codex-run-mark[data-status="succeeded"] { background: var(--success); }
+        .agent-codex-run-mark[data-status="waiting_approval"] { background: var(--warning, #a16207); }
+        .agent-codex-run-mark[data-status="failed"],
+        .agent-codex-run-mark[data-status="outcome_unknown"] { background: var(--error); }
+
+        .agent-codex-run-title {
+            color: var(--text-primary);
+            font-size: 0.75rem;
+            font-weight: 700;
+            line-height: 1.1rem;
+        }
+
+        .agent-codex-run-subtitle {
+            margin-top: 2px;
+            overflow: hidden;
+            color: var(--text-tertiary);
+            font-size: 0.6875rem;
+            line-height: 1rem;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .agent-codex-run-meta {
+            margin-top: 3px;
+            overflow: hidden;
+            color: var(--text-tertiary);
+            font-size: 0.625rem;
+            line-height: 0.95rem;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        .agent-codex-run-status {
+            flex: 0 0 auto;
+            padding: 2px 7px;
+            border: 1px solid var(--border-primary);
+            border-radius: 999px;
+            color: var(--text-secondary);
+            font-size: 0.625rem;
+            line-height: 1rem;
+            white-space: nowrap;
+        }
+
+        .agent-codex-run .agent-codex-trace {
+            margin-top: 10px;
+        }
+
+        .agent-runtime-approval {
+            margin-top: 10px;
+            border-radius: 10px !important;
+            background: color-mix(in srgb, var(--warning, #d97706) 7%, var(--bg-secondary)) !important;
+        }
+
+        .agent-runtime-approval pre {
+            max-height: 140px;
+            overflow: auto;
+            border-radius: 6px;
+            background: var(--bg-primary);
+            padding: 7px;
+            color: var(--text-tertiary);
+            font-size: 0.625rem;
+            line-height: 1rem;
+        }
+
+        .agent-message-user .agent-message-body {
+            font-size: 0.8125rem;
+            line-height: 1.35rem;
+        }
+
+        .agent-panel .agent-content {
+            gap: 16px;
+            padding: 16px 14px 18px;
+        }
+
+        .agent-panel .agent-message:not(.agent-message-user) {
+            max-width: 100%;
+            border: 0;
+            background: transparent;
+        }
+
+        .agent-panel .agent-message-label {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            color: var(--text-tertiary);
+            font-size: 0.625rem;
+            letter-spacing: 0.015em;
+        }
+
+        .agent-panel .agent-message-label::before {
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: var(--accent-primary);
+            content: '';
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .agent-codex-trace-summary::after {
+                transition: none;
+            }
+        }
 
         .agent-composer-toolbar {
             display: flex;
@@ -4905,6 +5308,7 @@
             x-cloak
             role="dialog"
             aria-modal="true"
+            :aria-busy="agentRuntimeActive() ? 'true' : 'false'"
             :aria-label="t('story.agent')"
         >
             <div class="agent-panel-header">
@@ -4922,9 +5326,14 @@
                     <button type="button" class="btn btn-icon btn-ghost agent-panel-close" @click="closeAgent()" :aria-label="t('story.close_agent')" :title="t('story.close_agent')">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
                     </button>
-                    <button id="agent-fullscreen" type="button" class="btn btn-icon btn-ghost" @click="toggleAgentFullscreen()" aria-label="全屏 Agent" title="全屏 Agent" :aria-label="agentFullscreen ? (t('story.agent_exit_fullscreen') || '退出全屏') : (t('story.agent_fullscreen') || '全屏 Agent')" :title="agentFullscreen ? (t('story.agent_exit_fullscreen') || '退出全屏') : (t('story.agent_fullscreen') || '全屏 Agent')">
+                    <button id="agent-fullscreen" type="button" class="btn btn-icon btn-ghost" @click="toggleAgentFullscreen()" :aria-label="agentFullscreen ? (t('story.agent_exit_fullscreen') || '退出全屏') : (t('story.agent_fullscreen') || '全屏 Agent')" :title="agentFullscreen ? (t('story.agent_exit_fullscreen') || '退出全屏') : (t('story.agent_fullscreen') || '全屏 Agent')">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M8 3H3v5M16 3h5v5M8 21H3v-5M21 16v5h-5"/></svg>
                     </button>
+                </div>
+                <div class="agent-panel-status-line" role="status" aria-live="polite">
+                    <span class="agent-panel-status-dot" :data-state="agentRuntimePanelState()" aria-hidden="true"></span>
+                    <span class="agent-panel-status-copy" x-text="agentRuntimePanelStatusLabel()"></span>
+                    <span x-show="agentRuntimeMode === 'pydanticai'" class="agent-panel-runtime-chip" x-text="t('story.agent_runtime_safe_trace')"></span>
                 </div>
                 <div class="agent-session-controls">
                     <label class="storyide-visually-hidden" for="agent-session-select" x-text="t('story.agent_session_select')"></label>
@@ -4965,35 +5374,72 @@
                         <div class="agent-message-label" x-text="message.role === 'user' ? t('story.agent_you') : t('story.agent')"></div>
                         <div class="agent-message-body whitespace-pre-wrap" x-show="agentToolResult(message)?.status !== 'failed'" x-text="agentMessageText(message)"></div>
                         <template x-if="agentMessageActivity(message).length">
-                            <details class="agent-activity" :open="message.role === 'assistant' && message.id === agentMessages[agentMessages.length - 1]?.id">
-                                <summary x-text="t('story.agent_activity')"></summary>
-                                <ol class="agent-activity-list">
+                            <details class="agent-codex-trace" :open="message.role === 'assistant' && message.id === agentMessages[agentMessages.length - 1]?.id">
+                                <summary class="agent-codex-trace-summary">
+                                    <span class="flex min-w-0 items-center gap-2">
+                                        <span x-text="t('story.agent_activity')"></span>
+                                        <span class="agent-codex-trace-count" x-text="agentMessageActivity(message).length"></span>
+                                    </span>
+                                </summary>
+                                <ol class="agent-codex-step-list">
                                     <template x-for="activity in agentMessageActivity(message)" :key="message.id + '-' + activity.id">
-                                        <li class="agent-activity-item" :data-status="activity.status" :data-type="activity.type">
-                                            <span class="agent-activity-dot" aria-hidden="true"></span>
-                                            <div class="min-w-0"><span class="font-medium" style="color: var(--text-primary);" x-text="activity.type === 'tool' ? t('story.agent_tool_call') + ' · ' + activity.label : activity.label"></span><div x-show="activity.detail" x-text="agentActivityDetail(activity)"></div></div>
-                                            <span class="shrink-0" x-text="agentActivityStatusLabel(activity)"></span>
+                                        <li class="agent-codex-step" :data-status="activity.status" :data-type="activity.type">
+                                            <span class="agent-codex-step-marker" aria-hidden="true"></span>
+                                            <div class="agent-codex-step-copy">
+                                                <div class="agent-codex-step-heading">
+                                                    <span class="agent-codex-step-title" x-text="activity.type === 'tool' ? t('story.agent_tool_call') + ' · ' + activity.label : activity.label"></span>
+                                                    <span class="agent-codex-step-status" x-text="agentActivityStatusLabel(activity)"></span>
+                                                </div>
+                                                <div x-show="activity.detail" class="agent-codex-step-detail" x-text="agentActivityDetail(activity)"></div>
+                                            </div>
                                         </li>
                                     </template>
                                 </ol>
                             </details>
                         </template>
                         <template x-if="message.content?.type === 'runtime_run'">
-                            <section class="agent-tool-result agent-runtime-result mt-3 pt-3 space-y-2" :data-agent-run-id="message.content.run_id" aria-label="Agent Runtime run">
-                                <div class="flex items-center justify-between gap-2">
-                                    <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="agentRuntimeLabel('agent_runtime_run', 'Agent Runtime')"></div>
-                                    <span class="text-xs" style="color: var(--text-secondary);" x-text="agentRuntimeStatusLabel(message.content.run)"></span>
+                            <section class="agent-tool-result agent-runtime-result agent-codex-run" :data-agent-run-id="message.content.run_id" :aria-label="agentRuntimeLabel('agent_runtime_run', 'Agent Runtime run')">
+                                <div class="agent-codex-run-header">
+                                    <div class="agent-codex-run-identity">
+                                        <span class="agent-codex-run-mark" :data-status="message.content.run?.status" aria-hidden="true"></span>
+                                        <div class="min-w-0">
+                                            <div class="agent-codex-run-title" x-text="agentRuntimeLabel('agent_runtime_run', 'Agent Runtime')"></div>
+                                            <div class="agent-codex-run-subtitle" x-text="agentRuntimeReasoningSummary(message.content)"></div>
+                                            <div x-show="agentRuntimeRunMetadata(message.content.run)" class="agent-codex-run-meta" x-text="agentRuntimeRunMetadata(message.content.run)"></div>
+                                        </div>
+                                    </div>
+                                    <span class="agent-codex-run-status" x-text="agentRuntimeStatusLabel(message.content.run)"></span>
                                 </div>
-                                <ol x-show="message.content.events?.length" class="agent-activity-list" aria-label="Agent Runtime events">
-                                    <template x-for="event in (message.content.events || [])" :key="message.content.run_id + '-runtime-event-' + event.sequence">
-                                        <li class="agent-activity-item" :data-status="event.status" :data-type="event.type">
-                                            <span class="agent-activity-dot" aria-hidden="true"></span>
-                                            <div class="min-w-0"><span class="font-medium" style="color: var(--text-primary);" x-text="event.type"></span><div x-text="agentRuntimeEventLabel(event)"></div></div>
-                                        </li>
-                                    </template>
-                                </ol>
+                                <template x-if="agentRuntimeReasoningSummary(message.content)">
+                                    <div class="agent-runtime-reasoning">
+                                        <div class="agent-runtime-reasoning-label" x-text="agentRuntimeReasoningLabel(message.content)"></div>
+                                        <p class="agent-runtime-reasoning-copy" x-text="agentRuntimeReasoningSummary(message.content)"></p>
+                                    </div>
+                                </template>
+                                <details class="agent-codex-trace" x-show="agentRuntimeTraceEvents(message.content).length" :open="!agentRuntimeTerminal(message.content.run?.status)">
+                                    <summary class="agent-codex-trace-summary">
+                                        <span class="flex min-w-0 items-center gap-2">
+                                            <span x-text="agentRuntimeLabel('agent_runtime_trace', 'Work progress')"></span>
+                                            <span class="agent-codex-trace-count" x-text="agentRuntimeTraceEvents(message.content).length"></span>
+                                        </span>
+                                    </summary>
+                                    <ol class="agent-codex-step-list" :aria-label="agentRuntimeLabel('agent_runtime_events', 'Agent Runtime events')">
+                                        <template x-for="event in agentRuntimeTraceEvents(message.content)" :key="message.content.run_id + '-runtime-event-' + event.sequence">
+                                            <li class="agent-codex-step" :data-status="agentRuntimeEventPhase(event)" :data-type="event.type">
+                                                <span class="agent-codex-step-marker" aria-hidden="true" x-text="agentRuntimeEventMarker(event)"></span>
+                                                <div class="agent-codex-step-copy">
+                                                    <div class="agent-codex-step-heading">
+                                                        <span class="agent-codex-step-title" x-text="agentRuntimeEventTitle(event)"></span>
+                                                        <span class="agent-codex-step-status" x-text="agentRuntimeEventStatusLabel(event)"></span>
+                                                    </div>
+                                                    <div class="agent-codex-step-detail" x-text="agentRuntimeEventDetail(event)"></div>
+                                                </div>
+                                            </li>
+                                        </template>
+                                    </ol>
+                                </details>
                                 <template x-for="approval in (message.content.approvals || []).filter(item => item.status === 'pending')" :key="message.content.run_id + '-approval-' + approval.id">
-                                    <div class="rounded px-2 py-2" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
+                                    <div class="agent-runtime-approval rounded px-2 py-2" style="background: var(--bg-secondary); border: 1px solid var(--border-primary);">
                                         <div class="text-xs font-semibold" style="color: var(--text-primary);" x-text="agentRuntimeLabel('agent_runtime_approval_required', '需要作者审批')"></div>
                                         <div class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="agentRuntimeApprovalSummary(approval)"></div>
                                         <div x-show="approval.preview?.source_revision || approval.preview?.affected || approval.preview?.risks" class="mt-2 space-y-1 text-xs" style="color: var(--text-secondary);">
@@ -5002,8 +5448,8 @@
                                             <div x-show="approval.preview?.risks"><span class="font-medium" x-text="agentRuntimeLabel('agent_runtime_risks', '风险')"></span><pre class="mt-1 whitespace-pre-wrap" x-text="agentRuntimePreviewText(approval.preview.risks)"></pre></div>
                                         </div>
                                         <div class="mt-2 flex flex-wrap gap-2">
-                                            <button type="button" class="btn btn-primary btn-sm" @click="resolveAgentRuntimeApproval(message.content.run_id, approval, 'approve')" x-text="agentRuntimeLabel('agent_runtime_approve', '批准')"></button>
-                                            <button type="button" class="btn btn-outline btn-sm" @click="resolveAgentRuntimeApproval(message.content.run_id, approval, 'reject')" x-text="agentRuntimeLabel('agent_runtime_reject', '拒绝')"></button>
+                                            <button type="button" class="btn btn-primary btn-sm" :disabled="agentRuntimeActionIsBusy(message.content.run_id, 'approval', approval.id)" @click="resolveAgentRuntimeApproval(message.content.run_id, approval, 'approve')" x-text="agentRuntimeActionIsBusy(message.content.run_id, 'approval', approval.id) ? agentRuntimeLabel('agent_runtime_processing', '处理中') : agentRuntimeLabel('agent_runtime_approve', '批准')"></button>
+                                            <button type="button" class="btn btn-outline btn-sm" :disabled="agentRuntimeActionIsBusy(message.content.run_id, 'approval', approval.id)" @click="resolveAgentRuntimeApproval(message.content.run_id, approval, 'reject')" x-text="agentRuntimeActionIsBusy(message.content.run_id, 'approval', approval.id) ? agentRuntimeLabel('agent_runtime_processing', '处理中') : agentRuntimeLabel('agent_runtime_reject', '拒绝')"></button>
                                             <button type="button" class="btn btn-ghost btn-sm" x-show="approval.proposal_id" @click="rejectAgentRuntimeProposal(approval.proposal_id)" x-text="agentRuntimeLabel('agent_runtime_reject_proposal', '永久拒绝提案')"></button>
                                         </div>
                                     </div>
@@ -5011,8 +5457,8 @@
                                 <p x-show="message.content.run?.status === 'outcome_unknown'" class="text-xs" style="color: var(--error);" x-text="agentRuntimeLabel('agent_runtime_reconcile_required', '结果未知，请先人工核对后再处理。')"></p>
                                 <div class="flex flex-wrap gap-2">
                                     <button type="button" class="btn btn-outline btn-sm" x-show="message.content.run?.status === 'outcome_unknown' && agentRuntimeReconcileProposalId(message.content)" @click="reconcileAgentRuntimeProposal(agentRuntimeReconcileProposalId(message.content))" x-text="agentRuntimeLabel('agent_runtime_reconcile', '人工核对并协调')"></button>
-                                    <button type="button" class="btn btn-danger btn-sm" x-show="['queued', 'running', 'cancel_requested'].includes(message.content.run?.status)" @click="agentRuntimeAction(message.content.run_id, 'cancel')" x-text="t('story.agent_cancel_task')"></button>
-                                    <button type="button" class="btn btn-secondary btn-sm" x-show="['failed', 'canceled'].includes(message.content.run?.status)" @click="agentRuntimeAction(message.content.run_id, 'retry')" x-text="t('story.agent_retry_task')"></button>
+                                    <button type="button" class="btn btn-danger btn-sm" x-show="['queued', 'running', 'cancel_requested'].includes(message.content.run?.status)" :disabled="agentRuntimeActionIsBusy(message.content.run_id, 'cancel')" @click="agentRuntimeAction(message.content.run_id, 'cancel')" x-text="agentRuntimeActionIsBusy(message.content.run_id, 'cancel') ? agentRuntimeLabel('agent_runtime_processing', '处理中') : t('story.agent_cancel_task')"></button>
+                                    <button type="button" class="btn btn-secondary btn-sm" x-show="['failed', 'canceled'].includes(message.content.run?.status)" :disabled="agentRuntimeActionIsBusy(message.content.run_id, 'retry')" @click="agentRuntimeAction(message.content.run_id, 'retry')" x-text="agentRuntimeActionIsBusy(message.content.run_id, 'retry') ? agentRuntimeLabel('agent_runtime_processing', '处理中') : t('story.agent_retry_task')"></button>
                                 </div>
                             </section>
                         </template>
@@ -9472,7 +9918,7 @@
     <script src="/static/story-entity-picker.js?v=__APP_VERSION__"></script>
     <!-- Semantic analysis is an adapter around the existing textarea editor. -->
     <script type="module" src="/static/story-language-runtime.js?v=__APP_VERSION__"></script>
-    <script src="/static/app.js?v=__APP_VERSION__&ui=53"></script>
+    <script src="/static/app.js?v=__APP_VERSION__&ui=58"></script>
     
     <!-- PWA Service Worker Registration -->
     <script>

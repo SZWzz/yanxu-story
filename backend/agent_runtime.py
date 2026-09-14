@@ -545,6 +545,17 @@ class AgentRuntime:
                     "attempt_no": attempt_no,
                 },
             )
+            self._append(
+                project_id=project_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="model_progress",
+                status="running",
+                payload={
+                    "stage": "response_generation",
+                    "request_count": max(1, int(run.get("model_request_count") or 0) + 1),
+                },
+            )
             registry = AgentToolRegistry(
                 service=self.service,
                 context=context,
@@ -636,6 +647,18 @@ class AgentRuntime:
                     run_id=run_id,
                     attempt_id=attempt_id,
                 ).to_dict()
+            self._append(
+                project_id=project_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="reasoning_summary",
+                status="ready",
+                payload={
+                    "summary_key": "agent_runtime_model_response_assembled",
+                    "request_count": max(int(run.get("model_request_count") or 0), policy.request_count),
+                    "tool_call_count": max(int(run.get("tool_call_count") or 0), policy.tool_call_count),
+                },
+            )
             message_history = final_result.all_messages()
             usage = _usage_dict(getattr(final_result, "usage", None))
             usage["requests"] = max(
@@ -680,56 +703,25 @@ class AgentRuntime:
                     approval_batch_id=finalized["approvals"][0]["batch_id"] if finalized["approvals"] else None,
                 ).to_dict()
 
-            self.runtime_store.complete_attempt(
+            output = str(final_result.output or "")
+            finalized = self.runtime_store.finalize_success(
                 project_id=project_id,
+                run_id=run_id,
                 attempt_id=attempt_id,
-                status="succeeded",
+                lease_token=claimed.lease_token,
+                session_id=str(run.get("session_id") or ""),
+                output=output,
                 message_history=message_history,
+                context_snapshot=context,
                 deferred_results=deferred_results,
                 usage=usage,
-            )
-            self.runtime_store.set_run_status(
-                project_id=project_id,
-                run_id=run_id,
-                status="succeeded",
                 active_elapsed_ms=active_elapsed_ms,
-                model_request_count=usage.get("requests", int(run.get("model_request_count") or 0)),
-                tool_call_count=usage.get("tool_calls", int(run.get("tool_call_count") or 0)),
-            )
-            output = str(final_result.output or "")
-            message_id = None
-            product_store = getattr(self.service, "store", None)
-            if product_store is not None:
-                message = product_store.add_message(
-                    project_id=project_id,
-                    session_id=str(run.get("session_id") or ""),
-                    role="assistant",
-                    content={
-                        "type": "text",
-                        "text": output,
-                        "runtime": "pydanticai",
-                        "run_id": run_id,
-                    },
-                    context_snapshot=context,
-                )
-                message_id = str(message.get("id") or "") or None
-            self._append(
-                project_id=project_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                event_type="final_message",
-                status="succeeded",
-                payload={
-                    "message_id": message_id or "",
-                    "content_summary": _bounded_summary(output),
-                    "content_length": len(output),
-                },
             )
             return RuntimeExecutionResult(
                 status="succeeded",
                 run_id=run_id,
                 attempt_id=attempt_id,
-                message_id=message_id,
+                message_id=str(finalized["message"].get("id") or "") or None,
             ).to_dict()
         except AgentPolicyError as exc:
             error = _error_for_policy(exc)
@@ -785,7 +777,13 @@ class AgentRuntime:
                 run_id=run_id,
                 attempt_id=attempt_id,
             ).to_dict()
-        if lease_token is not None and not self.runtime_store.attempt_lease_valid(
+        if lease_token is None:
+            return RuntimeExecutionResult(
+                status=str(current.get("status") or "outcome_unknown"),
+                run_id=run_id,
+                attempt_id=attempt_id,
+            ).to_dict()
+        if not self.runtime_store.attempt_lease_valid(
             project_id=project_id,
             attempt_id=attempt_id,
             lease_token=lease_token,
@@ -799,38 +797,27 @@ class AgentRuntime:
                     attempt_id=attempt_id,
                 ).to_dict()
         status = str(error.get("status") or "failed")
-        attempt_status = "canceled" if status == "canceled" else "failed"
-        with suppress(Exception):
-            self.runtime_store.complete_attempt(
-                project_id=project_id,
-                attempt_id=attempt_id,
-                status=attempt_status,
-                error=error,
-            )
         run_status = "canceled" if status == "canceled" else "failed"
-        with suppress(Exception):
-            self.runtime_store.set_run_status(
+        try:
+            self.runtime_store.finalize_failure(
                 project_id=project_id,
                 run_id=run_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
                 status=run_status,
                 error=error,
                 active_elapsed_ms=active_elapsed_ms,
             )
-        event_type = "run_canceled" if run_status == "canceled" else "run_failed"
-        payload = {"reason": error.get("message", "run canceled")} if event_type == "run_canceled" else {
-            "code": error.get("code", "provider_failed"),
-            "message": error.get("message", "Agent Runtime failed"),
-            "retryable": bool(error.get("retryable", False)),
-        }
-        with suppress(Exception):
-            self._append(
-                project_id=project_id,
+        except RuntimeStoreError as exc:
+            if exc.code != "attempt_lease_lost":
+                raise
+            self.runtime_store.recover_expired_attempts(project_id=project_id)
+            current = self.runtime_store.get_attempt(attempt_id, project_id=project_id) or {}
+            return RuntimeExecutionResult(
+                status=str(current.get("status") or "outcome_unknown"),
                 run_id=run_id,
                 attempt_id=attempt_id,
-                event_type=event_type,
-                status=run_status,
-                payload=payload,
-            )
+            ).to_dict()
         return RuntimeExecutionResult(
             status=run_status,
             run_id=run_id,

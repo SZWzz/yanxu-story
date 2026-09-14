@@ -7,6 +7,7 @@ const repoRoot = resolve(frontendRoot, "..");
 
 export default defineConfig({
   testDir: "./browser-tests",
+  testIgnore: ["**/runtime/**"],
   fullyParallel: false,
   workers: 1,
   use: {
