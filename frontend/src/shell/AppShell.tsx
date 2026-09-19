@@ -5,6 +5,7 @@ import MobileTabs from "@app/shell/MobileTabs";
 import FilePanel from "@app/features/workspace/FilePanel";
 import WorkspaceMain from "@app/features/workspace/WorkspaceMain";
 import { useUiStore } from "@app/state/ui-store";
+import { cn } from "@app/utils/cn";
 
 /**
  * 应用外壳：icon rail + 侧栏 + 主内容区 + 移动端标签栏。
@@ -18,8 +19,16 @@ import { useUiStore } from "@app/state/ui-store";
  * **只在 `md:` 断点消费**。原因是一个会静默失效的 CSS 事实：内联 style 压过一切非
  * `!important` 的类，把 `width` 写成内联会让 `w-4/5 max-w-[300px]`（移动端抽屉）与
  * `md:w-auto` 全部变成死代码——于是一个在桌面上拖到 600px 的宽度会被套到 375px 的手机视口上，
- * 抽屉溢出且不可滚动（根容器是 `overflow-hidden`）。折叠时只把宽度置为 auto 并卸载面板内容；
- * 「零不透明 + 不可点击」在本实现里由卸载 + 移动端自己的类完成，不再有旧版那层 opacity 过渡。
+ * 抽屉溢出且不可滚动（根容器是 `overflow-hidden`）。
+ *
+ * **折叠态的几何（踩过一次的坑）**：桌面端折叠必须真的收干净。`md:min-w-[200px]` 会把一个
+ * 空内容盒撑成 200px 的空白柱（`width:auto` + `min-width:200px` = 200px），而那时把手已经
+ * 不渲染，用户没有任何办法把它拖回来。所以折叠时把变量置 `0px`，并在桌面端
+ * `md:invisible md:border-0`（连 1px 右边框一起收掉）；下限用 `md:min-w-0`——200–600 的夹取
+ * 是 store `clampSidebarWidth` 的职责，不要在 CSS 里再设一次。
+ *
+ * 与旧版的差异（有意，已记录）：旧版折叠是 `opacity:0 + pointer-events:none` 且 DOM 保留，
+ * 本实现卸载面板内容。因此折叠态下查询面板内部元素会得到「找不到」而不是「存在但隐藏」。
  */
 export default function AppShell() {
   const collapsed = useUiStore((state) => state.sidebarPanelCollapsed);
@@ -34,13 +43,19 @@ export default function AppShell() {
 
         <div
           data-testid="workspace-sidebar"
-          className={
+          className={cn(
+            "mobile-sidebar flex overflow-hidden border-r border-line bg-surface",
             mobileSidebarOpen
-              ? "mobile-sidebar mobile-sidebar-open absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] flex-col border-r border-line bg-surface md:static md:z-auto md:w-(--sidebar-w) md:min-w-[200px] md:max-w-[600px]"
-              : "mobile-sidebar absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] -translate-x-full flex-col border-r border-line bg-surface md:static md:z-auto md:translate-x-0 md:w-(--sidebar-w) md:min-w-[200px] md:max-w-[600px]"
-          }
-          style={collapsed ? { width: "auto" } : ({ "--sidebar-w": `${width}px` } as CSSProperties)}
-          aria-hidden={collapsed ? "true" : undefined}
+              ? "mobile-sidebar-open absolute inset-y-0 left-0 z-40 w-4/5 max-w-[300px]"
+              : "absolute inset-y-0 left-0 z-40 w-4/5 max-w-[300px] -translate-x-full",
+            "md:static md:z-auto md:translate-x-0 md:w-(--sidebar-w) md:min-w-0 md:max-w-[600px]",
+            // 折叠在桌面端要真的收干净：`md:min-w-[200px]` 会让一个空内容盒被下限撑成
+            // 200px 的空白柱（宽 auto + min-width 200 = 200），而且**没有把手能拖回来**。
+            // 因此桌面端折叠 = 宽度变量置 0 + 隐藏（连 1px 右边框一起收掉）；
+            // 移动端不受影响——旧版在 ≤768px 本来就让折叠成为 no-op。
+            collapsed && "md:invisible md:border-0",
+          )}
+          style={{ "--sidebar-w": collapsed ? "0px" : `${width}px` } as CSSProperties}
         >
           {!collapsed && <FilePanel />}
         </div>
