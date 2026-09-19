@@ -7,6 +7,9 @@
 // 这是有意为之的保守选择：剥离注释需要词法级处理，用正则去 `//` 会误伤
 // `"https://…"` 这类字符串字面量、反而漏掉真实违规。所以请勿在 src/ 内书写
 // 被禁 API 的字面形式（包括注释与文档）。
+// 万一被命中（例如某句注释/字符串里确实写了禁用字面量），正确反应是**改写那句话**——
+// 换一种不出现禁用字面形式的说法，让门禁重新变绿；而不是放宽本规则或给命中处开豁免。
+// 门禁一旦为个别注释开口子，口子只会越开越大，最终谁也不再当真。
 import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -81,7 +84,8 @@ const REACT_BITS_ALLOWLIST = new Set([
 /**
  * 求某个 react-bits 路径归属的组件名（调用方保证它以 REACT_BITS_DIR 开头）。
  * 平铺：文件名去掉扩展名；若命中附属后缀则再剥掉后缀。
- * 嵌套：只有 index / <目录名> / <目录名>.<附属后缀> 算附属文件，归其目录名；
+ * 嵌套：只有 index（含 index.<附属后缀>，如 index.stories）/ <目录名> /
+ *       <目录名>.<附属后缀> 算附属文件，归其目录名；
  *       其余文件（如 DotField/Ballpit.tsx）按自身文件名判定，不继承目录豁免。
  * @param {string} filePath
  * @returns {string}
@@ -97,8 +101,10 @@ export function reactBitsComponentName(filePath) {
   };
   if (segments.length === 1) return stripAuxSuffix(basename); // 平铺
   const parent = segments[segments.length - 2] ?? "";
-  if (basename === "index" || basename === parent) return parent;
-  if (stripAuxSuffix(basename) === parent) return parent;
+  // 先归一（剥附属后缀）再比较，不能拿原始 basename 去比 "index"：否则
+  // DotField/index.stories.tsx 会被当成 index.stories 而非 index、误报为清单外组件。
+  const normalised = stripAuxSuffix(basename);
+  if (normalised === "index" || normalised === parent) return parent;
   return basename; // 非附属文件：按自身文件名判定
 }
 
