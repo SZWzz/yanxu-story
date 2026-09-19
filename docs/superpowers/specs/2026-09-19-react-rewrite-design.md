@@ -436,6 +436,15 @@ agent-transport。
 
 每条记为：入口 / 状态 / API / 持久化 / 键盘与移动端行为。
 
+**清单分两份文件，因为里面是两种性质的内容**（计划 1 实施中发现）：
+
+| 文件 | 内容 | 谁维护 |
+| --- | --- | --- |
+| `docs/implementation/behavior-inventory.md` | Alpine 指令的机械提取结果 | **脚本生成，重跑整份覆盖，勿手改** |
+| `docs/implementation/behavior-contracts.md` | 从 `test_story_ui.py` 断言与 `app.js` 方法翻译来的语义契约 | 人工维护，按生成物的 `BI-` ID 引用 |
+
+把人工内容写进生成物会被静默抹掉——同一类坑在 beautiful-ui 原语台账上也出现过一次。
+
 ### 9.2 oracle 对照：比请求序列，不比像素
 
 行为清单的每一条，在旧版与新版各执行一次，用 Playwright 的 `page.route` /

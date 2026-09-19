@@ -52,7 +52,8 @@
 | `frontend/scripts/extract-alpine-inventory.mjs` | 从 `index.html` 提取 Alpine 指令清单 |
 | `frontend/scripts/extract-ui-test-inventory.mjs` | 从 `tests/test_story_ui.py` 断言提取行为清单 |
 | `frontend/scripts/check-discipline.mjs` | 三条硬纪律的静态检查 |
-| `docs/implementation/behavior-inventory.md` | **行为清单**（主要交付物，由脚本生成） |
+| `docs/implementation/behavior-inventory.md` | **行为清单·机械提取部分**（主要交付物，由脚本生成，勿手改） |
+| `docs/implementation/behavior-contracts.md` | 行为清单·语义契约（人工维护，按 `BI-` ID 引用生成物） |
 | `docs/implementation/beautiful-ui-adaptations.md` | beautiful-ui 原语适配台账与图标对照（人工维护） |
 
 ---
@@ -1180,14 +1181,21 @@ for (const row of rows) {
 const totalOccurrences = Object.values(occurrencesByDirective).reduce((a, b) => a + b, 0);
 
 const header = [
-  "# StoryIDE 行为清单",
+  "# StoryIDE 行为清单（机械提取部分）",
   "",
-  "本文件是「严格对齐」的验收定义。**机械提取，不得凭回忆增删。**",
+  "**本文件由 `frontend/scripts/extract-alpine-inventory.mjs` 生成，重跑会整份覆盖。**",
+  "不要手工编辑。人工维护的语义契约写在 `docs/implementation/behavior-contracts.md`，",
+  "按本文件的 `BI-` ID 引用；两份文件共同构成「严格对齐」的验收定义。",
   "",
-  "提取来源：`frontend/index.html` 的 Alpine 指令、`tests/test_story_ui.py` 的断言、",
-  "`frontend/app.js` 中被模板引用的方法。",
+  "本期提取来源：**仅** `frontend/index.html` 的 Alpine 指令。",
   "",
-  "每条格式：`ID | 类型 | 指令 | 位置 | 出现次数 | 片段 | 契约（待补） | 状态（待验收）`",
+  "以下来源**尚未提取**，由 Task 7 补进 `behavior-contracts.md`。",
+  "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整：",
+  "",
+  "- `tests/test_story_ui.py` 的 301 条断言",
+  "- `frontend/app.js` 中被模板引用的 349 个方法",
+  "",
+  "每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）",
   "",
   "## 提取统计",
   "",
@@ -1311,12 +1319,14 @@ Expected: 输出数十条行为线索
 
 - [ ] **Step 3: 逐条并入清单**
 
-把 `/tmp/ui-test-inventory.txt` 的条目并入 `docs/implementation/behavior-inventory.md`：
+创建 `docs/implementation/behavior-contracts.md`，把 `/tmp/ui-test-inventory.txt` 的条目写进去。
 
-- 能对应到既有 `BI-` 行的，补全该行的「契约」栏；
-- 无法对应的，追加为新 `BI-` 行，并在「片段」栏注明来源为 `test_story_ui.py`。
+**不要写进 `behavior-inventory.md`**——那个文件由脚本整份覆盖生成，写进去会被抹掉。两份文件的分工：生成物放机械可再生的指令清单，本文件放人工从断言翻译来的语义契约，按生成物的 `BI-` ID 互相引用。
 
-**不得删除任何既有行**——清单只增不减，直到对应行为被新实现覆盖并验收。
+- 能在 `behavior-inventory.md` 里找到对应 `BI-` 行的，在契约文件里按该 ID 记录其语义契约；
+- 找不到的，在契约文件里新增条目，并注明来源为 `test_story_ui.py`（不要往生成物里加行）。
+
+契约文件**只增不减**，直到对应行为被新实现覆盖并验收。
 
 - [ ] **Step 4: 补全 app.js 视图层方法**
 
@@ -1328,7 +1338,7 @@ Expected: 方法名列表。抽样 20 个确认能在清单中找到对应条目
 - [ ] **Step 5: 提交**
 
 ```bash
-git add frontend/scripts/extract-ui-test-inventory.mjs docs/implementation/behavior-inventory.md
+git add frontend/scripts/extract-ui-test-inventory.mjs docs/implementation/behavior-contracts.md
 git commit -m "docs: 从 UI 测试断言补全行为清单契约"
 ```
 
