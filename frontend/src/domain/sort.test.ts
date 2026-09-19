@@ -30,14 +30,21 @@ describe("sort", () => {
     expect([...notes].sort(getSortComparator("newest")).map((n) => n.name)).toEqual(["A.md", "b.md", "c.md"]);
     expect([...notes].sort(getSortComparator("oldest")).map((n) => n.name)).toEqual(["c.md", "b.md", "A.md"]);
     expect([...notes].sort(getSortComparator("largest")).map((n) => n.name)).toEqual(["c.md", "b.md", "A.md"]);
-    const withMissing = [{ name: "x.md" }, { name: "y.md", size: 5 }];
+    const withMissing = [{ name: "x.md" }, { name: "y.md", size: 5 }]; // 输入 [缺, 有]
     // 两个守卫的失效形态不同，断言也必须不同：
     // `|| ''` 缺失会直接抛 TypeError（undefined.localeCompare），`not.toThrow()` 钉得住；
-    // `|| 0` 缺失只产出 NaN——NaN 参与比较时 `> 0` 为 false，sort 静默保持原序，
-    // 于是 `not.toThrow()` 恒真、什么也验不到。承重的是**结果**：缺 size 的条目必须垫底。
+    // `|| 0` 缺失只产出 NaN——NaN 参与比较被当作**相等**，稳定排序于是静默保持原序，
+    // `not.toThrow()` 恒真、什么也验不到。承重的是**结果**：`largest` 里缺 size 的条目垫底，
+    // `smallest` 里则浮到最前（两者期望顺序相反）。
     expect(() => [...withMissing].sort(getSortComparator("newest"))).not.toThrow();
     expect([...withMissing].sort(getSortComparator("largest")).map((n) => n.name)).toEqual(["y.md", "x.md"]);
-    expect([...withMissing].sort(getSortComparator("smallest")).map((n) => n.name)).toEqual(["x.md", "y.md"]);
+
+    // `smallest` 必须换一个**输入顺序**：沿用上面那个 fixture 时，有守卫得到
+    // ["x.md","y.md"]，去掉守卫则 NaN 视为相等、保持原序，也恰好是 ["x.md","y.md"]——
+    // 断言恒真（复审实测出来的）。largest 与 smallest 的期望顺序相反，因此不能共用一个
+    // fixture：反转共用 fixture 只会把「恒真」从一个方向搬到另一个方向。
+    const missingLast = [{ name: "y.md", size: 5 }, { name: "x.md" }]; // 输入 [有, 缺]
+    expect([...missingLast].sort(getSortComparator("smallest")).map((n) => n.name)).toEqual(["x.md", "y.md"]);
   });
 
   it("文件夹比较器只有 z-a 与默认两档（其余模式一律 A-Z）", () => {
