@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
@@ -37,6 +37,18 @@ function assertFontsPresent(fail) {
     fail(
       `缺少思源黑体分包产物：frontend/public/fonts/ 中缺 ${missing.length} / ${expected.length} 个分片，` +
         `例如 ${missing[0]}。\n${setupHint}`,
+    );
+    return;
+  }
+
+  // 存在性之外还须核对大小：0 字节或被截断的分片照样出现在目录列表里，
+  // 对浏览器却等同于缺失——对应的 unicode-range 会静默回落到系统字体。
+  // 只查存在性会放行这种半损坏状态，正是本守卫要防的无声降级。
+  const empty = expected.filter((name) => statSync(join(dir, name)).size === 0);
+  if (empty.length > 0) {
+    fail(
+      `思源黑体分包产物已损坏：frontend/public/fonts/ 中有 ${empty.length} / ${expected.length} 个分片为 0 字节，` +
+        `例如 ${empty[0]}。\n${setupHint}`,
     );
   }
 }

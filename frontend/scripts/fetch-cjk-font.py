@@ -108,7 +108,14 @@ def build_face(weight: str, source: Path, low: int, high: int) -> str:
             # 因此区间的右端不能再带 U+ 前缀（U+0020-U+007E 会切出空十六进制字段）。
             f"--unicodes=U+{low:04X}-{high:04X}",
             "--flavor=woff2",
-            "--layout-features=palt,vert,kern,liga",
+            # 必须用 += 而不是 =：`=` 形式会**替换** fontTools 的默认 feature 集
+            # （见 fontTools/subset/__init__.py 的 _layout_features_default），
+            # 从而静默丢掉 locl。app.html 是 <html lang="zh-CN">，HarfBuzz 据此选中
+            # hani/ZHS langsys，正是 locl 的用武之地：思源黑体的 locl 把 U+2014
+            # 等标点换成居中的全角字形（advance 894 → 1000）。丢掉它，中文正文里的
+            # —— 会短 106/1000 em 且偏低约 0.11 em，而 unicode-range 覆盖了
+            # U+2000-206F，系统回退字体没有机会纠正。+= 保留默认集并追加。
+            "--layout-features+=palt,vert,kern,liga",
             f"--output-file={target}",
         ],
         check=True,
