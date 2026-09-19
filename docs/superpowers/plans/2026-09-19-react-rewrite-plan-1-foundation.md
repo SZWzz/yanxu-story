@@ -1725,7 +1725,7 @@ Expected: **29 passed**（22 + Task 9 的 7）。
 
 **`test` 脚本必须显式限定范围。** 裸 `node --test`（无路径参数）会递归发现 `frontend/` 下所有 `*.test.*`，于是把 `src/` 下的 **Vitest** 测试（用了 `?raw` 这类 Vite 专有导入）也卷进来，在 Node 的 runner 下直接崩溃；`browser-tests/` 下的 **Playwright** 测试同理。这个回归是 Task 3 引入 `src/design/globals.test.ts` 时产生的，Task 6 发现并修复为：
 
-```
+```bash
 node --experimental-strip-types --test "*.test.js" "react/**/*.test.mjs" "scripts/**/*.test.mjs"
 ```
 
