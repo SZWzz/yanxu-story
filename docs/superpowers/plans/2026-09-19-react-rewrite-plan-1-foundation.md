@@ -1129,24 +1129,33 @@ const frontendRoot = fileURLToPath(new URL("..", import.meta.url));
 const html = readFileSync(resolve(frontendRoot, "index.html"), "utf8");
 const lines = html.split("\n");
 
+// 覆盖设计文档 §9.1 列出的全部契约类别。x-text（展示契约）与 x-show 曾经被漏掉，
+// 而 x-text 是其中数量最大的一类。
 const PATTERNS = [
   { directive: "@click", kind: "动作", label: "点击" },
-  { directive: "x-if", kind: "分支", label: "条件渲染" },
-  { directive: "x-model", kind: "表单", label: "双向绑定" },
-  { directive: "x-for", kind: "列表", label: "循环渲染" },
   { directive: "@keydown", kind: "键盘", label: "键盘" },
   { directive: "@submit", kind: "动作", label: "提交" },
   { directive: "@change", kind: "表单", label: "变更" },
+  { directive: "x-model", kind: "表单", label: "双向绑定" },
+  { directive: "x-if", kind: "分支", label: "条件渲染" },
+  { directive: "x-for", kind: "列表", label: "循环渲染" },
+  { directive: "x-show", kind: "显隐", label: "显示切换" },
+  { directive: "x-text", kind: "展示", label: "文本绑定" },
+  { directive: "x-bind", kind: "展示", label: "属性绑定" },
+  { directive: ":class", kind: "展示", label: "类名绑定" },
 ];
 
 const rows = [];
 let seq = 0;
 for (const { directive, kind, label } of PATTERNS) {
+  // 转义正则元字符，`:class` 需按字面匹配
+  const escaped = directive.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   lines.forEach((text, index) => {
-    // 匹配属性起始，避免 x-if 误匹配 x-if-anything
-    const regex = new RegExp(`(^|[\\s"'])${directive.replace("@", "@")}=`, "g");
-    if (!regex.test(text)) return;
-    const excerpt = text.trim().slice(0, 160).replaceAll("|", "\\|");
+    // 前缀要求行首、空白或引号，避免 x-if 误匹配 x-if-anything。
+    // 用 g 标志统计同一行内的出现次数：设计文档的口径是「处」，不是「行」。
+    const regex = new RegExp(`(^|[\\s"'])${escaped}=`, "g");
+    const hits = [...text.matchAll(regex)].length;
+    if (hits === 0) return;
     seq += 1;
     rows.push({
       id: `BI-${String(seq).padStart(4, "0")}`,
@@ -1154,13 +1163,21 @@ for (const { directive, kind, label } of PATTERNS) {
       label,
       directive,
       line: index + 1,
-      excerpt,
+      occurrences: hits,
+      excerpt: text.trim().slice(0, 160).replaceAll("|", "\\|"),
     });
   });
 }
 
+// 两个口径都给出：条目数（可逐条执行的清单行）与出现次数（设计文档用的口径）。
 const counts = {};
-for (const row of rows) counts[row.directive] = (counts[row.directive] ?? 0) + 1;
+const occurrencesByDirective = {};
+for (const row of rows) {
+  counts[row.directive] = (counts[row.directive] ?? 0) + 1;
+  occurrencesByDirective[row.directive] =
+    (occurrencesByDirective[row.directive] ?? 0) + row.occurrences;
+}
+const totalOccurrences = Object.values(occurrencesByDirective).reduce((a, b) => a + b, 0);
 
 const header = [
   "# StoryIDE 行为清单",
@@ -1170,21 +1187,31 @@ const header = [
   "提取来源：`frontend/index.html` 的 Alpine 指令、`tests/test_story_ui.py` 的断言、",
   "`frontend/app.js` 中被模板引用的方法。",
   "",
-  "每条格式：`ID | 类型 | 指令 | 位置 | 片段 | 契约（待补） | 状态（待验收）`",
+  "每条格式：`ID | 类型 | 指令 | 位置 | 出现次数 | 片段 | 契约（待补） | 状态（待验收）`",
   "",
   "## 提取统计",
   "",
-  "| 指令 | 条数 |",
-  "| --- | --- |",
-  ...Object.entries(counts).map(([d, n]) => `| \`${d}\` | ${n} |`),
+  "「条目」是可逐条执行的清单行数；「出现次数」是设计文档 §9.1 使用的口径。",
+  "两者不同是因为同一行 HTML 上可能出现多次同一指令。",
   "",
-  `合计：**${rows.length}** 条`,
+  "| 指令 | 条目数 | 出现次数 |",
+  "| --- | --- | --- |",
+  // 按 PATTERNS 顺序输出，使计数为 0 的类别也留在表里（缺失本身就是信息）
+  ...PATTERNS.map(
+    ({ directive: d }) =>
+      `| \`${d}\` | ${counts[d] ?? 0} | ${occurrencesByDirective[d] ?? 0} |`,
+  ),
+  "",
+  `合计：**${rows.length}** 条 / **${totalOccurrences}** 次出现`,
   "",
   "## 清单",
   "",
-  "| ID | 类型 | 指令 | 行号 | 片段 |",
-  "| --- | --- | --- | --- | --- |",
-  ...rows.map((r) => `| ${r.id} | ${r.kind} | \`${r.directive}\` | ${r.line} | \`${r.excerpt}\` |`),
+  "| ID | 类型 | 指令 | 行号 | 出现次数 | 片段 |",
+  "| --- | --- | --- | --- | --- | --- |",
+  ...rows.map(
+    (r) =>
+      `| ${r.id} | ${r.kind} | \`${r.directive}\` | ${r.line} | ${r.occurrences} | \`${r.excerpt}\` |`,
+  ),
   "",
 ];
 
@@ -1193,14 +1220,20 @@ writeFileSync(
   header.join("\n"),
   "utf8",
 );
-console.log(`提取 ${rows.length} 条行为`);
-console.log(Object.entries(counts).map(([d, n]) => `${d}=${n}`).join(" "));
+console.log(`提取 ${rows.length} 条（${totalOccurrences} 次出现）`);
+console.log(
+  PATTERNS.map(({ directive: d }) => `${d}=${occurrencesByDirective[d] ?? 0}`).join(" "),
+);
 ```
 
 - [ ] **Step 2: 运行提取**
 
 Run: `node frontend/scripts/extract-alpine-inventory.mjs`
-Expected: 输出条数与设计文档的实测值量级一致（`@click` ≈ 291、`x-if` ≈ 111、`x-model` ≈ 123、`x-for` ≈ 80）。若差异超过 10%，说明正则漏匹配，必须先修正再继续。
+Expected: **出现次数**一栏与设计文档 §9.1 的实测值量级一致——`@click` ≈ 291、`x-show` ≈ 224、`x-model` ≈ 123、`x-if` ≈ 111、`x-for` ≈ 80、`x-text` ≈ 1045。
+
+对照的是**出现次数**而不是条目数：文档的数字是「处」，同一行上出现两次会算两处。
+
+若任一类别差异超过 10%，说明正则漏匹配或误匹配（例如 `x-if` 被 `x-if-anything` 干扰、`:class` 被 `x-bind:class` 干扰），**必须先修正再继续**，不要带着不完整的清单往下走——这份清单是后续所有任务的验收定义。
 
 - [ ] **Step 3: 核对提取完整性**
 
