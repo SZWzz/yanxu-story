@@ -17,7 +17,8 @@
     "build:app": "vite build --config vite.app.config.mjs",
     "fonts:setup": "../.venv/bin/python scripts/fetch-cjk-font.py",
     "typecheck:app": "tsc --noEmit -p tsconfig.app.json",
-    "test:unit:app": "vitest run --config vitest.config.mjs"
+    "test:unit:app": "vitest run --config vitest.config.mjs",
+    "gate:app": "npm run typecheck:app && npm run test:unit:app && npm run test:scripts && npm run check:discipline && npm run build:app"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
