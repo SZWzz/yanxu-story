@@ -4,6 +4,8 @@
 
 状态：实施中
 
+> 当前实施说明：默认 `ask_story_direction` 已收口为 Agent 生成的本章故事走向问题，并通过 durable deferred interaction 等待作者回答；本文早期的“选卡后才能进入方向”流程仅保留为历史卡组兼容语义。详见 [`2026-09-16 Agent 故事走向问题卡重构计划`](../plans/2026-09-16-agent-story-direction-cards-plan.md)。
+
 ## 1. 目标
 
 本次只收口已经存在的 StoryIDE 能力，不增加新的产品面。最终产品模型必须是：
@@ -11,7 +13,7 @@
 ```text
 编辑器是工作中心
 Agent 是全局任务编排入口
-抽卡、上下文、生成、审阅、交付是 Agent 可调用的工具
+故事走向问题、上下文、生成、候选应用、交付是 Agent 可调用的工具
 所有正文和正典写入仍需作者确认
 ```
 
@@ -63,12 +65,12 @@ Agent 是全局任务编排入口
 工作流是轻量、项目隔离、会话内可恢复的状态描述，不引入第二个任务存储。最小阶段为：
 
 ```text
-plan → draw_cards → await_card_selection → direction → outline → draft → review → await_author_confirmation → applied/delivered
+plan → read_chapter → ask_story_direction(question + options) → await_author_answer → direction → outline → draft → check → await_author_confirmation → applied/delivered
 ```
 
 Agent 可以自动推进无歧义的读取和生成准备动作，但以下动作必须保留作者确认：
 
-- 选择卡片。
+- 应用作者回答后的方向到后续生成。
 - 应用草稿。
 - 草稿转章节。
 - 应用人物、世界、关系候选。
@@ -80,7 +82,7 @@ Agent 可以自动推进无歧义的读取和生成准备动作，但以下动�
 
 Agent 结果必须按工具类型显示：
 
-- `draw_cards`：卡片、选择、锁定、替换、继续生成方向。
+- `ask_story_direction`：Agent 基于本章生成一个故事走向问题和 2–4 个选项，等待作者选择或自由回答后继续方向生成。
 - `generate_direction`：方向正文、输入卡片、上下文来源、继续生成大纲。
 - `generate_outline`：大纲节点、上下文来源、生成草稿。
 - `generate_draft`：候选正文、风险、基础 revision、审阅和应用入口。
@@ -135,7 +137,7 @@ Agent façade 必须复用 `NarrativeStore.cancel_run()` 和 `NarrativeStore.ret
 - 全局右侧 Agent 入口保留。
 - 编辑器内 Agent 入口只打开同一 Agent 会话。
 - 编辑器内“本章上下文”保留，作为编辑器专属 inline region。
-- Task Dock 只保留待审阅、任务摘要和交付状态，不再包含 Director 入口或 Director 表单。
+- Task Dock 只保留候选、任务摘要和交付状态，不再包含 Director 入口或 Director 表单。
 - 删除旧 Director 的完整 DOM、状态和方法。
 
 ### 5.2 对话框可访问性

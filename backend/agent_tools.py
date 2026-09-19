@@ -1,566 +1,4712 @@
-"""The single model-visible StoryIDE tool registry for Agent Runtime runs."""
+"""PydanticAI tool registry for StoryIDE's rebuilt agent.
+
+The model only sees tools registered here.  HTTP handlers and the browser do
+not select a StoryIDE function by name or pass through provider-controlled
+authority fields.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import asyncio
+import difflib
+import hashlib
+import inspect
 import json
+import os
+import signal
+import shutil
+import shlex
+import sys
+import tempfile
+from dataclasses import dataclass, field, replace
+from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Literal, Mapping
+from typing import Any, Awaitable, Callable, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from pydantic_ai import RunContext
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic_ai import RunContext, Tool
+from pydantic_ai.exceptions import CallDeferred, ModelRetry, RunCancelled, ToolFailed
 
-from .agent_policy import AgentPolicy, AgentPolicyError, normalize_tool_arguments
-
-
-Permission = Literal["read", "generate", "propose", "mutate", "author_action"]
-
-
-class EmptyToolArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class SearchProjectArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    query: str = Field(default="", max_length=500)
-    limit: int = Field(default=20, ge=1, le=100)
-
-
-class StoryEntitiesArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    entity_id: str | None = Field(default=None, max_length=200)
-    kind: str | None = Field(default=None, max_length=80)
-    query: str | None = Field(default=None, max_length=500)
-    status: str | None = Field(default="active", max_length=40)
-    limit: int = Field(default=50, ge=1, le=200)
-
-
-class StoryRelationshipsArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    entity_id: str | None = Field(default=None, max_length=200)
-    source_entity_id: str | None = Field(default=None, max_length=200)
-    target_entity_id: str | None = Field(default=None, max_length=200)
-    relation_type: str | None = Field(default=None, max_length=100)
-    status: str | None = Field(default=None, max_length=40)
-    limit: int = Field(default=100, ge=1, le=200)
+from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
+from .agent_memory import AgentMemoryConflict, AgentMemoryStore
+from .context_builder import build_context
+from .agent_limits import bounded_value, payload_too_large, serialized_size
+from .agent_skills import SkillError, SkillRuntime
+from .agent_store import AgentConflict
+from .story_narrative import NarrativeError, NarrativeStore
+from .story_rag import retrieve_story_context
+from .story_knowledge import read_story_rule_documents
+from .story_review import ReviewError, ReviewService
+from .story_semantics import SemanticError, analyze_story_document, find_story_references, preview_refactor
+from .story_documents import ChapterDocumentAdapter
+from .story_job_worker import StoryJobWorker
+from .story_state import (
+    CHAPTER_STATUSES,
+    ENTITY_KINDS,
+    FACT_STATUSES,
+    RELATION_CONFIDENCES,
+    RELATION_SOURCES,
+    RELATION_STATUSES,
+    RELATION_TYPES,
+    RELATION_VISIBILITIES,
+    RELATION_TYPE_ALIASES_BY_ID,
+    THREAD_STATUSES,
+    StoryStateError,
+    StoryStateStore,
+    canonical_relation_type,
+)
+from .utils import get_note_content
 
 
-class StoryFactsArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    entity_id: str | None = Field(default=None, max_length=200)
-    predicate: str | None = Field(default=None, max_length=200)
-    status: str | None = Field(default=None, max_length=40)
-    limit: int = Field(default=100, ge=1, le=200)
-
-
-class StoryThreadsArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    status: str | None = Field(default=None, max_length=40)
-    query: str | None = Field(default=None, max_length=500)
-    limit: int = Field(default=100, ge=1, le=200)
+ToolAccess = Literal["read", "propose", "mutate", "author_action"]
+ToolHandler = Callable[["AgentToolContext", BaseModel], Any | Awaitable[Any]]
+ToolPreview = Callable[["AgentToolContext", BaseModel], Mapping[str, Any]]
+MAX_TOOL_ARGS_CHARS = 240_000
+# Context and rule documents are already bounded by their own builders, but
+# they are intentionally larger than ordinary CRUD responses.  Keeping this
+# allowance on the definitions prevents the generic 20k response guard from
+# turning valid provider-sized context into a synthetic ``payload_too_large``
+# result before it reaches the model.
+MAX_CONTEXT_TOOL_RESULT_CHARS = 80_000
+MAX_STORY_RULES_TOOL_RESULT_CHARS = 80_000
 
 
-class GraphContextArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class AgentLoopCircuitOpen(RuntimeError):
+    """A deterministic loop-safety signal that must stop the model run."""
 
-    view: str = Field(default="unified", max_length=80)
-    node_types: list[str] = Field(default_factory=list, max_length=30)
-    edge_types: list[str] = Field(default_factory=list, max_length=30)
-    tag: str | None = Field(default=None, max_length=120)
-    root: str | None = Field(default=None, max_length=200)
-    depth: int = Field(default=1, ge=1, le=5)
-    query: str = Field(default="", max_length=500)
-    limit: int = Field(default=200, ge=1, le=1_000)
+    code = "agent_loop_circuit_open"
+
+    def __init__(self, reason: str, message: str) -> None:
+        self.reason = str(reason or "loop_safety")
+        self.message = str(message or "Agent loop stopped by the safety circuit")
+        super().__init__(self.message)
 
 
-class ChapterContractArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class AgentPlanBudgetExceeded(RuntimeError):
+    """The current execution plan has used its server-owned mutation budget."""
 
-    chapter_id: str | None = Field(default=None, max_length=200)
-    note_path: str | None = Field(default=None, max_length=500)
+    code = "agent_plan_budget_exhausted"
 
-
-class SettingDocumentsArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    paths: list[str] = Field(default_factory=list, max_length=10)
-
-
-class TaskStatusArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    task_id: str = Field(min_length=1, max_length=200)
+    def __init__(self, limit: int, completed: int) -> None:
+        self.limit = max(0, int(limit))
+        self.completed = max(0, int(completed))
+        self.message = (
+            f"Agent 本轮已完成 {self.completed} 个变更，达到计划变更预算（{self.limit}），"
+            "已停止继续写入。请基于当前进度发送更小的后续任务。"
+        )
+        super().__init__(self.message)
 
 
-class WorkflowArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class AgentPlanPhaseViolation(RuntimeError):
+    """A model attempted to mutate before the mandatory inspection phase."""
 
-    chapter_id: str | None = Field(default=None, max_length=200)
+    code = "agent_plan_phase_violation"
 
-
-class SettingGenerationArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    query: str = Field(default="", max_length=500)
-    instruction: str = Field(default="", max_length=4_000)
-    max_tokens: int | None = Field(default=None, ge=1, le=16_000)
+    def __init__(self, message: str | None = None) -> None:
+        self.message = message or "Agent 在读取当前上下文前尝试写入，已阻止本次变更。"
+        super().__init__(self.message)
 
 
-class CardGenerationArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+def _empty_tool_result(value: Any) -> bool:
+    """Recognize empty retrieval-like results without treating status objects as empty."""
 
-    chapter_id: str | None = Field(default=None, max_length=200)
-    count: int = Field(default=3, ge=1, le=5)
-    instruction: str = Field(default="", max_length=4_000)
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (bytes, bytearray, list, tuple, set, frozenset)):
+        return not value
+    if isinstance(value, Mapping):
+        if not value:
+            return True
+        for key in ("results", "items", "entities", "matches", "data"):
+            if key in value and not value[key]:
+                return True
+    return False
 
 
-class NarrativeGenerationArgs(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+@dataclass
+class ToolLoopGuard:
+    """Small deterministic guard for repeated or fruitless tool calls.
 
-    chapter_id: str | None = Field(default=None, max_length=200)
-    card_set_id: str | None = Field(default=None, max_length=200)
-    selected_card_id: str | None = Field(default=None, max_length=200)
-    instruction: str = Field(default="", max_length=4_000)
-    max_tokens: int | None = Field(default=None, ge=1, le=16_000)
+    It is intentionally independent of model self-assessment: the hard
+    circuit only consumes observable tool-call signatures and return values.
+    """
+
+    max_identical_consecutive: int = 2
+    max_empty_consecutive: int = 3
+    max_identical_state_consecutive: int = 2
+    max_mutations: int | None = None
+    require_inspection: bool = False
+    _last_signature: str = field(default="", init=False, repr=False)
+    _identical_consecutive: int = field(default=0, init=False, repr=False)
+    _empty_consecutive: int = field(default=0, init=False, repr=False)
+    _identical_state_consecutive: int = field(default=0, init=False, repr=False)
+    _last_state_fingerprint: str = field(default="", init=False, repr=False)
+    _state_history: list[str] = field(default_factory=list, init=False, repr=False)
+    _error_consecutive: int = field(default=0, init=False, repr=False)
+    _mutation_count: int = field(default=0, init=False, repr=False)
+    _inspection_complete: bool = field(default=False, init=False, repr=False)
+    _verification_complete: bool = field(default=False, init=False, repr=False)
+
+    def configure_plan(
+        self,
+        *,
+        max_mutations: int | None,
+        require_inspection: bool,
+        initial_mutations: int = 0,
+    ) -> None:
+        """Apply a server-created plan envelope to this run's guard."""
+
+        self.max_mutations = (
+            max(0, int(max_mutations)) if max_mutations is not None else None
+        )
+        self.require_inspection = bool(require_inspection)
+        self._mutation_count = max(0, int(initial_mutations))
+        self._inspection_complete = not self.require_inspection
+        self._verification_complete = False
+
+    @property
+    def mutation_count(self) -> int:
+        return self._mutation_count
+
+    @property
+    def inspection_complete(self) -> bool:
+        return self._inspection_complete
+
+    @property
+    def verification_complete(self) -> bool:
+        return self._verification_complete
+
+    def mark_server_inspection(self) -> None:
+        """Record a bounded server-side read performed before a safe write."""
+
+        self._inspection_complete = True
+
+    def mark_server_verification(self) -> None:
+        """Record a durable server-owned postflight verification.
+
+        A successful operation journal transition is stronger evidence than a
+        model repeating a read after the write.  Keep this explicit so an
+        unrelated read cannot accidentally satisfy the completion gate.
+        """
+
+        self._inspection_complete = True
+        self._verification_complete = True
+
+    def before_call(self, tool_name: str, raw_args: Any, *, mutating: bool = False) -> None:
+        signature = f"{str(tool_name).strip()}:{_tool_args_hash(raw_args)}"
+        if signature == self._last_signature:
+            self._identical_consecutive += 1
+        else:
+            self._last_signature = signature
+            self._identical_consecutive = 1
+        if self._identical_consecutive >= max(2, int(self.max_identical_consecutive)):
+            raise AgentLoopCircuitOpen(
+                "duplicate_tool_call",
+                f"Agent 已连续重复调用相同工具和参数（{tool_name}），为避免原地循环已停止。",
+            )
+        if mutating:
+            if self.require_inspection and not self._inspection_complete:
+                raise AgentPlanPhaseViolation()
+            if self.max_mutations is not None and self._mutation_count >= self.max_mutations:
+                raise AgentPlanBudgetExceeded(self.max_mutations, self._mutation_count)
+            self._mutation_count += 1
+            self._verification_complete = False
+
+    def observe_result(
+        self,
+        result: Any,
+        *,
+        tool_name: str = "",
+        read_only: bool = False,
+    ) -> None:
+        if read_only:
+            self._inspection_complete = True
+        elif (
+            tool_name == "write_chapter"
+            and isinstance(result, Mapping)
+            and str(result.get("status") or "").casefold() == "committed"
+            and str(result.get("after_hash") or "").strip()
+            and isinstance(result.get("chapter"), Mapping)
+        ):
+            # write_chapter reads the live revision before updating and returns
+            # the new revision plus after_hash. That durable result is a
+            # server-owned verification for this canonical operation; requiring
+            # the model to issue a redundant second read only creates a false
+            # failure after an otherwise successful author-approved write.
+            self._verification_complete = True
+        if _empty_tool_result(result):
+            self._empty_consecutive += 1
+        else:
+            self._empty_consecutive = 0
+        if self._empty_consecutive >= max(3, int(self.max_empty_consecutive)):
+            raise AgentLoopCircuitOpen(
+                "empty_tool_result",
+                "Agent 已连续收到空结果，为避免无效循环已停止。",
+            )
+        error_result = isinstance(result, Mapping) and (
+            result.get("error")
+            or str(result.get("status") or result.get("outcome") or "").casefold()
+            in {"error", "failed", "failure"}
+        )
+        # A successful mutation can legitimately return the same compact
+        # status (for example ``{"applied": true}``) while changing a
+        # different record. State-fingerprint convergence is therefore only
+        # meaningful for read-only inspection results; exact duplicate calls
+        # remain guarded above for all tools.
+        if not _empty_tool_result(result) and read_only and not error_result:
+            state_fingerprint = _tool_args_hash(result)
+            if state_fingerprint == self._last_state_fingerprint:
+                self._identical_state_consecutive += 1
+            else:
+                self._last_state_fingerprint = state_fingerprint
+                self._identical_state_consecutive = 1
+            self._state_history.append(state_fingerprint)
+            self._state_history = self._state_history[-6:]
+            if self._identical_state_consecutive >= max(2, int(self.max_identical_state_consecutive)):
+                raise AgentLoopCircuitOpen(
+                    "no_progress_state",
+                    "Agent 连续获得相同的非空状态，未产生可观测进展，已停止。",
+                )
+            if (
+                len(self._state_history) >= 4
+                and self._state_history[-1] == self._state_history[-3]
+                and self._state_history[-2] == self._state_history[-4]
+                and self._state_history[-1] != self._state_history[-2]
+            ):
+                raise AgentLoopCircuitOpen(
+                    "state_oscillation",
+                    "Agent 的工具状态在两个结果之间振荡，未产生可观测进展，已停止。",
+                )
+        if error_result:
+            self._error_consecutive += 1
+        else:
+            self._error_consecutive = 0
+        if self._error_consecutive >= 3:
+            raise AgentLoopCircuitOpen(
+                "repeated_tool_error",
+                f"Agent 连续收到 {self._error_consecutive} 次工具错误，已停止以避免发散。",
+            )
 
 
 @dataclass(frozen=True)
-class AgentToolSpec:
+class AgentToolContext:
+    """Server-owned dependencies available to one model tool call."""
+
+    project_id: str
+    session_id: str
+    turn_id: str
+    run_id: str
+    attempt_id: str
+    store: StoryStateStore
+    notes_root: Path
+    workspace_root: Path | None = None
+    context_snapshot: Mapping[str, Any] = field(default_factory=dict)
+    tool_call_id: str | None = None
+    is_cancelled: Callable[[], bool] | None = None
+    worker_id: str | None = None
+    lease_token: str | None = None
+    lease_is_valid: Callable[[], bool] | None = None
+    approved_interactions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    operation_journal: Any | None = None
+    available_tool_names: frozenset[str] | None = None
+    authorization_mode: str = "ask"
+    loop_guard: ToolLoopGuard | None = None
+    operation_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolDefinition:
+    """One model-visible tool and its StoryIDE adapter."""
+
     name: str
     description: str
     args_model: type[BaseModel]
-    permission: Permission
-    model_visible: bool
-    requires_confirmation: bool
-    sequential: bool
-    project_scoped: bool = True
+    category: str
+    access: ToolAccess
+    handler: ToolHandler
+    requires_approval: bool = False
+    model_visible: bool = True
+    # Compatibility adapters stay registered so persisted calls can be read
+    # and migrated, but the current Agent contract must be able to identify
+    # them without relying on names or descriptions.
+    legacy: bool = False
+    sequential: bool = False
     max_result_chars: int = 20_000
-    supports_idempotency: bool = False
+    risk_level: Literal["low", "medium", "high"] = "low"
+    preview: ToolPreview | None = None
+    # Canon mutations are committed immediately after the author approves the
+    # tool call. This removes a duplicate post-conversation review click while
+    # leaving the tool approval and Story Commit as the audit boundary.
+    auto_commit_on_approval: bool = False
 
 
-TOOL_SPECS: dict[str, AgentToolSpec] = {
-    "get_current_context": AgentToolSpec(
-        "get_current_context", "Read the current project context and retrieval provenance.", EmptyToolArgs, "read", True, False, False
-    ),
-    "search_project": AgentToolSpec(
-        "search_project", "Search project documents and story knowledge.", SearchProjectArgs, "read", True, False, False
-    ),
-    "get_story_entities": AgentToolSpec(
-        "get_story_entities", "Read project-scoped story entities.", StoryEntitiesArgs, "read", True, False, False
-    ),
-    "get_story_relationships": AgentToolSpec(
-        "get_story_relationships", "Read project-scoped story relationships.", StoryRelationshipsArgs, "read", True, False, False
-    ),
-    "get_story_facts": AgentToolSpec(
-        "get_story_facts", "Read project-scoped story facts.", StoryFactsArgs, "read", True, False, False
-    ),
-    "get_story_threads": AgentToolSpec(
-        "get_story_threads", "Read project-scoped story threads.", StoryThreadsArgs, "read", True, False, False
-    ),
-    "get_graph_context": AgentToolSpec(
-        "get_graph_context", "Read the unified story graph.", GraphContextArgs, "read", True, False, False
-    ),
-    "get_chapter_contract": AgentToolSpec(
-        "get_chapter_contract", "Read a chapter revision and contract.", ChapterContractArgs, "read", True, False, False
-    ),
-    "get_setting_documents": AgentToolSpec(
-        "get_setting_documents", "Read canonical setting Markdown metadata.", SettingDocumentsArgs, "read", True, False, False
-    ),
-    "get_task_status": AgentToolSpec(
-        "get_task_status", "Read the status of an existing narrative task.", TaskStatusArgs, "read", True, False, False
-    ),
-    "plan_workflow": AgentToolSpec(
-        "plan_workflow", "Plan the author-controlled narrative workflow for the current chapter.", WorkflowArgs, "generate", True, False, True
-    ),
-    "generate_setting_candidates": AgentToolSpec(
-        "generate_setting_candidates", "Queue a durable project-setting generation task.", SettingGenerationArgs, "generate", True, False, True
-    ),
-    "draw_cards": AgentToolSpec(
-        "draw_cards", "Create a bounded, reviewable narrative card set for the current chapter.", CardGenerationArgs, "generate", True, False, True
-    ),
-    "generate_direction": AgentToolSpec(
-        "generate_direction", "Queue a durable narrative-direction generation task.", NarrativeGenerationArgs, "generate", True, False, True
-    ),
-    "generate_outline": AgentToolSpec(
-        "generate_outline", "Queue a durable chapter-outline generation task.", NarrativeGenerationArgs, "generate", True, False, True
-    ),
-    "generate_draft": AgentToolSpec(
-        "generate_draft", "Queue a durable staged-draft generation task.", NarrativeGenerationArgs, "generate", True, False, True
-    ),
-    "review_continuity": AgentToolSpec(
-        "review_continuity", "Queue a durable continuity-review task.", NarrativeGenerationArgs, "generate", True, False, True
-    ),
+def _bounded(value: Any, max_chars: int) -> Any:
+    """Keep tool returns useful to the model without leaking huge documents."""
+
+    return bounded_value(value, max_chars)
+
+
+def _workspace_root(ctx: AgentToolContext) -> Path:
+    """Return the project document root used by basic workspace tools."""
+
+    root = Path(ctx.workspace_root or ctx.notes_root).expanduser().resolve()
+    if not root.exists() or not root.is_dir():
+        raise StoryStateError("project workspace is not available")
+    return root
+
+
+def _workspace_path(
+    ctx: AgentToolContext,
+    raw_path: str,
+    *,
+    must_exist: bool = False,
+    directory: bool | None = None,
+) -> tuple[Path, str]:
+    """Resolve one user/model path without allowing workspace escape or dotfiles."""
+
+    root = _workspace_root(ctx)
+    text = str(raw_path or ".").strip() or "."
+    candidate = Path(text).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    resolved = candidate.resolve(strict=False)
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError as exc:
+        raise StoryStateError("workspace path must stay inside the project workspace") from exc
+    if any(part.startswith(".") for part in relative.parts):
+        raise StoryStateError("hidden workspace paths are not available to the Agent")
+    if must_exist and not resolved.exists():
+        raise StoryStateError(f"workspace path not found: {text}")
+    if directory is True and not resolved.is_dir():
+        raise StoryStateError(f"workspace path is not a directory: {text}")
+    if directory is False and not resolved.is_file():
+        raise StoryStateError(f"workspace path is not a file: {text}")
+    display = relative.as_posix() if relative.parts else "."
+    return resolved, display
+
+
+def _reject_direct_chapter_write(ctx: AgentToolContext, path: Path) -> None:
+    """Keep registered chapter files on the revisioned canonical-write path."""
+
+    target = path.resolve()
+    notes_root = Path(ctx.notes_root).expanduser().resolve()
+    for chapter in ctx.store.list_chapters():
+        note_path = str(chapter.get("note_path") or "").strip().replace("\\", "/")
+        if not note_path:
+            continue
+        if (notes_root / note_path).resolve() == target:
+            raise StoryStateError(
+                "chapter content must be written through write_chapter so the revision and Story Commit are recorded"
+            )
+
+
+def _skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
+    return SkillRuntime(
+        _workspace_root(ctx),
+        available_tools=ctx.available_tool_names,
+    )
+
+
+def _bounded_text(value: str, max_chars: int) -> tuple[str, bool]:
+    text = str(value or "")
+    if len(text) <= max_chars:
+        return text, False
+    return text[: max_chars - 1] + "…", True
+
+
+def _sha256_text(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _canonical_tool_args(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    if isinstance(value, Mapping):
+        return {str(key): _canonical_tool_args(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_canonical_tool_args(item) for item in value]
+    return value
+
+
+def _tool_args_hash(value: Any) -> str:
+    serialized = json.dumps(
+        _canonical_tool_args(value),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def _operation_result(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    return bounded_value(dict(value), 12_000)
+
+
+def _tool_failure_message(exc: Exception) -> str:
+    """Expose a stable, non-secret error code to the model after tool failure."""
+
+    message = str(exc).strip() or "工具执行失败"
+    code = str(getattr(exc, "code", "") or "").strip()
+    if code and code not in message:
+        return f"{code}: {message}"
+    return message
+
+
+def _commit_approved_story_proposal(ctx: AgentToolContext, result: Any) -> Any:
+    """Turn one author-approved typed proposal into a Story Commit."""
+    if not isinstance(result, Mapping) or not result.get("proposal_id"):
+        return result
+    proposal_id = str(result["proposal_id"])
+    proposal = ctx.store.get_proposal(proposal_id)
+    if proposal is None:
+        raise StoryStateError("approved story proposal not found")
+    message = str(proposal.get("commit_message") or "Agent 已确认的故事变更").strip()
+    committed = ReviewService(ctx.store, notes_root=ctx.notes_root).commit_agent_proposal(
+        proposal_id=proposal_id,
+        message=message,
+    )
+    affected = dict(result.get("affected") or {})
+    applied = committed.get("applied") if isinstance(committed, Mapping) else None
+    if isinstance(applied, Mapping):
+        for resource_key, id_key in (
+            ("entity", "entity_id"),
+            ("relationship", "relationship_id"),
+            ("fact", "fact_id"),
+            ("thread", "thread_id"),
+            ("chapter", "chapter_id"),
+        ):
+            resource = applied.get(resource_key)
+            if isinstance(resource, Mapping) and resource.get("id"):
+                affected[id_key] = resource["id"]
+    before_hash = _tool_args_hash(proposal.get("before") or {})
+    after_hash = _tool_args_hash(proposal.get("after") or {})
+    return {
+        **dict(result),
+        "affected": affected,
+        "status": "committed",
+        "commit_id": committed["commit"]["id"],
+        "applied": _bounded(committed.get("applied") or {}, 24_000),
+        "before_hash": before_hash,
+        "after_hash": after_hash,
+        "message": "作者已确认，故事正典已更新并记录为 Story Commit。",
+    }
+
+
+def _diff_preview(before: str, after: str, path: str) -> str:
+    diff = "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f"{path} (before)",
+            tofile=f"{path} (after)",
+            n=3,
+        )
+    )
+    return diff[:12_000] + ("\n…" if len(diff) > 12_000 else "")
+
+
+def _write_text_atomically(path: Path, content: str) -> None:
+    """Write beside the destination and replace it in one filesystem operation."""
+
+    parent = path.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    mode = 0o644
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        pass
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=parent,
+            prefix=f".{path.name}.",
+            suffix=".agent-tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+    except OSError as exc:
+        raise StoryStateError("file could not be written atomically") from exc
+    finally:
+        if temporary is not None and temporary.exists():
+            try:
+                temporary.unlink()
+            except OSError:
+                pass
+
+
+def _read_utf8_file(path: Path) -> str:
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        raise StoryStateError(f"cannot inspect file: {path.name}") from exc
+    if size > 4_000_000:
+        raise StoryStateError("file is too large for the Agent file tool")
+    try:
+        data = path.read_bytes()
+        if b"\x00" in data[:4096]:
+            raise StoryStateError("binary files are not supported by the Agent file tool")
+        return data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise StoryStateError("file is not valid UTF-8 text") from exc
+    except OSError as exc:
+        raise StoryStateError("file could not be read") from exc
+
+
+def _decode_process_output(value: bytes, max_chars: int) -> tuple[str, bool]:
+    return _bounded_text(value.decode("utf-8", errors="replace"), max_chars)
+
+
+def _safe_process_environment(root: Path) -> dict[str, str]:
+    """Return a small, deterministic environment for an approved command.
+
+    ``run_bash`` used to inherit ``PATH`` and ``VIRTUAL_ENV`` from the host.
+    That made command resolution depend on untrusted process state and could
+    select a shadow executable.  The command adapter now resolves only from
+    these fixed application/system locations and never forwards provider or
+    shell configuration from ``os.environ``.
+    """
+
+    search_dirs: list[Path] = []
+    if sys.prefix != sys.base_prefix:
+        virtual_bin = Path(sys.prefix) / ("Scripts" if os.name == "nt" else "bin")
+        if virtual_bin.is_dir():
+            search_dirs.append(virtual_bin)
+    for raw_path in (
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/usr/bin",
+        "/bin",
+        "/usr/local/sbin",
+        "/usr/sbin",
+        "/sbin",
+    ):
+        path = Path(raw_path)
+        if path.is_dir():
+            search_dirs.append(path)
+    if not search_dirs:
+        search_dirs.extend(Path(path) for path in os.defpath.split(os.pathsep) if path)
+
+    unique_paths: list[str] = []
+    seen_paths: set[str] = set()
+    for path in search_dirs:
+        text = str(path)
+        if text not in seen_paths:
+            seen_paths.add(text)
+            unique_paths.append(text)
+    environment = {
+        "PATH": os.pathsep.join(unique_paths),
+        "HOME": str(root),
+        "LANG": "C.UTF-8",
+        "LC_ALL": "C.UTF-8",
+        "TERM": "dumb",
+        "PYTHONNOUSERSITE": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_EDITOR": "true",
+        "GIT_OPTIONAL_LOCKS": "0",
+        "GIT_PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+        "PAGER": "cat",
+    }
+    if sys.prefix != sys.base_prefix:
+        environment["VIRTUAL_ENV"] = sys.prefix
+    return environment
+
+
+_SAFE_COMMAND_OPTIONS: dict[str, frozenset[str]] = {
+    "cat": frozenset({"-n", "-b", "-v", "-E", "-T"}),
+    "cmp": frozenset({"-s", "-l"}),
+    "diff": frozenset({"-u", "-q", "-r", "-w", "-B"}),
+    "echo": frozenset({"-n", "-e", "-E"}),
+    "false": frozenset(),
+    "grep": frozenset({"-i", "-n", "-F", "-E", "-v", "-w", "-x"}),
+    "head": frozenset(),
+    "ls": frozenset({"-l", "-1", "-h", "-F", "-r", "-t"}),
+    "printf": frozenset(),
+    "pwd": frozenset({"-L", "-P"}),
+    "rg": frozenset({"-i", "-n", "-F", "-l", "-w", "-v", "--no-heading"}),
+    "sleep": frozenset(),
+    "sort": frozenset({"-r", "-n", "-f", "-u"}),
+    "tail": frozenset(),
+    "tr": frozenset({"-d", "-s", "-c"}),
+    "true": frozenset(),
+    "uniq": frozenset({"-c", "-d", "-u"}),
+    "wc": frozenset({"-c", "-l", "-m", "-w"}),
+}
+_SAFE_COMMANDS = frozenset(_SAFE_COMMAND_OPTIONS) | {"git", "false"}
+_SAFE_GIT_SUBCOMMANDS = frozenset({"branch", "diff", "log", "ls-files", "rev-parse", "show", "status"})
+_SAFE_GIT_GLOBAL_OPTIONS = frozenset({"--literal-pathspecs", "--no-pager", "--no-optional-locks"})
+_SAFE_GIT_SUBCOMMAND_OPTIONS: dict[str, frozenset[str]] = {
+    "branch": frozenset({"-a", "-r", "-v", "--all", "--list", "--remotes", "--verbose"}),
+    "diff": frozenset({
+        "--cached", "--check", "--name-only", "--name-status", "--no-color", "--quiet",
+        "--shortstat", "--stat", "--staged",
+    }),
+    "log": frozenset({"--all", "--decorate", "--oneline", "--stat", "--no-color"}),
+    "ls-files": frozenset({"-c", "-d", "-m", "-o", "-s", "--cached", "--deleted", "--modified", "--others", "--stage"}),
+    "rev-parse": frozenset({"--abbrev-ref", "--is-inside-work-tree", "--show-toplevel", "--verify"}),
+    "show": frozenset({"--no-color", "--stat", "--summary"}),
+    "status": frozenset({"--branch", "--long", "--no-ahead-behind", "--no-renames", "--porcelain", "--short", "--untracked-files"}),
 }
 
-GENERATION_TOOL_NAMES = frozenset(
-    {
-        "plan_workflow",
-        "generate_setting_candidates",
-        "draw_cards",
-        "generate_direction",
-        "generate_outline",
-        "generate_draft",
-        "review_continuity",
+
+def _validate_workspace_argument(token: str, workspace: Path) -> None:
+    """Prove one command argument cannot resolve outside the workspace."""
+
+    if token == "-" or token.startswith("~") or "\x00" in token:
+        raise StoryStateError("workspace path must stay inside the project workspace")
+    normalized_token = token.replace("\\", "/")
+    sensitive_names = {
+        ".git",
+        ".storyide",
+        ".ssh",
+        ".aws",
+        ".azure",
+        ".config",
+        "credentials",
+        "credentials.json",
+        "id_rsa",
+        "id_ed25519",
+        "known_hosts",
     }
-)
+    for part in normalized_token.replace(":", "/").split("/"):
+        part = part.strip()
+        if not part or part == ".":
+            continue
+        lowered = part.casefold()
+        if (
+            lowered.startswith(".")
+            or lowered in sensitive_names
+            or lowered.startswith(".env")
+            or lowered.endswith((".pem", ".key", ".p12", ".pfx", ".crt"))
+        ):
+            raise StoryStateError("hidden or sensitive workspace paths are not available to the Agent")
+    candidate = Path(token)
+    if ".." in candidate.parts:
+        raise StoryStateError("workspace path must stay inside the project workspace")
+    resolved = candidate.resolve(strict=False) if candidate.is_absolute() else (workspace / candidate).resolve(strict=False)
+    if resolved != workspace and workspace not in resolved.parents:
+        raise StoryStateError("workspace path must stay inside the project workspace")
 
 
-def truncate_tool_result(result: Any, *, max_chars: int = 20_000) -> Any:
-    """Return a bounded result while preserving a valid structured object."""
+def _validate_git_argv(tokens: list[str], workspace: Path) -> None:
+    """Allow only read-only Git subcommands without path/config overrides."""
 
-    encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-    if len(encoded) <= max_chars:
-        return result
-    summary: dict[str, Any] = {
-        "truncated": True,
-        "original_length": len(encoded),
-        "summary": "工具结果已裁剪；请缩小查询范围后继续读取。",
+    if len(tokens) < 2:
+        raise StoryStateError("git requires an allowlisted read-only subcommand")
+    index = 1
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            raise StoryStateError("git pathspecs require an explicit read-only subcommand")
+        if token in {"-C", "--exec-path", "--git-dir", "--work-tree", "--upload-pack", "--config-env"}:
+            raise StoryStateError("git path and configuration overrides are blocked by the Agent policy")
+        if token.startswith(("--config=", "--exec-path=", "--git-dir=", "--upload-pack=", "--work-tree=")):
+            raise StoryStateError("git path and configuration overrides are blocked by the Agent policy")
+        if token.startswith("-"):
+            if token not in _SAFE_GIT_GLOBAL_OPTIONS:
+                raise StoryStateError("git option is not in the Agent allowlist")
+            index += 1
+            continue
+        subcommand = token.casefold()
+        if subcommand not in _SAFE_GIT_SUBCOMMANDS:
+            raise StoryStateError("git subcommand is not in the Agent read-only allowlist")
+        index += 1
+        break
+    else:
+        raise StoryStateError("git requires an allowlisted read-only subcommand")
+
+    allowed_options = _SAFE_GIT_SUBCOMMAND_OPTIONS[subcommand]
+    path_mode = False
+    for token in tokens[index:]:
+        if token == "--":
+            path_mode = True
+            continue
+        if not path_mode and token.startswith("-"):
+            if token not in allowed_options:
+                raise StoryStateError("git option is not in the Agent allowlist")
+            continue
+        _validate_workspace_argument(token, workspace)
+
+
+def _reject_high_risk_command(command: str, *, root: Path | None = None) -> list[str]:
+    """Parse one approved command into safe argv; never hand a shell a string.
+
+    The historical function name is retained for callers, but the contract is
+    now an allowlist parser.  A command must have a bare executable name, a
+    read-only/diagnostic command from ``_SAFE_COMMANDS``, and only workspace
+    arguments.  Shell composition and interpreters are intentionally absent.
+    """
+
+    text = str(command or "").strip()
+    if not text:
+        raise StoryStateError("command is required")
+    if len(text) > 4_000 or "\x00" in text:
+        raise StoryStateError("command is too large or contains an invalid character")
+    if any(marker in text for marker in (";", "|", "&", "\n", "\r", "$", "`", ">", "<", "(", ")")):
+        raise StoryStateError("command blocked by the Agent shell policy")
+    try:
+        tokens = shlex.split(text, posix=True)
+    except ValueError as exc:
+        raise StoryStateError("command could not be parsed safely") from exc
+    if not tokens:
+        raise StoryStateError("command is required")
+    if len(tokens) > 64 or any(len(token) > 1_000 for token in tokens):
+        raise StoryStateError("command arguments exceed the Agent safety limits")
+
+    executable_token = tokens[0]
+    if executable_token != Path(executable_token).name or "/" in executable_token or "\\" in executable_token:
+        raise StoryStateError("executable must be a bare name from the Agent allowlist")
+    executable = executable_token.casefold()
+    if executable not in _SAFE_COMMANDS:
+        raise StoryStateError("executable is not in the Agent allowlist")
+    workspace = Path(root).resolve() if root is not None else None
+
+    if executable == "git":
+        if workspace is None:
+            raise StoryStateError("git commands require a project workspace")
+        _validate_git_argv(tokens, workspace)
+        return tokens
+
+    allowed_options = _SAFE_COMMAND_OPTIONS[executable]
+    path_mode = False
+    for token in tokens[1:]:
+        if token == "--":
+            path_mode = True
+            continue
+        if not path_mode and token.startswith("-"):
+            if token not in allowed_options:
+                raise StoryStateError("command option is not in the Agent allowlist")
+            continue
+        if workspace is not None:
+            _validate_workspace_argument(token, workspace)
+
+    if executable == "sleep":
+        if len(tokens) != 2:
+            raise StoryStateError("sleep accepts exactly one bounded duration")
+        try:
+            seconds = float(tokens[1])
+        except ValueError as exc:
+            raise StoryStateError("sleep duration must be numeric") from exc
+        if seconds < 0 or seconds > 30:
+            raise StoryStateError("sleep duration exceeds the Agent safety limit")
+    return tokens
+
+
+def _resolve_safe_executable(executable: str, root: Path) -> str:
+    """Resolve an allowlisted executable from the deterministic command PATH."""
+
+    environment = _safe_process_environment(root)
+    resolved = shutil.which(executable, path=environment["PATH"])
+    if not resolved:
+        raise StoryStateError(f"allowlisted executable is not available: {executable}")
+    path = Path(resolved).resolve(strict=False)
+    if not path.is_file() or not os.access(path, os.X_OK):
+        raise StoryStateError(f"allowlisted executable is not runnable: {executable}")
+    return str(path)
+
+
+async def _read_limited_output(stream: asyncio.StreamReader | None, max_bytes: int) -> tuple[bytes, bool]:
+    """Drain one pipe without retaining more than the configured output cap."""
+
+    if stream is None:
+        return b"", False
+    chunks: list[bytes] = []
+    retained = 0
+    total = 0
+    while True:
+        chunk = await stream.read(64 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if retained < max_bytes:
+            piece = chunk[: max_bytes - retained]
+            chunks.append(piece)
+            retained += len(piece)
+    return b"".join(chunks), total > max_bytes
+
+
+async def _execute_process(
+    argv: list[str],
+    *,
+    cwd: Path,
+    timeout_seconds: int,
+    max_output_chars: int,
+    env: Mapping[str, str],
+    is_cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *argv,
+            cwd=str(cwd),
+            env=dict(env),
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=(os.name == "posix"),
+        )
+    except OSError as exc:
+        raise StoryStateError(f"could not start command: {argv[0]}") from exc
+    timed_out = False
+
+    async def collect_output() -> tuple[bytes, bool, bytes, bool, int | None]:
+        stdout_task = asyncio.create_task(_read_limited_output(process.stdout, max_output_chars))
+        stderr_task = asyncio.create_task(_read_limited_output(process.stderr, max_output_chars))
+        await process.wait()
+        (stdout, stdout_truncated), (stderr, stderr_truncated) = await asyncio.gather(
+            stdout_task,
+            stderr_task,
+        )
+        return stdout, stdout_truncated, stderr, stderr_truncated, process.returncode
+
+    communication = asyncio.create_task(collect_output())
+
+    async def terminate_process() -> None:
+        if process.returncode is not None:
+            return
+        try:
+            if os.name == "posix":
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+        except ProcessLookupError:
+            return
+        try:
+            await asyncio.wait_for(process.wait(), timeout=1.0)
+        except TimeoutError:
+            try:
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+    deadline = asyncio.get_running_loop().time() + timeout_seconds
+    while not communication.done():
+        if is_cancelled is not None and is_cancelled():
+            await terminate_process()
+            await communication
+            raise RunCancelled("The Agent command was cancelled.")
+        remaining = deadline - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            timed_out = True
+            await terminate_process()
+            break
+        try:
+            await asyncio.wait_for(asyncio.shield(communication), min(0.1, remaining))
+        except TimeoutError:
+            continue
+    stdout, stdout_stream_truncated, stderr, stderr_stream_truncated, returncode = await communication
+    decoded_stdout, stdout_decode_truncated = _decode_process_output(stdout, max_output_chars)
+    decoded_stderr, stderr_decode_truncated = _decode_process_output(stderr, max_output_chars)
+    return {
+        "exit_code": None if timed_out else returncode,
+        "stdout": decoded_stdout,
+        "stderr": decoded_stderr,
+        "timed_out": timed_out,
+        "stdout_truncated": stdout_stream_truncated or stdout_decode_truncated,
+        "stderr_truncated": stderr_stream_truncated or stderr_decode_truncated,
     }
-    if isinstance(result, Mapping):
-        summary["keys"] = [str(key) for key in list(result)[:50]]
-        for key in ("project_id", "query", "filters", "retrieval", "reranker"):
-            if key in result:
-                summary[key] = result[key]
-    elif isinstance(result, (list, tuple)):
-        summary["item_count"] = len(result)
-    return summary
+
+
+def _git_unavailable(
+    ctx: AgentToolContext,
+    *,
+    display_path: str,
+    stderr: str,
+    stdout: str = "",
+) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "workspace_root": ".",
+        "path": display_path,
+        "available": False,
+        "message": (stderr or stdout or "workspace is not a Git repository").strip(),
+    }
 
 
 class AgentToolRegistry:
-    """Validate and execute one run's tools with immutable server context."""
+    """Single source of truth for tools exposed to PydanticAI."""
 
-    def __init__(
-        self,
-        *,
-        service: Any,
-        context: Mapping[str, Any],
-        policy: AgentPolicy,
-        notes_root: str | Path | None = None,
-        runtime_store: Any = None,
-    ) -> None:
-        self.service = service
-        self.context = dict(context)
-        self.policy = policy
-        self.notes_root = Path(notes_root).expanduser().resolve() if notes_root else None
-        self.runtime_store = runtime_store
-        self.policy.assert_project(str(self.context.get("project_id") or policy.project_id))
+    def __init__(self, definitions: list[ToolDefinition] | None = None) -> None:
+        self._definitions: dict[str, ToolDefinition] = {}
+        for definition in definitions or []:
+            self.register(definition)
 
-    def spec(self, tool_name: str) -> AgentToolSpec:
+    def register(self, definition: ToolDefinition) -> None:
+        name = str(definition.name).strip()
+        if not name:
+            raise ValueError("tool name is required")
+        if name in self._definitions:
+            raise ValueError(f"duplicate StoryIDE agent tool: {name}")
+        self._definitions[name] = definition
+
+    def get(self, name: str) -> ToolDefinition:
         try:
-            return TOOL_SPECS[tool_name]
+            return self._definitions[name]
         except KeyError as exc:
-            raise AgentPolicyError(f"unsupported or hidden agent tool: {tool_name}", "unsupported_tool") from exc
+            raise KeyError(f"unknown StoryIDE agent tool: {name}") from exc
 
-    def validate(self, tool_name: str, arguments: Mapping[str, Any]) -> tuple[AgentToolSpec, dict[str, Any]]:
-        spec = self.spec(tool_name)
-        if not spec.model_visible:
-            raise AgentPolicyError(f"tool is not model-visible: {tool_name}", "tool_not_visible")
-        normalized = normalize_tool_arguments(arguments)
-        try:
-            parsed = spec.args_model.model_validate(normalized)
-        except ValidationError as exc:
-            fields = ", ".join(str(error.get("loc", ["argument"])[0]) for error in exc.errors())
-            raise AgentPolicyError(f"invalid arguments for {tool_name}: {fields}", "invalid_tool_arguments") from exc
-        return spec, parsed.model_dump(exclude_none=True)
+    def definitions(self) -> tuple[ToolDefinition, ...]:
+        return tuple(self._definitions.values())
 
-    def execute(
+    def legacy_definitions(self) -> tuple[ToolDefinition, ...]:
+        """Return registered compatibility adapters excluded from Agent UI."""
+
+        return tuple(definition for definition in self._definitions.values() if definition.legacy)
+
+    def preview_call(
         self,
-        tool_name: str,
-        arguments: Mapping[str, Any],
+        name: str,
+        context: AgentToolContext,
+        raw_args: Mapping[str, Any] | str | None,
         *,
-        tool_call_id: str | None = None,
-        tool_call_approved: bool = False,
+        operation_id: str,
     ) -> dict[str, Any]:
-        spec, validated = self.validate(tool_name, arguments)
-        self.policy.before_tool(spec.name, validated)
-        server_context = dict(self.context)
-        server_context["project_id"] = self.policy.project_id
-        try:
-            if tool_name in GENERATION_TOOL_NAMES:
-                from .agent_generation import AgentGenerationService
+        """Build a server-owned approval preview without executing a tool."""
 
-                result = AgentGenerationService(
-                    service=self.service,
-                    context=server_context,
-                    policy=self.policy,
-                    notes_root=self.notes_root,
-                    runtime_store=self.runtime_store,
-                    tool_call_id=tool_call_id,
-                ).execute(tool_name, validated)
-            elif tool_name == "get_setting_documents":
-                result = self._get_setting_documents(validated)
-            elif tool_name == "get_chapter_contract":
-                result = self._get_chapter_contract(validated)
-            elif tool_name == "get_task_status":
-                # The model sees a non-authoritative task_id. The server maps
-                # it to the existing legacy task lookup only after validation.
-                result = self.service.run_tool(tool_name, {"run_id": validated["task_id"]}, server_context)
-            else:
-                result = self.service.run_tool(tool_name, validated, server_context)
-        except AgentPolicyError:
-            raise
-        bounded = truncate_tool_result(result, max_chars=spec.max_result_chars)
-        self.policy.after_tool(spec.name, validated, bounded)
-        if isinstance(bounded, dict):
-            bounded.setdefault("project_id", self.policy.project_id)
-            if str(bounded.get("project_id") or self.policy.project_id) != self.policy.project_id:
-                raise AgentPolicyError("tool result crossed project scope", "project_scope_mismatch")
-            return bounded
-        return {"project_id": self.policy.project_id, "value": bounded}
-
-    def _get_chapter_contract(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        store = getattr(self.service, "project_store", None)
-        if store is None:
-            raise AgentPolicyError("story project is not available", "project_not_open")
-        chapter_id = str(arguments.get("chapter_id") or "").strip()
-        note_path = str(arguments.get("note_path") or "").strip().replace("\\", "/")
-        chapter = store.get_chapter(chapter_id) if chapter_id else None
-        if chapter is None and note_path:
-            chapter = next((item for item in store.list_chapters() if item.get("note_path") == note_path), None)
-        if chapter is None:
-            raise AgentPolicyError("chapter not found", "chapter_not_found")
-        return {
-            "project_id": self.policy.project_id,
-            "chapter": {
-                "id": chapter.get("id"),
-                "note_path": chapter.get("note_path"),
-                "title": chapter.get("title"),
-                "status": chapter.get("status"),
-                "pov_entity_id": chapter.get("pov_entity_id"),
-                "participant_entity_ids": chapter.get("participant_entity_ids", []),
-                "contract": chapter.get("contract", {}),
-                "current_revision_id": chapter.get("current_revision_id"),
-                "updated_at": chapter.get("updated_at"),
-            },
-        }
-
-    def _get_setting_documents(self, arguments: Mapping[str, Any]) -> dict[str, Any]:
-        store = getattr(self.service, "project_store", None)
-        if store is None:
-            raise AgentPolicyError("story project is not available", "project_not_open")
-        from .story_knowledge import read_story_rule_documents
-
-        payload = read_story_rule_documents(self.notes_root or store.vault_root, self.policy.project_id)
-        documents = dict(payload.get("documents") or {})
-        requested = [str(path).replace("\\", "/") for path in arguments.get("paths", [])]
-        if requested:
-            allowed = {"人物.md", "世界.md", "关系.md", "故事线.md"}
-            invalid = sorted(set(requested) - allowed)
-            if invalid:
-                raise AgentPolicyError("setting document path is not allowed", "invalid_document_path")
-            documents = {
-                key: value
-                for key, value in documents.items()
-                if str(value.get("path") or key) in requested or key in requested
+        definition = self.get(name)
+        if isinstance(raw_args, str):
+            try:
+                parsed_args = json.loads(raw_args)
+            except json.JSONDecodeError as exc:
+                raise ValueError("tool arguments are not valid JSON") from exc
+        else:
+            parsed_args = dict(raw_args or {})
+        args = definition.args_model.model_validate(parsed_args)
+        preview: Mapping[str, Any]
+        if definition.preview is None:
+            preview = {
+                "operation": definition.name,
+                "summary": definition.description,
+                "target": definition.name,
+                "risk": definition.risk_level,
+                "reversible": definition.access == "propose",
             }
+        else:
+            preview = definition.preview(context, args)
         return {
-            "project_id": self.policy.project_id,
-            "format_version": payload.get("format_version"),
-            "documents": documents,
-            "summary": {
-                key: value.get("status")
-                for key, value in documents.items()
-                if isinstance(value, Mapping)
-            },
+            "operation_id": operation_id,
+            "tool_name": definition.name,
+            "category": definition.category,
+            "access": definition.access,
+            **dict(preview),
         }
 
+    def model_tools(self, context: AgentToolContext | None = None) -> list[Tool[Any]]:
+        """Build PydanticAI tools from the registered schemas."""
 
-def register_pydantic_tools(agent: Any) -> None:
-    """Register the ten read tools on a PydanticAI ``Agent`` instance."""
+        tools: list[Tool[Any]] = []
+        for definition in self._definitions.values():
+            authorization = decide_tool_authorization(
+                definition,
+                normalize_authorization_mode(getattr(context, "authorization_mode", "ask")),
+            ) if context is not None else None
+            command_enabled_by_full_access = (
+                definition.name == "run_bash"
+                and context is not None
+                and authorization is not None
+                and authorization.mode == "full"
+                and authorization.allowed
+            )
+            if not definition.model_visible and not command_enabled_by_full_access:
+                continue
 
-    def registry(ctx: Any) -> AgentToolRegistry:
-        value = getattr(ctx, "deps", None)
-        if not isinstance(value, AgentToolRegistry):
-            raise AgentPolicyError("runtime tool dependencies are missing", "runtime_dependencies_missing")
+            async def invoke(
+                ctx: RunContext[AgentToolContext],
+                _definition: ToolDefinition = definition,
+                **raw_args: Any,
+            ) -> Any:
+                if serialized_size(raw_args) > MAX_TOOL_ARGS_CHARS:
+                    raise ToolFailed(f"payload_too_large: tool arguments exceed {MAX_TOOL_ARGS_CHARS} characters")
+                try:
+                    args = _definition.args_model.model_validate(raw_args)
+                except ValidationError as exc:
+                    raise ModelRetry(f"Invalid arguments for {_definition.name}: {exc}") from exc
+                tool_context = replace(ctx.deps, tool_call_id=ctx.tool_call_id)
+                if tool_context.loop_guard is not None:
+                    # A model can have the current target in a previous turn's
+                    # history and still skip the fresh read required by the
+                    # current write plan. Every mutating tool with a bounded
+                    # preview can perform that inspection server-side. This is
+                    # a consistency check, not a permission bypass.
+                    if (
+                        _definition.access != "read"
+                        and _definition.preview is not None
+                        and tool_context.loop_guard.require_inspection
+                        and not tool_context.loop_guard.inspection_complete
+                    ):
+                        try:
+                            _definition.preview(tool_context, args)
+                        except Exception as exc:
+                            raise ToolFailed(_tool_failure_message(exc)) from exc
+                        tool_context.loop_guard.mark_server_inspection()
+                    tool_context.loop_guard.before_call(
+                        _definition.name,
+                        raw_args,
+                        mutating=_definition.access != "read",
+                    )
+                    if (
+                        _definition.name in {"ask_story_direction", "draw_cards"}
+                        and tool_context.loop_guard.require_inspection
+                        and not tool_context.loop_guard.inspection_complete
+                    ):
+                        raise AgentPlanPhaseViolation(
+                            "Agent 在读取本章上下文前尝试生成故事走向问题，已阻止本次提问。"
+                        )
+                authorization = decide_tool_authorization(
+                    _definition,
+                    normalize_authorization_mode(tool_context.authorization_mode),
+                )
+                binding = tool_context.approved_interactions.get(str(ctx.tool_call_id or ""))
+                operation_id = ""
+                approval_preview: Mapping[str, Any] = {}
+                journal = tool_context.operation_journal
+
+                def lease_kwargs() -> dict[str, Any]:
+                    if tool_context.worker_id and tool_context.lease_token:
+                        return {
+                            "attempt_id": tool_context.attempt_id,
+                            "worker_id": tool_context.worker_id,
+                            "lease_token": tool_context.lease_token,
+                        }
+                    return {}
+
+                def lease_is_valid() -> bool:
+                    return tool_context.lease_is_valid is None or bool(tool_context.lease_is_valid())
+
+                if journal is not None and _definition.requires_approval:
+                    expected_args_hash = _tool_args_hash(raw_args)
+                    if authorization.requires_user_approval:
+                        if not binding or binding.get("status") != "resolved":
+                            raise ToolFailed("approved interaction is missing or stale")
+                        approved_args_hash = str(binding.get("args_hash") or "")
+                        if approved_args_hash != expected_args_hash:
+                            raise ToolFailed("approved tool arguments no longer match the preview")
+                        approval_preview = binding.get("preview") if isinstance(binding.get("preview"), Mapping) else {}
+                        operation_id = str(approval_preview.get("operation_id") or "")
+                    else:
+                        # Auto/full modes retain the same durable operation
+                        # journal, but the session grant is the authorization
+                        # boundary and no second review interaction is created.
+                        operation_id = (
+                            f"{tool_context.session_id}:{tool_context.turn_id}:"
+                            f"{ctx.tool_call_id or _definition.name}:{expected_args_hash[:16]}"
+                        )
+                        approval_preview = self.preview_call(
+                            _definition.name,
+                            tool_context,
+                            raw_args,
+                            operation_id=operation_id,
+                        )
+                        approval_preview = {
+                            **dict(approval_preview),
+                            "authorization_mode": authorization.mode,
+                            "authorization_reason": authorization.reason,
+                            "authorization_grant": "session",
+                        }
+                    if not operation_id:
+                        operation_id = f"{tool_context.session_id}:{tool_context.turn_id}:{ctx.tool_call_id}"
+                    if _definition.name in {"write_file", "apply_patch", "manage_skill"}:
+                        before_hash = approval_preview.get("before_hash")
+                        supplied_hash = getattr(args, "expected_hash", None)
+                        if before_hash is not None and supplied_hash is not None and supplied_hash != before_hash:
+                            raise ToolFailed("approved file or Skill arguments no longer match the preview")
+                        if before_hash is not None:
+                            args = args.model_copy(update={"expected_hash": before_hash})
+                    operation = journal.create_operation(
+                        operation_id=operation_id,
+                        turn_id=tool_context.turn_id,
+                        attempt_id=tool_context.attempt_id,
+                        tool_call_id=str(ctx.tool_call_id or ""),
+                        tool_name=_definition.name,
+                        args_hash=expected_args_hash,
+                        status="planned",
+                        preview=approval_preview,
+                    )
+                    if operation.get("status") == "outcome_unknown":
+                        raise ToolFailed("previous mutating operation has unknown outcome")
+                    if operation.get("status") == "stale":
+                        raise ToolFailed("approval_stale: approved preview is stale; reapproval required")
+                    if operation.get("status") == "applied":
+                        if tool_context.loop_guard is not None:
+                            tool_context.loop_guard.mark_server_verification()
+                        return operation.get("result")
+                    journal.update_operation(
+                        operation_id,
+                        status="running",
+                        expected_statuses=("planned",),
+                        **lease_kwargs(),
+                    )
+                    tool_context = replace(tool_context, operation_id=operation_id)
+                try:
+                    if journal is not None and operation_id and not lease_is_valid():
+                        raise ToolFailed("approved operation lease is no longer active")
+                    operation_status: str | None = None
+                    result = _definition.handler(tool_context, args)
+                    if inspect.isawaitable(result):
+                        result = await result
+                    if _definition.auto_commit_on_approval and operation_id:
+                        result = _commit_approved_story_proposal(tool_context, result)
+                    if journal is not None and operation_id:
+                        if not lease_is_valid():
+                            raise ToolFailed("approved operation lease is no longer active")
+                        preview = approval_preview
+                        expected_after_hash = preview.get("after_hash")
+                        actual_after_hash = result.get("after_hash") if isinstance(result, Mapping) else None
+                        if expected_after_hash is not None and actual_after_hash != expected_after_hash:
+                            journal.update_operation(
+                                operation_id,
+                                status="outcome_unknown",
+                                result=_operation_result(result),
+                                error={"code": "after_hash_mismatch"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                            operation_status = "outcome_unknown"
+                            raise ToolFailed("approved operation result does not match the preview")
+                        if isinstance(result, Mapping) and result.get("timed_out"):
+                            journal.update_operation(
+                                operation_id,
+                                status="outcome_unknown",
+                                result=_operation_result(result),
+                                error={"code": "command_timeout"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                            operation_status = "outcome_unknown"
+                        else:
+                            journal.update_operation(
+                                operation_id,
+                                status="applied",
+                                result=_operation_result(result),
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                            operation_status = "applied"
+                            if tool_context.loop_guard is not None:
+                                tool_context.loop_guard.mark_server_verification()
+                    if tool_context.loop_guard is not None:
+                        tool_context.loop_guard.observe_result(
+                            result,
+                            tool_name=_definition.name,
+                            read_only=_definition.access == "read",
+                        )
+                    if serialized_size(result) > _definition.max_result_chars:
+                        return payload_too_large(_definition.max_result_chars)
+                    return _bounded(result, _definition.max_result_chars)
+                except AgentLoopCircuitOpen:
+                    # This is a harness-level stop signal, not a recoverable
+                    # tool failure.  Let the service finalize the run with a
+                    # dedicated code instead of giving the model another retry.
+                    raise
+                except (CallDeferred, ModelRetry, RunCancelled, ToolFailed) as exc:
+                    if journal is not None and operation_id and operation_status is None and lease_is_valid():
+                        stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                            marker in str(exc).lower()
+                            for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                        )
+                        if stale:
+                            journal.update_operation(
+                                operation_id,
+                                status="stale",
+                                error={"code": "approval_stale", "message": "approved preview is stale"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                            if hasattr(journal, "mark_interaction_stale"):
+                                try:
+                                    journal.mark_interaction_stale(
+                                        turn_id=tool_context.turn_id,
+                                        tool_call_id=str(ctx.tool_call_id or ""),
+                                        reason="approved preview is stale; file hash changed; reapproval required",
+                                    )
+                                except (KeyError, AgentConflict):
+                                    # Direct registry unit tests may not have an
+                                    # interaction row; the operation journal is
+                                    # still the authoritative stale fact.
+                                    pass
+                            raise ToolFailed(
+                                "approval_stale: approved preview is stale; file hash changed; reapproval required"
+                            ) from exc
+                        else:
+                            journal.update_operation(
+                                operation_id,
+                                status="outcome_unknown" if _definition.name == "run_bash" else "failed",
+                                error={"code": "tool_execution_failed"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                    raise
+                except Exception as exc:
+                    if journal is not None and operation_id and operation_status is None and lease_is_valid():
+                        stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                            marker in str(exc).lower()
+                            for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                        )
+                        if stale:
+                            journal.update_operation(
+                                operation_id,
+                                status="stale",
+                                error={"code": "approval_stale", "message": "approved preview is stale"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                            if hasattr(journal, "mark_interaction_stale"):
+                                try:
+                                    journal.mark_interaction_stale(
+                                        turn_id=tool_context.turn_id,
+                                        tool_call_id=str(ctx.tool_call_id or ""),
+                                        reason="approved preview is stale; file hash changed; reapproval required",
+                                    )
+                                except (KeyError, AgentConflict):
+                                    pass
+                            raise ToolFailed(
+                                "approval_stale: approved preview is stale; file hash changed; reapproval required"
+                            ) from exc
+                        else:
+                            journal.update_operation(
+                                operation_id,
+                                status="outcome_unknown" if _definition.name == "run_bash" else "failed",
+                                error={"code": "tool_execution_failed"},
+                                expected_statuses=("running",),
+                                **lease_kwargs(),
+                            )
+                    # Convert adapter failures into a structured terminal tool
+                    # result so the model can recover and the public stream can
+                    # truthfully show a failed tool call.  Preserve only the
+                    # stable domain code and message; never include secrets or
+                    # raw provider payloads in the tool result.
+                    raise ToolFailed(_tool_failure_message(exc)) from exc
+
+            tool = Tool.from_schema(
+                invoke,
+                name=definition.name,
+                description=definition.description,
+                json_schema=definition.args_model.model_json_schema(),
+                takes_ctx=True,
+                sequential=definition.sequential,
+            )
+            # ``Tool.from_schema`` intentionally exposes the provider-facing
+            # schema hook. Approval is still a PydanticAI tool property; set it
+            # after construction so dynamic StoryIDE schemas keep that boundary.
+            tool.requires_approval = definition.requires_approval
+            # PydanticAI evaluates this hook immediately before each model
+            # request. The server-owned session mode therefore controls
+            # whether the call is deferred without exposing authority fields
+            # to the model.
+            def prepare_tool(ctx, tool_def, _definition=definition):
+                authorization = decide_tool_authorization(
+                    _definition,
+                    normalize_authorization_mode(getattr(ctx.deps, "authorization_mode", "ask")),
+                )
+                if authorization.requires_user_approval:
+                    return tool_def
+                return replace(tool_def, kind="function")
+
+            tool.prepare = prepare_tool
+            tool.metadata = {
+                "storyide_category": definition.category,
+                "storyide_access": definition.access,
+                "storyide_risk": definition.risk_level,
+            }
+            tools.append(tool)
+        return tools
+
+
+class StrictToolArgs(BaseModel):
+    """All model-visible tool arguments reject authority/typo fields."""
+
+    model_config = ConfigDict(extra="forbid")
+
+
+def _validate_nested_payload(value: Any, *, depth: int = 0) -> None:
+    if depth > 8:
+        raise ValueError("payload depth exceeds the tool argument limit")
+    if isinstance(value, Mapping):
+        if len(value) > 256:
+            raise ValueError("payload item count exceeds the tool argument limit")
+        for key, item in value.items():
+            if len(str(key)) > 200:
+                raise ValueError("payload key length exceeds the tool argument limit")
+            _validate_nested_payload(item, depth=depth + 1)
+    elif isinstance(value, (list, tuple)):
+        if len(value) > 256:
+            raise ValueError("payload item count exceeds the tool argument limit")
+        for item in value:
+            _validate_nested_payload(item, depth=depth + 1)
+
+
+class _NoArgs(StrictToolArgs):
+    """Schema for tools that need no arguments."""
+
+
+class ListDirectoryArgs(StrictToolArgs):
+    path: str = Field(default=".", max_length=400, description="Directory inside the project workspace")
+    recursive: bool = Field(default=False, description="Whether to include nested entries")
+    max_entries: int = Field(default=100, ge=1, le=500, description="Maximum entries to return")
+
+
+class ReadFileArgs(StrictToolArgs):
+    path: str = Field(min_length=1, max_length=400, description="File path inside the project workspace")
+    max_chars: int = Field(default=40_000, ge=100, le=100_000, description="Maximum characters to return")
+    start_line: int | None = Field(default=None, ge=1, description="Optional one-based first line")
+    end_line: int | None = Field(default=None, ge=1, description="Optional one-based last line")
+
+
+class SearchFilesArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=500, description="Text to find in workspace files")
+    path: str = Field(default=".", max_length=400, description="Directory or file subtree to search")
+    pattern: str = Field(default="*.md", max_length=120, description="Filename glob, for example *.md")
+    max_results: int = Field(default=50, ge=1, le=200, description="Maximum matching lines")
+    case_sensitive: bool = Field(default=False, description="Whether matching is case-sensitive")
+
+
+class WriteFileArgs(StrictToolArgs):
+    path: str = Field(min_length=1, max_length=400, description="File path inside the project workspace")
+    content: str = Field(max_length=200_000, description="UTF-8 text to write")
+    mode: Literal["replace", "append"] = Field(default="replace", description="Write mode")
+    expected_hash: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        description="Optional SHA-256 of the file content previously read by the Agent",
+    )
+
+
+class ApplyPatchArgs(StrictToolArgs):
+    path: str = Field(min_length=1, max_length=400, description="File path inside the project workspace")
+    find: str = Field(min_length=1, max_length=100_000, description="Exact text to replace")
+    replace: str = Field(max_length=100_000, description="Replacement text")
+    expected_hash: str | None = Field(
+        default=None,
+        min_length=64,
+        max_length=64,
+        description="Optional SHA-256 of the file content previously read by the Agent",
+    )
+    replace_all: bool = Field(default=False, description="Replace every exact occurrence instead of one occurrence")
+
+
+class RunBashArgs(StrictToolArgs):
+    command: str = Field(min_length=1, max_length=4_000, description="Bash command to run")
+    cwd: str = Field(default=".", max_length=400, description="Working directory inside the project workspace")
+    timeout_seconds: int = Field(default=15, ge=1, le=30, description="Execution timeout")
+    max_output_chars: int = Field(default=20_000, ge=100, le=50_000, description="Output limit")
+
+
+class ListSkillsArgs(StrictToolArgs):
+    query: str = Field(default="", max_length=200, description="Optional name or description filter")
+    limit: int = Field(default=50, ge=1, le=200, description="Maximum skills to return")
+
+
+class ViewSkillArgs(StrictToolArgs):
+    name: str = Field(min_length=1, max_length=64, description="Agent Skill name")
+    path: str = Field(default="SKILL.md", max_length=400, description="Optional relative file inside the Skill")
+    max_chars: int = Field(default=40_000, ge=100, le=100_000, description="Maximum content characters")
+
+
+class ManageSkillArgs(StrictToolArgs):
+    action: Literal["create", "update", "edit", "delete", "write_file", "remove_file"]
+    name: str = Field(min_length=1, max_length=64, description="Lowercase kebab-case Agent Skill name")
+    content: str = Field(default="", max_length=200_000, description="Complete SKILL.md for create/update/edit")
+    path: str = Field(default="", max_length=400, description="Relative supporting file path")
+    file_content: str = Field(default="", max_length=100_000, description="Supporting text file content")
+    expected_hash: str | None = Field(default=None, min_length=64, max_length=64, description="Expected hash from the approval preview")
+
+
+class GitStatusArgs(StrictToolArgs):
+    path: str = Field(default=".", max_length=400, description="Workspace path to inspect")
+    max_output_chars: int = Field(default=20_000, ge=100, le=50_000, description="Output limit")
+
+
+class GitDiffArgs(StrictToolArgs):
+    path: str = Field(default=".", max_length=400, description="Workspace path to diff")
+    cached: bool = Field(default=False, description="Read the staged diff instead of the working diff")
+    max_output_chars: int = Field(default=30_000, ge=100, le=50_000, description="Output limit")
+
+
+class SearchStoryArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=500, description="Text to find in the current story project")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of matches")
+
+
+class ListChaptersArgs(StrictToolArgs):
+    status: str | None = Field(default=None, max_length=80, description="Optional chapter status filter")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of chapters")
+
+
+class ListEntitiesArgs(StrictToolArgs):
+    kind: str | None = Field(default=None, max_length=80, description="Optional entity kind filter")
+    query: str = Field(default="", max_length=500, description="Optional name, alias, or summary search")
+    status: str | None = Field(default=None, max_length=80, description="Optional entity status filter")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of entities")
+
+
+class ListRelationshipsArgs(StrictToolArgs):
+    entity_id: str | None = Field(default=None, max_length=200, description="Match either endpoint entity")
+    source_entity_id: str | None = Field(default=None, max_length=200, description="Optional source entity")
+    target_entity_id: str | None = Field(default=None, max_length=200, description="Optional target entity")
+    relation_type: str | None = Field(default=None, max_length=120, description="Optional relation type")
+    status: str | None = Field(default=None, max_length=80, description="Optional relationship status")
+    limit: int = Field(default=50, ge=1, le=200, description="Maximum number of relationships")
+
+
+class ListFactsArgs(StrictToolArgs):
+    entity_id: str | None = Field(default=None, max_length=200, description="Match either fact endpoint entity")
+    predicate: str | None = Field(default=None, max_length=200, description="Optional fact predicate")
+    status: str | None = Field(default=None, max_length=80, description="Optional fact status")
+    limit: int = Field(default=50, ge=1, le=200, description="Maximum number of facts")
+
+
+class ListThreadsArgs(StrictToolArgs):
+    status: str | None = Field(default=None, max_length=80, description="Optional story-line status")
+    query: str = Field(default="", max_length=500, description="Optional title or summary search")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of story lines")
+
+
+class ListProposalsArgs(StrictToolArgs):
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of proposals")
+
+
+class ListCardSetsArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200, description="Optional chapter filter")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of card sets")
+
+
+class ListNarrativeRunsArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200, description="Optional chapter filter")
+    kind: str | None = Field(default=None, max_length=120, description="Optional run kind filter")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of narrative runs")
+
+
+class ListDraftCandidatesArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200, description="Optional chapter filter")
+    status: str | None = Field(default=None, max_length=80, description="Optional candidate status")
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of candidates")
+
+
+class ListDeliveriesArgs(StrictToolArgs):
+    limit: int = Field(default=20, ge=1, le=100, description="Maximum number of delivery artifacts")
+
+
+class ReadChapterArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200, description="Chapter id; defaults to the current chapter")
+
+
+class WriteChapterArgs(StrictToolArgs):
+    chapter_id: str = Field(min_length=1, max_length=200, description="Chapter id to update")
+    content: str = Field(min_length=1, max_length=200_000, description="Complete Markdown content for the chapter")
+    expected_revision_id: str = Field(min_length=1, max_length=200, description="Current chapter revision read by the Agent")
+    author_message: str = Field(default="", max_length=240, description="Optional Story Commit message")
+
+
+class StageStoryChangeArgs(StrictToolArgs):
+    kind: str = Field(min_length=1, max_length=80, description="Proposal kind")
+    payload: dict[str, Any] = Field(description="Reviewable change payload")
+    commit_message: str = Field(default="", max_length=240, description="Optional author-facing summary")
+
+    @field_validator("payload")
+    @classmethod
+    def validate_payload_budget(cls, value: dict[str, Any]) -> dict[str, Any]:
+        _validate_nested_payload(value)
+        if serialized_size(value) > 40_000:
+            raise ValueError("payload exceeds the aggregate tool argument limit")
         return value
 
-    @agent.tool
-    def get_current_context(ctx: RunContext[AgentToolRegistry]) -> dict[str, Any]:
-        return registry(ctx).execute("get_current_context", {})
 
-    @agent.tool
-    def search_project(ctx: RunContext[AgentToolRegistry], query: str = "", limit: int = 20) -> dict[str, Any]:
-        return registry(ctx).execute("search_project", {"query": query, "limit": limit})
+class AskUserQuestionArgs(StrictToolArgs):
+    question: str = Field(min_length=1, max_length=500, description="The question to show the author")
+    options: list[str] = Field(default_factory=list, max_length=8, description="Optional answer options")
 
-    @agent.tool
-    def get_story_entities(
-        ctx: RunContext[AgentToolRegistry],
-        entity_id: str | None = None,
-        kind: str | None = None,
-        query: str | None = None,
-        status: str | None = "active",
-        limit: int = 50,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "get_story_entities",
-            {"entity_id": entity_id, "kind": kind, "query": query, "status": status, "limit": limit},
+    @field_validator("options")
+    @classmethod
+    def validate_options(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 500 for item in value):
+            raise ValueError("question option exceeds the tool argument limit")
+        return value
+
+
+class AskStoryDirectionArgs(StrictToolArgs):
+    """An Agent-generated story-direction question shown as a card-like pause."""
+
+    chapter_id: str | None = Field(default=None, max_length=200)
+    question: str = Field(min_length=8, max_length=500, description="The chapter-specific direction question to show the author")
+    options: list[str] = Field(min_length=2, max_length=4, description="Two to four concrete story directions")
+
+    @field_validator("options")
+    @classmethod
+    def validate_direction_options(cls, value: list[str]) -> list[str]:
+        normalized: list[str] = []
+        seen: set[str] = set()
+        for item in value:
+            option = str(item or "").strip()
+            if not option:
+                raise ValueError("story direction option cannot be empty")
+            if len(option) > 500:
+                raise ValueError("story direction option exceeds the tool argument limit")
+            folded = option.casefold()
+            if folded in seen:
+                raise ValueError("story direction options must be distinct")
+            seen.add(folded)
+            normalized.append(option)
+        return normalized
+
+
+# Compatibility name for callers that still construct the pre-Agent-first
+# schema directly. The model-visible tool is intentionally named
+# ``ask_story_direction`` below; ``draw_cards`` is a hidden legacy alias.
+DrawCardsArgs = AskStoryDirectionArgs
+
+
+class SearchStoryContextArgs(StrictToolArgs):
+    query: str = Field(min_length=1, max_length=500, description="Project text or concept to retrieve")
+    limit: int = Field(default=20, ge=1, le=50, description="Maximum retrieval results")
+    include_story_data: bool = Field(default=True, description="Include structured story-state matches")
+
+
+class SearchAgentMemoryArgs(StrictToolArgs):
+    query: str = Field(default="", max_length=500, description="Agent memory concept to retrieve")
+    limit: int = Field(default=8, ge=1, le=20, description="Maximum active memories to return")
+
+
+class GetAgentMemoryArgs(StrictToolArgs):
+    memory_id: str = Field(min_length=1, max_length=200, description="Agent memory identifier")
+
+
+class ProposeAgentMemoryArgs(StrictToolArgs):
+    kind: Literal["preference", "workflow", "lesson", "episode", "constraint", "summary"]
+    content: str = Field(min_length=1, max_length=20_000, description="Memory content without secrets or hidden reasoning")
+    title: str = Field(default="", max_length=240, description="Short memory title")
+    summary: str = Field(default="", max_length=2_000, description="Optional bounded memory summary")
+    confidence: float = Field(default=0.5, ge=0, le=1, description="Confidence in the proposed memory")
+
+
+class ForgetAgentMemoryArgs(StrictToolArgs):
+    memory_id: str = Field(min_length=1, max_length=200, description="Agent memory identifier")
+    expected_revision: int = Field(ge=1, le=1_000_000, description="Memory revision previously read by the Agent")
+
+
+class PreviewStoryContextArgs(StrictToolArgs):
+    scene: str = Field(default="chapter_generation", max_length=80)
+    chapter_id: str | None = Field(default=None, max_length=200)
+    query: str = Field(default="", max_length=500)
+    scope: Literal["pov", "author", "project"] = "pov"
+    max_chars: int = Field(default=12_000, ge=128, le=32_000)
+    tag_filters: list[str] = Field(default_factory=list, max_length=20)
+    source_ids: list[str] = Field(default_factory=list, max_length=100)
+
+    @field_validator("tag_filters", "source_ids")
+    @classmethod
+    def validate_context_ids(cls, value: list[str]) -> list[str]:
+        if any(len(item) > 200 for item in value):
+            raise ValueError("context source identifier exceeds the tool argument limit")
+        return value
+
+
+class StoryIdArgs(StrictToolArgs):
+    id: str = Field(min_length=1, max_length=200)
+
+
+class ChapterSemanticArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200)
+
+
+class StoryReferenceArgs(StrictToolArgs):
+    entity_id: str = Field(min_length=1, max_length=200)
+    limit: int = Field(default=100, ge=1, le=300)
+
+
+class ListAuditsArgs(StrictToolArgs):
+    chapter_id: str | None = Field(default=None, max_length=200)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class ListFindingsArgs(StrictToolArgs):
+    audit_id: str | None = Field(default=None, max_length=200)
+    status: str | None = Field(default=None, max_length=40)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class CommitListArgs(StrictToolArgs):
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class CommitDiffArgs(StrictToolArgs):
+    commit_id: str = Field(min_length=1, max_length=200)
+    target_commit_id: str | None = Field(default=None, max_length=200)
+
+
+class DeliveryPreviewArgs(StrictToolArgs):
+    format: Literal["markdown", "html"] = "markdown"
+
+
+class DeliveryDetailArgs(StrictToolArgs):
+    artifact_id: str = Field(min_length=1, max_length=200)
+
+
+class CardSetDetailArgs(StrictToolArgs):
+    card_set_id: str = Field(min_length=1, max_length=200)
+
+
+class NarrativeRunDetailArgs(StrictToolArgs):
+    run_id: str = Field(min_length=1, max_length=200)
+
+
+class ListSettingCandidatesArgs(StrictToolArgs):
+    run_id: str | None = Field(default=None, max_length=200)
+    status: str | None = Field(default=None, max_length=40)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class StageEntityChangeArgs(StrictToolArgs):
+    action: Literal["create", "update", "delete"]
+    entity_id: str | None = Field(default=None, max_length=200)
+    kind: str | None = Field(default=None, max_length=80)
+    name: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=12_000)
+    aliases: list[str] | None = Field(default=None, max_length=20)
+    status: str | None = Field(default=None, max_length=40)
+    metadata: dict[str, Any] | None = None
+    expected_updated_at: str | None = Field(default=None, max_length=80)
+    commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 20_000:
+                raise ValueError("entity metadata exceeds the aggregate tool argument limit")
+        return value
+
+
+class StageRelationshipChangeArgs(StrictToolArgs):
+    action: Literal["create", "update", "delete"]
+    relationship_id: str | None = Field(default=None, max_length=200)
+    source_entity_id: str | None = Field(default=None, max_length=200)
+    target_entity_id: str | None = Field(default=None, max_length=200)
+    relation_type: str | None = Field(default=None, max_length=120)
+    direction: Literal["directed", "symmetric"] | None = None
+    status: str | None = Field(default=None, max_length=40)
+    valid_from: str | None = Field(default=None, max_length=80)
+    valid_to: str | None = Field(default=None, max_length=80)
+    visibility: str | None = Field(default=None, max_length=40)
+    source: str | None = Field(default=None, max_length=40)
+    confidence: str | None = Field(default=None, max_length=40)
+    revision_id: str | None = Field(default=None, max_length=200)
+    evidence: list[dict[str, Any]] | None = Field(default=None, max_length=20)
+    notes: str | None = Field(default=None, max_length=12_000)
+    metadata: dict[str, Any] | None = None
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("evidence", "metadata")
+    @classmethod
+    def validate_relationship_payload(cls, value: Any) -> Any:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 20_000:
+                raise ValueError("relationship payload exceeds the aggregate tool argument limit")
+        return value
+
+
+class StageFactChangeArgs(StrictToolArgs):
+    action: Literal["create", "update", "delete"]
+    fact_id: str | None = Field(default=None, max_length=200)
+    subject_entity_id: str | None = Field(default=None, max_length=200)
+    predicate: str | None = Field(default=None, max_length=200)
+    object_entity_id: str | None = Field(default=None, max_length=200)
+    object_value: str | None = Field(default=None, max_length=12_000)
+    status: str | None = Field(default=None, max_length=40)
+    evidence: list[dict[str, Any]] | None = Field(default=None, max_length=20)
+    valid_from: str | None = Field(default=None, max_length=80)
+    valid_to: str | None = Field(default=None, max_length=80)
+    source: str | None = Field(default=None, max_length=40)
+    confidence: str | None = Field(default=None, max_length=40)
+    revision_id: str | None = Field(default=None, max_length=200)
+    notes: str | None = Field(default=None, max_length=12_000)
+    metadata: dict[str, Any] | None = None
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("evidence", "metadata")
+    @classmethod
+    def validate_fact_payload(cls, value: Any) -> Any:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 20_000:
+                raise ValueError("fact payload exceeds the aggregate tool argument limit")
+        return value
+
+
+class StageThreadChangeArgs(StrictToolArgs):
+    action: Literal["create", "update", "delete"]
+    thread_id: str | None = Field(default=None, max_length=200)
+    title: str | None = Field(default=None, max_length=300)
+    summary: str | None = Field(default=None, max_length=12_000)
+    status: str | None = Field(default=None, max_length=40)
+    entity_ids: list[str] | None = Field(default=None, max_length=50)
+    chapter_ids: list[str] | None = Field(default=None, max_length=50)
+    revision_id: str | None = Field(default=None, max_length=200)
+    metadata: dict[str, Any] | None = None
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("metadata")
+    @classmethod
+    def validate_thread_metadata(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 20_000:
+                raise ValueError("thread metadata exceeds the aggregate tool argument limit")
+        return value
+
+
+class StageChapterChangeArgs(StrictToolArgs):
+    action: Literal["create", "update", "archive"]
+    chapter_id: str | None = Field(default=None, max_length=200)
+    note_path: str | None = Field(default=None, max_length=400)
+    title: str | None = Field(default=None, max_length=300)
+    status: str | None = Field(default=None, max_length=40)
+    pov_entity_id: str | None = Field(default=None, max_length=200)
+    participant_entity_ids: list[str] | None = Field(default=None, max_length=50)
+    contract: dict[str, Any] | None = None
+    content: str | None = Field(default=None, max_length=100_000)
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    expected_updated_at: str | None = Field(default=None, max_length=80)
+    commit_message: str = Field(default="", max_length=240)
+
+    @field_validator("contract")
+    @classmethod
+    def validate_contract(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            _validate_nested_payload(value)
+            if serialized_size(value) > 30_000:
+                raise ValueError("chapter contract exceeds the aggregate tool argument limit")
+        return value
+
+
+class StageSemanticRefactorArgs(StrictToolArgs):
+    chapter_id: str = Field(min_length=1, max_length=200)
+    entity_id: str = Field(min_length=1, max_length=200)
+    replacement: str = Field(min_length=1, max_length=300)
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    expected_input_fingerprint: str | None = Field(default=None, min_length=64, max_length=64)
+    commit_message: str = Field(default="", max_length=240)
+
+
+class CreateCardSetArgs(StrictToolArgs):
+    chapter_id: str = Field(min_length=1, max_length=200)
+    expected_revision_id: str | None = Field(default=None, max_length=200)
+    count: int = Field(default=3, ge=1, le=5)
+    seed: int | None = None
+    query: str = Field(default="", max_length=500)
+    max_chars: int = Field(default=12_000, ge=128, le=32_000)
+
+
+class UpdateStoryCardArgs(StrictToolArgs):
+    card_set_id: str = Field(min_length=1, max_length=200)
+    card_id: str = Field(min_length=1, max_length=200)
+    locked: bool | None = None
+    author_notes: str | None = Field(default=None, max_length=4_000)
+
+
+class ReplaceStoryCardArgs(StrictToolArgs):
+    card_set_id: str = Field(min_length=1, max_length=200)
+    card_id: str = Field(min_length=1, max_length=200)
+    seed: int | None = None
+
+
+class SelectStoryCardArgs(StrictToolArgs):
+    card_set_id: str = Field(min_length=1, max_length=200)
+    card_id: str = Field(min_length=1, max_length=200)
+
+
+class DiscardCardSetArgs(StrictToolArgs):
+    card_set_id: str = Field(min_length=1, max_length=200)
+
+
+class CreateNarrativeRunArgs(StrictToolArgs):
+    chapter_id: str = Field(min_length=1, max_length=200)
+    kind: Literal["direction", "outline", "draft", "review"]
+    card_set_id: str | None = Field(default=None, max_length=200)
+    selected_card_id: str | None = Field(default=None, max_length=200)
+    author_instruction: str = Field(default="", max_length=8_000)
+    query: str = Field(default="", max_length=500)
+    max_chars: int = Field(default=12_000, ge=128, le=32_000)
+    max_tokens: int | None = Field(default=None, ge=256, le=16_000)
+
+
+class RunNarrativeArgs(StrictToolArgs):
+    run_id: str = Field(min_length=1, max_length=200, description="Queued narrative run id")
+
+
+class CreateSettingRunArgs(StrictToolArgs):
+    scene: str = Field(default="relationship_analysis", max_length=80)
+    scope: Literal["project", "author"] = "project"
+    author_instruction: str = Field(default="", max_length=8_000)
+    query: str = Field(default="", max_length=500)
+    max_chars: int = Field(default=12_000, ge=128, le=32_000)
+    max_tokens: int | None = Field(default=None, ge=256, le=16_000)
+
+
+class StageDraftCandidateArgs(StrictToolArgs):
+    run_id: str = Field(min_length=1, max_length=200)
+    title: str = Field(default="", max_length=300)
+    content: str | None = Field(default=None, max_length=100_000)
+    risks: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+    @field_validator("risks")
+    @classmethod
+    def validate_risks(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        _validate_nested_payload(value)
+        if serialized_size(value) > 20_000:
+            raise ValueError("draft risks exceed the aggregate tool argument limit")
+        return value
+
+
+class StageSettingCandidatesArgs(StrictToolArgs):
+    run_id: str = Field(min_length=1, max_length=200)
+
+
+class CreateAuditArgs(StrictToolArgs):
+    chapter_id: str = Field(min_length=1, max_length=200)
+    chapter_revision_id: str | None = Field(default=None, max_length=200)
+    run_rules: bool = True
+
+
+class CreateDeliveryArgs(StrictToolArgs):
+    format: Literal["markdown", "html"] = "markdown"
+    title: str | None = Field(default=None, max_length=300)
+    source_story_commit_id: str | None = Field(default=None, max_length=200)
+
+
+def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[str, Any]:
+    """Build a concrete, server-owned preview for approved domain actions."""
+
+    data = args.model_dump(exclude_none=True)
+    action = str(data.get("action") or "").strip().lower()
+
+    resource_getter: tuple[str, Callable[[str], Mapping[str, Any] | None]] | None = None
+    if isinstance(args, StageEntityChangeArgs):
+        resource_getter = ("entity", ctx.store.get_entity)
+        reserved = {"action", "entity_id", "expected_updated_at", "commit_message"}
+    elif isinstance(args, StageRelationshipChangeArgs):
+        resource_getter = ("relationship", ctx.store.get_relationship)
+        reserved = {"action", "relationship_id", "expected_revision_id", "commit_message"}
+    elif isinstance(args, StageFactChangeArgs):
+        resource_getter = ("fact", ctx.store.get_fact)
+        reserved = {"action", "fact_id", "expected_revision_id", "commit_message"}
+    elif isinstance(args, StageThreadChangeArgs):
+        resource_getter = ("thread", ctx.store.get_thread)
+        reserved = {"action", "thread_id", "expected_revision_id", "commit_message"}
+    elif isinstance(args, StageChapterChangeArgs):
+        resource_getter = ("chapter", ctx.store.get_chapter)
+        reserved = {"action", "chapter_id", "expected_revision_id", "expected_updated_at", "commit_message"}
+    else:
+        reserved = set()
+
+    if resource_getter is not None:
+        resource_name, getter = resource_getter
+        resource_id = next(
+            (
+                data.get(key)
+                for key in (
+                    "entity_id",
+                    "relationship_id",
+                    "fact_id",
+                    "thread_id",
+                    "chapter_id",
+                )
+                if data.get(key)
+            ),
+            None,
         )
-
-    @agent.tool
-    def get_story_relationships(
-        ctx: RunContext[AgentToolRegistry],
-        entity_id: str | None = None,
-        source_entity_id: str | None = None,
-        target_entity_id: str | None = None,
-        relation_type: str | None = None,
-        status: str | None = None,
-        limit: int = 100,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "get_story_relationships",
-            {
-                "entity_id": entity_id,
-                "source_entity_id": source_entity_id,
-                "target_entity_id": target_entity_id,
-                "relation_type": relation_type,
-                "status": status,
-                "limit": limit,
-            },
-        )
-
-    @agent.tool
-    def get_story_facts(
-        ctx: RunContext[AgentToolRegistry],
-        entity_id: str | None = None,
-        predicate: str | None = None,
-        status: str | None = None,
-        limit: int = 100,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "get_story_facts",
-            {"entity_id": entity_id, "predicate": predicate, "status": status, "limit": limit},
-        )
-
-    @agent.tool
-    def get_story_threads(
-        ctx: RunContext[AgentToolRegistry],
-        status: str | None = None,
-        query: str | None = None,
-        limit: int = 100,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "get_story_threads", {"status": status, "query": query, "limit": limit}
-        )
-
-    @agent.tool
-    def get_graph_context(
-        ctx: RunContext[AgentToolRegistry],
-        view: str = "unified",
-        node_types: list[str] | None = None,
-        edge_types: list[str] | None = None,
-        tag: str | None = None,
-        root: str | None = None,
-        depth: int = 1,
-        query: str = "",
-        limit: int = 200,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "get_graph_context",
-            {
-                "view": view,
-                "node_types": node_types or [],
-                "edge_types": edge_types or [],
-                "tag": tag,
-                "root": root,
-                "depth": depth,
-                "query": query,
-                "limit": limit,
-            },
-        )
-
-    @agent.tool
-    def get_chapter_contract(
-        ctx: RunContext[AgentToolRegistry], chapter_id: str | None = None, note_path: str | None = None
-    ) -> dict[str, Any]:
-        return registry(ctx).execute("get_chapter_contract", {"chapter_id": chapter_id, "note_path": note_path})
-
-    @agent.tool
-    def get_setting_documents(ctx: RunContext[AgentToolRegistry], paths: list[str] | None = None) -> dict[str, Any]:
-        return registry(ctx).execute("get_setting_documents", {"paths": paths or []})
-
-    @agent.tool
-    def get_task_status(ctx: RunContext[AgentToolRegistry], task_id: str) -> dict[str, Any]:
-        return registry(ctx).execute("get_task_status", {"task_id": task_id})
-
-    @agent.tool(sequential=True)
-    def plan_workflow(ctx: RunContext[AgentToolRegistry], chapter_id: str | None = None) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "plan_workflow",
-            {"chapter_id": chapter_id},
-            tool_call_id=ctx.tool_call_id,
-            tool_call_approved=ctx.tool_call_approved,
-        )
-
-    @agent.tool(sequential=True)
-    def generate_setting_candidates(
-        ctx: RunContext[AgentToolRegistry],
-        query: str = "",
-        instruction: str = "",
-        max_tokens: int | None = None,
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "generate_setting_candidates",
-            {"query": query, "instruction": instruction, "max_tokens": max_tokens},
-            tool_call_id=ctx.tool_call_id,
-            tool_call_approved=ctx.tool_call_approved,
-        )
-
-    @agent.tool(sequential=True)
-    def draw_cards(
-        ctx: RunContext[AgentToolRegistry],
-        chapter_id: str | None = None,
-        count: int = 3,
-        instruction: str = "",
-    ) -> dict[str, Any]:
-        return registry(ctx).execute(
-            "draw_cards",
-            {"chapter_id": chapter_id, "count": count, "instruction": instruction},
-            tool_call_id=ctx.tool_call_id,
-            tool_call_approved=ctx.tool_call_approved,
-        )
-
-    def _register_generation_tool(agent_tool_name: str, function_name: str) -> None:
-        def generation_tool(
-            ctx: RunContext[AgentToolRegistry],
-            chapter_id: str | None = None,
-            card_set_id: str | None = None,
-            selected_card_id: str | None = None,
-            instruction: str = "",
-            max_tokens: int | None = None,
-        ) -> dict[str, Any]:
-            return registry(ctx).execute(
-                agent_tool_name,
-                {
-                    "chapter_id": chapter_id,
-                    "card_set_id": card_set_id,
-                    "selected_card_id": selected_card_id,
-                    "instruction": instruction,
-                    "max_tokens": max_tokens,
-                },
-                tool_call_id=ctx.tool_call_id,
-                tool_call_approved=ctx.tool_call_approved,
+        current_resource = getter(str(resource_id)) if resource_id else None
+        current = dict(current_resource) if current_resource else {}
+        changes = {key: value for key, value in data.items() if key not in reserved}
+        normalized_after: Mapping[str, Any] | None = None
+        if action != "delete":
+            if isinstance(args, StageRelationshipChangeArgs):
+                normalized_after = _relationship_values(current or None, args)
+                if normalized_after.get("relation_type"):
+                    normalized_after = {
+                        **normalized_after,
+                        "relation_type": canonical_relation_type(normalized_after["relation_type"]),
+                    }
+            elif isinstance(args, StageFactChangeArgs):
+                normalized_after = _fact_values(current or None, args)
+            elif isinstance(args, StageThreadChangeArgs):
+                normalized_after = _thread_change_values(current or None, args)
+            elif isinstance(args, StageChapterChangeArgs):
+                normalized_after = _chapter_change_values(ctx, current or None, args)
+        if action == "create":
+            before: Mapping[str, Any] = {}
+            if isinstance(args, StageEntityChangeArgs):
+                after = {
+                    "kind": str(args.kind or "").strip().lower(),
+                    "name": str(args.name or "").strip(),
+                    "summary": str(args.summary or "").strip(),
+                    "aliases": list(args.aliases or []),
+                    "status": args.status or "active",
+                    "metadata": dict(args.metadata or {}),
+                }
+            elif normalized_after is not None:
+                after = normalized_after
+            else:
+                after = changes
+            changed_fields = sorted(after)
+        elif action in {"delete", "archive"}:
+            before = current
+            after = {} if action == "delete" else (normalized_after or changes)
+            changed_fields = sorted(
+                key for key in (set(before) if action == "delete" else set(after))
+                if before.get(key) != after.get(key)
             )
+        else:
+            before = current
+            after = normalized_after if normalized_after is not None else changes
+            comparison = normalized_after if normalized_after is not None else changes
+            changed_fields = sorted(key for key, value in comparison.items() if before.get(key) != value)
+        target = str(resource_id or changes.get("name") or changes.get("title") or resource_name)
+        operation = f"{resource_name}_{action or 'change'}"
+        return {
+            "operation": operation,
+            "summary": f"{resource_name} {action or 'change'}：审批后写入项目正典并记录 Story Commit",
+            "target": target,
+            "risk": "medium",
+            "before": bounded_value(before, 8_000),
+            "after": bounded_value(after, 8_000),
+            "changed_fields": changed_fields,
+            "before_hash": _tool_args_hash(before),
+            "after_hash": _tool_args_hash(after),
+            "request": bounded_value(data, 4_000),
+            "reversible": True,
+            "project_id": ctx.project_id,
+        }
 
-        generation_tool.__name__ = function_name
-        generation_tool.__qualname__ = function_name
-        agent.tool(generation_tool, name=function_name, sequential=True)
+    if isinstance(args, StageSemanticRefactorArgs):
+        chapter = ctx.store.get_chapter(args.chapter_id)
+        content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) if chapter else ""
+        preview = preview_refactor(
+            ctx.store,
+            args.chapter_id,
+            content or "",
+            entity_id=args.entity_id,
+            replacement=args.replacement,
+        )
+        before = {
+            "chapter_id": args.chapter_id,
+            "revision_id": chapter.get("current_revision_id") if chapter else None,
+            "input_fingerprint": preview["input_fingerprint"],
+        }
+        after = {"replacement": args.replacement, "changes": preview["changes"]}
+        return {
+            "operation": "semantic_refactor",
+            "summary": "替换章节中的实体引用；审批后写入新的章节修订并记录 Story Commit",
+            "target": args.chapter_id,
+            "risk": "medium",
+            "before": before,
+            "after": bounded_value(after, 8_000),
+            "changed_fields": ["chapter_content"],
+            "change_count": len(preview["changes"]),
+            "request": bounded_value(data, 4_000),
+            "reversible": True,
+            "project_id": ctx.project_id,
+        }
 
-    _register_generation_tool("generate_direction", "generate_direction")
-    _register_generation_tool("generate_outline", "generate_outline")
-    _register_generation_tool("generate_draft", "generate_draft")
-    _register_generation_tool("review_continuity", "review_continuity")
+    target = next(
+        (
+            data.get(key)
+            for key in (
+                "chapter_id",
+                "entity_id",
+                "relationship_id",
+                "fact_id",
+                "thread_id",
+                "card_set_id",
+                "run_id",
+                "artifact_id",
+            )
+            if data.get(key)
+        ),
+        "story-project",
+    )
+    return {
+        "operation": "storyide_domain_action",
+        "summary": "执行一项经过作者审批的 StoryIDE 项目操作",
+        "target": str(target),
+        "risk": "medium",
+        "request": bounded_value(data, 4_000),
+        "reversible": True,
+        "project_id": ctx.project_id,
+    }
 
 
-__all__ = [
-    "AgentToolRegistry",
-    "AgentToolSpec",
-    "GENERATION_TOOL_NAMES",
-    "TOOL_SPECS",
-    "register_pydantic_tools",
-    "truncate_tool_result",
-]
+def _source_revision(ctx: AgentToolContext, explicit: str | None = None, chapter_id: str | None = None) -> str:
+    value = str(explicit or "").strip()
+    if value:
+        return value
+    context = ctx.context_snapshot
+    value = str(context.get("chapter_revision_id") or context.get("revision_id") or "").strip()
+    if value:
+        return value
+    if chapter_id:
+        chapter = ctx.store.get_chapter(chapter_id)
+        if chapter is not None:
+            return str(chapter.get("current_revision_id") or "agent-context")
+    return "agent-context"
+
+
+def _stage_typed_proposal(
+    ctx: AgentToolContext,
+    *,
+    kind: str,
+    payload: Mapping[str, Any],
+    source_revision: str | None = None,
+    before: Mapping[str, Any] | None = None,
+    after: Mapping[str, Any] | None = None,
+    affected: Mapping[str, Any] | None = None,
+    risks: list[Mapping[str, Any]] | None = None,
+    commit_message: str = "",
+) -> dict[str, Any]:
+    _validate_nested_payload(payload)
+    if serialized_size(payload) > 100_000:
+        raise StoryStateError("payload_too_large: proposal exceeds the aggregate tool argument limit")
+    proposal = ctx.store.create_proposal(
+        kind=kind,
+        payload=dict(payload),
+        source_revision=_source_revision(ctx, source_revision, str((affected or {}).get("chapter_id") or "") or None),
+        before=dict(before or {}),
+        after=dict(after or {}),
+        affected=dict(affected or {}),
+        risks=list(risks or []),
+        commit_message=commit_message,
+        actor="agent",
+        operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or kind}",
+    )
+    return {
+        "project_id": ctx.project_id,
+        "proposal_id": proposal["id"],
+        "kind": proposal["kind"],
+        "status": proposal["status"],
+        "source_revision": proposal["source_revision"],
+        "affected": proposal.get("affected", {}),
+        "message": "已生成候选变更，尚未修改正典。需要写入正典时会在授权边界内记录 Story Commit。",
+    }
+
+
+def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs) -> dict[str, Any]:
+    chapter_id = getattr(args, "chapter_id", None)
+    scene = str(getattr(args, "scene", "chapter_generation") or "chapter_generation")
+    query = str(getattr(args, "query", "") or "")
+    scope = str(getattr(args, "scope", "pov") or "pov")
+    max_chars = int(getattr(args, "max_chars", 12_000) or 12_000)
+    tag_filters = getattr(args, "tag_filters", []) or []
+    source_ids = getattr(args, "source_ids", []) or []
+    bundle = build_context(
+        ctx.notes_root,
+        ctx.store,
+        scene=scene,
+        chapter_id=chapter_id,
+        query=query,
+        tag_filters=tag_filters,
+        source_ids=source_ids,
+        max_chars=max_chars,
+        scope=scope,
+    )
+    return {
+        "fingerprint": bundle["fingerprint"],
+        "manifest": bounded_value(bundle["manifest"], 12_000),
+        "budget": bundle.get("budget", {}),
+        "model_input": bounded_value(bundle["model_input"], max_chars),
+        "scene": bundle["scene"],
+        "scope": bundle["scope"],
+    }
+
+
+def _preview_write_file(ctx: AgentToolContext, args: WriteFileArgs) -> Mapping[str, Any]:
+    path, display = _workspace_path(ctx, args.path)
+    if path == _workspace_root(ctx):
+        raise StoryStateError("a file path is required")
+    _reject_direct_chapter_write(ctx, path)
+    if path.exists() and path.is_dir():
+        raise StoryStateError("cannot write a directory")
+    current = _read_utf8_file(path) if path.exists() else ""
+    before_hash = _sha256_text(current) if path.exists() else None
+    if args.expected_hash is not None and args.expected_hash != before_hash:
+        raise StoryStateError("file changed since it was read (hash mismatch)")
+    content = current + args.content if args.mode == "append" else args.content
+    return {
+        "operation": "write_file",
+        "summary": f"将{args.mode}写入 {display}",
+        "target": display,
+        "risk": "medium",
+        "cwd": ".",
+        "before_hash": before_hash,
+        "after_hash": _sha256_text(content),
+        "diff": _diff_preview(current, content, display),
+        "reversible": False,
+    }
+
+
+def _preview_write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> Mapping[str, Any]:
+    adapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store)
+    chapter = adapter.get(args.chapter_id, include_content=True)
+    if chapter is None:
+        raise StoryStateError("chapter not found")
+    current_revision_id = str(chapter.get("current_revision_id") or "")
+    if args.expected_revision_id != current_revision_id:
+        raise StoryStateError("chapter revision changed since it was read")
+    current = str(chapter.get("content") or "")
+    return {
+        "operation": "write_chapter",
+        "summary": f"将完整内容写入正典章节「{chapter.get('title') or args.chapter_id}」，并记录 Story Commit",
+        "target": str(chapter.get("note_path") or args.chapter_id),
+        "chapter_id": args.chapter_id,
+        "chapter_title": str(chapter.get("title") or ""),
+        "expected_revision_id": current_revision_id,
+        "risk": "medium",
+        "canonical": True,
+        "story_commit": True,
+        "before_hash": _sha256_text(current),
+        "after_hash": _sha256_text(args.content),
+        "diff": _diff_preview(current, args.content, str(chapter.get("note_path") or args.chapter_id)),
+        "reversible": True,
+    }
+
+
+def _preview_apply_patch(ctx: AgentToolContext, args: ApplyPatchArgs) -> Mapping[str, Any]:
+    path, display = _workspace_path(ctx, args.path, must_exist=True, directory=False)
+    _reject_direct_chapter_write(ctx, path)
+    current = _read_utf8_file(path)
+    before_hash = _sha256_text(current)
+    if args.expected_hash is not None and args.expected_hash != before_hash:
+        raise StoryStateError("file changed since it was read (hash mismatch)")
+    occurrences = current.count(args.find)
+    if occurrences == 0:
+        raise StoryStateError("patch target was not found in the current file")
+    if not args.replace_all and occurrences != 1:
+        raise StoryStateError("patch target occurs more than once; set replace_all to disambiguate")
+    content = current.replace(args.find, args.replace, -1 if args.replace_all else 1)
+    return {
+        "operation": "apply_patch",
+        "summary": f"在 {display} 中替换 {occurrences if args.replace_all else 1} 处文本",
+        "target": display,
+        "risk": "medium",
+        "cwd": ".",
+        "before_hash": before_hash,
+        "after_hash": _sha256_text(content),
+        "diff": _diff_preview(current, content, display),
+        "reversible": False,
+    }
+
+
+def _list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
+    catalog = _skill_runtime(ctx).list_skills()
+    query = args.query.strip().casefold()
+    skills = [
+        item
+        for item in catalog["skills"]
+        if not query
+        or query in str(item.get("name") or "").casefold()
+        or query in str(item.get("description") or "").casefold()
+        or any(query in str(tag).casefold() for tag in (item.get("metadata") or {}).get("tags", []) if isinstance(item.get("metadata"), Mapping))
+    ][: args.limit]
+    return {
+        "project_id": ctx.project_id,
+        "skills": skills,
+        "skipped": catalog["skipped"],
+        "count": len(skills),
+        "catalog_fingerprint": catalog["fingerprint"],
+    }
+
+
+def _view_skill(ctx: AgentToolContext, args: ViewSkillArgs) -> dict[str, Any]:
+    result = _skill_runtime(ctx).view_skill(args.name, args.path)
+    result["project_id"] = ctx.project_id
+    content, truncated = _bounded_text(str(result.get("content") or ""), args.max_chars)
+    result["content"] = content
+    result["truncated"] = truncated
+    return result
+
+
+def _preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mapping[str, Any]:
+    try:
+        return _skill_runtime(ctx).preview_manage(
+            action=args.action,
+            name=args.name,
+            content=args.content,
+            relative_path=args.path,
+            file_content=args.file_content,
+            expected_hash=args.expected_hash,
+        )
+    except SkillError:
+        raise
+
+
+def _manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> dict[str, Any]:
+    result = _skill_runtime(ctx).apply_manage(
+        action=args.action,
+        name=args.name,
+        content=args.content,
+        relative_path=args.path,
+        file_content=args.file_content,
+        expected_hash=args.expected_hash,
+    )
+    return {"project_id": ctx.project_id, **result}
+
+
+def _preview_run_bash(ctx: AgentToolContext, args: RunBashArgs) -> Mapping[str, Any]:
+    argv = _reject_high_risk_command(args.command, root=_workspace_root(ctx))
+    _, display = _workspace_path(ctx, args.cwd, must_exist=True, directory=True)
+    return {
+        "operation": "run_bash",
+        "summary": f"在 {display} 执行一个受 allowlist 限制的直接命令",
+        "target": args.command,
+        "argv": argv,
+        "execution": "direct argv; no shell",
+        "risk": "high",
+        "cwd": display,
+        "timeout_seconds": args.timeout_seconds,
+        "environment": "clean project environment",
+        "reversible": False,
+    }
+
+
+def _preview_stage_story_change(ctx: AgentToolContext, args: StageStoryChangeArgs) -> Mapping[str, Any]:
+    del ctx
+    return {
+        "operation": "stage_story_change",
+        "summary": f"生成 {args.kind} 候选提案",
+        "target": args.kind,
+        "risk": "medium",
+        "diff": "该操作只创建候选提案，不直接修改正典。",
+        "reversible": True,
+    }
+
+
+def _preview_run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) -> Mapping[str, Any]:
+    run = _narrative_store(ctx).get_run(args.run_id)
+    job = run.get("job") if isinstance(run, Mapping) else None
+    return {
+        "operation": "run_story_narrative",
+        "summary": "执行已排队的叙事任务并同步持久化状态",
+        "target": args.run_id,
+        "run_status": run.get("status") if isinstance(run, Mapping) else None,
+        "job_id": job.get("id") if isinstance(job, Mapping) else None,
+        "job_status": job.get("status") if isinstance(job, Mapping) else None,
+        "risk": "high",
+        "reversible": False,
+        "side_effect": "调用已配置的模型提供方；结果只进入任务记录，不直接修改正典。",
+        "project_id": ctx.project_id,
+    }
+
+
+async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    # Import lazily to keep the tools module independent from the harness at
+    # import time while still sharing the exact runtime budget algorithm.
+    from .agent_harness import context_budget_details, context_retrieval_token_budget
+    from .context_builder import estimate_context_tokens, truncate_context_tokens
+
+    chapter_id = str(ctx.context_snapshot.get("chapter_id") or "").strip() or None
+    provider_context_window = int(
+        ctx.context_snapshot.get("provider_context_window")
+        or ctx.context_snapshot.get("context_window")
+        or 0
+    ) or None
+    max_output_tokens = int(ctx.context_snapshot.get("max_output_tokens") or 0) or None
+    runtime_budget = context_budget_details(
+        provider_context_window,
+        max_output_tokens=max_output_tokens,
+    )
+    retrieval_token_budget = context_retrieval_token_budget(
+        provider_context_window,
+        max_output_tokens=max_output_tokens,
+    )
+    context_char_budget = max(
+        128,
+        min(50_000, int(ctx.context_snapshot.get("context_char_budget") or 12_000)),
+    )
+    selection = str(ctx.context_snapshot.get("selection") or "").strip()[:4_000]
+    selection_block = ""
+    if selection:
+        selection_block = "[当前选中文本]\n" + selection + "\n\n"
+    selection_tokens = estimate_context_tokens(selection_block)
+    bundle_token_budget = max(
+        128,
+        retrieval_token_budget - min(selection_tokens, max(0, retrieval_token_budget - 128)),
+    )
+    bundle = build_context(
+        ctx.notes_root,
+        ctx.store,
+        scene="chapter_generation",
+        chapter_id=chapter_id,
+        query=str(ctx.context_snapshot.get("query") or ""),
+        max_chars=context_char_budget,
+        max_tokens=bundle_token_budget,
+        scope="author",
+    )
+    model_input = str(bundle["model_input"] or "")
+    model_input = truncate_context_tokens(
+        selection_block + model_input,
+        retrieval_token_budget,
+    )[:context_char_budget]
+    return {
+        "project_id": ctx.project_id,
+        "chapter_id": chapter_id,
+        "fingerprint": bundle["fingerprint"],
+        "sources": bundle["visible_sources"],
+        "model_input": model_input,
+            "budget": {
+                **dict(bundle["budget"] or {}),
+                "context_char_budget": context_char_budget,
+                "context_token_budget": retrieval_token_budget,
+                "bundle_token_budget": bundle_token_budget,
+                "used_tokens": estimate_context_tokens(model_input),
+                "selection_chars": len(selection),
+                "context_window_source": str(ctx.context_snapshot.get("context_window_source") or "unknown"),
+                **runtime_budget,
+            },
+    }
+
+
+async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    """Report the bounded local runtime without exposing provider secrets."""
+
+    root = _workspace_root(ctx)
+    process_virtualenv = sys.prefix != sys.base_prefix
+    workspace_virtualenv = any(
+        (root / candidate).is_file()
+        for candidate in (".venv/bin/python", ".venv/Scripts/python.exe", "venv/bin/python", "venv/Scripts/python.exe")
+    )
+    return {
+        "project_id": ctx.project_id,
+        "workspace_root": ".",
+        "python": {
+            "available": True,
+            "executable_name": Path(sys.executable).name,
+            "virtualenv_active": process_virtualenv,
+            "workspace_virtualenv_available": workspace_virtualenv,
+        },
+        "command_runner": {
+            "available": any(
+                shutil.which(name, path=_safe_process_environment(root)["PATH"])
+                for name in _SAFE_COMMANDS
+            ),
+            "mode": "direct_argv_no_shell",
+            "allowlisted_executables": sorted(_SAFE_COMMANDS),
+        },
+        # Keep the legacy key for older clients, but make the actual contract
+        # explicit: host Bash availability is not used by run_bash anymore.
+        "bash": {"available": False, "mode": "not used; direct argv only"},
+        "git": {"available": bool(shutil.which("git"))},
+        "environment_policy": "fixed PATH and isolated Git config; provider secrets are not passed to commands",
+    }
+
+
+async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dict[str, Any]:
+    target, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
+    candidates = target.rglob("*") if args.recursive else target.iterdir()
+    entries: list[dict[str, Any]] = []
+    truncated = False
+    for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
+        try:
+            resolved, relative = _workspace_path(ctx, str(candidate), must_exist=True)
+            stat = resolved.stat()
+        except (OSError, StoryStateError):
+            # Hidden files and symlinks that resolve outside the project are
+            # intentionally omitted from a directory listing.
+            continue
+        if len(entries) >= args.max_entries:
+            truncated = True
+            break
+        entries.append(
+            {
+                "path": relative,
+                "name": resolved.name,
+                "type": "directory" if resolved.is_dir() else "file",
+                "size": stat.st_size if resolved.is_file() else None,
+            }
+        )
+    return {
+        "project_id": ctx.project_id,
+        "workspace_root": ".",
+        "path": display,
+        "entries": entries,
+        "truncated": truncated,
+    }
+
+
+async def _read_file(ctx: AgentToolContext, args: ReadFileArgs) -> dict[str, Any]:
+    path, display = _workspace_path(ctx, args.path, must_exist=True, directory=False)
+    text = _read_utf8_file(path)
+    lines = text.splitlines()
+    start = args.start_line or 1
+    end = args.end_line or max(1, len(lines))
+    if end < start:
+        raise StoryStateError("end_line must be greater than or equal to start_line")
+    if args.start_line is not None or args.end_line is not None:
+        content = "\n".join(lines[start - 1 : end])
+    else:
+        content = text
+    content, truncated = _bounded_text(content, args.max_chars)
+    return {
+        "project_id": ctx.project_id,
+        "path": display,
+        "content": content,
+        "line_start": start,
+        "line_end": min(end, len(lines)) if lines else 0,
+        "truncated": truncated,
+    }
+
+
+async def _search_files(ctx: AgentToolContext, args: SearchFilesArgs) -> dict[str, Any]:
+    target, display = _workspace_path(ctx, args.path, must_exist=True)
+    query = args.query if args.case_sensitive else args.query.casefold()
+    candidates = [target] if target.is_file() else target.rglob("*")
+    matches: list[dict[str, Any]] = []
+    files_scanned = 0
+    truncated = False
+    for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
+        if not candidate.is_file() or not fnmatch(candidate.name, args.pattern):
+            continue
+        try:
+            resolved, relative = _workspace_path(ctx, str(candidate), must_exist=True, directory=False)
+            if resolved.stat().st_size > 1_000_000:
+                continue
+            text = _read_utf8_file(resolved)
+        except (OSError, StoryStateError):
+            continue
+        files_scanned += 1
+        for line_number, line in enumerate(text.splitlines(), start=1):
+            haystack = line if args.case_sensitive else line.casefold()
+            if query not in haystack:
+                continue
+            if len(matches) >= args.max_results:
+                truncated = True
+                break
+            excerpt, _ = _bounded_text(line.strip(), 500)
+            matches.append({"path": relative, "line": line_number, "excerpt": excerpt})
+        if truncated:
+            break
+    return {
+        "project_id": ctx.project_id,
+        "path": display,
+        "query": args.query,
+        "files_scanned": files_scanned,
+        "matches": matches,
+        "truncated": truncated,
+    }
+
+
+async def _write_file(ctx: AgentToolContext, args: WriteFileArgs) -> dict[str, Any]:
+    path, display = _workspace_path(ctx, args.path)
+    if path == _workspace_root(ctx):
+        raise StoryStateError("a file path is required")
+    _reject_direct_chapter_write(ctx, path)
+    if path.exists() and path.is_dir():
+        raise StoryStateError("cannot write a directory")
+    parent, _ = _workspace_path(ctx, str(path.parent))
+    if parent.exists() and not parent.is_dir():
+        raise StoryStateError("file parent is not a directory")
+    parent.mkdir(parents=True, exist_ok=True)
+    current = _read_utf8_file(path) if path.exists() else ""
+    before_hash = _sha256_text(current) if path.exists() else None
+    if path.exists() and args.expected_hash is None:
+        raise StoryStateError("an expected file hash is required for approved writes")
+    if args.expected_hash is not None and args.expected_hash != before_hash:
+        raise StoryStateError("file changed since it was read (hash mismatch)")
+    content = current + args.content if args.mode == "append" else args.content
+    _write_text_atomically(path, content)
+    return {
+        "project_id": ctx.project_id,
+        "path": display,
+        "mode": args.mode,
+        "bytes_written": len(args.content.encode("utf-8")),
+        "before_hash": before_hash,
+        "after_hash": _sha256_text(content),
+        "message": "文件已按作者批准的工具调用写入工作区。",
+    }
+
+
+async def _write_chapter(ctx: AgentToolContext, args: WriteChapterArgs) -> dict[str, Any]:
+    adapter = ChapterDocumentAdapter(ctx.notes_root, ctx.store)
+    chapter = adapter.get(args.chapter_id, include_content=False)
+    if chapter is None:
+        raise StoryStateError("chapter not found")
+    old_content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or ""))
+    try:
+        with ctx.store.transaction():
+            updated = adapter.update(
+                args.chapter_id,
+                expected_revision_id=args.expected_revision_id,
+                content=args.content,
+                content_supplied=True,
+                author="author via Agent",
+            )
+            if updated is None:
+                raise StoryStateError("chapter not found")
+            message = str(args.author_message or f"Agent 写入 {updated.get('title') or '章节'}").strip()
+            if ctx.operation_id:
+                message = f"{message} [agent-operation:{ctx.operation_id}]"
+            commit = ctx.store.create_commit(
+                message=message,
+                author="author via Agent",
+            )
+    except BaseException:
+        adapter._restore_content(adapter._full_path(str(chapter.get("note_path") or "")), old_content)
+        raise
+    return {
+        "project_id": ctx.project_id,
+        "status": "committed",
+        "chapter": _bounded(updated, 32_000),
+        "commit": _bounded(commit, 24_000),
+        "operation_id": ctx.operation_id,
+        "before_hash": _sha256_text(str(chapter.get("content") or "")),
+        "after_hash": _sha256_text(args.content),
+        "message": "作者已确认，章节正文已写入正典并记录 Story Commit。",
+    }
+
+
+async def _apply_patch(ctx: AgentToolContext, args: ApplyPatchArgs) -> dict[str, Any]:
+    path, display = _workspace_path(ctx, args.path, must_exist=True, directory=False)
+    _reject_direct_chapter_write(ctx, path)
+    current = _read_utf8_file(path)
+    before_hash = _sha256_text(current)
+    if args.expected_hash is None:
+        raise StoryStateError("an expected file hash is required for approved patches")
+    if args.expected_hash is not None and args.expected_hash != before_hash:
+        raise StoryStateError("file changed since it was read (hash mismatch)")
+    occurrences = current.count(args.find)
+    if occurrences == 0:
+        raise StoryStateError("patch target was not found in the current file")
+    if not args.replace_all and occurrences != 1:
+        raise StoryStateError("patch target occurs more than once; set replace_all to disambiguate")
+    content = current.replace(args.find, args.replace, -1 if args.replace_all else 1)
+    _write_text_atomically(path, content)
+    return {
+        "project_id": ctx.project_id,
+        "path": display,
+        "replacements": occurrences if args.replace_all else 1,
+        "before_hash": before_hash,
+        "after_hash": _sha256_text(content),
+        "preview": _bounded_text(content, 2_000)[0],
+        "message": "补丁已按作者批准的工具调用原子写入工作区。",
+    }
+
+
+async def _run_bash(ctx: AgentToolContext, args: RunBashArgs) -> dict[str, Any]:
+    root = _workspace_root(ctx)
+    argv = _reject_high_risk_command(args.command, root=root)
+    cwd, display = _workspace_path(ctx, args.cwd, must_exist=True, directory=True)
+    executable = _resolve_safe_executable(argv[0], root)
+    process_argv = [executable, *argv[1:]]
+    if argv[0].casefold() == "git":
+        subcommand = next((token.casefold() for token in argv[1:] if not token.startswith("-")), "")
+        process_argv = [
+            executable,
+            "--no-pager",
+            "-c",
+            "core.pager=cat",
+            "-c",
+            "diff.external=",
+            *argv[1:],
+        ]
+        if subcommand == "diff":
+            process_argv = [
+                executable,
+                "--no-pager",
+                "-c",
+                "core.pager=cat",
+                "-c",
+                "diff.external=",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                *argv[2:],
+            ]
+    result = await _execute_process(
+        process_argv,
+        cwd=cwd,
+        timeout_seconds=args.timeout_seconds,
+        max_output_chars=args.max_output_chars,
+        env=_safe_process_environment(root),
+        is_cancelled=ctx.is_cancelled,
+    )
+    return {
+        "project_id": ctx.project_id,
+        "cwd": display,
+        "command": args.command,
+        "argv": argv,
+        "execution": "direct argv; no shell",
+        **result,
+    }
+
+
+async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, Any]:
+    root = _workspace_root(ctx)
+    _, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
+    git = shutil.which("git")
+    if not git:
+        return _git_unavailable(ctx, display_path=display, stderr="git is not available on this host")
+    probe = await _execute_process(
+        [git, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+        cwd=root,
+        timeout_seconds=5,
+        max_output_chars=1_000,
+        env=_safe_process_environment(root),
+    )
+    if probe["exit_code"] != 0:
+        return _git_unavailable(ctx, display_path=display, stderr=probe["stderr"], stdout=probe["stdout"])
+    command = [git, "-C", str(root), "status", "--short", "--branch"]
+    if display != ".":
+        command.extend(["--", display])
+    result = await _execute_process(
+        command,
+        cwd=root,
+        timeout_seconds=10,
+        max_output_chars=args.max_output_chars,
+        env=_safe_process_environment(root),
+    )
+    return {"project_id": ctx.project_id, "workspace_root": ".", "path": display, "available": True, **result}
+
+
+async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
+    root = _workspace_root(ctx)
+    _, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
+    git = shutil.which("git")
+    if not git:
+        return _git_unavailable(ctx, display_path=display, stderr="git is not available on this host")
+    probe = await _execute_process(
+        [git, "-C", str(root), "rev-parse", "--is-inside-work-tree"],
+        cwd=root,
+        timeout_seconds=5,
+        max_output_chars=1_000,
+        env=_safe_process_environment(root),
+    )
+    if probe["exit_code"] != 0:
+        return _git_unavailable(ctx, display_path=display, stderr=probe["stderr"], stdout=probe["stdout"])
+    command = [git, "-C", str(root), "diff", "--no-ext-diff"]
+    if args.cached:
+        command.append("--cached")
+    if display != ".":
+        command.extend(["--", display])
+    result = await _execute_process(
+        command,
+        cwd=root,
+        timeout_seconds=10,
+        max_output_chars=args.max_output_chars,
+        env=_safe_process_environment(root),
+    )
+    return {
+        "project_id": ctx.project_id,
+        "workspace_root": ".",
+        "path": display,
+        "cached": args.cached,
+        "available": True,
+        **result,
+    }
+
+
+async def _search_story(ctx: AgentToolContext, args: SearchStoryArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "query": args.query,
+        "results": ctx.store.search_story(args.query, limit=args.limit),
+    }
+
+
+async def _get_story_project(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "project": ctx.store.get_project(create_if_missing=False),
+    }
+
+
+async def _get_story_rules(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    return read_story_rule_documents(ctx.notes_root, ctx.project_id)
+
+
+async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextArgs) -> dict[str, Any]:
+    result = retrieve_story_context(
+        ctx.notes_root,
+        ctx.store,
+        args.query,
+        limit=args.limit,
+        include_story_data=args.include_story_data,
+    )
+    return _bounded(result, 28_000)
+
+
+async def _search_agent_memory(ctx: AgentToolContext, args: SearchAgentMemoryArgs) -> dict[str, Any]:
+    """Search the current project's Agent memory without crossing projects."""
+
+    memory = AgentMemoryStore(ctx.store)
+    short_term = memory.read_short_term()
+    long_term = memory.search(args.query, limit=args.limit)
+    return _bounded(
+        {
+            "project_id": ctx.project_id,
+            "agent_id": memory.agent_id,
+            "query": args.query,
+            "short_term": {
+                "content": str(short_term.get("content") or "")[:12_000],
+                "content_fingerprint": short_term.get("content_fingerprint"),
+                "memory_revision": short_term.get("memory_revision"),
+                "status": short_term.get("status"),
+            },
+            "long_term": long_term,
+            "retrieval": {
+                "channels": ["working-memory", "lexical", "dense", "recency"],
+                "scope": "project_agent",
+            },
+        },
+        24_000,
+    )
+
+
+async def _get_agent_memory(ctx: AgentToolContext, args: GetAgentMemoryArgs) -> dict[str, Any]:
+    memory = AgentMemoryStore(ctx.store)
+    item = memory.get_long_term(args.memory_id)
+    if item is None:
+        raise StoryStateError("Agent memory not found")
+    return {"project_id": ctx.project_id, "agent_id": memory.agent_id, "memory": item}
+
+
+def _preview_propose_agent_memory(
+    ctx: AgentToolContext,
+    args: ProposeAgentMemoryArgs,
+) -> Mapping[str, Any]:
+    del ctx
+    return {
+        "operation": "propose_agent_memory",
+        "summary": f"保存一条待作者确认的 Agent 长期记忆（{args.kind}）",
+        "target": "Agent 长期记忆",
+        "kind": args.kind,
+        "content_preview": str(args.content or "")[:800],
+        "canonical": False,
+        "risk": "medium",
+        "reversible": True,
+        "requires_author_confirmation": True,
+    }
+
+
+async def _propose_agent_memory(
+    ctx: AgentToolContext,
+    args: ProposeAgentMemoryArgs,
+) -> dict[str, Any]:
+    memory = AgentMemoryStore(ctx.store)
+    item = memory.propose_long_term(
+        kind=args.kind,
+        content=args.content,
+        title=args.title,
+        summary=args.summary,
+        confidence=args.confidence,
+        source_session_id=ctx.session_id,
+        source_turn_id=ctx.turn_id,
+        source_refs=[
+            {
+                "type": "agent_turn",
+                "session_id": ctx.session_id,
+                "turn_id": ctx.turn_id,
+            }
+        ],
+        idempotency_key=_agent_idempotency_key(ctx, "propose_agent_memory"),
+    )
+    return {
+        "project_id": ctx.project_id,
+        "agent_id": memory.agent_id,
+        "memory": item,
+        "status": "candidate",
+        "message": "已保存为 Agent 候选记忆，等待作者确认后才会进入长期记忆。",
+    }
+
+
+def _preview_forget_agent_memory(
+    ctx: AgentToolContext,
+    args: ForgetAgentMemoryArgs,
+) -> Mapping[str, Any]:
+    memory = AgentMemoryStore(ctx.store)
+    item = memory.get_long_term(args.memory_id)
+    if item is None:
+        raise StoryStateError("Agent memory not found")
+    if int(item.get("revision") or 0) != int(args.expected_revision):
+        raise AgentMemoryConflict("Agent memory revision conflict")
+    return {
+        "operation": "forget_agent_memory",
+        "summary": "删除一条作者确认过的 Agent 长期记忆",
+        "target": str(item.get("title") or item.get("kind") or args.memory_id),
+        "memory_id": args.memory_id,
+        "expected_revision": args.expected_revision,
+        "before": str(item.get("content") or "")[:800],
+        "canonical": False,
+        "risk": "medium",
+        "reversible": False,
+        "requires_author_confirmation": True,
+    }
+
+
+async def _forget_agent_memory(
+    ctx: AgentToolContext,
+    args: ForgetAgentMemoryArgs,
+) -> dict[str, Any]:
+    memory = AgentMemoryStore(ctx.store)
+    item = memory.delete_long_term(args.memory_id, expected_revision=args.expected_revision)
+    return {
+        "project_id": ctx.project_id,
+        "agent_id": memory.agent_id,
+        "memory": item,
+        "status": "deleted",
+    }
+
+
+async def _preview_story_context(ctx: AgentToolContext, args: PreviewStoryContextArgs) -> dict[str, Any]:
+    return _bounded(_context_bundle(ctx, args), 32_000)
+
+
+async def _get_story_entity(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
+    entity = ctx.store.get_entity(args.id)
+    if entity is None:
+        raise StoryStateError("entity not found")
+    return {"project_id": ctx.project_id, "entity": entity}
+
+
+async def _get_story_relationship(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
+    relationship = ctx.store.get_relationship(args.id)
+    if relationship is None:
+        raise StoryStateError("relationship not found")
+    return {"project_id": ctx.project_id, "relationship": relationship}
+
+
+async def _get_story_fact(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
+    fact = ctx.store.get_fact(args.id)
+    if fact is None:
+        raise StoryStateError("fact not found")
+    return {"project_id": ctx.project_id, "fact": fact}
+
+
+async def _get_story_thread(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
+    thread = ctx.store.get_thread(args.id)
+    if thread is None:
+        raise StoryStateError("thread not found")
+    return {"project_id": ctx.project_id, "thread": thread}
+
+
+async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanticArgs) -> dict[str, Any]:
+    chapter_id = args.chapter_id or str(ctx.context_snapshot.get("chapter_id") or "").strip()
+    if not chapter_id:
+        raise SemanticError("chapter_id is required")
+    chapter = ctx.store.get_chapter(chapter_id)
+    if chapter is None:
+        raise SemanticError("chapter not found")
+    result = analyze_story_document(
+        ctx.store,
+        chapter_id,
+        document_revision=str(chapter.get("current_revision_id") or ""),
+        notes_root=ctx.notes_root,
+    )
+    return _bounded(result, 28_000)
+
+
+async def _find_story_semantic_references(ctx: AgentToolContext, args: StoryReferenceArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "entity_id": args.entity_id,
+        "references": _bounded(
+            find_story_references(ctx.store, args.entity_id, limit=args.limit, notes_root=ctx.notes_root),
+            20_000,
+        ),
+    }
+
+
+async def _list_story_audits(ctx: AgentToolContext, args: ListAuditsArgs) -> dict[str, Any]:
+    service = ReviewService(ctx.store, notes_root=ctx.notes_root)
+    return {"project_id": ctx.project_id, "audits": _bounded(service.list_audits(chapter_id=args.chapter_id, limit=args.limit), 20_000)}
+
+
+async def _list_story_findings(ctx: AgentToolContext, args: ListFindingsArgs) -> dict[str, Any]:
+    service = ReviewService(ctx.store, notes_root=ctx.notes_root)
+    findings = service.list_findings(audit_id=args.audit_id, status=args.status)
+    return {"project_id": ctx.project_id, "findings": _bounded(findings[: args.limit], 20_000)}
+
+
+async def _list_story_commits(ctx: AgentToolContext, args: CommitListArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, "commits": _bounded(ctx.store.list_commits(limit=args.limit), 20_000)}
+
+
+async def _diff_story_commit(ctx: AgentToolContext, args: CommitDiffArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, "diff": _bounded(ctx.store.diff_commit(args.commit_id, target_commit_id=args.target_commit_id), 24_000)}
+
+
+async def _get_story_card_set(ctx: AgentToolContext, args: CardSetDetailArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, **_bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_card_set(args.card_set_id), 24_000)}
+
+
+async def _get_story_narrative_run(ctx: AgentToolContext, args: NarrativeRunDetailArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, "run": _bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_run(args.run_id), 24_000)}
+
+
+async def _list_story_setting_candidates(ctx: AgentToolContext, args: ListSettingCandidatesArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    candidates = narrative.list_setting_candidates(run_id=args.run_id, status=args.status, limit=args.limit)
+    return {"project_id": ctx.project_id, "candidates": _bounded(candidates, 24_000)}
+
+
+async def _get_story_delivery(ctx: AgentToolContext, args: DeliveryDetailArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, "delivery": _bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_delivery(args.artifact_id), 20_000)}
+
+
+async def _preview_story_delivery(ctx: AgentToolContext, args: DeliveryPreviewArgs) -> dict[str, Any]:
+    return {"project_id": ctx.project_id, **_bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).preview_delivery(format=args.format), 28_000)}
+
+
+async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "chapters": ctx.store.list_chapters(status=args.status)[: args.limit],
+    }
+
+
+async def _list_story_entities(ctx: AgentToolContext, args: ListEntitiesArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "entities": ctx.store.list_entities(
+            kind=args.kind,
+            query=args.query,
+            status=args.status,
+            limit=args.limit,
+        ),
+    }
+
+
+async def _list_story_relationships(
+    ctx: AgentToolContext, args: ListRelationshipsArgs
+) -> dict[str, Any]:
+    relationships = ctx.store.list_relationships(
+        entity_id=args.entity_id,
+        source_entity_id=args.source_entity_id,
+        target_entity_id=args.target_entity_id,
+        relation_type=args.relation_type,
+        status=args.status,
+    )
+    return {"project_id": ctx.project_id, "relationships": relationships[: args.limit]}
+
+
+async def _list_story_relation_types(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    """Return the canonical graph relation IDs before a model stages a link."""
+
+    relation_types = []
+    for relation_id, definition in RELATION_TYPES.items():
+        relation_types.append(
+            {
+                "id": relation_id,
+                **dict(definition),
+                "aliases": list(RELATION_TYPE_ALIASES_BY_ID.get(relation_id, ())),
+            }
+        )
+    return {"project_id": ctx.project_id, "relation_types": relation_types}
+
+
+async def _list_story_facts(ctx: AgentToolContext, args: ListFactsArgs) -> dict[str, Any]:
+    facts = ctx.store.list_facts(
+        entity_id=args.entity_id,
+        predicate=args.predicate,
+        status=args.status,
+    )
+    return {"project_id": ctx.project_id, "facts": facts[: args.limit]}
+
+
+async def _list_story_threads(ctx: AgentToolContext, args: ListThreadsArgs) -> dict[str, Any]:
+    threads = ctx.store.list_threads(status=args.status)
+    needle = args.query.strip().casefold()
+    if needle:
+        threads = [
+            thread
+            for thread in threads
+            if needle in f"{thread['title']} {thread['summary']}".casefold()
+        ]
+    return {"project_id": ctx.project_id, "threads": threads[: args.limit]}
+
+
+async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    graph = ctx.store.story_graph()
+    return {
+        "project_id": ctx.project_id,
+        "nodes": graph["nodes"][:200],
+        "edges": graph["edges"][:400],
+    }
+
+
+async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "diagnostics": ctx.store.list_diagnostics()[:200],
+    }
+
+
+async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "proposals": ctx.store.list_proposals(status="pending")[: args.limit],
+    }
+
+
+def _narrative_store(ctx: AgentToolContext) -> Any:
+    """Bind narrative read adapters to the same project-scoped Story store."""
+
+    from .story_narrative import NarrativeStore
+
+    return NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+
+
+async def _list_story_card_sets(ctx: AgentToolContext, args: ListCardSetsArgs) -> dict[str, Any]:
+    card_sets = _narrative_store(ctx).list_card_sets(
+        chapter_id=args.chapter_id,
+        limit=args.limit,
+    )
+
+    def compact_card_set(value: Mapping[str, Any]) -> dict[str, Any]:
+        raw_set = value.get("card_set") if isinstance(value.get("card_set"), Mapping) else {}
+        raw_cards = value.get("cards") if isinstance(value.get("cards"), list) else []
+        card_set = {
+            key: raw_set.get(key)
+            for key in (
+                "id",
+                "chapter_id",
+                "chapter_revision_id",
+                "status",
+                "selected_card_id",
+                "count",
+            )
+            if key in raw_set
+        }
+        cards = [
+            {
+                key: card.get(key)
+                for key in ("id", "position", "type", "title", "premise", "status", "locked")
+                if key in card
+            }
+            for card in raw_cards
+            if isinstance(card, Mapping)
+        ]
+        return {"card_set": card_set, "cards": cards}
+
+    return {
+        "project_id": ctx.project_id,
+        "selection_contract": {
+            "required_for": [],
+            "optional_for": ["direction", "outline", "draft"],
+            "flow": [
+                "Legacy card sets may be inspected when the author explicitly asks for their history.",
+                "The default direction flow is Agent-generated ask_story_direction with a chapter-specific question.",
+                "A narrative run may continue with author_instruction and no selected card.",
+                "Never treat a legacy static card set as a prerequisite for writing.",
+            ],
+        },
+        "card_sets": [compact_card_set(card_set) for card_set in card_sets],
+    }
+
+
+async def _list_story_narrative_runs(
+    ctx: AgentToolContext, args: ListNarrativeRunsArgs
+) -> dict[str, Any]:
+    # Fetch the bounded store maximum before applying the optional kind filter;
+    # otherwise an early run of another kind could hide matching results.
+    runs = _narrative_store(ctx).list_runs(chapter_id=args.chapter_id, limit=200)
+    if args.kind:
+        runs = [run for run in runs if run.get("kind") == args.kind]
+    return {"project_id": ctx.project_id, "runs": runs[: args.limit]}
+
+
+async def _list_story_draft_candidates(
+    ctx: AgentToolContext, args: ListDraftCandidatesArgs
+) -> dict[str, Any]:
+    candidates = _narrative_store(ctx).list_candidates(
+        chapter_id=args.chapter_id,
+        status=args.status,
+    )
+    return {"project_id": ctx.project_id, "candidates": candidates[: args.limit]}
+
+
+async def _list_story_deliveries(ctx: AgentToolContext, args: ListDeliveriesArgs) -> dict[str, Any]:
+    return {
+        "project_id": ctx.project_id,
+        "deliveries": _narrative_store(ctx).list_deliveries(limit=args.limit),
+    }
+
+
+async def _read_chapter(ctx: AgentToolContext, args: ReadChapterArgs) -> dict[str, Any]:
+    chapter_id = args.chapter_id or str(ctx.context_snapshot.get("chapter_id") or "").strip()
+    if not chapter_id:
+        return {"project_id": ctx.project_id, "chapter": None, "content": ""}
+    chapter = ctx.store.get_chapter(chapter_id)
+    if chapter is None:
+        raise StoryStateError("chapter not found")
+    content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) or ""
+    return {
+        "project_id": ctx.project_id,
+        "chapter": chapter,
+        "content": content,
+    }
+
+
+async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArgs) -> dict[str, Any]:
+    action = args.action
+    current = ctx.store.get_entity(args.entity_id) if args.entity_id else None
+    if action == "create":
+        if not args.kind or not args.name:
+            raise StoryStateError("entity create requires kind and name")
+        kind = args.kind.strip().lower()
+        if kind not in ENTITY_KINDS:
+            raise StoryStateError(f"unsupported entity kind: {kind}")
+        status = args.status or "active"
+        if status not in {"active", "archived", "stale"}:
+            raise StoryStateError(f"unsupported entity status: {status}")
+        entity = {
+            "kind": kind,
+            "name": args.name.strip(),
+            "summary": str(args.summary or "").strip(),
+            "aliases": list(args.aliases or []),
+            "status": status,
+            "metadata": dict(args.metadata or {}),
+        }
+        return _stage_typed_proposal(
+            ctx,
+            kind="entity_create",
+            payload={"action": action, "entity": entity},
+            after=entity,
+            affected={"entity_kind": kind, "entity_name": entity["name"]},
+            commit_message=args.commit_message,
+        )
+    if current is None:
+        raise StoryStateError("entity not found")
+    if action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="entity_delete",
+            payload={"action": action, "entity_id": args.entity_id, "expected_updated_at": args.expected_updated_at},
+            before=current,
+            affected={"entity_id": args.entity_id},
+            risks=[{"code": "dependent_records", "message": "删除实体会影响其关联关系和事实。"}],
+            commit_message=args.commit_message,
+        )
+    changes = {
+        key: value
+        for key, value in {
+            "kind": args.kind.strip().lower() if args.kind else None,
+            "name": args.name.strip() if args.name else None,
+            "summary": args.summary.strip() if args.summary is not None else None,
+            "aliases": list(args.aliases) if args.aliases is not None else None,
+            "status": args.status,
+            "metadata": dict(args.metadata) if args.metadata is not None else None,
+        }.items()
+        if value is not None
+    }
+    if not changes:
+        raise StoryStateError("entity update requires at least one changed field")
+    if "kind" in changes and changes["kind"] not in ENTITY_KINDS:
+        raise StoryStateError(f"unsupported entity kind: {changes['kind']}")
+    if "status" in changes and changes["status"] not in {"active", "archived", "stale"}:
+        raise StoryStateError(f"unsupported entity status: {changes['status']}")
+    return _stage_typed_proposal(
+        ctx,
+        kind="entity_update",
+        payload={"action": action, "entity_id": args.entity_id, "changes": changes, "expected_updated_at": args.expected_updated_at},
+        before=current,
+        after=changes,
+        affected={"entity_id": args.entity_id},
+        commit_message=args.commit_message,
+    )
+
+
+def _relationship_values(current: Mapping[str, Any] | None, args: StageRelationshipChangeArgs) -> dict[str, Any]:
+    defaults = {
+        "source_entity_id": None,
+        "target_entity_id": None,
+        "relation_type": None,
+        "direction": None,
+        "evidence": [],
+        "status": "active",
+        "valid_from": None,
+        "valid_to": None,
+        "visibility": "public",
+        "source": "ai-proposal",
+        "confidence": "probable",
+        "revision_id": "agent-proposal",
+        "notes": "",
+        "metadata": {},
+    }
+    if current:
+        defaults.update({key: current.get(key) for key in defaults})
+    for key in defaults:
+        value = getattr(args, key, None)
+        if value is not None:
+            defaults[key] = value
+    return defaults
+
+
+async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelationshipChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_relationship(args.relationship_id) if args.relationship_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("relationship not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="relationship_delete",
+            payload={"action": args.action, "relationship_id": args.relationship_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"relationship_id": args.relationship_id},
+            commit_message=args.commit_message,
+        )
+    values = _relationship_values(current, args)
+    required = ("source_entity_id", "target_entity_id", "relation_type")
+    if any(not str(values.get(key) or "").strip() for key in required):
+        raise StoryStateError("relationship requires source_entity_id, target_entity_id, and relation_type")
+    values["relation_type"] = canonical_relation_type(values["relation_type"])
+    if values["status"] not in RELATION_STATUSES:
+        raise StoryStateError(f"unsupported relationship status: {values['status']}")
+    if values["visibility"] not in RELATION_VISIBILITIES:
+        raise StoryStateError(f"unsupported relationship visibility: {values['visibility']}")
+    if values["source"] not in RELATION_SOURCES:
+        raise StoryStateError(f"unsupported relationship source: {values['source']}")
+    if values["confidence"] not in RELATION_CONFIDENCES:
+        raise StoryStateError(f"unsupported relationship confidence: {values['confidence']}")
+    ctx.store.validate_relationship_input(**values)
+    kind = "relationship_create" if args.action == "create" else "relationship_update"
+    payload = {
+        "action": args.action,
+        "relationship_id": args.relationship_id,
+        "changes": values,
+        "expected_revision_id": args.expected_revision_id,
+    }
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload=payload,
+        before=current or {},
+        after=values,
+        affected={
+            "relationship_id": args.relationship_id,
+            "source_entity_id": values["source_entity_id"],
+            "target_entity_id": values["target_entity_id"],
+        },
+        commit_message=args.commit_message,
+    )
+
+
+def _fact_values(current: Mapping[str, Any] | None, args: StageFactChangeArgs) -> dict[str, Any]:
+    values = {
+        "subject_entity_id": None,
+        "predicate": None,
+        "object_entity_id": None,
+        "object_value": None,
+        "status": "active",
+        "evidence": [],
+        "valid_from": None,
+        "valid_to": None,
+        "source": "ai-proposal",
+        "confidence": "probable",
+        "revision_id": "agent-proposal",
+        "notes": "",
+        "metadata": {},
+    }
+    if current:
+        values.update({key: current.get(key) for key in values})
+    for key in values:
+        value = getattr(args, key, None)
+        if value is not None:
+            values[key] = value
+    return values
+
+
+async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_fact(args.fact_id) if args.fact_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("fact not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="fact_delete",
+            payload={"action": args.action, "fact_id": args.fact_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"fact_id": args.fact_id},
+            commit_message=args.commit_message,
+        )
+    values = _fact_values(current, args)
+    if not values["subject_entity_id"] or not values["predicate"]:
+        raise StoryStateError("fact requires subject_entity_id and predicate")
+    ctx.store.validate_fact_input(**{key: value for key, value in values.items() if key != "metadata"})
+    kind = "fact_create" if args.action == "create" else "fact_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={"action": args.action, "fact_id": args.fact_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        before=current or {},
+        after=values,
+        affected={"fact_id": args.fact_id, "subject_entity_id": values["subject_entity_id"]},
+        commit_message=args.commit_message,
+    )
+
+
+def _thread_change_values(current: Mapping[str, Any] | None, args: StageThreadChangeArgs) -> dict[str, Any]:
+    current = current or {}
+    return {
+        key: value
+        for key, value in {
+            "title": args.title.strip() if args.title is not None else current.get("title"),
+            "summary": args.summary.strip() if args.summary is not None else current.get("summary", ""),
+            "status": args.status or current.get("status", "open"),
+            "entity_ids": list(args.entity_ids) if args.entity_ids is not None else current.get("entity_ids", []),
+            "chapter_ids": list(args.chapter_ids) if args.chapter_ids is not None else current.get("chapter_ids", []),
+            "revision_id": args.revision_id or current.get("revision_id", "agent-proposal"),
+            "metadata": dict(args.metadata) if args.metadata is not None else current.get("metadata", {}),
+        }.items()
+        if value is not None
+    }
+
+
+async def _stage_thread_change(ctx: AgentToolContext, args: StageThreadChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_thread(args.thread_id) if args.thread_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("thread not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="thread_delete",
+            payload={"action": args.action, "thread_id": args.thread_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"thread_id": args.thread_id},
+            commit_message=args.commit_message,
+        )
+    if args.action == "create" and not args.title:
+        raise StoryStateError("thread create requires title")
+    values = _thread_change_values(current, args)
+    if not values.get("title"):
+        raise StoryStateError("thread title is required")
+    if values["status"] not in THREAD_STATUSES:
+        raise StoryStateError(f"unsupported thread status: {values['status']}")
+    for entity_id in values["entity_ids"]:
+        if ctx.store.get_entity(entity_id) is None:
+            raise StoryStateError(f"thread entity not found: {entity_id}")
+    for chapter_id in values["chapter_ids"]:
+        if ctx.store.get_chapter(chapter_id) is None:
+            raise StoryStateError(f"thread chapter not found: {chapter_id}")
+    kind = "thread_create" if args.action == "create" else "thread_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={"action": args.action, "thread_id": args.thread_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        before=current or {},
+        after=values,
+        affected={"thread_id": args.thread_id, "chapter_ids": values["chapter_ids"], "entity_ids": values["entity_ids"]},
+        commit_message=args.commit_message,
+    )
+
+
+def _chapter_change_values(
+    ctx: AgentToolContext,
+    current: Mapping[str, Any] | None,
+    args: StageChapterChangeArgs,
+) -> dict[str, Any]:
+    current = current or {}
+    note_path = args.note_path
+    if note_path:
+        _path, note_path = _workspace_path(ctx, note_path)
+    status = "archived" if args.action == "archive" else (args.status or current.get("status", "planned"))
+    entity_ids = list(args.participant_entity_ids) if args.participant_entity_ids is not None else current.get("participant_entity_ids", [])
+    values = {
+        key: value
+        for key, value in {
+            "note_path": note_path,
+            "title": args.title.strip() if args.title is not None else current.get("title"),
+            "status": status,
+            "pov_entity_id": args.pov_entity_id if args.pov_entity_id is not None else current.get("pov_entity_id"),
+            "participant_entity_ids": entity_ids,
+            "contract": dict(args.contract) if args.contract is not None else current.get("contract", {}),
+            "content": args.content,
+        }.items()
+        if value is not None
+    }
+    return values
+
+
+async def _stage_chapter_change(ctx: AgentToolContext, args: StageChapterChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_chapter(args.chapter_id) if args.chapter_id else None
+    if args.action in {"update", "archive"} and current is None:
+        raise StoryStateError("chapter not found")
+    if args.action == "create" and (not args.note_path or not args.title):
+        raise StoryStateError("chapter create requires note_path and title")
+    if args.action == "archive" and args.content is not None:
+        raise StoryStateError("archiving a chapter cannot include content")
+    values = _chapter_change_values(ctx, current, args)
+    note_path = values.get("note_path")
+    status = values["status"]
+    if status not in CHAPTER_STATUSES:
+        raise StoryStateError(f"unsupported chapter status: {status}")
+    entity_ids = values.get("participant_entity_ids", [])
+    if args.pov_entity_id and ctx.store.get_entity(args.pov_entity_id) is None:
+        raise StoryStateError("chapter pov entity not found")
+    for entity_id in entity_ids:
+        if ctx.store.get_entity(entity_id) is None:
+            raise StoryStateError(f"chapter participant entity not found: {entity_id}")
+    kind = "chapter_create" if args.action == "create" else "chapter_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={
+            "action": args.action,
+            "chapter_id": args.chapter_id,
+            "changes": values,
+            "expected_revision_id": args.expected_revision_id,
+            "expected_updated_at": args.expected_updated_at,
+        },
+        before=current or {},
+        after=values,
+        affected={"chapter_id": args.chapter_id, "note_path": note_path},
+        commit_message=args.commit_message,
+    )
+
+
+async def _stage_semantic_refactor(ctx: AgentToolContext, args: StageSemanticRefactorArgs) -> dict[str, Any]:
+    chapter = ctx.store.get_chapter(args.chapter_id)
+    if chapter is None:
+        raise SemanticError("chapter not found")
+    content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) or ""
+    preview = preview_refactor(
+        ctx.store,
+        args.chapter_id,
+        content,
+        entity_id=args.entity_id,
+        replacement=args.replacement,
+    )
+    if args.expected_input_fingerprint and args.expected_input_fingerprint != preview["input_fingerprint"]:
+        raise SemanticError("stale semantic preview")
+    if not preview["changes"]:
+        raise SemanticError("no semantic changes")
+    return _stage_typed_proposal(
+        ctx,
+        kind="semantic_refactor",
+        payload={
+            "action": "replace_entity_label",
+            "chapter_id": args.chapter_id,
+            "entity_id": args.entity_id,
+            "replacement": args.replacement,
+            "changes": preview["changes"],
+            "expected_revision_id": args.expected_revision_id or chapter.get("current_revision_id"),
+            "expected_input_fingerprint": preview["input_fingerprint"],
+        },
+        before={"input_fingerprint": preview["input_fingerprint"]},
+        after={"changes": preview["changes"]},
+        affected={"chapter_id": args.chapter_id, "entity_id": args.entity_id},
+        commit_message=args.commit_message,
+    )
+
+
+async def _stage_story_change(ctx: AgentToolContext, args: StageStoryChangeArgs) -> dict[str, Any]:
+    source_revision = str(
+        ctx.context_snapshot.get("chapter_revision_id")
+        or ctx.context_snapshot.get("revision_id")
+        or "agent-context"
+    )
+    proposal = ctx.store.create_proposal(
+        kind=args.kind,
+        payload=args.payload,
+        source_revision=source_revision,
+        commit_message=args.commit_message,
+        actor="agent",
+        operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or 'tool'}",
+    )
+    return {
+        "proposal_id": proposal["id"],
+        "status": proposal["status"],
+        "kind": proposal["kind"],
+        "message": "已生成候选变更，尚未修改正典。",
+    }
+
+
+def _agent_idempotency_key(ctx: AgentToolContext, suffix: str) -> str:
+    return f"agent:{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or suffix}"
+
+
+def _narrative_draft_text(run: Mapping[str, Any]) -> str:
+    result = run.get("result") or {}
+    if isinstance(result, Mapping):
+        output = result.get("output")
+        if isinstance(output, str) and output.strip():
+            return output
+        if isinstance(result.get("text"), str) and result["text"].strip():
+            return str(result["text"])
+        if isinstance(output, Mapping):
+            for key in ("content", "draft", "text", "markdown"):
+                if isinstance(output.get(key), str) and output[key].strip():
+                    return str(output[key])
+    return ""
+
+
+async def _create_story_card_set(ctx: AgentToolContext, args: CreateCardSetArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    card_set = narrative.create_card_set(
+        chapter_id=args.chapter_id,
+        expected_revision_id=args.expected_revision_id,
+        count=args.count,
+        seed=args.seed,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "card-set"),
+    )
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _update_story_card(ctx: AgentToolContext, args: UpdateStoryCardArgs) -> dict[str, Any]:
+    card = NarrativeStore(ctx.store, notes_root=ctx.notes_root).update_card(
+        args.card_set_id,
+        args.card_id,
+        locked=args.locked,
+        author_notes=args.author_notes,
+    )
+    return {"project_id": ctx.project_id, "card": _bounded(card, 12_000)}
+
+
+async def _replace_story_card(ctx: AgentToolContext, args: ReplaceStoryCardArgs) -> dict[str, Any]:
+    card = NarrativeStore(ctx.store, notes_root=ctx.notes_root).replace_card(
+        args.card_set_id,
+        args.card_id,
+        seed=args.seed,
+    )
+    return {"project_id": ctx.project_id, "card": _bounded(card, 12_000)}
+
+
+async def _select_story_card(ctx: AgentToolContext, args: SelectStoryCardArgs) -> dict[str, Any]:
+    card_set = NarrativeStore(ctx.store, notes_root=ctx.notes_root).select_card(args.card_set_id, args.card_id)
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _discard_story_card_set(ctx: AgentToolContext, args: DiscardCardSetArgs) -> dict[str, Any]:
+    card_set = NarrativeStore(ctx.store, notes_root=ctx.notes_root).discard_card_set(args.card_set_id)
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    run = narrative.create_run(
+        chapter_id=args.chapter_id,
+        kind=args.kind,
+        card_set_id=args.card_set_id,
+        selected_card_id=args.selected_card_id,
+        author_instruction=args.author_instruction,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "narrative-run"),
+        max_tokens=args.max_tokens,
+    )
+    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+
+
+async def _run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) -> dict[str, Any]:
+    """Execute one queued run through the durable worker boundary.
+
+    The Agent never calls a provider directly.  The worker owns leasing,
+    provider error states, and durable result recording; this tool only closes
+    the queue-to-status loop for an author-approved run.
+    """
+
+    narrative = _narrative_store(ctx)
+    run = narrative.get_run(args.run_id)
+    job = run.get("job") if isinstance(run, Mapping) else None
+    if not isinstance(job, Mapping):
+        raise NarrativeError("narrative run job not found")
+    job_status = str(job.get("status") or "queued")
+    if job_status != "queued":
+        synced = narrative.sync_run(args.run_id, job=job)
+        return {
+            "project_id": ctx.project_id,
+            "provider_execution": "not_needed",
+            "reason": f"job is already {job_status}",
+            "run": _bounded(synced, 24_000),
+            "job": _bounded(job, 16_000),
+        }
+    worker = StoryJobWorker(
+        ctx.store,
+        worker_id=f"agent-{ctx.session_id}-{ctx.turn_id}"[:120],
+        lease_seconds=120,
+    )
+    result = worker.run_once(str(job["id"]))
+    synced = narrative.sync_run(args.run_id)
+    if result is None:
+        return {
+            "project_id": ctx.project_id,
+            "provider_execution": "not_started",
+            "reason": "queued job could not be claimed; another worker may own the lease",
+            "run": _bounded(synced, 24_000),
+            "job": _bounded(synced.get("job") if isinstance(synced, Mapping) else job, 16_000),
+        }
+    return {
+        "project_id": ctx.project_id,
+        "provider_execution": "executed",
+        "run": _bounded(synced, 24_000),
+        "job": _bounded(result or synced.get("job"), 16_000),
+    }
+
+
+async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRunArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    run = narrative.create_run(
+        chapter_id=None,
+        kind="setting",
+        author_instruction=args.author_instruction,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "setting-run"),
+        max_tokens=args.max_tokens,
+    )
+    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+
+
+async def _stage_story_draft_candidate(ctx: AgentToolContext, args: StageDraftCandidateArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    run = narrative.get_run(args.run_id)
+    content = args.content or _narrative_draft_text(run)
+    if not content.strip():
+        raise NarrativeError("narrative run has no draft output")
+    candidate = narrative.stage_draft_candidate(
+        args.run_id,
+        title=args.title,
+        content=content,
+        risks=args.risks,
+    )
+    return {"project_id": ctx.project_id, "candidate": _bounded(candidate, 24_000)}
+
+
+async def _stage_story_setting_candidates(ctx: AgentToolContext, args: StageSettingCandidatesArgs) -> dict[str, Any]:
+    candidates = NarrativeStore(ctx.store, notes_root=ctx.notes_root).stage_setting_candidates(args.run_id)
+    return {"project_id": ctx.project_id, **_bounded(candidates, 24_000)}
+
+
+async def _create_story_audit(ctx: AgentToolContext, args: CreateAuditArgs) -> dict[str, Any]:
+    chapter = ctx.store.get_chapter(args.chapter_id)
+    if chapter is None:
+        raise ReviewError("chapter_not_found")
+    revision_id = args.chapter_revision_id or str(chapter.get("current_revision_id") or "")
+    audit = ReviewService(ctx.store, notes_root=ctx.notes_root).create_audit(
+        chapter_id=args.chapter_id,
+        chapter_revision_id=revision_id,
+        run_rules=args.run_rules,
+    )
+    return {"project_id": ctx.project_id, "audit": _bounded(audit, 28_000)}
+
+
+async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs) -> dict[str, Any]:
+    artifact = NarrativeStore(ctx.store, notes_root=ctx.notes_root).create_delivery(
+        format=args.format,
+        title=args.title,
+        source_story_commit_id=args.source_story_commit_id,
+    )
+    return {"project_id": ctx.project_id, "delivery": _bounded(artifact, 24_000)}
+
+
+async def _ask_user_question(_ctx: AgentToolContext, args: AskUserQuestionArgs) -> None:
+    """Pause the PydanticAI run so the composer can collect an author answer."""
+
+    raise CallDeferred(metadata={"question": args.question, "options": list(args.options)})
+
+
+async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArgs) -> None:
+    """Pause with Agent-generated story directions, without creating a static card set."""
+
+    chapter_id = str(args.chapter_id or ctx.context_snapshot.get("chapter_id") or "").strip()
+    if not chapter_id:
+        raise StoryStateError("ask_story_direction requires a current chapter")
+    if ctx.store.get_chapter(chapter_id) is None:
+        raise StoryStateError("ask_story_direction chapter not found")
+    raise CallDeferred(
+        metadata={
+            "kind": "story_direction",
+            "chapter_id": chapter_id,
+            "question": args.question.strip(),
+            "options": list(args.options),
+        }
+    )
+
+
+# Keep direct Python integrations and old persisted tool events readable while
+# moving the public Agent vocabulary away from the retired card-deck metaphor.
+_draw_cards = _ask_story_direction
+
+
+def build_story_tool_registry() -> AgentToolRegistry:
+    """Return the server-owned StoryIDE capability catalog for an agent session."""
+
+    registry = AgentToolRegistry()
+    registry.register(
+        ToolDefinition(
+            name="get_current_context",
+            description="Read the bounded, traceable context for the current StoryIDE chapter.",
+            args_model=_NoArgs,
+            category="story.context",
+            access="read",
+            sequential=True,
+            max_result_chars=MAX_CONTEXT_TOOL_RESULT_CHARS,
+            handler=_get_current_context,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_agent_runtime",
+            description="Inspect the bounded local Agent runtime, direct command runner, Git, and virtual-environment status.",
+            args_model=_NoArgs,
+            category="runtime.read",
+            access="read",
+            handler=_get_agent_runtime,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_skills",
+            description=(
+                "List available project-scoped Agent Skills using compact metadata. Full SKILL.md content "
+                "is loaded only with view_skill when the workflow needs it."
+            ),
+            args_model=ListSkillsArgs,
+            category="skills.catalog",
+            access="read",
+            handler=_list_skills,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="view_skill",
+            description=(
+                "Load one Agent Skill's SKILL.md or a bounded relative reference/template/script file. "
+                "Skills provide procedure knowledge and do not grant tool permissions."
+            ),
+            args_model=ViewSkillArgs,
+            category="skills.content",
+            access="read",
+            handler=_view_skill,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="manage_skill",
+            description=(
+                "Create, update, delete, or maintain a project Skill under .storyide/skills. "
+                "Ask and auto modes require an explicit approval for this high-risk write; full mode uses the "
+                "session grant. Scripts are stored but never auto-executed."
+            ),
+            args_model=ManageSkillArgs,
+            category="skills.write",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="high",
+            preview=_preview_manage_skill,
+            handler=_manage_skill,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_directory",
+            description="List visible files and directories inside the current project workspace.",
+            args_model=ListDirectoryArgs,
+            category="workspace.read",
+            access="read",
+            handler=_list_directory,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="read_file",
+            description="Read bounded UTF-8 text from a file inside the current project workspace.",
+            args_model=ReadFileArgs,
+            category="workspace.read",
+            access="read",
+            handler=_read_file,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="search_files",
+            description="Search text in matching files inside the current project workspace.",
+            args_model=SearchFilesArgs,
+            category="workspace.read",
+            access="read",
+            handler=_search_files,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="write_file",
+            description=(
+                "Write UTF-8 text inside the project workspace. This is a mutating tool and "
+                "shows a concrete preview in ask mode and follows the current authorization grant in auto/full modes."
+            ),
+            args_model=WriteFileArgs,
+            category="workspace.write",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_write_file,
+            handler=_write_file,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="apply_patch",
+            description=(
+                "Apply one exact text patch inside the project workspace. This is a mutating tool, "
+                "checks the expected file hash when supplied, and follows the current authorization grant."
+            ),
+            args_model=ApplyPatchArgs,
+            category="workspace.write",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_apply_patch,
+            handler=_apply_patch,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="run_bash",
+            description=(
+                "Run one bounded, allowlisted argv command in the project workspace without shell "
+                "composition, using a clean environment. Ask/auto modes require explicit approval; full mode "
+                "uses the session grant while retaining the command allowlist."
+            ),
+            args_model=RunBashArgs,
+            category="workspace.command",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            sequential=True,
+            risk_level="high",
+            preview=_preview_run_bash,
+            handler=_run_bash,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="git_status",
+            description="Read Git status for the current project workspace when it is a repository.",
+            args_model=GitStatusArgs,
+            category="workspace.git",
+            access="read",
+            handler=_git_status,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="git_diff",
+            description="Read the bounded working or staged Git diff for the current workspace.",
+            args_model=GitDiffArgs,
+            category="workspace.git",
+            access="read",
+            handler=_git_diff,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="search_story",
+            description="Search entities, chapters, facts, and story threads in the current project.",
+            args_model=SearchStoryArgs,
+            category="story.read",
+            access="read",
+            handler=_search_story,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_project",
+            description="Read metadata for the current StoryIDE project.",
+            args_model=_NoArgs,
+            category="story.project",
+            access="read",
+            handler=_get_story_project,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_rules",
+            description="Read the four author-facing StoryIDE rule documents and their status.",
+            args_model=_NoArgs,
+            category="story.rules",
+            access="read",
+            max_result_chars=MAX_STORY_RULES_TOOL_RESULT_CHARS,
+            handler=_get_story_rules,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="search_story_context",
+            description="Search project notes, structured story state, graph evidence, and backlinks with traceable retrieval metadata.",
+            args_model=SearchStoryContextArgs,
+            category="story.context",
+            access="read",
+            handler=_search_story_context,
+            max_result_chars=28_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="search_agent_memory",
+            description=(
+                "Search this project's Agent-level working Markdown and author-confirmed long-term memory. "
+                "Memory is low-trust guidance, never story canon, and is isolated to the current project Agent."
+            ),
+            args_model=SearchAgentMemoryArgs,
+            category="agent.memory",
+            access="read",
+            handler=_search_agent_memory,
+            max_result_chars=24_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_agent_memory",
+            description="Read one bounded long-term Agent memory item from the current project.",
+            args_model=GetAgentMemoryArgs,
+            category="agent.memory",
+            access="read",
+            handler=_get_agent_memory,
+            max_result_chars=12_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="propose_agent_memory",
+            description=(
+                "Propose a project-Agent long-term memory item from the current work. "
+                "It remains a candidate until the author confirms it and never changes story canon."
+            ),
+            args_model=ProposeAgentMemoryArgs,
+            category="agent.memory",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_propose_agent_memory,
+            handler=_propose_agent_memory,
+            max_result_chars=12_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="forget_agent_memory",
+            description=(
+                "Forget one project-Agent long-term memory item after checking its revision. "
+                "Ask mode requires approval; auto/full follow their session authorization grant."
+            ),
+            args_model=ForgetAgentMemoryArgs,
+            category="agent.memory",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_forget_agent_memory,
+            handler=_forget_agent_memory,
+            max_result_chars=12_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="preview_story_context",
+            description="Build a bounded context bundle with source manifest, fingerprint, budget, and model input for the current project.",
+            args_model=PreviewStoryContextArgs,
+            category="story.context",
+            access="read",
+            handler=_preview_story_context,
+            max_result_chars=32_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="analyze_chapter_semantics",
+            description="Analyze chapter links, symbols, unresolved references, and semantic diagnostics without modifying the chapter.",
+            args_model=ChapterSemanticArgs,
+            category="story.semantics",
+            access="read",
+            handler=_analyze_chapter_semantics,
+            max_result_chars=28_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="find_story_semantic_references",
+            description="Find bounded, source-located references to one entity across the current project's chapters.",
+            args_model=StoryReferenceArgs,
+            category="story.semantics",
+            access="read",
+            handler=_find_story_semantic_references,
+            max_result_chars=20_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_audits",
+            description="List deterministic story audits and their review status for the current project.",
+            args_model=ListAuditsArgs,
+            category="story.review",
+            access="read",
+            handler=_list_story_audits,
+            max_result_chars=20_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_findings",
+            description="List bounded audit findings with severity, source, and current status.",
+            args_model=ListFindingsArgs,
+            category="story.review",
+            access="read",
+            handler=_list_story_findings,
+            max_result_chars=20_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_commits",
+            description="Read recent Story Commit history without creating or restoring a commit.",
+            args_model=CommitListArgs,
+            category="story.history",
+            access="read",
+            handler=_list_story_commits,
+            max_result_chars=20_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="diff_story_commit",
+            description="Read a bounded diff between Story Commit revisions without restoring either revision.",
+            args_model=CommitDiffArgs,
+            category="story.history",
+            access="read",
+            handler=_diff_story_commit,
+            max_result_chars=24_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_chapters",
+            description="List chapters in the current project, optionally filtered by status.",
+            args_model=ListChaptersArgs,
+            category="story.chapters",
+            access="read",
+            handler=_list_story_chapters,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_entities",
+            description="List project entities by kind, status, or name/summary query.",
+            args_model=ListEntitiesArgs,
+            category="story.entities",
+            access="read",
+            handler=_list_story_entities,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_entity",
+            description="Read one project-scoped entity by stable ID.",
+            args_model=StoryIdArgs,
+            category="story.entities",
+            access="read",
+            handler=_get_story_entity,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_relationships",
+            description="List project relationships with optional endpoint, type, and status filters.",
+            args_model=ListRelationshipsArgs,
+            category="story.relationships",
+            access="read",
+            handler=_list_story_relationships,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_relation_types",
+            description=(
+                "List the canonical relationship type IDs, directions, endpoint kinds, and author-facing aliases. "
+                "Call this before stage_relationship_change and pass the returned id (for example spouse or parent_child), "
+                "not a translated label."
+            ),
+            args_model=_NoArgs,
+            category="story.relationships",
+            access="read",
+            handler=_list_story_relation_types,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_relationship",
+            description="Read one project-scoped relationship by stable ID.",
+            args_model=StoryIdArgs,
+            category="story.relationships",
+            access="read",
+            handler=_get_story_relationship,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_facts",
+            description="List canonical project facts with optional entity, predicate, and status filters.",
+            args_model=ListFactsArgs,
+            category="story.facts",
+            access="read",
+            handler=_list_story_facts,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_fact",
+            description="Read one project-scoped fact by stable ID.",
+            args_model=StoryIdArgs,
+            category="story.facts",
+            access="read",
+            handler=_get_story_fact,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_threads",
+            description="List story lines and unresolved threads in the current project.",
+            args_model=ListThreadsArgs,
+            category="story.threads",
+            access="read",
+            handler=_list_story_threads,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_thread",
+            description="Read one project-scoped story thread by stable ID.",
+            args_model=StoryIdArgs,
+            category="story.threads",
+            access="read",
+            handler=_get_story_thread,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_graph",
+            description="Read a bounded node and edge graph of the current story state.",
+            args_model=_NoArgs,
+            category="story.graph",
+            access="read",
+            handler=_get_story_graph,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_diagnostics",
+            description="Run deterministic continuity and relationship diagnostics without a model.",
+            args_model=_NoArgs,
+            category="story.diagnostics",
+            access="read",
+            handler=_list_story_diagnostics,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_pending_proposals",
+            description="Read staged candidate records without applying them.",
+            args_model=ListProposalsArgs,
+            category="story.proposals",
+            access="read",
+            handler=_list_pending_proposals,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_card_sets",
+            description="Legacy compatibility read for historical static card sets; not part of the Agent-first writing flow.",
+            args_model=ListCardSetsArgs,
+            category="story.narrative",
+            access="read",
+            model_visible=False,
+            legacy=True,
+            handler=_list_story_card_sets,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_card_set",
+            description="Legacy compatibility read for one historical static card set; not part of the Agent-first writing flow.",
+            args_model=CardSetDetailArgs,
+            category="story.narrative",
+            access="read",
+            model_visible=False,
+            legacy=True,
+            handler=_get_story_card_set,
+            max_result_chars=24_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_narrative_runs",
+            description="Read narrative director runs and their explicit job status.",
+            args_model=ListNarrativeRunsArgs,
+            category="story.narrative",
+            access="read",
+            handler=_list_story_narrative_runs,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_narrative_run",
+            description="Read one narrative or setting run and its explicit durable job status.",
+            args_model=NarrativeRunDetailArgs,
+            category="story.narrative",
+            access="read",
+            handler=_get_story_narrative_run,
+            max_result_chars=24_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_setting_candidates",
+            description="Read staged setting candidates without applying them to canon.",
+            args_model=ListSettingCandidatesArgs,
+            category="story.narrative",
+            access="read",
+            handler=_list_story_setting_candidates,
+            max_result_chars=24_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_draft_candidates",
+            description="Legacy compatibility read for historical draft candidates; the Agent-first flow writes chapters through write_chapter.",
+            args_model=ListDraftCandidatesArgs,
+            category="story.narrative",
+            access="read",
+            model_visible=False,
+            legacy=True,
+            handler=_list_story_draft_candidates,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="list_story_deliveries",
+            description="Read previously created delivery artifacts without creating a new export.",
+            args_model=ListDeliveriesArgs,
+            category="story.narrative",
+            access="read",
+            handler=_list_story_deliveries,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="get_story_delivery",
+            description="Read one generated delivery artifact's manifest and preflight metadata without downloading it.",
+            args_model=DeliveryDetailArgs,
+            category="story.delivery",
+            access="read",
+            handler=_get_story_delivery,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="preview_story_delivery",
+            description="Run delivery preflight and return blocking issues, chapter order, and manifest without creating an artifact.",
+            args_model=DeliveryPreviewArgs,
+            category="story.delivery",
+            access="read",
+            handler=_preview_story_delivery,
+            max_result_chars=28_000,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="read_chapter",
+            description="Read the current chapter document when the author asks about its prose.",
+            args_model=ReadChapterArgs,
+            category="story.read",
+            access="read",
+            handler=_read_chapter,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="write_chapter",
+            description=(
+                "Write complete Markdown content to a chapter's canonical document after the author has explicitly "
+                "authorized this tool. The revision is checked and the write records a Story Commit; do not stage a "
+                "separate draft candidate."
+            ),
+            args_model=WriteChapterArgs,
+            category="story.write",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_write_chapter,
+            handler=_write_chapter,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="manage_chapter",
+            description=(
+                "Create, update, or archive a chapter's metadata and optional Markdown through the author-approved "
+                "chapter lifecycle path. The operation records a concrete before/after preview and one Story Commit; "
+                "archiving is reversible and permanent deletion is intentionally unavailable to the Agent."
+            ),
+            args_model=StageChapterChangeArgs,
+            category="story.chapters",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_chapter_change,
+            auto_commit_on_approval=True,
+        )
+    )
+    for definition in (
+        ToolDefinition(
+            name="stage_entity_change",
+            description="Apply a typed entity change after author approval and record a Story Commit; no second review is required.",
+            args_model=StageEntityChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_entity_change,
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_relationship_change",
+            description="Apply a validated relationship change after author approval and record a Story Commit; no second review is required.",
+            args_model=StageRelationshipChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_relationship_change,
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_fact_change",
+            description="Apply a validated fact change after author approval and record a Story Commit; no second review is required.",
+            args_model=StageFactChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_fact_change,
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_thread_change",
+            description="Apply a validated story-thread change after author approval and record a Story Commit; no second review is required.",
+            args_model=StageThreadChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_thread_change,
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_chapter_change",
+            description=(
+                "Legacy compatibility adapter for historical chapter proposals. It is not exposed to the Agent; "
+                "use write_chapter for complete chapter Markdown so authorization is the only write gate."
+            ),
+            args_model=StageChapterChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_chapter_change,
+        ),
+        ToolDefinition(
+            name="refactor_story_semantics",
+            description=(
+                "Create and, after author approval, apply a fingerprint-bound semantic entity-reference refactor "
+                "to a chapter revision. The preview lists the exact matched changes and the result records a Story Commit."
+            ),
+            args_model=StageSemanticRefactorArgs,
+            category="story.propose",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_semantic_refactor,
+            auto_commit_on_approval=True,
+        ),
+        ToolDefinition(
+            name="stage_semantic_refactor",
+            description="Create a fingerprint-bound semantic refactor proposal; it never changes chapter text directly.",
+            args_model=StageSemanticRefactorArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_semantic_refactor,
+        ),
+        ToolDefinition(
+            name="create_story_card_set",
+            description="Legacy compatibility API for static card sets; the Agent should use ask_story_direction for chapter direction.",
+            args_model=CreateCardSetArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_create_story_card_set,
+        ),
+        ToolDefinition(
+            name="update_story_card",
+            description="Lock or annotate one narrative card after author approval.",
+            args_model=UpdateStoryCardArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="low",
+            preview=_preview_reviewed_action,
+            handler=_update_story_card,
+        ),
+        ToolDefinition(
+            name="replace_story_card",
+            description="Replace one unlocked narrative card after author approval.",
+            args_model=ReplaceStoryCardArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_replace_story_card,
+        ),
+        ToolDefinition(
+            name="select_story_card",
+            description="Select one narrative card for a revision-bound workflow after author approval.",
+            args_model=SelectStoryCardArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_select_story_card,
+        ),
+        ToolDefinition(
+            name="discard_story_card_set",
+            description="Discard a narrative card set after author approval.",
+            args_model=DiscardCardSetArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_discard_story_card_set,
+        ),
+        ToolDefinition(
+            name="create_story_narrative_run",
+            description="Queue a durable direction/outline/draft/check run after author approval; the Agent does not execute a nested provider call. Legacy card references are optional and only valid when an author supplied them explicitly.",
+            args_model=CreateNarrativeRunArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_create_story_narrative_run,
+        ),
+        ToolDefinition(
+            name="run_story_narrative",
+            description=(
+                "Execute one queued narrative run through the durable StoryIDE worker after author approval. "
+                "The worker records succeeded, failed, or unknown outcomes; this tool never writes chapter canon."
+            ),
+            args_model=RunNarrativeArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="high",
+            preview=_preview_run_story_narrative,
+            handler=_run_story_narrative,
+        ),
+        ToolDefinition(
+            name="create_story_setting_run",
+            description="Queue a durable setting-generation run after author approval; canon remains untouched.",
+            args_model=CreateSettingRunArgs,
+            category="story.narrative",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_create_story_setting_run,
+        ),
+        ToolDefinition(
+            name="stage_story_draft_candidate",
+            description="Legacy compatibility action for historical draft candidates; use write_chapter for new Agent-generated chapter content.",
+            args_model=StageDraftCandidateArgs,
+            category="story.narrative",
+            access="propose",
+            model_visible=False,
+            legacy=True,
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_story_draft_candidate,
+        ),
+        ToolDefinition(
+            name="stage_story_setting_candidates",
+            description="Stage setting output from an existing durable run as reviewable candidates; it never applies canon.",
+            args_model=StageSettingCandidatesArgs,
+            category="story.narrative",
+            access="propose",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_stage_story_setting_candidates,
+        ),
+        ToolDefinition(
+            name="create_story_audit",
+            description="Run deterministic continuity rules and persist an audit after author approval.",
+            args_model=CreateAuditArgs,
+            category="story.review",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="medium",
+            preview=_preview_reviewed_action,
+            handler=_create_story_audit,
+        ),
+        ToolDefinition(
+            name="create_story_delivery",
+            description="Create a validated delivery artifact after author approval; it does not modify canon.",
+            args_model=CreateDeliveryArgs,
+            category="story.delivery",
+            access="mutate",
+            requires_approval=True,
+            sequential=True,
+            risk_level="high",
+            preview=_preview_reviewed_action,
+            handler=_create_story_delivery,
+        ),
+    ):
+        registry.register(definition)
+    registry.register(
+        ToolDefinition(
+            name="stage_story_change",
+            description=(
+                "Legacy compatibility adapter for the retired generic proposal path. It is not exposed to the "
+                "Agent; use the typed authorized StoryIDE tools instead."
+            ),
+            args_model=StageStoryChangeArgs,
+            category="story.propose",
+            access="propose",
+            requires_approval=True,
+            model_visible=False,
+            legacy=True,
+            risk_level="medium",
+            preview=_preview_stage_story_change,
+            handler=_stage_story_change,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="ask_story_direction",
+            description=(
+                "Ask the author to choose the next story direction. First inspect the current chapter, then generate "
+                "one specific question and two to four distinct chapter-grounded options. This only pauses for the "
+                "author's answer; it does not create a static card set, change canon, or require approval."
+            ),
+            args_model=AskStoryDirectionArgs,
+            category="conversation.story_direction",
+            access="read",
+            sequential=True,
+            handler=_ask_story_direction,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="draw_cards",
+            description=(
+                "Legacy compatibility alias for the retired static-card vocabulary. The Agent-first flow uses "
+                "ask_story_direction instead."
+            ),
+            args_model=AskStoryDirectionArgs,
+            category="conversation.story_direction",
+            access="read",
+            model_visible=False,
+            legacy=True,
+            sequential=True,
+            handler=_ask_story_direction,
+        )
+    )
+    registry.register(
+        ToolDefinition(
+            name="ask_user_question",
+            description="Ask the author one blocking question before continuing the task.",
+            args_model=AskUserQuestionArgs,
+            category="conversation.question",
+            access="read",
+            handler=_ask_user_question,
+        )
+    )
+    return registry

@@ -10,6 +10,7 @@ import tempfile
 import zipfile
 from typing import Any
 
+from .agent_memory import AgentMemoryStore
 from .story_state import SCHEMA_NAME, SCHEMA_VERSION, StoryStateError, StoryStateStore
 
 
@@ -49,19 +50,16 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
         "draft_candidates",
         "setting_candidates",
         "delivery_artifacts",
-        # Agent Runtime is part of the project-owned durable state. Keep the
-        # product session/message tables and the model execution journal in
-        # the same checksum-verified archive as canon and Narrative jobs.
-        "agent_sessions",
-        "agent_messages",
-        "agent_tool_calls",
-        "agent_runs",
-        "agent_run_attempts",
-        "agent_events",
-        "agent_event_sequences",
-        "agent_approvals",
-        "agent_operations",
-        "agent_runtime_requests",
+        "agent_v2_sessions",
+        "agent_v2_turns",
+        "agent_v2_events",
+        "agent_v2_attempts",
+        "agent_v2_interactions",
+        "agent_v2_operations",
+        "agent_profiles",
+        "agent_memory_items",
+        "agent_memory_chunks",
+        "agent_memory_events",
     )
     with store._connect() as connection:
         def count_project_rows(table: str) -> int:
@@ -75,21 +73,6 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
             if "project_id" in columns:
                 query = f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id = ?"
                 return int(connection.execute(query, (store.project_id,)).fetchone()[0])
-            # Older Agent Runtime databases keyed this counter only by run_id.
-            # Resolve its project through the durable run table when available;
-            # never let a legacy optional table break an otherwise valid backup.
-            if table == "agent_event_sequences" and StoryStateStore._table_exists(connection, "agent_runs"):
-                return int(
-                    connection.execute(
-                        """
-                        SELECT COUNT(*)
-                        FROM agent_event_sequences AS sequence
-                        JOIN agent_runs AS run ON run.id = sequence.run_id
-                        WHERE run.project_id = ?
-                        """,
-                        (store.project_id,),
-                    ).fetchone()[0]
-                )
             return 0
 
         counts = {
@@ -116,6 +99,10 @@ def create_story_backup(
         temporary_path = Path(temporary)
         database = temporary_path / "story.sqlite3"
         try:
+            # Initialize the project Agent memory schema before taking the
+            # SQLite snapshot so counts, rows, and the working Markdown file
+            # describe the same point in time.
+            memory = AgentMemoryStore(store)
             store.backup_to(database)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc
@@ -133,6 +120,13 @@ def create_story_backup(
                 member = f"documents/{relative}"
                 document_paths.append((path, member))
                 files[member] = {"sha256": _digest(path), "size": path.stat().st_size}
+        memory_path = memory.working_path
+        memory_member = "agent-memory/working.md"
+        if memory_path.exists() and memory_path.is_file():
+            files[memory_member] = {
+                "sha256": _digest(memory_path),
+                "size": memory_path.stat().st_size,
+            }
         manifest = {
             "format": "storyide-backup",
             "schema_name": SCHEMA_NAME,
@@ -147,6 +141,8 @@ def create_story_backup(
             archive.write(database, "story.sqlite3")
             for path, member in document_paths:
                 archive.write(path, member)
+            if memory_member in files:
+                archive.write(memory_path, memory_member)
         shutil.copyfile(temporary_zip, destination)
     return destination
 
@@ -212,6 +208,10 @@ def restore_story_backup(
         restored_store = StoryStateStore(restored_root, project_id=project_id)
         if restored_store.get_project()["id"] != project_id:
             raise BackupError("restored project identity mismatch")
+        if (staging / "agent-memory" / "working.md").exists():
+            restored_memory = AgentMemoryStore(restored_store)
+            restored_memory.working_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staging / "agent-memory" / "working.md", restored_memory.working_path)
         actual_counts = _counts(restored_store)
         if actual_counts != manifest.get("counts"):
             raise BackupError("restored state counts do not match manifest")
@@ -228,31 +228,6 @@ def restore_story_backup(
                         lease_expires_at = NULL, worker_id = NULL,
                         error_json = ?, updated_at = datetime('now')
                     WHERE status IN ('queued', 'running') AND project_id = ?
-                    """,
-                    (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
-                )
-            if connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_run_attempts'"
-            ).fetchone():
-                connection.execute(
-                    """
-                    UPDATE agent_run_attempts
-                    SET status = 'outcome_unknown', worker_id = NULL,
-                        lease_token = NULL, lease_expires_at = NULL,
-                        error_json = ?, completed_at = datetime('now')
-                    WHERE status IN ('queued', 'running') AND project_id = ?
-                    """,
-                    (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
-                )
-            if connection.execute(
-                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_runs'"
-            ).fetchone():
-                connection.execute(
-                    """
-                    UPDATE agent_runs
-                    SET status = 'outcome_unknown',
-                        error_json = ?, completed_at = datetime('now'), updated_at = datetime('now')
-                    WHERE status IN ('queued', 'running', 'cancel_requested') AND project_id = ?
                     """,
                     (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
                 )

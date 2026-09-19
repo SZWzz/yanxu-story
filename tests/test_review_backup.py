@@ -116,47 +116,6 @@ def test_stale_audit_and_corrupt_backup_never_publish_partial_state(tmp_path):
     assert (restore_target / "chapters" / "opening.md").read_text(encoding="utf-8") == "新的正文"
 
 
-def test_backup_counts_and_restore_recover_agent_runtime_leases(tmp_path):
-    from backend.agent import AgentStore
-    from backend.agent_runtime_store import AgentRuntimeStore
-
-    source = tmp_path / "source"
-    source.mkdir()
-    store = StoryStateStore(source, project_id="alpha")
-    session = AgentStore(store).create_session("alpha")
-    runtime = AgentRuntimeStore(store)
-    created = runtime.create_logical_run(
-        project_id="alpha",
-        session_id=session["id"],
-        prompt="恢复前的运行",
-        request_id="backup-agent-run-1",
-    )
-
-    artifact = create_story_backup(store, source, tmp_path / "agent-runtime.zip")
-    report = restore_story_backup(artifact, tmp_path / "restored-agent", project_id="alpha")
-
-    assert report["counts"]["agent_runs"] == 1
-    restored_store = StoryStateStore(tmp_path / "restored-agent", project_id="alpha")
-    restored = AgentRuntimeStore(restored_store).get_run(created["run"]["id"], project_id="alpha")
-    assert restored is not None
-    assert restored["status"] == "outcome_unknown"
-    assert restored["attempts"][0]["status"] == "outcome_unknown"
-
-
-def test_backup_counts_legacy_agent_event_sequence_schema_without_project_column(tmp_path):
-    from backend.story_backup import create_story_backup
-
-    store = StoryStateStore(tmp_path, project_id="alpha")
-    with store._connect() as connection:
-        connection.execute(
-            "CREATE TABLE agent_event_sequences (run_id TEXT PRIMARY KEY, next_sequence INTEGER NOT NULL)"
-        )
-
-    artifact = create_story_backup(store, tmp_path, tmp_path / "legacy-sequence.zip")
-
-    assert artifact.exists()
-
-
 def test_review_commit_preflights_all_canon_proposals_before_mutating(tmp_path):
     store, _adapter, chapter = _review_project(tmp_path)
     subject = store.create_entity(kind="character", name="顾宁")
@@ -197,3 +156,98 @@ def test_review_commit_preflights_all_canon_proposals_before_mutating(tmp_path):
     assert store.list_facts() == []
     assert store.list_relationships() == []
     assert {item["status"] for item in store.list_proposals()} == {"pending"}
+
+
+def test_reviewed_agent_entity_proposals_stay_staged_until_canon_commit(tmp_path):
+    store, _adapter, chapter = _review_project(tmp_path)
+    primary = store.create_entity(kind="world", name="示例世界")
+    duplicate = store.create_entity(kind="world", name="玄黄界")
+    redundant_rule = store.create_entity(kind="world_rule", name="世界", summary="玄黄界")
+    review = ReviewService(store, notes_root=tmp_path)
+
+    update = store.create_proposal(
+        kind="entity_update",
+        payload={
+            "action": "update",
+            "entity_id": primary["id"],
+            "changes": {"summary": "本作主要世界", "aliases": ["玄黄界"]},
+            "expected_updated_at": primary["updated_at"],
+        },
+        before=primary,
+        after={"summary": "本作主要世界", "aliases": ["玄黄界"]},
+        source_revision="agent-context",
+        actor="agent",
+    )
+    delete_duplicate = store.create_proposal(
+        kind="entity_delete",
+        payload={
+            "action": "delete",
+            "entity_id": duplicate["id"],
+            "expected_updated_at": duplicate["updated_at"],
+        },
+        before=duplicate,
+        source_revision="agent-context",
+        actor="agent",
+    )
+    delete_rule = store.create_proposal(
+        kind="entity_delete",
+        payload={
+            "action": "delete",
+            "entity_id": redundant_rule["id"],
+            "expected_updated_at": redundant_rule["updated_at"],
+        },
+        before=redundant_rule,
+        source_revision="agent-context",
+        actor="agent",
+    )
+
+    reviewed = store.set_proposal_status(update["id"], "accepted")
+    assert reviewed["status"] == "accepted"
+    assert store.get_entity(primary["id"])["aliases"] == []
+    assert {item["id"] for item in store.list_proposals(status="accepted")} == {update["id"]}
+
+    audit = review.create_audit(
+        chapter_id=chapter["id"],
+        chapter_revision_id=chapter["current_revision_id"],
+        run_rules=True,
+    )
+    committed = review.commit(
+        audit_id=audit["id"],
+        message="合并世界设定提案",
+        idempotency_key="entity-proposals-1",
+        selected_proposal_ids=[update["id"], delete_duplicate["id"], delete_rule["id"]],
+    )
+
+    assert committed["commit"]["id"]
+    assert store.get_entity(primary["id"])["aliases"] == ["玄黄界"]
+    assert store.get_entity(primary["id"])["summary"] == "本作主要世界"
+    assert store.get_entity(duplicate["id"]) is None
+    assert store.get_entity(redundant_rule["id"]) is None
+    assert {item["status"] for item in store.list_proposals()} == {"committed"}
+
+
+def test_author_approved_agent_entity_change_commits_without_second_review(tmp_path):
+    store, _adapter, _chapter = _review_project(tmp_path)
+    entity = store.create_entity(kind="character", name="顾宁")
+    review = ReviewService(store, notes_root=tmp_path)
+    proposal = store.create_proposal(
+        kind="entity_update",
+        payload={
+            "action": "update",
+            "entity_id": entity["id"],
+            "changes": {"summary": "灯塔守望者"},
+            "expected_updated_at": entity["updated_at"],
+        },
+        before=entity,
+        source_revision="agent-context",
+        actor="agent",
+    )
+
+    result = review.commit_agent_proposal(
+        proposal_id=proposal["id"],
+        message="补充顾宁人物摘要",
+    )
+
+    assert result["proposal"]["status"] == "committed"
+    assert result["commit"]["author"] == "agent-authorized"
+    assert store.get_entity(entity["id"])["summary"] == "灯塔守望者"

@@ -13,7 +13,7 @@
     /* Text colors - Dark Forest Green */
     --text-primary: #3a4d22;   /* Main Text */
     --text-secondary: #546e34; /* Comments */
-    --text-tertiary: #7a9456;  /* Faint text */
+    --text-tertiary: #546e34; /* Accessible tertiary text */
     
     /* Border colors */
     --border-primary: #b8d17e;

@@ -18,7 +18,7 @@ const PRECACHE_ASSETS = [
   '/static/apple-touch-icon.png',
   '/static/icon-192.png',
   '/static/icon-512.png',
-  '/static/app.js?v=__APP_VERSION__&ui=58'
+  '/static/app.js?v=__APP_VERSION__&ui=98'
 ];
 
 // Install event - cache essential assets

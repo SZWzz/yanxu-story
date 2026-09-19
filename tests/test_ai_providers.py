@@ -4,7 +4,13 @@ from urllib.error import HTTPError
 from unittest.mock import patch
 
 from backend.ai import (
+    _MODEL_METADATA,
+    _MODELS_DEV_MEMORY_CACHE,
+    _load_models_dev_catalog,
     ModelRequest,
+    PROVIDER_DEFAULTS,
+    PROVIDER_MODEL_OPTIONS,
+    PROVIDERS,
     get_model_settings,
     list_provider_models,
     normalize_reasoning_effort,
@@ -33,7 +39,7 @@ def test_named_ai_providers_have_openai_compatible_defaults(tmp_path):
         "openai": ("https://api.openai.com/v1", "gpt-5-mini"),
         "deepseek": ("https://api.deepseek.com", "deepseek-v4-flash"),
         "glm": ("https://open.bigmodel.cn/api/paas/v4", "glm-5.2"),
-        "opencode-go": ("https://opencode.ai/zen/go/v1", "deepseek-v4.1-flash"),
+        "opencode-go": ("https://opencode.ai/zen/go/v1", "deepseek-v4-flash"),
         "minimax": ("https://api.minimax.io/v1", "MiniMax-M2.7"),
         "grok": ("https://api.x.ai/v1", "grok-4.6"),
     }
@@ -47,6 +53,86 @@ def test_named_ai_providers_have_openai_compatible_defaults(tmp_path):
         assert provider_for(store).name == provider
 
 
+def test_command_code_is_a_first_class_provider_and_accepts_legacy_alias(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+
+    assert "command-code" in PROVIDERS
+    assert PROVIDER_DEFAULTS["command-code"] == {
+        "base_url": "https://api.commandcode.ai/provider/v1",
+        "model": "deepseek/deepseek-v4-flash",
+    }
+    assert "deepseek/deepseek-v4-flash" in PROVIDER_MODEL_OPTIONS["command-code"]
+
+    settings = update_model_settings(store, provider="commandcode", api_key="secret")
+
+    assert settings["provider"] == "command-code"
+    assert settings["base_url"] == "https://api.commandcode.ai/provider/v1"
+    assert settings["model"] == "deepseek/deepseek-v4-flash"
+    assert provider_for(store).name == "command-code"
+
+
+def test_command_code_uses_openai_compatible_chat_and_models_endpoints(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="command-code",
+        model="deepseek/deepseek-v4-flash",
+        api_key="command-code-secret",
+    )
+    request = ModelRequest(
+        task="direction",
+        prompt="给出一个故事方向",
+        project_id="alpha",
+        output_mode="text",
+    )
+
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {"choices": [{"message": {"content": "保留悬念"}}], "usage": {"total_tokens": 3}}
+        ),
+    ) as urlopen:
+        result = provider_for(store).generate(request)
+
+    assert result.status == "succeeded"
+    sent = urlopen.call_args.args[0]
+    assert sent.full_url == "https://api.commandcode.ai/provider/v1/chat/completions"
+    headers = {key.lower(): value for key, value in sent.header_items()}
+    assert headers["authorization"] == "Bearer command-code-secret"
+    assert "x-opencode-session" not in headers
+    payload = json.loads(sent.data.decode("utf-8"))
+    assert payload["model"] == "deepseek/deepseek-v4-flash"
+
+
+def test_command_code_model_catalog_keeps_namespaced_model_and_context_metadata(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with patch(
+        "backend.ai.urllib_request.urlopen",
+        return_value=_Response(
+            {
+                "data": [
+                    {"id": "deepseek/deepseek-v4-flash", "context_length": 1000000},
+                    {"id": "claude-sonnet-4-6"},
+                ]
+            }
+        ),
+    ) as urlopen:
+        result = list_provider_models(
+            store,
+            provider="command_code",
+            model="deepseek/deepseek-v4-flash",
+            api_key="draft-secret",
+        )
+
+    assert result["status"] == "succeeded"
+    assert result["provider"] == "command-code"
+    assert result["source"] == "remote"
+    assert result["models"] == ["deepseek/deepseek-v4-flash", "claude-sonnet-4-6"]
+    assert result["model_metadata"]["deepseek/deepseek-v4-flash"]["context_window"] == 1000000
+    assert urlopen.call_args.args[0].full_url == "https://api.commandcode.ai/provider/v1/models"
+    assert get_model_settings(store)["has_api_key"] is False
+
+
 def test_reasoning_normalization_records_requested_effective_and_fallback_reason():
     effective, fallback = normalize_reasoning_effort("opencode-go", "glm-5", "medium")
 
@@ -55,6 +141,20 @@ def test_reasoning_normalization_records_requested_effective_and_fallback_reason
     assert "medium" in fallback
     assert "high" in fallback
     assert normalize_reasoning_effort("openai", "gpt-5", "high") == ("high", None)
+
+
+def test_opencode_go_reasoning_capabilities_follow_the_selected_model():
+    from backend.ai import reasoning_effort_options
+
+    assert [item["value"] for item in reasoning_effort_options("opencode-go", "deepseek-v4-flash")] == [
+        "none", "low", "medium", "high", "max"
+    ]
+    assert [item["value"] for item in reasoning_effort_options("opencode-go", "kimi-k2.5")] == [
+        "none", "low", "medium", "high"
+    ]
+    assert [item["value"] for item in reasoning_effort_options("opencode-go", "glm-5")] == [
+        "none", "high", "max"
+    ]
 
 
 def test_opencode_go_sends_required_client_and_session_headers(tmp_path):
@@ -77,7 +177,7 @@ def test_opencode_go_sends_required_client_and_session_headers(tmp_path):
         result = provider_for(store).generate(request)
 
     assert result.status == "succeeded"
-    sent = urlopen.call_args.args[0]
+    sent = urlopen.call_args_list[0].args[0]
     assert sent.full_url == "https://opencode.ai/zen/go/v1/chat/completions"
     headers = {key.lower(): value for key, value in sent.header_items()}
     assert headers["user-agent"].startswith("StoryIDE/")
@@ -87,12 +187,39 @@ def test_opencode_go_sends_required_client_and_session_headers(tmp_path):
     assert headers["authorization"] == "Bearer secret"
 
 
+def test_opencode_go_migrates_existing_auth_into_provider_registry(tmp_path, monkeypatch):
+    auth_file = tmp_path / "opencode-auth.json"
+    auth_file.write_text(
+        json.dumps({"opencode": {"type": "api", "key": "opencode-secret"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("OPENCODE_AUTH_FILE", str(auth_file))
+    monkeypatch.delenv("STORYIDE_API_KEY", raising=False)
+
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    update_model_settings(store, provider="opencode-go")
+
+    settings = get_model_settings(store)
+    assert settings["has_api_key"] is True
+    assert settings["secret_storage"] == "provider-file"
+    assert "opencode-secret" not in json.dumps(settings)
+
+    provider = provider_for(store)
+    assert provider.api_key == "opencode-secret"
+    assert "opencode-secret" not in store.db_path.read_bytes().decode("utf-8", errors="ignore")
+
+    update_model_settings(store, provider="opencode-go", clear_api_key=True)
+    cleared = get_model_settings(store)
+    assert cleared["has_api_key"] is False
+    assert cleared["secret_storage"] == "none"
+
+
 def test_opencode_go_maps_deepseek_reasoning_to_plain_json_wire_contract(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     update_model_settings(
         store,
         provider="opencode-go",
-        model="deepseek-v4.1-flash",
+        model="deepseek-v4-flash",
         api_key="secret",
     )
 
@@ -124,7 +251,7 @@ def test_opencode_go_disables_deepseek_thinking_without_reasoning_effort(tmp_pat
     update_model_settings(
         store,
         provider="opencode-go",
-        model="deepseek-v4.1-flash",
+        model="deepseek-v4-flash",
         api_key="secret",
     )
 
@@ -326,12 +453,193 @@ def test_list_provider_models_uses_draft_api_key_without_persisting_it(tmp_path)
     assert result["source"] == "remote"
     assert result["models"] == ["deepseek-v4-pro", "deepseek-v4-flash"]
     assert result["model_metadata"]["deepseek-v4-pro"]["context_window"] == 131072
-    assert "deepseek-v4-flash" not in result["model_metadata"]
-    sent = urlopen.call_args.args[0]
+    # A provider catalog may omit limits; the Hermes-style models.dev
+    # registry is allowed to fill them from its non-sensitive cache.
+    flash_metadata = result["model_metadata"].get("deepseek-v4-flash")
+    if flash_metadata:
+        assert flash_metadata["context_window"] > 0
+        assert flash_metadata["context_window_source"] in {"models.dev", "mixed"}
+    sent = urlopen.call_args_list[0].args[0]
     assert sent.full_url == "https://api.deepseek.com/models"
     headers = {key.lower(): value for key, value in sent.header_items()}
     assert headers["authorization"] == "Bearer draft-secret"
     assert get_model_settings(store)["has_api_key"] is False
+
+
+def test_opencode_go_enriches_id_only_catalog_from_models_dev(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    cache_path = tmp_path / "models-dev-cache.json"
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(cache_path))
+    responses = [
+        _Response({"data": [{"id": "deepseek-v4.1-flash"}]}),
+        _Response(
+            {
+                "opencode-go": {
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "limit": {"context": 1000000, "output": 384000}
+                        }
+                    }
+                }
+            }
+        ),
+    ]
+
+    with patch("backend.ai.urllib_request.urlopen", side_effect=responses) as urlopen:
+        result = list_provider_models(
+            store,
+            provider="opencode-go",
+            model="deepseek-v4.1-flash",
+            api_key="draft-secret",
+        )
+
+    metadata = result["model_metadata"]["deepseek-v4.1-flash"]
+    assert result["source"] == "remote"
+    assert result["metadata_source"] == "models.dev"
+    assert metadata["context_window"] == 1000000
+    assert metadata["max_output_tokens"] == 384000
+    assert metadata["context_window_source"] == "models.dev"
+    assert urlopen.call_args_list[1].args[0].full_url == "https://models.dev/api.json"
+    assert cache_path.exists()
+    assert "draft-secret" not in cache_path.read_text(encoding="utf-8")
+
+
+def test_opencode_go_uses_models_dev_when_provider_catalog_is_unavailable(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(tmp_path / "models-dev-cache.json"))
+    responses = [
+        HTTPError("https://opencode.ai/zen/go/v1/models", 503, "unavailable", {}, io.BytesIO()),
+        _Response(
+            {
+                "opencode-go": {
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "limit": {"context": 1000000, "output": 384000}
+                        }
+                    }
+                }
+            }
+        ),
+    ]
+
+    def fake_urlopen(request, timeout):
+        response = responses.pop(0)
+        if isinstance(response, HTTPError):
+            raise response
+        return response
+
+    with patch("backend.ai.urllib_request.urlopen", side_effect=fake_urlopen):
+        result = list_provider_models(
+            store,
+            provider="opencode-go",
+            model="deepseek-v4.1-flash",
+            api_key="draft-secret",
+        )
+
+    assert result["status"] == "succeeded"
+    assert result["source"] == "models-dev"
+    assert result["models"] == ["deepseek-v4.1-flash"]
+    assert result["model_metadata"]["deepseek-v4.1-flash"]["context_window"] == 1000000
+
+
+def test_models_dev_context_reaches_provider_after_runtime_memory_cache_is_cleared(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(tmp_path / "models-dev-cache.json"))
+    update_model_settings(
+        store,
+        provider="opencode-go",
+        model="deepseek-v4.1-flash",
+        api_key="secret",
+    )
+    responses = [
+        _Response({"data": [{"id": "deepseek-v4.1-flash"}]}),
+        _Response(
+            {
+                "opencode-go": {
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "limit": {"context": 1000000, "output": 384000}
+                        }
+                    }
+                }
+            }
+        ),
+    ]
+    with patch("backend.ai.urllib_request.urlopen", side_effect=responses):
+        list_provider_models(
+            store,
+            provider="opencode-go",
+            model="deepseek-v4.1-flash",
+            api_key="secret",
+        )
+
+    with patch.dict(_MODEL_METADATA, {}, clear=True):
+        provider = provider_for(store)
+
+    assert provider.context_window == 1000000
+    assert provider.max_output_tokens == 384000
+
+
+def test_models_dev_disk_cache_survives_runtime_catalog_cache_reset(tmp_path, monkeypatch):
+    cache_path = tmp_path / "models-dev-cache.json"
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(cache_path))
+    payload = {
+        "opencode-go": {
+            "models": {
+                "deepseek-v4.1-flash": {
+                    "limit": {"context": 1000000, "output": 384000}
+                }
+            }
+        }
+    }
+    with patch("backend.ai.urllib_request.urlopen", return_value=_Response(payload)):
+        first = _load_models_dev_catalog("opencode-go", timeout_seconds=5)
+
+    _MODELS_DEV_MEMORY_CACHE.clear()
+    with patch("backend.ai.urllib_request.urlopen", side_effect=AssertionError("unexpected network")):
+        second = _load_models_dev_catalog("opencode-go", timeout_seconds=5)
+
+    assert first == second
+    assert second["deepseek-v4.1-flash"]["context_window"] == 1000000
+
+
+def test_manual_context_override_wins_over_later_catalog_refresh(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    monkeypatch.setenv("STORYIDE_MODELS_DEV_CACHE_FILE", str(tmp_path / "models-dev-cache.json"))
+    update_model_settings(
+        store,
+        provider="opencode-go",
+        model="deepseek-v4.1-flash",
+        api_key="secret",
+        context_window_override=65536,
+    )
+
+    responses = [
+        _Response({"data": [{"id": "deepseek-v4.1-flash"}]}),
+        _Response(
+            {
+                "opencode-go": {
+                    "models": {
+                        "deepseek-v4.1-flash": {
+                            "limit": {"context": 1000000, "output": 384000}
+                        }
+                    }
+                }
+            }
+        ),
+    ]
+    with patch("backend.ai.urllib_request.urlopen", side_effect=responses):
+        list_provider_models(
+            store,
+            provider="opencode-go",
+            model="deepseek-v4.1-flash",
+            api_key="secret",
+        )
+
+    settings = get_model_settings(store)
+    assert settings["context_window"] == 65536
+    assert settings["context_window_source"] == "manual"
+    assert provider_for(store).context_window == 65536
 
 
 def test_fetched_context_window_caps_chat_completion_budget(tmp_path):

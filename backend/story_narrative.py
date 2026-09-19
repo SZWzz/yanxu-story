@@ -110,6 +110,10 @@ class NarrativeError(StoryStateError):
     @staticmethod
     def _code_for(message: str) -> str:
         text = str(message).lower()
+        if "selected card is invalid" in text or "selected_card_id requires" in text:
+            return "narrative_card_invalid"
+        if "card" in text and "must be selected" in text:
+            return "narrative_card_required"
         if "delivery" in text and "blocked" in text:
             return "delivery_blocked"
         if "setting candidate" in text and "not found" in text:
@@ -673,10 +677,13 @@ class NarrativeStore:
         self._assert_fresh(card_set)
         card_id = selected_card_id or card_set["selected_card_id"]
         if not card_id:
-            raise NarrativeError("a card must be selected before running narrative AI")
-        card = self.get_card(card_id)
+            return card_set, None
+        try:
+            card = self.get_card(card_id)
+        except NarrativeError as exc:
+            raise NarrativeError("selected card is invalid", code="narrative_card_invalid") from exc
         if card["card_set_id"] != card_set_id or card["status"] not in {"selected", "active"}:
-            raise NarrativeError("selected card is invalid")
+            raise NarrativeError("selected card is invalid", code="narrative_card_invalid")
         return card_set, card
 
     def create_run(
@@ -702,8 +709,6 @@ class NarrativeStore:
         card_set, card = self._card_for_run(card_set_id, selected_card_id)
         if kind == "setting" and (card_set_id or selected_card_id):
             raise NarrativeError("setting generation does not accept chapter cards")
-        if kind in {"direction", "outline", "draft"} and card is None:
-            raise NarrativeError("a selected card is required for this narrative step")
         manifest = dict(context_manifest or {})
         previous_run: dict[str, Any] | None = None
         previous_kind = {"outline": "direction", "draft": "outline", "review": "draft"}.get(kind)

@@ -301,13 +301,13 @@ class AgentToolSpec:
 
 - `plan_workflow`
 - `generate_setting_candidates`
-- `draw_cards`
+- `ask_story_direction`（Agent 生成的本章故事走向 deferred question）
 - `generate_direction`
 - `generate_outline`
 - `generate_draft`
 - `review_continuity`
 
-生成工具只能创建 durable run、卡片、审阅结果或 staged candidate，不直接写正文和正典。生成操作会产生费用和持久化副作用，必须有服务端幂等键和数量限制。
+生成工具只能创建 durable run、故事走向问题、检查结果或 staged candidate，不直接写正文和正典。`ask_story_direction` 只暂停等待作者回答，不创建静态 card set；生成操作会产生费用和持久化副作用，必须有服务端幂等键和数量限制。
 
 `select_card`、`lock_card`、`replace_card` 属于明确作者交互，默认不作为模型可见工具；若未来开放，必须另行定义审批和幂等语义。
 

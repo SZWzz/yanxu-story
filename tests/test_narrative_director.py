@@ -120,6 +120,38 @@ def test_narrative_run_keeps_structured_input_and_draft_is_staged(tmp_path):
         narrative.apply_draft(candidate["id"], adapter=adapter)
 
 
+def test_narrative_run_can_continue_with_author_direction_without_a_card(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store)
+
+    run = narrative.create_run(
+        chapter_id=chapter["id"],
+        kind="draft",
+        author_instruction="让林默先追查顾遥隐瞒的那段记忆。",
+    )
+
+    assert run["status"] == "queued"
+    assert run["input"]["card_set_id"] is None
+    assert run["input"]["card_id"] is None
+    assert run["input"]["author_instruction"] == "让林默先追查顾遥隐瞒的那段记忆。"
+
+
+def test_narrative_run_rejects_an_invalid_explicit_card_reference(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store)
+    created = narrative.create_card_set(chapter_id=chapter["id"], count=3, seed=13)
+
+    with pytest.raises(NarrativeError, match="selected card is invalid") as error:
+        narrative.create_run(
+            chapter_id=chapter["id"],
+            kind="draft",
+            card_set_id=created["card_set"]["id"],
+            selected_card_id="card_missing",
+        )
+
+    assert error.value.code == "narrative_card_invalid"
+
+
 def test_narrative_steps_carry_forward_the_previous_successful_step(tmp_path):
     store, _adapter, chapter = make_chapter(tmp_path)
     narrative = NarrativeStore(store)

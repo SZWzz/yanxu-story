@@ -151,7 +151,13 @@ class ChapterDocumentAdapter:
         if content is None:
             try:
                 full_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                raise StoryDocumentError("could not remove rolled-back chapter note") from exc
+            if full_path.exists():
+                raise StoryDocumentError("chapter note rollback could not be verified")
             return
-        save_note(str(self.notes_root), str(full_path.relative_to(self.notes_root)), content)
+        relative = str(full_path.relative_to(self.notes_root))
+        if not save_note(str(self.notes_root), relative, content):
+            raise StoryDocumentError("could not restore rolled-back chapter note")
+        if get_note_content(str(self.notes_root), relative) != content:
+            raise StoryDocumentError("chapter note rollback could not be verified")

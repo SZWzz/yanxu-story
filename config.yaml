@@ -6,14 +6,24 @@ app:
   name: "StoryIDE"
   
 server:
-  host: "0.0.0.0"
+  # Local-first default: bind only to this machine. If you expose StoryIDE
+  # beyond localhost, enable authentication and set explicit origins below.
+  host: "127.0.0.1"
   port: 8000
   reload: false  # Set to true for development
   
   # CORS (Cross-Origin Resource Sharing) configuration
-  # For self-hosted use, "*" is fine. For production, specify allowed domains.
-  # Examples: ["http://localhost:8000", "https://yourdomain.com"]
-  allowed_origins: ["*"]
+  # Keep this explicit so credentialed requests never inherit a wildcard.
+  # Add the exact browser origins used by a deliberate deployment.
+  allowed_origins:
+    - "http://127.0.0.1:8000"
+    - "http://localhost:8000"
+    - "http://127.0.0.1:8765"
+    - "http://localhost:8765"
+    - "http://127.0.0.1:4173"
+    - "http://localhost:4173"
+    - "http://127.0.0.1:5173"
+    - "http://localhost:5173"
   
   # Debug mode - shows detailed error messages (DISABLE in production!)
   debug: false
@@ -54,16 +64,11 @@ authentication:
   # Set enabled to true to require login
   enabled: false
   
-  # ⚠️ SECURITY WARNING: Change these values before exposing to the internet!
-  # Default values below are for LOCAL TESTING ONLY
-  
-  # Session secret key - CHANGE THIS TO A RANDOM STRING!
-  # Generate with: python -c "import secrets; print(secrets.token_hex(32))"
-  secret_key: "change_this_to_a_random_secret_key_in_production"
-  
-  # Password (hashed automatically at startup)
-  # ⚠️ Default password is "admin" - CHANGE THIS for production!
-  password: "admin"
+  # Credentials are intentionally empty by default. Local-only mode does not
+  # expose the login surface; enabling authentication requires explicit values
+  # via environment variables or a private deployment config.
+  secret_key: ""
+  password: ""
   
   # Session expiry in seconds (default: 7 days)
   session_max_age: 604800

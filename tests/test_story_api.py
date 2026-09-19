@@ -5,6 +5,86 @@ from backend import story_job_worker
 from backend.ai import FakeProvider
 
 
+def test_model_catalog_endpoint_offloads_sync_provider_lookup(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    called = {}
+
+    def fake_list_provider_models(*args, **kwargs):
+        called["args"] = args
+        called["kwargs"] = kwargs
+        return {"status": "succeeded", "models": ["test-model"]}
+
+    async def fake_to_thread(function, *args, **kwargs):
+        called["offloaded_function"] = function
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(main, "list_provider_models", fake_list_provider_models)
+    monkeypatch.setattr(main.asyncio, "to_thread", fake_to_thread)
+
+    response = TestClient(main.app).post(
+        "/api/story/model-settings/models",
+        json={"provider": "deepseek", "model": "test-model"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["models"] == ["test-model"]
+    assert called["offloaded_function"] is fake_list_provider_models
+
+
+def test_agentic_rag_settings_are_global_and_model_catalog_is_separate(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+
+    primary_before = client.get("/api/story/model-settings")
+    assert primary_before.status_code == 200
+
+    configured = client.put(
+        "/api/story/agentic-rag-settings",
+        json={
+            "enabled": True,
+            "provider": "deepseek",
+            "base_url": "https://rag.example/v1",
+            "model": "deepseek-v4-flash",
+            "timeout_seconds": 11,
+            "context_window_override": 32768,
+            "api_key": "agentic-rag-secret",
+        },
+    )
+    assert configured.status_code == 200
+    payload = configured.json()
+    assert payload["role"] == "agentic_rag"
+    assert payload["enabled"] is True
+    assert payload["provider"] == "deepseek"
+    assert payload["context_window"] == 32768
+    assert payload["has_api_key"] is True
+    assert "agentic-rag-secret" not in str(payload)
+
+    primary_after = client.get("/api/story/model-settings")
+    assert primary_after.status_code == 200
+    assert primary_after.json()["provider"] == primary_before.json()["provider"]
+
+    called = {}
+
+    def fake_list_agentic_models(*args, **kwargs):
+        called["args"] = args
+        called["kwargs"] = kwargs
+        return {"status": "succeeded", "provider": "deepseek", "models": ["rag-model"]}
+
+    async def fake_to_thread(function, *args, **kwargs):
+        called["offloaded_function"] = function
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr(main, "list_agentic_rag_models", fake_list_agentic_models)
+    monkeypatch.setattr(main.asyncio, "to_thread", fake_to_thread)
+    models = client.post(
+        "/api/story/agentic-rag-settings/models",
+        json={"provider": "deepseek", "model": "rag-model"},
+    )
+    assert models.status_code == 200
+    assert models.json()["models"] == ["rag-model"]
+    assert called["offloaded_function"] is fake_list_agentic_models
+
+
 def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
@@ -63,6 +143,40 @@ def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
     )
     assert accepted.status_code == 200
     assert accepted.json()["status"] == "accepted"
+
+
+def test_story_api_applies_author_confirmed_entity_proposal_once(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    entity = client.post(
+        "/api/story/entities",
+        json={"kind": "character", "name": "顾宁"},
+    ).json()
+    proposal = client.post(
+        "/api/story/proposals",
+        json={
+            "kind": "entity_update",
+            "payload": {
+                "action": "update",
+                "entity_id": entity["id"],
+                "changes": {"summary": "灯塔守望者"},
+                "expected_updated_at": entity["updated_at"],
+            },
+            "before": entity,
+            "source_revision": "agent-context",
+            "commit_message": "补充顾宁人物摘要",
+        },
+    )
+    assert proposal.status_code == 200
+
+    applied = client.patch(
+        f"/api/story/proposals/{proposal.json()['id']}",
+        json={"status": "accepted"},
+    )
+
+    assert applied.status_code == 200
+    assert applied.json()["status"] == "committed"
+    assert client.get(f"/api/story/entities/{entity['id']}").json()["summary"] == "灯塔守望者"
 
 
 def test_story_api_exposes_entity_options_and_diagnostics(monkeypatch, tmp_path):

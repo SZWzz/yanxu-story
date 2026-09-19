@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 const root = new URL(".", import.meta.url);
 const dist = new URL("./dist/", root);
+const agentBundle = new URL("./.agent-build/agent-react.js", root);
+const agentRuntime = new URL("./agent-react.js", root);
 const files = [
   "index.html",
   "app.js",
@@ -23,10 +25,12 @@ const files = [
   "icon-512.png",
   "manifest.json",
   "sw.js",
+  "agent-react.js",
 ];
 
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
+await copyFile(agentBundle, agentRuntime);
 for (const file of files) {
   await copyFile(new URL(file, root), new URL(file, dist));
 }

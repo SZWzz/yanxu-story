@@ -87,22 +87,25 @@ def test_032_raster_assets_and_build_cache_are_complete():
 
     index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
     sw = (ROOT / "frontend" / "sw.js").read_text(encoding="utf-8")
+    semantic_runtime = (ROOT / "frontend" / "story-language-runtime.js").read_text(encoding="utf-8")
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-light"' in index
     assert 'class="storyide-wordmark-heading storyide-wordmark-heading-reversed"' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=58' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=58' in sw
+    assert '/static/app.js?v=__APP_VERSION__&ui=98' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=98' in sw
+    assert '/static/story-language-runtime.js?v=__APP_VERSION__&ui=98' in index
+    assert './story-language-service.js?ui=98' in semantic_runtime
     assert "/static/icon-192.png" in sw
     assert "/static/icon-512.png" in sw
 
 
-def test_032_release_identity_is_0_3_2_and_active_surfaces_are_storyide():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.3.2"
+def test_032_release_identity_is_0_4_0_and_active_surfaces_are_storyide():
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.4.0"
 
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["version"] == "0.3.2"
-    assert lock["version"] == "0.3.2"
-    assert lock["packages"][""]["version"] == "0.3.2"
+    assert package["version"] == "0.4.0"
+    assert lock["version"] == "0.4.0"
+    assert lock["packages"][""]["version"] == "0.4.0"
 
     for relative_path in (
         "frontend/index.html",

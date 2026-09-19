@@ -1,0 +1,127 @@
+# StoryIDE Repository Toolkit
+
+本文件由根目录 `AGENTS.md` 引用，适用于整个仓库。它定义实现任务的工程边界、常用命令和交付标准；产品方向仍以 `PRODUCT.md` 和当前实施计划为准。
+
+## 1. 当前权威运行时
+
+- 后端只有一个应用入口：`backend.main:app`。
+- 当前后端实现位于 `backend/`；不要恢复 `storyos/`、`storyos_legacy/` 或其他历史目录作为并行运行时。
+- 当前浏览器工作区只有 `frontend/` 下的 `/` 页面；不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
+- StoryIDE 是 local-first 产品。Markdown 是作者可读来源，结构化故事状态位于当前 vault 的 `.storyide/story.sqlite3`。
+- 所有项目数据、Agent 会话、任务、事件、工具和文件访问必须以服务端解析的 `project_id` 为边界。
+
+## 2. 工具链
+
+优先使用项目虚拟环境，避免调用机器上的其他 Python 环境：
+
+```bash
+.venv/bin/python -m pytest -q
+.venv/bin/python -m py_compile backend/*.py
+```
+
+如果 `.venv` 不存在，使用：
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+```
+
+前端使用 `frontend/package-lock.json` 锁定的 Node 依赖：
+
+```bash
+npm --prefix frontend ci
+npm --prefix frontend run typecheck
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix frontend run test:browser
+```
+
+不要手工编辑 `frontend/dist/`。浏览器供应资源由 `scripts/vendor_assets.py` 和 `scripts/vendor_lock.json` 管理。
+
+## 3. 实施工作流
+
+任何功能或行为修改都按以下顺序进行：
+
+1. 阅读相关产品说明、当前计划、现有实现和测试。
+2. 写一个聚焦的失败测试，运行并记录预期失败（RED）。
+3. 实现使该测试通过的最小改动。
+4. 运行聚焦测试（GREEN），然后运行受影响的回归套件。
+5. 检查公开 API、持久化迁移、失败状态、项目隔离和前端恢复行为。
+6. 更新 `docs/implementation/rebuild-progress.md`，记录实际命令、结果和环境阻塞。
+
+测试通过不能替代代码审查。尤其要检查并发、重启、迟到结果、未知结果、跨项目访问和大小上限。
+
+## 4. 数据和迁移
+
+- SQLite schema 变更必须是增量、幂等和可从现有数据库升级的；禁止通过删除数据库或重建 vault 完成迁移。
+- 写入同一业务终态的状态、产品投影和最终事件应在同一事务中提交。
+- 需要并发控制的状态变化使用数据库条件更新、版本 CAS、唯一约束或 lease；进程内锁不能作为持久化正确性的唯一依据。
+- `queued` 表示尚未产生外部副作用，重启后可以安全重新领取；`running` 的过期执行进入 `outcome_unknown`，除非能够证明可以安全恢复。
+- `outcome_unknown` 不得被普通 retry、迟到 worker 或无新证据的 reconcile 覆盖。
+- 备份和项目删除必须覆盖后来新增的所有 project-scoped 表，并验证恢复后的项目身份和运行状态。
+
+## 5. Agent 不变量
+
+- PydanticAI harness 是唯一模型循环；HTTP、浏览器和关键词路由不能直接选择或执行模型工具。
+- Provider、base URL、model、timeout 和密钥必须来自同一份服务端配置快照。浏览器不能提交 provider 权威字段。
+- `fake`/`test` 模型只能通过测试依赖注入启用，不能由生产 HTTP 请求选择，也不能显示为真实 provider 成功。
+- Provider 密钥不得进入项目数据库、备份、事件、工具参数、日志、Bash 环境或公开 API。
+- 原始 PydanticAI message history、provider payload、headers 和隐藏推理不得进入浏览器 DTO。
+- 生成的方向、提纲、草稿和诊断必须保持 staged/reviewable；正典变更必须经过当前会话的作者授权，并在成功后记录 Story Commit。`ask` 按操作请求确认，`auto` 只预授权低/中风险项目变更，`full` 也不能越过服务端路径、命令和系统安全边界。
+- Deferred approval/question 必须持久化，按 tool call 绑定，支持幂等决定、过期、取消和重启恢复。
+- 有副作用的 operation 必须具有稳定 operation ID、参数 hash 和明确的 unknown/reconcile 语义。
+- Assistant 完成消息、conversation history、usage 和终态事件必须一致；失败、取消和未知结果不能伪装成成功回答。
+
+## 6. 工具安全
+
+- 文件工具只接受相对当前项目 workspace 的路径；拒绝绝对路径、隐藏路径、符号链接逃逸和解析后的 workspace 越界。
+- 审批 preview 必须绑定实际执行参数和目标版本。文件变化后必须重新 preview/approval，不能执行过期 diff。
+- 工具参数模型默认 `extra="forbid"`，服务端权威字段不得出现在模型 schema 中。
+- 所有大小限制按序列化后的总字节或总字符计算，不得只对每个叶节点分别截断。
+- 通用 shell 不是工作区沙箱。除非运行在只挂载项目目录、禁用网络且不暴露宿主文件系统的隔离环境中，否则不要把 `run_bash` 描述为 workspace-scoped，也不要默认向模型开放。
+- 字符串黑名单只能作为附加提示，不能作为 shell 隔离或 destructive-command 防线。
+
+## 7. 前端约束
+
+- 编辑器保持主工作区；Agent 只能作为可折叠辅助面板。
+- 浏览器只发送自然语言、稳定 `request_id` 和有界上下文；不发送工具名、函数参数、provider 权威字段或确认之外的权限字段。
+- 每个打开的 Agent session 只维护一个 session-scoped stream，并用 `project/session/generation` 阻止迟到事件污染当前页面。
+- SSE 使用持久 sequence 去重；heartbeat 不写入产品事件表。前端和后端都必须对 timeline/event 数量设硬上限并支持分页或 cursor。
+- 模型 Markdown 必须在进入 `x-html` 前经过 DOMPurify；若 sanitizer 不可用，回退为纯文本，不得回退到未清理 HTML。
+- loading、reconnecting、waiting、failed、canceled 和 outcome unknown 必须有文本状态、键盘操作和合理的 ARIA 语义。
+
+## 8. 验证矩阵
+
+按改动范围执行最强可用验证：
+
+```bash
+# Agent 聚焦
+PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q tests/test_agent_rebuild.py
+
+# Story 核心
+.venv/bin/python -m pytest -q tests/test_story_state.py tests/test_story_api.py
+
+# Python 全量
+.venv/bin/python -m pytest -q
+
+# Frontend
+npm --prefix frontend run typecheck
+npm --prefix frontend test
+npm --prefix frontend run build
+npm --prefix frontend run test:browser
+
+# 静态与打包
+.venv/bin/python -m py_compile backend/*.py
+docker compose config --quiet
+git diff --check
+```
+
+真实 provider canary 只在存在有效、临时且明确授权的凭据时执行。凭据、网络或额度不可用应记录为环境阻塞，不能用 fake provider 代替真实 canary 结论。
+
+## 9. Git 与交付
+
+- 保留用户已有修改；不要使用 `git reset --hard`、`git checkout --` 或其他破坏性恢复命令。
+- 不要顺手格式化或改写与当前阶段无关的文件。
+- 每个阶段应形成小而可审查的差异，提交信息说明行为变化和新增测试。
+- 交付时报告：改了什么、为什么、测试命令与结果、未解决风险、真实 provider 或环境阻塞。
+- 如果计划中的不变量无法同时满足，停止扩展功能，记录证据并请求作者决策；不要以静默降级或伪成功绕过。
