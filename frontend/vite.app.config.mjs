@@ -24,10 +24,51 @@ const redirectRootToApp = {
   },
 };
 
+// app.html 里的 <link rel="manifest" href="/manifest.json"> 不能被 Vite 改写。
+//
+// manifest 是后端路由而非前端静态资源：backend/main.py:658 的 @app.get("/manifest.json")
+// 会读取构建产物里的 manifest.json，用 _render_app_name_json 替换其中的 __APP_NAME__，
+// 再以 application/manifest+json 返回。而 frontend/manifest.json 就位于 Vite 项目根下
+// （位置由冻结的 legacy 构建 frontend/build.mjs 决定，不能移动，也不能复制出第二份真源），
+// 于是 Vite 会把它当成可解析的项目内资源：复制一份到 /assets/manifest-<hash>.json
+// 并把 href 改写成该哈希路径。
+//
+// 后果是链接绕过了后端渲染（安装后的 PWA 名字会是字面量 __APP_NAME__），
+// 而且后端拥有的 /manifest.json 根本不会被请求。注意 /static/* 不受影响——
+// 本仓库没有 frontend/static/ 目录，Vite 解析不到文件就会原样保留 URL。
+//
+// 因此在产物生成阶段做两件事：把 href 还原成根路径 URL、删除那份多余的哈希副本。
+// 用插件级 enforce: "post"（而非 transformIndexHtml）是刻意的：Rollup 的 generateBundle
+// 按插件顺序串行执行，post 插件的钩子必定晚于 vite:build-html——后者正是在自己的
+// generateBundle 内完成哈希替换并写出 app.html 的，此处操作能稳定作用在最终 HTML 上。
+const keepManifestAsBackendRoute = {
+  name: "storyide-keep-manifest-as-backend-route",
+  enforce: "post",
+  generateBundle(_options, bundle) {
+    for (const [fileName, output] of Object.entries(bundle)) {
+      if (output.type !== "asset") {
+        continue;
+      }
+      // Vite 为 manifest.json 产出的副本，删掉，避免被误当作可直接使用的 manifest。
+      if (/^assets\/manifest-[\w-]+\.json$/.test(fileName)) {
+        delete bundle[fileName];
+        continue;
+      }
+      if (fileName === "app.html") {
+        // 只改 rel="manifest" 那个 link，且不改动标签内其它属性。
+        output.source = String(output.source).replace(
+          /<link\b[^>]*\brel="manifest"[^>]*>/g,
+          (tag) => tag.replace(/\bhref="[^"]*"/, 'href="/manifest.json"'),
+        );
+      }
+    }
+  },
+};
+
 // 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss(), redirectRootToApp],
+  plugins: [react(), tailwindcss(), redirectRootToApp, keepManifestAsBackendRoute],
   resolve: {
     alias: { "@app": resolve(root, "src") },
   },

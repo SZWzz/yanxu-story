@@ -13,7 +13,10 @@
     <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
 
-    <!-- PWA Manifest（从根路径提供，使 service worker 不会缓存过期的应用名） -->
+    <!-- PWA Manifest：这是后端路由（backend/main.py:658），注入 __APP_NAME__ 后从根路径提供。
+         必须保持根路径字面量，构建期不得被改写成带哈希的 /assets 资源 URL，
+         否则 manifest 会绕过服务端渲染，service worker 缓存到的应用名是未替换的占位符。
+         这一点由 vite.app.config.mjs 的 storyide-keep-manifest-as-backend-route 插件保证。 -->
     <link rel="manifest" href="/manifest.json" />
 
     <!-- PWA Meta Tags -->
