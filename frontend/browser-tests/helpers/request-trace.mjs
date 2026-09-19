@@ -97,6 +97,20 @@ export function diffTraces(legacy, next) {
  * 新版在 React StrictMode 下 mount 会双调用 effect，因此**首次**跑出重复请求属预期；
  * oracle spec 应对已知的 StrictMode 双调用做显式归一，而不是退回集合版掩盖它。
  *
+ * ⚠️ **逐位比对没有对齐：一次「插入」会让整个尾部错位。** 本函数按下标逐位取两侧元素，
+ * 不做任何漂移补偿。因此当某一侧在**头部**多出一条请求时（典型场景：第一个 oracle spec
+ * 用 `await page.waitForLoadState("networkidle")` 收尾，于是多抓到一条对方不发的启动请求），
+ * 其后**每一个**下标都与另一侧错开，整个剩余尾部会被计入 `onlyInLegacy` / `onlyInNext`。
+ *
+ * 这**不是假阳性**——每一处上报都是真实的位置错配，两侧在该下标确实不同，也不会漏掉任何
+ * 真实差异。但它看起来像「所有行为都分歧了」，容易把「一次插入」误判成 oracle 坏了。
+ * 所以看到**成片连续错位**时，先按「只差一处插入」来解释，核对两侧是否仅相差一条请求；
+ * 确认如此后，就在 spec 里对这条已知请求做显式归一（例如允许它是可选的尾部差异），
+ * 而不是退回集合版把顺序与次数一并掩盖。
+ *
+ * （本函数刻意不做 LCS 对齐：是否吞掉插入、吞掉哪些，属于第一个 oracle spec 的设计决定，
+ * 不该由工具预先定死。）
+ *
  * @param {Array<{method: string, path: string}>} legacy
  * @param {Array<{method: string, path: string}>} next
  */
