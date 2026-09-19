@@ -6,10 +6,26 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
+// 开发服务器把根路径重定向到新版宿主页面，
+// 否则会命中遗留的 frontend/index.html（旧版冻结页面）。
+const redirectRootToApp = {
+  name: "storyide-redirect-root-to-app",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      if (req.url === "/" || req.url === "/index.html") {
+        res.writeHead(302, { Location: "/app.html" });
+        res.end();
+        return;
+      }
+      next();
+    });
+  },
+};
+
 // 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), redirectRootToApp],
   resolve: {
     alias: { "@app": resolve(root, "src") },
   },
@@ -25,7 +41,8 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: resolve(root, "dist/app"),
+    // 必须落在 legacy 构建的 frontend/dist/ 之外，否则旧版 build 的 rm -rf 会清掉新版产物。
+    outDir: resolve(root, "dist-app"),
     emptyOutDir: true,
     rollupOptions: {
       input: resolve(root, "app.html"),
