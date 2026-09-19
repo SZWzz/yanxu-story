@@ -1170,12 +1170,19 @@ const known = new Set(PATTERNS.map((entry) => entry.directive));
 const discovered = new Map();
 lines.forEach((text, index) => {
   if (inStyle(index + 1)) return;
-  for (const m of text.matchAll(/(^|[\s"'])@([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
-    const directive = `@${m[2]}`;
+  // 名字有两种后缀，缺一不可：
+  //   1) 冒号参数链——它是指令名本身的一部分，必须并入 directive：
+  //      `x-transition:enter`、`x-bind:class`、`x-on:click`、`@custom:event`。
+  //      漏掉它会让整类行为静默消失：index.html 里 x-transition 的 6 种冒号形态共 69 处，
+  //      此前只认出裸的 1 处，表格却把它显示成「1 条 / 1 次」，把漏统计伪装成统计结果。
+  //   2) 点修饰符链——`@click.stop`、`@keydown.enter.prevent`、`x-model.number`，
+  //      不改变名字，只需在终止符前吞掉。
+  for (const m of text.matchAll(/(^|[\s"'])@([a-z][a-z0-9-]*)((?::[a-z][a-z0-9-]*)*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `@${m[2]}${m[3]}`;
     if (!known.has(directive)) discovered.set(directive, { kind: "动作", label: "事件" });
   }
-  for (const m of text.matchAll(/(^|[\s"'])x-([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
-    const directive = `x-${m[2]}`;
+  for (const m of text.matchAll(/(^|[\s"'])x-([a-z][a-z0-9-]*)((?::[a-z][a-z0-9-]*)*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `x-${m[2]}${m[3]}`;
     if (!known.has(directive)) discovered.set(directive, { kind: "指令", label: "指令" });
   }
 });
@@ -1185,6 +1192,26 @@ const ALL_PATTERNS = [
     .map(([directive, meta]) => ({ directive, ...meta }))
     .sort((a, b) => a.directive.localeCompare(b.directive)),
 ];
+
+// 片段必须包含它自己记录的那条指令。直接截前 160 字，长行上会把指令截到窗外，
+// 于是「指令」列在片段里查无此字——那等于把一行行为的证据截掉一半（最坏的一例是
+// 一行标 `@click`、片段却停在 `:disabled="storyDeleteBu…`）。
+// 规则：首次命中已落在旧的 160 字前缀内时保持旧口径（避免整表无谓抖动）；
+// 否则以命中位置为中心向两侧各开 60 字，被裁掉的一端补省略号。确定性：只看命中位置。
+const EXCERPT_WIDTH = 160;
+const EXCERPT_CONTEXT = 60;
+const excerptAround = (text, match) => {
+  const body = text.trim();
+  const indent = text.length - text.trimStart().length; // 缩进长度，用于把命中位置换算到 body 坐标
+  const index = Math.max(0, match.index - indent);
+  if (index + match[0].length <= EXCERPT_WIDTH) {
+    return body.slice(0, EXCERPT_WIDTH).replaceAll("|", "\\|");
+  }
+  const from = Math.max(0, index - EXCERPT_CONTEXT);
+  const to = Math.min(body.length, index + match[0].length + EXCERPT_CONTEXT);
+  const window = `${from > 0 ? "…" : ""}${body.slice(from, to)}${to < body.length ? "…" : ""}`;
+  return window.replaceAll("|", "\\|");
+};
 
 const rows = [];
 let seq = 0;
@@ -1201,8 +1228,8 @@ for (const { directive, kind, label } of ALL_PATTERNS) {
   );
   lines.forEach((text, index) => {
     if (inStyle(index + 1)) return;
-    const hits = [...text.matchAll(regex)].length;
-    if (hits === 0) return;
+    const matches = [...text.matchAll(regex)];
+    if (matches.length === 0) return;
     seq += 1;
     rows.push({
       id: `BI-${String(seq).padStart(4, "0")}`,
@@ -1210,14 +1237,17 @@ for (const { directive, kind, label } of ALL_PATTERNS) {
       label,
       directive,
       line: index + 1,
-      occurrences: hits,
-      excerpt: text.trim().slice(0, 160).replaceAll("|", "\\|"),
+      occurrences: matches.length,
+      excerpt: excerptAround(text, matches[0]),
     });
   });
 }
 
-// `:` 属性绑定只做汇总，不逐条展开：它们多是从同一状态派生的展示投影，
-// 源头状态已在事件与 x-* 里被记录。汇总仍给出，使缺口可见而非静默。
+// `:` 属性绑定只做汇总，不逐条展开。表内多数（`:class`、`:style`、`:title`、`:aria-*` 等）
+// 是从同一状态派生的展示投影，源头状态已在事件与 x-* 里被记录；
+// 但 `:disabled` 与 `:readonly` 例外——它们**门控交互**（决定某个操作此刻能否触发），
+// 不是展示投影。整张汇总表对它们同样完整，只是不能用「展示投影」一句话概括全部绑定。
+// 汇总仍给出，使缺口可见而非静默。
 const bindingCounts = {};
 lines.forEach((text, index) => {
   if (inStyle(index + 1)) return;
@@ -1245,11 +1275,13 @@ const header = [
   "",
   "本期提取来源：**仅** `frontend/index.html` 的 Alpine 指令。",
   "",
-  "以下来源**尚未提取**，由 Task 7 补进 `behavior-contracts.md`。",
-  "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整：",
+  "下列两个来源不在本文件的提取范围（本文件只收 `index.html` 的 Alpine 指令），",
+  "已由 Task 7 翻译成语义契约、补进 `behavior-contracts.md`，并按 `BI-` ID 回指本文件：",
   "",
-  "- `tests/test_story_ui.py` 的 301 条断言",
-  "- `frontend/app.js` 中被模板引用的 349 个方法",
+  "- `tests/test_story_ui.py` 的 301 条断言 —— 已收入 `behavior-contracts.md`",
+  "- `frontend/app.js` 中被模板引用的 306 个方法 —— 已收入 `behavior-contracts.md`（§6）",
+  "",
+  "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整。",
   "",
   "每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）",
   "",
@@ -1270,8 +1302,11 @@ const header = [
   "",
   "## `:` 属性绑定汇总（不逐条展开）",
   "",
-  "属性绑定多是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录，",
-  "因此只做汇总、不逐条成行。此处列出是为了让缺口可见——本表为空才说明真的没有绑定。",
+  "属性绑定只做汇总、不逐条成行。表内多数（`:class`、`:style`、`:title`、`:aria-*` 等）",
+  "是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录。",
+  "但 `:disabled` 与 `:readonly` **不是**展示投影——它们门控交互，决定某个操作此刻能否触发；",
+  "汇总对它们同样完整（种类与计数俱在），只是不能用「展示投影」一个理由概括整张表。",
+  "此处列出是为了让缺口可见——本表为空才说明真的没有绑定。",
   "",
   "| 绑定 | 出现次数 |",
   "| --- | --- |",
@@ -1314,11 +1349,17 @@ Expected：**既有 11 类的出现次数**与设计文档 §9.1 的实测值一
 
 **这 11 类的 `BI-0001`–`BI-1957` 编号必须与本任务首次生成时完全一致**——Task 7 的契约文件已按这些 ID 引用。新发现的类别只能追加在它们之后。若既有编号发生位移，说明新代码打乱了顺序，必须先修好再继续。
 
-Expected：新增事件类至少包含 `@compositionstart`、`@compositionend`（输入法合成）、`@paste`、`@drop`、`@pointerdown`、`@input`、`@scroll`、`@blur`、`@mouseenter`、`@mouseleave`；新增 `x-*` 类至少包含 `x-html`、`x-init`、`x-ref`、`x-effect`、`x-transition`、`x-cloak`。
+Expected：新增事件类至少包含 `@compositionstart`、`@compositionend`（输入法合成）、`@paste`、`@drop`、`@pointerdown`、`@input`、`@scroll`、`@blur`、`@mouseenter`、`@mouseleave`；新增 `x-*` 类至少包含 `x-html`、`x-init`、`x-ref`、`x-effect`、`x-cloak`。
+
+Expected：**冒号参数链必须被发现**。只认点修饰符链（`(\.[A-Za-z0-9_.-]+)?`）会把 `x-transition:enter` 整类丢掉——它连名字都匹配不上，表里只剩裸 `x-transition | 1 | 1`，把漏统计显示成统计结果。必须能看到 6 种形态、合计 69 处（每次各占不同行，故条目数=出现次数）：`x-transition:enter` 18、`x-transition:enter-start` 18、`x-transition:enter-end` 18、`x-transition:leave` 5、`x-transition:leave-start` 5、`x-transition:leave-end` 5；裸 `x-transition | 1 | 1` 仍在。缺失即说明发现正则少了 `(?::[a-z][a-z0-9-]*)*` 这一段。
 
 Expected：`<style>` 块内的 CSS at-rule **不得**出现在事件类里——`@media`、`@keyframes` 出现即说明行区间排除失效。
 
 Expected：文末的 `:` 绑定汇总表非空（45 种 / 691 处量级）。
+
+Expected：**每条清单行的「片段」列必须含它自己的「指令」列的值**。片段是围绕命中指令开的窗（命中已落在 160 字前缀内时保持前缀口径，否则以命中位置为中心向两侧各开 60 字并加省略号）。直接截 160 字前缀会让长行上的指令整个掉出窗外——最坏的一例是一行标 `@click`、片段却停在 `:disabled="storyDeleteBu…`。逐行校验的失败数必须为 **0**。
+
+Expected：当次实测总量为 **2187 条 / 2255 次出现**，`:` 绑定汇总 **45 种 / 691 处**。
 
 若既有 11 类中任一类别差异超过 10%，说明正则漏匹配或误匹配（例如 `x-if` 被 `x-if-anything` 干扰、`:class` 被 `x-bind:class` 干扰），**必须先修正再继续**——这份清单是后续所有任务的验收定义。
 
@@ -1367,16 +1408,35 @@ import { fileURLToPath } from "node:url";
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 const source = readFileSync(resolve(repoRoot, "tests", "test_story_ui.py"), "utf8");
 
-const SIGNALS = [
-  { name: "Alpine 事件绑定", regex: /@[a-z]+="([^"]+)"/g },
-  { name: "Alpine 双向绑定", regex: /x-model="([^"]+)"/g },
-  { name: "Alpine 循环", regex: /x-for="([^"]+)"/g },
-  { name: "DOM id 契约", regex: /id="([^"]+)"/g },
+// 旧版这里是五个手挑的正则，只认 `@[a-z]+="`、`x-model="`、`x-for="`、`id="` 与
+// `querySelector*('...')`。手挑清单的失效方式与 extract-alpine-inventory.mjs 完全相同：
+//   - `@[a-z]+="` 要求名字后紧跟 `="`，于是**修饰符链**整类漏掉——
+//     `@submit.prevent="saveStoryModelSettings()"` 这四条断言一条线索都产不出；
+//   - `x-show=`、`x-text=`、`x-if=`、`:prop=` 没有任何信号，断言的指令字面量落在五类之外。
+// 因此改为「发现」而不是「列举」：扫描断言里出现的**全部** `@事件`、`x-*` 指令与 `:prop`
+// 属性绑定。名字允许两类后缀，与 extract-alpine-inventory.mjs 同一套锚定规则：
+//   1) 冒号参数链（`x-transition:enter`、`x-bind:class`）——它是指令名的一部分；
+//   2) 点修饰符链（`@submit.prevent`、`x-model.number`）——不改变名字，在 `=` 前吞掉。
+// 前缀必须是行首/空白/引号，避免 `x-if-anything`、`x-bind:class` 这类边界误匹配。
+// 这里要求名字后必须跟 `="`：断言的是属性字面量，无值写法（`<div @click.stop>`）不会出现在
+// 断言里，而放宽到「空白/行尾」会把 `@media (max-width: 900px)` 当成事件收进来。
+// 线索取属性的**值**（与旧版口径一致，旧版取的就是 `match[1]`），这样输出仍是旧的超集。
+const ALPINE_ATTRIBUTE =
+  /(^|[\s"'])(@[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)*(?:\.[A-Za-z0-9_.-]+)*|x-[a-z][a-z0-9-]*(?::[a-z][a-z0-9-]*)*(?:\.[A-Za-z0-9_.-]+)*|:[a-z][a-z0-9-]*)="([^"]*)"/g;
+
+// 非 Alpine 指令、但同为断言对象的两类，保留旧口径（生成物不提取 `id=`，契约文件按新增条目处理）。
+const OTHER_SIGNALS = [
+  { name: "DOM id", regex: /id="([^"]+)"/g },
   { name: "查询选择器", regex: /querySelectorAll?\('([^']+)'\)/g },
 ];
 
 const found = new Map();
-for (const { name, regex } of SIGNALS) {
+for (const match of source.matchAll(ALPINE_ATTRIBUTE)) {
+  const value = match[3];
+  if (!found.has(value)) found.set(value, new Set());
+  found.get(value).add(match[2]);
+}
+for (const { name, regex } of OTHER_SIGNALS) {
   for (const match of source.matchAll(regex)) {
     const value = match[1];
     if (!found.has(value)) found.set(value, new Set());
@@ -1397,7 +1457,7 @@ console.log("不要写进 behavior-inventory.md——该文件由脚本整份覆
 - [ ] **Step 2: 运行提取**
 
 Run: `node frontend/scripts/extract-ui-test-inventory.mjs > /tmp/ui-test-inventory.txt && head -40 /tmp/ui-test-inventory.txt`
-Expected: 输出数十条行为线索
+Expected: 输出 **99 条行为线索**。脚本改为「发现全部 `@事件`、`x-*` 指令与 `:prop` 属性绑定」后，四条 `@submit.prevent="saveStory…Settings()"` 断言必须都能产出线索（`@submit` 全写作 `@submit.prevent`，旧正则要求名字后紧跟 `="`，会一条都匹配不到）；`x-show=`、`x-text=`、`:aria-label=` 等此前没有信号的类别也必须有输出。结果必须是旧版 85 条线索的**严格超集**：逐条比对，旧线索一条都不能少。
 
 - [ ] **Step 3: 逐条并入清单**
 
@@ -1412,10 +1472,10 @@ Expected: 输出数十条行为线索
 
 - [ ] **Step 4: 补全 app.js 视图层方法**
 
-`index.html` 引用了 `app.js` 中 349 个方法。用以下命令列出，并逐条确认清单里有对应行为：
+`index.html` 引用了 `app.js` 中 306 个方法。用以下命令列出，并逐条确认清单里有对应行为：
 
 Run: `grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u | head -50`
-Expected: 方法名列表。抽样 20 个确认能在生成物或契约文件中找到对应条目；对不上的在契约文件里新增条目，**不要往生成物里加行**。
+Expected: 方法名列表（唯一方法名共 306 个）。抽样 20 个确认能在生成物或契约文件中找到对应条目；对不上的在契约文件里新增条目，**不要往生成物里加行**。
 
 - [ ] **Step 5: 提交**
 
