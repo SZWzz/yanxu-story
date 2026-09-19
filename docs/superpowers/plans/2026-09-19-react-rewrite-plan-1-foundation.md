@@ -1501,7 +1501,9 @@ git commit -m "docs: 从 UI 测试断言补全行为清单契约"
 **Interfaces:**
 
 - Consumes: Task 2 的 `legacy` / `next` 两个 project
-- Produces: `recordRequestTrace(page, action)` 与 `diffTraces(a, b)`，供后续计划的每个行为切片使用
+- Produces: `recordRequestTrace(page, action)`、`diffTraces(a, b)`（集合语义）与 `diffTracesOrdered(a, b)`（序列语义，含顺序与次数），供后续计划的每个行为切片使用
+
+**测试必须覆盖真正的捕获函数。** `recordRequestTrace` 是唯一在页面上下文中实际干活的部分，必须有会因它损坏而失败的用例（例如断言一次真实 fetch 被记录成 `{GET, /api/…}`）；只断言「返回的是数组」是同义反复，等于没有测试。同时 `diffTraces` 必须有用例断言**非空**的 `onlyInLegacy`——「旧版调用了而新版没有」正是本迁移最需要检出的回归方向。
 
 - [ ] **Step 1: 写失败测试**
 
@@ -1550,10 +1552,18 @@ Expected: FAIL，报 `request-trace.mjs` 不存在
 // 为什么不比 DOM：本项目「风格重做、行为对齐」，视觉差异是预期内的。
 // 请求序列与落库状态才是行为契约的客观载体。
 
-/** 去掉 scheme/host/query，只保留方法 + 路径，使两版（不同端口）可比。 */
+/**
+ * 去掉 scheme/host/port，保留路径**与查询串**，使两版（不同端口）可比。
+ *
+ * 查询串必须保留：本项目几乎每个列表接口都把作用域放在 query 里
+ * （`/api/story/chapters?project_id=…`、`/api/folders?project_id=…` 等）。
+ * 只留下 pathname 会让「请求了错误项目」与「请求了正确项目」产生**完全相同**
+ * 的 trace，diffTraces 于是报零差异——一个会漏报的 oracle 比没有 oracle 更糟，
+ * 因为后续任务会把「零差异」当成通过的证据。项目隔离是本设计的首要不变量。
+ */
 export function normalizeUrl(rawUrl) {
   const url = new URL(rawUrl);
-  return url.pathname;
+  return url.pathname + url.search;
 }
 
 /**
