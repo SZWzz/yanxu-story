@@ -377,7 +377,7 @@ export default defineConfig({
   projects: [
     {
       // 旧版：跑原有全部 spec，但排除新版专属与工具目录，
-      // 这样「旧版基线 64 passed」这个数字保持纯净可比。
+      // 这样「旧版基线 74 passed」这个数字保持纯净可比。
       name: "legacy",
       testIgnore: ["**/runtime/**", "**/next-*.spec.mjs", "**/helpers/**"],
       use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${LEGACY_PORT}` },
