@@ -36,11 +36,13 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.103.1",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "iconoir-react": "^7.12.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.0",
+    "zustand": "^5.0.15"
   }
 }
