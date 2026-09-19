@@ -1,12 +1,162 @@
 # StoryIDE 重建实施进度
 
-- 执行分支：`rebuild/0.2.1`
-- 基线：本地当前笔记工作区；远端 `origin/0.3.0` 仅作为能力盘点
-- 目标：在同一 `backend.main:app`、同一项目目录/SQLite 和同一 `/` 工作区内完成 `0.2.2 → 0.3.0`
-- 当前版本：`0.3.2`（项目基座、设置页、全局 AI/RAG 配置与 StoryIDE 品牌系统完成）
+- 当前执行分支：`0.5.0-react`
+- 历史基线：`rebuild/0.2.1`；本地当前笔记工作区，远端 `origin/0.3.0` 仅作为能力盘点
+- 当前目标：在同一 `backend.main:app`、同一项目目录/SQLite 和同一 `/` 工作区内完成 0.5.0 全量 React 前端迁移
+- 当前版本：`0.5.0-react`（Stage 0–5 核心切片已完成；Stage 6–7 收口进行中）
 - 当前基座：`backend.main:app`、`.storyide/story.sqlite3`、`frontend/index.html` + `app.js`
 
 > 状态更新（2026-09-10）：M5/M6 已完成本轮承诺的 Web 核心闭环；M7 及之后的 Tauri、协作、多 Agent、云端能力继续冻结。真实 Provider、Docker daemon 和 Tauri 原生发布仍按环境证据单独记录，不将未验证平台能力伪装成已交付。
+
+## 2026-09-19 0.5.0 React 迁移 Stage 0：完成
+
+执行计划：[`2026-09-19-react-full-frontend-migration-plan.md`](../superpowers/plans/2026-09-19-react-full-frontend-migration-plan.md)。本阶段冻结当前 React/Alpine 表面所有权、状态恢复不变量和 API 副作用边界，不改变运行时行为。
+
+- 新增 `frontend/react/ownership-contract.mjs`，登记 17 个可见表面及其 React、legacy、adapter owner；新增静态测试，禁止旧 `app.js` 直接挂载 React，禁止已迁移 UI 直接跨入 legacy controller 或发起裸 `fetch`。
+- 新增 [`react-migration-stage-0.md`](./react-migration-stage-0.md)，记录功能矩阵、项目/文档/故事/Agent/settings 状态合同、代表性 API 清单、作者授权/项目隔离/SSE cursor/CAS/unknown 不变量和迁移入口。
+- `impeccable` 产品寄存器约束已纳入基线：中心写作面保持稳定，辅助 rail/dock 按需出现，loading/error/unknown/unsaved 必须有文本和键盘路径，React migration 不新增第二 SPA、第二编辑器或装饰性 dashboard。
+
+### 本阶段验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `node --test frontend/react/ownership-contract.test.mjs` | 缺少 contract **RED** → **1 passed** |
+| Frontend unit | `npm --prefix frontend test` | **19 passed** |
+| Frontend type/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend run build` | 全部通过；agent bundle gzip **81.83 kB** |
+| Python full | `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` | **354 passed**；1 warning |
+| Browser full | `npm --prefix frontend run test:browser -- --reporter=line` | **66 passed** |
+
+浏览器门禁需要本地服务器绑定 `127.0.0.1:4173`，已在受控权限下完成；未执行真实 provider canary。Stage 1 从 typed `apiClient` 和错误/取消/项目上下文合同开始。
+
+## 2026-09-19 0.5.0 React 迁移 Stage 1：完成
+
+本阶段把 React 的网络副作用收敛到 typed service 边界，并将跨切片事件名集中管理；旧 Alpine UI 仍可继续运行，未改变后端 API 或作者授权路径。
+
+- 新增 `react/services/api-client.ts`：统一同源凭据、`project_id` 注入、JSON/文本响应、结构化错误、请求取消和有界错误详情。
+- 新增 project/document/story/settings/agent typed services；组件不再直接拼项目查询字符串或发起裸 `fetch`。文档保存把 `syncStoryRules` 映射为后端实际的 `sync_story_rules`。
+- 新增 `react/state/events.ts`，React slice 使用固定事件目录；Agent、工作区、设置、编辑器和任务坞不再散落硬编码事件字符串。
+- 新增 `react/state/document-session.ts` 与迟到保存、冲突/未知结果测试，为 Stage 3 的 draft/revision/CAS 状态迁移提供纯函数合同。
+
+### 本阶段验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `frontend/react/services/api-client.test.mjs`、`service-contracts.test.mjs` | **4 passed** |
+| Frontend unit | `npm --prefix frontend test` | **19 passed**（含 workspace/document/story/settings store 合同） |
+| Frontend typecheck | `npm --prefix frontend run typecheck` | 通过 |
+| Static | `git diff --check` | 通过 |
+
+## 2026-09-19 0.5.0 React 迁移 Stage 2：项目文件工作区切片完成
+
+本阶段完成 React 文件树的第一个可见所有权切片；完整 AppShell、项目管理和故事内容区仍按后续切片推进。
+
+- `WorkspaceFilePanel` 通过 project/document service 加载项目、文件夹和文档，支持项目切换、创建、文件夹创建、文档创建、展开/折叠、拖拽移动和 Markdown 文档交接。
+- 旧文件树保留为 mount 失败 fallback，但其运行时选择器已改为 `legacy-*`，React 可见 DOM 不再与旧树抢 `.note-item`、`.folder-item`、故事资料分组或项目标签选择器。
+- React 面板对宿主文档树 revision 做受控刷新，旧故事上下文创建人物/世界后不会留下陈旧文件列表；项目边界仍由 scoped service 和服务端 `project_id` 决定。
+- 新增浏览器所有权回归：React 文件树可打开文档，旧树隐藏，React 正文编辑器接管可见 `#note-editor`，旧 `#legacy-note-editor` 仅作 fallback。
+
+### 当前验证补充
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Workspace/document/story focused | `npm --prefix frontend run test:browser -- --grep '(React file workspace owns|React story chapter section owns|中文章节|手写规则)'` | **4 passed** |
+| Frontend unit/type | `npm --prefix frontend test`; `npm --prefix frontend run typecheck` | **19 passed**；typecheck 通过 |
+
+## 2026-09-19 0.5.0 React 迁移 Stage 3：文档编辑器核心切片完成
+
+React 已在原有编辑器布局内接管 Markdown 正文输入，不复制后端文档或章节数据；预览、语义装饰和故事面板继续通过明确的宿主 adapter 过渡，后续 Stage 6 再收敛为单一 React runtime。
+
+- 新增 `react/app/DocumentEditor.tsx`：打开文档、draft 状态、自动保存、失焦同步、章节 `expected_revision_id` CAS、规则文档 `sync_story_rules`、保存失败/冲突/未知状态和 Ctrl/Cmd+S。
+- 旧 textarea 改为 `#legacy-note-editor` 并在 React mount 成功后隐藏；`#note-editor` 只有 React 可见实例，保留旧 DOM 仅用于 mount 失败回退。
+- 新增 `react/state/document-session.test.mjs`，验证迟到保存不会覆盖更新中的作者 draft，冲突不会伪装成成功。
+
+### 当前 focused 验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `react-workspace-migration.spec.mjs` 新正文所有权断言 | 先找不到 React editor **RED** → **1 passed** |
+| Document/editor focused | `npm --prefix frontend run test:browser -- --grep '(章节编辑器内联|手写规则|中文章节|正文实体|编辑器正文列)'` | **5 passed** |
+| React file + rules | `npm --prefix frontend run test:browser -- --grep '(React file workspace owns|手写规则 Markdown)'` | **2 passed** |
+| Frontend unit/type | `npm --prefix frontend test`; `npm --prefix frontend run typecheck` | **19 passed**；typecheck 通过 |
+
+### 已完成的交互边界修复
+
+- Agent SSE 在 `approval_required/run_waiting` 到达后立即暂停；面板异步初始化不会为 `waiting_user` 轮次重复启动流，批准/回答仍是唯一续流动作。
+- Agent 时间线合并保留交互项已有的 rich preview，避免并发回放把 `before/after/changed_fields` 降级为空 items。
+- TaskDock 使用布局提交前清理旧壳，章节观察器只监听旧章节容器；React/legacy 不再产生重复任务坞 ID 或全页面 MutationObserver 压力。
+- 语义重构预览/应用也已通过 typed `storyService` 接入 React 故事概览；继续复用服务端 revision/CAS 和当前编辑器 draft，不把 Markdown 解析结果写回 source。
+
+## 2026-09-19 0.5.0 React 迁移 Stage 4：故事概览、工具与交付切片完成
+
+- 新增 `react/state/story-store.ts`，以 project generation 隔离章节、设定、关系、图谱、诊断和交付投影；切换边界清空旧集合，迟到响应被拒绝。
+- `StoryWorkspaceContent` 通过 `storyService` 接管故事概览的章节、设定、关系、图谱、确定性检查和 Story Commit 历史；旧概览 body 在 React 布局提交后移除，避免双渲染。
+- `StoryDeliveryPanel` 接管交付预检、格式/标题、生成和下载历史；交付旧节点作为 mount 失败回退，并由 scoped observer 清理重现的 legacy 节点。
+- `StoryToolsPanel` 接管 RAG 检索/上下文预览、任务队列、备份和事实/故事线数据 tab；所有请求走 typed `storyService`，保留既有四个 tab、入口 ID 和明确的 loading/error/unknown 状态。
+- 语义重构预览/应用、设定 CRUD、关系删除和 Story Commit 读写均保持项目 scoped、revision/CAS 与明确 error/unknown 状态。
+- 旧概览、工具和交付 body 只保留为 mount 失败回退；React 提交后通过布局清理/作用域观察器移除旧节点，避免重复 ID。
+
+### 当前验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `react/state/story-store.test.mjs`、`react-workspace-migration.spec.mjs` 概览/工具断言 | 缺少 store/概览 owner **RED** → **4 passed**；章节/概览/设置/工具所有权切片通过 |
+| Focused story regression | `npm --prefix frontend run test:browser -- --grep '中文章节在当前原生编辑器内完成语义识别与安全重构|故事地图不重复渲染 AI 设置并把创作入口交给 Agent|小说交付在预检通过后生成可下载的有序文件'` | **3 passed** |
+| Frontend unit/type/build | `npm --prefix frontend test`; `npm --prefix frontend run typecheck`; `npm --prefix frontend run build` | **19 passed**；typecheck/build 通过；agent bundle gzip **95.90 kB** |
+
+## 2026-09-19 0.5.0 React 迁移 Stage 5：设置、全局新建、表单与确认交互完成
+
+- 新增 `react/state/settings-store.ts`，集中管理非敏感设置 draft、saved snapshot、版本和保存生命周期；递归过滤 `secret/password/token/api_key/private_key/credential` 字段，避免 provider secret 进入 React 状态。
+- `SettingsPage` 接管模型连接、Provider 模型目录/上下文窗口、Agentic RAG、RAG、Embedding、Reranker、设备/创作偏好和后端状态；秘密输入只存在于受控输入和一次性 save payload，不进入 store。
+- 旧设置 body 标为 `#legacy-settings-page`，React 布局提交后移除；保留 mount 失败时的 Alpine fallback，设置滚动高亮继续使用宿主既有 section contract。
+- `WorkspaceFilePanel` 接管全局新建菜单和文件夹级新建入口，保留章节/项目/绘图/文档/文件夹/模板入口语义；旧菜单改为 `legacy-*` 隐藏回退，React 菜单支持 Escape、点击外部关闭和唯一可见菜单 ID。
+- `StoryProjectSetup` 通过 typed project service 创建项目，保留项目加载/故事状态的显式 adapter；`WorkspaceFilePanel` 的创建名称对话框通过 typed document/project/story service 创建文档、文件夹和章节，跨项目和未知结果均有明确反馈。
+- `GlobalDialogs` 接管确认 alertdialog 的可见投影，危险操作仍必须转交既有 host confirm action；React 负责唯一节点、焦点、Escape 和取消路径。
+- 主题/语言/命令面板、toast 和部分重命名/帮助弹窗仍由兼容 bridge 驱动；它们作为 Stage 6 的待收口适配面登记，不影响已迁移表面的唯一可见 DOM。
+
+### 本阶段验证补充
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `react-workspace-migration.spec.mjs` React settings ownership | 无 React 设置 body **RED** → **1 passed** |
+| Settings focused | `npm --prefix frontend run test:browser -- --grep '设置页按工作区、设备偏好和后端状态分组呈现'` | **1 passed** |
+| Settings compatibility | `npm --prefix frontend run test:browser -- --grep '设置与故事地图导航标记当前位置'` | **1 passed** |
+| Global new menu/chapter compatibility | `npm --prefix frontend run test:browser -- --grep 'React file workspace owns the global new menu|全局新建菜单统一故事入口并复用项目创建工作区|新建章节在项目根目录创建 Markdown|从文件夹入口新建章节|无项目新建章节'` | **5 passed** |
+| Project/dialog/confirm focused | `npm --prefix frontend run test:browser -- --grep 'React story project setup|React file workspace owns the create-name dialog|React owns the confirmation dialog projection|项目管理可以在确认后删除当前项目并切换到剩余项目'` | **6 passed** |
+
+## 2026-09-19 0.5.0 React 迁移：Stage 0–5 最终回归与 Stage 6–7 收口入口
+
+本轮在 `0.5.0-react` 分支上完成目标模式的 Stage 0–5 核心实现，并修复了迁移期间发现的三个所有权/时序问题：项目创建后立即广播 React 状态交接、文件树保留隐藏的稳定 legacy fallback ID、设置页由 React ready 标记阻止 Alpine `x-if` 重插入。React 可见面仍保持单一 owner，旧节点只在 mount 失败时作为隐藏回退。
+
+Stage 6–7 尚未宣称完成：剩余工作是把主题/语言/命令/toast/帮助与文档预览等兼容面纳入统一 React runtime，逐步删除 Alpine 启动和迁移期 observer，并完成资源缓存、无网络/超时/SSE 断线和发布性能矩阵。Tauri crate 当前不在仓库范围内，不虚构 Rust 发布验证。
+
+### 最终回归
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| Python full | `.venv/bin/python -m pytest -q` | **354 passed**；1 warning（Starlette/anyio 弃用） |
+| Frontend unit | `npm --prefix frontend test` | **19 passed** |
+| Frontend typecheck/build | `npm --prefix frontend run typecheck`; `npm --prefix frontend run build` | 全部通过；agent bundle gzip **101.83 kB** |
+| Browser full | `npm --prefix frontend run test:browser -- --reporter=line` | **73 passed** |
+| Python compile | `.venv/bin/python -m py_compile backend/*.py` | 通过 |
+| Docker/static | `docker compose config --quiet`; `git diff --check` | 全部通过 |
+
+## 2026-09-19 0.5.0 React 迁移 Stage 6：单 React 根与全局交互收口切片
+
+本轮开始 Stage 6 的运行时收口：`react/main.tsx` 现在只创建一个 `createRoot`，`ReactApp` 负责把各 feature 通过 portal 投影到静态宿主，并由唯一的 workspace observer 广播快照。动态 Alpine 模板出现的正文挂载点也会随快照重新评估，避免深链接/刷新时 React 编辑器漏挂载。
+
+- 新增 `react/app/ReactApp.tsx`，统一 Agent、导航、文件树、正文、故事、设置、任务坞、弹窗和全局交互的生命周期；所有 React feature 不再各自创建根或启动 workspace interval。
+- 新增 `react/app/GlobalInteractions.tsx`：接管 toast、Ctrl/⌘+Alt+P 快速切换、设备主题/语言偏好；主题/语言读取、CSS/translation 应用和文档结果加载分别走 typed settings/project service。旧 toast 区域和 quick switcher 只保留 mount 失败回退，React ready 后移除。
+- `DocumentEditor` 对动态插入的 legacy textarea 建立局部 observer，React 正文成功后始终维持唯一 `#note-editor`；不改变 draft、CAS、冲突和 unknown 保存合同。
+- Stage 0 ownership contract 扩展为单根/单 observer/global interaction 静态门禁；当前 `app.js` 只作为迁移期 host adapter 和失败回退，尚未宣称 Stage 6 完成。
+
+### 本阶段验证
+
+| Gate | 命令/范围 | 结果 |
+| --- | --- | --- |
+| RED → GREEN | `ownership-contract.test.mjs` 单根/单 observer/global interaction | 单根断言 **RED** → **GREEN**；全局交互 mount 断言 **RED** → **GREEN** |
+| Frontend unit/type | `npm --prefix frontend test`; `npm --prefix frontend run typecheck`; `git diff --check` | **21 passed**；typecheck/static 通过 |
+| Browser focused | React workspace migration（含 global interaction） | **10 passed** |
+| Browser full | `npm --prefix frontend run test:browser -- --reporter=line` | **72/73 passed**；审批用例隔离重跑 **1 passed**；随后正文深链接发现的 legacy textarea 重复已补 observer，待下一轮全量确认 |
 
 ## 2026-09-16 去 AI 味写作 Skill 融合：完成
 

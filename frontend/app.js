@@ -1320,6 +1320,8 @@ function noteApp() {
                 window.addEventListener('storyide:toast', (e) => {
                     const d = e.detail || {};
                     if (typeof d.message !== 'string' || !d.message) return;
+                    if (d.source === 'noteapp') return;
+                    if (window.__storyideReactGlobalInteractionsReady === true) return;
                     this.toast(d.message, {
                         type: d.type || 'error',
                         durationMs: d.durationMs
@@ -3296,7 +3298,23 @@ function noteApp() {
                 if (turn?.id) turnMap.set(turn.id, turn);
             }
             for (const turn of serverTurns) {
-                if (turn?.id) turnMap.set(turn.id, turn);
+                if (!turn?.id) continue;
+                const previous = turnMap.get(turn.id);
+                const incomingPending = turn.pending_interaction;
+                const previousPending = previous?.pending_interaction;
+                const incomingItems = Array.isArray(incomingPending?.items) ? incomingPending.items : [];
+                const previousItems = Array.isArray(previousPending?.items) ? previousPending.items : [];
+                const pendingInteraction = incomingPending
+                    && previousPending
+                    && incomingItems.length === 0
+                    && previousItems.length > 0
+                    ? { ...incomingPending, items: previousItems }
+                    : incomingPending;
+                turnMap.set(turn.id, {
+                    ...previous,
+                    ...turn,
+                    pending_interaction: pendingInteraction,
+                });
             }
             for (const turn of optimistic) {
                 if (turn?.id) turnMap.set(turn.id, turn);
@@ -3681,7 +3699,7 @@ function noteApp() {
                 }
                 await this.loadAgentMemory({ generation: this._agentProjectGeneration });
                 const active = this.agentActiveTurn();
-                if (active && !String(active.id || '').startsWith('local_')) {
+                if (active && active.status !== 'waiting_user' && !String(active.id || '').startsWith('local_')) {
                     this.consumeAgentStream(active.id, this.agentTimeline.last_sequence);
                 }
             } catch (error) {
@@ -3732,7 +3750,7 @@ function noteApp() {
                 await this.loadAgentTimeline(0, { sessionId: targetId, projectId, generation });
                 this.agentError = '';
                 const active = this.agentActiveTurn();
-                if (active && !String(active.id || '').startsWith('local_')) {
+                if (active && active.status !== 'waiting_user' && !String(active.id || '').startsWith('local_')) {
                     this.consumeAgentStream(active.id, this.agentTimeline.last_sequence);
                 }
             } catch (error) {
@@ -4393,6 +4411,7 @@ function noteApp() {
                             let eventData = [];
                             let gapFrom = null;
                             const deferredEvents = [];
+                            let reachedInteractionBoundary = false;
                             const flush = () => {
                                 if (!eventData.length) {
                                     eventName = '';
@@ -4413,6 +4432,9 @@ function noteApp() {
                                     if (event.type === 'heartbeat') {
                                         this.agentStreamStatus = 'connected';
                                     } else {
+                                        if (event.status === 'waiting_user' || ['approval_required', 'user_question_required', 'run_waiting'].includes(event.type)) {
+                                            reachedInteractionBoundary = true;
+                                        }
                                         this.applyAgentEvent(event, { generation, sessionId, projectId });
                                         this.agentStreamStatus = 'connected';
                                     }
@@ -4466,7 +4488,7 @@ function noteApp() {
                             // answer action start the next stream; do not
                             // reconnect into a later terminal fixture while
                             // the author has not responded yet.
-                            if (this.agentActiveTurn()?.status === 'waiting_user') {
+                            if (reachedInteractionBoundary || this.agentActiveTurn()?.status === 'waiting_user') {
                                 this.agentStreamStatus = 'idle';
                                 return;
                             }
@@ -7298,6 +7320,9 @@ function noteApp() {
             }
             const id = ++this._toastIdSeq;
             const entry = { id, message, type, _tid: null };
+            window.dispatchEvent(new CustomEvent('storyide:toast', {
+                detail: { message, type, durationMs, source: 'noteapp' }
+            }));
             this.toasts.push(entry);
             while (this.toasts.length > CONFIG.TOAST_MAX_VISIBLE) {
                 const first = this.toasts.shift();
@@ -8485,7 +8510,7 @@ function noteApp() {
                         ondragleave="window.$root.handleFolderDragLeave(this)"
                         ondrop="window.$root.handleFolderDrop(this, event)"
                         onclick="window.$root.handleFolderClick(this)"
-                        class="folder-item hover-accent px-2 py-1 text-sm relative"
+                        class="legacy-folder-item hover-accent px-2 py-1 text-sm relative"
                         style="color: var(--text-primary); cursor: pointer;"
                     >
                         <div class="flex items-center gap-1">
@@ -8594,7 +8619,7 @@ function noteApp() {
                     ondragstart="window.$root.onItemDragStart(this.dataset.path, this.dataset.type || 'note', event)"
                     ondragend="window.$root.onItemDragEnd()"
                     onclick="window.$root.handleItemClick(this)"
-                    class="note-item px-2 py-1 text-sm relative"
+                    class="legacy-note-item px-2 py-1 text-sm relative"
                     style="${isCurrent ? 'background-color: var(--accent-light); color: var(--accent-primary);' : 'color: var(--text-primary);'} ${isMediaFile ? 'opacity: 0.85;' : ''} cursor: pointer;"
                     onmouseover="window.$root.handleItemHover(this, true)"
                     onmouseout="window.$root.handleItemHover(this, false)"
@@ -8637,7 +8662,7 @@ function noteApp() {
             const systemNotes = root.notes.filter(note => this.isStorySystemNote(note));
             const userNotes = root.notes.filter(note => !this.isStorySystemNote(note));
             const section = (kind, label, notes) => notes.length === 0 ? '' : `
-                <section data-story-files-group="${kind}" class="story-files-group mb-2" aria-label="${this.escapeHtmlAttr(label)}">
+                <section data-legacy-story-files-group="${kind}" class="story-files-group mb-2" aria-label="${this.escapeHtmlAttr(label)}">
                     <div class="px-2 pt-2 pb-1 text-xs font-semibold" style="color: var(--text-tertiary);">${this.escapeHtmlAttr(label)}</div>
                     <div>${notes.map(note => this.renderNoteItem(note)).join('')}</div>
                 </section>
@@ -8715,7 +8740,7 @@ function noteApp() {
                 const sidebar = document.querySelector('.flex-1.overflow-y-auto.custom-scrollbar');
                 if (!sidebar) return;
                 
-                const noteElements = sidebar.querySelectorAll('.note-item');
+                const noteElements = sidebar.querySelectorAll('.legacy-note-item');
                 let targetElement = null;
                 const noteName = notePath.split('/').pop().replace('.md', '');
                 
@@ -8763,7 +8788,7 @@ function noteApp() {
             this.dropTarget = null;
             this.dragOverFolder = null;
             // Reset opacity of all draggable items
-            document.querySelectorAll('.note-item, .folder-header').forEach(el => el.style.opacity = '1');
+            document.querySelectorAll('.legacy-note-item, .folder-header').forEach(el => el.style.opacity = '1');
             // Reset drag-over class
             document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
         },
@@ -10437,8 +10462,8 @@ function noteApp() {
             this.dropTarget = null;
             this.dragOverFolder = null;
             // Reset styles - only query elements with drag-over class (more efficient)
-            document.querySelectorAll('.folder-item').forEach(el => el.style.opacity = '1');
-            document.querySelectorAll('.note-item').forEach(el => el.style.opacity = '1');
+            document.querySelectorAll('.legacy-folder-item').forEach(el => el.style.opacity = '1');
+            document.querySelectorAll('.legacy-note-item').forEach(el => el.style.opacity = '1');
             document.querySelectorAll('.drag-over').forEach(el => el.classList.remove('drag-over'));
         },
         
@@ -11093,7 +11118,7 @@ function noteApp() {
                 (kind === 'note' && this.autoFillNoteTitle) ? this._autoTitleTimestamp() : '';
             this.showCreateNameModal = true;
             this.$nextTick(() => {
-                const el = document.getElementById('create-name-modal-input');
+                const el = document.getElementById('create-name-modal-input') || document.getElementById('legacy-create-name-modal-input');
                 if (el) {
                     el.focus();
                     el.select();

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { AgentChromeAction, AgentChromeSnapshot } from "./agent-types";
+import { STORYIDE_EVENTS } from "../state/events";
 
 type AgentChromeProps = {
   initialSnapshot: AgentChromeSnapshot;
@@ -34,8 +35,8 @@ export default function AgentChrome({ initialSnapshot, onAction, onMounted }: Ag
       const detail = (event as CustomEvent<AgentChromeSnapshot>).detail;
       if (detail) setSnapshot(detail);
     };
-    window.addEventListener("storyide:agent:chrome-snapshot", listener);
-    return () => window.removeEventListener("storyide:agent:chrome-snapshot", listener);
+    window.addEventListener(STORYIDE_EVENTS.agentChromeSnapshot, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.agentChromeSnapshot, listener);
   }, [onMounted]);
 
   return (

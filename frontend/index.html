@@ -1463,7 +1463,7 @@
         }
         
         /* Folder tree styling - compact Obsidian-like */
-        .folder-item {
+        :is(.folder-item, .legacy-folder-item) {
             user-select: none;
             min-height: 34px;
             display: flex;
@@ -1475,12 +1475,12 @@
             transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
         }
         
-        .folder-item:hover {
+        :is(.folder-item, .legacy-folder-item):hover {
             background-color: var(--bg-hover);
             border-color: var(--border-primary);
         }
         
-        .folder-item.drag-over {
+        :is(.folder-item, .legacy-folder-item).drag-over {
             background-color: var(--accent-light) !important;
             border: 2px dashed var(--accent-primary) !important;
         }
@@ -1489,7 +1489,7 @@
             font-weight: 600;
         }
         
-        .note-item {
+        :is(.note-item, .legacy-note-item) {
             min-height: 34px;
             display: flex;
             align-items: center;
@@ -1500,14 +1500,14 @@
             transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
         }
         
-        .note-item:hover {
+        :is(.note-item, .legacy-note-item):hover {
             background-color: var(--bg-hover);
             border-color: var(--border-primary);
         }
         
         /* Active/selected note styling */
-        .note-item.active,
-        .note-item[style*="accent-light"] {
+        :is(.note-item, .legacy-note-item).active,
+        :is(.note-item, .legacy-note-item)[style*="accent-light"] {
             border-color: color-mix(in srgb, var(--accent-primary) 24%, var(--border-primary)) !important;
             background-color: var(--accent-light) !important;
             color: var(--accent-primary) !important;
@@ -1535,13 +1535,13 @@
             border-color: color-mix(in srgb, var(--accent-primary) 32%, var(--border-primary));
         }
 
-        .folder-item .hover-buttons {
+        :is(.folder-item, .legacy-folder-item) .hover-buttons {
             background: var(--bg-hover) !important;
             padding-left: 14px !important;
         }
 
-        .folder-item .hover-buttons button,
-        .note-item .note-delete-btn {
+        :is(.folder-item, .legacy-folder-item) .hover-buttons button,
+        :is(.note-item, .legacy-note-item) .note-delete-btn {
             min-width: 26px;
             min-height: 26px;
             display: inline-flex;
@@ -1553,8 +1553,8 @@
             color: var(--text-secondary);
         }
 
-        .folder-item .hover-buttons button:hover,
-        .note-item .note-delete-btn:hover {
+        :is(.folder-item, .legacy-folder-item) .hover-buttons button:hover,
+        :is(.note-item, .legacy-note-item) .note-delete-btn:hover {
             border-color: var(--accent-primary);
             background: var(--accent-light) !important;
             color: var(--accent-primary);
@@ -1572,25 +1572,25 @@
         }
         
         /* Drag and drop improvements */
-        .note-item[draggable="true"],
-        .folder-item[draggable="true"] {
+        :is(.note-item, .legacy-note-item)[draggable="true"],
+        :is(.folder-item, .legacy-folder-item)[draggable="true"] {
             cursor: grab;
         }
         
-        .note-item[draggable="true"]:active,
-        .folder-item[draggable="true"]:active {
+        :is(.note-item, .legacy-note-item)[draggable="true"]:active,
+        :is(.folder-item, .legacy-folder-item)[draggable="true"]:active {
             cursor: grabbing;
             transform: scale(0.98);
         }
         
         /* Smooth transitions for drag states */
-        .folder-item,
-        .note-item {
+        :is(.folder-item, .legacy-folder-item),
+        :is(.note-item, .legacy-note-item) {
             transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
         }
         
         /* Better drop zone visibility */
-        .folder-item:has(+ .folder-contents) {
+        :is(.folder-item, .legacy-folder-item):has(+ .folder-contents) {
             position: relative;
         }
         
@@ -1598,13 +1598,13 @@
             transition: opacity 0.2s;
         }
         
-        .folder-item:hover .hover-buttons {
+        :is(.folder-item, .legacy-folder-item):hover .hover-buttons {
             opacity: 1 !important;
             pointer-events: auto !important;
         }
         
         /* Note delete button on hover */
-        .note-item:hover .note-delete-btn {
+        :is(.note-item, .legacy-note-item):hover .note-delete-btn {
             opacity: 1 !important;
         }
         
@@ -1646,6 +1646,14 @@
             display: contents;
         }
 
+        #react-settings-root:not(:empty) {
+            display: flex;
+            flex: 1 1 auto;
+            min-width: 0;
+            min-height: 0;
+            height: 100%;
+        }
+
         #react-editor-surface-root:empty {
             display: none;
         }
@@ -1654,13 +1662,46 @@
             display: contents;
         }
 
+        #react-file-panel-root {
+            display: contents;
+        }
+
+        #react-story-sidebar-root {
+            display: contents;
+        }
+
+        [data-react-story-sidebar="true"][hidden] {
+            display: none !important;
+        }
+
+        #react-story-chapters-root {
+            display: contents;
+        }
+
+        #react-document-editor-root {
+            display: contents;
+        }
+
+        #app-main[data-react-file-panel-ready="true"] #sidebar-file-panel {
+            display: none !important;
+        }
+
+        #main-content-area[data-react-document-ready="true"] textarea.legacy-editor-textarea {
+            display: none !important;
+        }
+
         .react-editor-surface {
             flex: 0 0 auto;
             background: var(--bg-primary);
         }
 
         .react-settings-chrome {
-            display: contents;
+            display: flex;
+            flex: 1 1 auto;
+            flex-direction: column;
+            min-width: 0;
+            min-height: 0;
+            height: 100%;
         }
 
         #app-main[data-react-workspace-ready="true"] .icon-rail:not([data-react-workspace-nav]) {
@@ -1858,6 +1899,16 @@
 
         #app-main.settings-focus-layout .sidebar-panel {
             border-right: 0 !important;
+            position: relative;
+        }
+
+        #app-main.settings-focus-layout #react-settings-root:not(:empty) {
+            position: absolute;
+            inset: 0;
+            display: block;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
         }
 
         /* Story overview is a workspace-level surface, like Settings. Keep the
@@ -5257,8 +5308,8 @@
             }
             
             /* Touch-friendly but compact */
-            .note-item,
-            .folder-item {
+            :is(.note-item, .legacy-note-item),
+            :is(.folder-item, .legacy-folder-item) {
                 min-height: 36px;
             }
 
@@ -5294,6 +5345,8 @@
     </style>
 </head>
 <body x-data="noteApp" x-init="init()" style="background-color: var(--bg-primary);" :class="{'zen-mode-active': zenMode}">
+
+    <div id="react-app-root" aria-label="StoryIDE React application"></div>
 
     <!-- Vault loading overlay. Centered floating card; the outer div is
          pointer-events:none so settings/theme/search/icon-rail stay clickable.
@@ -5361,7 +5414,8 @@
                     <button type="button" class="btn btn-secondary story-workspace-action" @click="closeStoryWorkspace()" x-text="t('story.back_to_document')"></button>
                 </div>
             </header>
-            <div id="story-project-setup" x-show="storyWorkspaceView === 'project-setup'" x-cloak class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar">
+            <div id="react-story-project-setup-root" aria-label="React story project setup"></div>
+            <div id="legacy-story-project-setup" x-show="storyWorkspaceView === 'project-setup'" x-cloak class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar">
                 <div class="story-workspace-content story-project-setup-content">
                     <div class="mb-6">
                         <div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.project_entry_heading')"></div>
@@ -5390,6 +5444,7 @@
                 </div>
             </div>
             <div id="story-overview-scroll" class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar" x-show="storyWorkspaceView !== 'project-setup'" x-cloak @scroll.passive="updateStoryWorkspaceActiveSection($event.currentTarget)">
+                <div id="react-story-content-root" aria-label="React story workspace content"></div>
                 <div id="story-overview-content" class="story-workspace-content story-overview-content" x-show="storyWorkspaceView === 'overview'" x-cloak>
                     <nav id="story-overview-nav" class="story-overview-nav" :aria-label="t('story.story_map')">
                         <button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-continue-writing'}" :aria-current="storyWorkspaceActiveSection === 'story-continue-writing' ? 'true' : null" aria-controls="story-continue-writing" @click="scrollStoryWorkspaceTo('story-continue-writing')" x-text="t('story.continue_writing')"></button>
@@ -5439,8 +5494,9 @@
                         </div>
                     </section>
 
+                    <div id="react-story-chapters-root" aria-label="React story chapters"></div>
                     <section id="story-chapters" class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">
-                        <div class="px-4 py-3 flex items-center justify-between" style="color: var(--text-primary); border-bottom: 1px solid var(--border-primary);">
+                        <div data-legacy-chapter-list="true" class="px-4 py-3 flex items-center justify-between" style="color: var(--text-primary); border-bottom: 1px solid var(--border-primary);">
                             <div>
                                 <div class="font-semibold" x-text="t('story.chapters')"></div>
                                 <div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('story.chapter_base_hint')"></div>
@@ -5450,9 +5506,9 @@
                                 <button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStorySemantics()" :disabled="!storyCurrentChapter()" x-text="t('story.semantic_check')"></button>
                             </div>
                         </div>
-                        <form class="p-4 grid gap-2 sm:grid-cols-[1.2fr_1fr_9rem_auto]" @submit.prevent="createStoryChapter()">
+                        <form data-legacy-chapter-list="true" class="p-4 grid gap-2 sm:grid-cols-[1.2fr_1fr_9rem_auto]" @submit.prevent="createStoryChapter()">
                             <input x-model="storyChapterDraft.note_path" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_path')" :aria-label="t('story.chapter_path')">
-                            <input id="story-chapter-title" x-model="storyChapterDraft.title" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_title')" :aria-label="t('story.chapter_title')">
+                            <input id="legacy-story-chapter-title" x-model="storyChapterDraft.title" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :placeholder="t('story.chapter_title')" :aria-label="t('story.chapter_title')">
                             <select x-model="storyChapterDraft.status" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(--border-primary);" :aria-label="t('story.chapter_status')">
                                 <option value="planned" x-text="t('story.chapter_status_planned')"></option>
                                 <option value="drafting" x-text="t('story.chapter_status_drafting')"></option>
@@ -5461,7 +5517,7 @@
                             </select>
                             <button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" x-text="t('story.bind_chapter')"></button>
                         </form>
-                        <div class="px-4 pb-4 space-y-2">
+                        <div data-legacy-chapter-list="true" class="px-4 pb-4 space-y-2">
                             <template x-if="storyChapters.length === 0">
                                 <p class="story-empty-state" role="status" x-text="t('story.no_chapters')"></p>
                             </template>
@@ -6800,6 +6856,7 @@
     
     <!-- Toast notifications (non-blocking; z-index above modals at 1100–1200; desktop-first top-right) -->
     <div
+        id="legacy-toast-region"
         class="fixed z-[1300] flex w-[min(28rem,calc(100vw-2rem))] flex-col items-stretch gap-2 pointer-events-none"
         style="top: max(1rem, env(safe-area-inset-top, 0px)); right: max(1rem, env(safe-area-inset-right, 0px));"
         role="region"
@@ -7155,12 +7212,13 @@
             >
                 
                 <!-- ==================== FILES PANEL ==================== -->
+                <div id="react-file-panel-root" aria-label="React file workspace"></div>
                 <div id="sidebar-file-panel" x-show="activePanel === 'files'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="sidebar-file-panel flex flex-col h-full">
                     <!-- Header with + New -->
                     <div id="sidebar-files-header" class="sidebar-files-header sidebar-panel-header flex-shrink-0 justify-between">
                         <span x-text="t('sidebar.files')"></span>
                 <button 
-                    id="global-new-button"
+                    id="legacy-global-new-button"
                     type="button"
                     @click="dropdownTargetFolder = null; toggleNewDropdown($event)"
                     :aria-expanded="showNewDropdown.toString()"
@@ -7372,6 +7430,7 @@
                 <!-- END FILES PANEL -->
 
                 <!-- ==================== STORY WORLD PANEL ==================== -->
+                <div id="react-story-sidebar-root" aria-label="React story sidebar panels"></div>
                 <div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">
                     <div class="flex-shrink-0 px-3 py-2 border-b" style="border-color: var(--border-primary);">
                         <span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_world')"></span>
@@ -7976,8 +8035,8 @@
 
                 <!-- ==================== SETTINGS PANEL ==================== -->
                 <div id="react-settings-root" aria-label="React settings chrome"></div>
-                <template x-if="activePanel === 'settings'">
-                    <div class="flex flex-col h-full">
+                <template x-if="activePanel === 'settings' && window.__storyideReactSettingsReady !== true">
+                    <div id="legacy-settings-page" class="flex flex-col h-full">
                         <header id="settings-page-header" class="settings-page-header flex-shrink-0">
                             <div class="min-w-0">
                                 <div class="text-xs font-semibold uppercase tracking-[0.16em]" style="color: var(--accent-primary);" x-text="t('sidebar.settings_title')"></div>
@@ -9728,8 +9787,10 @@
                                     x-show="syntaxHighlightEnabled || storySemanticHighlightActive()"
                                     x-html="(syntaxHighlightEnabled || storySemanticHighlightActive()) ? highlightMarkdown(noteContent, storySemanticAnalysis) : ''"
                                 ></div>
+                                <div id="react-document-editor-root" aria-label="React Markdown document editor"></div>
                                 <textarea
                                     id="note-editor"
+                                    class="editor-textarea legacy-editor-textarea"
                                     x-model="noteContent"
                                     @input="autoSave(); updateSyntaxHighlight(); refreshStorySemanticsDebounced()"
                                     @blur="flushStoryRuleSync()"
@@ -10343,7 +10404,7 @@
     </div>
     
     <!-- New note / folder name (replaces window.prompt) -->
-    <div x-show="showCreateNameModal"
+    <div id="legacy-create-name-modal" x-show="showCreateNameModal"
          @click.self="cancelCreateNameModal()"
          @keydown.escape.window="showCreateNameModal && cancelCreateNameModal()"
          class="fixed inset-0 flex items-center justify-center"
@@ -10355,9 +10416,9 @@
             <h2 class="text-xl font-bold" style="color: var(--text-primary);" :class="createNameModalHelpText().trim() ? 'mb-2' : 'mb-4'" x-text="createNameModalTitle()"></h2>
             <p x-show="createNameModalHelpText().trim()" class="text-sm mb-4 whitespace-pre-line" style="color: var(--text-secondary);" x-text="createNameModalHelpText()"></p>
             <div class="mb-4">
-                <label for="create-name-modal-input" class="block text-sm font-medium mb-2" style="color: var(--text-secondary);" x-text="createNameModalLabel()"></label>
+                <label for="legacy-create-name-modal-input" class="block text-sm font-medium mb-2" style="color: var(--text-secondary);" x-text="createNameModalLabel()"></label>
                 <input
-                    id="create-name-modal-input"
+                    id="legacy-create-name-modal-input"
                     type="text"
                     x-model="createNameModalInput"
                     :placeholder="createNameModalKind === 'folder' ? t('folders.input_placeholder') : (createNameModalKind === 'chapter' ? t('story.chapter_title') : t('notes.input_placeholder'))"
@@ -10439,7 +10500,7 @@
     </div>
     
     <!-- Confirm dialog (replaces window.confirm) -->
-    <div x-show="showConfirmModal"
+    <div id="legacy-confirm-modal" x-show="showConfirmModal"
          @click.self="confirmModalCancel()"
          @keydown.escape.window="showConfirmModal && confirmModalCancel()"
          @keydown.enter.window="if (showConfirmModal) { $event.preventDefault(); confirmModalConfirm(); }"
@@ -10479,7 +10540,7 @@
     </div>
     
     <!-- Quick Switcher Modal (Ctrl+K) -->
-    <div x-show="showQuickSwitcher" 
+    <div id="legacy-quick-switcher" x-show="showQuickSwitcher"
          @click.self="closeQuickSwitcher()"
          @keydown.escape.window="showQuickSwitcher && closeQuickSwitcher()"
          x-effect="if (showQuickSwitcher) { quickSwitcherResults = filterQuickSwitcher(quickSwitcherQuery); quickSwitcherIndex = 0; }"
@@ -10823,6 +10884,8 @@
         </button>
     </nav>
     </main>
+    <div id="react-dialogs-root" aria-label="React dialogs"></div>
+    <div id="react-global-interactions-root" aria-label="React global interactions"></div>
     
     <!-- ?v= is the app version, so a release cannot be served from a stale cache -->
     <script src="/static/editor-markdown-continue.js?v=__APP_VERSION__"></script>

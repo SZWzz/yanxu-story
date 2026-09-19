@@ -65,4 +65,8 @@ frontend/vendor/
 frontend/.agent-build/
 frontend/agent-react.js
 
+# Tooling scratch (code index, editor plugin state)
+.codegraph/
+.impeccable/
+
 # Keep the focused StoryIDE regression suite versioned.

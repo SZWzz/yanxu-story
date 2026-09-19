@@ -11,6 +11,7 @@ import {
   setAgentDraft,
   setAgentPendingAnswer,
 } from "./agent-bridge";
+import { STORYIDE_EVENTS } from "../state/events";
 
 type AgentWorkspaceProps = {
   initialSnapshot: AgentSnapshot;
@@ -337,6 +338,7 @@ export default function AgentWorkspace({ initialSnapshot, onMounted }: AgentWork
   const [snapshot, setSnapshot] = useState(initialSnapshot);
   const [draft, setDraft] = useState(initialSnapshot.draft);
   const messagesRef = useRef<HTMLDivElement>(null);
+  const draftEditedRef = useRef(false);
 
   useEffect(() => {
     onMounted();
@@ -347,11 +349,11 @@ export default function AgentWorkspace({ initialSnapshot, onMounted }: AgentWork
       const detail = (event as CustomEvent<AgentSnapshot>).detail;
       if (detail) {
         setSnapshot(detail);
-        setDraft(detail.draft);
+        setDraft((current) => (draftEditedRef.current && detail.draft !== current ? current : detail.draft));
       }
     };
-    window.addEventListener("storyide:agent:state", listener);
-    return () => window.removeEventListener("storyide:agent:state", listener);
+    window.addEventListener(STORYIDE_EVENTS.agentState, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.agentState, listener);
   }, []);
 
   useEffect(() => {
@@ -367,6 +369,7 @@ export default function AgentWorkspace({ initialSnapshot, onMounted }: AgentWork
 
   const submit = () => {
     setAgentDraft(draft);
+    draftEditedRef.current = false;
     void invokeAgentHost("sendAgentMessage");
   };
 
@@ -463,7 +466,7 @@ export default function AgentWorkspace({ initialSnapshot, onMounted }: AgentWork
           <textarea
             id="agent-input"
             value={draft}
-            onChange={(event) => { setDraft(event.target.value); setAgentDraft(event.target.value); }}
+            onChange={(event) => { draftEditedRef.current = true; setDraft(event.target.value); setAgentDraft(event.target.value); }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter" && !event.shiftKey) {

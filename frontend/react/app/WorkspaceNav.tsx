@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { WorkspaceSnapshot } from "./workspace-types";
 import { invokeWorkspace } from "./workspace-bridge";
+import { STORYIDE_EVENTS } from "../state/events";
 
 type WorkspaceNavProps = {
   initialSnapshot: WorkspaceSnapshot;
@@ -50,8 +51,8 @@ export default function WorkspaceNav({ initialSnapshot }: WorkspaceNavProps) {
       const detail = (event as CustomEvent<WorkspaceSnapshot>).detail;
       if (detail) setSnapshot(detail);
     };
-    window.addEventListener("storyide:workspace-state", listener);
-    return () => window.removeEventListener("storyide:workspace-state", listener);
+    window.addEventListener(STORYIDE_EVENTS.workspaceState, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.workspaceState, listener);
   }, []);
 
   const openPanel = (panel: string) => void invokeWorkspace("openSidebarPanel", panel);
