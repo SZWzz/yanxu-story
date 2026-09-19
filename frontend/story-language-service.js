@@ -23,8 +23,8 @@ const STORY_TYPE_ALIASES = Object.freeze({
   term: "term",
 });
 
-export const STORY_LANGUAGE_SERVICE_VERSION = "0.3.0-alpha.1";
-export const SYMBOL_INDEX_VERSION = "story-symbol-index-1";
+export const STORY_LANGUAGE_SERVICE_VERSION = "0.3.0-alpha.2";
+export const SYMBOL_INDEX_VERSION = "story-symbol-index-2";
 export const STORY_RULES_VERSION = "story-rules-1";
 
 const TYPE_LABELS = Object.freeze({
@@ -222,6 +222,145 @@ function parseHeadings(text) {
   return symbols;
 }
 
+function addProtectedRange(ranges, match) {
+  if (!match || !match[0]) return;
+  const start = Number(match.index ?? 0);
+  ranges.push({ start, end: start + match[0].length });
+}
+
+function protectedStoryRanges(text) {
+  const ranges = [];
+  const frontmatter = text.match(/^---(?:\r?\n|$)[\s\S]*?(?:\r?\n---)(?:\r?\n|$)/);
+  addProtectedRange(ranges, frontmatter);
+  for (const pattern of [
+    /```[\s\S]*?```/g,
+    /`[^`\r\n]+`/g,
+    /\[\[[^\]\r\n]+\]\]/g,
+    /<!--[\s\S]*?-->/g,
+  ]) {
+    for (const match of text.matchAll(pattern)) addProtectedRange(ranges, match);
+  }
+  return ranges.sort((left, right) => left.start - right.start || left.end - right.end);
+}
+
+function rangesOverlap(start, end, ranges) {
+  return ranges.some((range) => start < range.end && end > range.start);
+}
+
+function isAsciiWordCharacter(value) {
+  return Boolean(value) && /[A-Za-z0-9_]/.test(value);
+}
+
+function hasValidMentionBoundary(text, start, end, term) {
+  const first = term[0];
+  const last = term[term.length - 1];
+  if (isAsciiWordCharacter(first) && isAsciiWordCharacter(text[start - 1])) return false;
+  if (isAsciiWordCharacter(last) && isAsciiWordCharacter(text[end])) return false;
+  return true;
+}
+
+function entityMentionStats(mentions) {
+  const byType = {};
+  const entityIds = new Set();
+  for (const mention of mentions) {
+    const type = mention.entityType || "ambiguous";
+    byType[type] = (byType[type] || 0) + 1;
+    if (mention.entityId) entityIds.add(mention.entityId);
+  }
+  return {
+    total: mentions.length,
+    confirmed: mentions.filter((mention) => mention.state === "confirmed").length,
+    ambiguous: mentions.filter((mention) => mention.state === "ambiguous").length,
+    stale: mentions.filter((mention) => mention.state === "stale").length,
+    byType,
+    entityCount: entityIds.size,
+  };
+}
+
+/**
+ * Find deterministic, display-only mentions in prose.
+ *
+ * This intentionally does not create StoryLinks. The result is a set of ranges
+ * that a renderer may decorate while the author source remains unchanged.
+ */
+export function collectEntityMentions({ projectId = "", text = "", entities = [] } = {}) {
+  const normalizedText = String(text ?? "");
+  const normalizedProjectId = normalizeText(projectId);
+  const visibleEntities = (Array.isArray(entities) ? entities : [])
+    .map(normalizeEntity)
+    .filter((entity) => entity.id && entity.name)
+    .filter((entity) => !entity.projectId || entity.projectId === normalizedProjectId)
+    .filter((entity) => entity.status !== "deleted");
+  const termEntries = new Map();
+
+  const registerTerm = (value, entity, source) => {
+    const term = normalizeText(value);
+    // One-character terms create too many false positives in Chinese prose and
+    // are not useful as a default visual signal. Authors can still use an
+    // explicit StoryLink for such a setting.
+    if (Array.from(term).length < 2) return;
+    let entry = termEntries.get(term);
+    if (!entry) {
+      entry = { term, candidates: [] };
+      termEntries.set(term, entry);
+    }
+    const existing = entry.candidates.find((candidate) => candidate.entity.id === entity.id);
+    if (!existing || (source === "canonical_name" && existing.source === "alias")) {
+      if (existing) existing.source = source;
+      else entry.candidates.push({ entity, source });
+    }
+  };
+
+  for (const entity of visibleEntities) {
+    registerTerm(entity.name, entity, "canonical_name");
+    for (const alias of entity.aliases) registerTerm(alias, entity, "alias");
+  }
+
+  const occupied = [];
+  const protectedRanges = protectedStoryRanges(normalizedText);
+  const mentions = [];
+  const entries = [...termEntries.values()].sort((left, right) => (
+    right.term.length - left.term.length
+      || right.candidates.length - left.candidates.length
+      || left.term.localeCompare(right.term)
+  ));
+
+  for (const entry of entries) {
+    let searchFrom = 0;
+    while (searchFrom < normalizedText.length) {
+      const start = normalizedText.indexOf(entry.term, searchFrom);
+      if (start === -1) break;
+      const end = start + entry.term.length;
+      searchFrom = Math.max(end, start + 1);
+      if (rangesOverlap(start, end, protectedRanges) || rangesOverlap(start, end, occupied)) continue;
+      if (!hasValidMentionBoundary(normalizedText, start, end, entry.term)) continue;
+
+      const candidates = entry.candidates;
+      const ambiguous = candidates.length > 1;
+      const candidate = ambiguous ? null : candidates[0];
+      const entity = candidate?.entity || null;
+      mentions.push({
+        id: `mention:${start}:${end}`,
+        start,
+        end,
+        label: normalizedText.slice(start, end),
+        term: entry.term,
+        entityId: entity?.id || null,
+        entityType: entity?.type || null,
+        entityName: entity?.name || null,
+        state: ambiguous ? "ambiguous" : entity?.status === "archived" ? "stale" : "confirmed",
+        source: ambiguous ? "ambiguous" : candidate.source,
+        confidence: ambiguous ? 0.25 : candidate.source === "canonical_name" ? 1 : 0.9,
+        candidateEntityIds: candidates.map((item) => item.entity.id),
+      });
+      occupied.push({ start, end });
+    }
+  }
+
+  mentions.sort((left, right) => left.start - right.start || left.end - right.end);
+  return mentions;
+}
+
 function semanticFingerprint({ text, projectId, documentId, documentRevision, canonCommitId, entities }) {
   const entityInput = entities
     .map((entity) => [entity.id, entity.projectId, entity.type, entity.name, entity.aliases, entity.status])
@@ -260,8 +399,9 @@ export function createSemanticSnapshot({
 }
 
 /**
- * Analyze only author-authored `[[...]]` links and Markdown headings.
- * Plain names deliberately remain plain text until the author links them.
+ * Analyze author-authored `[[...]]` links and Markdown headings, plus a
+ * display-only deterministic mention layer. Plain names remain plain text in
+ * the source until the author explicitly links them.
  */
 export function analyzeSemanticDocument({
   projectId = "",
@@ -294,6 +434,11 @@ export function analyzeSemanticDocument({
     }
   }
 
+  const mentions = collectEntityMentions({
+    projectId: normalizedProjectId,
+    text: normalizedText,
+    entities: normalizedEntities,
+  });
   const tokens = references.map((reference) => ({
     id: `token:${reference.id}`,
     type: reference.entityType || "reference",
@@ -325,6 +470,8 @@ export function analyzeSemanticDocument({
     }),
     symbols,
     references,
+    mentions,
+    mentionStats: entityMentionStats(mentions),
     tokens,
     diagnostics,
   };

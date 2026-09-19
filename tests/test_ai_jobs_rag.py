@@ -4,13 +4,21 @@ from backend.ai import (
     FakeProvider,
     InvalidModelOutput,
     ModelRequest,
+    ModelResult,
     ProviderUnavailable,
     get_model_settings,
     update_model_settings,
 )
 from backend.story_jobs import DurableJobService, JobError
 from backend.story_job_worker import StoryJobWorker
-from backend.story_rag import lexical_search, retrieve_story_context, update_rag_settings
+from backend.context_builder import build_context
+from backend.story_rag import (
+    get_agentic_rag_settings,
+    lexical_search,
+    retrieve_story_context,
+    update_agentic_rag_settings,
+    update_rag_settings,
+)
 from backend.story_state import StoryStateStore
 
 
@@ -175,6 +183,251 @@ def test_hybrid_rag_can_use_cloud_reranker_contract_without_persisting_key(tmp_p
     assert persisted["base_url"] == "https://rerank.example/v1"
     assert persisted["model"] == "rerank-v1"
     assert persisted["has_api_key"] is True
+
+
+def test_context_fingerprint_changes_when_a_selected_source_changes(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    source = notes / "灯塔规则.md"
+    source.write_text("灯塔规则：潮汐改变时必须熄灭灯火。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+
+    before = build_context(
+        notes,
+        store,
+        scene="outline_direction",
+        query="灯塔规则",
+        max_chars=12_000,
+        scope="project",
+    )
+    source.write_text("灯塔规则：潮汐改变时必须点亮灯火。", encoding="utf-8")
+
+    after = build_context(
+        notes,
+        store,
+        scene="outline_direction",
+        query="灯塔规则",
+        max_chars=12_000,
+        scope="project",
+    )
+
+    assert before["fingerprint"] != after["fingerprint"]
+    assert before["manifest"][0]["content_fingerprint"] != after["manifest"][0]["content_fingerprint"]
+
+
+def test_context_builder_honors_token_budget_in_addition_to_legacy_char_budget(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "资料.md").write_text("灯塔 " + "潮汐规则与守灯人记录。" * 80, encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+
+    result = build_context(
+        notes,
+        store,
+        scene="outline_direction",
+        query="灯塔",
+        max_chars=12_000,
+        max_tokens=256,
+        scope="project",
+    )
+
+    assert result["budget"]["max_tokens"] == 256
+    assert result["budget"]["used_tokens"] <= 256
+    assert result["budget"]["used_chars"] <= 12_000
+
+
+def test_agentic_rag_provider_settings_are_separate_from_main_agent(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="opencode-go",
+        model="deepseek-v4-flash",
+        api_key="main-agent-secret",
+    )
+
+    configured = update_agentic_rag_settings(
+        store,
+        provider="openai",
+        base_url="https://rag.example/v1",
+        model="gpt-5-mini",
+        timeout_seconds=12,
+        context_window_override=32768,
+        api_key="rag-agent-secret",
+    )
+
+    assert configured["provider"] == "openai"
+    assert configured["model"] == "gpt-5-mini"
+    assert configured["context_window"] == 32768
+    assert configured["context_window_source"] == "manual"
+    assert configured["has_api_key"] is True
+    assert configured["provider_credentials"]["openai"]["has_api_key"] is True
+    assert configured["provider_credentials"]["opencode-go"]["has_api_key"] is True
+    assert "rag-agent-secret" not in str(configured)
+    assert get_agentic_rag_settings(store)["base_url"] == "https://rag.example/v1"
+    assert get_model_settings(store)["provider"] == "opencode-go"
+
+    assert "rag-agent-secret" not in store.db_path.read_text(encoding="utf-8", errors="ignore")
+
+
+def test_agentic_rag_accepts_command_code_alias_and_uses_shared_provider_profile(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+
+    configured = update_agentic_rag_settings(
+        store,
+        provider="commandcode",
+        api_key="command-code-rag-secret",
+    )
+
+    assert configured["provider"] == "command-code"
+    assert configured["base_url"] == "https://api.commandcode.ai/provider/v1"
+    assert configured["model"] == "deepseek/deepseek-v4-flash"
+    assert configured["has_api_key"] is True
+    assert configured["provider_credentials"]["command-code"]["has_api_key"] is True
+    assert "command-code-rag-secret" not in str(configured)
+
+
+def test_enabled_agentic_rag_uses_command_code_model_endpoint_contract(tmp_path, monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "世界.md").write_text("灯塔规则：潮汐改变时必须熄灭灯火。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_agentic_rag_settings(
+        store,
+        enabled=True,
+        provider="commandcode",
+        api_key="command-code-rag-secret",
+    )
+
+    calls = {}
+
+    class StubProvider:
+        name = "command-code"
+
+        def __init__(self, **kwargs):
+            calls["provider_init"] = kwargs
+
+        def generate(self, request):
+            calls["request"] = request
+            return ModelResult(
+                status="succeeded",
+                text='{"queries":["灯塔规则"]}',
+                output={"queries": ["灯塔规则"]},
+                provider="command-code",
+                model="deepseek/deepseek-v4-flash",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr("backend.ai.OpenAICompatibleProvider", StubProvider)
+    result = retrieve_story_context(notes, store, "顾宁", limit=20)
+
+    trace = result["trace"]["agentic_rag"]
+    assert trace["status"] == "succeeded"
+    assert trace["queries"] == ["灯塔规则"]
+    assert calls["provider_init"]["provider_name"] == "command-code"
+    assert calls["provider_init"]["base_url"] == "https://api.commandcode.ai/provider/v1"
+    assert calls["provider_init"]["model"] == "deepseek/deepseek-v4-flash"
+    assert calls["provider_init"]["api_key"] == "command-code-rag-secret"
+    assert calls["provider_init"]["header_builder"] is None
+    assert calls["request"].task == "story.agentic_rag.query_plan"
+
+
+def test_enabled_agentic_rag_uses_its_role_provider_for_bounded_query_planning(tmp_path, monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "人物.md").write_text("顾宁在旧港守夜。", encoding="utf-8")
+    (notes / "世界.md").write_text("灯塔规则：潮汐改变时必须熄灭灯火。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="opencode-go",
+        model="deepseek-v4-flash",
+        api_key="main-agent-secret",
+    )
+    update_agentic_rag_settings(
+        store,
+        enabled=True,
+        provider="openai",
+        base_url="https://rag.example/v1",
+        model="rag-cheap-model",
+        context_window_override=8192,
+        max_output_tokens=512,
+        api_key="rag-agent-secret",
+    )
+
+    calls = {}
+
+    class StubProvider:
+        name = "openai"
+
+        def __init__(self, **kwargs):
+            calls["provider_init"] = kwargs
+
+        def generate(self, request):
+            calls["request"] = request
+            return ModelResult(
+                status="succeeded",
+                text='{"queries":["灯塔规则"]}',
+                output={"queries": ["灯塔规则"]},
+                provider="openai",
+                model="rag-cheap-model",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr("backend.ai.OpenAICompatibleProvider", StubProvider)
+    result = retrieve_story_context(notes, store, "顾宁", limit=20)
+
+    trace = result["trace"]["agentic_rag"]
+    assert trace["status"] == "succeeded"
+    assert trace["queries"] == ["灯塔规则"]
+    assert calls["provider_init"]["model"] == "rag-cheap-model"
+    assert calls["provider_init"]["context_window"] == 8192
+    assert calls["request"].task == "story.agentic_rag.query_plan"
+    assert calls["request"].max_tokens == 512
+    assert any(item["path"] == "世界.md" for item in result["results"])
+    assert get_model_settings(store)["provider"] == "opencode-go"
+
+
+def test_agentic_rag_rejects_non_object_query_plans_and_keeps_deterministic_results(tmp_path, monkeypatch):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "人物.md").write_text("顾宁在旧港守夜。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_agentic_rag_settings(
+        store,
+        enabled=True,
+        provider="openai",
+        base_url="https://rag.example/v1",
+        model="rag-cheap-model",
+        api_key="rag-agent-secret",
+    )
+
+    class StubProvider:
+        name = "openai"
+
+        def __init__(self, **kwargs):
+            del kwargs
+
+        def generate(self, request):
+            return ModelResult(
+                status="succeeded",
+                text='["这不是合法的查询计划对象"]',
+                output=["这不是合法的查询计划对象"],
+                provider="openai",
+                model="rag-cheap-model",
+                project_id=request.project_id,
+                input_fingerprint=request.input_fingerprint,
+            )
+
+    monkeypatch.setattr("backend.ai.OpenAICompatibleProvider", StubProvider)
+    result = retrieve_story_context(notes, store, "顾宁", limit=20)
+
+    trace = result["trace"]["agentic_rag"]
+    assert trace["status"] == "invalid_output"
+    assert trace["code"] == "invalid_query_plan"
+    assert trace["fallback"] is True
+    assert any(item["path"] == "人物.md" for item in result["results"])
 
 
 def test_story_job_worker_records_provider_outcomes_without_mutating_story_state(tmp_path):

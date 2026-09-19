@@ -2,6 +2,8 @@
 
 状态：最终实施记录，M5/M6 Web 核心已完成
 
+> 历史文档：2026-09-16 起不再作为新增实现基线。当前以 [`0.3.2 → 0.4.0 迭代计划`](2026-09-15-storyide-0.3.2-to-0.4.0-iteration-plan.md)、[`Agent-first spec`](../specs/2026-09-10-storyide-agent-first-spec.md) 和 [`Agent-first 设计清理计划`](2026-09-16-agent-first-design-cleanup-plan.md) 为准。本文中的固定卡组、独立 Director 和统一 Review Queue 只保留历史背景与兼容要求。
+
 日期：2026-09-10
 
 适用范围：当前 `backend.main:app`、当前 `/` 工作区、当前项目目录与

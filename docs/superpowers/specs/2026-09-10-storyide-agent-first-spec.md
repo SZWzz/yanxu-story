@@ -6,9 +6,9 @@
 
 ## 1. 结论
 
-StoryIDE 的唯一 AI 产品入口是全局 Agent。抽卡、检索、故事设定分析、方向、大纲、草稿、连续性检查和交付预检都是 Agent 可调用的工具；它们不再作为并列的 AI 工作区存在。
+StoryIDE 的唯一 AI 产品入口是全局 Agent。故事走向提问、检索、故事设定分析、方向、大纲、草稿、连续性检查和交付预检都是 Agent 可调用的工具；它们不再作为并列的 AI 工作区存在。
 
-Agent 是项目工作流的编排层，不是一个可以直接修改正文或正典的自由聊天框。所有生成结果都必须以候选、卡片、任务结果或待确认动作返回。
+Agent 是项目工作流的编排层，不是一个可以直接修改正文或正典的自由聊天框。所有生成结果都必须以候选、走向问题、任务结果或待确认动作返回。
 
 ## 2. 现有能力复用边界
 
@@ -27,7 +27,7 @@ Agent 层只新增统一的会话、消息、工具调用和上下文快照，�
 ### 3.1 全局入口
 
 - 所有主要页面都可以从右侧中部打开 Agent；
-- 编辑器的“抽卡”“分析本章”等按钮只是预填意图的快捷入口；
+- 编辑器的“询问本章走向”“分析本章”等按钮只是预填意图的快捷入口；
 - 当前页面、当前项目、当前文档、当前章节和选中文本自动形成默认上下文；
 - 同一项目内可以有多个会话；切换项目后不展示原项目会话和故事来源；
 - 无项目时只提供产品使用帮助，不读取故事数据。
@@ -37,7 +37,7 @@ Agent 层只新增统一的会话、消息、工具调用和上下文快照，�
 | 层级 | 行为 | 是否需要确认 |
 | --- | --- | --- |
 | read | 查询项目、章节、实体、关系、来源、诊断 | 否 |
-| generate | 抽卡、生成方向/大纲/草稿、分析和审阅 | 不写正典，但结果必须 staged |
+| generate | 生成章节走向问题、方向/大纲/草稿、分析和审阅 | 不写正典，但结果必须 staged 或等待作者回答 |
 | mutate | 应用草稿、提交设定、转为章节、创建 revision、生成交付物 | 是 |
 
 ### 3.3 首批工具
@@ -45,7 +45,7 @@ Agent 层只新增统一的会话、消息、工具调用和上下文快照，�
 ```text
 get_current_context
 search_project
-draw_cards
+ask_story_direction
 generate_direction
 generate_outline
 generate_draft
@@ -55,7 +55,7 @@ promote_draft_to_chapter
 apply_draft
 ```
 
-本轮首先落地 `get_current_context`、`search_project`、`draw_cards` 和 `check_delivery`，其余工具沿用既有叙事接口逐步挂接。
+本轮首先落地 `get_current_context`、`search_project`、`ask_story_direction` 和 `check_delivery`，其余工具沿用既有叙事接口逐步挂接。
 
 ## 4. 数据契约
 
@@ -105,28 +105,29 @@ agent_tool_calls
 
 上下文快照至少包含 `page`、`note_path`、`chapter_id`、`revision_id`、`selection`、`scope`、`fingerprint` 和来源 manifest。快照用于解释和审计，不能作为跨项目记忆。
 
-## 5. 抽卡工具契约
+## 5. 本章故事走向问题契约
 
-`draw_cards` 接收：
+`ask_story_direction` 是 Agent 面向作者的 durable deferred interaction，不是本地固定卡组生成器。Agent 必须先读取当前章节和相关故事上下文，再根据本章实际内容生成一个问题和 2–4 个不同走向。工具接收：
 
 ```json
 {
   "chapter_id": "...",
-  "count": 3,
-  "instruction": "增加压迫感",
-  "context": {"page": "editor", "selection": ""}
+  "question": "这一章接下来要让谁先做出不可逆的选择？",
+  "options": [
+    "让林默追查灯塔",
+    "让顾遥先说出真相"
+  ]
 }
 ```
 
-返回现有 `card_set` 和 `cards`，并附带：
+服务端只校验章节归属、问题长度和选项边界，然后暂停运行并返回 `story_direction` 交互元数据：
 
-- `tool_name`；
-- `context_fingerprint`；
-- `chapter_revision_id`；
-- `next_actions`：锁定、替换、选择、生成方向；
-- `author_confirmation_required: false`。
+- `chapter_id`；
+- Agent 生成的 `question`；
+- Agent 生成的 `options`；
+- durable `tool_call_id`，用于刷新、断线后恢复和把作者回答传回同一轮 Agent。
 
-卡片选择只改变卡组工作状态，不修改正文和正典。生成方向、大纲和草稿必须引用已选择卡片及其 revision。
+作者可以点击一个选项，也可以输入自己的方向。恢复后的 Agent 把答案作为当前任务约束继续，不重复询问同一个问题。方向、大纲和草稿可以直接使用作者明确给出的 `author_instruction`，不再强制依赖静态卡片。旧 `card_set/cards` API 仅为历史项目和兼容调用保留，不是默认 Agent 流程。
 
 ## 6. UI 结构
 
@@ -138,7 +139,7 @@ agent_tool_calls
 右侧：全局 Agent
   ├─ 当前上下文
   ├─ 会话消息
-  ├─ 工具结果/卡片/候选
+  ├─ 工具结果/故事走向问题/候选
   └─ 输入与快捷动作
 底部：只保留轻量任务状态，不承载第二套 AI 工作区
 ```
@@ -164,8 +165,8 @@ agent_tool_calls
 
 1. 在编辑器、人物页和项目概览都能打开同一个 Agent 入口。
 2. Agent 会话和消息按项目隔离，切换项目不会残留上一项目上下文。
-3. 在编辑器输入“给本章抽三张卡”会调用 `draw_cards`，结果在 Agent 中显示。
-4. 卡片可以选择、锁定和替换；选择卡片后可以继续进入既有方向/大纲/草稿流程。
+3. 在编辑器输入“继续本章，先问我故事走向”会让 Agent 读取章节后调用 `ask_story_direction`，结果以本章故事走向问题卡显示。
+4. 作者选择或输入方向后，Agent 能从 durable history 恢复并继续；作者明确给出方向时不需要先选卡。
 5. Agent 可以返回当前上下文来源和交付预检结果。
 6. 无模型时抽卡、检索和确定性检查仍可用；需要模型的工具显示明确的 provider 状态。
 7. 旧故事上下文和底部任务状态不再形成第二套 AI 对话入口。

@@ -14,9 +14,11 @@ import os
 import re
 import sqlite3
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 
 
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -36,7 +38,11 @@ ENTITY_KINDS = {
     "fact",
 }
 ENTITY_STATUSES = {"active", "archived", "stale"}
-PROPOSAL_STATUSES = {"pending", "accepted", "rejected", "stale"}
+# ``accepted`` means the author reviewed the proposal and staged it for the
+# explicit Story Control commit. ``committed`` is the terminal state after the
+# canonical mutation has actually been applied. Keeping those states separate
+# prevents a review click from looking like a canon write.
+PROPOSAL_STATUSES = {"pending", "accepted", "committed", "rejected", "stale"}
 RELATION_STATUSES = {"active", "ended", "rumored", "secret", "disputed", "unknown"}
 RELATION_VISIBILITIES = {"public", "private", "pov-limited"}
 RELATION_SOURCES = {"author", "text-explicit", "text-inferred", "ai-proposal"}
@@ -64,6 +70,56 @@ RELATION_TYPES = {
     "former_member_of": {"label": "Former member of", "direction": "directed", "source_kinds": ("character",), "target_kinds": ("organization", "faction")},
 }
 
+# The structured graph stores stable English IDs, while the author-facing
+# documents and model responses are commonly written in Chinese. Keep the
+# translation at the state boundary so the API, Agent tools, and Markdown
+# synchronizer cannot drift into separate relation vocabularies.
+RELATION_TYPE_ALIASES_BY_ID = {
+    "romantic": ("恋爱", "恋爱关系", "恋人", "情侣"),
+    "spouse": ("夫妻", "配偶", "夫妻关系", "夫妇"),
+    "engaged": ("订婚", "订婚关系", "未婚夫妻"),
+    "ex_spouse": ("前任", "前配偶", "前夫妻"),
+    "parent_child": ("亲子", "亲子关系", "父子", "父女", "母子", "母女", "家长与子女"),
+    "siblings": ("兄弟姐妹", "兄妹", "姐弟", "姐妹", "兄弟"),
+    "friend": ("朋友", "好友", "友人"),
+    "rival": ("对手", "竞争", "竞争对手"),
+    "mentor": ("导师", "师徒", "师生"),
+    "member_of": ("成员", "属于", "隶属", "成员属于"),
+    "leader_of": ("领导", "领导者属于", "负责"),
+    "allied_with": ("盟友", "同盟", "盟友关系"),
+    "hostile_to": ("敌对", "敌人", "敌对关系"),
+    "informant_of": ("线人", "线人关系", "情报提供者"),
+    "former_member_of": ("曾属于", "前成员", "曾是成员"),
+}
+
+
+def _normalized_relation_key(value: Any) -> str:
+    return re.sub(r"[\s_\-/]+", "", str(value or "").strip().casefold())
+
+
+RELATION_TYPE_ALIASES = {
+    _normalized_relation_key(alias): relation_id
+    for relation_id, aliases in RELATION_TYPE_ALIASES_BY_ID.items()
+    for alias in aliases
+}
+
+
+def canonical_relation_type(value: Any) -> str:
+    """Return the stored relation ID for an ID, label, or author-facing alias."""
+
+    raw = str(value or "").strip()
+    normalized = _normalized_relation_key(raw)
+    for relation_id, definition in RELATION_TYPES.items():
+        if normalized in {
+            _normalized_relation_key(relation_id),
+            _normalized_relation_key(definition.get("label")),
+        }:
+            return relation_id
+    mapped = RELATION_TYPE_ALIASES.get(normalized)
+    if mapped in RELATION_TYPES:
+        return mapped
+    raise StoryStateError(f"unregistered relation type: {raw}")
+
 
 class StoryStateError(ValueError):
     """Raised when a StoryIDE state operation violates a domain boundary."""
@@ -77,6 +133,29 @@ def _json_value(value: Any, default: Any) -> Any:
     if value is None:
         return default
     return json.loads(value)
+
+
+class _TransactionConnectionProxy:
+    """Keep existing store helpers on the active transaction connection.
+
+    The store historically opened a short-lived connection in every method.
+    A proxy lets those methods participate in an outer transaction without
+    duplicating every SQL helper or accidentally committing halfway through a
+    multi-record Story Commit.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self._connection
+
+    def __exit__(self, _exc_type: Any, _exc_value: Any, _traceback: Any) -> bool:
+        # The outer transaction owns commit, rollback, and close.
+        return False
 
 
 class StoryStateStore:
@@ -95,13 +174,48 @@ class StoryStateStore:
         self.db_path = self.state_dir / "story.sqlite3"
         self.project_id = self._validate_project_id(project_id)
         self.default_project_id = self._validate_project_id(default_project_id)
+        self._transaction_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
+            f"storyide_transaction_{id(self)}", default=None
+        )
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection:
+    def _connect(self) -> sqlite3.Connection | _TransactionConnectionProxy:
+        active = self._transaction_connection.get()
+        if active is not None:
+            return _TransactionConnectionProxy(active)
         connection = sqlite3.connect(self.db_path)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Run multiple store operations as one SQLite transaction.
+
+        Nested callers reuse the same transaction.  This is intentionally a
+        small storage primitive so canonical mutation, proposal status, and
+        the Story Commit snapshot either all persist or all roll back.
+        """
+
+        active = self._transaction_connection.get()
+        if active is not None:
+            yield active
+            return
+
+        connection = self._connect()
+        if not isinstance(connection, sqlite3.Connection):
+            raise StoryStateError("invalid transaction connection")
+        token = self._transaction_connection.set(connection)
+        try:
+            connection.execute("BEGIN")
+            yield connection
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            self._transaction_connection.reset(token)
+            connection.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -121,6 +235,19 @@ class StoryStateStore:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS agent_profiles (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL UNIQUE,
+                    name TEXT NOT NULL DEFAULT 'StoryIDE Agent',
+                    memory_revision INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_agent_profiles_project
+                    ON agent_profiles(project_id, id);
 
                 CREATE TABLE IF NOT EXISTS chapters (
                     id TEXT PRIMARY KEY,
@@ -272,7 +399,7 @@ class StoryStateStore:
                 (SCHEMA_NAME,),
             )
             # Rich proposal metadata is additive so existing story databases
-            # keep their old proposals while Agent Runtime can record the
+            # keep their old proposals while the review pipeline can record the
             # before/after, affected resources and idempotency facts required
             # by an apply Saga.
             proposal_columns = {row[1] for row in connection.execute("PRAGMA table_info(proposals)")}
@@ -378,6 +505,12 @@ class StoryStateStore:
                     "ALTER TABLE relationships ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
                 )
 
+            # Every project owns exactly one Agent identity.  This is an
+            # additive migration for existing vaults; the profile is not a
+            # session and remains stable when the author starts a new chat.
+            for project in connection.execute("SELECT id FROM projects").fetchall():
+                self._ensure_agent_profile(connection, str(project[0]))
+
     def schema_info(self) -> dict[str, Any]:
         """Return the versioned schema contract for this project database."""
         with self._connect() as connection:
@@ -453,9 +586,90 @@ class StoryStateStore:
             row = connection.execute(
                 "SELECT * FROM projects WHERE id = ?", (self.project_id,)
             ).fetchone()
-        if row is None:
-            raise StoryStateError(f"project not found: {self.project_id}")
+            if row is None:
+                raise StoryStateError(f"project not found: {self.project_id}")
+            # Only provision the child Agent after the owning project exists.
+            # This keeps reads after project deletion a stable domain error
+            # instead of an SQLite foreign-key exception.
+            self._ensure_agent_profile(connection, self.project_id)
         return dict(row)
+
+    @classmethod
+    def _ensure_agent_profile(
+        cls,
+        connection: sqlite3.Connection,
+        project_id: str,
+    ) -> dict[str, Any]:
+        """Create the one stable Agent identity owned by a project."""
+
+        row = connection.execute(
+            "SELECT * FROM agent_profiles WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if row is None:
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO agent_profiles
+                    (id, project_id, name, memory_revision, created_at, updated_at)
+                VALUES (?, ?, 'StoryIDE Agent', 0, ?, ?)
+                ON CONFLICT(project_id) DO NOTHING
+                """,
+                (cls._new_id("agent"), project_id, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_profiles WHERE project_id = ?",
+                (project_id,),
+            ).fetchone()
+        if row is None:
+            raise StoryStateError(f"agent profile could not be created: {project_id}")
+        return dict(row)
+
+    def get_agent_profile(self, project_id: str | None = None) -> dict[str, Any]:
+        """Return the stable Agent identity for one known project."""
+
+        target = self._validate_project_id(project_id or self.project_id)
+        with self._connect() as connection:
+            project = connection.execute(
+                "SELECT 1 FROM projects WHERE id = ?",
+                (target,),
+            ).fetchone()
+            if project is None:
+                raise StoryStateError(f"project not found: {target}")
+            return self._ensure_agent_profile(connection, target)
+
+    def bump_agent_memory_revision(
+        self,
+        *,
+        expected_revision: int | None = None,
+    ) -> dict[str, Any]:
+        """Advance the Agent memory CAS revision after a successful mutation."""
+
+        now = _now()
+        with self._connect() as connection:
+            profile = self._ensure_agent_profile(connection, self.project_id)
+            current = int(profile.get("memory_revision") or 0)
+            if expected_revision is not None and current != int(expected_revision):
+                raise StoryStateError(
+                    f"agent memory revision conflict: expected {expected_revision}, current {current}"
+                )
+            cursor = connection.execute(
+                """
+                UPDATE agent_profiles
+                SET memory_revision = ?, updated_at = ?
+                WHERE id = ? AND project_id = ? AND memory_revision = ?
+                """,
+                (current + 1, now, profile["id"], self.project_id, current),
+            )
+            if cursor.rowcount != 1:
+                raise StoryStateError("agent memory revision changed before it was saved")
+            updated = connection.execute(
+                "SELECT * FROM agent_profiles WHERE id = ? AND project_id = ?",
+                (profile["id"], self.project_id),
+            ).fetchone()
+        if updated is None:
+            raise StoryStateError("agent profile disappeared during memory update")
+        return dict(updated)
 
     @staticmethod
     def _validate_project_id(project_id: Any) -> str:
@@ -541,6 +755,7 @@ class StoryStateStore:
                         """,
                         (name, str(description or "").strip(), now, project_id),
                     )
+                self._ensure_agent_profile(connection, project_id)
                 row = connection.execute(
                     "SELECT * FROM projects WHERE id = ?", (project_id,)
                 ).fetchone()
@@ -568,6 +783,7 @@ class StoryStateStore:
                 """,
                 (name, str(description or "").strip(), now, self.project_id),
             )
+            self._ensure_agent_profile(connection, self.project_id)
             claimed = connection.execute(
                 "SELECT * FROM projects WHERE id = ?", (self.project_id,)
             ).fetchone()
@@ -629,6 +845,15 @@ class StoryStateStore:
             raise StoryStateError("default project cannot be deleted")
 
         deletion_priority = (
+            # Agent v2 rows are durable runtime state, but remain project
+            # scoped.  Delete children before turns/sessions when foreign-key
+            # enforcement is enabled on an existing database.
+            "agent_v2_events",
+            "agent_v2_interactions",
+            "agent_v2_operations",
+            "agent_v2_attempts",
+            "agent_v2_turns",
+            "agent_v2_sessions",
             "story_job_events",
             "story_findings",
             "story_waivers",
@@ -652,6 +877,10 @@ class StoryStateStore:
             "story_commits",
             "entities",
             "story_rag_settings",
+            "agent_memory_events",
+            "agent_memory_chunks",
+            "agent_memory_items",
+            "agent_profiles",
         )
 
         with self._connect() as connection:
@@ -1889,10 +2118,8 @@ class StoryStateStore:
             self._required_text(target_entity_id, "target_entity_id"),
             "target_entity_id",
         )
-        relation_type = self._required_text(relation_type, "relation_type").lower()
-        relation_spec = RELATION_TYPES.get(relation_type)
-        if relation_spec is None:
-            raise StoryStateError(f"unregistered relation type: {relation_type}")
+        relation_type = canonical_relation_type(relation_type)
+        relation_spec = RELATION_TYPES[relation_type]
         direction = direction or relation_spec["direction"]
         if direction not in {"directed", "symmetric"}:
             raise StoryStateError(f"unsupported relationship direction: {direction}")
@@ -2188,7 +2415,7 @@ class StoryStateStore:
             params.append(target_entity_id)
         if relation_type:
             clauses.append("relation_type = ?")
-            params.append(relation_type.lower())
+            params.append(canonical_relation_type(relation_type))
         if status:
             if status not in RELATION_STATUSES:
                 raise StoryStateError(f"unsupported relationship status: {status}")

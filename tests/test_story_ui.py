@@ -7,6 +7,7 @@ INDEX = ROOT / "frontend" / "index.html"
 APP = ROOT / "frontend" / "app.js"
 PICKER = ROOT / "frontend" / "story-entity-picker.js"
 ZH = ROOT / "locales" / "zh-CN.json"
+EN = ROOT / "locales" / "en-US.json"
 
 
 def test_story_task_dock_is_a_collapsible_status_surface():
@@ -27,7 +28,7 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert '@click="deleteStoryEntity(entity)"' in index
     assert '@click="deleteStoryRelationship(relationship)"' in index
     assert 'x-show="storyTaskDockOpen"' in index
-    assert "toggleStoryTaskDock()" in index
+    assert "toggleStoryBottomStatus()" in index
     assert "storyProposals.length" in index
     assert "storyDiagnostics.length" in index
     assert "storyCommits.length" in index
@@ -64,6 +65,20 @@ def test_story_task_dock_is_a_collapsible_status_surface():
     assert 'x-for="chapter in storyChapters"' in index
 
 
+def test_story_chapter_status_labels_exist_in_all_builtin_locales():
+    required = {
+        "chapter_status",
+        "chapter_status_planned",
+        "chapter_status_drafting",
+        "chapter_status_review",
+        "chapter_status_completed",
+        "chapter_status_archived",
+    }
+    for locale_path in (ZH, EN):
+        story = json.loads(locale_path.read_text(encoding="utf-8"))["story"]
+        assert required <= story.keys(), locale_path
+
+
 def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces():
     index = INDEX.read_text(encoding="utf-8")
     app = APP.read_text(encoding="utf-8")
@@ -88,9 +103,11 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     assert "openStoryChapterCreator" in app
     assert "storyProjectId: { key: 'storyProjectId', type: 'string', default: '' }" in app
     assert 'dropdownHeight = 330' in app
-    assert '/static/app.js?v=__APP_VERSION__&ui=58' in index
+    assert '/static/app.js?v=__APP_VERSION__&ui=98' in index
+    assert '/static/agent-react.js?v=__APP_VERSION__&ui=100' in index
     for path in (
         "model-settings",
+        "agentic-rag-settings",
         "ai/test",
         "embedding-settings",
         "reranker-settings",
@@ -110,6 +127,11 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
     for method in (
         "loadStoryTools",
         "saveStoryModelSettings",
+        "loadStoryAgenticRagSettings",
+        "saveStoryAgenticRagSettings",
+        "refreshStoryAgenticRagModels",
+        "storyModelProviderCredentialState",
+        "storyModelApiKeyPlaceholder",
         "loadStoryEmbeddingSettings",
         "saveStoryEmbeddingSettings",
         "testStoryProvider",
@@ -123,6 +145,40 @@ def test_story_project_entry_and_workflow_tools_have_current_workspace_surfaces(
         "restoreStoryBackup",
     ):
         assert method in app
+    assert "draft.model = defaults.model" in app
+    assert "draft.api_key = ''" in app
+    assert "storyModelApiKeyPlaceholder()" in index
+
+
+def test_story_tools_remove_the_redundant_review_gate_and_keep_commit_history_visible():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    # Canon writes are authorized in the Agent conversation and recorded as
+    # Story Commits. The old review page must not remain an active UI gate.
+    assert 'id="story-tool-review"' not in index
+    assert "t('story.tool_review')" not in index
+    assert '@click="openStoryTools(\'review\')"' not in index
+    assert 'id="story-story-control"' in index
+    assert "scrollStoryWorkspaceTo('story-story-control')" in index
+
+    # Old deep links and persisted callers remain safe, but resolve to the
+    # normal job/tools surface instead of reviving the removed review page.
+    assert "if (legacyView === 'review') return 'jobs';" in app
+    assert "storyToolView === 'review'" not in app
+    assert "loadStoryAudits" in app  # legacy API compatibility, not active UI
+
+
+def test_agent_surface_exposes_authorization_modes_without_a_second_review_queue():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="agent-authorization-mode"' in index
+    assert "changeAgentAuthorizationMode" in app
+    assert '@change="changeAgentAuthorizationMode($event.target.value)"' in index
+    assert "this.agentSession?.authorization_mode" in app
+    assert 'data-agent-review-queue' not in index
+    assert "agent_review_title" not in index
 
 
 def test_simplified_chinese_covers_story_surfaces_and_runtime_fallback():
@@ -136,9 +192,9 @@ def test_simplified_chinese_covers_story_surfaces_and_runtime_fallback():
         "title",
         "settings_count",
         "relationships_count",
-        "review_boundary_desc",
+        "author_control_desc",
         "run_story_checks",
-        "mark_reviewed",
+        "keep_candidate",
         "task_dock",
         "loading_graph",
     ):
@@ -178,6 +234,7 @@ def test_031_project_session_and_settings_surface_are_explicit():
     assert "localStorage.setItem(" not in settings
     assert "story.open_workspace" in settings or "openStoryWorkspace()" in settings
     assert 'id="settings-ai-api"' in settings
+    assert 'id="settings-agentic-rag"' in settings
     assert 'id="settings-rag"' in settings
     assert 'id="settings-reranker"' in settings
     assert "storyModelDraft.provider" in settings
@@ -199,9 +256,13 @@ def test_031_settings_exposes_global_ai_and_rag_configuration():
     assert 'x-model="storyRagDraft.retrieval_mode"' in settings
     assert '@submit.prevent="saveStoryRerankerSettings()"' in settings
     assert '@submit.prevent="saveStoryModelSettings()"' in settings
+    assert '@submit.prevent="saveStoryAgenticRagSettings()"' in settings
     assert '@submit.prevent="saveStoryRagSettings()"' in settings
     assert "loadSettingsPageConfiguration" in app
     assert "loadStoryRagSettings" in app
+    assert "loadStoryAgenticRagSettings" in app
+    assert "storyAgenticRagDraft.provider" in settings
+    assert "storyAgenticRagSettings?.provider_credentials" in app
     assert "saveStoryRagSettings" in app
     assert "globalStoryRequest" in app
     assert "settingsGlobalConfigLoading" in app
@@ -210,6 +271,34 @@ def test_031_settings_exposes_global_ai_and_rag_configuration():
     assert "rag-settings" in app
     assert "global_config_scope" in settings
     assert "project_config_requires_project" not in settings
+    assert 'option value="command-code"' in settings
+    assert "provider_command_code" in json.loads(ZH.read_text(encoding="utf-8"))["story"]
+
+
+def test_agent_uses_authorization_modes_instead_of_a_second_review_queue():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="agent-authorization-mode"' in index
+    assert "changeAgentAuthorizationMode" in app
+    assert 'data-agent-review-queue' not in index
+    assert "agent_review_title" not in index
+
+
+def test_agent_writes_chapters_in_conversation_instead_of_showing_draft_candidates():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert "storyWorkflow.candidate" not in index
+    assert "draft_candidate" not in index
+    assert "agent_canon_write_title" in index
+    assert "agent_canon_write_title" in app
+
+
+def test_agent_clears_stale_interaction_controls_after_terminal_events():
+    app = APP.read_text(encoding="utf-8")
+
+    assert "next.pending_interaction = null" in app
 
 
 def test_033_story_knowledge_layer_is_connected_to_the_current_workspace():
@@ -225,8 +314,78 @@ def test_033_story_knowledge_layer_is_connected_to_the_current_workspace():
     assert "loadStoryKnowledgeGraph" in app
     assert "previewStoryContext" in app
     assert "updateCurrentNoteTags" in app
+
+
+def test_story_map_has_one_ai_entry_and_keeps_provider_config_global():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    workspace_start = index.index('id="story-workspace"')
+    agent_start = index.index("<!-- Agent v2 entry point", workspace_start)
+    workspace = index[workspace_start:agent_start]
+
+    # The story map is a story-state surface. Provider/model credentials and
+    # AI generation actions belong to the global settings page or Agent, not
+    # to a second AI workbench nested inside the map.
+    assert 'id="story-tool-ai"' not in workspace
+    assert "t('story.tool_ai')" not in workspace
+    assert "openStoryTools('ai')" not in workspace
+    assert 'id="story-setting-generation"' not in workspace
+    assert "runStorySettingCandidates()" not in workspace
+    assert 'id="story-map-agent-entry"' in workspace
+    assert 'id="story-map-settings-entry"' in workspace
+
+    settings_start = index.index("<!-- ==================== SETTINGS PANEL ==================== -->")
+    settings_end = index.index("<!-- END SETTINGS PANEL -->", settings_start)
+    settings = index[settings_start:settings_end]
+    assert 'id="settings-ai-api"' in settings
+    assert 'id="settings-agentic-rag"' in settings
+    assert 'id="settings-rag"' in settings
+
+    assert "storyToolView: 'jobs'" in app
+    assert "async openStoryTools(view = 'jobs')" in app
+    assert "normalizeStoryToolView" in app
     assert "storyRequest('context/preview'" in app
     assert "/api/notes/${encodedPath}/tags" in app
+
+
+def test_global_model_settings_auto_loads_context_window_for_selected_model():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    settings_start = index.index("<!-- ==================== SETTINGS PANEL ==================== -->")
+    settings_end = index.index("<!-- END SETTINGS PANEL -->", settings_start)
+    settings = index[settings_start:settings_end]
+
+    assert 'id="settings-ai-context-window"' in settings
+    assert 'id="settings-ai-effective-context"' in settings
+    assert 'id="settings-ai-context-override"' in settings
+    assert "storyModelContextLabel()" in settings
+    assert '@change="handleStoryModelProviderChange()"' in settings
+    assert '@change="handleStoryModelSelectionChange()"' in settings
+    assert "async handleStoryModelProviderChange()" in app
+    assert "async handleStoryModelSelectionChange()" in app
+    assert "storyModelSettings?.context_window" in app
+    assert "storyModelContextSourceLabel" in app
+    assert "storyModelEffectiveContextBudget" in app
+    assert "storyEditorWorkspaceStatus" in app
+    assert "agentWorkspaceState" in app
+    assert "context_window_override" in app
+    assert "models_registry_loaded" in app
+    assert "storyModelModelsRequestSeq" in app
+
+
+def test_global_model_settings_exposes_reasoning_effort_control():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    settings_start = index.index("<!-- ==================== SETTINGS PANEL ==================== -->")
+    settings_end = index.index("<!-- END SETTINGS PANEL -->", settings_start)
+    settings = index[settings_start:settings_end]
+
+    assert 'id="settings-ai-reasoning-effort"' in settings
+    assert 'x-model="storyModelDraft.reasoning_effort"' in settings
+    assert "storyModelReasoningOptions()" in settings
+    assert "reasoning_effort" in app
+    assert "storyModelReasoningFallbackLabel" in app
 
 
 def test_034_story_capabilities_are_entered_from_one_left_sidebar_panel():
@@ -316,21 +475,23 @@ def test_036_story_navigation_icons_have_distinct_semantic_shapes():
     assert "retrieval-stack" in rail
 
 
-def test_037_editor_is_the_anchor_for_chapter_cards_and_global_agent():
+def test_037_editor_is_the_anchor_for_chapter_cards_and_agent_entry():
     index = INDEX.read_text(encoding="utf-8")
     app = APP.read_text(encoding="utf-8")
 
     assert 'id="editor-story-actions"' in index
-    assert 'id="editor-story-draw-cards"' in index
-    assert '@click="openAgentAndDrawCards()"' in index[index.index('id="editor-story-actions"'):]
+    assert 'id="editor-story-context"' in index[index.index('id="editor-story-actions"'):]
     assert 'id="story-task-dock-director"' not in index
-    assert 'id="story-workspace-agent"' in index
+    assert 'id="story-workspace-agent"' not in index
     assert 'id="story-current-chapter-context"' in index
     assert 'id="story-continue-writing"' in index
     assert "t('story.story_map')" in index
     assert 'id="story-director-chapter"' not in index
     assert "storyTaskDockMode" in app
     assert "storyCurrentChapter()" in app
+    assert 'data-agent-entry="conversation"' in index
+    assert 'id="agent-panel"' in index
+    assert 'id="agent-messages"' in index
 
 
 def test_038_story_context_is_inline_to_the_chapter_editor_with_global_fallback():
@@ -344,38 +505,58 @@ def test_038_story_context_is_inline_to_the_chapter_editor_with_global_fallback(
     assert 'aria-controls="editor-story-context-drawer"' in index
     assert 'storyEditorContextOpen' in app
     assert 'storyEditorHasChapter()' in app
-    assert 'storyContextOpen && !agentOpen && !storyEditorHasChapter()' in index
+    assert 'storyContextOpen && !storyEditorHasChapter()' in index
     assert 'id="agent-toggle"' in index
-    assert '@click="toggleAgentStoryContext()"' in index
+    assert '@click="openAgentPanel()"' in index
     assert 'class="story-context-toggle-wrap zen-hide" x-show="false"' not in index
     assert 'id="editor-agent"' not in index
 
 
-def test_039_agent_is_the_global_story_tool_surface():
+def test_039_agent_surface_is_a_conversation_drawer_with_author_control():
     index = INDEX.read_text(encoding="utf-8")
     app = APP.read_text(encoding="utf-8")
     zh = json.loads(ZH.read_text(encoding="utf-8"))
 
     assert 'id="agent-toggle"' in index
+    assert 'data-agent-entry="conversation"' in index
+    assert '@click="openAgentPanel()"' in index
     assert 'id="agent-panel"' in index
     assert 'id="agent-messages"' in index
     assert 'id="agent-input"' in index
-    assert '@click="openAgent()"' in index
-    assert 'sendAgentIntent(\'plan_workflow\'' in index
-    assert "['draw_cards', 'plan_workflow'].includes(agentToolResult(message)?.tool_name)" in index
-    assert 'async agentRequest' in app
-    assert 'agentContextPayload' in app
-    assert 'async sendAgentMessage' in app
-    assert 'async selectAgentCard' in app
-    assert 'story.agent' in index
-    for key in (
-        "agent",
-        "agent_open",
-        "agent_welcome_title",
-        "agent_input_placeholder",
-        "agent_quick_cards",
-    ):
-        assert zh["story"][key]
+    assert 'data-agent-role="assistant"' in index
+    assert 'data-agent-role="activity"' in index
+    assert 'data-agent-role="approval"' not in index  # role is bound after the pending kind is known
+    assert "agentOpen" in app
+    assert "agentTimeline" in app
+    assert "agentStreamAbort" in app
+    open_agent_start = app.index("async openAgentPanel()")
+    open_agent_end = app.index("closeAgentPanel()", open_agent_start)
+    assert "await this.loadStoryModelSettings()" in app[open_agent_start:open_agent_end]
+    assert "agent_empty" in zh["story"]
+    assert "agent_approval_approve" in zh["story"]
+
+
+def test_agent_story_direction_question_is_author_facing():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    zh = json.loads(ZH.read_text(encoding="utf-8"))
+
+    assert "agentInteractionIsStoryDirection" in app
+    assert "story_direction" in app
+    assert "!agentInteractionIsStoryDirection(turn, item)" in index
+    assert zh["story"]["agent_story_direction_title"] == "本章故事走向"
+    assert zh["story"]["agent_story_direction_copy"]
+
+
+def test_story_editor_points_to_agent_generated_direction_questions():
+    index = INDEX.read_text(encoding="utf-8")
+    zh = json.loads(ZH.read_text(encoding="utf-8"))
+
+    assert "story_direction_empty" in index
+    assert "story_direction_hint" in index
+    assert "storyWorkflow.cardSet ? t('story.card_set_short'" not in index
+    assert "t('story.card_set_revision'" not in index
+    assert zh["story"]["story_direction"] == "本章故事走向"
 
 
 def test_040_editor_exposes_draft_to_chapter_promotion():
@@ -387,160 +568,6 @@ def test_040_editor_exposes_draft_to_chapter_promotion():
     assert 'promoteCurrentDraftToChapter()' in index
     assert "async promoteCurrentDraftToChapter" in app
     assert "storyRequest('drafts/promote'" in app
-
-
-def test_041_agent_first_hardening_has_one_accessible_tool_surface():
-    index = INDEX.read_text(encoding="utf-8")
-    app = APP.read_text(encoding="utf-8")
-
-    assert '<main id="app-main"' in index
-    assert 'id="agent-panel"' in index
-    assert 'role="dialog"' in index
-    assert 'aria-modal="true"' in index
-    assert 'x-for="session in agentSessions"' in index
-    assert 'id="agent-session-select"' in index
-    assert 'id="agent-confirm-action"' not in index
-    assert 'lockAgentCard' in app
-    assert 'replaceAgentCard' in app
-    assert 'confirmAgentTool' in app
-    assert 'pollAgentTask' in app
-    assert 'agent_search_results' in index
-    assert 'agent_delivery_issues' in index
-    assert 'agent-task-status' in index
-    assert 'plan_workflow' in index
-    assert 'plan_workflow' in app
-    assert "promote_draft_to_chapter" in app
-    assert "apply_draft" in app
-
-
-def test_042_agent_core_closure_contract_is_present():
-    index = INDEX.read_text(encoding="utf-8")
-    app = APP.read_text(encoding="utf-8")
-    agent = (ROOT / "backend" / "agent.py").read_text(encoding="utf-8")
-
-    assert '"plan_workflow"' in agent
-    assert "agentResultPresentation" in app
-    assert "agentRunAction" in app
-    assert "source.path" in index
-    assert "data-agent-message-id" in index
-    assert "inert" in app
-    assert 'id="story-task-dock-director"' not in index
-
-
-def test_044_agent_card_panel_renders_backend_schema():
-    index = INDEX.read_text(encoding="utf-8")
-    app = APP.read_text(encoding="utf-8")
-
-    assert 'x-for="field in agentCardFields(agentToolResult(message), card)"' in index
-    assert 'x-for="action in agentCardActions(agentToolResult(message))"' in index
-    assert '@click="runAgentCardAction(agentToolResult(message), card, action)"' in index
-    assert 'agentCardSchema' in app
-    assert 'agentCardActionHandlers' in app
-
-    card_start = index.index('class="agent-tool-result mt-3 pt-3 space-y-2"')
-    card_end = index.index('agentToolResult(message)?.tool_name === \'plan_workflow\'', card_start)
-    card_section = index[card_start:card_end]
-    assert 'grid-cols-3' not in card_section
-    assert '@click="selectAgentCard(agentToolResult(message), card)"' not in card_section
-
-
-def test_045_agent_composer_exposes_codex_like_controls_and_activity_trace():
-    index = INDEX.read_text(encoding="utf-8")
-    app = APP.read_text(encoding="utf-8")
-
-    for element_id in ("agent-fullscreen", "agent-upload", "agent-model", "agent-reasoning"):
-        assert f'id="{element_id}"' in index
-    assert 'id="agent-attachment-input"' in index
-    assert 'x-for="activity in agentMessageActivity(message)"' in index
-    assert 'x-for="(attachment, index) in agentAttachments"' in index
-    assert 'agentFullscreen' in app
-    assert 'agentReasoningEffort' in app
-    assert 'agentAttachments' in app
-    assert 'activity_trace' in app
-
-
-def test_046_agent_composer_exposes_max_reasoning_and_compact_control_groups():
-    index = INDEX.read_text(encoding="utf-8")
-    zh = json.loads(ZH.read_text(encoding="utf-8"))
-
-    assert '<option value="max" x-text="t(\'story.agent_reasoning_max\')"></option>' in index
-    assert 'class="agent-composer-control"' in index
-    assert 'class="agent-composer-control-label"' in index
-    assert 'agent-panel-fullscreen' in index
-    assert zh["story"]["agent_reasoning_max"] == "最高"
-
-
-def test_047_agent_composer_has_one_visual_surface_and_provider_status():
-    index = INDEX.read_text(encoding="utf-8")
-
-    assert 'class="agent-composer-shell"' in index
-    assert 'class="agent-composer-status"' in index
-    assert 'class="agent-provider-dot"' in index
-
-
-def test_048_agent_composer_matches_reference_console_layout():
-    index = INDEX.read_text(encoding="utf-8")
-
-    assert 'agent-composer-reference-input' in index
-    assert 'class="agent-composer-icon-actions"' in index
-    assert 'id="agent-context"' in index
-    assert 'id="agent-send"' in index
-    assert 'class="agent-composer-primary-actions"' in index
-
-
-def test_049_agent_composer_keeps_storyide_light_theme():
-    index = INDEX.read_text(encoding="utf-8")
-    composer_start = index.index(".agent-composer-shell {")
-    composer_end = index.index(".agent-composer-input {", composer_start)
-    composer_css = index[composer_start:composer_end]
-
-    assert "background: #272727" not in composer_css
-    assert "border: 1px solid #3b3b3b" not in composer_css
-    assert "color: #f5f5f5" not in composer_css
-    assert "var(--bg-primary)" in composer_css
-    assert "var(--text-primary)" in composer_css
-
-
-def test_050_agent_quick_actions_put_secondary_check_before_primary_workflow():
-    index = INDEX.read_text(encoding="utf-8")
-    quick_actions_start = index.index('class="agent-composer-quick-actions')
-    quick_actions_end = index.index('</div>', quick_actions_start)
-    quick_actions = index[quick_actions_start:quick_actions_end]
-
-    assert quick_actions.index("agent_quick_delivery") < quick_actions.index("agent_start_workflow")
-
-
-def test_051_agent_workflow_preserves_and_requires_chapter_context():
-    index = INDEX.read_text(encoding="utf-8")
-    app = APP.read_text(encoding="utf-8")
-
-    assert "agentChapterContextId()" in app
-    assert "agentChapterContextReady()" in app
-    assert "const agentContext = this.agentContextPayload();" in app
-    assert "chapter_context_required" in app
-    assert 'x-show="agentChapterContextReady()"' in index
-    assert ':disabled="!agentChapterContextReady()"' in index
-
-
-def test_051_agent_quick_actions_are_compact_and_above_the_dialog_input():
-    index = INDEX.read_text(encoding="utf-8")
-    quick_actions_position = index.index('class="agent-composer-quick-actions')
-    input_position = index.index('id="agent-input"')
-
-    assert quick_actions_position < input_position
-    assert "agent-composer-quick-actions-top" in index
-
-
-def test_052_agent_context_is_above_input_and_send_follows_reasoning_control():
-    index = INDEX.read_text(encoding="utf-8")
-    context_position = index.index('id="agent-context"')
-    input_position = index.index('id="agent-input"')
-    reasoning_position = index.index('id="agent-reasoning"')
-    send_position = index.index('id="agent-send"')
-
-    assert context_position < input_position
-    assert reasoning_position < send_position
-    assert "agent-composer-context-icon" in index
 
 
 def test_053_settings_reranker_card_keeps_the_shared_two_column_width():
@@ -556,6 +583,7 @@ def test_053_settings_reranker_card_keeps_the_shared_two_column_width():
 def test_043_legacy_director_state_and_dead_methods_are_removed():
     app = APP.read_text(encoding="utf-8")
     index = INDEX.read_text(encoding="utf-8")
+    zh = json.loads(ZH.read_text(encoding="utf-8"))
 
     assert "storyWorkflow" in app
     assert "storyDirector" not in app
@@ -571,4 +599,73 @@ def test_043_legacy_director_state_and_dead_methods_are_removed():
         "rejectStoryDirectorDraft",
     ):
         assert method not in app
+    assert "cardSet: null" not in app
+    assert "cards: []" not in app
+    assert "run: null" not in app
     assert "story-task-dock-director" not in index
+
+    story = zh["story"]
+    for key in (
+        "card_selected",
+        "director_description",
+        "director_chapter",
+        "director_choose_chapter",
+        "director_revision_hint",
+        "save_and_draw_cards",
+        "card_set_short",
+        "task_dock_cards_ready",
+        "task_dock_card_selected",
+        "draw_cards",
+        "draw_cards_hint",
+        "card_set",
+        "card_generation_model",
+        "card_generation_builtin",
+        "card_set_empty",
+        "card_set_revision",
+        "card_locked",
+        "select_card",
+        "lock_card",
+        "unlock_card",
+        "replace_card",
+        "director_step",
+        "director_instruction",
+        "director_instruction_hint",
+        "run_director_step",
+        "director_result",
+        "director_select_first",
+        "director_save_first",
+        "director_load_error",
+        "director_create_error",
+        "director_card_error",
+        "director_select_error",
+        "director_run_error",
+        "director_apply_error",
+        "director_draft_applied",
+        "card_set_created",
+    ):
+        assert key not in story
+    assert story["ask_story_direction"]
+    assert story["ask_story_direction_hint"]
+
+
+def test_story_editor_and_story_map_expose_contextual_accessible_names():
+    index = INDEX.read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+
+    assert 'id="syntax-overlay"' in index
+    overlay_start = index.index('id="syntax-overlay"')
+    overlay_end = index.index('id="note-editor"', overlay_start)
+    assert 'aria-hidden="true"' in index[overlay_start:overlay_end]
+    assert 'id="editor-view-switcher"' in index
+    assert 'role="group"' in index[index.index('id="editor-view-switcher"'):index.index('<!-- Note Actions Toolbar', index.index('id="editor-view-switcher"'))]
+    assert ':aria-label="t(\'editor.view_modes\')"' in index
+
+    assert ':aria-label="storyLabel(\'open_setting_for\', { name: entity.name })"' in index
+    assert ':aria-label="storyLabel(\'delete_setting_for\', { name: entity.name })"' in index
+    assert 'storyLabel(\'insert_story_link_for\', { name: entity.name })' in index
+
+    assert 'aria-hidden="true"' in app[app.index('renderFolderRecursive(folder'):app.index('renderNoteItem(note)', app.index('renderFolderRecursive(folder'))]
+    assert 'sidebar.new_note_in_folder' in app
+    assert 'sidebar.rename_folder_for' in app
+    assert 'sidebar.delete_folder_for' in app
+    assert 'sidebar.delete_file_for' in app

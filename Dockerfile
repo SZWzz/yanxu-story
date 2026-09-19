@@ -6,8 +6,15 @@ WORKDIR /build
 # Install minification tools (esbuild for JS, html-minifier-terser for HTML)
 RUN npm install -g esbuild html-minifier-terser
 
+# Install the locked React/Vite build dependencies before copying the source.
+COPY frontend/package.json frontend/package-lock.json ./frontend/
+RUN npm ci --prefix frontend
+
 # Copy frontend files
 COPY frontend/ ./frontend/
+
+# Build the optional React migration bundle before minifying the static shell.
+RUN npm --prefix frontend run build
 
 # Minify JavaScript (esbuild is ~100x faster than terser)
 RUN esbuild frontend/app.js --minify --outfile=frontend/app.js --allow-overwrite && \

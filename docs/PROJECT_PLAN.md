@@ -1,6 +1,6 @@
 # StoryIDE 重建项目规划
 
-状态：新的权威规划
+状态：新的权威规划（Agent-first 清理后）
 
 日期：2026-09-08
 
@@ -8,33 +8,35 @@
 
 ## 当前实施状态
 
-当前版本标记为 `0.3.2`，本地重建已完成 M0-M6 的 Web 核心闭环，并完成 0.3.1 基座/设置改造和 0.3.2 品牌系统收口；M7 及之后的 Tauri、协作、多 Agent、云端能力冻结，平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。历史执行分支记录为 `rebuild/0.2.1`，当前实施以工作区实际分支和本文件的退出条件为准。远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。最终实施以 [`最终实施计划`](superpowers/plans/2026-09-10-storyide-final-stabilization-plan.md) 和 [`最终产品与技术 Spec`](superpowers/specs/2026-09-10-storyide-final-product-spec.md) 为准。已完成第一条基座垂直切片：
+当前版本标记为 `0.4.0`，本地重建已完成 M0-M6 的 Web 核心闭环，并完成 0.3.1 基座/设置改造、0.3.2 品牌系统收口和 0.4.0 UI/安全发布收口；M7 及之后的 Tauri、协作、多 Agent、云端能力冻结，平台发布门槛仍按 Web、Docker、Tauri 和真实 Provider 分开记录。原始能力路线见 [`StoryIDE 0.3.2 → 0.4.0 迭代计划`](superpowers/plans/2026-09-15-storyide-0.3.2-to-0.4.0-iteration-plan.md)，当前执行基线改为 [`StoryIDE 0.4.0 现状重排与发布迭代计划`](superpowers/plans/2026-09-18-storyide-0.4.0-realignment-plan.md)。历史执行分支记录为 `rebuild/0.2.1`，当前实施以工作区实际分支和本文件的退出条件为准。远端能力补齐计划见 [`0.2.2 → 0.3.0 重建版直接迭代计划`](superpowers/plans/2026-09-08-rebuild-roadmap-0.2.2-0.3.0.md)，产品与技术边界见 [`0.2.2 → 0.3.0 重建版产品与技术 Spec`](superpowers/specs/2026-09-08-rebuild-0.2.2-0.3.0-spec.md)。早期最终实施计划和最终产品 Spec 保留为历史需求与兼容记录，不再作为新增功能的执行基线。已完成第一条基座垂直切片：
 
-2026-09-10 起，本轮最终实施以 [`最终实施计划`](superpowers/plans/2026-09-10-storyide-final-stabilization-plan.md) 和 [`最终产品与技术 Spec`](superpowers/specs/2026-09-10-storyide-final-product-spec.md) 为执行基线。它们将 M5/M6 定义为当前已承诺范围，将 M7 及之后的桌面、协作、多 Agent 和云端能力冻结。
+2026-09-16 起，能力边界以 [`0.3.2 → 0.4.0 迭代计划`](superpowers/plans/2026-09-15-storyide-0.3.2-to-0.4.0-iteration-plan.md)、[`Agent-first spec`](superpowers/specs/2026-09-10-storyide-agent-first-spec.md) 和 [`Agent-first 设计清理计划`](superpowers/plans/2026-09-16-agent-first-design-cleanup-plan.md) 为准；2026-09-18 起，新增实现和发布门禁以 [`0.4.0 现状重排与发布迭代计划`](superpowers/plans/2026-09-18-storyide-0.4.0-realignment-plan.md) 为准。早期“最终产品与技术 Spec”和“最终稳定化计划”只作为历史需求与兼容依据，不再指导新增的卡组/导演 UI。它们将 M5/M6 定义为当前已承诺范围，将 M7 及之后的桌面、协作、多 Agent 和云端能力冻结。
+
+2026-09-16 的 Agent 写作边界调整：章节生成不再进入独立的 `draft_candidates` 用户流程。Agent 在读取当前 revision 后，只有在作者明确要求写入且通过当前会话授权时，才能调用 `write_chapter`；该调用直接生成章节 revision 和 Story Commit。历史 `draft_candidates` 表、API 和备份字段保留为兼容数据，不再由模型工具或当前 UI 创建、展示新的章节候选草稿。
 
 - 现有底座的运行时、前端壳、主题、PWA 和本地 vendor 资源已复制并可启动。
 - Story state 已落在 `<notes_dir>/.storyide/story.sqlite3`，按 `project_id` 隔离实体、关系和提案。
-- 故事实体、固定关系词表、关系端点校验和待审阅提案已有 API 与 focused tests。
+- 故事实体、固定关系词表、关系端点校验和暂存候选/提案已有 API 与 focused tests；Agent 的会话授权不再依赖第二个待审阅队列。
 - 实体查询契约已提供稳定 ID options、名称/别名/定义搜索、状态过滤和类型列表；关系 API 会校验允许的端点类型。
 - 关系端点已接入原生控件实现的 `story-entity-picker`，搜索结果只回填稳定实体 ID；后续关联字段继续复用此组件。
 - 关系证据已收敛为结构化来源引用：每条引用必须有 `source`，并可记录 `locator`、`quote` 和 `revision_id`；后端会在写入前统一清理空白。
 - 项目目录已支持列出、创建和打开项目；Story 请求显式携带 `project_id`，切换项目时会重新加载实体、关系、诊断、提案和 checkpoint，避免继续固定在 `default`。
 - EntityPicker 的搜索请求也会携带当前 `project_id`，避免项目切换后候选查询回落到 default；服务端仍会再次校验实体所属项目和关系端点类型。
 - EntityPicker 在项目上下文绑定前不会发无项目查询，避免初始化阶段短暂读取 default 候选。
-- 底部 Task Dock 已接入中央文档区，默认收起，只汇总待审阅提案、确定性检查和 Story checkpoint，不把右侧栏变成长列表。
+- 底部 Task Dock 已接入中央文档区，默认收起，只汇总暂存候选、确定性检查和 Story checkpoint，不把右侧栏变成长列表；Agent 授权请求直接在对话内处理。
 - 关系已支持带 `expected_revision_id` 的完整字段更新；旧 revision 会返回冲突，不覆盖新状态。
 - 中央实体编辑器提交时携带 `expected_updated_at`，并发旧表单不会覆盖较新的设定。
 - 确定性关系诊断已落地为独立 API，并接入中央故事设置区和右侧上下文栏；诊断不会调用模型，也不会修改正典。
-- 提案创建现在强制携带 `source_revision`，状态变更仍只更新 review 状态，不执行正典写入。
-- Story Control 已提供故事状态 checkpoint、列表和恢复为新历史节点的 API，并在中央工作区提供入口；当前明确不把它包装成完整 Markdown/Git 恢复。
-- Story Control 现在还提供只读 checkpoint diff，可比较当前故事状态中的实体、关系和待审阅提案变化；恢复仍是作者明确操作。
+- 提案创建现在强制携带 `source_revision`；历史方向/大纲类提案仍可暂存，结构化正典变更在 Agent 授权后直接提交并生成 Story Commit，不再等待第二个审阅页面。
+- Story Control 已提供故事状态 checkpoint、列表和恢复为新历史节点的 API，并在中央工作区提供入口；它承担 Git-like 的正典历史、比较和恢复，不再承担一次额外的审阅提交门禁。
+- Story Control 现在还提供只读 checkpoint diff，可比较当前故事状态中的实体、关系和暂存候选变化；恢复仍是作者明确操作，旧审阅 API/数据仅保留兼容。
 - 中央仍是 现有文档区，左侧资源栏保持原交互，右侧 Story context 作为可折叠栏按需打开；窄屏转为 drawer。
 - 左侧 现有底座 图标栏已增加故事设定入口，点击后打开中央工作区；不会另起 SPA，也不会丢失当前文档状态。
 - 中央故事工作区现在支持过滤并打开设定对象；关系证据在中央和右侧都显示来源、定位符与摘录，当前文档的修改时间可作为默认证据 revision。
 - 项目文档根目录已完成隔离：当前项目复用配置的文档根目录，新建项目使用 `.storyide/projects/<project_id>/notes`；文档、附件、文件夹、模板、搜索、标签、反向链接、图谱、导出和分享入口都会携带当前 `project_id`。
 - 现有底座的内存派生索引已按文档根目录分片，避免不同项目的同名笔记串入搜索、标签、反向链接或图谱；分享链接会带上项目上下文以便公共查看页回到正确根目录。
 
-当前 transport 使用现有底座的 `/api/story/*` 路径，没有新增第二套 SPA 或 `/story` 工作台。0.2.2 → 0.3.0 的核心垂直切片已经落地：章节 adapter、CJK 检索、durable jobs/worker、审阅门禁、ZIP 恢复、Web browser gate 和语义编辑器均已接入；平台发布、真实 Provider 和 Tauri 原生构建仍按环境证据单独记录。
+当前 transport 使用现有底座的 `/api/story/*` 路径，没有新增第二套 SPA 或 `/story` 工作台。0.2.2 → 0.3.0 的核心垂直切片已经落地：章节 adapter、CJK 检索、durable jobs/worker、Agent 授权直写、审阅兼容 API、ZIP 恢复、Web browser gate 和语义编辑器均已接入；平台发布、真实 Provider 和 Tauri 原生构建仍按环境证据单独记录。
 
 验证记录：`python -m compileall -q backend && python -m pytest -q`（49 passed，FastAPI/httpx 仅有既有弃用警告）；`npm ci --prefix frontend`、`npm --prefix frontend run typecheck`、`npm --prefix frontend test`（3 passed）、`npm --prefix frontend run build` 和 `npm --prefix frontend run test:browser`（1 passed）；`docker compose config --quiet`；品牌、中文路径、项目隔离、章节 revision、审阅恢复和语义重构均有 focused tests。Docker daemon、Tauri 源码工程和真实 Provider 的未验证项见 [`rebuild-progress.md`](implementation/rebuild-progress.md)。
 
@@ -45,9 +47,9 @@ StoryIDE 是一个 local-first 的长篇写作工作台：作者在 Markdown 文
 产品只有一个工作台：
 
 - 左侧是项目资源树，包含章节、资料、人物、设定和工具入口。
-- 中央是文档区，正文、笔记、图谱、版本和导演都以文档或面板打开。
+- 中央是文档区，正文、笔记、图谱和版本都以文档或面板打开；Agent 是随当前编辑上下文展开的任务入口。
 - 右侧是当前文档的上下文、诊断、提案和来源。
-- AI 只提供可审阅的方向、草稿、诊断和提案；作者明确确认后才进入正文或正典。
+- AI 只提供可处理的方向、草稿文本、诊断和结构化变更；章节草稿文本先留在 Agent 对话中，作者明确要求写入后才通过 `write_chapter` 进入正文并记录 Story Commit。
 
 第一目标不是“自动写完整本书”，而是让作者能够可靠完成：
 
@@ -59,7 +61,7 @@ StoryIDE 是一个 local-first 的长篇写作工作台：作者在 Markdown 文
 
 ### 作者控制
 
-模型永远不能静默改正文、正典、版本头或项目设置。所有生成结果先进入草稿、候选或 pending proposal，必须显示来源、输入版本和风险。
+模型永远不能静默改正文、正典、版本头或项目设置。结构化正典变更仍需带来源、输入版本和风险；章节生成结果只在 Agent 对话中暂存，进入正文必须经过 `write_chapter` 的 revision 校验和当前授权边界。
 
 ### 项目隔离
 
@@ -95,7 +97,7 @@ StoryIDE 是一个 local-first 的长篇写作工作台：作者在 Markdown 文
 5. 统一的实体选择、来源引用、关系图和基础 Story Test/诊断。
 6. Story Commit、差异查看、检查点、备份和非破坏性恢复。
 7. 模型设置、连接测试、脱敏和明确的离线模式。
-8. AI 叙事导演：卡牌 → 方向 → 大纲 → 草稿 → 审查 → 提案 → 作者提交。
+8. Agent 辅助叙事：读取章节 → 必要时询问故事走向 → 在对话中生成正文 → 作者按授权模式确认是否写入章节正典。
 9. 一个可独立运行的 Web 版本，支持本地写作和受控导出。
 
 ### 后置范围
@@ -153,7 +155,7 @@ frontend/
 | --- | --- | --- |
 | 文档 | Markdown 正文、资料、附件 | 否 |
 | 故事状态 | 章节、契约、实体、事实、关系、伏笔 | 否 |
-| 工作流 | 草稿、候选、提案、审查、任务事件 | 只能创建待审阅记录 |
+| 工作流 | 方向、结构化变更、提案、任务事件 | Agent 只能在会话授权边界内执行受控变更；章节正文通过授权写入，不能静默落盘 |
 | 历史 | commit、diff、checkpoint、backup manifest | 否 |
 | 设置 | 应用/vault 全局的非敏感 Provider/RAG 配置 | 由作者保存 |
 | 凭据 | API Key、主密钥、会话密钥 | 不进入正文数据库和备份 |
@@ -195,7 +197,7 @@ frontend/
 当前 backend 内的 Story domain services
   ├─ chapters / revisions / contracts
   ├─ canon / relations / threads
-  ├─ jobs / provider / narrative director
+  ├─ jobs / provider / Agent orchestration
   └─ commits / audit / backup / restore
 ```
 
@@ -228,7 +230,7 @@ frontend/
 | `frontend/story-api.js` | `/api/v1` 的 typed request、错误和 revision 处理 | 新增；不让 app.js 拼接 StoryOS 响应 |
 | `frontend/context-inspector.js` | 当前文档上下文、实体、关系、来源、诊断和提案 | 新增右侧折叠栏 |
 | `frontend/task-dock.js` | 任务、输出、问题、版本和导出状态 | 新增底部 Dock，避免右栏无限变长 |
-| `frontend/narrative-director.js` | 卡牌、方向、大纲、草稿、审查和提案步骤 | 复用原规划，不再做独立页面 |
+| `frontend/agent-story-workflow.js` | Agent 方向问题、候选、草稿和提案投影 | 复用当前会话，不再做独立导演页面 |
 | `frontend/editor-session.js` | 保存序列、revision、冲突和崩溃恢复 | 从 现有底座 保存逻辑抽离并扩展到章节 |
 
 `frontend/app.js` 最终只保留启动、依赖注入和兼容桥接；新功能不得继续直接往其中增加跨领域状态。
@@ -244,7 +246,7 @@ note:<relative_path>
 entity:<entity_id>
 graph:knowledge
 control:history
-director:<chapter_id>
+  agent:<session_id>
 ```
 
 章节不是第二种编辑器，而是带 StoryOS revision adapter 的 Markdown 文档。普通笔记不因被章节引用就自动进入正典；实体和关系必须由作者确认。
@@ -268,8 +270,8 @@ director:<chapter_id>
 
 - 左侧资源栏保留为主导航，默认打开；内容、章节、资料、标签和搜索结果都沿用 现有底座的资源组织方式。
 - 中间文档区始终保留最小可写宽度；右栏打开时使用约 300–340px，关闭时完全释放给正文。
-- 顶栏同时提供左栏和右栏的开关；实体、诊断、提案或导演动作需要上下文时可以打开右栏，但不能强制跳页。
-- 右栏使用原生 `<details>/<summary>` 分组：当前文档、来源/实体、关系与伏笔、连续性问题、待确认提案。每组独立展开状态。
+- 顶栏同时提供左栏和右栏的开关；实体、诊断、提案或 Agent 动作需要上下文时可以打开右栏，但不能强制跳页。
+- 右栏使用原生 `<details>/<summary>` 分组：当前文档、来源/实体、关系与伏笔、连续性问题、正典变更。章节写入授权直接在 Agent 对话中完成。每组独立展开状态。
 - 任务、运行输出、问题列表、版本操作和备份放到底部 Task Dock；Dock 可收起、可切换 tab，不与右栏争夺垂直空间。
 - 专注模式同时隐藏左栏、右栏和 Dock，但不改变 active document 或编辑内容。
 
@@ -311,17 +313,17 @@ director:<chapter_id>
 
 ### 5.3 故事设定与图谱
 
-实体和关系必须可追溯到来源章节或资料。确定性检查先于模型分析；模型只能产生带证据的候选。图谱同时服务于浏览、关系变化、伏笔触达和诊断，不成为另一个孤立的数据系统。
+实体和关系必须可追溯到来源章节或资料。确定性检查先于模型分析；模型分析仍只能产生带证据的候选。经 Agent 工具授权的结构化变更直接写入正典并生成 Story Commit，非正典方向和大纲才保留为候选。图谱同时服务于浏览、关系变化、伏笔触达和诊断，不成为另一个孤立的数据系统。
 
-### 5.4 AI 叙事导演
+### 5.4 Agent 辅助叙事
 
 ```text
-抽卡 → 锁定/替换卡牌 → 生成方向 → 作者选择或合并
-→ 生成大纲 → 作者确认 → 生成草稿
-→ 连续性审查 → 逐项处理问题和提案 → 提交版本
+读取当前章节和故事上下文 → Agent 生成一个走向问题和 2–4 个选项
+→ 作者选择或自由回答 → Agent 继续生成方向/大纲/正文
+→ 作者在对话内按授权模式确认 `write_chapter` → 生成章节 revision 和 Story Commit
 ```
 
-每一步都可取消、重试、恢复和查看输入快照。草稿应用会创建新章节修订；正典提交是另一项明确的作者动作。
+每一步都可取消、重试、恢复和查看输入快照。章节和结构化正典写入都会创建 Story Commit；Story Control 只负责查看差异、历史和恢复，旧提案 API 继续兼容。
 
 ### 5.5 版本与恢复
 
@@ -389,16 +391,16 @@ Story Commit 记录正文、契约、正典和相关提案的完整状态。恢�
 
 退出条件：搜索、跳转、图谱和诊断都携带项目与版本指纹；未配置向量模型时核心功能完整可用。
 
-### M5：AI 叙事导演（已完成）
+### M5：Agent 辅助叙事（基础闭环已完成）
 
 目标：完成作者可控的生成闭环，而不是做自动连写系统。
 
-- 五类首批卡牌：事件、冲突、揭示、代价、意象。
+- Agent 根据当前章节生成故事走向问题；历史静态卡组 API 仅作为兼容数据保留，不再进入默认模型工具集。
 - AI 设定候选：人物、世界、关系和事实进入 staged candidate，作者确认后才写入 Story 状态。
 - 分层上下文：全书地图、情节线/伏笔账本、章节记忆、实体状态和原文证据。
-- 方向、大纲、正文、审计任务的类型化输入输出。
+- 方向、大纲、正文、审计任务的类型化输入输出；所有非正典结果显式标记为候选。
 - durable jobs、事件回放、取消、重试和 unknown outcome。
-- stale 检测、证据引用、提案审阅和服务器端提交门槛。
+- stale 检测、证据引用、候选应用和服务器端提交门槛。
 
 退出条件：无模型时手写流程完整；Provider 失败、超时、取消、无效 JSON、断线和章节变化都能真实恢复；AI 不能越过作者确认。
 
@@ -429,13 +431,13 @@ Tauri 原生发布另按环境证据验收，没有把单元测试绿灯冒充�
 
 ## 7. AI 与 Agent 的版本边界
 
-### 0.x：单导演
+### 0.x：单 Agent 任务运行
 
-单个 Story Director 可以调用多个类型化任务，但所有任务共享一个服务器端会话、一个输入指纹和一套作者确认门槛。
+单个 Agent 可以调用多个类型化任务，但所有任务共享一个服务器端会话、一个输入指纹和一套作者授权门槛。故事方向通过 `ask_story_direction` 进入可恢复的问题交互，不再依赖固定卡组或独立 Director 表面。
 
 ### 之后：受控多 Agent
 
-多 Agent 只有在单导演的任务协议、证据、成本、取消和恢复稳定后进入独立版本。Agent 只能在沙盒运行分支中产生 ChangeSet，不能直接写主分支。
+多 Agent 只有在单 Agent 的任务协议、证据、成本、取消和恢复稳定后进入独立版本。Agent 只能在沙盒运行分支中产生 ChangeSet，不能直接写主分支。
 
 ### 明确不做
 
@@ -492,7 +494,7 @@ Tauri 原生发布另按环境证据验收，没有把单元测试绿灯冒充�
 - [故事设定与关系智能](superpowers/plans/2026-09-07-story-settings-relationship-intelligence-plan.md)
 - [智能关系图谱](superpowers/plans/2026-09-03-smart-relationship-graph.md)
 - [Story Control 版本路线](superpowers/plans/2026-09-07-story-control-versioning-roadmap.md)
-- [AI 叙事导演](superpowers/plans/2026-09-05-ai-narrative-director.md)
+- [Agent-first 设计清理计划](superpowers/plans/2026-09-16-agent-first-design-cleanup-plan.md)
 - [AI 叙事协作路线](superpowers/plans/2026-09-07-ai-narrative-collaboration-roadmap.md)
 - [语义故事编辑器](superpowers/plans/2026-09-07-semantic-story-editor-next-next-version-plan.md)
 - [0.2/0.3 发布路线](superpowers/plans/2026-09-07-release-roadmap-0.2.0-0.3.0.md)

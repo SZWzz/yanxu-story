@@ -1,9 +1,9 @@
 """Provider-neutral AI contracts for the current StoryIDE runtime.
 
-The module intentionally keeps provider secrets out of the project database.
-Connection metadata is global within the current vault's shared SQLite store,
-while API keys live only in process memory (or are supplied by the process
-environment at startup). Story requests still carry their own project scope.
+Connection metadata is global within the current vault's shared SQLite store.
+Provider credentials are resolved through the global Agent provider registry,
+never through project state. Story requests still carry their own project
+scope.
 """
 
 from __future__ import annotations
@@ -13,11 +13,24 @@ import hashlib
 import json
 import os
 import re
+import sys
+import time
+from pathlib import Path
 from threading import RLock
 from typing import Any, Callable, Mapping, Protocol
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import urlsplit
+
+from .provider_credentials import (
+    clear_provider_api_key,
+    get_provider_profile,
+    get_provider_api_key,
+    is_provider_disabled,
+    normalize_provider_name,
+    set_provider_profile,
+    set_provider_api_key,
+)
 
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
@@ -27,7 +40,8 @@ PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
     "openai": {"base_url": "https://api.openai.com/v1", "model": "gpt-5-mini"},
     "deepseek": {"base_url": "https://api.deepseek.com", "model": "deepseek-v4-flash"},
     "glm": {"base_url": "https://open.bigmodel.cn/api/paas/v4", "model": "glm-5.2"},
-    "opencode-go": {"base_url": "https://opencode.ai/zen/go/v1", "model": "deepseek-v4.1-flash"},
+    "opencode-go": {"base_url": "https://opencode.ai/zen/go/v1", "model": "deepseek-v4-flash"},
+    "command-code": {"base_url": "https://api.commandcode.ai/provider/v1", "model": "deepseek/deepseek-v4-flash"},
     "minimax": {"base_url": "https://api.minimax.io/v1", "model": "MiniMax-M2.7"},
     "grok": {"base_url": "https://api.x.ai/v1", "model": "grok-4.6"},
 }
@@ -35,11 +49,22 @@ PROVIDER_MODEL_OPTIONS: dict[str, tuple[str, ...]] = {
     "openai": ("gpt-5-mini", "gpt-5"),
     "deepseek": ("deepseek-v4-flash", "deepseek-v4-pro"),
     "glm": ("glm-5.2", "glm-4.7"),
-    "opencode-go": ("deepseek-v4.1-flash", "kimi-k2.5", "glm-5", "minimax-m2.5"),
+    "opencode-go": ("deepseek-v4-flash", "kimi-k2.5", "glm-5", "minimax-m2.5"),
+    "command-code": ("deepseek/deepseek-v4-flash",),
     "minimax": ("MiniMax-M2.7", "MiniMax-M2.5"),
     "grok": ("grok-4.6", "grok-4.1-fast"),
 }
 PROVIDERS = set(PROVIDER_DEFAULTS)
+MODELS_DEV_URL = "https://models.dev/api.json"
+MODELS_DEV_TTL_SECONDS = 4 * 60 * 60
+MODELS_DEV_PROVIDER_IDS: dict[str, str] = {
+    "openai": "openai",
+    "deepseek": "deepseek",
+    "glm": "zhipuai",
+    "opencode-go": "opencode-go",
+    "minimax": "minimax",
+    "grok": "xai",
+}
 _REASONING_EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
 _OPENCODE_DEEPSEEK_EFFORTS = ("low", "medium", "high", "max")
 _OPENCODE_KIMI_EFFORTS = ("low", "medium", "high")
@@ -81,6 +106,50 @@ def _clamp_reasoning_effort(
         candidates,
         key=_REASONING_EFFORT_LADDER.index,
     )
+
+
+def reasoning_effort_options(provider: str, model: str) -> list[dict[str, str]]:
+    """Return the safe effort choices for the selected provider/model.
+
+    The UI uses one stable vocabulary, but a provider/model may support a
+    smaller ladder.  Keeping this capability decision in the backend ensures
+    the visible choices and the wire adapter cannot drift apart.  Unknown
+    custom models expose only a conservative generic ladder; ``none`` is
+    always available and is the safe fallback when a model has no reasoning
+    contract.
+    """
+
+    provider_name = normalize_provider_name(provider)
+    normalized_model = str(model or "").strip().lower().rsplit("/", 1)[-1]
+    if provider_name in {"offline", "fake", "test"}:
+        supported = ("none",)
+    elif provider_name == "opencode-go":
+        deepseek = (
+            (normalized_model.startswith("deepseek-v") and not normalized_model.startswith("deepseek-v3"))
+            or normalized_model in {"deepseek-reasoner", "deepseek-flash"}
+        )
+        if deepseek:
+            supported = ("none", *_OPENCODE_DEEPSEEK_EFFORTS)
+        elif normalized_model.startswith("kimi-k2"):
+            supported = ("none", *_OPENCODE_KIMI_EFFORTS)
+        elif normalized_model == "glm-5" or any(
+            token in normalized_model for token in ("glm-5.2", "glm-5-2", "glm-5p2")
+        ):
+            supported = ("none", *_OPENCODE_GLM_EFFORTS)
+        else:
+            supported = ("none",)
+    elif provider_name == "openai" and normalized_model.startswith("gpt-5"):
+        supported = ("none", "minimal", "low", "medium", "high")
+    elif provider_name == "command-code":
+        # Command Code is a multi-model relay. Its live catalog currently
+        # exposes model ids and limits, but not a portable reasoning contract;
+        # keep requests conservative until a selected model declares one.
+        supported = ("none",)
+    elif provider_name in {"openai", "openai-compatible", "deepseek", "glm", "minimax", "grok"}:
+        supported = ("none", "low", "medium", "high")
+    else:
+        supported = ("none",)
+    return [{"value": value} for value in supported]
 
 
 def _opencode_go_reasoning_fields(model: str, requested: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
@@ -146,8 +215,10 @@ def normalize_reasoning_effort(
         return "none", f"requested effort {requested_value or '<empty>'} is unsupported"
     if requested_value == "none":
         return "none", None
-    provider_value = str(provider or "").strip().lower()
+    provider_value = normalize_provider_name(provider)
     if provider_value != "opencode-go":
+        if provider_value == "command-code" and requested_value != "none":
+            return "none", f"Command Code model capability does not declare requested effort {requested_value}"
         return requested_value, None
 
     top_level, extra_body = _opencode_go_reasoning_fields(model, requested_value)
@@ -294,10 +365,11 @@ def _positive_int(value: Any) -> int | None:
 
 def _model_metadata(row: Mapping[str, Any]) -> dict[str, int]:
     nested = row.get("limits") if isinstance(row.get("limits"), Mapping) else {}
+    limit = row.get("limit") if isinstance(row.get("limit"), Mapping) else {}
     context_window = next(
         (
             _positive_int(source.get(key))
-            for source in (row, nested)
+            for source in (row, nested, limit)
             for key in (
                 "context_window",
                 "context_length",
@@ -305,6 +377,14 @@ def _model_metadata(row: Mapping[str, Any]) -> dict[str, int]:
                 "max_input_tokens",
                 "input_token_limit",
                 "context_tokens",
+                "context",
+                "max_position_embeddings",
+                "max_model_len",
+                "max_sequence_length",
+                "max_seq_len",
+                "n_ctx_train",
+                "n_ctx",
+                "ctx_size",
             )
             if _positive_int(source.get(key)) is not None
         ),
@@ -313,11 +393,12 @@ def _model_metadata(row: Mapping[str, Any]) -> dict[str, int]:
     max_output_tokens = next(
         (
             _positive_int(source.get(key))
-            for source in (row, nested)
+            for source in (row, nested, limit)
             for key in (
                 "max_output_tokens",
                 "max_completion_tokens",
                 "output_token_limit",
+                "output",
             )
             if _positive_int(source.get(key)) is not None
         ),
@@ -329,6 +410,197 @@ def _model_metadata(row: Mapping[str, Any]) -> dict[str, int]:
     if max_output_tokens is not None:
         metadata["max_output_tokens"] = max_output_tokens
     return metadata
+
+
+def _metadata_with_source(metadata: Mapping[str, Any] | None, source: str) -> dict[str, Any]:
+    """Attach a provenance label to non-sensitive model capability metadata."""
+
+    result = {
+        name: value
+        for name in ("context_window", "max_output_tokens")
+        if (value := _positive_int((metadata or {}).get(name))) is not None
+    }
+    if result.get("context_window"):
+        result["context_window_source"] = source
+    if result:
+        result["metadata_source"] = source
+    return result
+
+
+def _metadata_has_limits(metadata: Mapping[str, Any] | None) -> bool:
+    return bool(
+        _positive_int((metadata or {}).get("context_window"))
+        or _positive_int((metadata or {}).get("max_output_tokens"))
+    )
+
+
+def _models_dev_cache_path() -> Path:
+    explicit = os.getenv("STORYIDE_MODELS_DEV_CACHE_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    xdg_cache = os.getenv("XDG_CACHE_HOME", "").strip()
+    if xdg_cache:
+        return Path(xdg_cache).expanduser() / "storyide" / "models_dev_cache.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "StoryIDE" / "models_dev_cache.json"
+    if os.name == "nt":
+        local_app_data = os.getenv("LOCALAPPDATA", "").strip()
+        root = Path(local_app_data).expanduser() if local_app_data else Path.home() / "AppData" / "Local"
+        return root / "StoryIDE" / "models_dev_cache.json"
+    return Path.home() / ".cache" / "storyide" / "models_dev_cache.json"
+
+
+def _models_dev_normalize(payload: Any) -> dict[str, dict[str, dict[str, int]]]:
+    """Normalize models.dev's provider/model registry to the StoryIDE shape."""
+
+    if not isinstance(payload, Mapping):
+        return {}
+    providers: dict[str, dict[str, dict[str, int]]] = {}
+    for provider_id, provider_row in payload.items():
+        if not isinstance(provider_row, Mapping):
+            continue
+        models = provider_row.get("models")
+        if not isinstance(models, Mapping):
+            continue
+        normalized_models: dict[str, dict[str, int]] = {}
+        for model_id, model_row in models.items():
+            if not isinstance(model_row, Mapping):
+                continue
+            resolved_id = str(model_row.get("id") or model_id).strip()
+            metadata = _model_metadata(model_row)
+            if resolved_id and metadata:
+                normalized_models[resolved_id] = metadata
+        if normalized_models:
+            providers[str(provider_id).strip().lower()] = normalized_models
+    return providers
+
+
+def _read_models_dev_cache(path: Path) -> dict[str, Any] | None:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(raw, Mapping):
+        return None
+    providers = raw.get("providers")
+    fetched_at = raw.get("fetched_at")
+    if not isinstance(providers, Mapping):
+        return None
+    try:
+        fetched_at_value = float(fetched_at)
+    except (TypeError, ValueError):
+        return None
+    return {
+        "fetched_at": fetched_at_value,
+        "etag": str(raw.get("etag") or ""),
+        "providers": {
+            str(provider).strip().lower(): dict(models)
+            for provider, models in providers.items()
+            if isinstance(models, Mapping)
+        },
+    }
+
+
+def _write_models_dev_cache(path: Path, *, providers: Mapping[str, Any], etag: str) -> None:
+    payload = {
+        "fetched_at": time.time(),
+        "etag": etag,
+        "providers": providers,
+    }
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+_MODELS_DEV_MEMORY_CACHE: dict[str, dict[str, Any]] = {}
+
+
+def _load_models_dev_catalog(provider_id: str, *, timeout_seconds: float) -> dict[str, dict[str, int]]:
+    """Resolve a provider-aware model catalog with a Hermes-style disk cache."""
+
+    path = _models_dev_cache_path()
+    cache_key = str(path.expanduser().resolve())
+    now = time.time()
+    cached = _MODELS_DEV_MEMORY_CACHE.get(cache_key) or _read_models_dev_cache(path)
+    if cached:
+        _MODELS_DEV_MEMORY_CACHE[cache_key] = cached
+        if now - float(cached.get("fetched_at") or 0) < MODELS_DEV_TTL_SECONDS:
+            providers = cached.get("providers") or {}
+            return dict(providers.get(provider_id, {}))
+
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "StoryIDE/0.3.2",
+    }
+    if cached and cached.get("etag"):
+        headers["If-None-Match"] = str(cached["etag"])
+    http_request = urllib_request.Request(MODELS_DEV_URL, headers=headers, method="GET")
+    try:
+        with urllib_request.urlopen(
+            http_request,
+            timeout=max(1.0, min(float(timeout_seconds), 30.0)),
+        ) as response:
+            status = int(getattr(response, "status", 200) or 200)
+            if status == 304 and cached:
+                cached["fetched_at"] = now
+                _MODELS_DEV_MEMORY_CACHE[cache_key] = cached
+                _write_models_dev_cache(
+                    path,
+                    providers=cached.get("providers") or {},
+                    etag=str(cached.get("etag") or ""),
+                )
+                return dict((cached.get("providers") or {}).get(provider_id, {}))
+            payload = json.loads(response.read().decode("utf-8"))
+            providers = _models_dev_normalize(payload)
+            if not providers:
+                raise ValueError("models.dev catalog was empty")
+            response_headers = getattr(response, "headers", {})
+            etag = str(response_headers.get("ETag") or response_headers.get("etag") or "")
+            fresh = {"fetched_at": now, "etag": etag, "providers": providers}
+            _MODELS_DEV_MEMORY_CACHE[cache_key] = fresh
+            _write_models_dev_cache(path, providers=providers, etag=etag)
+            return dict(providers.get(provider_id, {}))
+    except urllib_error.HTTPError as exc:
+        if exc.code == 304 and cached:
+            cached["fetched_at"] = now
+            _MODELS_DEV_MEMORY_CACHE[cache_key] = cached
+            return dict((cached.get("providers") or {}).get(provider_id, {}))
+    except (OSError, TimeoutError, UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+        pass
+
+    # A stale registry is still more useful than losing a known model window.
+    if cached:
+        return dict((cached.get("providers") or {}).get(provider_id, {}))
+    return {}
+
+
+def _models_dev_metadata_for_model(
+    catalog: Mapping[str, Mapping[str, Any]],
+    model: str,
+) -> dict[str, int]:
+    requested = str(model or "").strip()
+    if not requested:
+        return {}
+    candidates = [requested]
+    if "/" in requested:
+        candidates.append(requested.rsplit("/", 1)[-1])
+    lower_index = {str(key).lower(): value for key, value in catalog.items()}
+    for candidate in candidates:
+        metadata = catalog.get(candidate) or lower_index.get(candidate.lower())
+        if isinstance(metadata, Mapping):
+            return {
+                name: value
+                for name in ("context_window", "max_output_tokens")
+                if (value := _positive_int(metadata.get(name))) is not None
+            }
+    return {}
 
 
 class OfflineProvider:
@@ -368,6 +640,8 @@ class OpenAICompatibleProvider:
         endpoint_path: str = "/chat/completions",
         header_builder: Callable[[ModelRequest], Mapping[str, str]] | None = None,
         context_window: int | None = None,
+        max_output_tokens: int | None = None,
+        reasoning_effort: str = "none",
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.model = str(model).strip()
@@ -377,6 +651,8 @@ class OpenAICompatibleProvider:
         self.endpoint_path = "/" + endpoint_path.strip("/")
         self.header_builder = header_builder
         self.context_window = _positive_int(context_window)
+        self.max_output_tokens = _positive_int(max_output_tokens)
+        self.reasoning_effort = str(reasoning_effort or "none").strip().lower()
         if not self.base_url or not self.model:
             raise ProviderUnavailable("model provider is not configured")
 
@@ -387,7 +663,19 @@ class OpenAICompatibleProvider:
             estimated_input_tokens = max(1, len(request.prompt) // 3)
             available_tokens = max(1, self.context_window - estimated_input_tokens - 256)
             max_tokens = min(max_tokens, available_tokens) if max_tokens is not None else available_tokens
-        reasoning_effort = str(request.metadata.get("reasoning_effort") or "").strip().lower()
+        if self.max_output_tokens:
+            max_tokens = (
+                min(max_tokens, self.max_output_tokens)
+                if max_tokens is not None
+                else self.max_output_tokens
+            )
+        configured_reasoning = request.metadata.get("reasoning_effort")
+        requested_reasoning = self.reasoning_effort if configured_reasoning is None else configured_reasoning
+        reasoning_effort, _reasoning_fallback = normalize_reasoning_effort(
+            self.name,
+            self.model,
+            str(requested_reasoning or "none"),
+        )
         headers = {"Accept": "application/json", "Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -620,9 +908,10 @@ def list_provider_models(
     api_key: str | None = None,
     timeout_seconds: float | None = None,
     project_id: str = "",
+    persist_settings: bool = True,
 ) -> dict[str, Any]:
     values = _settings_values(store)
-    next_provider = str(provider if provider is not None else values.get("provider") or "offline").strip().lower()
+    next_provider = normalize_provider_name(provider if provider is not None else values.get("provider") or "offline")
     if next_provider not in PROVIDERS:
         raise ValueError(f"unsupported provider: {next_provider}")
     fallback = list(PROVIDER_MODEL_OPTIONS.get(next_provider, ()))
@@ -633,11 +922,12 @@ def list_provider_models(
             "models": fallback,
             "model_metadata": {},
             "source": "builtin",
+            "metadata_source": "unknown",
         }
     definition = PROVIDER_DEFAULTS[next_provider]
     resolved_base_url = str(base_url or values.get("base_url") or definition["base_url"])
     resolved_model = str(model or values.get("model") or definition["model"])
-    resolved_api_key = str(api_key or _SECRET_VALUES.get(_settings_key(store)) or os.getenv("STORYIDE_API_KEY", ""))
+    resolved_api_key = _resolved_api_key(store, next_provider, explicit=api_key)
     provider_instance = OpenAICompatibleProvider(
         base_url=resolved_base_url,
         model=resolved_model,
@@ -646,44 +936,296 @@ def list_provider_models(
         provider_name=next_provider,
         header_builder=_opencode_go_headers if next_provider == "opencode-go" else None,
     )
+    endpoint_error: ProviderError | None = None
     try:
         model_details = provider_instance.list_model_details(project_id=project_id)
-        models = [row["id"] for row in model_details]
-        model_metadata = {
-            row["id"]: row["metadata"]
-            for row in model_details
-            if row.get("metadata")
-        }
     except ProviderError as exc:
+        endpoint_error = exc
+        model_details = []
+
+    models_dev_provider = MODELS_DEV_PROVIDER_IDS.get(next_provider)
+    needs_models_dev = bool(models_dev_provider) and (
+        endpoint_error is not None
+        or not model_details
+        or any(
+            not _positive_int((row.get("metadata") or {}).get("context_window"))
+            for row in model_details
+        )
+        or not any(
+            str(row.get("id") or "").strip() == resolved_model
+            for row in model_details
+        )
+    )
+    models_dev_catalog = (
+        _load_models_dev_catalog(
+            models_dev_provider,
+            timeout_seconds=float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds") or 30),
+        )
+        if needs_models_dev and models_dev_provider
+        else {}
+    )
+
+    if endpoint_error is not None and not models_dev_catalog:
         return {
             "status": "failed",
             "provider": next_provider,
             "models": fallback,
             "model_metadata": {},
             "source": "builtin",
-            "code": exc.code,
-            "message": str(exc),
+            "metadata_source": "unknown",
+            "code": endpoint_error.code,
+            "message": str(endpoint_error),
         }
+
+    endpoint_succeeded = endpoint_error is None
+    if model_details:
+        enriched_details: list[dict[str, Any]] = []
+        for row in model_details:
+            provider_metadata = _metadata_with_source(row.get("metadata"), "provider")
+            registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, row["id"])
+            if registry_metadata and not _positive_int(provider_metadata.get("context_window")):
+                provider_metadata.update(_metadata_with_source(registry_metadata, "models.dev"))
+            elif registry_metadata and not _positive_int(provider_metadata.get("max_output_tokens")):
+                provider_metadata["max_output_tokens"] = registry_metadata["max_output_tokens"]
+                provider_metadata["metadata_source"] = "mixed"
+            enriched_details.append({"id": row["id"], "metadata": provider_metadata})
+        model_details = enriched_details
+    elif models_dev_catalog:
+        model_details = [
+            {
+                "id": model_id,
+                "metadata": _metadata_with_source(metadata, "models.dev"),
+            }
+            for model_id, metadata in models_dev_catalog.items()
+        ]
+
+    # If the endpoint omitted the selected model, expose the registry's known
+    # entry so changing to that model does not leave the settings UI unknown.
+    model_ids = {str(row.get("id") or "").strip() for row in model_details}
+    if resolved_model and resolved_model not in model_ids:
+        registry_metadata = _models_dev_metadata_for_model(models_dev_catalog, resolved_model)
+        if registry_metadata:
+            model_details.append(
+                {
+                    "id": resolved_model,
+                    "metadata": _metadata_with_source(registry_metadata, "models.dev"),
+                }
+            )
+
+    models = [row["id"] for row in model_details]
+    model_metadata = {
+        row["id"]: row["metadata"]
+        for row in model_details
+        if _metadata_has_limits(row.get("metadata"))
+    }
     for row in model_details:
-        if row.get("metadata"):
+        if _metadata_has_limits(row.get("metadata")):
             _MODEL_METADATA[(_settings_key(store), next_provider, row["id"])] = row["metadata"]
+    saved_provider = normalize_provider_name(values.get("provider") or "offline")
+    saved_model = str(values.get("model") or "").strip()
+    if persist_settings and saved_provider == next_provider and saved_model:
+        selected_metadata = next(
+            (
+                dict(row.get("metadata") or {})
+                for row in model_details
+                if str(row.get("id") or "").strip() == saved_model and row.get("metadata")
+            ),
+            None,
+        )
+        if (
+            selected_metadata
+            and _positive_int(selected_metadata.get("context_window"))
+            and str(values.get("context_window_source") or "").strip().lower() != "manual"
+        ):
+            selected_source = str(selected_metadata.get("context_window_source") or "provider")
+            with store._connect() as connection:
+                connection.execute(
+                    """
+                    UPDATE story_model_settings
+                    SET context_window = ?,
+                        max_output_tokens = ?,
+                        context_window_source = ?,
+                        context_window_updated_at = datetime('now'),
+                        updated_at = datetime('now')
+                    WHERE project_id = ?
+                    """,
+                    (
+                        _positive_int(selected_metadata.get("context_window")),
+                        _positive_int(selected_metadata.get("max_output_tokens")),
+                        selected_source,
+                        _GLOBAL_SCOPE_ID,
+                    ),
+                )
+            set_provider_profile(
+                next_provider,
+                {
+                    "base_url": values.get("base_url") or PROVIDER_DEFAULTS[next_provider]["base_url"],
+                    "model": saved_model,
+                    "timeout_seconds": values.get("timeout_seconds") or 30,
+                    "context_window": _positive_int(selected_metadata.get("context_window")),
+                    "max_output_tokens": _positive_int(selected_metadata.get("max_output_tokens")),
+                    "context_window_source": selected_source,
+                },
+            )
+    metadata_sources = {
+        str(row.get("metadata", {}).get("context_window_source") or "")
+        for row in model_details
+        if _positive_int((row.get("metadata") or {}).get("context_window"))
+    }
+    metadata_source = (
+        next(iter(metadata_sources))
+        if len(metadata_sources) == 1
+        else "mixed"
+        if metadata_sources
+        else "unknown"
+    )
     return {
         "status": "succeeded",
         "provider": next_provider,
         "models": models or fallback,
         "model_metadata": model_metadata,
-        "source": "remote" if models else "builtin",
+        "source": "remote" if endpoint_succeeded and models else "models-dev" if models else "builtin",
+        "metadata_source": metadata_source,
     }
 
 
 _SETTINGS_LOCK = RLock()
-_SECRET_VALUES: dict[tuple[str, str], str] = {}
-_MODEL_METADATA: dict[tuple[tuple[str, str], str, str], dict[str, int]] = {}
+_SECRET_VERSIONS: dict[tuple[str, str], int] = {}
+_MODEL_METADATA: dict[tuple[tuple[str, str], str, str], dict[str, Any]] = {}
 _GLOBAL_SCOPE_ID = "__global__"
 
 
 def _settings_key(store: Any) -> tuple[str, str]:
     return str(store.db_path.resolve()), _GLOBAL_SCOPE_ID
+
+
+def _cached_model_metadata(store: Any, provider: str, model: str) -> dict[str, Any]:
+    """Return non-secret model limits learned from the provider model catalog."""
+
+    key = (_settings_key(store), normalize_provider_name(provider), str(model or "").strip())
+    cached = _MODEL_METADATA.get(key)
+    if isinstance(cached, Mapping):
+        result: dict[str, Any] = {
+            name: value
+            for name in ("context_window", "max_output_tokens")
+            if (value := _positive_int(cached.get(name))) is not None
+        }
+        if result.get("context_window"):
+            result["context_window_source"] = str(
+                cached.get("context_window_source") or cached.get("metadata_source") or "provider"
+            )
+        if result:
+            result["metadata_source"] = str(cached.get("metadata_source") or result.get("context_window_source") or "provider")
+        return result
+    return {}
+
+
+def _merge_cached_model_metadata(store: Any, values: Mapping[str, Any]) -> dict[str, Any]:
+    merged = dict(values)
+    provider = normalize_provider_name(merged.get("provider"))
+    model = str(merged.get("model") or "").strip()
+    cached = _cached_model_metadata(store, provider, model)
+    if not _positive_int(merged.get("context_window")) and cached.get("context_window"):
+        merged["context_window"] = cached["context_window"]
+        merged["max_output_tokens"] = cached.get("max_output_tokens")
+        merged["context_window_source"] = cached.get("context_window_source") or "provider"
+    return merged
+
+
+def _opencode_auth_path() -> Path:
+    """Return the local OpenCode credential file without copying its contents."""
+
+    explicit = os.getenv("OPENCODE_AUTH_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    data_home = os.getenv("XDG_DATA_HOME", "").strip()
+    if data_home:
+        return Path(data_home).expanduser() / "opencode" / "auth.json"
+    return Path.home() / ".local" / "share" / "opencode" / "auth.json"
+
+
+def _opencode_go_auth_key() -> str:
+    """Read the legacy OpenCode Go credential for one-time migration only.
+
+    Runtime provider resolution is file-backed for every provider.  This
+    compatibility read lets an existing OpenCode installation be migrated into
+    StoryIDE's encrypted provider registry without copying the secret into
+    project state, a response payload, or a backup.
+    """
+
+    try:
+        payload = json.loads(_opencode_auth_path().read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, TypeError):
+        return ""
+    entry = payload.get("opencode") if isinstance(payload, dict) else None
+    if not isinstance(entry, dict):
+        return ""
+    return str(entry.get("key") or "").strip()
+
+
+def _provider_environment_api_key(provider: str) -> str:
+    """Read only the explicitly provider-scoped environment credential."""
+
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", normalize_provider_name(provider)).strip("_").upper()
+    if not normalized:
+        return ""
+    return os.getenv(f"STORYIDE_{normalized}_API_KEY", "").strip()
+
+
+def _legacy_environment_api_key() -> str:
+    """Read the pre-provider-scope key for active-provider migration only."""
+
+    return os.getenv("STORYIDE_API_KEY", "").strip()
+
+
+def _resolved_api_key(
+    store: Any,
+    provider: str,
+    *,
+    explicit: str | None = None,
+) -> str:
+    """Resolve a provider secret from the shared provider credential paths."""
+
+    if str(explicit or "").strip():
+        return str(explicit).strip()
+    if is_provider_disabled(provider):
+        return ""
+    configured = get_provider_api_key(provider)
+    if configured:
+        return configured
+    configured = _provider_environment_api_key(provider)
+    if configured:
+        return configured
+    # Keep old deployments usable without allowing the legacy generic key to
+    # make every provider look configured.  `store=None` is deliberately not
+    # allowed to use this fallback because it is used for the per-provider
+    # public status map.
+    if store is not None:
+        active_provider = normalize_provider_name(_settings_values(store).get("provider") or "offline")
+        if active_provider == normalize_provider_name(provider):
+            configured = _legacy_environment_api_key()
+            if configured:
+                return configured
+    if normalize_provider_name(provider) == "opencode-go":
+        legacy = _opencode_go_auth_key()
+        if legacy:
+            set_provider_api_key(provider, legacy)
+            return get_provider_api_key(provider)
+    return ""
+
+
+def _secret_storage_label(store: Any, provider: str, api_key: str) -> str:
+    if api_key and get_provider_api_key(provider):
+        return "provider-file"
+    if api_key and _provider_environment_api_key(provider):
+        return "environment"
+    if api_key and store is not None:
+        active_provider = normalize_provider_name(_settings_values(store).get("provider") or "offline")
+        if active_provider == normalize_provider_name(provider) and _legacy_environment_api_key():
+            return "environment"
+    if api_key and normalize_provider_name(provider) == "opencode-go" and _opencode_go_auth_key():
+        return "environment"
+    return "none"
 
 
 def _ensure_settings_table(store: Any) -> None:
@@ -696,10 +1238,29 @@ def _ensure_settings_table(store: Any) -> None:
                 base_url TEXT NOT NULL DEFAULT '',
                 model TEXT NOT NULL DEFAULT '',
                 timeout_seconds REAL NOT NULL DEFAULT 30,
+                context_window INTEGER,
+                max_output_tokens INTEGER,
+                context_window_source TEXT NOT NULL DEFAULT '',
+                context_window_updated_at TEXT NOT NULL DEFAULT '',
+                reasoning_effort TEXT NOT NULL DEFAULT 'none',
                 updated_at TEXT NOT NULL
             )
             """
         )
+        columns = {
+            str(row["name"])
+            for row in connection.execute("PRAGMA table_info(story_model_settings)").fetchall()
+        }
+        migrations = {
+            "context_window": "ALTER TABLE story_model_settings ADD COLUMN context_window INTEGER",
+            "max_output_tokens": "ALTER TABLE story_model_settings ADD COLUMN max_output_tokens INTEGER",
+            "context_window_source": "ALTER TABLE story_model_settings ADD COLUMN context_window_source TEXT NOT NULL DEFAULT ''",
+            "context_window_updated_at": "ALTER TABLE story_model_settings ADD COLUMN context_window_updated_at TEXT NOT NULL DEFAULT ''",
+            "reasoning_effort": "ALTER TABLE story_model_settings ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'none'",
+        }
+        for column, statement in migrations.items():
+            if column not in columns:
+                connection.execute(statement)
 
 
 def _settings_values(store: Any) -> dict[str, Any]:
@@ -727,8 +1288,8 @@ def _settings_values(store: Any) -> dict[str, Any]:
                 connection.execute(
                     """
                     INSERT OR IGNORE INTO story_model_settings
-                    (project_id, provider, base_url, model, timeout_seconds, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                    (project_id, provider, base_url, model, timeout_seconds, reasoning_effort, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         _GLOBAL_SCOPE_ID,
@@ -736,6 +1297,7 @@ def _settings_values(store: Any) -> dict[str, Any]:
                         legacy_values["base_url"],
                         legacy_values["model"],
                         legacy_values["timeout_seconds"],
+                        legacy_values.get("reasoning_effort") or "none",
                         legacy_values["updated_at"],
                     ),
                 )
@@ -743,42 +1305,196 @@ def _settings_values(store: Any) -> dict[str, Any]:
                     "SELECT * FROM story_model_settings WHERE project_id = ?",
                     (_GLOBAL_SCOPE_ID,),
                 ).fetchone()
-                legacy_key = (str(store.db_path.resolve()), str(legacy_values["project_id"]))
-                if legacy_key in _SECRET_VALUES and _settings_key(store) not in _SECRET_VALUES:
-                    _SECRET_VALUES[_settings_key(store)] = _SECRET_VALUES[legacy_key]
     if row:
-        return dict(row)
-    return {
+        values = dict(row)
+    else:
+        values = {
         "project_id": _GLOBAL_SCOPE_ID,
         "provider": os.getenv("STORYIDE_PROVIDER", "offline").strip() or "offline",
         "base_url": os.getenv("STORYIDE_BASE_URL", "").strip(),
         "model": os.getenv("STORYIDE_MODEL", "").strip(),
         "timeout_seconds": 30.0,
-    }
+        "context_window": None,
+        "max_output_tokens": None,
+        "context_window_source": "",
+        "context_window_updated_at": "",
+        "reasoning_effort": "none",
+        }
+    # The provider registry is the authoritative per-provider profile.  The
+    # SQLite row remains a compatibility mirror for old installations and for
+    # the active-provider pointer, but UI, catalog discovery and Agent model
+    # construction all read the same file-backed profile here.
+    provider = normalize_provider_name(values.get("provider") or "offline")
+    values["provider"] = provider
+    profile = get_provider_profile(provider)
+    if profile:
+        for field in (
+            "base_url",
+            "model",
+            "timeout_seconds",
+            "context_window",
+            "max_output_tokens",
+            "context_window_source",
+            "reasoning_effort",
+        ):
+            if field in profile:
+                values[field] = profile[field]
+    return values
 
 
-def _public_settings(values: Mapping[str, Any], *, has_api_key: bool) -> dict[str, Any]:
-    provider = str(values.get("provider") or "offline")
+def _public_settings(
+    values: Mapping[str, Any],
+    *,
+    has_api_key: bool,
+    secret_storage: str = "none",
+) -> dict[str, Any]:
+    provider = normalize_provider_name(values.get("provider") or "offline")
     configured = provider == "offline" or bool(values.get("base_url") and values.get("model"))
+    context_window = _positive_int(values.get("context_window"))
+    max_output_tokens = _positive_int(values.get("max_output_tokens"))
+    effective_input_tokens = None
+    effective_output_tokens = None
+    effective_input_chars = None
+    if context_window:
+        # Keep the public settings DTO aligned with the Agent Harness without
+        # importing it during module initialization (the harness depends on
+        # this module for provider construction).
+        from .agent_harness import context_budget_details
+
+        budget = context_budget_details(
+            context_window,
+            max_output_tokens=max_output_tokens,
+        )
+        effective_input_tokens = budget["effective_input_tokens"]
+        effective_output_tokens = budget["effective_output_tokens"]
+        effective_input_chars = budget["effective_input_chars"]
+    requested_reasoning_effort = str(values.get("reasoning_effort") or "none").strip().lower()
+    if requested_reasoning_effort not in _REASONING_EFFORT_LADDER:
+        requested_reasoning_effort = "none"
+    effective_reasoning_effort, reasoning_effort_fallback = normalize_reasoning_effort(
+        provider,
+        str(values.get("model") or ""),
+        requested_reasoning_effort,
+    )
+    provider_credentials = {}
+    for provider_name in sorted(PROVIDERS):
+        provider_profile = get_provider_profile(provider_name)
+        if provider_name == provider:
+            # The active provider was resolved with the actual settings store;
+            # reuse only its boolean/storage metadata here. This keeps the
+            # legacy active-provider fallback visible without exposing the key
+            # or applying it to every provider row.
+            provider_has_api_key = bool(has_api_key)
+            provider_secret_storage = secret_storage
+            provider_model = str(values.get("model") or "")
+            provider_requested_effort = requested_reasoning_effort
+        else:
+            provider_key = _resolved_api_key(store=None, provider=provider_name)
+            provider_has_api_key = bool(provider_key)
+            provider_secret_storage = _secret_storage_label(None, provider_name, provider_key)
+            provider_model = str(provider_profile.get("model") or "")
+            provider_requested_effort = str(provider_profile.get("reasoning_effort") or "none").strip().lower()
+            if provider_requested_effort not in _REASONING_EFFORT_LADDER:
+                provider_requested_effort = "none"
+        provider_effective_effort, provider_effort_fallback = normalize_reasoning_effort(
+            provider_name,
+            provider_model,
+            provider_requested_effort,
+        )
+        provider_credentials[provider_name] = {
+            "has_api_key": provider_has_api_key,
+            "secret_storage": provider_secret_storage,
+            "reasoning_effort": provider_requested_effort,
+            "effective_reasoning_effort": provider_effective_effort,
+            "reasoning_effort_fallback": provider_effort_fallback,
+            "reasoning_effort_options": reasoning_effort_options(provider_name, provider_model),
+        }
     return {
         "provider": provider,
         "base_url": str(values.get("base_url") or ""),
         "model": str(values.get("model") or ""),
         "timeout_seconds": float(values.get("timeout_seconds") or 30),
+        "context_window": context_window,
+        "max_output_tokens": max_output_tokens,
+        "reasoning_effort": requested_reasoning_effort,
+        "requested_reasoning_effort": requested_reasoning_effort,
+        "effective_reasoning_effort": effective_reasoning_effort,
+        "reasoning_effort_fallback": reasoning_effort_fallback,
+        "reasoning_effort_options": reasoning_effort_options(
+            provider,
+            str(values.get("model") or ""),
+        ),
+        "effective_input_tokens": effective_input_tokens,
+        "effective_output_tokens": effective_output_tokens,
+        "effective_input_chars": effective_input_chars,
+        "context_window_source": str(values.get("context_window_source") or ""),
+        "context_window_updated_at": str(values.get("context_window_updated_at") or ""),
         "has_api_key": bool(has_api_key),
         "status": "configured_unverified" if configured and provider != "offline" else "offline",
-        "secret_storage": "process-memory",
+        "secret_storage": secret_storage,
+        "provider_credentials": provider_credentials,
         "scope": "global",
     }
 
 
 def get_model_settings(store: Any) -> dict[str, Any]:
     with _SETTINGS_LOCK:
-        values = _settings_values(store)
+        values = _merge_cached_model_metadata(store, _settings_values(store))
         key = _settings_key(store)
         values["_db_path"] = key[0]
-        has_key = bool(_SECRET_VALUES.get(key) or os.getenv("STORYIDE_API_KEY", ""))
-        return _public_settings(values, has_api_key=has_key)
+        provider = normalize_provider_name(values.get("provider") or "offline")
+        resolved_key = _resolved_api_key(store, provider)
+        return _public_settings(
+            values,
+            has_api_key=bool(resolved_key),
+            secret_storage=_secret_storage_label(store, provider, resolved_key),
+        )
+
+
+def get_model_settings_epoch(store: Any) -> dict[str, Any]:
+    """Return non-secret settings identity used to fence queued Agent runs."""
+
+    with _SETTINGS_LOCK:
+        values = _settings_values(store)
+        key = _settings_key(store)
+        return {
+            "settings_updated_at": str(values.get("updated_at") or ""),
+            "secret_version": int(_SECRET_VERSIONS.get(key, 0)),
+        }
+
+
+def get_model_settings_snapshot(store: Any) -> dict[str, Any]:
+    """Read public provider settings and their non-secret epoch atomically."""
+
+    with _SETTINGS_LOCK:
+        values = _merge_cached_model_metadata(store, _settings_values(store))
+        key = _settings_key(store)
+        provider = normalize_provider_name(values.get("provider") or "offline")
+        resolved_key = _resolved_api_key(store, provider)
+        snapshot = _public_settings(
+            values,
+            has_api_key=bool(resolved_key),
+            secret_storage=_secret_storage_label(store, provider, resolved_key),
+        )
+        snapshot.update(
+            settings_updated_at=str(values.get("updated_at") or ""),
+            secret_version=int(_SECRET_VERSIONS.get(key, 0)),
+        )
+        return snapshot
+
+
+def resolve_provider_api_key(store: Any, provider: str | None = None) -> str:
+    """Resolve a provider secret for an in-process model adapter only.
+
+    The value is intentionally not part of the public settings response or any
+    StoryIDE project state.  PydanticAI needs the same ephemeral credential
+    resolution as the existing provider test/generation boundary.
+    """
+
+    with _SETTINGS_LOCK:
+        values = _settings_values(store)
+        resolved_provider = normalize_provider_name(provider or values.get("provider") or "offline")
+        return _resolved_api_key(store, resolved_provider)
 
 
 def update_model_settings(
@@ -790,20 +1506,24 @@ def update_model_settings(
     api_key: str | None = None,
     clear_api_key: bool = False,
     timeout_seconds: float | None = None,
+    context_window_override: int | None = None,
+    clear_context_window_override: bool = False,
+    reasoning_effort: str | None = None,
 ) -> dict[str, Any]:
     with _SETTINGS_LOCK:
         values = _settings_values(store)
-        next_provider = str(provider if provider is not None else values["provider"]).strip().lower()
+        next_provider = normalize_provider_name(provider if provider is not None else values["provider"])
         if next_provider not in PROVIDERS:
             raise ValueError(f"unsupported provider: {next_provider}")
         defaults = PROVIDER_DEFAULTS[next_provider]
-        provider_changed = next_provider != str(values.get("provider") or "offline")
+        saved_provider_profile = get_provider_profile(next_provider)
+        provider_changed = next_provider != normalize_provider_name(values.get("provider") or "offline")
         raw_base_url = base_url if base_url is not None else (
-            defaults["base_url"] or values.get("base_url", "")
+            saved_provider_profile.get("base_url") or defaults["base_url"] or values.get("base_url", "")
             if provider_changed else values.get("base_url", "")
         )
         raw_model = model if model is not None else (
-            defaults["model"] or values.get("model", "")
+            saved_provider_profile.get("model") or defaults["model"] or values.get("model", "")
             if provider_changed else values.get("model", "")
         )
         if not str(raw_base_url or "").strip() and defaults["base_url"]:
@@ -816,33 +1536,141 @@ def update_model_settings(
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
         key = _settings_key(store)
+        same_model = (
+            next_provider == normalize_provider_name(values.get("provider") or "offline")
+            and next_model == str(values.get("model") or "").strip()
+        )
+        next_reasoning_effort = str(
+            reasoning_effort
+            if reasoning_effort is not None
+            else (
+                saved_provider_profile.get("reasoning_effort")
+                if provider_changed
+                else values.get("reasoning_effort")
+            )
+            or "none"
+        ).strip().lower()
+        if next_reasoning_effort not in _REASONING_EFFORT_LADDER:
+            raise ValueError("reasoning_effort is unsupported")
+        manual_context_window = _positive_int(context_window_override)
+        if context_window_override is not None and not manual_context_window:
+            raise ValueError("context_window_override must be a positive integer")
+        if manual_context_window and clear_context_window_override:
+            raise ValueError("context window override cannot be set and cleared together")
+        saved_manual_override = (
+            same_model
+            and str(values.get("context_window_source") or "").strip().lower() == "manual"
+            and _positive_int(values.get("context_window"))
+        )
+        if manual_context_window:
+            cached_metadata = _cached_model_metadata(store, next_provider, next_model)
+            if same_model and not cached_metadata.get("max_output_tokens"):
+                cached_metadata["max_output_tokens"] = _positive_int(values.get("max_output_tokens"))
+            cached_metadata.update(
+                {
+                    "context_window": manual_context_window,
+                    "context_window_source": "manual",
+                    "metadata_source": "manual",
+                }
+            )
+        elif saved_manual_override and not clear_context_window_override:
+            cached_metadata = {
+                "context_window": _positive_int(values.get("context_window")),
+                "max_output_tokens": _positive_int(values.get("max_output_tokens")),
+                "context_window_source": "manual",
+                "metadata_source": "manual",
+            }
+        else:
+            cached_metadata = _cached_model_metadata(store, next_provider, next_model)
+        if not cached_metadata and provider_changed and not clear_context_window_override:
+            profile_context = {
+                name: value
+                for name in ("context_window", "max_output_tokens")
+                if (value := _positive_int(saved_provider_profile.get(name))) is not None
+            }
+            if profile_context.get("context_window"):
+                profile_context["context_window_source"] = str(
+                    saved_provider_profile.get("context_window_source") or "provider"
+                )
+                cached_metadata = profile_context
+        if not cached_metadata and same_model and not clear_context_window_override:
+            cached_metadata = {
+                name: value
+                for name in ("context_window", "max_output_tokens")
+                if (value := _positive_int(values.get(name))) is not None
+            }
+            if cached_metadata.get("context_window"):
+                cached_metadata["context_window_source"] = str(
+                    values.get("context_window_source") or "provider"
+                )
         if clear_api_key:
-            _SECRET_VALUES.pop(key, None)
+            clear_provider_api_key(next_provider)
+            _SECRET_VERSIONS[key] = int(_SECRET_VERSIONS.get(key, 0)) + 1
         elif api_key:
-            _SECRET_VALUES[key] = str(api_key)
+            set_provider_api_key(next_provider, str(api_key))
+            _SECRET_VERSIONS[key] = int(_SECRET_VERSIONS.get(key, 0)) + 1
+        set_provider_profile(
+            next_provider,
+            {
+                "base_url": next_base_url,
+                "model": next_model,
+                "timeout_seconds": next_timeout,
+                "context_window": cached_metadata.get("context_window"),
+                "max_output_tokens": cached_metadata.get("max_output_tokens"),
+                "context_window_source": cached_metadata.get("context_window_source", "") if cached_metadata else "",
+                "reasoning_effort": next_reasoning_effort,
+            },
+        )
         with store._connect() as connection:
             connection.execute(
                 """
                 INSERT INTO story_model_settings
-                (project_id, provider, base_url, model, timeout_seconds, updated_at)
-                VALUES (?, ?, ?, ?, ?, datetime('now'))
+                (project_id, provider, base_url, model, timeout_seconds,
+                context_window, max_output_tokens, context_window_source,
+                 context_window_updated_at, reasoning_effort, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
                 ON CONFLICT(project_id) DO UPDATE SET
                     provider = excluded.provider,
                     base_url = excluded.base_url,
                     model = excluded.model,
                     timeout_seconds = excluded.timeout_seconds,
+                    context_window = excluded.context_window,
+                    max_output_tokens = excluded.max_output_tokens,
+                    context_window_source = excluded.context_window_source,
+                    context_window_updated_at = excluded.context_window_updated_at,
+                    reasoning_effort = excluded.reasoning_effort,
                     updated_at = excluded.updated_at
                 """,
-                (_GLOBAL_SCOPE_ID, next_provider, next_base_url, next_model, next_timeout),
+                (
+                    _GLOBAL_SCOPE_ID,
+                    next_provider,
+                    next_base_url,
+                    next_model,
+                    next_timeout,
+                    cached_metadata.get("context_window"),
+                    cached_metadata.get("max_output_tokens"),
+                    cached_metadata.get("context_window_source") if cached_metadata else "",
+                    str(values.get("context_window_updated_at") or "") if same_model and cached_metadata else "",
+                    next_reasoning_effort,
+                ),
             )
         values.update(
             provider=next_provider,
             base_url=next_base_url,
             model=next_model,
             timeout_seconds=next_timeout,
+            context_window=cached_metadata.get("context_window"),
+            max_output_tokens=cached_metadata.get("max_output_tokens"),
+            context_window_source=cached_metadata.get("context_window_source", "") if cached_metadata else "",
+            reasoning_effort=next_reasoning_effort,
             _db_path=key[0],
         )
-        return _public_settings(values, has_api_key=bool(_SECRET_VALUES.get(key)))
+        resolved_key = _resolved_api_key(store, next_provider)
+        return _public_settings(
+            values,
+            has_api_key=bool(resolved_key),
+            secret_storage=_secret_storage_label(store, next_provider, resolved_key),
+        )
 
 
 def provider_for(
@@ -852,9 +1680,8 @@ def provider_for(
     model_override: str | None = None,
 ) -> Provider:
     values = _settings_values(store)
-    provider = str(values.get("provider") or "offline")
-    key = _settings_key(store)
-    api_key = _SECRET_VALUES.get(key) or os.getenv("STORYIDE_API_KEY", "")
+    provider = normalize_provider_name(values.get("provider") or "offline")
+    api_key = _resolved_api_key(store, provider)
     if provider == "offline":
         return OfflineProvider()
     if provider == "fake":
@@ -863,7 +1690,13 @@ def provider_for(
         raise ProviderUnavailable(f"unsupported model provider: {provider}")
     definition = PROVIDER_DEFAULTS[provider]
     selected_model = str(model_override or values.get("model") or definition["model"]).strip()
-    model_metadata = _MODEL_METADATA.get((key, provider, selected_model), {})
+    values = _merge_cached_model_metadata(store, values)
+    manual_context_window = (
+        _positive_int(values.get("context_window"))
+        if str(values.get("context_window_source") or "").strip().lower() == "manual"
+        else None
+    )
+    model_metadata = {} if manual_context_window else _cached_model_metadata(store, provider, selected_model)
     return OpenAICompatibleProvider(
         base_url=str(values.get("base_url") or definition["base_url"]),
         model=selected_model,
@@ -871,7 +1704,9 @@ def provider_for(
         timeout_seconds=float(values.get("timeout_seconds") or 30),
         provider_name=provider,
         header_builder=_opencode_go_headers if provider == "opencode-go" else None,
-        context_window=model_metadata.get("context_window"),
+        context_window=manual_context_window or model_metadata.get("context_window") or _positive_int(values.get("context_window")),
+        max_output_tokens=model_metadata.get("max_output_tokens") or _positive_int(values.get("max_output_tokens")),
+        reasoning_effort=str(values.get("reasoning_effort") or "none"),
     )
 
 

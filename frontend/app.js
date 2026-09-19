@@ -33,6 +33,10 @@ const CONFIG = {
     TOAST_DURATION_WARNING_MS: 5500,
     TOAST_DURATION_INFO_MS: 4500,
     TOAST_DURATION_SUCCESS_MS: 3500,
+    AGENT_MAX_TURNS: 100,
+    AGENT_MAX_EVENTS: 500,
+    AGENT_TIMELINE_PAGE_SIZE: 200,
+    AGENT_MAX_TIMELINE_PAGES: 8,
 };
 
 /** Heroicons outline "share" (same d= as shared-note icon in the file tree) */
@@ -53,6 +57,7 @@ const SLUG_TRANSLITERATION_RE = new RegExp(`[${Object.keys(SLUG_TRANSLITERATIONS
 const LOCAL_SETTINGS = {
     // Boolean settings
     syntaxHighlightEnabled: { key: 'syntaxHighlightEnabled', type: 'boolean', default: false },
+    storyEntityHighlightEnabled: { key: 'storyEntityHighlightEnabled', type: 'boolean', default: true },
     readableLineLength: { key: 'readableLineLength', type: 'boolean', default: true },
     favoritesExpanded: { key: 'favoritesExpanded', type: 'boolean', default: true },
     tagsExpanded: { key: 'tagsExpanded', type: 'boolean', default: false },
@@ -79,6 +84,10 @@ const LOCAL_SETTINGS = {
     editorWidth: { key: 'editorWidth', type: 'number', default: 50, min: 20, max: 80 },
     // String settings with validation
     viewMode: { key: 'viewMode', type: 'string', default: 'split', valid: ['edit', 'split', 'preview'] },
+    storyEntityHighlightKind: {
+        key: 'storyEntityHighlightKind', type: 'string', default: 'all',
+        valid: ['all', 'character', 'organization', 'faction', 'place', 'world', 'item', 'object', 'event', 'thread', 'world_rule', 'term', 'fact']
+    },
     // JSON settings
     favorites: { key: 'noteFavorites', type: 'json', default: [] },
 };
@@ -303,6 +312,9 @@ function noteApp() {
         settingsGlobalConfigLoading: false,
         settingsGlobalConfigError: '',
         settingsGlobalConfigRequestSeq: 0,
+        appInitializing: true,
+        _appReadyPromise: null,
+        _appReadyResolve: null,
         // Optional public origin for share links; empty keeps window.location.origin.
         sharePublicOrigin: '',
         notes: [],
@@ -393,6 +405,11 @@ function noteApp() {
         
         // Syntax highlighting
         syntaxHighlightEnabled: false,
+        // Entity mentions are a separate display-only decoration layer. It is
+        // intentionally enabled by default and does not change the Markdown
+        // source or create StoryLinks.
+        storyEntityHighlightEnabled: true,
+        storyEntityHighlightKind: 'all',
         syntaxHighlightTimeout: null,
         
         // Readable line length (preview max-width)
@@ -479,41 +496,56 @@ function noteApp() {
         // StoryIDE context rail state.  This stays additive to the document
         // shell so the existing editor remains the center of the workspace.
         storyContextOpen: false,
-        // Agent is the single global AI surface. Story tools continue to own
-        // their domain state, while this envelope owns sessions, messages and
-        // the current context snapshot.
+        // Agent v2 state. The conversation is a normal author-facing surface;
+        // the model can request registered tools, but the browser never routes
+        // tool names or function arguments directly.
         agentOpen: false,
-        agentSessionId: '',
+        agentSession: null,
         agentSessions: [],
-        agentMessages: [],
+        agentSessionChoice: '',
+        // Agent memory belongs to the selected project and is intentionally
+        // kept outside the session object.  A new conversation must not
+        // clear the shared working/fact memory for the project Agent.
+        agentMemory: { project_id: '', agent: null, short_term: null, memories: [], candidates: [] },
+        agentMemoryBusy: false,
+        agentTimeline: { session: null, turns: [], events: [], last_sequence: 0 },
         agentDraft: '',
         agentBusy: false,
+        agentClock: Date.now(),
+        _agentClockTimer: null,
         agentError: '',
-        agentPendingIntent: '',
-        agentFullscreen: false,
-        agentModelDraft: '',
-        agentReasoningEffort: 'medium',
-        agentAttachments: [],
-        agentAttachmentError: '',
-        agentLastContext: null,
-        agentRuntimeMode: 'legacy',
-        agentRuntimeRuns: {},
-        agentRuntimeCursors: {},
-        agentRuntimeEvents: {},
-        agentRuntimeApprovals: {},
-        agentRuntimeActionBusy: {},
-        agentRuntimePolling: {},
-        agentRuntimeEventSources: {},
-        agentPreviousFocusId: '',
-        agentInertTargets: [],
-        agentTaskPolling: {},
+        agentExpandedActivities: {},
+        agentCollapsedTurns: {},
+        agentMessagesPinnedToLatest: true,
+        agentOperations: {},
+        agentStreamAbort: null,
+        agentStreamTurnId: '',
+        agentStreamSessionId: '',
+        agentStreamProjectId: '',
+        agentStreamStatus: 'idle',
+        agentStreamRetryCount: 0,
+        _agentStreamGeneration: 0,
+        agentSessionBusy: false,
+        agentSessionSwitchBusy: false,
+        agentAuthorizationMode: 'ask',
+        agentPendingAnswer: '',
+        agentPendingAnswers: {},
+        agentInteractionOutcomes: {},
+        _agentOptimisticTurns: [],
+        _agentStreamPromise: null,
+        _agentSessionPromise: null,
+        _agentSessionAbort: null,
+        _agentProjectGeneration: 0,
+        _agentRequestSeq: 0,
         // Chapter-scoped context belongs to the editor surface. Keep it
         // separate from the global fallback rail so opening the story map
         // cannot accidentally reopen an editor drawer on return.
         storyEditorContextOpen: false,
         storyTaskDockOpen: false,
         storyTaskDockMode: 'summary',
+        storyBottomDetailMode: 'tasks',
         storyWorkspaceOpen: false,
+        _storyWorkspaceOpenAfterInit: false,
         // Story capabilities are separate left-sidebar panels. The right
         // context rail and the central Story workspace remain secondary
         // surfaces that panels can open when a larger view is useful.
@@ -544,9 +576,17 @@ function noteApp() {
         projectWorkspaceLoading: false,
         projectWorkspaceError: '',
         _projectWorkspaceRequestSeq: 0,
-        storyToolView: 'ai',
-        storyModelSettings: { scope: 'global', provider: 'offline', base_url: '', model: '', timeout_seconds: 30, has_api_key: false, status: 'offline' },
-        storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30, _provider: 'offline' },
+        storyToolView: 'jobs',
+        storyModelSettings: { scope: 'global', provider: 'offline', base_url: '', model: '', timeout_seconds: 30, reasoning_effort: 'none', effective_reasoning_effort: 'none', reasoning_effort_options: [{ value: 'none' }], has_api_key: false, status: 'offline', provider_credentials: {} },
+        storyModelDraft: { provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 30, reasoning_effort: 'none', context_window_override: '', _provider: 'offline', _model: '' },
+        storyAgenticRagSettings: { scope: 'global', role: 'agentic_rag', enabled: false, provider: 'offline', base_url: '', model: '', timeout_seconds: 15, context_window: null, max_output_tokens: null, context_window_source: '', has_api_key: false, provider_credentials: {}, status: 'offline', max_rounds: 2 },
+        storyAgenticRagDraft: { enabled: false, provider: 'offline', base_url: '', model: '', api_key: '', clear_api_key: false, timeout_seconds: 15, context_window: '', max_output_tokens: '', context_window_source: '', context_window_override: '', _provider: 'offline', _model: '' },
+        storyAgenticRagModels: {},
+        storyAgenticRagMetadata: {},
+        storyAgenticRagModelsBusy: false,
+        storyAgenticRagModelsStatus: '',
+        storyAgenticRagModelsRequestSeq: 0,
+        storyAgenticRagBusy: false,
         storyEmbeddingSettings: { scope: 'global', provider: 'builtin-local', base_url: '', model: 'storyide-local-hash-384', timeout_seconds: 30, has_api_key: false, status: 'ready', runtime: 'builtin', dimensions: 384 },
         storyEmbeddingDraft: { provider: 'builtin-local', base_url: '', model: 'storyide-local-hash-384', api_key: '', clear_api_key: false, timeout_seconds: 30 },
         storyRerankerSettings: { scope: 'global', provider: 'builtin-local', base_url: '', model: 'storyide-local-reranker-v1', timeout_seconds: 30, has_api_key: false, status: 'ready', runtime: 'builtin' },
@@ -558,6 +598,7 @@ function noteApp() {
         storyModelMetadata: {},
         storyModelModelsBusy: false,
         storyModelModelsStatus: '',
+        storyModelModelsRequestSeq: 0,
         storyEmbeddingBusy: false,
         storyRerankerBusy: false,
         storyRagSettings: {
@@ -622,10 +663,6 @@ function noteApp() {
         storyCurrentChapterId: '',
         storyChapterDraft: { note_path: '', title: '', status: 'planned' },
         storyWorkflow: {
-            cardSet: null,
-            cards: [],
-            run: null,
-            candidate: null,
             kind: 'direction',
             instruction: '',
             busy: false,
@@ -633,16 +670,14 @@ function noteApp() {
             deliveryPreview: null,
             deliveries: [],
             deliveryFormat: 'markdown',
-            deliveryTitle: '',
-            settingRun: null,
-            settingCandidates: [],
-            settingInstruction: ''
+            deliveryTitle: ''
         },
         _storyChapterSyncPromise: null,
         storySemanticAnalysis: null,
         storySemanticLoading: false,
         storySemanticError: '',
         storySemanticRefreshTimeout: null,
+        storyFocusedEntityId: '',
         storyRefactorDraft: { entity_id: '', replacement: '' },
         storyRefactorPreview: null,
         storyRefactorBusy: false,
@@ -656,6 +691,7 @@ function noteApp() {
         storyProposals: [],
         storyDiagnostics: [],
         storyCommits: [],
+        storyHistoryOpen: false,
         storyCommitDiff: null,
         storyCommitMessage: '',
         storySelectedEntityId: '',
@@ -948,6 +984,11 @@ function noteApp() {
             // Prevent double initialization (Alpine.js may call x-init twice in some cases)
             if (window.__noteapp_initialized) return;
             window.__noteapp_initialized = true;
+            this._agentClockTimer = window.setInterval(() => {
+                if (this.agentOpen && this.agentHasActiveTurn()) {
+                    this.agentClock = Date.now();
+                }
+            }, 1000);
             
             // Store global reference for native event handlers in x-html content
             window.$root = this;
@@ -956,25 +997,8 @@ function noteApp() {
                 if (this.storyCurrentChapterId) this.refreshStorySemantics();
             }, { once: true });
             
-            // Keyboard ownership for modal Agent and drag operations.
+            // Keyboard ownership for context drawers and drag operations.
             document.addEventListener('keydown', (e) => {
-                if (e.key === 'Tab' && this.agentOpen) {
-                    const focusable = this.agentFocusableElements();
-                    if (focusable.length) {
-                        const currentIndex = focusable.indexOf(document.activeElement);
-                        const nextIndex = e.shiftKey
-                            ? (currentIndex <= 0 ? focusable.length - 1 : currentIndex - 1)
-                            : (currentIndex === focusable.length - 1 ? 0 : currentIndex + 1);
-                        e.preventDefault();
-                        focusable[nextIndex].focus();
-                    }
-                    return;
-                }
-                if (e.key === 'Escape' && this.agentOpen) {
-                    e.preventDefault();
-                    this.closeAgent();
-                    return;
-                }
                 if (e.key === 'Escape' && this.storyEditorContextOpen) {
                     this.closeStoryEditorContext();
                     return;
@@ -994,12 +1018,8 @@ function noteApp() {
             if (this.storyProjectReady()) {
                 await this.loadStoryState();
                 await this.refreshProjectWorkspace({ preserveUrl: true });
-                await this.loadAgentSessions();
             } else {
                 this.clearProjectDocumentState();
-                this.agentSessions = [];
-                this.agentSessionId = '';
-                this.agentMessages = [];
             }
             await this.loadThemes();
             await this.initTheme();
@@ -1113,6 +1133,7 @@ function noteApp() {
             this.$watch('favoritesExpanded', () => {
                 this.saveFavoritesExpanded();
             });
+
             
             // Setup keyboard shortcuts (only once to prevent double triggers)
             if (!window.__noteapp_shortcuts_initialized) {
@@ -1305,6 +1326,25 @@ function noteApp() {
                     });
                 });
             }
+            this.appInitializing = false;
+            if (this._appReadyResolve) {
+                const resolve = this._appReadyResolve;
+                this._appReadyResolve = null;
+                resolve();
+            }
+            window.dispatchEvent(new Event('storyide:app-ready'));
+            if (this.pendingStorySidebarPanel && this.storyProjectReady()) {
+                this.resumePendingStorySidebarPanel().catch(() => {});
+            }
+            if (this._storyWorkspaceOpenAfterInit) {
+                this._storyWorkspaceOpenAfterInit = false;
+                if (this.storyProjectReady()) {
+                    this.storyWorkspaceView = 'overview';
+                    this.openStoryWorkspace();
+                } else {
+                    this.openStoryProjectCreator();
+                }
+            }
         },
         
         // Load app configuration
@@ -1336,7 +1376,6 @@ function noteApp() {
                     this.sharePublicOrigin = config.sharePublicOrigin;
                 }
                 this.storyDefaultProjectId = config.story?.projectId || 'default';
-                this.agentRuntimeMode = config.agentRuntime?.mode || 'legacy';
                 this.settingsBackendState = 'ready';
                 return true;
             } catch (error) {
@@ -1393,7 +1432,7 @@ function noteApp() {
         },
 
         settingsModelDraftDirty() {
-            const fields = ['provider', 'base_url', 'model', 'timeout_seconds'];
+            const fields = ['provider', 'base_url', 'model', 'timeout_seconds', 'reasoning_effort'];
             return fields.some(field => this.settingsFieldChanged(this.storyModelSettings, this.storyModelDraft, field))
                 || Boolean(this.storyModelDraft?.api_key?.trim())
                 || Boolean(this.storyModelDraft?.clear_api_key);
@@ -1411,1430 +1450,108 @@ function noteApp() {
                 .some(field => this.settingsFieldChanged(this.storyRagSettings, this.storyRagDraft, field));
         },
 
+        settingsAgenticRagDraftDirty() {
+            const fields = ['enabled', 'provider', 'base_url', 'model', 'timeout_seconds', 'context_window', 'max_output_tokens'];
+            return fields.some(field => this.settingsFieldChanged(this.storyAgenticRagSettings, this.storyAgenticRagDraft, field))
+                || Boolean(this.storyAgenticRagDraft?.context_window_override?.trim())
+                || Boolean(this.storyAgenticRagDraft?.api_key?.trim())
+                || Boolean(this.storyAgenticRagDraft?.clear_api_key);
+        },
+
         settingsHasUnsavedChanges() {
             return this.settingsModelDraftDirty()
                 || this.settingsEmbeddingDraftDirty()
-                || this.settingsRagDraftDirty();
+                || this.settingsRagDraftDirty()
+                || this.settingsAgenticRagDraftDirty();
         },
+
+        // Keep long, single-page workspaces oriented. The value is UI-only;
+        // it does not persist or alter settings, and the next explicit click
+        // always becomes the source of truth for the highlighted section.
+        settingsActiveSection: 'settings-workspace-card',
+        storyWorkspaceActiveSection: 'story-continue-writing',
 
         scrollSettingsTo(sectionId) {
             const target = document.getElementById(sectionId);
             if (!target) return;
-            const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-            target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+            this.settingsActiveSection = sectionId;
+            // Keep the active marker and the destination in lockstep. The
+            // long settings canvas is navigational UI, so a deterministic
+            // jump is clearer than a smooth-scroll race with the scroll
+            // observer that also tracks manual browsing.
+            target.scrollIntoView({ behavior: 'auto', block: 'start' });
         },
 
         scrollStoryWorkspaceTo(sectionId) {
             const target = document.getElementById(sectionId);
             if (!target) return;
-            const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-            target.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth', block: 'start' });
+            // Story Commit history is nested below the canonical boundary;
+            // keep the parent navigation item active while the disclosure is
+            // opened and brought into view.
+            this.storyWorkspaceActiveSection = sectionId === 'story-story-control'
+                ? 'story-canon-boundary'
+                : sectionId;
+            target.scrollIntoView({ behavior: 'auto', block: 'start' });
+        },
+
+        workspaceSectionAtScroll(container, ids, preferredId = '') {
+            if (!container || !Array.isArray(ids)) return '';
+            const sections = ids
+                .map(id => document.getElementById(id))
+                .filter(Boolean);
+            if (!sections.length) return '';
+            if (container.scrollTop + container.clientHeight >= container.scrollHeight - 4) {
+                return sections[sections.length - 1].id;
+            }
+            // Section headings keep a small scroll margin for the sticky
+            // navigator. Use a shallow reading line so the next section does
+            // not become active while the current one is still dominant.
+            const anchor = container.getBoundingClientRect().top + Math.min(88, container.clientHeight * 0.16);
+            const preferred = sections.find(section => section.id === preferredId);
+            if (preferred) {
+                const preferredTop = preferred.getBoundingClientRect().top;
+                if (preferredTop >= container.getBoundingClientRect().top - 24 && preferredTop <= anchor + 1) {
+                    return preferred.id;
+                }
+            }
+            const current = sections.filter(section => section.getBoundingClientRect().top <= anchor + 1).pop();
+            return current?.id || sections[0].id;
+        },
+
+        updateSettingsActiveSection(container) {
+            const id = this.workspaceSectionAtScroll(container, [
+                'settings-workspace-card',
+                'settings-ai-api',
+                'settings-agentic-rag',
+                'settings-rag',
+                'settings-device-preferences',
+                'settings-creation-preferences',
+                'settings-backend-status',
+            ], this.settingsActiveSection);
+            if (id) this.settingsActiveSection = id;
+        },
+
+        updateStoryWorkspaceActiveSection(container) {
+            const id = this.workspaceSectionAtScroll(container, [
+                'story-continue-writing',
+                'story-chapters',
+                'story-settings-section',
+                'story-relationships-section',
+                'story-canon-boundary',
+                'story-deterministic-checks',
+                'story-story-control',
+            ], this.storyWorkspaceActiveSection);
+            if (id && id !== 'story-story-control') this.storyWorkspaceActiveSection = id;
+            // Story Commit is intentionally reached through the canonical
+            // boundary action; keep its disclosure state as the source of
+            // truth instead of adding a seventh nav item.
+            if (id === 'story-story-control') this.storyWorkspaceActiveSection = 'story-canon-boundary';
         },
 
         // ==================== STORY CONTEXT ====================
 
         storyLabel(key, params = {}) {
             return this.t(`story.${key}`, params);
-        },
-
-        agentContextPayload(overrides = {}) {
-            const editor = document.getElementById('note-editor');
-            let selection = '';
-            if (editor && typeof editor.selectionStart === 'number' && editor.selectionEnd > editor.selectionStart) {
-                selection = String(editor.value || '').slice(editor.selectionStart, editor.selectionEnd).slice(0, 4000);
-            }
-            const chapterId = String(overrides.chapter_id || this.agentChapterContextId() || '').trim();
-            const activePage = this.currentNote
-                ? 'editor'
-                : (this.storyWorkspaceOpen ? `story:${this.storyWorkspaceView}` : (this.activePanel || 'workspace'));
-            return {
-                page: activePage,
-                note_path: this.currentNote || '',
-                chapter_id: chapterId,
-                selection,
-                scope: chapterId ? 'chapter' : 'project',
-                ...overrides,
-                chapter_id: chapterId,
-            };
-        },
-
-        agentChapterContextId() {
-            const notePath = String(this.currentNote || '').replace(/\\/g, '/');
-            const noteChapter = notePath
-                ? this.storyChapters.find(chapter => String(chapter.note_path || '').replace(/\\/g, '/') === notePath)
-                : null;
-            if (noteChapter?.id) return String(noteChapter.id);
-            const selectedChapter = this.storyCurrentChapter();
-            return String(selectedChapter?.id || this.storyCurrentChapterId || '').trim();
-        },
-
-        agentChapterContextReady() {
-            return Boolean(this.agentChapterContextId());
-        },
-
-        agentChapterRequiredForIntent(intent = '', content = '') {
-            const normalizedIntent = String(intent || '').trim();
-            if (['draw_cards', 'plan_workflow'].includes(normalizedIntent)) return true;
-            if (normalizedIntent) return false;
-            return /开始本章|开始创作|继续创作|创作流程|抽卡/.test(String(content || ''));
-        },
-
-        async loadAgentSessions() {
-            try {
-                const result = await this.agentRequest('sessions');
-                this.agentSessions = result?.sessions || [];
-                if (this.agentSessions.length && !this.agentSessionId) {
-                    this.agentSessionId = this.agentSessions[0].id;
-                    await this.loadAgentSession(this.agentSessionId);
-                }
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_load_error');
-            }
-        },
-
-        async loadAgentSession(sessionId) {
-            if (!sessionId) return false;
-            this.closeAgentRuntimeSources();
-            this.agentRuntimeRuns = {};
-            this.agentRuntimeCursors = {};
-            this.agentRuntimeEvents = {};
-            this.agentRuntimeApprovals = {};
-            this.agentRuntimeActionBusy = {};
-            try {
-                const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}`);
-                this.agentSessionId = result.id;
-                this.agentMessages = result.messages || [];
-                const latest = this.agentMessages[this.agentMessages.length - 1];
-                this.agentLastContext = latest?.context_snapshot || null;
-                if (this.agentRuntimeEnabled()) await this.hydrateAgentRuntimeRuns(this.agentSessionId);
-                this.scrollAgentMessagesToEnd();
-                this.agentError = '';
-                return true;
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_load_error');
-                return false;
-            }
-        },
-
-        async hydrateAgentRuntimeRuns(sessionId) {
-            if (!this.agentRuntimeEnabled() || !sessionId) return;
-            try {
-                const result = await this.agentRequest(
-                    `sessions/${encodeURIComponent(sessionId)}/runtime-runs?limit=50`
-                );
-                for (const run of (result?.runs || [])) {
-                    const runId = this.upsertAgentRuntimeRun(run);
-                    if (!runId) continue;
-                    await this.pullAgentRuntimeSnapshot(runId);
-                    if (!this.agentRuntimeTerminal(this.agentRuntimeRuns[runId]?.status)) {
-                        this.startAgentRuntimeEventStream(runId);
-                    }
-                }
-            } catch (error) {
-                // Existing product messages remain usable if runtime recovery
-                // is unavailable during a refresh.
-                this.agentError = error.message || this.storyLabel('agent_load_error');
-            }
-        },
-
-        async ensureAgentSession() {
-            if (this.agentSessionId) {
-                const known = this.agentSessions.some(item => item.id === this.agentSessionId);
-                if (known || this.agentMessages.length) return this.agentSessionId;
-            }
-            const title = this.storyCurrentChapter()?.title || this.storyProject?.name || this.storyLabel('agent_new_session');
-            const result = await this.agentRequest('sessions', {
-                method: 'POST',
-                body: JSON.stringify({ title })
-            });
-            this.agentSessionId = result.id;
-            this.agentSessions = [result, ...this.agentSessions.filter(item => item.id !== result.id)];
-            this.agentMessages = [];
-            return result.id;
-        },
-
-        async openAgent(prompt = '', intent = '', argumentsPayload = {}) {
-            if (!this.agentOpen) {
-                this.agentPreviousFocusId = document.activeElement?.id || '';
-            }
-            this.agentOpen = true;
-            this.storyContextOpen = false;
-            this.storyEditorContextOpen = false;
-            this.storyWorkspaceOpen = false;
-            // An intent without a prompt is an entry hint only; it must not
-            // hijack the user's next free-form message.
-            this.agentPendingIntent = prompt ? (intent || '') : '';
-            this.agentError = '';
-            this.agentAttachmentError = '';
-            if (!this.storyModelSettings?.provider || this.storyModelSettings.provider === 'offline') {
-                try {
-                    await this.loadStoryModelSettings();
-                } catch (_) {
-                    // The composer still works in offline mode when settings
-                    // are unavailable. The error is shown only on send.
-                }
-            }
-            this.agentModelDraft = this.agentModelDraft || this.storyModelSettings?.model || this.storyModelOptionsForAgent()[0]?.value || '';
-            if (!this.agentSessions.length) await this.loadAgentSessions();
-            if (prompt) {
-                this.agentDraft = prompt;
-                if (intent) await this.sendAgentMessage(argumentsPayload);
-            }
-            if (window.innerWidth <= 768) this.mobileSidebarOpen = false;
-            this.$nextTick(() => {
-                this.setAgentBackgroundInert(true);
-                document.getElementById('agent-input')?.focus();
-            });
-        },
-
-        closeAgent() {
-            this.agentOpen = false;
-            this.agentPendingIntent = '';
-            this.setAgentBackgroundInert(false);
-            const target = this.agentPreviousFocusId
-                ? document.getElementById(this.agentPreviousFocusId)
-                : document.getElementById('agent-toggle');
-            if (target && typeof target.focus === 'function') this.$nextTick(() => target.focus());
-        },
-
-        toggleAgentFullscreen() {
-            this.agentFullscreen = !this.agentFullscreen;
-            this.$nextTick(() => document.getElementById('agent-input')?.focus());
-        },
-
-        storyModelOptionsForAgent() {
-            const provider = String(this.storyModelSettings?.provider || this.storyModelDraft?.provider || 'offline');
-            const current = String(this.agentModelDraft || this.storyModelSettings?.model || '').trim();
-            const catalog = this.storyModelCatalog()[provider] || [];
-            const remote = Array.isArray(this.storyModelAvailableModels?.[provider])
-                ? this.storyModelAvailableModels[provider]
-                : [];
-            const values = [...catalog, ...remote].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
-            if (current && !values.includes(current)) values.unshift(current);
-            if (!values.length) return [{ value: '', label: provider === 'offline' ? this.storyLabel('agent_model_offline') : this.storyLabel('agent_model_default') }];
-            return values.map(value => ({ value, label: value }));
-        },
-
-        agentProviderLabel() {
-            return String(this.storyModelSettings?.provider || this.storyModelDraft?.provider || 'offline');
-        },
-
-        agentMessageActivity(message) {
-            const content = message?.content;
-            return Array.isArray(content?.activity_trace) ? content.activity_trace : [];
-        },
-
-        agentRuntimeEnabled() {
-            return this.agentRuntimeMode === 'pydanticai';
-        },
-
-        agentRuntimeTerminal(status) {
-            return ['waiting_approval', 'succeeded', 'failed', 'canceled', 'outcome_unknown'].includes(String(status || ''));
-        },
-
-        agentRuntimeActive(run = null) {
-            const activeStatuses = new Set(['queued', 'running', 'waiting_approval', 'cancel_requested']);
-            if (this.agentBusy) return true;
-            if (run) return activeStatuses.has(String(run.status || ''));
-            return Object.values(this.agentRuntimeRuns || {}).some(item => {
-                if (!item || (this.agentSessionId && item.session_id && item.session_id !== this.agentSessionId)) return false;
-                return activeStatuses.has(String(item.status || ''));
-            });
-        },
-
-        agentRuntimePanelState() {
-            const current = Object.values(this.agentRuntimeRuns || {})
-                .filter(item => !this.agentSessionId || !item?.session_id || item.session_id === this.agentSessionId)
-                .sort((left, right) => String(right?.updated_at || '').localeCompare(String(left?.updated_at || '')))[0];
-            if (this.agentBusy || ['queued', 'running', 'cancel_requested'].includes(String(current?.status || ''))) return 'working';
-            if (current?.status === 'waiting_approval') return 'attention';
-            return this.agentRuntimeMode === 'pydanticai' ? 'ready' : 'idle';
-        },
-
-        agentRuntimePanelStatusLabel() {
-            const current = Object.values(this.agentRuntimeRuns || {})
-                .filter(item => !this.agentSessionId || !item?.session_id || item.session_id === this.agentSessionId)
-                .sort((left, right) => String(right?.updated_at || '').localeCompare(String(left?.updated_at || '')))[0];
-            if (current?.status === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_waiting_approval', 'Waiting for author approval');
-            if (this.agentRuntimeActive()) return this.storyLabel('agent_thinking');
-            return this.agentRuntimeMode === 'pydanticai'
-                ? this.agentRuntimeLabel('agent_runtime_ready', 'Runtime ready')
-                : this.agentRuntimeLabel('agent_runtime_author_controlled', 'Author-controlled');
-        },
-
-        agentRuntimeRequestId() {
-            try {
-                if (window.crypto?.randomUUID) return window.crypto.randomUUID();
-            } catch (_) {
-                // Older embedded browsers use the deterministic fallback below.
-            }
-            return `agent-runtime-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-        },
-
-        agentRuntimeLabel(key, fallback, params = {}) {
-            const value = this.storyLabel(key, params);
-            return value === `story.${key}` ? fallback : value;
-        },
-
-        agentRuntimeStatusLabel(run) {
-            const status = String(run?.status || 'unknown');
-            const labels = {
-                queued: ['agent_runtime_queued', '排队中'],
-                running: ['agent_runtime_running', '运行中'],
-                waiting_approval: ['agent_runtime_waiting_approval', '等待作者审批'],
-                succeeded: ['agent_runtime_succeeded', '已完成'],
-                failed: ['agent_runtime_failed', '失败'],
-                canceled: ['agent_runtime_canceled', '已取消'],
-                outcome_unknown: ['agent_runtime_outcome_unknown', '结果未知，需要人工核对']
-            };
-            const entry = labels[status] || ['agent_runtime_unknown', status];
-            return this.agentRuntimeLabel(entry[0], entry[1]);
-        },
-
-        agentRuntimeEventLabel(event) {
-            const payload = event?.payload || {};
-            const name = String(payload.tool_name || event?.type || 'runtime').slice(0, 160);
-            const detail = String(
-                payload.message || payload.summary || payload.result_summary || payload.content_summary || event?.status || ''
-            ).slice(0, 240);
-            return detail ? `${name} · ${detail}` : name;
-        },
-
-        // Runtime events are product telemetry, not model chain-of-thought.
-        // Keep the UI useful by mapping them to safe phase labels and bounded
-        // summaries from the persisted event allowlist.
-        agentRuntimeEventTitle(event) {
-            const labels = {
-                run_queued: ['agent_runtime_step_queued', 'Queued'],
-                run_started: ['agent_runtime_step_started', 'Started'],
-                context_ready: ['agent_runtime_step_context', 'Context ready'],
-                model_started: ['agent_runtime_step_reasoning', 'Working through the request'],
-                model_progress: ['agent_runtime_step_progress', 'Making progress'],
-                reasoning_summary: ['agent_runtime_step_summary', 'Reasoning summary'],
-                tool_requested: ['agent_runtime_step_tool_requested', 'Tool requested'],
-                tool_started: ['agent_runtime_step_tool_started', 'Tool running'],
-                tool_finished: ['agent_runtime_step_tool_finished', 'Tool finished'],
-                approval_required: ['agent_runtime_step_approval', 'Waiting for approval'],
-                approval_resolved: ['agent_runtime_step_approval_resolved', 'Approval resolved'],
-                final_message: ['agent_runtime_step_final', 'Response ready'],
-                run_failed: ['agent_runtime_step_failed', 'Run failed'],
-                run_canceled: ['agent_runtime_step_canceled', 'Run canceled'],
-                run_outcome_unknown: ['agent_runtime_step_unknown', 'Outcome needs review']
-            };
-            const entry = labels[String(event?.type || '')] || ['agent_runtime_step_default', 'Runtime update'];
-            return this.agentRuntimeLabel(entry[0], entry[1]);
-        },
-
-        agentRuntimeEventDetail(event) {
-            const payload = event?.payload || {};
-            const type = String(event?.type || '');
-            const phaseDetails = {
-                run_queued: ['agent_runtime_step_queued', 'Queued for execution'],
-                run_started: ['agent_runtime_step_started', 'Worker started'],
-                context_ready: ['agent_runtime_context_ready', 'Project context is ready'],
-                model_started: ['agent_runtime_model_started', 'Preparing a model response'],
-                model_progress: ['agent_runtime_model_progress', 'Generating a response'],
-                approval_resolved: ['agent_runtime_step_approval_resolved', 'Approval was recorded']
-            };
-            if (phaseDetails[type]) return this.agentRuntimeLabel(phaseDetails[type][0], phaseDetails[type][1]);
-            const values = type === 'tool_requested' || type === 'tool_started' || type === 'tool_finished'
-                ? [payload.tool_name, payload.result_summary]
-                : [payload.summary, payload.message, payload.content_summary, payload.fingerprint];
-            const detail = values.find(value => typeof value === 'string' && value.trim());
-            if (detail) return String(detail).slice(0, 240);
-            if (typeof payload.summary_key === 'string' && payload.summary_key.trim()) {
-                return this.agentRuntimeLabel(payload.summary_key, 'Model response assembled');
-            }
-            if (type === 'approval_required') return this.agentRuntimeLabel('agent_runtime_approval_required', 'Author approval required');
-            return this.agentRuntimeEventLabel(event).replace(`${String(payload.tool_name || event?.type || 'runtime')} · `, '').slice(0, 240);
-        },
-
-        agentRuntimeEventPhase(event) {
-            const status = String(event?.status || '').trim().toLowerCase();
-            if (['queued', 'pending', 'ready', 'requested', 'running', 'waiting_approval', 'succeeded', 'completed', 'finished', 'failed', 'canceled', 'outcome_unknown'].includes(status)) {
-                return status;
-            }
-            const phases = {
-                run_queued: 'queued',
-                run_started: 'running',
-                context_ready: 'ready',
-                model_started: 'running',
-                model_progress: 'running',
-                reasoning_summary: 'ready',
-                tool_requested: 'pending',
-                tool_started: 'running',
-                tool_finished: 'succeeded',
-                approval_required: 'waiting_approval',
-                approval_resolved: 'ready',
-                final_message: 'succeeded',
-                run_failed: 'failed',
-                run_canceled: 'canceled',
-                run_outcome_unknown: 'outcome_unknown'
-            };
-            return phases[String(event?.type || '')] || 'pending';
-        },
-
-        agentRuntimeEventStatusLabel(event) {
-            const phase = this.agentRuntimeEventPhase(event);
-            if (['failed', 'canceled', 'outcome_unknown'].includes(phase)) {
-                return this.agentRuntimeLabel(`agent_runtime_${phase}`, phase);
-            }
-            if (['running', 'requested'].includes(phase)) return this.agentRuntimeLabel('agent_activity_running', 'Running');
-            if (phase === 'queued') return this.agentRuntimeLabel('agent_runtime_queued', 'Queued');
-            if (phase === 'pending') return this.agentRuntimeLabel('agent_runtime_pending', 'Pending');
-            if (phase === 'ready') return this.agentRuntimeLabel('agent_runtime_event_ready', 'Ready');
-            if (phase === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_waiting_approval', 'Waiting for approval');
-            if (['succeeded', 'completed', 'finished'].includes(phase)) return this.agentRuntimeLabel('agent_runtime_succeeded', 'Completed');
-            return this.agentRuntimeLabel('agent_runtime_pending', 'Pending');
-        },
-
-        agentRuntimeEventMarker(event) {
-            const phase = this.agentRuntimeEventPhase(event);
-            if (phase === 'failed' || phase === 'outcome_unknown') return '!';
-            if (phase === 'canceled') return '–';
-            if (['running', 'requested'].includes(phase)) return '';
-            if (['queued', 'pending', 'ready', 'waiting_approval'].includes(phase)) return '·';
-            return '✓';
-        },
-
-        agentRuntimeRunMetadata(run) {
-            if (!run) return '';
-            const provider = String(run.provider || '').trim();
-            const model = String(run.model || '').trim();
-            const requested = String(run.requested_reasoning_effort || '').trim();
-            const effective = String(run.effective_reasoning_effort || '').trim();
-            const parts = [provider, model].filter(Boolean);
-            if (requested || effective) {
-                const effort = requested && effective && requested !== effective
-                    ? `${requested} → ${effective}`
-                    : (effective || requested);
-                parts.push(`${this.agentRuntimeLabel('agent_runtime_reasoning', 'Reasoning')} ${effort}`);
-            }
-            if (run.reasoning_fallback) parts.push(String(run.reasoning_fallback).slice(0, 180));
-            return parts.join(' · ');
-        },
-
-        agentRuntimeActionKey(runId, action, itemId = '') {
-            return [String(runId || ''), String(action || ''), String(itemId || '')].join(':');
-        },
-
-        agentRuntimeActionIsBusy(runId, action, itemId = '') {
-            return Boolean(this.agentRuntimeActionBusy?.[this.agentRuntimeActionKey(runId, action, itemId)]);
-        },
-
-        agentRuntimeTraceEvents(content) {
-            return Array.isArray(content?.events)
-                ? content.events.filter(event => event && event.type)
-                : [];
-        },
-
-        agentRuntimeReasoningSummary(content) {
-            const events = this.agentRuntimeTraceEvents(content);
-            const summaryEvent = [...events].reverse().find(event => (
-                event.type === 'reasoning_summary'
-                && (typeof event.payload?.summary === 'string' || typeof event.payload?.summary_key === 'string')
-            ));
-            if (summaryEvent?.payload?.summary) return String(summaryEvent.payload.summary).slice(0, 420);
-            if (summaryEvent?.payload?.summary_key) {
-                return this.agentRuntimeLabel(summaryEvent.payload.summary_key, 'Model response assembled');
-            }
-            const current = [...events].reverse().find(event => ['model_started', 'model_progress', 'tool_started', 'approval_required'].includes(event.type));
-            if (current) return this.agentRuntimeEventDetail(current);
-            const status = String(content?.run?.status || '');
-            if (status === 'queued') return this.agentRuntimeLabel('agent_runtime_step_queued', 'Queued');
-            if (status === 'running') return this.agentRuntimeLabel('agent_runtime_working_summary', 'Reviewing context and preparing the next step');
-            if (status === 'waiting_approval') return this.agentRuntimeLabel('agent_runtime_approval_summary', 'The next action is ready for your approval');
-            if (status === 'succeeded') return this.agentRuntimeLabel('agent_runtime_completed_summary', 'The response has been prepared');
-            return '';
-        },
-
-        agentRuntimeReasoningLabel(content) {
-            const hasSummary = this.agentRuntimeTraceEvents(content).some(event => (
-                event.type === 'reasoning_summary' && typeof event.payload?.summary === 'string' && event.payload.summary.trim()
-            ));
-            return this.agentRuntimeLabel(
-                hasSummary ? 'agent_runtime_reasoning_summary' : 'agent_runtime_progress_summary',
-                hasSummary ? 'Reasoning summary' : 'Current progress'
-            );
-        },
-
-        agentRuntimeApprovalSummary(approval) {
-            const preview = approval?.preview || {};
-            return [
-                preview.kind || preview.action || approval?.tool_name,
-                preview.proposal_id || preview.candidate_id || preview.source_revision,
-                preview.commit_message
-            ].filter(Boolean).map(value => String(value).slice(0, 240)).join(' · ');
-        },
-
-        agentRuntimePreviewText(value) {
-            if (value === undefined || value === null || value === '') return '';
-            try {
-                return JSON.stringify(value, null, 2).slice(0, 2_000);
-            } catch (_) {
-                return String(value).slice(0, 2_000);
-            }
-        },
-
-        agentRuntimeReconcileProposalId(content) {
-            const approvals = Array.isArray(content?.approvals) ? content.approvals : [];
-            return String(approvals.find(item => item?.proposal_id)?.proposal_id || '').trim();
-        },
-
-        agentRuntimeMessageText(content) {
-            const run = content?.run || this.agentRuntimeRuns?.[content?.run_id] || {};
-            return `${this.agentRuntimeLabel('agent_runtime_run', 'Agent Runtime')} · ${this.agentRuntimeStatusLabel(run)}`;
-        },
-
-        updateAgentRuntimeMessage(runId, updater) {
-            this.agentMessages = this.agentMessages.map(message => {
-                if (message?.content?.type !== 'runtime_run' || message.content.run_id !== runId) return message;
-                return {
-                    ...message,
-                    content: updater(message.content) || message.content
-                };
-            });
-        },
-
-        scrollAgentMessagesToEnd() {
-            this.$nextTick(() => {
-                const target = document.getElementById('agent-messages');
-                if (!target) return;
-                target.scrollTop = target.scrollHeight;
-            });
-        },
-
-        upsertAgentRuntimeRun(response, prompt = '') {
-            const run = response?.run_id ? response : (response?.run || response || {});
-            const runId = String(run.run_id || run.id || '').trim();
-            if (!runId) return '';
-            const userId = String(response?.user_message?.id || run.user_message_id || `runtime-user-${runId}`);
-            const userMessage = response?.user_message || {
-                id: userId,
-                role: 'user',
-                content: { type: 'text', text: prompt },
-                context_snapshot: run.context || {}
-            };
-            const assistantId = `runtime-run-${runId}`;
-            this.agentRuntimeRuns = { ...this.agentRuntimeRuns, [runId]: run };
-            this.agentRuntimeCursors = {
-                ...this.agentRuntimeCursors,
-                [runId]: Number(response?.event_cursor ?? this.agentRuntimeCursors?.[runId] ?? 0) || 0
-            };
-            const events = this.agentRuntimeEvents?.[runId] || [];
-            const approvals = this.agentRuntimeApprovals?.[runId] || [];
-            const runtimeContent = {
-                type: 'runtime_run',
-                run_id: runId,
-                run,
-                events,
-                approvals,
-                cursor: this.agentRuntimeCursors[runId]
-            };
-            const hasUser = this.agentMessages.some(message => message?.id === userId);
-            const hasRuntime = this.agentMessages.some(message => message?.id === assistantId);
-            let messages = this.agentMessages;
-            if (!hasUser) messages = [...messages, { ...userMessage, id: userId }];
-            if (hasRuntime) {
-                messages = messages.map(message => message.id === assistantId
-                    ? { ...message, content: runtimeContent }
-                    : message);
-            } else {
-                messages = [...messages, { id: assistantId, role: 'assistant', content: runtimeContent }];
-            }
-            this.agentMessages = messages;
-            this.scrollAgentMessagesToEnd();
-            return runId;
-        },
-
-        mergeAgentRuntimeEvents(runId, events) {
-            const incoming = Array.isArray(events) ? events : [];
-            const bySequence = new Map((this.agentRuntimeEvents?.[runId] || []).map(event => [Number(event.sequence), event]));
-            incoming.forEach(event => {
-                const sequence = Number(event?.sequence);
-                if (Number.isFinite(sequence) && sequence > 0) bySequence.set(sequence, event);
-            });
-            const merged = [...bySequence.values()].sort((left, right) => Number(left.sequence) - Number(right.sequence));
-            this.agentRuntimeEvents = { ...this.agentRuntimeEvents, [runId]: merged };
-            const latest = merged[merged.length - 1];
-            const eventStatus = {
-                run_queued: 'queued',
-                run_started: 'running',
-                context_ready: 'running',
-                model_started: 'running',
-                model_progress: 'running',
-                reasoning_summary: 'running',
-                tool_requested: 'running',
-                tool_started: 'running',
-                tool_finished: 'running',
-                approval_required: 'waiting_approval',
-                approval_resolved: 'running',
-                final_message: 'succeeded',
-                run_failed: 'failed',
-                run_canceled: 'canceled',
-                run_outcome_unknown: 'outcome_unknown'
-            }[latest?.type];
-            if (eventStatus) {
-                const currentRun = this.agentRuntimeRuns?.[runId] || {};
-                const nextRun = { ...currentRun, status: eventStatus };
-                this.agentRuntimeRuns = { ...this.agentRuntimeRuns, [runId]: nextRun };
-            }
-            if (latest) {
-                this.agentRuntimeCursors = {
-                    ...this.agentRuntimeCursors,
-                    [runId]: Math.max(Number(this.agentRuntimeCursors?.[runId] || 0), Number(latest.sequence) || 0)
-                };
-            }
-            this.updateAgentRuntimeMessage(runId, content => ({
-                ...content,
-                events: merged,
-                run: eventStatus ? this.agentRuntimeRuns[runId] : content.run,
-                cursor: this.agentRuntimeCursors[runId]
-            }));
-        },
-
-        async refreshAgentRuntimeApprovals(runId) {
-            const result = await this.agentRequest(`runtime-runs/${encodeURIComponent(runId)}/approvals`);
-            const approvals = Array.isArray(result?.approvals) ? result.approvals : [];
-            this.agentRuntimeApprovals = { ...this.agentRuntimeApprovals, [runId]: approvals };
-            this.updateAgentRuntimeMessage(runId, content => ({ ...content, approvals }));
-            return approvals;
-        },
-
-        async pullAgentRuntimeSnapshot(runId) {
-            const run = await this.agentRequest(`runtime-runs/${encodeURIComponent(runId)}`);
-            this.agentRuntimeRuns = { ...this.agentRuntimeRuns, [runId]: run };
-            const cursor = Number(this.agentRuntimeCursors?.[runId] || 0);
-            const eventResult = await this.agentRequest(
-                `runtime-runs/${encodeURIComponent(runId)}/events?after_sequence=${cursor}&limit=200`
-            );
-            this.mergeAgentRuntimeEvents(runId, eventResult?.events || []);
-            this.updateAgentRuntimeMessage(runId, content => ({
-                ...content,
-                run,
-                cursor: this.agentRuntimeCursors[runId]
-            }));
-            if (run.status === 'waiting_approval') await this.refreshAgentRuntimeApprovals(runId);
-            return run;
-        },
-
-        async pollAgentRuntimeEvents(runId) {
-            if (!runId || this.agentRuntimePolling?.[runId]) return;
-            this.agentRuntimePolling = { ...this.agentRuntimePolling, [runId]: true };
-            try {
-                for (let attempt = 0; attempt < 240; attempt += 1) {
-                    if (!this.agentRuntimePolling?.[runId]) break;
-                    const run = await this.pullAgentRuntimeSnapshot(runId);
-                    if (this.agentRuntimeTerminal(run?.status)) break;
-                    await new Promise(resolve => setTimeout(resolve, 800));
-                }
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_send_error');
-            } finally {
-                const next = { ...this.agentRuntimePolling };
-                delete next[runId];
-                this.agentRuntimePolling = next;
-            }
-        },
-
-        startAgentRuntimeEventStream(runId) {
-            if (!runId || typeof window.EventSource !== 'function') {
-                this.pollAgentRuntimeEvents(runId);
-                return;
-            }
-            const cursor = Number(this.agentRuntimeCursors?.[runId] || 0);
-            const url = this.projectApiUrl(
-                `/api/agent/runtime-runs/${encodeURIComponent(runId)}/events/stream?after_sequence=${cursor}`
-            );
-            const source = new window.EventSource(url);
-            this.agentRuntimeEventSources = { ...this.agentRuntimeEventSources, [runId]: source };
-            source.onmessage = event => {
-                try {
-                    const payload = JSON.parse(event.data || '{}');
-                    // EventSource reconnects with Last-Event-ID automatically;
-                    // keep the cursor locally for polling fallback and dedupe.
-                    const lastEventId = Number(event.lastEventId || payload.sequence || 0);
-                    this.agentRuntimeCursors = {
-                        ...this.agentRuntimeCursors,
-                        [runId]: Math.max(Number(this.agentRuntimeCursors?.[runId] || 0), lastEventId)
-                    };
-                    this.mergeAgentRuntimeEvents(runId, [payload]);
-                    if (['approval_required', 'approval_resolved'].includes(payload.type)) {
-                        this.refreshAgentRuntimeApprovals(runId).catch(() => {});
-                    }
-                    if (['run_failed', 'run_canceled', 'run_outcome_unknown', 'final_message'].includes(payload.type)) {
-                        source.close();
-                        this.pullAgentRuntimeSnapshot(runId).catch(() => {});
-                    }
-                } catch (_) {
-                    // A malformed stream item is ignored; the next poll remains authoritative.
-                }
-            };
-            source.onerror = () => {
-                source.close();
-                const next = { ...this.agentRuntimeEventSources };
-                delete next[runId];
-                this.agentRuntimeEventSources = next;
-                this.pollAgentRuntimeEvents(runId);
-            };
-        },
-
-        async startAgentRuntimeRun(response, prompt = '') {
-            const runId = this.upsertAgentRuntimeRun(response, prompt);
-            if (!runId) return;
-            try {
-                await this.pullAgentRuntimeSnapshot(runId);
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_send_error');
-                return;
-            }
-            const run = this.agentRuntimeRuns[runId] || {};
-            if (!this.agentRuntimeTerminal(run.status)) this.startAgentRuntimeEventStream(runId);
-        },
-
-        async agentRuntimeAction(runId, action) {
-            if (!runId || !['cancel', 'retry'].includes(action)) return;
-            const busyKey = this.agentRuntimeActionKey(runId, action);
-            if (this.agentRuntimeActionBusy?.[busyKey]) return;
-            this.agentRuntimeActionBusy = { ...this.agentRuntimeActionBusy, [busyKey]: true };
-            try {
-                const payload = action === 'retry' ? { request_id: this.agentRuntimeRequestId() } : {};
-                const result = await this.agentRequest(`runtime-runs/${encodeURIComponent(runId)}/${action}`, {
-                    method: 'POST',
-                    body: JSON.stringify(payload)
-                });
-                this.upsertAgentRuntimeRun(result);
-                if (action === 'retry') await this.startAgentRuntimeRun(result);
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_task_action_error');
-            } finally {
-                const next = { ...this.agentRuntimeActionBusy };
-                delete next[busyKey];
-                this.agentRuntimeActionBusy = next;
-            }
-        },
-
-        async resolveAgentRuntimeApproval(runId, approval, decision) {
-            if (!runId || !approval?.id || !['approve', 'reject'].includes(decision)) return;
-            const busyKey = this.agentRuntimeActionKey(runId, 'approval', approval.id);
-            if (this.agentRuntimeActionBusy?.[busyKey]) return;
-            this.agentRuntimeActionBusy = { ...this.agentRuntimeActionBusy, [busyKey]: true };
-            try {
-                const result = await this.agentRequest(
-                    `runtime-runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approval.id)}/${decision}`,
-                    {
-                        method: 'POST',
-                        body: JSON.stringify({
-                            decision_version: approval.version,
-                            author_message: decision === 'approve' ? this.agentRuntimeLabel('agent_runtime_approved_message', '按预览批准') : this.agentRuntimeLabel('agent_runtime_rejected_message', '作者拒绝')
-                        })
-                    }
-                );
-                if (result?.run) {
-                    this.agentRuntimeRuns = { ...this.agentRuntimeRuns, [runId]: result.run };
-                    this.updateAgentRuntimeMessage(runId, content => ({ ...content, run: result.run }));
-                }
-                await this.refreshAgentRuntimeApprovals(runId);
-                if (result?.resume_attempt_id) await this.pullAgentRuntimeSnapshot(runId);
-                const run = this.agentRuntimeRuns[runId] || {};
-                if (result?.resume_attempt_id && !this.agentRuntimeTerminal(run.status)) this.startAgentRuntimeEventStream(runId);
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_task_action_error');
-            } finally {
-                const next = { ...this.agentRuntimeActionBusy };
-                delete next[busyKey];
-                this.agentRuntimeActionBusy = next;
-            }
-        },
-
-        async rejectAgentRuntimeProposal(proposalId) {
-            if (!proposalId) return;
-            try {
-                await this.agentRequest(`proposals/${encodeURIComponent(proposalId)}/reject`, {
-                    method: 'POST',
-                    body: JSON.stringify({ author_message: this.agentRuntimeLabel('agent_runtime_proposal_rejected_message', '永久拒绝此提案') })
-                });
-                this.toast(this.agentRuntimeLabel('agent_runtime_proposal_rejected', '提案已拒绝'), { type: 'success' });
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_task_action_error');
-            }
-        },
-
-        async reconcileAgentRuntimeProposal(proposalId, resolution = {}) {
-            if (!proposalId) return;
-            try {
-                await this.agentRequest(`proposals/${encodeURIComponent(proposalId)}/reconcile`, {
-                    method: 'POST',
-                    body: JSON.stringify({ resolution })
-                });
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_task_action_error');
-            }
-        },
-
-        closeAgentRuntimeSources() {
-            Object.values(this.agentRuntimeEventSources || {}).forEach(source => {
-                try { source?.close?.(); } catch (_) {}
-            });
-            this.agentRuntimeEventSources = {};
-            this.agentRuntimePolling = {};
-        },
-
-        agentActivityStatusLabel(activity) {
-            if (activity?.status === 'failed') return this.storyLabel('agent_activity_failed');
-            if (activity?.status === 'running') return this.storyLabel('agent_activity_running');
-            return this.storyLabel('agent_activity_done');
-        },
-
-        agentActivityDetail(activity) {
-            const detail = String(activity?.detail || '');
-            if (/no model provider is configured/i.test(detail)) return this.storyLabel('agent_provider_offline_message');
-            return detail;
-        },
-
-        async handleAgentAttachmentChange(event) {
-            const files = Array.from(event?.target?.files || []);
-            this.agentAttachmentError = '';
-            if (!files.length) return;
-            if (files.length > 5 || this.agentAttachments.length + files.length > 5) {
-                this.agentAttachmentError = this.storyLabel('agent_attachment_limit');
-                event.target.value = '';
-                return;
-            }
-            const accepted = [];
-            for (const file of files) {
-                if (file.size > 200 * 1024) {
-                    this.agentAttachmentError = this.storyLabel('agent_attachment_too_large', { name: file.name });
-                    continue;
-                }
-                if (!/^text\//.test(file.type || '') && !/\.(md|markdown|txt|json|csv|yaml|yml)$/i.test(file.name || '')) {
-                    this.agentAttachmentError = this.storyLabel('agent_attachment_text_only');
-                    continue;
-                }
-                try {
-                    accepted.push({ name: file.name, type: file.type || 'text/plain', size: file.size, text: (await file.text()).slice(0, 8000) });
-                } catch (_) {
-                    this.agentAttachmentError = this.storyLabel('agent_attachment_read_failed', { name: file.name });
-                }
-            }
-            this.agentAttachments = [...this.agentAttachments, ...accepted];
-            event.target.value = '';
-        },
-
-        removeAgentAttachment(index) {
-            this.agentAttachments = this.agentAttachments.filter((_, itemIndex) => itemIndex !== index);
-        },
-
-        setAgentBackgroundInert(isOpen) {
-            const panel = document.getElementById('agent-panel');
-            if (isOpen) {
-                if (this.agentInertTargets.length) return;
-                const targets = [...document.querySelectorAll('#app-main > *')]
-                    .filter(element => element !== panel && !element.contains(panel) && !element.classList.contains('story-context-backdrop'));
-                this.agentInertTargets = targets.map(element => ({
-                    element,
-                    inert: Boolean(element.inert),
-                    ariaHidden: element.getAttribute('aria-hidden')
-                }));
-                targets.forEach(element => {
-                    element.inert = true;
-                    element.setAttribute('aria-hidden', 'true');
-                });
-                return;
-            }
-            this.agentInertTargets.forEach(({ element, inert, ariaHidden }) => {
-                element.inert = inert;
-                if (ariaHidden === null) element.removeAttribute('aria-hidden');
-                else element.setAttribute('aria-hidden', ariaHidden);
-            });
-            this.agentInertTargets = [];
-        },
-
-        agentFocusableElements() {
-            const panel = document.getElementById('agent-panel');
-            if (!panel) return [];
-            return [...panel.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')]
-                .filter(element => element.offsetParent !== null && !element.hasAttribute('aria-hidden'));
-        },
-
-        async createAgentSession() {
-            try {
-                const result = await this.agentRequest('sessions', {
-                    method: 'POST',
-                    body: JSON.stringify({ title: this.storyCurrentChapter()?.title || this.storyLabel('agent_new_session') })
-                });
-                this.agentSessions = [result, ...this.agentSessions];
-                this.agentSessionId = result.id;
-                this.agentMessages = [];
-                this.agentError = '';
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_load_error');
-            }
-        },
-
-        async archiveAgentSession() {
-            if (!this.agentSessionId) return;
-            try {
-                await this.agentRequest(`sessions/${encodeURIComponent(this.agentSessionId)}`, {
-                    method: 'PATCH',
-                    body: JSON.stringify({ status: 'archived' })
-                });
-                const nextSessions = this.agentSessions.filter(session => session.id !== this.agentSessionId);
-                this.agentSessions = nextSessions;
-                this.agentSessionId = nextSessions[0]?.id || '';
-                this.agentMessages = [];
-                this.agentLastContext = null;
-                if (this.agentSessionId) await this.loadAgentSession(this.agentSessionId);
-                this.toast(this.storyLabel('agent_archived'), { type: 'success' });
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_load_error');
-            }
-        },
-
-        agentMessageText(message) {
-            const content = message?.content;
-            if (typeof content === 'string') return content;
-            if (!content) return '';
-            if (content.type === 'text') return content.text || '';
-            if (content.type === 'runtime_run') return this.agentRuntimeMessageText(content);
-            if (content.type === 'tool_result') {
-                if (content.status === 'failed') return this.agentToolErrorText(content);
-                const result = content.result || {};
-                if (content.tool_name === 'draw_cards') return this.storyLabel('agent_cards_ready', { count: result.cards?.length || 0 });
-                if (content.tool_name === 'plan_workflow') return this.storyLabel('agent_workflow_ready', { count: result.cards?.length || 0 });
-                if (content.tool_name === 'get_current_context') return this.storyLabel('agent_context_ready', { count: result.sources?.length || 0 });
-                if (content.tool_name === 'check_delivery') return result.status === 'blocked' ? this.storyLabel('agent_delivery_blocked') : this.storyLabel('agent_delivery_ready');
-                if (content.tool_name === 'search_project') return this.storyLabel('agent_search_ready', { count: result.results?.length || 0 });
-                if (content.tool_name === 'get_story_entities') return this.storyLabel('agent_entities_ready', { count: result.entities?.length || 0 });
-                if (content.tool_name === 'get_story_relationships') return this.storyLabel('agent_relationships_ready', { count: result.relationships?.length || 0 });
-                if (content.tool_name === 'get_story_facts') return this.storyLabel('agent_facts_ready', { count: result.facts?.length || 0 });
-                if (content.tool_name === 'get_story_threads') return this.storyLabel('agent_threads_ready', { count: result.threads?.length || 0 });
-                if (content.tool_name === 'get_graph_context') return this.storyLabel('agent_graph_ready', { nodes: result.graph?.nodes?.length || 0, edges: result.graph?.edges?.length || 0 });
-                if (content.tool_name === 'generate_setting_candidates') {
-                    if (result.run?.status === 'succeeded') return this.storyLabel('agent_setting_candidates_ready', { count: result.candidates?.length || 0 });
-                    if (['failed', 'stale', 'canceled', 'outcome_unknown'].includes(result.run?.status)) {
-                        return result.run?.error?.message || this.storyLabel('agent_tool_failed');
-                    }
-                    return this.storyLabel('agent_task_queued', { task: content.tool_name });
-                }
-                if (content.tool_name === 'list_setting_candidates') return this.storyLabel('agent_setting_candidates_listed', { count: result.candidates?.length || 0 });
-                if (content.tool_name === 'apply_setting_candidate') return result.preview ? this.storyLabel('agent_confirm_setting') : this.storyLabel('agent_setting_applied');
-                if (content.tool_name === 'reject_setting_candidate') return this.storyLabel('agent_setting_rejected');
-                if (content.tool_name === 'ask_agent') {
-                    if (/no model provider is configured/i.test(String(result.text || '')) || result.status === 'failed') {
-                        return this.storyLabel('agent_provider_offline_message');
-                    }
-                    return result.text || this.storyLabel('agent_tool_failed');
-                }
-                if (content.tool_name === 'promote_draft_to_chapter') return result.preview ? this.storyLabel('agent_confirm_promote') : this.storyLabel('agent_draft_promoted');
-                if (content.tool_name === 'apply_draft') return result.preview ? this.storyLabel('agent_confirm_apply') : this.storyLabel('agent_draft_applied');
-                if (content.tool_name === 'get_task_status') return this.storyLabel('agent_task_status', { status: result.run?.status || 'unknown' });
-                if (['generate_direction', 'generate_outline', 'generate_draft', 'review_continuity'].includes(content.tool_name)) {
-                    if (result.run?.status === 'succeeded') return this.storyLabel('agent_task_succeeded', { task: content.tool_name });
-                    if (['failed', 'stale', 'canceled', 'outcome_unknown'].includes(result.run?.status)) {
-                        return result.run?.error?.message || this.storyLabel('agent_tool_failed');
-                    }
-                    return this.storyLabel('agent_task_queued', { task: content.tool_name });
-                }
-            }
-            return '';
-        },
-
-        agentToolErrorTitle(content) {
-            const code = content?.error?.code || '';
-            if (code === 'provider_unavailable') return this.storyLabel('agent_provider_offline_title');
-            if (code === 'provider_timeout') return this.storyLabel('agent_provider_timeout_title');
-            if (code === 'provider_failed') return this.storyLabel('agent_provider_failed_title');
-            return this.storyLabel('agent_tool_failed');
-        },
-
-        agentToolErrorText(content) {
-            const code = content?.error?.code || '';
-            if (code === 'provider_unavailable') return this.storyLabel('agent_provider_offline_message');
-            if (code === 'provider_timeout') return this.storyLabel('agent_provider_timeout_message');
-            if (code === 'provider_failed') return this.storyLabel('agent_provider_failed_message');
-            return this.storyLabel('agent_tool_failed');
-        },
-
-        agentToolErrorAction(content) {
-            return content?.error?.code === 'provider_unavailable' ? 'model-settings' : '';
-        },
-
-        agentRunOutput(run) {
-            const result = run?.result;
-            if (!result) return '';
-            if (typeof result === 'string') return result;
-            for (const key of ['output', 'text', 'direction', 'outline', 'content', 'summary']) {
-                if (typeof result[key] === 'string' && result[key].trim()) return result[key];
-            }
-            return '';
-        },
-
-        agentRunFindings(run) {
-            const result = run?.result;
-            if (!result || typeof result !== 'object') return [];
-            const findings = Array.isArray(result.findings)
-                ? result.findings
-                : (Array.isArray(result.issues) ? result.issues : []);
-            return findings.map((finding, index) => {
-                if (typeof finding === 'string') return { id: `finding-${index}`, message: finding };
-                return {
-                    id: finding.id || finding.code || `finding-${index}`,
-                    message: finding.message || finding.title || finding.code || this.storyLabel('agent_finding_unknown'),
-                    detail: finding.detail || finding.note_path || finding.suggestion || ''
-                };
-            });
-        },
-
-        agentResultPresentation(message) {
-            const content = this.agentToolResult(message);
-            const result = content?.result || {};
-            const run = result.run || null;
-            return {
-                status: run?.status || result.status || content?.status || 'unknown',
-                output: this.agentRunOutput(run),
-                findings: this.agentRunFindings(run),
-                candidate: result.candidate?.content || result.candidate?.preview || '',
-                confirmationRequired: Boolean(content?.author_confirmation_required || result.author_confirmation_required)
-            };
-        },
-
-        agentToolResult(message) {
-            return message?.content?.type === 'tool_result' ? message.content : null;
-        },
-
-        agentCardFallbackSchema() {
-            // Older persisted Agent messages predate card_schema. Keep those
-            // messages renderable while all new payloads use the backend
-            // contract returned by agentCardSchema().
-            return {
-                version: 1,
-                kind: 'narrative_card',
-                layout: { mode: 'responsive-actions', min_action_width: '5rem' },
-                fields: [
-                    { id: 'title', role: 'title', source: 'title' },
-                    { id: 'type', role: 'meta', source: 'type', translation_prefix: 'story.card_type_' },
-                    { id: 'premise', role: 'body', source: 'premise' }
-                ],
-                actions: [
-                    { id: 'select_card', label_key: 'story.select_card', selected_label_key: 'story.card_selected', variant: 'outline' },
-                    { id: 'lock_card', label_key: 'story.lock_card', locked_label_key: 'story.unlock_card', variant: 'outline' },
-                    { id: 'replace_card', label_key: 'story.replace_card', variant: 'secondary', disabled_when: ['locked'] }
-                ]
-            };
-        },
-
-        agentCardSchema(content) {
-            const schema = content?.result?.card_schema;
-            return schema && Array.isArray(schema.fields) && Array.isArray(schema.actions)
-                ? schema
-                : this.agentCardFallbackSchema();
-        },
-
-        agentCardGenerationLabel(result) {
-            const generation = result?.generation
-                || result?.card_set?.context_manifest?.generation
-                || {};
-            if (generation.source === 'model') {
-                return this.storyLabel('card_generation_model', {
-                    provider: generation.provider || this.storyLabel('model_provider_unknown'),
-                    model: generation.model || this.storyLabel('model_name_unknown')
-                });
-            }
-            return this.storyLabel('card_generation_builtin');
-        },
-
-        agentCardFieldValue(card, field) {
-            const source = String(field?.source || '').split('.').filter(Boolean);
-            const value = source.reduce((current, key) => current?.[key], card);
-            if (value === null || value === undefined) return '';
-            if (field?.translation_prefix && value !== '') {
-                return this.t(`${field.translation_prefix}${value}`);
-            }
-            return String(value);
-        },
-
-        agentCardFields(content, card) {
-            return this.agentCardSchema(content).fields
-                .map(field => ({ ...field, value: this.agentCardFieldValue(card, field) }))
-                .filter(field => field.value !== '');
-        },
-
-        agentCardActionHandlers() {
-            return {
-                select_card: (result, card) => this.selectAgentCard(result, card),
-                lock_card: (result, card) => this.lockAgentCard(result, card),
-                replace_card: (result, card) => this.replaceAgentCard(result, card)
-            };
-        },
-
-        agentCardActions(content) {
-            return this.agentCardSchema(content).actions.filter(action => (
-                action && typeof this.agentCardActionHandlers()[action.id] === 'function'
-            ));
-        },
-
-        agentCardActionLayoutStyle(content) {
-            const minWidth = String(this.agentCardSchema(content).layout?.min_action_width || '5rem').trim();
-            const safeMinWidth = /^(?:\d+(?:\.\d+)?)(?:rem|px|em|ch|%)$/.test(minWidth) ? minWidth : '5rem';
-            return `grid-template-columns: repeat(auto-fit, minmax(min(100%, ${safeMinWidth}), 1fr));`;
-        },
-
-        agentCardActionLabel(card, action) {
-            const key = card?.status === 'selected' && action?.selected_label_key
-                ? action.selected_label_key
-                : (card?.locked && action?.locked_label_key ? action.locked_label_key : action?.label_key);
-            return key ? this.t(key) : String(action?.label || action?.id || '');
-        },
-
-        agentCardActionClass(action) {
-            const variant = action?.variant === 'primary' ? 'btn-primary'
-                : (action?.variant === 'secondary' ? 'btn-secondary' : 'btn-outline');
-            return variant;
-        },
-
-        agentCardActionDisabled(card, action) {
-            if (this.agentBusy || this.storyWorkflow.busy) return true;
-            const conditions = Array.isArray(action?.disabled_when) ? action.disabled_when : [];
-            return conditions.some(condition => {
-                if (condition === 'locked') return Boolean(card?.locked);
-                if (condition === 'selected') return card?.status === 'selected';
-                if (condition === 'not_selected') return card?.status !== 'selected';
-                return false;
-            });
-        },
-
-        runAgentCardAction(result, card, action) {
-            if (!action || this.agentCardActionDisabled(card, action)) return;
-            const handler = this.agentCardActionHandlers()[action.id];
-            if (typeof handler === 'function') return handler(result, card);
-        },
-
-        agentToolMessageIndex(messageId) {
-            return this.agentMessages.findIndex(message => message.id === messageId);
-        },
-
-        updateAgentToolMessage(messageId, updater) {
-            this.agentMessages = this.agentMessages.map(message => {
-                if (message.id !== messageId) return message;
-                const content = this.agentToolResult(message);
-                if (!content) return message;
-                return { ...message, content: { ...content, result: updater(content.result || {}) } };
-            });
-        },
-
-        async agentRunAction(message, action) {
-            const content = this.agentToolResult(message);
-            const run = content?.result?.run;
-            if (!run?.id || !['cancel', 'retry'].includes(action) || this.agentBusy) return;
-            this.agentBusy = true;
-            this.agentError = '';
-            try {
-                const payload = action === 'retry'
-                    ? { idempotency_key: `agent-retry-${run.id}-${Date.now()}` }
-                    : {};
-                const updated = await this.agentRequest(`runs/${encodeURIComponent(run.id)}/${action}`, {
-                    method: 'POST',
-                    body: JSON.stringify(payload)
-                });
-                this.updateAgentToolMessage(message.id, result => ({
-                    ...result,
-                    run: updated,
-                    workflow: result.workflow ? {
-                        ...result.workflow,
-                        status: ['queued', 'running'].includes(updated.status) ? 'awaiting_task' : 'awaiting_author',
-                        run_id: updated.id
-                    } : result.workflow
-                }));
-                if (action === 'retry' && ['queued', 'running'].includes(updated.status)) {
-                    this.pollAgentTask(message.id, updated.id);
-                }
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_task_action_error');
-            } finally {
-                this.agentBusy = false;
-            }
-        },
-
-        openAgentSource(source) {
-            const item = source || {};
-            const path = item.path || item.note_path || '';
-            if (path) {
-                this.closeAgent();
-                return this.loadNote(path);
-            }
-            const sourceId = String(item.source_id || item.id || '');
-            const separator = sourceId.indexOf(':');
-            const type = separator > 0 ? sourceId.slice(0, separator) : String(item.type || '');
-            const id = separator > 0 ? sourceId.slice(separator + 1) : String(item.id || '');
-            if (type === 'chapter') {
-                const chapter = this.storyChapters.find(entry => entry.id === id);
-                if (chapter) return this.closeAgent(), this.openStoryChapter(chapter);
-            }
-            if (type === 'entity') {
-                const entity = this.storyEntities.find(entry => entry.id === id);
-                if (entity) return this.closeAgent(), this.openStoryEntity(entity);
-            }
-            return false;
-        },
-
-        async pollAgentTask(messageId, runId) {
-            if (!messageId || !runId || this.agentTaskPolling[runId]) return;
-            this.agentTaskPolling = { ...this.agentTaskPolling, [runId]: true };
-            try {
-                for (let attempt = 0; attempt < 30; attempt += 1) {
-                    await new Promise(resolve => setTimeout(resolve, 800));
-                    const run = await this.storyRequest(`narrative-runs/${encodeURIComponent(runId)}`);
-                    this.storyWorkflow.run = run;
-                    this.updateAgentToolMessage(messageId, result => ({ ...result, run }));
-                    if (!['queued', 'running'].includes(run.status)) {
-                        if (run.kind === 'draft' && run.status === 'succeeded' && run.result && !run.candidate) {
-                            const output = typeof run.result.output === 'string'
-                                ? run.result.output
-                                : (typeof run.result.text === 'string' ? run.result.text : '');
-                            if (output.trim()) {
-                                const candidate = await this.storyRequest(`narrative-runs/${encodeURIComponent(run.id)}/stage-draft`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({ title: this.storyCurrentChapter()?.title || this.t('story.new_chapter'), content: output })
-                                });
-                                this.storyWorkflow.candidate = candidate;
-                                this.updateAgentToolMessage(messageId, result => ({ ...result, run, candidate }));
-                            }
-                        }
-                        if (run.kind === 'setting' && run.status === 'succeeded') {
-                            const current = this.agentMessages.find(message => message.id === messageId);
-                            const currentResult = this.agentToolResult(current)?.result || {};
-                            if (!(currentResult.candidates || []).length) {
-                                const staged = await this.storyRequest(`narrative-runs/${encodeURIComponent(run.id)}/stage-settings`, {
-                                    method: 'POST',
-                                    body: JSON.stringify({})
-                                });
-                                this.updateAgentToolMessage(messageId, result => ({ ...result, run, candidates: staged.candidates || [] }));
-                            }
-                        }
-                        break;
-                    }
-                }
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_tool_failed');
-            } finally {
-                const next = { ...this.agentTaskPolling };
-                delete next[runId];
-                this.agentTaskPolling = next;
-            }
-        },
-
-        async mutateAgentCard(result, card, action) {
-            const cardSetId = result?.result?.card_set?.id;
-            if (!cardSetId || !card?.id || this.agentBusy) return;
-            try {
-                const endpoint = action === 'replace'
-                    ? `card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(card.id)}/replace`
-                    : `card-sets/${encodeURIComponent(cardSetId)}/cards/${encodeURIComponent(card.id)}`;
-                const response = await this.storyRequest(endpoint, {
-                    method: action === 'replace' ? 'POST' : 'PATCH',
-                    body: JSON.stringify(action === 'replace' ? {} : { locked: !card.locked })
-                });
-                const cards = action === 'replace'
-                    ? (this.storyWorkflow.cards || []).map(item => item.id === card.id ? response : item)
-                    : (this.storyWorkflow.cards || []).map(item => item.id === card.id ? response : item);
-                this.storyWorkflow.cards = cards;
-                this.updateAgentToolMessage(result.message_id, current => ({
-                    ...current,
-                    cards: cards,
-                    card_set: this.storyWorkflow.cardSet || current.card_set
-                }));
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_tool_failed');
-            }
-        },
-
-        async lockAgentCard(result, card) {
-            await this.mutateAgentCard(result, card, 'lock');
-        },
-
-        async replaceAgentCard(result, card) {
-            await this.mutateAgentCard(result, card, 'replace');
-        },
-
-        async confirmAgentTool(message, argumentsPayload) {
-            const content = this.agentToolResult(message);
-            if (!content) return;
-            this.agentDraft = content.tool_name === 'apply_draft'
-                ? this.storyLabel('agent_confirm_apply_prompt')
-                : (content.tool_name === 'apply_setting_candidate'
-                    ? this.storyLabel('agent_confirm_setting_prompt')
-                    : this.storyLabel('agent_confirm_promote_prompt'));
-            this.agentPendingIntent = content.tool_name;
-            await this.sendAgentMessage(argumentsPayload);
-        },
-
-        async previewAgentSettingCandidate(candidate) {
-            if (!candidate?.id || this.agentBusy) return;
-            this.agentDraft = this.storyLabel('agent_preview_setting_prompt');
-            this.agentPendingIntent = 'apply_setting_candidate';
-            await this.sendAgentMessage({ candidate_id: candidate.id });
-        },
-
-        async rejectAgentSettingCandidate(candidate) {
-            if (!candidate?.id || this.agentBusy) return;
-            this.agentDraft = this.storyLabel('agent_reject_setting_prompt');
-            this.agentPendingIntent = 'reject_setting_candidate';
-            await this.sendAgentMessage({ candidate_id: candidate.id });
-        },
-
-        async sendAgentMessage(argumentsPayload = {}) {
-            const content = String(this.agentDraft || '').trim();
-            if (!content || this.agentBusy) return;
-            const agentContext = this.agentContextPayload();
-            const intent = this.agentPendingIntent || '';
-            if (this.agentChapterRequiredForIntent(intent, content) && !agentContext.chapter_id) {
-                this.agentError = this.storyLabel('agent_chapter_context_required');
-                return;
-            }
-            const nextArguments = { ...argumentsPayload };
-            if (['draw_cards', 'plan_workflow'].includes(intent) && agentContext.chapter_id && !nextArguments.chapter_id) {
-                nextArguments.chapter_id = agentContext.chapter_id;
-            }
-            const runtimeAuthorityFields = new Set([
-                'project_id', 'session_id', 'run_id', 'attempt_id', 'approval_id',
-                'actor', 'idempotency_key', 'confirm', 'override_args', 'author_message'
-            ]);
-            const runtimeArguments = Object.fromEntries(
-                Object.entries(nextArguments).filter(([key]) => !runtimeAuthorityFields.has(key))
-            );
-            // Delivery remains a legacy author workflow for now; let the new
-            // runtime answer its natural-language prompt without pretending
-            // that an unregistered legacy tool is model-visible.
-            const runtimeIntent = intent === 'check_delivery' ? '' : intent;
-            this.agentBusy = true;
-            this.agentError = '';
-            try {
-                if (this.agentRuntimeEnabled()) {
-                    if (intent === 'reject_setting_candidate' && runtimeArguments.candidate_id) {
-                        await this.storyRequest(`setting-candidates/${encodeURIComponent(runtimeArguments.candidate_id)}/reject`, {
-                            method: 'POST',
-                            body: JSON.stringify({})
-                        });
-                        this.agentDraft = '';
-                        this.agentPendingIntent = '';
-                        return;
-                    }
-                    const sessionId = await this.ensureAgentSession();
-                    const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}/runtime-runs`, {
-                        method: 'POST',
-                        body: JSON.stringify({
-                            content,
-                            intent: runtimeIntent,
-                            arguments: runtimeArguments,
-                            request_id: this.agentRuntimeRequestId(),
-                            context: agentContext,
-                            provider: this.storyModelSettings?.provider || 'offline',
-                            model: this.agentModelDraft || this.storyModelSettings?.model || '',
-                            reasoning_effort: this.agentReasoningEffort || 'none',
-                            attachments: this.agentAttachments.map(({ name, type, size, text }) => ({ name, type, size, text }))
-                        })
-                    });
-                    await this.startAgentRuntimeRun(result, content);
-                    this.agentDraft = '';
-                    this.agentPendingIntent = '';
-                    this.agentAttachments = [];
-                    this.agentAttachmentError = '';
-                    return;
-                }
-                const sessionId = await this.ensureAgentSession();
-                const result = await this.agentRequest(`sessions/${encodeURIComponent(sessionId)}/messages`, {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        content,
-                        intent,
-                        arguments: nextArguments,
-                        context: agentContext,
-                        model: this.agentModelDraft || this.storyModelSettings?.model || '',
-                        reasoning_effort: this.agentReasoningEffort || 'none',
-                        attachments: this.agentAttachments.map(({ name, type, size, text }) => ({ name, type, size, text }))
-                    })
-                });
-                const assistantMessage = result.assistant?.content?.type === 'tool_result'
-                    ? {
-                        ...result.assistant,
-                        content: { ...result.assistant.content, message_id: result.assistant.id }
-                    }
-                    : result.assistant;
-                this.agentMessages = [...this.agentMessages, result.user, assistantMessage];
-                this.agentLastContext = result.context_snapshot || null;
-                const tool = this.agentToolResult(assistantMessage);
-                if (['draw_cards', 'plan_workflow'].includes(tool?.tool_name) && tool.result) {
-                    this.storyWorkflow.cardSet = tool.result.card_set || null;
-                    this.storyWorkflow.cards = tool.result.cards || [];
-                    this.storyCurrentChapterId = tool.result.card_set?.chapter_id || this.storyCurrentChapterId;
-                    this.storyTaskDockMode = 'summary';
-                }
-                if (tool?.result?.run?.id && ['generate_direction', 'generate_outline', 'generate_draft', 'review_continuity', 'generate_setting_candidates'].includes(tool.tool_name)) {
-                    this.pollAgentTask(result.assistant.id, tool.result.run.id);
-                }
-                this.agentDraft = '';
-                this.agentPendingIntent = '';
-                this.agentAttachments = [];
-                this.agentAttachmentError = '';
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_send_error');
-            } finally {
-                this.agentBusy = false;
-            }
-        },
-
-        async sendAgentIntent(intent, prompt, argumentsPayload = {}) {
-            this.agentDraft = prompt;
-            this.agentPendingIntent = intent;
-            await this.sendAgentMessage(argumentsPayload);
-        },
-
-        async selectAgentCard(result, card) {
-            if (!result?.result?.card_set?.id || !card?.id || this.storyWorkflow.busy) return;
-            try {
-                const selected = await this.storyRequest(`card-sets/${encodeURIComponent(result.result.card_set.id)}/select`, {
-                    method: 'POST',
-                    body: JSON.stringify({ card_id: card.id })
-                });
-                this.storyWorkflow.cardSet = selected.card_set;
-                this.storyWorkflow.cards = selected.cards || [];
-                this.storyCurrentChapterId = selected.card_set?.chapter_id || this.storyCurrentChapterId;
-                this.agentMessages = this.agentMessages.map(message => {
-                    const tool = this.agentToolResult(message);
-                    if (!['draw_cards', 'plan_workflow'].includes(tool?.tool_name) || !tool.result?.card_set || tool.result.card_set.id !== selected.card_set.id) return message;
-                    return {
-                        ...message,
-                        content: {
-                            ...message.content,
-                            result: {
-                                ...tool.result,
-                                card_set: selected.card_set,
-                                cards: selected.cards || [],
-                                workflow: tool.result.workflow ? {
-                                    ...tool.result.workflow,
-                                    stage: 'direction',
-                                    status: 'awaiting_author',
-                                    next_actions: ['generate_direction', 'review_continuity']
-                                } : tool.result.workflow,
-                                next_actions: ['generate_direction', 'review_continuity']
-                            }
-                        }
-                    };
-                });
-                this.toast(this.storyLabel('card_selected'), { type: 'success' });
-            } catch (error) {
-                this.agentError = error.message || this.storyLabel('agent_tool_failed');
-            }
-        },
-
-        async toggleAgentStoryContext() {
-            this.closeAgent();
-            if (this.storyEditorHasChapter()) {
-                this.storyEditorContextOpen = true;
-            } else {
-                this.storyContextOpen = true;
-            }
         },
 
         storyProjectReady() {
@@ -2847,34 +1564,21 @@ function noteApp() {
         },
 
         resetStoryProjectState() {
-            this.closeAgentRuntimeSources();
+            this.resetAgentSessionForProject('');
             this.clearProjectDocumentState();
             this.storyProjectId = '';
             this.storyProject = { id: '', name: '', description: '' };
             this.storyProjectDraft = { name: '', description: '' };
             this.storyProjectClaimId = '';
-            this.agentOpen = false;
-            this.agentSessionId = '';
-            this.agentSessions = [];
-            this.agentMessages = [];
-            this.agentDraft = '';
-            this.agentError = '';
-            this.agentRuntimeRuns = {};
-            this.agentRuntimeCursors = {};
-            this.agentRuntimeEvents = {};
-            this.agentRuntimeApprovals = {};
-            this.agentRuntimeActionBusy = {};
             this.storyCurrentChapterId = '';
             this.storyEditorContextOpen = false;
             this.storyTaskDockMode = 'summary';
+            this.storyBottomDetailMode = 'tasks';
             this.storyTaskDockOpen = false;
             this.storySelectedEntityId = '';
+            this.storyFocusedEntityId = '';
             this.storyChapters = [];
             this.storyWorkflow = {
-                cardSet: null,
-                cards: [],
-                run: null,
-                candidate: null,
                 kind: 'direction',
                 instruction: '',
                 busy: false,
@@ -2882,10 +1586,7 @@ function noteApp() {
                 deliveryPreview: null,
                 deliveries: [],
                 deliveryFormat: 'markdown',
-                deliveryTitle: '',
-                settingRun: null,
-                settingCandidates: [],
-                settingInstruction: ''
+                deliveryTitle: ''
             };
             this.storyEntities = [];
             this.storyShowHiddenEntities = false;
@@ -2980,6 +1681,7 @@ function noteApp() {
             this.noteContent = '';
             this.closeMediaViewer();
             this.storyCurrentChapterId = '';
+            this.storyFocusedEntityId = '';
             this.storySemanticAnalysis = null;
             this.noteMetadata = null;
             this._lastFrontmatter = null;
@@ -3024,7 +1726,8 @@ function noteApp() {
                 openai: { base_url: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
                 deepseek: { base_url: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
                 glm: { base_url: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.2' },
-                'opencode-go': { base_url: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4.1-flash' },
+                'opencode-go': { base_url: 'https://opencode.ai/zen/go/v1', model: 'deepseek-v4-flash' },
+                'command-code': { base_url: 'https://api.commandcode.ai/provider/v1', model: 'deepseek/deepseek-v4-flash' },
                 minimax: { base_url: 'https://api.minimax.io/v1', model: 'MiniMax-M2.7' },
                 grok: { base_url: 'https://api.x.ai/v1', model: 'grok-4.6' },
             };
@@ -3036,22 +1739,50 @@ function noteApp() {
             const defaults = this.storyModelProviderDefaults()[provider];
             if (!defaults) return;
             const previousProvider = draft._provider || 'offline';
-            const previousDefaults = this.storyModelProviderDefaults()[previousProvider] || {};
             if (provider !== previousProvider) {
-                if (!String(draft.base_url || '').trim() || draft.base_url === previousDefaults.base_url) {
-                    draft.base_url = defaults.base_url;
-                }
-                if (!String(draft.model || '').trim() || draft.model === previousDefaults.model) {
-                    draft.model = defaults.model;
-                }
+                // Provider changes start a new provider draft.  Carrying the
+                // old model/key across providers can send a valid credential
+                // to the wrong endpoint and makes the UI report stale state.
+                draft.base_url = defaults.base_url;
+                draft.model = defaults.model;
+                draft.api_key = '';
+                draft.clear_api_key = false;
+                draft.context_window_override = '';
+                const providerProfile = this.storyModelSettings?.provider_credentials?.[provider] || {};
+                draft.reasoning_effort = String(providerProfile.reasoning_effort || 'none').trim().toLowerCase();
                 draft._provider = provider;
+                draft._model = defaults.model;
             }
         },
 
+        storyModelProviderCredentialState(provider = this.storyModelDraft?.provider) {
+            const name = String(provider || '').trim().toLowerCase();
+            const states = this.storyModelSettings?.provider_credentials || {};
+            if (states[name]) return states[name];
+            if (name === String(this.storyModelSettings?.provider || '').trim().toLowerCase()) {
+                return {
+                    has_api_key: Boolean(this.storyModelSettings?.has_api_key),
+                    secret_storage: this.storyModelSettings?.secret_storage || 'none',
+                };
+            }
+            return { has_api_key: false, secret_storage: 'none' };
+        },
+
+        storyModelApiKeyPlaceholder() {
+            return this.storyModelProviderCredentialState().has_api_key
+                ? this.t('story.api_key_set')
+                : this.t('story.api_key');
+        },
+
         storyModelProviderNote() {
-            return this.storyModelDraft?.provider === 'opencode-go'
-                ? this.storyLabel('provider_opencode_go_note')
-                : this.storyLabel('provider_endpoint_note');
+            const provider = this.storyModelDraft?.provider;
+            if (provider === 'opencode-go') {
+                return this.storyLabel('provider_opencode_go_note');
+            }
+            if (provider === 'command-code') {
+                return this.storyLabel('provider_command_code_note');
+            }
+            return this.storyLabel('provider_endpoint_note');
         },
 
         storyModelCatalog() {
@@ -3059,7 +1790,8 @@ function noteApp() {
                 openai: ['gpt-5-mini', 'gpt-5'],
                 deepseek: ['deepseek-v4-flash', 'deepseek-v4-pro'],
                 glm: ['glm-5.2', 'glm-4.7'],
-                'opencode-go': ['deepseek-v4.1-flash', 'kimi-k2.5', 'glm-5', 'minimax-m2.5'],
+                'opencode-go': ['deepseek-v4-flash', 'kimi-k2.5', 'glm-5', 'minimax-m2.5'],
+                'command-code': ['deepseek/deepseek-v4-flash'],
                 minimax: ['MiniMax-M2.7', 'MiniMax-M2.5'],
                 grok: ['grok-4.6', 'grok-4.1-fast'],
             };
@@ -3089,22 +1821,150 @@ function noteApp() {
             }));
         },
 
-        async refreshStoryModels() {
-            if (this.storyModelModelsBusy) return;
-            this.storyModelModelsBusy = true;
+        storyModelReasoningValues(provider = this.storyModelDraft?.provider, model = this.storyModelDraft?.model) {
+            const providerName = String(provider || '').trim().toLowerCase();
+            const modelName = String(model || '').trim().toLowerCase().split('/').pop();
+            if (providerName === 'offline' || providerName === 'fake') return ['none'];
+            if (providerName === 'opencode-go') {
+                const isDeepSeek = (modelName.startsWith('deepseek-v') && !modelName.startsWith('deepseek-v3'))
+                    || ['deepseek-reasoner', 'deepseek-flash'].includes(modelName);
+                if (isDeepSeek) return ['none', 'low', 'medium', 'high', 'max'];
+                if (modelName.startsWith('kimi-k2')) return ['none', 'low', 'medium', 'high'];
+                if (modelName === 'glm-5' || ['glm-5.2', 'glm-5-2', 'glm-5p2'].some(token => modelName.includes(token))) {
+                    return ['none', 'high', 'max'];
+                }
+                return ['none'];
+            }
+            if (providerName === 'openai' && modelName.startsWith('gpt-5')) {
+                return ['none', 'minimal', 'low', 'medium', 'high'];
+            }
+            if (['openai', 'openai-compatible', 'deepseek', 'glm', 'minimax', 'grok'].includes(providerName)) {
+                return ['none', 'low', 'medium', 'high'];
+            }
+            return ['none'];
+        },
+
+        storyModelReasoningOptions() {
+            const provider = String(this.storyModelDraft?.provider || '').trim().toLowerCase();
+            const model = String(this.storyModelDraft?.model || '').trim();
+            const savedProvider = String(this.storyModelSettings?.provider || '').trim().toLowerCase();
+            const savedModel = String(this.storyModelSettings?.model || '').trim();
+            let values = this.storyModelReasoningValues(provider, model);
+            if (provider === savedProvider && model === savedModel && Array.isArray(this.storyModelSettings?.reasoning_effort_options)) {
+                const serverValues = this.storyModelSettings.reasoning_effort_options
+                    .map(option => String(option?.value || '').trim().toLowerCase())
+                    .filter(Boolean);
+                if (serverValues.length) values = serverValues;
+            }
+            const current = String(this.storyModelDraft?.reasoning_effort || 'none').trim().toLowerCase();
+            if (current && !values.includes(current)) values = [current, ...values];
+            return values.map(value => ({
+                value,
+                label: this.storyModelReasoningLabel(value),
+            }));
+        },
+
+        storyModelReasoningLabel(value) {
+            const normalized = String(value || 'none').trim().toLowerCase();
+            const key = `model_reasoning_${normalized.replaceAll('-', '_')}`;
+            const translated = this.storyLabel(key);
+            return translated === `story.${key}` ? normalized : translated;
+        },
+
+        storyModelReasoningEffective(provider, model, requested) {
+            const normalized = String(requested || 'none').trim().toLowerCase();
+            if (normalized === 'none') return 'none';
+            const options = this.storyModelReasoningValues(provider, model);
+            if (options.includes(normalized)) return normalized;
+            const ladder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+            const requestedIndex = ladder.indexOf(normalized);
+            const candidates = options.filter(value => value !== 'none' && ladder.includes(value));
+            if (requestedIndex < 0 || !candidates.length) return 'none';
+            const weaker = candidates.filter(value => ladder.indexOf(value) < requestedIndex);
+            return weaker.length ? weaker[weaker.length - 1] : candidates[0];
+        },
+
+        storyModelReasoningFallbackLabel() {
+            const provider = String(this.storyModelDraft?.provider || '').trim().toLowerCase();
+            const model = String(this.storyModelDraft?.model || '').trim();
+            const requested = String(this.storyModelDraft?.reasoning_effort || 'none').trim().toLowerCase();
+            const savedProvider = String(this.storyModelSettings?.provider || '').trim().toLowerCase();
+            const savedModel = String(this.storyModelSettings?.model || '').trim();
+            const effective = provider === savedProvider && model === savedModel
+                ? String(this.storyModelSettings?.effective_reasoning_effort || '').trim().toLowerCase()
+                : this.storyModelReasoningEffective(provider, model, requested);
+            if (effective && effective !== requested) {
+                return this.storyLabel('model_reasoning_fallback', {
+                    requested: this.storyModelReasoningLabel(requested),
+                    effective: this.storyModelReasoningLabel(effective),
+                });
+            }
+            if (provider === savedProvider && model === savedModel && this.storyModelSettings?.reasoning_effort_fallback) {
+                return this.storyModelSettings.reasoning_effort_fallback;
+            }
+            return this.storyLabel('model_reasoning_hint');
+        },
+
+        storyModelProviderMetadataLoaded(provider = this.storyModelDraft?.provider) {
+            const name = String(provider || '').trim().toLowerCase();
+            return Object.prototype.hasOwnProperty.call(this.storyModelMetadata || {}, name)
+                || Object.prototype.hasOwnProperty.call(this.storyModelAvailableModels || {}, name);
+        },
+
+        async handleStoryModelProviderChange() {
+            this.normalizeStoryModelDraft();
             this.storyModelModelsStatus = '';
+            this.storyError = '';
+            // Provider changes select a new default model and immediately ask
+            // that provider for its model capabilities, including context
+            // limits when the provider exposes them.
+            return this.refreshStoryModels();
+        },
+
+        async handleStoryModelSelectionChange() {
+            const provider = String(this.storyModelDraft?.provider || '').trim().toLowerCase();
+            const selectedModel = String(this.storyModelDraft?.model || '').trim();
+            if (this.storyModelDraft?._model && this.storyModelDraft._model !== selectedModel) {
+                this.storyModelDraft.context_window_override = '';
+            }
+            this.storyModelDraft._model = selectedModel;
+            const reasoningValues = this.storyModelReasoningValues(provider, selectedModel);
+            if (!reasoningValues.includes(String(this.storyModelDraft?.reasoning_effort || 'none').trim().toLowerCase())) {
+                this.storyModelDraft.reasoning_effort = reasoningValues[0] || 'none';
+            }
+            if (provider === 'offline' || provider === 'fake') return;
+            if (this.storyModelContextWindow()) return;
+            // A provider catalog already fetched for this selection is
+            // authoritative even when it explicitly lacks a context limit.
+            // Avoid hitting the provider once per model dropdown change.
+            if (this.storyModelModelsBusy || this.storyModelProviderMetadataLoaded(provider)) return;
+            return this.refreshStoryModels();
+        },
+
+        async refreshStoryModels() {
+            const requestSeq = ++this.storyModelModelsRequestSeq;
+            const draft = {
+                ...(this.storyModelDraft || {}),
+                provider: String(this.storyModelDraft?.provider || '').trim().toLowerCase(),
+                base_url: String(this.storyModelDraft?.base_url || '').trim(),
+                model: String(this.storyModelDraft?.model || '').trim(),
+                api_key: String(this.storyModelDraft?.api_key || '').trim(),
+                timeout_seconds: Number(this.storyModelDraft?.timeout_seconds) || 30,
+            };
+            this.storyModelModelsBusy = true;
+            this.storyModelModelsStatus = this.storyLabel('models_refreshing');
             try {
-                const draft = this.storyModelDraft || {};
                 const result = await this.globalStoryRequest('model-settings/models', {
                     method: 'POST',
                     body: JSON.stringify({
                         provider: draft.provider,
-                        base_url: String(draft.base_url || '').trim(),
-                        model: String(draft.model || '').trim(),
-                        api_key: String(draft.api_key || '').trim() || undefined,
-                        timeout_seconds: Number(draft.timeout_seconds) || 30,
+                        base_url: draft.base_url,
+                        model: draft.model,
+                        api_key: draft.api_key || undefined,
+                        timeout_seconds: draft.timeout_seconds,
                     }),
                 });
+                if (requestSeq !== this.storyModelModelsRequestSeq) return result;
                 const provider = String(result?.provider || draft.provider || '');
                 this.storyModelAvailableModels = {
                     ...(this.storyModelAvailableModels || {}),
@@ -3116,31 +1976,323 @@ function noteApp() {
                 };
                 this.storyModelModelsStatus = result?.source === 'remote'
                     ? this.storyLabel('models_loaded', { count: result.models.length })
+                    : result?.source === 'models-dev'
+                        ? this.storyLabel('models_registry_loaded', { count: result.models.length })
                     : this.storyLabel('models_builtin');
                 this.storyError = '';
             } catch (error) {
-                this.storyModelModelsStatus = this.storyLabel('models_fetch_failed');
-                this.storyError = error.message || this.storyLabel('error_test_provider');
+                if (requestSeq === this.storyModelModelsRequestSeq) {
+                    this.storyModelModelsStatus = this.storyLabel('models_fetch_failed');
+                    this.storyError = error.message || this.storyLabel('error_test_provider');
+                }
             } finally {
-                this.storyModelModelsBusy = false;
+                if (requestSeq === this.storyModelModelsRequestSeq) {
+                    this.storyModelModelsBusy = false;
+                }
             }
         },
 
-        storyModelContextWindow() {
+        storyAgenticRagProviderDefaults() {
+            return this.storyModelProviderDefaults();
+        },
+
+        normalizeStoryAgenticRagDraft() {
+            const draft = this.storyAgenticRagDraft || {};
+            const provider = String(draft.provider || 'offline').trim().toLowerCase();
+            const defaults = this.storyAgenticRagProviderDefaults()[provider];
+            if (!defaults) return;
+            const previousProvider = draft._provider || 'offline';
+            if (provider !== previousProvider) {
+                draft.base_url = defaults.base_url;
+                draft.model = defaults.model;
+                draft.api_key = '';
+                draft.clear_api_key = false;
+                draft.context_window = '';
+                draft.max_output_tokens = '';
+                draft.context_window_source = '';
+                draft.context_window_override = '';
+                draft._provider = provider;
+                draft._model = defaults.model;
+            }
+            if (provider === 'offline') {
+                draft.base_url = '';
+                draft.model = '';
+                draft.context_window = '';
+                draft.max_output_tokens = '';
+                draft.context_window_source = '';
+                draft.context_window_override = '';
+            }
+        },
+
+        storyAgenticRagModelOptions() {
+            const provider = String(this.storyAgenticRagDraft?.provider || '').trim().toLowerCase();
+            const current = String(this.storyAgenticRagDraft?.model || '').trim();
+            const catalog = this.storyModelCatalog()[provider] || [];
+            const remote = Array.isArray(this.storyAgenticRagModels?.[provider])
+                ? this.storyAgenticRagModels[provider]
+                : [];
+            const values = [...catalog, ...remote].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+            if (current && !values.includes(current)) values.unshift(current);
+            return values.map(value => ({
+                value,
+                label: value === current && !catalog.includes(value) && !remote.includes(value)
+                    ? value + '（当前配置）'
+                    : value,
+            }));
+        },
+
+        storyAgenticRagUsesModelSelect() {
+            return Object.prototype.hasOwnProperty.call(
+                this.storyModelCatalog(),
+                String(this.storyAgenticRagDraft?.provider || ''),
+            );
+        },
+
+        storyAgenticRagApiKeyPlaceholder() {
+            const provider = String(this.storyAgenticRagDraft?.provider || '').trim().toLowerCase();
+            const credential = this.storyAgenticRagSettings?.provider_credentials?.[provider];
+            const hasKey = credential ? Boolean(credential.has_api_key) : (
+                provider === String(this.storyAgenticRagSettings?.provider || '').trim().toLowerCase()
+                    && Boolean(this.storyAgenticRagSettings?.has_api_key)
+            );
+            return hasKey
+                ? this.storyLabel('agentic_rag_api_key_set')
+                : this.storyLabel('agentic_rag_api_key');
+        },
+
+        async refreshStoryAgenticRagModels() {
+            const requestSeq = ++this.storyAgenticRagModelsRequestSeq;
+            const draft = {
+                ...(this.storyAgenticRagDraft || {}),
+                provider: String(this.storyAgenticRagDraft?.provider || '').trim().toLowerCase(),
+                base_url: String(this.storyAgenticRagDraft?.base_url || '').trim(),
+                model: String(this.storyAgenticRagDraft?.model || '').trim(),
+                api_key: String(this.storyAgenticRagDraft?.api_key || '').trim(),
+                timeout_seconds: Number(this.storyAgenticRagDraft?.timeout_seconds) || 15,
+            };
+            if (!draft.provider || draft.provider === 'offline' || draft.provider === 'fake') {
+                this.storyAgenticRagModelsStatus = this.storyLabel('agentic_rag_models_builtin');
+                return;
+            }
+            this.storyAgenticRagModelsBusy = true;
+            this.storyAgenticRagModelsStatus = this.storyLabel('agentic_rag_models_refreshing');
+            try {
+                const result = await this.globalStoryRequest('agentic-rag-settings/models', {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        provider: draft.provider,
+                        base_url: draft.base_url,
+                        model: draft.model,
+                        api_key: draft.api_key || undefined,
+                        timeout_seconds: draft.timeout_seconds,
+                    }),
+                });
+                if (requestSeq !== this.storyAgenticRagModelsRequestSeq) return result;
+                const provider = String(result?.provider || draft.provider);
+                this.storyAgenticRagModels = {
+                    ...(this.storyAgenticRagModels || {}),
+                    [provider]: Array.isArray(result?.models) ? result.models : [],
+                };
+                this.storyAgenticRagMetadata = {
+                    ...(this.storyAgenticRagMetadata || {}),
+                    [provider]: result?.model_metadata || {},
+                };
+                const selected = result?.model_metadata?.[provider === draft.provider ? draft.model : ''];
+                if (selected?.context_window && provider === draft.provider && draft.model === this.storyAgenticRagDraft?.model) {
+                    this.storyAgenticRagDraft.context_window = String(selected.context_window);
+                    this.storyAgenticRagDraft.max_output_tokens = selected.max_output_tokens ? String(selected.max_output_tokens) : '';
+                    this.storyAgenticRagDraft.context_window_source = selected.context_window_source || selected.metadata_source || 'provider';
+                }
+                this.storyAgenticRagModelsStatus = result?.source === 'remote'
+                    ? this.storyLabel('agentic_rag_models_loaded', { count: result.models.length })
+                    : result?.source === 'models-dev'
+                        ? this.storyLabel('agentic_rag_models_registry_loaded', { count: result.models.length })
+                        : this.storyLabel('agentic_rag_models_builtin');
+                this.storyError = '';
+                return result;
+            } catch (error) {
+                if (requestSeq === this.storyAgenticRagModelsRequestSeq) {
+                    this.storyAgenticRagModelsStatus = this.storyLabel('agentic_rag_models_fetch_failed');
+                    this.storyError = error.message || this.storyLabel('error_test_provider');
+                }
+            } finally {
+                if (requestSeq === this.storyAgenticRagModelsRequestSeq) {
+                    this.storyAgenticRagModelsBusy = false;
+                }
+            }
+        },
+
+        storyAgenticRagContextMetadata() {
+            const provider = String(this.storyAgenticRagDraft?.provider || '').trim().toLowerCase();
+            const model = String(this.storyAgenticRagDraft?.model || '').trim();
+            const storedProvider = String(this.storyAgenticRagSettings?.provider || '').trim().toLowerCase();
+            const storedModel = String(this.storyAgenticRagSettings?.model || '').trim();
+            const manual = String(this.storyAgenticRagDraft?.context_window_override || '').trim();
+            if (manual && Number(manual) > 0) {
+                return {
+                    context_window: Number(manual),
+                    max_output_tokens: Number(this.storyAgenticRagDraft?.max_output_tokens) || undefined,
+                    context_window_source: 'manual',
+                };
+            }
+            const metadata = this.storyAgenticRagMetadata?.[provider]?.[model];
+            if (Number(metadata?.context_window) > 0) return metadata;
+            if (provider === storedProvider && model === storedModel && Number(this.storyAgenticRagSettings?.context_window) > 0) {
+                return {
+                    context_window: Number(this.storyAgenticRagSettings.context_window),
+                    max_output_tokens: Number(this.storyAgenticRagSettings?.max_output_tokens) || undefined,
+                    context_window_source: this.storyAgenticRagSettings.context_window_source || 'provider',
+                };
+            }
+            return null;
+        },
+
+        storyAgenticRagContextLabel() {
+            const metadata = this.storyAgenticRagContextMetadata();
+            const value = Number(metadata?.context_window);
+            if (!Number.isFinite(value) || value <= 0) return this.storyLabel('agentic_rag_context_unknown');
+            const formatted = value >= 1000 ? Math.round(value / 1000) + 'K' : String(value);
+            return this.storyLabel('agentic_rag_context_window', {
+                value: formatted,
+                source: this.storyModelContextSourceLabel(metadata?.context_window_source),
+            });
+        },
+
+        async handleStoryAgenticRagProviderChange() {
+            this.normalizeStoryAgenticRagDraft();
+            this.storyAgenticRagModelsStatus = '';
+            this.storyError = '';
+            return this.refreshStoryAgenticRagModels();
+        },
+
+        async handleStoryAgenticRagModelChange() {
+            const selectedModel = String(this.storyAgenticRagDraft?.model || '').trim();
+            if (this.storyAgenticRagDraft?._model && this.storyAgenticRagDraft._model !== selectedModel) {
+                this.storyAgenticRagDraft.context_window = '';
+                this.storyAgenticRagDraft.max_output_tokens = '';
+                this.storyAgenticRagDraft.context_window_source = '';
+                this.storyAgenticRagDraft.context_window_override = '';
+            }
+            this.storyAgenticRagDraft._model = selectedModel;
+            const provider = String(this.storyAgenticRagDraft?.provider || '').trim().toLowerCase();
+            if (provider === 'offline' || provider === 'fake') return;
+            if (this.storyAgenticRagModelsBusy) return;
+            const metadata = this.storyAgenticRagMetadata?.[provider]?.[selectedModel];
+            if (metadata?.context_window) {
+                this.storyAgenticRagDraft.context_window = String(metadata.context_window);
+                this.storyAgenticRagDraft.max_output_tokens = metadata.max_output_tokens ? String(metadata.max_output_tokens) : '';
+                this.storyAgenticRagDraft.context_window_source = metadata.context_window_source || metadata.metadata_source || 'provider';
+                return;
+            }
+            return this.refreshStoryAgenticRagModels();
+        },
+
+        storyModelContextMetadata() {
             const provider = String(this.storyModelDraft?.provider || '');
             const model = String(this.storyModelDraft?.model || '').trim();
+            const savedProvider = String(this.storyModelSettings?.provider || '').trim().toLowerCase();
+            const savedModel = String(this.storyModelSettings?.model || '').trim();
+            if (
+                provider === savedProvider
+                && model === savedModel
+                && this.storyModelSettings?.context_window_source === 'manual'
+                && Number(this.storyModelSettings?.context_window) > 0
+            ) {
+                return {
+                    context_window: Number(this.storyModelSettings.context_window),
+                    max_output_tokens: Number(this.storyModelSettings?.max_output_tokens) || undefined,
+                    context_window_source: 'manual',
+                };
+            }
             const metadata = this.storyModelMetadata?.[provider]?.[model];
-            const value = Number(metadata?.context_window);
+            if (Number(metadata?.context_window) > 0) return metadata;
+            if (provider === savedProvider && model === savedModel) {
+                // The catalog is process-local, while the selected model's
+                // learned limit is persisted in global settings. This keeps
+                // the value visible after a reload or process restart.
+                const value = Number(this.storyModelSettings?.context_window);
+                if (Number.isFinite(value) && value > 0) {
+                    return {
+                        context_window: value,
+                        max_output_tokens: Number(this.storyModelSettings?.max_output_tokens) || undefined,
+                        context_window_source: this.storyModelSettings?.context_window_source || 'provider',
+                    };
+                }
+            }
+            return null;
+        },
+
+        storyModelContextWindow() {
+            const value = Number(this.storyModelContextMetadata()?.context_window);
             return Number.isFinite(value) && value > 0 ? value : null;
+        },
+
+        storyModelContextSourceLabel(source) {
+            const normalized = String(source || '').trim().toLowerCase();
+            const key = {
+                provider: 'model_context_source_provider',
+                'models.dev': 'model_context_source_models_dev',
+                mixed: 'model_context_source_mixed',
+                manual: 'model_context_source_manual',
+            }[normalized];
+            return key ? this.storyLabel(key) : this.t('settings.status_unknown');
+        },
+
+        storyModelContextValueLabel() {
+            const value = this.storyModelContextWindow();
+            if (!value) return this.t('settings.status_unknown');
+            return (value >= 1000 ? Math.round(value / 1000) + 'K' : String(value)) + ' tokens';
         },
 
         storyModelContextLabel() {
             const value = this.storyModelContextWindow();
+            if (this.storyModelModelsBusy && !value) return this.storyLabel('models_refreshing');
             if (!value) return this.storyLabel('model_context_unknown');
             const formatted = value >= 1000
                 ? Math.round(value / 1000) + 'K'
                 : String(value);
-            return this.storyLabel('model_context_window', { value: formatted });
+            return this.storyLabel('model_context_window', {
+                value: formatted,
+                source: this.storyModelContextSourceLabel(this.storyModelContextMetadata()?.context_window_source),
+            });
+        },
+
+        storyModelEffectiveContextBudget() {
+            const metadata = this.storyModelContextMetadata() || {};
+            const contextWindow = Number(metadata.context_window);
+            if (!Number.isFinite(contextWindow) || contextWindow <= 0) return null;
+            if (Number(metadata.effective_input_tokens) > 0 && Number(metadata.effective_output_tokens) > 0) {
+                return {
+                    input_tokens: Number(metadata.effective_input_tokens),
+                    output_tokens: Number(metadata.effective_output_tokens),
+                    input_chars: Number(metadata.effective_input_chars) || null,
+                };
+            }
+            // Keep the pre-save catalog view consistent with the server's
+            // context_token_budget() envelope.
+            const maxOutput = Number(metadata.max_output_tokens) > 0 ? Number(metadata.max_output_tokens) : null;
+            let output = Math.min(8192, Math.max(256, Math.floor(contextWindow / 5)));
+            if (maxOutput) output = Math.min(output, Math.max(256, maxOutput));
+            output = contextWindow > 1024
+                ? Math.min(output, Math.max(256, contextWindow - 1024))
+                : Math.max(256, Math.floor(contextWindow / 4));
+            const overhead = Math.min(4096, Math.max(0, contextWindow - output - 1024));
+            const input = Math.max(1024, contextWindow - output - overhead);
+            return {
+                input_tokens: input,
+                output_tokens: output,
+                input_chars: Math.max(8000, Math.min(480000, input * 3)),
+            };
+        },
+
+        storyModelEffectiveContextLabel() {
+            const budget = this.storyModelEffectiveContextBudget();
+            if (!budget) return this.t('settings.status_unknown');
+            const format = value => value >= 1000 ? Math.round(value / 1000) + 'K' : String(value);
+            return this.storyLabel('model_effective_context', {
+                input: format(budget.input_tokens),
+                output: format(budget.output_tokens),
+            });
         },
 
         storyRagModeLabel(mode) {
@@ -3282,29 +2434,6 @@ function noteApp() {
             return promise;
         },
 
-        async agentRequest(path, options = {}) {
-            const query = this.storyProjectId
-                ? `${path.includes('?') ? '&' : '?'}project_id=${encodeURIComponent(this.storyProjectId)}`
-                : '';
-            const response = await fetch(`/api/agent/${path}${query}`, {
-                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-                ...options
-            });
-            let payload = null;
-            try {
-                payload = await response.json();
-            } catch (_) {
-                payload = null;
-            }
-            if (!response.ok) {
-                const detail = payload?.detail;
-                throw new Error(typeof detail === 'object'
-                    ? (detail.message || detail.code || `Agent request failed (${response.status})`)
-                    : (detail || `Agent request failed (${response.status})`));
-            }
-            return payload;
-        },
-
         async globalStoryRequest(path, options = {}) {
             const response = await fetch(`/api/story/${path}`, {
                 headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
@@ -3411,6 +2540,18 @@ function noteApp() {
             }
         },
 
+        mergeStoryProposals(...responses) {
+            const byId = new Map();
+            responses.flatMap(response => Array.isArray(response?.proposals) ? response.proposals : []).forEach(proposal => {
+                if (proposal?.id) byId.set(proposal.id, proposal);
+            });
+            return [...byId.values()].sort((left, right) => {
+                const leftTime = String(left?.updated_at || left?.created_at || '');
+                const rightTime = String(right?.updated_at || right?.created_at || '');
+                return rightTime.localeCompare(leftTime) || String(right?.id || '').localeCompare(String(left?.id || ''));
+            });
+        },
+
         async loadStoryState(notify = false) {
             if (!this.storyProjectReady()) {
                 this.resetStoryProjectState();
@@ -3419,17 +2560,17 @@ function noteApp() {
             this.storyLoading = true;
             this.storyError = '';
             try {
-            const [project, chapters, entities, relationTypes, relationships, proposals, diagnostics, commits, rules, settingCandidates] = await Promise.all([
+            const [project, chapters, entities, relationTypes, relationships, proposals, stagedProposals, diagnostics, commits, rules] = await Promise.all([
                 this.storyRequest('project'),
                 this.storyRequest('chapters'),
                 this.storyRequest('entities'),
                 this.storyRequest('relation-types'),
                 this.storyRequest('relationships'),
                 this.storyRequest('proposals?status=pending'),
+                this.storyRequest('proposals?status=accepted'),
                 this.storyRequest('diagnostics'),
                 this.storyRequest('commits'),
-                this.storyRequest('rules'),
-                this.storyRequest('setting-candidates?status=staged&limit=20')
+                this.storyRequest('rules')
             ]);
                 this.storyProject = project;
                 this.storyProjectDraft = {
@@ -3441,11 +2582,10 @@ function noteApp() {
                 this.storyEntities = entities?.entities || [];
                 this.storyRelationTypes = relationTypes?.relation_types || [];
             this.storyRelationships = relationships?.relationships || [];
-            this.storyProposals = proposals?.proposals || [];
+            this.storyProposals = this.mergeStoryProposals(proposals, stagedProposals);
             this.storyDiagnostics = diagnostics?.diagnostics || [];
             this.storyCommits = commits?.commits || [];
             this.storyRuleDocuments = rules || { project_id: this.storyProjectId, format_version: 1, documents: {}, summary: {} };
-            this.storyWorkflow.settingCandidates = settingCandidates?.candidates || [];
             this.storyCommitDiff = null;
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_load_context');
@@ -3505,28 +2645,16 @@ function noteApp() {
             const pendingAction = this.storyPendingCreateAction;
             const pendingProjectAction = this.pendingProjectAction;
             const pendingSidebarPanel = this.pendingStorySidebarPanel;
-            this.closeAgentRuntimeSources();
+            this.resetAgentSessionForProject(projectId);
             this.storyProjectId = projectId;
-            this.agentOpen = false;
-            this.agentSessionId = '';
-            this.agentSessions = [];
-            this.agentMessages = [];
-            this.agentRuntimeRuns = {};
-            this.agentRuntimeCursors = {};
-            this.agentRuntimeEvents = {};
-            this.agentRuntimeApprovals = {};
-            this.agentRuntimeActionBusy = {};
             localStorage.setItem('storyProjectId', projectId);
             this.storyProject = selected;
             this.storyShowHiddenEntities = false;
             this.storySelectedEntityId = '';
+            this.storyFocusedEntityId = '';
             this.storyCurrentChapterId = '';
             this.storyChapterDraft = { note_path: '', title: '', status: 'planned' };
             this.storyWorkflow = {
-                cardSet: null,
-                cards: [],
-                run: null,
-                candidate: null,
                 kind: 'direction',
                 instruction: '',
                 busy: false,
@@ -3534,10 +2662,7 @@ function noteApp() {
                 deliveryPreview: null,
                 deliveries: [],
                 deliveryFormat: 'markdown',
-                deliveryTitle: '',
-                settingRun: null,
-                settingCandidates: [],
-                settingInstruction: ''
+                deliveryTitle: ''
             };
             this.storySemanticAnalysis = null;
             this.storySemanticError = '';
@@ -3564,7 +2689,6 @@ function noteApp() {
             this.clearProjectDocumentState();
             await this.loadStoryState(true);
             await this.refreshProjectWorkspace();
-            await this.loadAgentSessions();
             this.storyWorkspaceView = 'overview';
             this.storyPendingCreateAction = '';
             if (pendingAction === 'chapter') await this.createChapterNote();
@@ -3588,7 +2712,6 @@ function noteApp() {
                 const pendingAction = this.storyPendingCreateAction;
                 const pendingProjectAction = this.pendingProjectAction;
                 const pendingSidebarPanel = this.pendingStorySidebarPanel;
-                this.closeAgentRuntimeSources();
                 const project = await this.storyRequest('projects', {
                     method: 'POST',
                     body: JSON.stringify({
@@ -3600,23 +2723,14 @@ function noteApp() {
                 this.storyProjects = [...this.storyProjects, project]
                     .sort((a, b) => a.name.localeCompare(b.name));
                 this.storyNewProjectDraft = { project_id: '', name: '', description: '' };
+                this.resetAgentSessionForProject(project.id);
                 this.storyProjectId = project.id;
                 this.storyProject = project;
-                this.agentOpen = false;
-                this.agentSessionId = '';
-                this.agentSessions = [];
-                this.agentMessages = [];
-                this.agentRuntimeRuns = {};
-                this.agentRuntimeCursors = {};
-                this.agentRuntimeEvents = {};
-                this.agentRuntimeApprovals = {};
-                this.agentRuntimeActionBusy = {};
                 this.storyShowHiddenEntities = false;
                 localStorage.setItem('storyProjectId', project.id);
                 this.clearProjectDocumentState();
                 await this.loadStoryState();
                 await this.refreshProjectWorkspace();
-                await this.loadAgentSessions();
                 this.storyWorkspaceView = 'overview';
                 this.storyPendingCreateAction = '';
                 this.pendingProjectAction = '';
@@ -3827,6 +2941,7 @@ function noteApp() {
             if (!path) return false;
             if (!this.storyProjectReady()) {
                 this.pendingStorySidebarPanel = module;
+                if (this.appInitializing) return false;
                 this.openStoryProjectCreator();
                 return false;
             }
@@ -3904,6 +3019,22 @@ function noteApp() {
             });
         },
 
+        focusStoryRelationshipCreator() {
+            this.storyWorkspaceView = 'overview';
+            this.storyWorkspaceOpen = true;
+            this.storyContextOpen = true;
+            this.setLocalPreference('storyContextOpen', true);
+            this.$nextTick(() => {
+                const section = document.getElementById('story-context-relationships');
+                if (section) {
+                    section.open = true;
+                    section.scrollIntoView({ block: 'start', behavior: 'smooth' });
+                }
+                const firstField = section?.querySelector('story-entity-picker input, select, button');
+                if (firstField) firstField.focus();
+            });
+        },
+
         openStoryChapterCreator() {
             // Keep old callers compatible while using the single Files-panel
             // chapter flow. A chapter is a Markdown document plus its Story
@@ -3928,13 +3059,57 @@ function noteApp() {
             return this.storyProposals.length + this.storyDiagnostics.length + activeJobs;
         },
 
+        storyTaskDockStatsItems() {
+            const stats = this.noteStats;
+            if (!stats) return [];
+            const items = [
+                { key: 'words', label: this.t('stats.words'), value: stats.words.toLocaleString() },
+                { key: 'characters', label: this.t('stats.characters'), value: stats.characters.toLocaleString() },
+                { key: 'reading-time', label: this.t('stats.reading_time_label'), value: this.t('stats.reading_time', { minutes: stats.reading_time_minutes }) },
+                { key: 'lines', label: this.t('stats.lines'), value: stats.lines.toLocaleString() },
+                { key: 'sentences', label: this.t('stats.sentences'), value: stats.sentences.toLocaleString() },
+                { key: 'lists', label: this.t('stats.lists'), value: stats.list_items.toLocaleString() },
+                { key: 'tables', label: this.t('stats.tables'), value: stats.tables.toLocaleString() },
+            ];
+            if (stats.links > 0) {
+                items.push({
+                    key: 'links',
+                    label: this.t('stats.links', { count: '' }).trim(),
+                    value: `${stats.links} (${stats.internal_links} ${this.t('stats.internal')})`,
+                });
+            }
+            if (stats.headings?.total > 0) {
+                items.push({
+                    key: 'headings',
+                    label: this.t('stats.headings'),
+                    value: `${stats.headings.total} ${this.t('stats.heading_levels', { h1: stats.headings.h1, h2: stats.headings.h2 })}`,
+                });
+            }
+            if (stats.code_blocks > 0) {
+                items.push({ key: 'code-blocks', label: this.t('stats.code_blocks'), value: stats.code_blocks.toLocaleString() });
+            }
+            if (stats.tasks?.total > 0) {
+                items.push({
+                    key: 'tasks',
+                    label: this.t('stats.tasks'),
+                    value: `${stats.tasks.completed}/${stats.tasks.total} ${this.t('stats.task_progress', {
+                        completed: stats.tasks.completed,
+                        total: stats.tasks.total,
+                        rate: stats.tasks.completion_rate,
+                    })}`,
+                });
+            }
+            if (stats.images > 0) {
+                items.push({ key: 'images', label: this.t('stats.images'), value: stats.images.toLocaleString() });
+            }
+            return items;
+        },
+
         storyTaskDockHeadline() {
             const chapter = this.storyCurrentChapter();
             if (!chapter) return this.storyLabel('task_dock_project_hint');
-            const cardSet = this.storyWorkflow.cardSet;
-            if (this.storyWorkflow.candidate?.status === 'staged') return this.storyLabel('task_dock_draft_pending');
-            if (cardSet?.selected_card_id) return this.storyLabel('task_dock_card_selected');
-            if (cardSet) return this.storyLabel('task_dock_cards_ready');
+            const agentLabel = this.storyAgentWorkspaceLabel();
+            if (agentLabel) return agentLabel;
             return this.storyLabel('task_dock_chapter_hint', { title: chapter.title });
         },
 
@@ -3953,6 +3128,14 @@ function noteApp() {
             this.persistStoryTaskDock();
         },
 
+        toggleStoryBottomStatus() {
+            const nextOpen = !(this.storyTaskDockOpen || this.statsExpanded);
+            this.storyTaskDockMode = 'summary';
+            this.storyTaskDockOpen = nextOpen;
+            this.statsExpanded = nextOpen && Boolean(this.statsPluginEnabled && this.currentNote && this.noteStats);
+            this.persistStoryTaskDock();
+        },
+
         openStoryTaskDock(mode = 'summary') {
             this.storyTaskDockMode = 'summary';
             this.storyTaskDockOpen = true;
@@ -3965,6 +3148,10 @@ function noteApp() {
 
         openStoryWorkspace() {
             if (!this.storyProjectReady()) {
+                if (this.appInitializing) {
+                    this._storyWorkspaceOpenAfterInit = true;
+                    return;
+                }
                 this.openStoryProjectCreator();
                 return;
             }
@@ -3979,76 +3166,1418 @@ function noteApp() {
             this.storyTaskDockOpen = false;
         },
 
-        async openAgentAndDrawCards() {
-            await this.openAgent();
-            if (this.agentChapterContextReady()) {
-                await this.sendAgentIntent('draw_cards', this.storyLabel('agent_prompt_cards'), {
-                    count: 3,
-                    chapter_id: this.agentChapterContextId(),
-                });
-            }
+        agentProjectId() {
+            return this.storyProjectId || 'default';
         },
 
-        async runStorySettingCandidates() {
-            if (this.storyWorkflow.busy || !this.storyProjectReady()) return;
-            this.storyWorkflow.busy = true;
-            this.storyWorkflow.error = '';
-            try {
-                const run = await this.storyRequest('setting-runs', {
-                    method: 'POST',
-                    body: JSON.stringify({
-                        author_instruction: this.storyWorkflow.settingInstruction,
-                        run: true
-                    })
+        waitForAppReady() {
+            if (!this.appInitializing) return Promise.resolve();
+            if (!this._appReadyPromise) {
+                this._appReadyPromise = new Promise(resolve => {
+                    this._appReadyResolve = resolve;
                 });
-                this.storyWorkflow.settingRun = run;
-                this.storyWorkflow.settingCandidates = run.candidates || [];
-                if (run.status !== 'succeeded') {
-                    this.storyWorkflow.error = run.error?.message || this.storyLabel('setting_generate_error');
+            }
+            return this._appReadyPromise;
+        },
+
+        stopAgentStream(status = 'idle') {
+            this._agentStreamGeneration += 1;
+            if (this.agentStreamAbort) this.agentStreamAbort.abort();
+            this.agentStreamAbort = null;
+            this.agentStreamTurnId = '';
+            this.agentStreamSessionId = '';
+            this.agentStreamProjectId = '';
+            this.agentStreamRetryCount = 0;
+            this.agentStreamStatus = status;
+            this._agentStreamPromise = null;
+        },
+
+        resetAgentSessionForProject(projectId) {
+            const nextProjectId = String(projectId || '');
+            const activeProject = this.agentSession?.project_id || this.agentStreamProjectId || '';
+            const currentProject = this.storyProjectId || '';
+            if (!nextProjectId && !activeProject && !currentProject && !this.agentSession && !this._agentSessionPromise) return;
+            if (nextProjectId && currentProject === nextProjectId && (!activeProject || activeProject === nextProjectId)) return;
+            this._agentProjectGeneration += 1;
+            if (this._agentSessionAbort) this._agentSessionAbort.abort();
+            this._agentSessionAbort = null;
+            this.stopAgentStream();
+            this.agentSession = null;
+            this.agentSessions = [];
+            this.agentSessionChoice = '';
+            this.agentMemory = { project_id: nextProjectId, agent: null, short_term: null, memories: [], candidates: [] };
+            this.agentMemoryBusy = false;
+            this.agentAuthorizationMode = 'ask';
+            this._agentOptimisticTurns = [];
+            this.agentExpandedActivities = {};
+            this.agentCollapsedTurns = {};
+            this.agentMessagesPinnedToLatest = true;
+            this.agentOperations = {};
+            this.agentTimeline = { session: null, turns: [], events: [], last_sequence: 0 };
+            this.agentPendingAnswer = '';
+            this.agentPendingAnswers = {};
+            this.agentInteractionOutcomes = {};
+            this.agentBusy = false;
+            this.agentSessionBusy = false;
+            this.agentSessionSwitchBusy = false;
+            this._agentSessionPromise = null;
+            this.agentError = '';
+        },
+
+        agentSessionStorageKey(projectId = this.agentProjectId()) {
+            return `storyide.agent.v2.session.${projectId}`;
+        },
+
+        agentContextPayload() {
+            let selection = '';
+            try {
+                selection = String(window.getSelection?.()?.toString?.() || '').trim().slice(0, 4000);
+            } catch (_) {
+                selection = '';
+            }
+            const chapter = typeof this.storyCurrentChapter === 'function' ? this.storyCurrentChapter() : null;
+            return {
+                note_path: this.currentNote || null,
+                note_name: this.currentNoteName || null,
+                chapter_id: this.storyCurrentChapterId || chapter?.id || null,
+                chapter_title: chapter?.title || this.currentNoteName || null,
+                selection: selection || null,
+                entity_context: this.storyAgentEntityContext(),
+            };
+        },
+
+        agentCurrentChapterId() {
+            const context = this.agentContextPayload();
+            return context.chapter_id || null;
+        },
+
+        async agentRequest(path, options = {}, requestedProjectId = this.agentProjectId()) {
+            const projectId = requestedProjectId || this.agentProjectId();
+            const separator = path.includes('?') ? '&' : '?';
+            const url = `/api/agent/${path}${separator}project_id=${encodeURIComponent(projectId)}`;
+            const request = {
+                headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+                ...options,
+            };
+            if (request.body && typeof request.body !== 'string') {
+                request.body = JSON.stringify(request.body);
+            }
+            const response = await fetch(url, request);
+            let payload = null;
+            try {
+                payload = await response.json();
+            } catch (_) {
+                payload = null;
+            }
+            if (!response.ok) {
+                const detail = payload?.detail;
+                const error = new Error(typeof detail === 'object'
+                    ? (detail.message || detail.code || `Agent request failed (${response.status})`)
+                    : (detail || `Agent request failed (${response.status})`));
+                error.status = response.status;
+                error.code = typeof detail === 'object' ? detail.code : undefined;
+                throw error;
+            }
+            return payload;
+        },
+
+        agentMergeTimeline(payload) {
+            const projectId = this.agentProjectId();
+            const incomingProjectId = payload?.session?.project_id || '';
+            if (incomingProjectId && incomingProjectId !== projectId) return this.agentTimeline;
+            if (this.agentSession?.project_id && this.agentSession.project_id !== projectId) {
+                return this.agentTimeline;
+            }
+            const serverTurns = Array.isArray(payload?.turns) ? payload.turns : [];
+            const serverRequestIds = new Set(serverTurns.map(turn => turn.request_id).filter(Boolean));
+            const optimistic = this._agentOptimisticTurns.filter(turn => !serverRequestIds.has(turn.request_id));
+            const turnMap = new Map();
+            for (const turn of this.agentTimeline?.turns || []) {
+                if (turn?.id) turnMap.set(turn.id, turn);
+            }
+            for (const turn of serverTurns) {
+                if (turn?.id) turnMap.set(turn.id, turn);
+            }
+            for (const turn of optimistic) {
+                if (turn?.id) turnMap.set(turn.id, turn);
+            }
+            const eventMap = new Map();
+            for (const event of this.agentTimeline?.events || []) {
+                if (event?.sequence) eventMap.set(Number(event.sequence), event);
+            }
+            for (const event of payload?.events || []) {
+                if (event?.sequence) eventMap.set(Number(event.sequence), event);
+            }
+            // Older successful turns could be finalized with an empty
+            // assistant_text even though the completion event already
+            // carried the answer.  Project that durable event back into the
+            // view so a reload does not hide a response that was produced.
+            const hydratedTurns = [...turnMap.values()].map(turn => {
+                if (String(turn?.assistant_text || '').trim()) return turn;
+                const completion = [...eventMap.values()]
+                    .filter(event => event?.turn_id === turn?.id && event?.type === 'assistant_message_completed')
+                    .sort((a, b) => Number(a.sequence) - Number(b.sequence))
+                    .at(-1);
+                const answer = String(completion?.payload?.text || '');
+                return answer ? { ...turn, assistant_text: answer } : turn;
+            });
+            const turns = hydratedTurns
+                .sort((a, b) => String(a.created_at || a.id || '').localeCompare(String(b.created_at || b.id || '')))
+                .slice(-CONFIG.AGENT_MAX_TURNS);
+            const events = [...eventMap.values()]
+                .sort((a, b) => Number(a.sequence) - Number(b.sequence))
+                .slice(-CONFIG.AGENT_MAX_EVENTS);
+            this.agentTimeline = {
+                session: payload?.session || this.agentSession || null,
+                turns,
+                events,
+                last_sequence: Math.max(
+                    Number(this.agentTimeline?.last_sequence || 0),
+                    Number(payload?.last_sequence || 0),
+                    Number(events.at(-1)?.sequence || 0),
+                ),
+                has_more: Boolean(payload?.has_more),
+                next_cursor: Number(payload?.next_cursor || payload?.last_sequence || 0),
+            };
+            this.agentSession = this.agentTimeline.session || this.agentSession;
+            this.agentSessionChoice = this.agentSession?.id || '';
+            if (this.agentSession?.authorization_mode) {
+                this.agentAuthorizationMode = this.agentSession.authorization_mode;
+            }
+            if (this.agentSession?.id) {
+                const hasSession = this.agentSessions.some(item => item.id === this.agentSession.id);
+                this.agentSessions = hasSession
+                    ? this.agentSessions.map(item => item.id === this.agentSession.id ? this.agentSession : item)
+                    : [...this.agentSessions, this.agentSession];
+            }
+            this.$nextTick?.(() => this.agentScrollToEnd());
+            return this.agentTimeline;
+        },
+
+        agentSessionLabel(session) {
+            if (!session?.id) return this.storyLabel('agent_session_unknown');
+            const title = String(session.title || '').trim();
+            if (title) return title.slice(0, 48);
+            const chapter = String(session.chapter_id || '').trim();
+            if (chapter) return `${chapter} · ${String(session.id).slice(-6)}`;
+            return `${this.storyLabel('agent_session')} · ${String(session.id).slice(-8)}`;
+        },
+
+        agentSessionOptions() {
+            const options = [...(this.agentSessions || [])];
+            if (this.agentSession?.id && !options.some(item => item.id === this.agentSession.id)) {
+                options.unshift(this.agentSession);
+            }
+            return options;
+        },
+
+        async loadAgentSessions(options = {}) {
+            const projectId = options.projectId || this.agentProjectId();
+            const generation = options.generation ?? this._agentProjectGeneration;
+            if (projectId !== this.agentProjectId() || generation !== this._agentProjectGeneration) return [];
+            const payload = await this.agentRequest('sessions', {}, projectId);
+            if (projectId !== this.agentProjectId() || generation !== this._agentProjectGeneration) return [];
+            this.agentSessions = Array.isArray(payload?.sessions) ? payload.sessions : [];
+            if (this.agentSession?.id) {
+                const hasSession = this.agentSessions.some(item => item.id === this.agentSession.id);
+                this.agentSessions = hasSession
+                    ? this.agentSessions.map(item => item.id === this.agentSession.id ? this.agentSession : item)
+                    : [this.agentSession, ...this.agentSessions];
+            }
+            return this.agentSessions;
+        },
+
+        async loadAgentMemory(options = {}) {
+            const projectId = options.projectId || this.agentProjectId();
+            const generation = options.generation ?? this._agentProjectGeneration;
+            if (projectId !== this.agentProjectId() || generation !== this._agentProjectGeneration) return null;
+            this.agentMemoryBusy = true;
+            try {
+                const payload = await this.agentRequest('memory?limit=8', {}, projectId);
+                if (projectId !== this.agentProjectId() || generation !== this._agentProjectGeneration) return null;
+                this.agentMemory = {
+                    project_id: payload?.project_id || projectId,
+                    agent: payload?.agent || null,
+                    short_term: payload?.short_term || null,
+                    memories: Array.isArray(payload?.memories) ? payload.memories : [],
+                    candidates: Array.isArray(payload?.candidates) ? payload.candidates : [],
+                };
+                return this.agentMemory;
+            } catch (_) {
+                if (projectId === this.agentProjectId() && generation === this._agentProjectGeneration) {
+                    this.agentMemory = { project_id: projectId, agent: null, short_term: null, memories: [], candidates: [] };
                 }
-                await this.loadStoryState();
-            } catch (error) {
-                this.storyWorkflow.error = error.message || this.storyLabel('setting_generate_error');
+                return null;
             } finally {
-                this.storyWorkflow.busy = false;
+                if (projectId === this.agentProjectId() && generation === this._agentProjectGeneration) {
+                    this.agentMemoryBusy = false;
+                }
             }
         },
 
-        async applyStorySettingCandidate(candidate) {
-            if (!candidate || candidate.status !== 'staged' || this.storyWorkflow.busy) return;
-            this.storyWorkflow.busy = true;
-            this.storyWorkflow.error = '';
+        agentMemoryStatusLabel() {
+            const payload = this.agentMemory || {};
+            if (this.agentMemoryBusy && !payload.agent) return this.storyLabel('agent_memory_loading');
+            if (!payload.agent) return this.storyLabel('agent_memory_unavailable');
+            const shortTerm = payload.short_term?.status === 'empty'
+                ? this.storyLabel('agent_memory_empty')
+                : this.storyLabel('agent_memory_ready');
+            const identity = String(payload.agent.name || '').trim().slice(0, 48);
+            const identityLabel = identity ? ` · ${identity}` : '';
+            const longTermCount = Array.isArray(payload.memories) ? payload.memories.length : 0;
+            const candidateCount = Array.isArray(payload.candidates) ? payload.candidates.length : 0;
+            const longTerm = this.storyLabel('agent_memory_long_term_count', { count: longTermCount });
+            const candidates = candidateCount
+                ? ` · ${this.storyLabel('agent_memory_candidate_count', { count: candidateCount })}`
+                : '';
+            return `${this.storyLabel('agent_memory_label')}${identityLabel} · ${shortTerm} · ${longTerm}${candidates}`;
+        },
+
+        agentProposalIsCanonMutation(proposal) {
+            return new Set([
+                'entity_create', 'entity_update', 'entity_delete',
+                'relationship_create', 'relationship_update', 'relationship_delete',
+                'fact_create', 'fact_update', 'fact_delete',
+                'thread_create', 'thread_update', 'thread_delete',
+            ]).has(String(proposal?.kind || '').trim());
+        },
+
+        agentProposalActionLabel(proposal) {
+            if (proposal?.status === 'accepted' && this.agentProposalIsCanonMutation(proposal)) {
+                return this.storyLabel('agent_review_apply_confirmed');
+            }
+            return this.agentProposalIsCanonMutation(proposal)
+                ? this.storyLabel('agent_review_confirm_and_apply')
+                : this.storyLabel('keep_candidate');
+        },
+
+        agentProposalStatusLabel(proposal) {
+            return proposal?.status === 'accepted' && this.agentProposalIsCanonMutation(proposal)
+                ? this.storyLabel('agent_review_confirmed_status')
+                : proposal?.status === 'accepted'
+                    ? this.storyLabel('agent_review_staged_status')
+                : this.storyLabel('agent_review_pending_status');
+        },
+
+        agentProposalSummary(proposal) {
+            const payload = proposal?.payload && typeof proposal.payload === 'object'
+                ? proposal.payload
+                : {};
+            const primary = [
+                proposal?.commit_message,
+                payload.summary,
+                payload.description,
+                payload.title,
+                payload.replacement,
+                payload.object_value,
+                payload.notes,
+            ].map(value => String(value || '').trim()).find(Boolean);
+            const parts = [payload.name, payload.action]
+                .map(value => String(value || '').trim())
+                .filter(Boolean);
+            const summary = primary || parts.join(' · ');
+            const beforeName = String(proposal?.before?.name || '').trim();
+            const afterName = String(proposal?.after?.name || '').trim();
+            const fallback = [payload.action, beforeName && afterName ? `${beforeName} → ${afterName}` : (afterName || beforeName)]
+                .filter(Boolean)
+                .join(' · ');
+            return (summary || fallback || String(proposal?.kind || this.storyLabel('agent_review_proposal'))).slice(0, 240);
+        },
+
+        agentProposalMeta(proposal) {
+            return [
+                proposal?.source_revision && `${this.storyLabel('agent_review_revision')} ${proposal.source_revision}`,
+                proposal?.created_at,
+            ].filter(Boolean).join(' · ');
+        },
+
+        async loadAgentTimeline(after = 0, options = {}) {
+            const sessionId = options.sessionId || this.agentSession?.id;
+            const projectId = options.projectId || this.agentProjectId();
+            const generation = options.generation ?? this._agentProjectGeneration;
+            if (!sessionId || projectId !== this.agentProjectId() || generation !== this._agentProjectGeneration) return null;
+            let cursor = Math.max(0, Number(after) || 0);
+            let payload = await this.agentRequest(
+                `sessions/${encodeURIComponent(sessionId)}?after=${cursor}&limit=${CONFIG.AGENT_TIMELINE_PAGE_SIZE}`,
+                {},
+                projectId,
+            );
+            if (this.agentProjectId() !== projectId || generation !== this._agentProjectGeneration || this.agentSession?.id && this.agentSession.id !== sessionId) return null;
+            let merged = this.agentMergeTimeline(payload);
+            let pages = 1;
+            while (
+                payload?.has_more
+                && pages < CONFIG.AGENT_MAX_TIMELINE_PAGES
+                && Number(payload?.next_cursor || 0) > cursor
+            ) {
+                cursor = Number(payload.next_cursor);
+                payload = await this.agentRequest(
+                    `sessions/${encodeURIComponent(sessionId)}?after=${cursor}&limit=${CONFIG.AGENT_TIMELINE_PAGE_SIZE}`,
+                    {},
+                    projectId,
+                );
+                if (this.agentProjectId() !== projectId || generation !== this._agentProjectGeneration || this.agentSession?.id && this.agentSession.id !== sessionId) return null;
+                merged = this.agentMergeTimeline(payload);
+                pages += 1;
+            }
+            return merged;
+        },
+
+        async ensureAgentSession({ fresh = false } = {}) {
+            if (this.agentSessionBusy && this._agentSessionPromise) return this._agentSessionPromise;
+            const projectId = this.agentProjectId();
+            if (this.agentSession?.project_id && this.agentSession.project_id !== projectId) {
+                this.resetAgentSessionForProject(projectId);
+            }
+            const generation = this._agentProjectGeneration;
+            const isCurrent = () => this._agentProjectGeneration === generation && this.agentProjectId() === projectId;
+            this.agentSessionBusy = true;
+            const controller = new AbortController();
+            this._agentSessionAbort = controller;
+            const task = (async () => {
+                if (fresh) {
+                    if (!isCurrent()) return null;
+                    this.stopAgentStream();
+                    localStorage.removeItem(this.agentSessionStorageKey(projectId));
+                    this.agentSession = null;
+                    this.agentSessionChoice = '';
+                    this._agentOptimisticTurns = [];
+                    this.agentExpandedActivities = {};
+                    this.agentCollapsedTurns = {};
+                    this.agentMessagesPinnedToLatest = true;
+                    this.agentOperations = {};
+                    this.agentTimeline = { session: null, turns: [], events: [], last_sequence: 0 };
+                }
+                if (!isCurrent()) return null;
+                const storedId = localStorage.getItem(this.agentSessionStorageKey(projectId));
+                if (!fresh && storedId && !this.agentSession) {
+                    try {
+                        const payload = await this.agentRequest(`sessions/${encodeURIComponent(storedId)}`, { signal: controller.signal }, projectId);
+                        if (!isCurrent()) return null;
+                        if (payload?.session?.id === storedId && payload?.session?.project_id === projectId) {
+                            this.agentSession = payload.session;
+                            this.agentTimeline = { session: payload.session, turns: [], events: [], last_sequence: 0 };
+                            this.agentMergeTimeline({ session: payload.session, turns: [], events: [], last_sequence: 0 });
+                            await this.loadAgentTimeline(0, { sessionId: storedId, projectId, generation });
+                        }
+                    } catch (_) {
+                        if (!isCurrent()) return null;
+                        localStorage.removeItem(this.agentSessionStorageKey(projectId));
+                    }
+                }
+                if (!isCurrent()) return null;
+                if (!fresh && !this.agentSession) {
+                    const sessions = await this.loadAgentSessions({ projectId, generation });
+                    if (!isCurrent()) return null;
+                    const existing = sessions[0] || null;
+                    if (existing?.id) {
+                        localStorage.setItem(this.agentSessionStorageKey(projectId), existing.id);
+                        const payload = await this.agentRequest(`sessions/${encodeURIComponent(existing.id)}`, { signal: controller.signal }, projectId);
+                        if (!isCurrent()) return null;
+                        if (payload?.session?.project_id === projectId) {
+                            this.agentSession = payload.session;
+                            this.agentTimeline = { session: payload.session, turns: [], events: [], last_sequence: 0 };
+                            this.agentMergeTimeline({ session: payload.session, turns: [], events: [], last_sequence: 0 });
+                            await this.loadAgentTimeline(0, { sessionId: existing.id, projectId, generation });
+                        }
+                    }
+                }
+                if (!isCurrent()) return null;
+                if (!this.agentSession) {
+                    const created = await this.agentRequest('sessions', {
+                        method: 'POST',
+                        signal: controller.signal,
+                        body: {
+                            chapter_id: this.agentCurrentChapterId(),
+                            context: this.agentContextPayload(),
+                            title: this.currentNoteName || this.storyCurrentChapter()?.title || '',
+                            authorization_mode: this.agentAuthorizationMode || 'ask',
+                        },
+                    }, projectId);
+                    if (!isCurrent() || created?.project_id !== projectId) return null;
+                    this.agentSession = created;
+                    localStorage.setItem(this.agentSessionStorageKey(projectId), created.id);
+                    this.agentMergeTimeline({ session: created, turns: [], events: [], last_sequence: 0 });
+                }
+                if (!isCurrent()) return null;
+                if (!this.agentSessions.length) await this.loadAgentSessions({ projectId, generation });
+                if (!isCurrent()) return null;
+                return this.agentSession;
+            })();
+            this._agentSessionPromise = task;
             try {
-                const result = await this.storyRequest(`setting-candidates/${encodeURIComponent(candidate.id)}/apply`, {
+                return await task;
+            } finally {
+                if (this._agentSessionPromise === task) {
+                    this._agentSessionPromise = null;
+                    this.agentSessionBusy = false;
+                    this._agentSessionAbort = null;
+                }
+            }
+        },
+
+        agentAuthorizationModeHint() {
+            const hints = {
+                ask: this.storyLabel('agent_authorization_ask_hint'),
+                auto: this.storyLabel('agent_authorization_auto_hint'),
+                full: this.storyLabel('agent_authorization_full_hint'),
+            };
+            return hints[this.agentAuthorizationMode] || hints.ask;
+        },
+
+        async changeAgentAuthorizationMode(mode) {
+            const next = ['ask', 'auto', 'full'].includes(String(mode || '')) ? String(mode) : 'ask';
+            if (!this.agentSession?.id) return;
+            // x-model updates agentAuthorizationMode before Alpine dispatches
+            // this handler. Compare with the persisted session value instead
+            // of the already-updated local value, otherwise every real change
+            // returns early and the PATCH is never sent.
+            const persisted = ['ask', 'auto', 'full'].includes(String(this.agentSession.authorization_mode || ''))
+                ? this.agentSession.authorization_mode
+                : 'ask';
+            const previous = persisted;
+            if (next === previous) {
+                this.agentAuthorizationMode = previous;
+                return;
+            }
+            this.agentAuthorizationMode = next;
+            try {
+                const updated = await this.agentRequest(
+                    `sessions/${encodeURIComponent(this.agentSession.id)}/authorization`,
+                    { method: 'PATCH', body: { authorization_mode: next } },
+                );
+                this.agentSession = { ...this.agentSession, ...updated, authorization_mode: next };
+                this.agentTimeline = { ...this.agentTimeline, session: this.agentSession };
+                this.agentSessions = (this.agentSessions || []).map(item => item.id === this.agentSession.id
+                    ? { ...item, authorization_mode: next }
+                    : item);
+            } catch (error) {
+                this.agentAuthorizationMode = previous;
+                this.agentError = error.message || this.storyLabel('agent_authorization_change_failed');
+            }
+        },
+
+        async openAgentPanel() {
+            this.agentOpen = true;
+            this.agentClock = Date.now();
+            this.agentError = '';
+            try {
+                // The Agent is reachable while the shell is still booting, but
+                // its project-scoped session must not resolve against the
+                // temporary compatibility project before the catalog and
+                // workspace boundary are ready. Waiting on the existing app
+                // readiness promise prevents an initial session timeline from
+                // being discarded by the late project initialization pass.
+                await this.waitForAppReady();
+                await this.ensureAgentSession();
+                // The panel is reachable from every workspace, including a
+                // fresh page that has not opened Settings yet. Load the
+                // redacted provider snapshot so its status line is truthful.
+                try {
+                    await this.loadStoryModelSettings();
+                } catch (_) {
+                    // A settings read must not make an otherwise recoverable
+                    // Agent session unavailable; keep the safe offline label.
+                }
+                await this.loadAgentMemory({ generation: this._agentProjectGeneration });
+                const active = this.agentActiveTurn();
+                if (active && !String(active.id || '').startsWith('local_')) {
+                    this.consumeAgentStream(active.id, this.agentTimeline.last_sequence);
+                }
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_failed');
+            }
+            this.$nextTick?.(() => document.getElementById('agent-input')?.focus());
+        },
+
+        closeAgentPanel() {
+            this.agentOpen = false;
+            this.stopAgentStream();
+            this.$nextTick?.(() => document.getElementById('agent-toggle')?.focus());
+        },
+
+        async newAgentSession() {
+            if (this.agentBusy || this.agentHasActiveTurn()) return;
+            try {
+                this.stopAgentStream();
+                await this.ensureAgentSession({ fresh: true });
+                this.agentDraft = '';
+                this.agentError = '';
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_load_failed');
+            }
+        },
+
+        async switchAgentSession(sessionId) {
+            const targetId = String(sessionId || '').trim();
+            if (!targetId || targetId === this.agentSession?.id || this.agentBusy || this.agentHasActiveTurn() || this.agentSessionSwitchBusy) return;
+            const projectId = this.agentProjectId();
+            const generation = this._agentProjectGeneration;
+            this.agentSessionSwitchBusy = true;
+            this.agentSessionBusy = true;
+            this.stopAgentStream();
+            try {
+                const payload = await this.agentRequest(`sessions/${encodeURIComponent(targetId)}`, {}, projectId);
+                if (generation !== this._agentProjectGeneration || projectId !== this.agentProjectId()) return;
+                if (payload?.session?.id !== targetId || payload?.session?.project_id !== projectId) throw new Error(this.storyLabel('agent_load_failed'));
+                this.agentSession = payload.session;
+                localStorage.setItem(this.agentSessionStorageKey(projectId), targetId);
+                this._agentOptimisticTurns = [];
+                this.agentExpandedActivities = {};
+                this.agentCollapsedTurns = {};
+                this.agentMessagesPinnedToLatest = true;
+                this.agentOperations = {};
+                this.agentTimeline = { session: null, turns: [], events: [], last_sequence: 0 };
+                this.agentMergeTimeline({ session: payload.session, turns: [], events: [], last_sequence: 0 });
+                await this.loadAgentTimeline(0, { sessionId: targetId, projectId, generation });
+                this.agentError = '';
+                const active = this.agentActiveTurn();
+                if (active && !String(active.id || '').startsWith('local_')) {
+                    this.consumeAgentStream(active.id, this.agentTimeline.last_sequence);
+                }
+            } catch (error) {
+                if (generation !== this._agentProjectGeneration || projectId !== this.agentProjectId()) return;
+                this.agentSessionChoice = this.agentSession?.id || '';
+                this.agentError = error.message || this.storyLabel('agent_load_failed');
+            } finally {
+                if (generation === this._agentProjectGeneration) {
+                    this.agentSessionBusy = false;
+                    this.agentSessionSwitchBusy = false;
+                }
+            }
+        },
+
+        agentTurnsForRender() {
+            return Array.isArray(this.agentTimeline?.turns) ? this.agentTimeline.turns : [];
+        },
+
+        agentActiveTurn() {
+            return [...this.agentTurnsForRender()].reverse().find(turn => (
+                ['submitting', 'queued', 'running', 'waiting_user'].includes(turn.status)
+            )) || null;
+        },
+
+        agentHasActiveTurn() {
+            return Boolean(this.agentActiveTurn());
+        },
+
+        agentWorkspaceState() {
+            const active = this.agentActiveTurn();
+            if (active) {
+                const pendingKind = String(active.pending_interaction?.kind || '').toLowerCase();
+                if (active.status === 'waiting_user' && pendingKind === 'approval') {
+                    return { status: 'waiting_approval', turn: active };
+                }
+                if (active.status === 'waiting_user') {
+                    return { status: 'waiting_answer', turn: active };
+                }
+                return { status: 'running', turn: active };
+            }
+            const terminal = [...this.agentTurnsForRender()].reverse().find(turn => (
+                ['succeeded', 'failed', 'canceled', 'expired', 'outcome_unknown'].includes(turn.status)
+            ));
+            if (terminal) return { status: terminal.status, turn: terminal };
+            return { status: 'idle', turn: null };
+        },
+
+        storyAgentWorkspaceLabel(state = this.agentWorkspaceState()) {
+            const key = {
+                running: 'task_dock_agent_running',
+                waiting_approval: 'task_dock_agent_waiting_approval',
+                waiting_answer: 'task_dock_agent_waiting_answer',
+                succeeded: 'task_dock_agent_succeeded',
+                failed: 'task_dock_agent_failed',
+                canceled: 'task_dock_agent_canceled',
+                expired: 'task_dock_agent_expired',
+                outcome_unknown: 'task_dock_agent_outcome_unknown',
+            }[String(state?.status || '')];
+            return key ? this.storyLabel(key) : '';
+        },
+
+        agentPanelStatusLabel(state = this.agentWorkspaceState()) {
+            return this.storyAgentWorkspaceLabel(state) || this.storyLabel('agent_status_ready');
+        },
+
+        storyEditorWorkspaceStatus() {
+            const state = this.agentWorkspaceState();
+            const agentLabel = this.storyAgentWorkspaceLabel(state);
+            if (agentLabel) return agentLabel;
+            const chapter = this.storyCurrentChapter();
+            return chapter?.status ? this.t('story.chapter_status_' + chapter.status) : '';
+        },
+
+        storyEditorWorkspaceHint() {
+            const state = this.agentWorkspaceState();
+            const agentLabel = this.storyAgentWorkspaceLabel(state);
+            if (agentLabel) return agentLabel;
+            return this.t('story.story_direction_empty');
+        },
+
+        agentPendingTurn() {
+            return this.agentTurnsForRender().find(turn => turn.status === 'waiting_user' && turn.pending_interaction) || null;
+        },
+
+        agentTurnEvents(turnId) {
+            return (this.agentTimeline?.events || []).filter(event => event.turn_id === turnId);
+        },
+
+        agentTurnActivities(turn) {
+            return this.agentTurnEvents(turn?.id).filter(event => ![
+                'assistant_message_delta',
+                'assistant_message_completed',
+            ].includes(event.type));
+        },
+
+        agentInteractionItems(turn) {
+            const items = turn?.pending_interaction?.items;
+            if (!Array.isArray(items)) return [];
+            return items.filter(item => item && (item.interaction_id || item.tool_call_id));
+        },
+
+        agentInteractionKey(item) {
+            return String(item?.interaction_id || item?.tool_call_id || '');
+        },
+
+        agentInteractionKind(turn, item) {
+            return String(item?.kind || turn?.pending_interaction?.kind || 'question');
+        },
+
+        agentInteractionIsStoryDirection(turn, item) {
+            const metadata = item?.metadata && typeof item.metadata === 'object' ? item.metadata : {};
+            return metadata.kind === 'story_direction'
+                || ['ask_story_direction', 'draw_cards'].includes(item?.tool_name);
+        },
+
+        agentInteractionRole(turn) {
+            const kinds = new Set(this.agentInteractionItems(turn).map(item => this.agentInteractionKind(turn, item)));
+            if (kinds.size === 1 && kinds.has('approval')) return 'approval';
+            if (kinds.size === 1 && kinds.has('question')) return 'question';
+            return 'interaction';
+        },
+
+        agentInteractionCopy(turn) {
+            const role = this.agentInteractionRole(turn);
+            if (role === 'approval') {
+                const item = this.agentInteractionItems(turn)[0];
+                return this.agentApprovalPreview(item).canonical
+                    ? this.storyLabel('agent_canon_write_copy')
+                    : this.storyLabel('agent_approval_copy');
+            }
+            if (role === 'question') {
+                const item = this.agentInteractionItems(turn)[0];
+                return this.agentInteractionIsStoryDirection(turn, item)
+                    ? this.storyLabel('agent_story_direction_copy')
+                    : this.storyLabel('agent_question_copy');
+            }
+            return '请逐项处理下面的作者确认。';
+        },
+
+        agentQuestionArgs(item) {
+            const args = item?.args;
+            const metadata = item?.metadata;
+            const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+            const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+            return {
+                ...safeMetadata,
+                ...safeArgs,
+                question: safeArgs.question || safeMetadata.question || '',
+                options: Array.isArray(safeArgs.options) ? safeArgs.options : (safeMetadata.options || []),
+            };
+        },
+
+        agentQuestionFor(item) {
+            const args = this.agentQuestionArgs(item);
+            const question = String(args.question || '').trim();
+            return question || this.storyLabel('agent_question_fallback');
+        },
+
+        agentQuestionOptions(item) {
+            const args = this.agentQuestionArgs(item);
+            const values = Array.isArray(args.options) ? args.options : [];
+            return values.map((option, index) => {
+                if (option && typeof option === 'object') {
+                    const label = String(option.label ?? option.title ?? option.value ?? '').trim();
+                    const value = String(option.value ?? label).trim();
+                    return label && value ? { key: `${index}-${value}`, label, value } : null;
+                }
+                const value = String(option ?? '').trim();
+                return value ? { key: `${index}-${value}`, label: value, value } : null;
+            }).filter(Boolean).slice(0, 8);
+        },
+
+        async submitAgentQuestionOption(turn, item, option) {
+            const value = String(option?.value || option?.label || '').trim();
+            if (!value) return;
+            const key = this.agentInteractionKey(item);
+            this.agentPendingAnswers = { ...(this.agentPendingAnswers || {}), [key]: value };
+            await this.resolveAgentInteraction(turn, null, item);
+        },
+
+        agentPendingAnswerFor(item) {
+            return String(this.agentPendingAnswers?.[this.agentInteractionKey(item)] || '');
+        },
+
+        agentInteractionStatus(item) {
+            const key = this.agentInteractionKey(item);
+            return this.agentInteractionOutcomes?.[key] || String(item?.status || '');
+        },
+
+        agentTurnOperations(turn) {
+            return Array.isArray(this.agentOperations?.[turn?.id]) ? this.agentOperations[turn.id] : [];
+        },
+
+        async loadAgentOperations(turn, force = false) {
+            if (!turn?.id || !this.agentSession?.id || (this.agentOperations?.[turn.id] && !force)) {
+                return this.agentTurnOperations(turn);
+            }
+            try {
+                const payload = await this.agentRequest(
+                    `sessions/${encodeURIComponent(this.agentSession.id)}/turns/${encodeURIComponent(turn.id)}/operations`,
+                    {},
+                );
+                this.agentOperations = {
+                    ...(this.agentOperations || {}),
+                    [turn.id]: Array.isArray(payload?.operations) ? payload.operations : [],
+                };
+            } catch (_) {
+                this.agentOperations = { ...(this.agentOperations || {}), [turn.id]: [] };
+            }
+            return this.agentTurnOperations(turn);
+        },
+
+        async reconcileAgentOperation(turn, operation, decision) {
+            if (!turn?.id || !operation?.operation_id || !this.agentSession?.id) return;
+            try {
+                this.agentBusy = true;
+                await this.agentRequest(
+                    `sessions/${encodeURIComponent(this.agentSession.id)}/turns/${encodeURIComponent(turn.id)}/operations/${encodeURIComponent(operation.operation_id)}/reconcile`,
+                    { method: 'POST', body: { decision } },
+                );
+                await this.loadAgentOperations(turn, true);
+                await this.loadAgentTimeline(this.agentTimeline.last_sequence);
+            } catch (error) {
+                this.agentError = error.message || this.storyLabel('agent_reconcile_failed');
+            } finally {
+                this.agentBusy = false;
+            }
+        },
+
+        agentActivityExpanded(turnId) {
+            return Boolean(this.agentExpandedActivities[turnId]);
+        },
+
+        agentToggleActivity(turnId) {
+            this.agentExpandedActivities = {
+                ...this.agentExpandedActivities,
+                [turnId]: !this.agentActivityExpanded(turnId),
+            };
+        },
+
+        agentTurnIsTerminal(turn) {
+            return ['succeeded', 'failed', 'canceled', 'expired', 'outcome_unknown'].includes(String(turn?.status || ''));
+        },
+
+        agentTurnNeedsAnswerNotice(turn) {
+            return String(turn?.status || '') === 'succeeded'
+                && !String(turn?.assistant_text || '').trim()
+                && !String(turn?.error_message || '').trim()
+                && !turn?.pending_interaction;
+        },
+
+        agentTurnCanCollapse(turn) {
+            return Boolean(
+                turn?.id
+                && this.agentTurnIsTerminal(turn)
+                && (
+                    String(turn.assistant_text || '').trim()
+                    || String(turn.error_message || '').trim()
+                    || this.agentTurnActivities(turn).length
+                    || turn.pending_interaction
+                ),
+            );
+        },
+
+        agentTurnIsCollapsed(turn) {
+            if (!this.agentTurnCanCollapse(turn)) return false;
+            if (Object.prototype.hasOwnProperty.call(this.agentCollapsedTurns, turn.id)) {
+                return Boolean(this.agentCollapsedTurns[turn.id]);
+            }
+            const turns = this.agentTurnsForRender();
+            return turn.id !== turns.at(-1)?.id;
+        },
+
+        agentToggleTurn(turn) {
+            if (!this.agentTurnCanCollapse(turn)) return;
+            this.agentCollapsedTurns = {
+                ...this.agentCollapsedTurns,
+                [turn.id]: !this.agentTurnIsCollapsed(turn),
+            };
+        },
+
+        agentCollapseCompletedTurns() {
+            const turns = this.agentTurnsForRender();
+            const collapsible = turns.filter(turn => this.agentTurnCanCollapse(turn));
+            const latestCompletedId = [...collapsible].at(-1)?.id;
+            this.agentCollapsedTurns = {
+                ...this.agentCollapsedTurns,
+                ...Object.fromEntries(collapsible.map(turn => [turn.id, turn.id !== latestCompletedId])),
+            };
+        },
+
+        agentStatusLabel(status) {
+            const labels = {
+                submitting: this.storyLabel('agent_status_submitting'),
+                queued: this.storyLabel('agent_status_queued'),
+                running: this.storyLabel('agent_status_running'),
+                waiting_user: this.storyLabel('agent_status_waiting'),
+                succeeded: this.storyLabel('agent_status_succeeded'),
+                failed: this.storyLabel('agent_status_failed'),
+                canceled: this.storyLabel('agent_status_canceled'),
+                expired: this.storyLabel('agent_status_expired'),
+                outcome_unknown: this.storyLabel('agent_status_unknown'),
+            };
+            return labels[status] || status || '';
+        },
+
+        agentElapsedDuration(turn) {
+            const startedAt = Date.parse(String(turn?.created_at || ''));
+            if (!Number.isFinite(startedAt)) return '';
+            const elapsedSeconds = Math.max(0, Math.floor((this.agentClock - startedAt) / 1000));
+            const minutes = Math.floor(elapsedSeconds / 60);
+            const seconds = elapsedSeconds % 60;
+            if (String(this.currentLocale || '').toLowerCase().startsWith('zh')) {
+                return minutes ? `${minutes}分${seconds}秒` : `${seconds}秒`;
+            }
+            return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+        },
+
+        agentTurnStatusLabel(turn) {
+            const base = this.agentStatusLabel(turn?.status);
+            if (!['submitting', 'queued', 'running', 'waiting_user'].includes(turn?.status)) return base;
+            const duration = this.agentElapsedDuration(turn);
+            return duration ? `${base} · ${this.storyLabel('agent_status_elapsed', { duration })}` : base;
+        },
+
+        agentModelLabel() {
+            const model = this.storyModelSettings?.model || this.storyModelDraft?.model || '';
+            const provider = this.storyModelSettings?.provider || this.storyModelDraft?.provider || '';
+            return [provider, model].filter(Boolean).join(' · ') || this.storyLabel('agent_model_unconfigured');
+        },
+
+        agentEventLabel(event) {
+            if (!event) return '';
+            const labels = {
+                run_queued: this.storyLabel('agent_event_queued'),
+                run_started: this.storyLabel('agent_event_started'),
+                model_started: this.storyLabel('agent_event_model'),
+                execution_plan: this.storyLabel('agent_event_plan'),
+                tool_requested: this.storyLabel('agent_event_tool_requested'),
+                tool_finished: this.storyLabel('agent_event_tool_finished'),
+                tool_failed: this.storyLabel('agent_event_tool_failed'),
+                approval_required: this.storyLabel('agent_event_approval'),
+                user_question_required: this.storyLabel('agent_event_question'),
+                approval_resolved: this.storyLabel('agent_event_approval_resolved'),
+                user_question_answered: this.storyLabel('agent_event_question_answered'),
+                run_waiting: this.storyLabel('agent_event_waiting'),
+                run_finished: this.storyLabel('agent_event_finished'),
+                run_failed: this.storyLabel('agent_event_failed'),
+                run_canceled: this.storyLabel('agent_event_canceled'),
+                run_retry: this.storyLabel('agent_event_retry'),
+                run_unknown: this.storyLabel('agent_event_unknown'),
+                run_usage: this.storyLabel('agent_event_usage'),
+            };
+            if (event.type === 'tool_requested' || event.type === 'tool_finished' || event.type === 'tool_failed') {
+                const label = event.type === 'tool_finished' && event.status === 'failed'
+                    ? labels.tool_failed
+                    : labels[event.type];
+                return `${label} · ${event.payload?.tool_name || this.storyLabel('agent_tool')}`;
+            }
+            return labels[event.type] || event.type;
+        },
+
+        agentEventDetail(event) {
+            if (!event) return '';
+            const payload = event.payload || {};
+            if (event.type === 'tool_requested') return this.agentFormatValue(payload.args);
+            if (event.type === 'tool_finished' || event.type === 'tool_failed') {
+                return this.agentFormatValue(payload.error ?? payload.result);
+            }
+            if (event.type === 'run_usage') {
+                return [
+                    payload.requests ? `${payload.requests} req` : '',
+                    payload.tool_calls ? `${payload.tool_calls} tools` : '',
+                    payload.total_tokens ? `${payload.total_tokens} tokens` : '',
+                    payload.duration_ms ? `${payload.duration_ms} ms` : '',
+                ].filter(Boolean).join(' · ');
+            }
+            if (event.type === 'execution_plan') {
+                return (payload.steps || []).join(' → ') || payload.reason || '';
+            }
+            if (event.type === 'run_failed' || event.type === 'run_unknown') return payload.message || payload.code || '';
+            return '';
+        },
+
+        agentFormatValue(value) {
+            if (value === null || value === undefined || value === '') return '';
+            try {
+                const serialized = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+                return String(serialized).slice(0, 1600);
+            } catch (_) {
+                return String(value).slice(0, 1600);
+            }
+        },
+
+        agentInteractionLabel(turn) {
+            const pending = turn?.pending_interaction;
+            if (!pending) return '';
+            const firstItem = this.agentInteractionItems(turn)[0];
+            return this.agentInteractionRole(turn) === 'approval'
+                ? (this.agentApprovalPreview(firstItem).canonical
+                    ? this.storyLabel('agent_canon_write_title')
+                    : this.storyLabel('agent_approval_title'))
+                : this.agentInteractionRole(turn) === 'question'
+                    ? this.agentInteractionIsStoryDirection(turn, firstItem)
+                        ? this.storyLabel('agent_story_direction_title')
+                        : this.storyLabel('agent_question_title')
+                    : '需要作者处理';
+        },
+
+        agentApprovalPreview(item) {
+            return item?.preview && typeof item.preview === 'object' ? item.preview : {};
+        },
+
+        agentApprovalPreviewHasChanges(item) {
+            const preview = this.agentApprovalPreview(item);
+            return Boolean(
+                preview.before !== undefined
+                || preview.after !== undefined
+                || (Array.isArray(preview.changed_fields) && preview.changed_fields.length)
+            );
+        },
+
+        agentApprovalChangedFields(item) {
+            const fields = this.agentApprovalPreview(item).changed_fields;
+            return Array.isArray(fields) ? fields.filter(Boolean).map(String).join(' · ') : '';
+        },
+
+        agentRiskLabel(risk) {
+            const labels = {
+                low: this.storyLabel('agent_risk_low'),
+                medium: this.storyLabel('agent_risk_medium'),
+                high: this.storyLabel('agent_risk_high'),
+            };
+            return labels[String(risk || '').toLowerCase()] || this.storyLabel('agent_risk_unknown');
+        },
+
+        agentMessageHtml(text) {
+            const value = String(text || '');
+            if (!value) return '';
+            try {
+                const plainText = this.escapeHtml(value).replace(/\n/g, '<br>');
+                if (!window.DOMPurify?.sanitize) return plainText;
+                const rendered = window.marked?.parse ? window.marked.parse(value) : plainText;
+                return window.DOMPurify.sanitize(rendered);
+            } catch (_) {
+                return this.escapeHtml(value).replace(/\n/g, '<br>');
+            }
+        },
+
+        agentUpdateMessageScrollPosition() {
+            const container = document.getElementById('agent-messages');
+            if (!container) return;
+            this.agentMessagesPinnedToLatest = container.scrollHeight - container.scrollTop - container.clientHeight <= 48;
+        },
+
+        agentScrollToEnd(force = false) {
+            const container = document.getElementById('agent-messages');
+            if (!container || (!force && !this.agentMessagesPinnedToLatest)) return;
+            container.scrollTop = container.scrollHeight;
+            this.agentMessagesPinnedToLatest = true;
+        },
+
+        agentJumpToLatest() {
+            this.agentScrollToEnd(true);
+        },
+
+        agentSendOnKeydown(event) {
+            if (event.isComposing) return;
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                this.sendAgentMessage();
+            }
+        },
+
+        async sendAgentMessage() {
+            const content = String(this.agentDraft || '').trim();
+            if (!content || this.agentPendingTurn() || this.agentHasActiveTurn()) return;
+            const requestProjectId = this.agentProjectId();
+            const requestId = `agent_request_${Date.now()}_${++this._agentRequestSeq}`;
+            const optimistic = {
+                id: `local_${requestId}`,
+                request_id: requestId,
+                prompt: content,
+                status: 'submitting',
+                assistant_text: '',
+                pending_interaction: null,
+                error_code: null,
+                error_message: '',
+                created_at: new Date().toISOString(),
+            };
+            this._agentOptimisticTurns.push(optimistic);
+            this.agentTimeline.turns = [...this.agentTurnsForRender(), optimistic].slice(-CONFIG.AGENT_MAX_TURNS);
+            this.agentDraft = '';
+            this.agentBusy = true;
+            this.agentError = '';
+            this.$nextTick?.(() => this.agentScrollToEnd(true));
+            try {
+                await this.ensureAgentSession();
+                if (this.agentProjectId() !== requestProjectId || !this.agentSession?.id) return;
+                const requestSessionId = this.agentSession.id;
+                const payload = await this.agentRequest(`sessions/${encodeURIComponent(requestSessionId)}/messages`, {
                     method: 'POST',
-                    body: JSON.stringify({ author: 'author', author_message: this.storyLabel('setting_confirm_message') })
-                });
-                this.storyWorkflow.settingCandidates = this.storyWorkflow.settingCandidates.map(item => item.id === candidate.id ? result.candidate : item);
-                await this.loadStoryState();
-                this.toast(this.storyLabel('setting_candidate_applied'), { type: 'success' });
+                    body: {
+                        request_id: requestId,
+                        content,
+                        chapter_id: this.agentCurrentChapterId(),
+                        context: this.agentContextPayload(),
+                    },
+                }, requestProjectId);
+                if (this.agentProjectId() !== requestProjectId || this.agentSession?.id !== requestSessionId) return;
+                const turn = payload?.turn;
+                this._agentOptimisticTurns = this._agentOptimisticTurns.filter(item => item.request_id !== requestId);
+                if (turn) {
+                    this.agentTimeline.turns = this.agentTurnsForRender()
+                        .map(item => item.id === optimistic.id ? turn : item)
+                        .slice(-CONFIG.AGENT_MAX_TURNS);
+                    if (!this.agentTimeline.turns.some(item => item.id === turn.id)) {
+                        this.agentTimeline.turns = [...this.agentTimeline.turns, turn].slice(-CONFIG.AGENT_MAX_TURNS);
+                    }
+                    this.consumeAgentStream(turn.id, this.agentTimeline.last_sequence);
+                }
             } catch (error) {
-                this.storyWorkflow.error = error.message || this.storyLabel('setting_apply_error');
-            } finally {
-                this.storyWorkflow.busy = false;
+                if (this.agentProjectId() !== requestProjectId) return;
+                this._agentOptimisticTurns = this._agentOptimisticTurns.filter(item => item.request_id !== requestId);
+                this.agentTimeline.turns = this.agentTurnsForRender().map(item => item.id === optimistic.id
+                    ? { ...item, status: 'failed', error_code: 'send_failed', error_message: error.message || this.storyLabel('agent_send_failed') }
+                    : item);
+                this.agentBusy = false;
+                this.agentError = error.message || this.storyLabel('agent_send_failed');
             }
         },
 
-        async rejectStorySettingCandidate(candidate) {
-            if (!candidate || candidate.status !== 'staged' || this.storyWorkflow.busy) return;
-            this.storyWorkflow.busy = true;
-            this.storyWorkflow.error = '';
+        agentStreamStatusLabel() {
+            const labels = {
+                idle: '',
+                connecting: this.storyLabel('agent_stream_connecting'),
+                connected: this.storyLabel('agent_stream_connected'),
+                reconnecting: this.storyLabel('agent_stream_reconnecting'),
+            };
+            return labels[this.agentStreamStatus] || '';
+        },
+
+        applyAgentEvent(event, streamContext = null) {
+            if (!event || !event.sequence) return;
+            if (event.type === 'heartbeat') return;
+            if (streamContext && (
+                streamContext.generation !== this._agentStreamGeneration
+                || streamContext.sessionId !== this.agentSession?.id
+                || streamContext.projectId !== this.agentProjectId()
+            )) return;
+            if (Number(event.sequence) <= Number(this.agentTimeline.last_sequence || 0)) return;
+            this.agentTimeline.last_sequence = Number(event.sequence);
+            this.agentTimeline.events = [...(this.agentTimeline.events || []), event]
+                .sort((a, b) => Number(a.sequence) - Number(b.sequence))
+                .slice(-CONFIG.AGENT_MAX_EVENTS);
+            const turnId = event.turn_id;
+            let turn = this.agentTurnsForRender().find(item => item.id === turnId);
+            if (!turn) {
+                turn = {
+                    id: turnId,
+                    request_id: '',
+                    prompt: '',
+                    status: event.status,
+                    assistant_text: '',
+                    pending_interaction: null,
+                    error_code: null,
+                    error_message: '',
+                };
+                this.agentTimeline.turns = [...this.agentTurnsForRender(), turn];
+            }
+            const next = { ...turn, status: event.status || turn.status };
+            if (event.type === 'assistant_message_delta') {
+                next.assistant_text = `${turn.assistant_text || ''}${event.payload?.text_delta || ''}`;
+            } else if (event.type === 'assistant_message_completed') {
+                next.assistant_text = String(event.payload?.text || '');
+            } else if (event.type === 'run_failed') {
+                next.error_code = event.payload?.code || 'agent_failed';
+                next.error_message = event.payload?.message || this.storyLabel('agent_failed');
+                if (!next.assistant_text && event.payload?.partial_text) {
+                    next.assistant_text = String(event.payload.partial_text);
+                }
+                next.pending_interaction = null;
+            } else if (event.type === 'run_canceled') {
+                next.error_code = 'canceled';
+                next.error_message = event.payload?.message || this.storyLabel('agent_status_canceled');
+                next.pending_interaction = null;
+            } else if (event.type === 'run_expired') {
+                next.error_code = 'interaction_expired';
+                next.error_message = event.payload?.message || this.storyLabel('agent_status_expired');
+                next.pending_interaction = null;
+            } else if (event.type === 'run_retry') {
+                next.error_code = null;
+                next.error_message = '';
+                next.assistant_text = '';
+                next.pending_interaction = null;
+            } else if (event.type === 'run_finished') {
+                next.pending_interaction = null;
+            } else if (event.type === 'run_waiting') {
+                next.pending_interaction = next.pending_interaction || { kind: event.payload?.kind || 'approval', items: [] };
+            }
+            this.agentTimeline.turns = this.agentTurnsForRender().map(item => item.id === turnId ? next : item);
+            if (['succeeded', 'failed', 'canceled', 'expired', 'outcome_unknown'].includes(next.status)) this.agentBusy = false;
+            if (next.status === 'waiting_user') this.agentBusy = false;
+            this.$nextTick?.(() => this.agentScrollToEnd());
+            if (event.type === 'run_waiting') {
+                this.loadAgentTimeline(this.agentTimeline.last_sequence, {
+                    generation: this._agentProjectGeneration,
+                    }).catch(() => {});
+            }
+            if (event.type === 'run_finished') {
+                this.loadAgentMemory({ generation: this._agentProjectGeneration }).catch(() => {});
+            }
+        },
+
+        async consumeAgentStream(turnId, after = 0) {
+            const sessionId = this.agentSession?.id;
+            const projectId = this.agentProjectId();
+            if (!sessionId) return;
+            if (
+                this.agentStreamAbort
+                && this.agentStreamSessionId === sessionId
+                && this.agentStreamProjectId === projectId
+                && this._agentStreamPromise
+            ) return this._agentStreamPromise;
+
+            this.stopAgentStream();
+            const generation = this._agentStreamGeneration;
+            const controller = new AbortController();
+            this.agentStreamAbort = controller;
+            this.agentStreamSessionId = sessionId;
+            this.agentStreamProjectId = projectId;
+            this.agentStreamTurnId = turnId || '';
+            let cursor = Math.max(0, Number(after) || 0);
+
+            const wait = (delay) => new Promise(resolve => window.setTimeout(resolve, delay));
+            const consume = async () => {
+                let failures = 0;
+                try {
+                    while (
+                        this._agentStreamGeneration === generation
+                        && !controller.signal.aborted
+                        && this.agentSession?.id === sessionId
+                        && this.agentProjectId() === projectId
+                    ) {
+                        try {
+                            this.agentStreamStatus = failures ? 'reconnecting' : 'connecting';
+                            const streamUrl = `/api/agent/sessions/${encodeURIComponent(sessionId)}/events/stream?project_id=${encodeURIComponent(projectId)}&after=${cursor}`;
+                            const response = await fetch(streamUrl, {
+                                headers: { Accept: 'text/event-stream' },
+                                signal: controller.signal,
+                            });
+                            if (!response.ok) throw new Error(`Agent stream failed (${response.status})`);
+                            if (!response.body) throw new Error('Agent stream is unavailable');
+                            const reader = response.body.getReader();
+                            const decoder = new TextDecoder();
+                            let buffer = '';
+                            let eventName = '';
+                            let eventData = [];
+                            let gapFrom = null;
+                            const deferredEvents = [];
+                            const flush = () => {
+                                if (!eventData.length) {
+                                    eventName = '';
+                                    return;
+                                }
+                                try {
+                                    const payload = JSON.parse(eventData.join('\n'));
+                                    const event = { ...payload, type: payload.type || eventName };
+                                    const sequence = Number(event.sequence) || 0;
+                                    if (sequence > cursor + 1) {
+                                        gapFrom = gapFrom ?? cursor;
+                                        if (event.type !== 'heartbeat') deferredEvents.push(event);
+                                        eventName = '';
+                                        eventData = [];
+                                        return;
+                                    }
+                                    cursor = Math.max(cursor, sequence);
+                                    if (event.type === 'heartbeat') {
+                                        this.agentStreamStatus = 'connected';
+                                    } else {
+                                        this.applyAgentEvent(event, { generation, sessionId, projectId });
+                                        this.agentStreamStatus = 'connected';
+                                    }
+                                } catch (_) {
+                                    // Durable replay remains authoritative for a
+                                    // malformed frame; the next reconnect uses
+                                    // the last valid cursor.
+                                }
+                                eventName = '';
+                                eventData = [];
+                            };
+                            while (true) {
+                                const { value, done } = await reader.read();
+                                buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+                                const lines = buffer.split(/\r?\n/);
+                                buffer = lines.pop() || '';
+                                for (const line of lines) {
+                                    if (!line) flush();
+                                    else if (line.startsWith('event:')) eventName = line.slice(6).trim();
+                                    else if (line.startsWith('data:')) eventData.push(line.slice(5).trimStart());
+                                }
+                                if (done) {
+                                    if (buffer) {
+                                        if (buffer.startsWith('data:')) eventData.push(buffer.slice(5).trimStart());
+                                        else if (buffer.startsWith('event:')) eventName = buffer.slice(6).trim();
+                                    }
+                                    flush();
+                                    break;
+                                }
+                            }
+                            if (this._agentStreamGeneration !== generation) return;
+                            if (gapFrom !== null) {
+                                await this.loadAgentTimeline(gapFrom, {
+                                    sessionId,
+                                    projectId,
+                                    generation,
+                                });
+                                for (const event of deferredEvents) {
+                                    this.applyAgentEvent(event, { generation, sessionId, projectId });
+                                }
+                                cursor = Math.max(cursor, Number(this.agentTimeline.last_sequence || 0));
+                            }
+                            await this.loadAgentTimeline(cursor, {
+                                sessionId,
+                                projectId,
+                                generation,
+                            });
+                            // A completed SSE response can end exactly at an
+                            // author interaction boundary. Keep the durable
+                            // waiting state visible and let the approval /
+                            // answer action start the next stream; do not
+                            // reconnect into a later terminal fixture while
+                            // the author has not responded yet.
+                            if (this.agentActiveTurn()?.status === 'waiting_user') {
+                                this.agentStreamStatus = 'idle';
+                                return;
+                            }
+                            failures = 0;
+                            this.agentStreamRetryCount = 0;
+                            if (!this.agentActiveTurn()) {
+                                this.agentStreamStatus = 'idle';
+                                return;
+                            }
+                            throw new Error(this.storyLabel('agent_stream_failed'));
+                        } catch (error) {
+                            if (error?.name === 'AbortError' || this._agentStreamGeneration !== generation) return;
+                            if (!this.agentActiveTurn()) {
+                                this.agentStreamStatus = 'idle';
+                                return;
+                            }
+                            failures += 1;
+                            this.agentStreamRetryCount = failures;
+                            this.agentStreamStatus = 'reconnecting';
+                            this.agentError = '';
+                            await wait(Math.min(4000, 150 * (2 ** Math.min(failures - 1, 5))));
+                        }
+                    }
+                } finally {
+                    if (this.agentStreamAbort === controller) {
+                        this.agentStreamAbort = null;
+                        this.agentStreamTurnId = '';
+                        this.agentStreamSessionId = '';
+                        this.agentStreamProjectId = '';
+                        this._agentStreamPromise = null;
+                        if (this.agentStreamStatus !== 'reconnecting') this.agentStreamStatus = 'idle';
+                    }
+                }
+            };
+            this._agentStreamPromise = consume();
+            return this._agentStreamPromise;
+        },
+
+        async cancelAgentTurn() {
+            const turn = this.agentActiveTurn();
+            if (!turn || !this.agentSession?.id) return;
             try {
-                const result = await this.storyRequest(`setting-candidates/${encodeURIComponent(candidate.id)}/reject`, {
-                    method: 'POST', body: JSON.stringify({})
-                });
-                this.storyWorkflow.settingCandidates = this.storyWorkflow.settingCandidates.map(item => item.id === candidate.id ? result : item);
+                await this.agentRequest(`sessions/${encodeURIComponent(this.agentSession.id)}/turns/${encodeURIComponent(turn.id)}/cancel`, { method: 'POST' });
+                await this.loadAgentTimeline(this.agentTimeline.last_sequence);
             } catch (error) {
-                this.storyWorkflow.error = error.message || this.storyLabel('setting_apply_error');
-            } finally {
-                this.storyWorkflow.busy = false;
+                this.agentError = error.message || this.storyLabel('agent_cancel_failed');
             }
         },
 
+        async retryAgentTurn(turn) {
+            if (!turn || !this.agentSession?.id || !['failed', 'canceled', 'expired', 'outcome_unknown'].includes(turn.status)) return;
+            try {
+                this.agentBusy = true;
+                this.agentError = '';
+                const retried = await this.agentRequest(`sessions/${encodeURIComponent(this.agentSession.id)}/turns/${encodeURIComponent(turn.id)}/retry`, {
+                    method: 'POST',
+                });
+                await this.loadAgentTimeline(this.agentTimeline.last_sequence);
+                if (retried?.id) {
+                    await this.consumeAgentStream(retried.id, this.agentTimeline.last_sequence);
+                }
+            } catch (error) {
+                this.agentBusy = false;
+                this.agentError = error.message || this.storyLabel('agent_retry_failed');
+            }
+        },
+
+        restoreAgentDraft(turn) {
+            if (!turn?.prompt) return;
+            this.agentDraft = turn.prompt;
+            this.$nextTick?.(() => document.getElementById('agent-input')?.focus());
+        },
+
+        async resolveAgentInteraction(turn, approved = null, item = null) {
+            if (!turn || !this.agentSession?.id || !turn.pending_interaction) return;
+            const selected = item || this.agentInteractionItems(turn)[0];
+            if (!selected) return;
+            const key = this.agentInteractionKey(selected);
+            const kind = this.agentInteractionKind(turn, selected);
+            const answer = this.agentPendingAnswerFor(selected).trim();
+            if (kind === 'question' && !answer) return;
+            try {
+                this.agentBusy = true;
+                const body = {
+                    interaction_id: selected.interaction_id || undefined,
+                    tool_call_id: selected.tool_call_id || undefined,
+                    version: Number(selected.version || turn.pending_interaction.version || 1),
+                    ...(kind === 'approval' ? { approved: Boolean(approved) } : { answer }),
+                };
+                await this.agentRequest(`sessions/${encodeURIComponent(this.agentSession.id)}/turns/${encodeURIComponent(turn.id)}/interaction`, {
+                    method: 'POST',
+                    body,
+                });
+                this.agentPendingAnswer = '';
+                const answers = { ...(this.agentPendingAnswers || {}) };
+                delete answers[key];
+                this.agentPendingAnswers = answers;
+                const outcomes = { ...(this.agentInteractionOutcomes || {}) };
+                delete outcomes[key];
+                this.agentInteractionOutcomes = outcomes;
+                await this.loadAgentTimeline(this.agentTimeline.last_sequence);
+                await this.consumeAgentStream(turn.id, this.agentTimeline.last_sequence);
+            } catch (error) {
+                this.agentBusy = false;
+                this.agentInteractionOutcomes = {
+                    ...(this.agentInteractionOutcomes || {}),
+                    [key]: error?.status === 410 ? 'expired' : error?.status === 409 ? 'stale' : 'error',
+                };
+                this.agentError = error.message || this.storyLabel('agent_interaction_failed');
+            }
+        },
 
         async openStoryDelivery() {
             if (!this.storyProjectReady()) {
@@ -4113,27 +4642,43 @@ function noteApp() {
             this.storyContextOpen = true;
         },
 
-        async openStoryTools(view = 'ai') {
+        normalizeStoryToolView(view = 'jobs') {
+            // `ai` was the pre-Agent-first model settings tab and `review`
+            // was the retired second canon gate. Keep old callers safe while
+            // making the task queue the canonical tools landing surface;
+            // provider/model settings live in Settings and canon writes live
+            // in the Agent authorization flow.
+            const legacyView = String(view || '').trim().toLowerCase();
+            if (legacyView === 'ai') return 'jobs';
+            if (legacyView === 'review') return 'jobs';
+            return ['rag', 'jobs', 'backup', 'data'].includes(legacyView)
+                ? legacyView
+                : 'jobs';
+        },
+
+        async openStoryTools(view = 'jobs') {
             if (!this.storyProjectReady()) {
                 this.openStoryProjectCreator();
                 return;
             }
-            this.storyToolView = view;
+            const normalizedView = this.normalizeStoryToolView(view);
+            this.storyToolView = normalizedView;
             this.storyWorkspaceView = 'tools';
             this.storyWorkspaceOpen = true;
             this.storyEditorContextOpen = false;
             this.storyContextOpen = true;
-            await this.loadStoryToolView(view);
+            await this.loadStoryToolView(normalizedView);
         },
 
         async loadStoryToolView(view = this.storyToolView) {
             if (!this.storyProjectReady()) return;
+            const normalizedView = this.normalizeStoryToolView(view);
+            this.storyToolView = normalizedView;
+            this.storyError = '';
             try {
-                if (view === 'ai') await this.loadStoryModelSettings();
-                if (view === 'rag') await this.loadStoryRagSettings();
-                if (view === 'jobs') await this.loadStoryJobs();
-                if (view === 'review') await this.loadStoryAudits();
-                if (view === 'data') await this.loadStoryData();
+                if (normalizedView === 'rag') await this.loadStoryRagSettings();
+                if (normalizedView === 'jobs') await this.loadStoryJobs();
+                if (normalizedView === 'data') await this.loadStoryData();
             } catch (error) {
                 this.storyError = error.message || this.storyLabel('error_load_tools');
             }
@@ -4155,7 +4700,35 @@ function noteApp() {
                 api_key: '',
                 clear_api_key: false,
                 timeout_seconds: result?.timeout_seconds || 30,
-                _provider: result?.provider || 'offline'
+                reasoning_effort: result?.reasoning_effort || 'none',
+                context_window_override: result?.context_window_source === 'manual'
+                    ? String(result?.context_window || '')
+                    : '',
+                _provider: result?.provider || 'offline',
+                _model: result?.model || ''
+            };
+            return result;
+        },
+
+        async loadStoryAgenticRagSettings() {
+            const result = await this.globalStoryRequest('agentic-rag-settings');
+            this.storyAgenticRagSettings = result || this.storyAgenticRagSettings;
+            this.storyAgenticRagDraft = {
+                enabled: result?.enabled === true,
+                provider: result?.provider || 'offline',
+                base_url: result?.base_url || '',
+                model: result?.model || '',
+                api_key: '',
+                clear_api_key: false,
+                timeout_seconds: result?.timeout_seconds || 15,
+                context_window: result?.context_window ? String(result.context_window) : '',
+                max_output_tokens: result?.max_output_tokens ? String(result.max_output_tokens) : '',
+                context_window_source: result?.context_window_source || '',
+                context_window_override: result?.context_window_source === 'manual'
+                    ? String(result?.context_window || '')
+                    : '',
+                _provider: result?.provider || 'offline',
+                _model: result?.model || '',
             };
             return result;
         },
@@ -4217,12 +4790,45 @@ function noteApp() {
             try {
                 const results = await Promise.allSettled([
                     this.loadStoryModelSettings(),
+                    this.loadStoryAgenticRagSettings(),
                     this.loadStoryRagSettings(),
                     this.loadStoryEmbeddingSettings(),
                     this.loadStoryRerankerSettings()
                 ]);
                 const failed = results.find(result => result.status === 'rejected');
                 if (failed) throw failed.reason || new Error(this.storyLabel('error_load_tools'));
+                const modelResult = results[0];
+                const provider = String(modelResult?.value?.provider || '').trim().toLowerCase();
+                if (
+                    modelResult?.status === 'fulfilled'
+                    && modelResult.value?.has_api_key
+                    && provider !== 'offline'
+                    && provider !== 'fake'
+                    && !this.storyModelContextWindow()
+                    && !this.storyModelProviderMetadataLoaded(provider)
+                ) {
+                    // A saved credential makes the model catalog lookup
+                    // intentional and lets a reopened settings page recover
+                    // the same provider-reported context limit automatically.
+                    await this.refreshStoryModels();
+                }
+                const agenticResult = results[1];
+                const agenticProvider = String(agenticResult?.value?.provider || '').trim().toLowerCase();
+                if (
+                    agenticResult?.status === 'fulfilled'
+                    && agenticResult.value?.enabled
+                    && agenticResult.value?.has_api_key
+                    && agenticProvider !== 'offline'
+                    && agenticProvider !== 'fake'
+                    && agenticResult.value?.model
+                    && !agenticResult.value?.context_window
+                    && !Object.prototype.hasOwnProperty.call(this.storyAgenticRagMetadata?.[agenticProvider] || {}, agenticResult.value.model)
+                ) {
+                    // Agentic RAG has its own catalog lookup. It is deliberately
+                    // independent from the main Agent's model discovery and
+                    // never changes the primary role settings.
+                    await this.refreshStoryAgenticRagModels();
+                }
                 return true;
             } catch (error) {
                 if (requestSeq === this.settingsGlobalConfigRequestSeq) {
@@ -4360,7 +4966,13 @@ function noteApp() {
                     base_url: draft.base_url.trim(),
                     model: draft.model.trim(),
                     timeout_seconds: Number(draft.timeout_seconds) || 30,
-                    clear_api_key: Boolean(draft.clear_api_key)
+                    reasoning_effort: String(draft.reasoning_effort || 'none').trim().toLowerCase(),
+                    clear_api_key: Boolean(draft.clear_api_key),
+                    context_window_override: draft.context_window_override.trim()
+                        ? Number(draft.context_window_override)
+                        : null,
+                    clear_context_window_override: !draft.context_window_override.trim()
+                        && this.storyModelSettings?.context_window_source === 'manual',
                 };
                 if (draft.api_key.trim()) payload.api_key = draft.api_key.trim();
                 const result = await this.globalStoryRequest('model-settings', {
@@ -4370,6 +4982,10 @@ function noteApp() {
                 this.storyModelSettings = result;
                 this.storyModelDraft.api_key = '';
                 this.storyModelDraft.clear_api_key = false;
+                this.storyModelDraft.reasoning_effort = result?.reasoning_effort || 'none';
+                this.storyModelDraft.context_window_override = result?.context_window_source === 'manual'
+                    ? String(result?.context_window || '')
+                    : '';
                 this.storyError = '';
                 this.settingsGlobalConfigError = '';
                 this.toast(this.storyLabel('model_settings_saved'), { type: 'success' });
@@ -4379,6 +4995,63 @@ function noteApp() {
                 this.toast(this.storyError, { type: 'error' });
             } finally {
                 this.storyModelBusy = false;
+            }
+        },
+
+        async saveStoryAgenticRagSettings() {
+            if (this.storyAgenticRagBusy) return;
+            this.storyAgenticRagBusy = true;
+            try {
+                const draft = this.storyAgenticRagDraft || {};
+                const contextOverride = String(draft.context_window_override || '').trim();
+                const parsedOverride = contextOverride ? Number(contextOverride) : null;
+                const payload = {
+                    enabled: Boolean(draft.enabled),
+                    provider: String(draft.provider || 'offline').trim().toLowerCase(),
+                    base_url: String(draft.base_url || '').trim(),
+                    model: String(draft.model || '').trim(),
+                    timeout_seconds: Number(draft.timeout_seconds) || 15,
+                    clear_api_key: Boolean(draft.clear_api_key),
+                    context_window: contextOverride ? null : (Number(draft.context_window) || null),
+                    max_output_tokens: Number(draft.max_output_tokens) || null,
+                    context_window_source: contextOverride ? 'manual' : (draft.context_window_source || null),
+                    context_window_override: parsedOverride,
+                    clear_context_window_override: !contextOverride
+                        && this.storyAgenticRagSettings?.context_window_source === 'manual',
+                };
+                if (draft.api_key?.trim()) payload.api_key = draft.api_key.trim();
+                const result = await this.globalStoryRequest('agentic-rag-settings', {
+                    method: 'PUT',
+                    body: JSON.stringify(payload),
+                });
+                this.storyAgenticRagSettings = result;
+                this.storyAgenticRagDraft = {
+                    enabled: result?.enabled === true,
+                    provider: result?.provider || payload.provider,
+                    base_url: result?.base_url || '',
+                    model: result?.model || '',
+                    api_key: '',
+                    clear_api_key: false,
+                    timeout_seconds: result?.timeout_seconds || payload.timeout_seconds,
+                    context_window: result?.context_window ? String(result.context_window) : '',
+                    max_output_tokens: result?.max_output_tokens ? String(result.max_output_tokens) : '',
+                    context_window_source: result?.context_window_source || '',
+                    context_window_override: result?.context_window_source === 'manual'
+                        ? String(result?.context_window || '')
+                        : '',
+                    _provider: result?.provider || payload.provider,
+                    _model: result?.model || '',
+                };
+                this.storyAgenticRagModelsStatus = '';
+                this.settingsGlobalConfigError = '';
+                this.storyError = '';
+                this.toast(this.storyLabel('agentic_rag_settings_saved'), { type: 'success' });
+            } catch (error) {
+                this.settingsGlobalConfigError = error.message || this.storyLabel('error_load_tools');
+                this.storyError = this.settingsGlobalConfigError;
+                this.toast(this.storyError, { type: 'error' });
+            } finally {
+                this.storyAgenticRagBusy = false;
             }
         },
 
@@ -5104,13 +5777,13 @@ function noteApp() {
         async openStoryChapter(chapter) {
             if (!chapter?.id || !chapter.note_path) return;
             this.storyCurrentChapterId = chapter.id;
+            this.storyFocusedEntityId = '';
             this.storySemanticFoundReferences = [];
             this.storyEditorContextOpen = false;
             this.storyTaskDockOpen = false;
             this.storyTaskDockMode = 'summary';
             this.closeStoryWorkspace();
             await this.loadNote(chapter.note_path);
-            this.refreshStorySemantics();
         },
 
         async promoteCurrentDraftToChapter() {
@@ -5146,11 +5819,8 @@ function noteApp() {
             const nextId = chapter?.id || '';
             if (nextId === this.storyCurrentChapterId) return chapter;
             this.storyCurrentChapterId = nextId;
+            this.storyFocusedEntityId = '';
             this.storyEditorContextOpen = false;
-            this.storyWorkflow.cardSet = null;
-            this.storyWorkflow.cards = [];
-            this.storyWorkflow.run = null;
-            this.storyWorkflow.candidate = null;
             this.storyWorkflow.error = '';
             this.storyTaskDockOpen = false;
             this.storyTaskDockMode = 'summary';
@@ -5196,15 +5866,158 @@ function noteApp() {
             return this.storySemanticAnalysis?.references || [];
         },
 
+        storySemanticMentions() {
+            return this.storySemanticAnalysis?.mentions || [];
+        },
+
+        storySemanticMentionStats() {
+            return this.storySemanticAnalysis?.mentionStats || {
+                total: 0,
+                confirmed: 0,
+                ambiguous: 0,
+                stale: 0,
+                byType: {},
+                entityCount: 0,
+            };
+        },
+
+        storySemanticHighlightKinds() {
+            return [
+                'character', 'organization', 'faction', 'place', 'world',
+                'item', 'object', 'event', 'thread', 'world_rule', 'term', 'fact'
+            ];
+        },
+
+        storySemanticHighlightActive() {
+            return Boolean(
+                this.storyEntityHighlightEnabled
+                && this.storyCurrentChapter()
+                && this.storySemanticAnalysis
+                && Array.isArray(this.storySemanticAnalysis.mentions)
+            );
+        },
+
+        storySemanticHighlightMentions() {
+            if (!this.storySemanticHighlightActive()) return [];
+            const kind = this.storySemanticHighlightKinds().includes(this.storyEntityHighlightKind)
+                ? this.storyEntityHighlightKind
+                : 'all';
+            return this.storySemanticMentions().filter(mention => (
+                kind === 'all' || mention.entityType === kind
+            ));
+        },
+
+        storySemanticMentionSummary() {
+            const stats = this.storySemanticMentionStats();
+            return this.t('story.entity_highlight_stats', {
+                mentions: stats.total || 0,
+                entities: stats.entityCount || 0,
+                ambiguous: stats.ambiguous || 0,
+            });
+        },
+
+        storySemanticMentionHover(mention) {
+            const entity = this.storySemanticEntity(mention);
+            if (entity) {
+                return `${entity.name} · ${this.storyKindLabel(entity.kind)}${entity.summary ? ` · ${entity.summary}` : ''}`;
+            }
+            if (mention?.state === 'ambiguous') {
+                return `${this.storySemanticStateLabel('ambiguous')} · ${mention.label || ''}`;
+            }
+            return this.storySemanticStateLabel(mention?.state || 'unresolved');
+        },
+
+        storySemanticMentionClass(mention) {
+            const state = ['confirmed', 'ambiguous', 'stale', 'unresolved'].includes(mention?.state)
+                ? mention.state
+                : 'unresolved';
+            return `story-entity-mention story-entity-mention-${state}`;
+        },
+
+        persistStoryEntityHighlight() {
+            const config = LOCAL_SETTINGS.storyEntityHighlightKind;
+            if (!config.valid.includes(this.storyEntityHighlightKind)) {
+                this.storyEntityHighlightKind = config.default;
+            }
+            this.storyEntityHighlightEnabled = Boolean(this.storyEntityHighlightEnabled);
+            this.setLocalPreference('storyEntityHighlightEnabled', this.storyEntityHighlightEnabled);
+            this.setLocalPreference(config.key, this.storyEntityHighlightKind);
+            this.updateSyntaxHighlight();
+        },
+
+        setStoryEntityHighlightKind(kind) {
+            this.storyEntityHighlightKind = kind;
+            this.persistStoryEntityHighlight();
+        },
+
+        storyFocusedEntity() {
+            return this.storyEntities.find(entity => entity.id === this.storyFocusedEntityId) || null;
+        },
+
+        focusStoryEntityForAgent(entity) {
+            if (!entity?.id) return;
+            this.storyFocusedEntityId = entity.id;
+            if (!String(this.agentDraft || '').trim()) {
+                this.agentDraft = this.storyLabel('entity_agent_prompt', { name: entity.name });
+            }
+            this.openAgentPanel();
+        },
+
+        focusStoryEntityMention(entity) {
+            if (!entity?.id) return;
+            const mention = this.storySemanticMentions().find(item => (
+                (item.entityId || item.entity_id) === entity.id
+                && item.state === 'confirmed'
+            ));
+            if (!mention) return;
+            this.storyFocusedEntityId = entity.id;
+            this.navigateStorySemantic(mention);
+        },
+
+        storyAgentEntityContext() {
+            const entity = this.storyFocusedEntity();
+            if (!entity) return null;
+            const mentions = this.storySemanticMentions()
+                .filter(mention => mention.entityId === entity.id && mention.state === 'confirmed')
+                .map(mention => ({
+                    label: mention.label,
+                    start: mention.start,
+                    end: mention.end,
+                }));
+            const chapter = this.storyCurrentChapter();
+            return {
+                entity_id: entity.id,
+                name: entity.name,
+                kind: entity.kind,
+                summary: entity.summary || null,
+                chapter_id: chapter?.id || this.storyCurrentChapterId || null,
+                note_path: this.currentNote || null,
+                mentions,
+            };
+        },
+
         storySemanticEntity(reference) {
             const entityId = reference?.entityId || reference?.entity_id;
             return this.storyEntities.find(entity => entity.id === entityId) || null;
         },
 
+        storySemanticEntities() {
+            return this.storyEntities.filter(entity => (
+                String(entity?.name || '').trim()
+                && (this.storyShowHiddenEntities || !this.storyEntityIsImportNoise(entity))
+            ));
+        },
+
         storyContextEntityIds() {
-            return new Set(this.storySemanticReferences()
+            const ids = new Set(this.storySemanticReferences()
                 .map(reference => reference?.entityId || reference?.entity_id)
                 .filter(Boolean));
+            this.storySemanticMentions()
+                .filter(mention => mention?.state === 'confirmed')
+                .map(mention => mention?.entityId || mention?.entity_id)
+                .filter(Boolean)
+                .forEach(entityId => ids.add(entityId));
+            return ids;
         },
 
         storyContextEntities() {
@@ -5279,7 +6092,7 @@ function noteApp() {
                         documentRevision: chapter.current_revision_id,
                         canonCommitId: this.storyCommits[0]?.id || '',
                         text: this.noteContent,
-                        entities: this.storyEntities.map(entity => ({
+                        entities: this.storySemanticEntities().map(entity => ({
                             id: entity.id,
                             project_id: entity.project_id,
                             kind: entity.kind,
@@ -5787,17 +6600,31 @@ function noteApp() {
                 this.storyError = this.storyLabel('entity_name_required');
                 return;
             }
+            // Keep a copy because the author may start the next entry while
+            // the response is settling. Do not let the first request's
+            // cleanup overwrite that newer draft.
+            const submittedDraft = {
+                kind: draft.kind,
+                name: draft.name,
+                summary: draft.summary,
+            };
             try {
                 const entity = await this.storyRequest('entities', {
                     method: 'POST',
-                    body: JSON.stringify(draft)
+                    body: JSON.stringify(submittedDraft)
                 });
                 this.storyEntities = [...this.storyEntities, entity]
                     .sort((a, b) => a.name.localeCompare(b.name));
                 document.querySelectorAll('story-entity-picker').forEach(picker => {
                     if (typeof picker.refreshOptions === 'function') picker.refreshOptions();
                 });
-                this.storyEntityDraft = { kind: draft.kind, name: '', summary: '' };
+                const currentDraft = this.storyEntityDraft;
+                const stillSubmitting = currentDraft.kind === submittedDraft.kind
+                    && currentDraft.name === submittedDraft.name
+                    && currentDraft.summary === submittedDraft.summary;
+                if (stillSubmitting) {
+                    this.storyEntityDraft = { kind: submittedDraft.kind, name: '', summary: '' };
+                }
                 await this.refreshStoryAuthorDocuments();
                 this.storyError = '';
                 this.toast(this.storyLabel('setting_added'), { type: 'success' });
@@ -5809,12 +6636,24 @@ function noteApp() {
 
         async updateStoryProposal(proposal, status) {
             try {
-                await this.storyRequest(`proposals/${encodeURIComponent(proposal.id)}`, {
+                const updated = await this.storyRequest(`proposals/${encodeURIComponent(proposal.id)}`, {
                     method: 'PATCH',
                     body: JSON.stringify({ status })
                 });
-                this.storyProposals = this.storyProposals.filter(item => item.id !== proposal.id);
-                this.toast(status === 'accepted' ? this.storyLabel('proposal_accepted') : this.storyLabel('proposal_dismissed'), { type: 'info' });
+                if (['rejected', 'committed', 'stale'].includes(String(updated?.status || status))) {
+                    this.storyProposals = this.storyProposals.filter(item => item.id !== proposal.id);
+                } else {
+                    this.storyProposals = this.mergeStoryProposals(
+                        { proposals: this.storyProposals.map(item => item.id === proposal.id ? updated : item) },
+                    );
+                }
+                const updatedStatus = String(updated?.status || status);
+                const message = updatedStatus === 'committed'
+                    ? this.storyLabel('canon_change_committed')
+                    : status === 'accepted'
+                        ? this.storyLabel('candidate_staged')
+                        : this.storyLabel('proposal_dismissed');
+                this.toast(message, { type: 'info' });
             } catch (error) {
                 this.toast(error.message || this.storyLabel('error_update_proposal'), { type: 'error' });
             }
@@ -6193,9 +7032,14 @@ function noteApp() {
 
         // Update syntax highlight overlay (debounced, called on input)
         updateSyntaxHighlight() {
-            if (!this.syntaxHighlightEnabled) return;
-            
+            const shouldRender = Boolean(this.syntaxHighlightEnabled || this.storySemanticHighlightActive());
             clearTimeout(this.syntaxHighlightTimeout);
+            if (!shouldRender) {
+                const overlay = document.getElementById('syntax-overlay');
+                if (overlay) overlay.innerHTML = '';
+                return;
+            }
+
             this.syntaxHighlightTimeout = setTimeout(() => {
                 const overlay = document.getElementById('syntax-overlay');
                 if (overlay) {
@@ -6222,9 +7066,32 @@ function noteApp() {
         // Highlight markdown syntax
         highlightMarkdown(text) {
             if (!text) return '';
-            
-            // Escape HTML first
-            let html = this.escapeHtml(text);
+
+            const sourceText = String(text);
+            const entityPlaceholders = [];
+            let decoratedText = sourceText;
+            const mentions = (this.storySemanticHighlightMentions?.() || [])
+                .filter(mention => (
+                    Number.isInteger(mention?.start)
+                    && Number.isInteger(mention?.end)
+                    && mention.start >= 0
+                    && mention.end > mention.start
+                    && mention.end <= sourceText.length
+                ))
+                .sort((left, right) => right.start - left.start || right.end - left.end);
+            for (const mention of mentions) {
+                const rawLabel = sourceText.slice(mention.start, mention.end);
+                const placeholder = `\x00ENTITY${entityPlaceholders.length}\x00`;
+                entityPlaceholders.push(
+                    `<span class="${this.storySemanticMentionClass(mention)}" title="${this.escapeHtml(this.storySemanticMentionHover(mention))}">${this.escapeHtml(rawLabel)}</span>`
+                );
+                decoratedText = `${decoratedText.slice(0, mention.start)}${placeholder}${decoratedText.slice(mention.end)}`;
+            }
+
+            // Escape HTML after replacing only the display-layer ranges. The
+            // textarea remains bound to sourceText, so this can never mutate
+            // saved Markdown or author selection offsets.
+            let html = this.escapeHtml(decoratedText);
             
             // Store code blocks and inline code with placeholders to protect from other patterns
             const codePlaceholders = [];
@@ -6294,6 +7161,11 @@ function noteApp() {
             
             // Restore protected code blocks
             html = html.replace(/\x00CODE(\d+)\x00/g, (match, index) => codePlaceholders[parseInt(index)]);
+
+            // Restore entity decorations after Markdown transforms so a prose
+            // mention remains visible inside bold/italic spans without being
+            // interpreted as Markdown itself.
+            html = html.replace(/\x00ENTITY(\d+)\x00/g, (match, index) => entityPlaceholders[parseInt(index)] || match);
             
             // Add trailing space to match textarea's phantom line for cursor
             // This ensures the overlay and textarea have the same content height
@@ -7617,14 +8489,15 @@ function noteApp() {
                         style="color: var(--text-primary); cursor: pointer;"
                     >
                         <div class="flex items-center gap-1">
-                            <button 
+                            <span
                                 class="flex-shrink-0 w-4 h-4 flex items-center justify-center"
                                 style="color: var(--text-tertiary); cursor: pointer; transition: transform 0.2s; pointer-events: none; margin-left: -5px; ${isExpanded ? 'transform: rotate(90deg);' : ''}"
+                                aria-hidden="true"
                             >
                                 <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
                                     <path d="M6 4l4 4-4 4V4z"/>
                                 </svg>
-                            </button>
+                            </span>
                             <span class="flex items-center gap-1 flex-1" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; pointer-events: none;" title="${esc(folder.name)}">
                                 <span>${esc(folder.name)}</span>
                                 ${folder.notes.length === 0 && (!folder.children || Object.keys(folder.children).length === 0) ? `<span class="text-xs" style="color: var(--text-tertiary); font-weight: 400;">(${this.t('folders.empty')})</span>` : ''}
@@ -7636,6 +8509,7 @@ function noteApp() {
                                 onclick="window.$root.handleNewItemClick(this, event)"
                                 class="px-1.5 py-0.5 text-xs rounded hover:brightness-110"
                                 style="background-color: var(--bg-tertiary); color: var(--text-secondary);"
+                                aria-label="${esc(this.t('sidebar.new_note_in_folder', { name: folder.name }))}"
                                 title="${esc(this.t('sidebar.new_note'))}"
                             >+</button>
                             <button 
@@ -7644,6 +8518,7 @@ function noteApp() {
                                 onclick="window.$root.handleRenameFolderClick(this, event)"
                                 class="px-1.5 py-0.5 text-xs rounded hover:brightness-110"
                                 style="background-color: var(--bg-tertiary); color: var(--text-secondary);"
+                                aria-label="${esc(this.t('sidebar.rename_folder_for', { name: folder.name }))}"
                                 title="${esc(this.t('sidebar.rename_folder'))}"
                             >✏️</button>
                             <button 
@@ -7652,6 +8527,7 @@ function noteApp() {
                                 onclick="window.$root.handleDeleteFolderClick(this, event)"
                                 class="px-1 py-0.5 text-xs rounded hover:brightness-110"
                                 style="color: var(--error);"
+                                aria-label="${esc(this.t('sidebar.delete_folder_for', { name: folder.name }))}"
                                 title="${esc(this.t('sidebar.delete_folder'))}"
                             >
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -7731,6 +8607,7 @@ function noteApp() {
                         onclick="window.$root.handleDeleteItemClick(this, event)"
                         class="note-delete-btn absolute right-2 top-1/2 transform -translate-y-1/2 px-1 py-0.5 text-xs rounded hover:brightness-110 transition-opacity"
                         style="opacity: 0; color: var(--error);"
+                        aria-label="${esc(this.t('sidebar.delete_file_for', { name: note.name }))}"
                         title="${esc(deleteTitle)}"
                     >
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -9725,6 +10602,10 @@ function noteApp() {
                 this._cachedRenderedHTML = '';
                 this._initializedVideoSources = new Set(); // Clear video cache for new note
                 this.noteContent = data.content;
+                // Direct URL navigation reaches loadNote without going through
+                // openStoryChapter. Refresh after the chapter binding and body
+                // are both current so semantic decorations are ready on first paint.
+                await this.refreshStorySemantics();
                 // Note: scroll restoration happens later in the post-$nextTick block below
                 // (where the existing scrollToTop call used to live), via _restoreNoteScroll().
                 // Doing it there means a single, unified restore path instead of two racing

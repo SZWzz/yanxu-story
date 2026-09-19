@@ -2,7 +2,7 @@
 
 Context sources are assembled from the hybrid RAG contract. Every retrieved
 note keeps its channel and graph/backlink evidence in the review manifest so
-the Agent can explain why a source was included before any author-controlled
+the author can review why a source was included before any author-controlled
 write is proposed.
 """
 
@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from pathlib import Path
 from typing import Any, Iterable, Mapping
+import unicodedata
 
+from .agent_memory import AgentMemoryStore
 from .story_rag import retrieve_story_context
 from .story_state import StoryStateError, StoryStateStore
 from .story_knowledge import STORY_ENTRY_DEFINITIONS, normalize_tag
@@ -26,6 +29,9 @@ SCENES = {
     "outline_direction",
 }
 MAX_CONTEXT_CHARS = 50_000
+MIN_CONTEXT_TOKENS = 128
+MAX_CONTEXT_TOKENS = 200_000
+CONTEXT_BUILDER_VERSION = "0.4.1"
 
 
 def _text(value: Any) -> str:
@@ -39,6 +45,43 @@ def _text(value: Any) -> str:
 def _short(value: Any, limit: int = 1400) -> str:
     text = _text(value).replace("\x00", "")
     return text if len(text) <= limit else text[: max(0, limit - 1)] + "…"
+
+
+def estimate_context_tokens(value: Any) -> int:
+    """Estimate provider tokens conservatively without requiring a tokenizer.
+
+    StoryIDE supports arbitrary OpenAI-compatible providers, so a provider
+    tokenizer cannot be assumed to be installed locally. East Asian wide/full
+    width characters are counted as one token and other characters as roughly
+    four characters per token. This is a packing guard, not billing metadata.
+    """
+
+    text = _text(value)
+    if not text:
+        return 0
+    weighted = 0.0
+    for char in text:
+        width = unicodedata.east_asian_width(char)
+        weighted += 1.0 if width in {"W", "F"} else 0.25
+    return max(1, int(math.ceil(weighted)))
+
+
+def truncate_context_tokens(value: Any, max_tokens: int) -> str:
+    """Truncate text to the conservative local token estimate."""
+
+    text = _text(value)
+    if not text or max_tokens <= 0:
+        return ""
+    if estimate_context_tokens(text) <= max_tokens:
+        return text
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if estimate_context_tokens(text[:middle]) <= max_tokens:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low]
 
 
 def _fingerprint(payload: Mapping[str, Any]) -> str:
@@ -72,9 +115,11 @@ def _source(
         "project_id": project_id,
         "excerpt": _short(text),
         "text": _text(text),
+        "content_fingerprint": hashlib.sha256(_text(text).encode("utf-8")).hexdigest(),
         "selected": False,
         "omitted_reason": "",
         "included_chars": 0,
+        "included_tokens": 0,
     }
 
 
@@ -125,7 +170,7 @@ def _story_sources(
             if entity_source:
                 sources.append(entity_source)
 
-    # Agent and author-level context must be able to see the current canon,
+    # Author-level context must be able to see the current canon,
     # not only entities explicitly linked to the open chapter. Keep the
     # chapter and its linked entities highest priority, then add the rest of
     # the project-scoped entities as traceable sources.
@@ -356,6 +401,9 @@ def _note_sources(
                 {
                     "channels": channels,
                     "retrieval_score": result.get("score", 0),
+                    "content_fingerprint": str(
+                        result.get("content_fingerprint") or source.get("content_fingerprint") or ""
+                    ),
                     "graph_evidence": graph_evidence,
                     "lexical_score": result.get("lexical_score", 0),
                     "dense_score": result.get("dense_score", 0),
@@ -454,6 +502,7 @@ def build_context(
     tag_filters: Iterable[str] = (),
     source_ids: Iterable[str] = (),
     max_chars: int = 12_000,
+    max_tokens: int | None = None,
     scope: str = "pov",
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
@@ -463,6 +512,14 @@ def build_context(
         raise StoryStateError("unsupported scene")
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 128 <= max_chars <= MAX_CONTEXT_CHARS:
         raise StoryStateError(f"max_chars must be between 128 and {MAX_CONTEXT_CHARS}")
+    if max_tokens is not None and (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or not MIN_CONTEXT_TOKENS <= max_tokens <= MAX_CONTEXT_TOKENS
+    ):
+        raise StoryStateError(
+            f"max_tokens must be between {MIN_CONTEXT_TOKENS} and {MAX_CONTEXT_TOKENS}"
+        )
     scope = _text(scope) or "pov"
     if scope not in {"pov", "author", "project"}:
         raise StoryStateError("unsupported context scope")
@@ -517,6 +574,16 @@ def build_context(
             rag_context=rag_context,
         )
     )
+    # Agent memory is a separate, lower-trust retrieval channel.  It is
+    # project-Agent scoped and may explain working preferences or prior
+    # decisions, but it never replaces the current chapter or StoryState
+    # canon.  The outer packer applies the same provider-derived budget.
+    candidates.extend(
+        AgentMemoryStore(store).context_sources(
+            _text(query),
+            limit=8,
+        )
+    )
 
     # A source can be discovered through the current chapter, a tag, and RAG
     # at the same time. Keep the highest-priority occurrence and merge the
@@ -561,6 +628,7 @@ def build_context(
 
     ordered = sorted(merged.values(), key=lambda item: (int(item["priority"]), item["source_id"]))
     used = 0
+    used_tokens = 0
     selected: list[dict[str, Any]] = []
     for item in ordered:
         text = item.get("text", "")
@@ -580,27 +648,39 @@ def build_context(
             continue
         if len(block) > available:
             block = block[:available]
+        separator_tokens = estimate_context_tokens(separator)
+        if max_tokens is not None:
+            available_tokens = max_tokens - used_tokens - separator_tokens
+            if available_tokens <= 0:
+                item["omitted_reason"] = "超出上下文 Token 预算"
+                continue
+            block = truncate_context_tokens(block, available_tokens)
+            if not block:
+                item["omitted_reason"] = "超出上下文 Token 预算"
+                continue
         item["selected"] = True
         item["included_chars"] = len(block)
+        item["included_tokens"] = estimate_context_tokens(block)
+        item["_model_block"] = block
         selected.append(item)
         used += len(separator) + len(block)
+        used_tokens += separator_tokens + item["included_tokens"]
 
-    model_input = "\n\n".join(
-        "\n".join(
-            part
-            for part in (
-                f"[{item['type']}] {item['label']}",
-                f"来源：{item['path']}" if item.get("path") else "",
-                item.get("text", ""),
-            )
-            if part
-        )[: max_chars]
-        for item in selected
-    )[:max_chars]
+    model_input = "\n\n".join(str(item.get("_model_block") or "") for item in selected)[:max_chars]
+    if max_tokens is not None:
+        model_input = truncate_context_tokens(model_input, max_tokens)
+    # The final string is the actual provider-facing payload. Recalculate the
+    # counter after both guards so the audit budget never reports the pre-cut
+    # candidate total.
+    used_tokens = estimate_context_tokens(model_input)
 
     manifest = []
     for item in ordered:
-        public = {key: value for key, value in item.items() if key != "text"}
+        public = {
+            key: value
+            for key, value in item.items()
+            if key not in {"text", "_model_block"}
+        }
         manifest.append(public)
     visible_sources = [
         {
@@ -610,6 +690,7 @@ def build_context(
             "path": item.get("path", ""),
             "locator": item.get("locator", ""),
             "excerpt": item.get("excerpt", ""),
+            "content_fingerprint": item.get("content_fingerprint", ""),
             "project_id": store.project_id,
         }
         for item in ordered
@@ -625,8 +706,17 @@ def build_context(
             "source_ids": sorted(requested_source_ids),
             "scope": scope,
             "retrieval": rag_context.get("trace", {}),
+            "retrieval_input_fingerprint": rag_context.get("input_fingerprint", ""),
+            "retrieval_index": rag_context.get("index", {}),
             "manifest": [
-                (item["source_id"], item["selected"], item["included_chars"], item["omitted_reason"])
+                (
+                    item["source_id"],
+                    item.get("content_fingerprint", ""),
+                    item["selected"],
+                    item["included_chars"],
+                    item.get("included_tokens", 0),
+                    item["omitted_reason"],
+                )
                 for item in manifest
             ],
         }
@@ -636,6 +726,7 @@ def build_context(
         "scene": scene,
         "chapter_id": chapter_id or "",
         "scope": scope,
+        "builder_version": CONTEXT_BUILDER_VERSION,
         "retrieval_mode": rag_context.get("retrieval_mode", "hybrid"),
         "provider_status": rag_context.get("provider_status", "offline"),
         "retrieval": rag_context.get("trace", {}),
@@ -650,6 +741,8 @@ def build_context(
         "budget": {
             "max_chars": max_chars,
             "used_chars": len(model_input),
+            "max_tokens": max_tokens,
+            "used_tokens": used_tokens,
             "candidate_count": len(ordered),
             "selected_count": len(selected),
             "omitted_count": sum(1 for item in ordered if item.get("omitted_reason")),

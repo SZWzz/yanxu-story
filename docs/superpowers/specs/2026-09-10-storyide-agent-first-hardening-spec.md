@@ -4,6 +4,8 @@
 
 日期：2026-09-10
 
+> 2026-09-16 语义修订：默认 Agent 卡片流程已改为“读取本章 → 生成故事走向问题 → 作者回答 → 恢复继续”。本文早期的静态卡组、选卡/锁卡/替换卡描述仅适用于兼容历史 API 和旧项目数据，不再是模型默认工作流；以 [`Agent 故事走向问题卡重构计划`](../plans/2026-09-16-agent-story-direction-cards-plan.md) 为当前实施基线。
+
 ## 1. 目标
 
 把 Agent 从“统一入口”提升为真正的故事创作编排层，并消除 Agent、AI 导演、任务坞和上下文抽屉之间的重复能力。编辑器仍然是写作中心，Agent 负责理解当前上下文、调用工具、呈现结果和推动作者确认。
@@ -46,9 +48,9 @@
 
 ### 3.2 Task Dock
 
-- 保留任务坞的摘要、运行中、失败、stale、待审阅和交付阻塞状态。
+- 保留任务坞的摘要、运行中、失败、stale、候选和交付阻塞状态。
 - 移除或隐藏完整 Director 表单和重复卡片操作。
-- “AI 导演”“抽卡”“继续生成”统一改为打开 Agent，并传递明确的 intent 和参数。
+- “AI 导演”“抽卡”“继续生成”统一改为打开 Agent，并传递明确的 intent 和参数；故事走向工具统一命名为 `ask_story_direction`。
 - 已存在的历史任务仍可跳转到 Agent 消息或任务详情。
 
 ## 4. Agent 数据和工具契约
@@ -59,7 +61,7 @@
 
 - 最近最多 12 条同会话消息；
 - 当前页面、文档、章节、选中文本、revision；
-- 当前卡组、选中卡片和未完成任务；
+    - 当前 `story_direction` 问题、作者回答和未完成任务；历史卡组只在作者明确查询时加入；
 - ContextBuilder 来源 manifest 与 fingerprint；
 - 前一工具的结构化结果摘要。
 
@@ -70,10 +72,7 @@
 ```text
 get_current_context
 search_project
-draw_cards
-select_card
-lock_card
-replace_card
+ask_story_direction
 generate_direction
 generate_outline
 generate_draft
@@ -90,7 +89,7 @@ apply_draft
 
 - 检索：展示结果标题、来源、匹配片段和打开文档动作。
 - 上下文：展示来源、revision、fingerprint 和重新检索动作。
-- 抽卡：展示选择、锁定、替换和生成下一步动作。
+- 故事走向问题：展示 Agent 基于本章生成的问题和 2–4 个选项，支持作者选择或自由回答并恢复任务；旧卡组动作只保留兼容 API。
 - 生成任务：展示 queued/running/succeeded/failed/stale/canceled，并可查看任务结果、重试或取消。
 - 连续性检查：展示 findings、严重度、来源和定位动作。
 - 交付预检：展示阻塞项、警告、可下载交付物和跳转动作。
@@ -124,7 +123,7 @@ apply_draft
 ## 8. 验收标准
 
 1. 同一 Agent 会话能够理解上一轮消息、选卡结果和当前任务状态。
-2. Agent 可完成“抽卡 → 选卡/锁卡/替换 → 生成方向 → 查看任务结果”的闭环。
+2. Agent 可完成“读取本章 → 生成故事走向问题 → 作者回答 → 恢复生成方向/任务结果”的闭环；作者已有明确方向时不必先回答问题。
 3. Agent 可完成“生成草稿 → 审阅 → 应用草稿/转章节”的作者确认闭环。
 4. Task Dock 不再显示第二套完整 AI Director 表单。
 5. 搜索、交付和连续性结果在 Agent 内可读、可定位、可继续操作。

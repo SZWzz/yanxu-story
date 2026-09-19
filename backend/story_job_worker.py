@@ -117,4 +117,19 @@ class StoryJobWorker:
                 lease_token,
                 error={"code": "invalid_job", "message": str(exc)},
             )
+        except Exception:
+            # An adapter crash is not evidence that the provider request did
+            # not happen. Close the lease with an explicit unknown outcome so
+            # the durable queue cannot present a permanently running job or
+            # silently retry an operation whose external side effect is
+            # uncertain.
+            finished = self.jobs.finish(
+                job["id"],
+                lease_token,
+                status="outcome_unknown",
+                error={
+                    "code": "outcome_unknown",
+                    "message": "worker failed unexpectedly; manual reconciliation is required",
+                },
+            )
         return finished

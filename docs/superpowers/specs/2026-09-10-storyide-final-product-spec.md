@@ -2,6 +2,8 @@
 
 状态：本轮最终 Spec
 
+> 历史文档：2026-09-16 起不再作为新增实现基线。当前以 [`0.3.2 → 0.4.0 迭代计划`](../plans/2026-09-15-storyide-0.3.2-to-0.4.0-iteration-plan.md)、[`Agent-first spec`](2026-09-10-storyide-agent-first-spec.md) 和 [`Agent-first 设计清理计划`](../plans/2026-09-16-agent-first-design-cleanup-plan.md) 为准。本文中的固定卡组、独立 Director 和统一 Review Queue 只保留历史背景与兼容要求。
+
 日期：2026-09-10
 
 适用运行时：`backend.main:app` + `frontend/index.html`/`app.js` + 当前项目目录与

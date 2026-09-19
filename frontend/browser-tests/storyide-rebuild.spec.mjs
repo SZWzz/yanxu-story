@@ -17,7 +17,7 @@ test("StoryIDE brand assets and PWA metadata are served from the current workspa
     "href",
     "/static/apple-touch-icon.png",
   );
-  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.3\.2&ui=58/);
+  await expect(page.locator('script[src*="/app.js"]')).toHaveAttribute("src", /v=0\.4\.0&ui=98/);
 
   const manifestResponse = await page.request.get("/manifest.json");
   expect(manifestResponse.ok()).toBeTruthy();
@@ -152,88 +152,11 @@ test("章节编辑器内联故事上下文，普通页面保留全局 fallback",
   await expect(page.locator("#editor-story-context-drawer")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
 
+  await page.setViewportSize({ width: 1280, height: 844 });
   await page.goto("/");
-  await expect(page.locator("#agent-toggle")).toBeVisible();
-  await page.locator("#agent-toggle").click();
-  await page.locator("#agent-panel").getByRole("button", { name: "查看故事上下文", exact: true }).click();
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  await page.locator(".story-overview-context-toggle").click();
   await expect(page.locator("#story-context-rail")).toBeVisible();
-});
-
-test("全局 Agent 统一页面上下文并把抽卡作为工具结果展示", async ({ page, request }) => {
-  const projectId = `agentui${Date.now()}`;
-  const notePath = `第一章-${Date.now()}.md`;
-  const projectResponse = await request.post("/api/story/projects", {
-    data: { project_id: projectId, name: `Agent 回归 ${projectId}` },
-  });
-  expect(projectResponse.ok()).toBeTruthy();
-  await request.post(`/api/notes/${encodeURIComponent(notePath)}?project_id=${encodeURIComponent(projectId)}`, {
-    data: { content: "# 第一章\n\n雨落在灯塔上。" },
-  });
-  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
-    data: { note_path: notePath, title: "第一章", content: "# 第一章\n\n雨落在灯塔上。", status: "drafting" },
-  });
-  expect(chapterResponse.ok()).toBeTruthy();
-
-  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
-  await page.goto(`/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`);
-  await expect(page.locator("#editor-agent")).toHaveCount(0);
-  await expect(page.locator("#agent-toggle")).toBeVisible();
-  await page.locator("#agent-toggle").click();
-  await expect(page.locator("#agent-panel")).toBeVisible();
-  await expect(page.locator("#agent-panel")).toContainText("Agent");
-  await expect(page.locator("#agent-panel")).toContainText("第一章");
-
-  await page.locator("#agent-input").fill("给本章抽三张卡");
-  const messageResponse = page.waitForResponse((response) =>
-    response.request().method() === "POST" && response.url().includes("/api/agent/sessions/") && response.url().includes("/messages"),
-  );
-  await page.locator("#agent-panel").getByRole("button", { name: "发送", exact: true }).click();
-  expect((await messageResponse).ok()).toBeTruthy();
-  await expect(page.locator("#agent-panel")).toContainText("已生成 3 张卡片");
-  await expect(page.locator("#agent-panel").locator(".agent-tool-result")).toBeVisible();
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.locator("#agent-panel").locator("button[title=\"关闭 Agent\"]").click();
-  await page.locator("#agent-toggle").click();
-  await expect(page.locator("#agent-panel")).toBeVisible();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBeTruthy();
-});
-
-test("Agent 抽屉具备焦点恢复、会话选择器和默认主题可读性", async ({ page }) => {
-  await page.goto("/");
-  await page.locator("#agent-toggle").click();
-  await expect(page.locator("#agent-panel")).toBeVisible();
-  await expect(page.locator("#agent-panel")).toHaveAttribute("role", "dialog");
-  await expect(page.locator("#agent-panel")).toHaveAttribute("aria-modal", "true");
-  await expect(page.locator("#agent-input")).toBeFocused();
-  expect(await page.evaluate(() => {
-    const ids = [...document.querySelectorAll("[id]")].map((element) => element.id).filter(Boolean);
-    return ids.length === new Set(ids).size;
-  })).toBeTruthy();
-  expect(await page.evaluate(() => [...document.querySelectorAll("#app-main > *")]
-    .filter((element) => element.id !== "agent-panel" && !element.contains(document.querySelector("#agent-panel")) && !element.classList.contains("story-context-backdrop"))
-    .every((element) => element.inert))).toBeTruthy();
-
-  for (let index = 0; index < 8; index += 1) {
-    await page.keyboard.press("Tab");
-    await expect(page.locator("#agent-panel")).toContainText("Agent");
-    expect(await page.evaluate(() => Boolean(document.activeElement?.closest("#agent-panel")))).toBeTruthy();
-  }
-
-  const contrast = await page.locator("#agent-toggle").evaluate((element) => {
-    const parse = (value) => value.match(/\d+/g).slice(0, 3).map(Number).map((part) => part / 255);
-    const luminance = (rgb) => {
-      const linear = rgb.map((channel) => (channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
-      return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
-    };
-    const background = luminance(parse(getComputedStyle(element).backgroundColor));
-    const foreground = luminance(parse(getComputedStyle(element).color));
-    return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
-  });
-  expect(contrast).toBeGreaterThanOrEqual(4.5);
-
-  await page.locator("#agent-panel").getByRole("button", { name: "关闭 Agent", exact: true }).click();
-  await expect(page.locator("#agent-toggle")).toBeFocused();
 });
 
 test("故事上下文新建人物和世界会同步到对应 Markdown", async ({ page, request }) => {
@@ -248,14 +171,20 @@ test("故事上下文新建人物和世界会同步到对应 Markdown", async ({
     localStorage.setItem("storyContextOpen", "false");
   }, projectId);
   await page.goto("/");
-  await page.locator("#agent-toggle").click();
-  await page.locator("#agent-panel").getByRole("button", { name: "查看故事上下文", exact: true }).click();
+  await page.locator('button[data-nav-icon="story-overview"]').click();
+  await page.locator(".story-overview-context-toggle").click();
 
   const rail = page.locator("#story-context-rail");
   await expect(rail).toBeVisible();
   const settingsSection = rail.locator('details:has(select[aria-label="设定类型"])').first();
-  await settingsSection.locator("summary").click();
   const settingsForm = settingsSection.locator('form:has(select[aria-label="设定类型"])');
+  // Alpine can restore the details state while the context rail is opening;
+  // only toggle when the form is not already visible so this fixture remains
+  // deterministic across a warm service-worker/browser run.
+  if (!(await settingsForm.isVisible())) {
+    await settingsSection.locator("summary").click();
+  }
+  await expect(settingsForm).toBeVisible();
 
   await settingsForm.locator("select").selectOption("character");
   await settingsForm.locator('input[aria-label="名称"]').fill("顾宁");
@@ -527,6 +456,26 @@ test("项目管理可以在确认后删除当前项目并切换到剩余项目",
 });
 
 test("设置页按工作区、设备偏好和后端状态分组呈现", async ({ page }) => {
+  const modelCatalogRequests = [];
+  await page.route("**/api/story/model-settings/models**", async (route) => {
+    const body = route.request().postDataJSON() || {};
+    modelCatalogRequests.push(body);
+    const isDeepSeek = body.provider === "deepseek";
+    await route.fulfill({
+      json: {
+        status: "succeeded",
+        provider: body.provider,
+        models: isDeepSeek ? ["deepseek-v4-flash", "deepseek-v4-pro"] : ["deepseek-v4-flash", "kimi-k2.5"],
+        model_metadata: isDeepSeek
+          ? {
+              "deepseek-v4-flash": { context_window: 131072, context_window_source: "provider" },
+              "deepseek-v4-pro": { context_window: 131072, context_window_source: "provider" },
+            }
+          : {},
+        source: "remote",
+      },
+    });
+  });
   await page.goto("/");
   await page.getByRole("button", { name: "设置" }).first().click();
 
@@ -540,6 +489,24 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
   await expect(page.locator("#settings-global-notice")).toHaveCount(1);
   await expect(page.locator("#settings-unsaved-indicator")).toContainText("设置已同步");
   await expect(page.locator("#settings-ai-api")).toBeVisible();
+  await expect(page.locator("#settings-agentic-rag")).toBeVisible();
+  await expect(page.locator("#settings-agentic-rag")).toContainText("Agentic RAG");
+  await expect(page.locator("#settings-agentic-rag-provider")).toBeVisible();
+  for (const provider of ["openai", "deepseek", "glm", "opencode-go", "command-code", "minimax", "grok"]) {
+    await expect(page.locator("#settings-agentic-rag-provider option[value='" + provider + "']")).toHaveCount(1);
+  }
+  await expect(page.locator("#settings-agentic-rag-context-window")).toBeVisible();
+  await expect(page.locator("#settings-agentic-rag button[type='submit']")).toHaveText("保存 Agentic RAG 配置");
+  const agenticRefreshButton = page.locator("#settings-agentic-rag").getByRole("button", { name: "获取模型列表" });
+  const agenticSaveButton = page.locator("#settings-agentic-rag").getByRole("button", { name: "保存 Agentic RAG 配置" });
+  await expect(agenticRefreshButton).toBeVisible();
+  await expect(agenticRefreshButton).toBeEnabled();
+  await expect(agenticRefreshButton).toHaveText("获取模型列表");
+  await expect(agenticSaveButton).toBeVisible();
+  await expect(agenticSaveButton).toBeEnabled();
+  await expect(agenticSaveButton).toHaveText("保存 Agentic RAG 配置");
+  expect((await agenticRefreshButton.boundingBox())?.width).toBeGreaterThanOrEqual(120);
+  expect((await agenticSaveButton.boundingBox())?.width).toBeGreaterThanOrEqual(160);
   await expect(page.locator("#settings-rag")).toBeVisible();
   await expect(page.locator("#settings-device-preferences")).toBeVisible();
   await expect(page.locator("#settings-creation-preferences")).toBeVisible();
@@ -560,19 +527,46 @@ test("设置页按工作区、设备偏好和后端状态分组呈现", async ({
   await expect(page.locator("#settings-embedding button[type='submit']")).toHaveText("保存 Embedding 配置");
   await expect(page.locator("a[href*='ko-fi.com']")).toHaveCount(0);
   await expect(page.locator("#settings-ai-provider")).toBeVisible();
-  for (const provider of ["openai", "deepseek", "glm", "opencode-go", "minimax", "grok"]) {
+  for (const provider of ["openai", "deepseek", "glm", "opencode-go", "command-code", "minimax", "grok"]) {
     await expect(page.locator("#settings-ai-provider option[value='" + provider + "']")).toHaveCount(1);
   }
-  await page.locator("#settings-ai-provider").selectOption("opencode-go");
-  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://opencode.ai/zen/go/v1");
-  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4.1-flash");
-  await expect(page.locator("#settings-ai-model option[value='deepseek-v4.1-flash']")).toHaveCount(1);
-  await expect(page.locator("#settings-ai-model option[value='kimi-k2.5']")).toHaveCount(1);
   await page.locator("#settings-ai-provider").selectOption("deepseek");
+  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://api.deepseek.com");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4-flash");
+  await expect(page.locator("#settings-ai-reasoning-effort")).toBeVisible();
+  await expect(page.locator("#settings-ai-reasoning-effort option[value='low']")).toHaveCount(1);
+  await expect(page.locator("#settings-ai-reasoning-effort option[value='high']")).toHaveCount(1);
+  await expect(page.locator("#settings-ai-context-window")).toHaveText("131K tokens");
+  await expect(page.locator("#settings-ai-api")).toContainText("Provider 模型目录");
+  expect(modelCatalogRequests.some((request) => request.provider === "deepseek")).toBeTruthy();
   await expect(page.locator("#settings-ai-model option[value='deepseek-v4-pro']")).toHaveCount(1);
   await page.locator("#settings-ai-provider").selectOption("opencode-go");
+  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://opencode.ai/zen/go/v1");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4-flash");
+  await expect(page.locator("#settings-ai-reasoning-effort option[value='max']")).toHaveCount(1);
+  await expect(page.locator("#settings-ai-model option[value='deepseek-v4-flash']")).toHaveCount(1);
+  await expect(page.locator("#settings-ai-model option[value='kimi-k2.5']")).toHaveCount(1);
+  await page.locator("#settings-ai-model").selectOption("kimi-k2.5");
+  await expect(page.locator("#settings-ai-reasoning-effort option[value='max']")).toHaveCount(0);
+  await expect(page.locator("#settings-ai-reasoning-effort option[value='high']")).toHaveCount(1);
+  await page.locator("#settings-ai-provider").selectOption("deepseek");
+  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://api.deepseek.com");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4-flash");
+  await page.locator("#settings-ai-provider").selectOption("opencode-go");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek-v4-flash");
   await expect(page.locator("#settings-ai-api")).toContainText("User-Agent");
   await expect(page.locator("#settings-ai-api")).toContainText("上下文窗口");
+  await page.locator("#settings-ai-provider").selectOption("command-code");
+  await expect(page.locator("#settings-ai-base-url")).toHaveValue("https://api.commandcode.ai/provider/v1");
+  await expect(page.locator("#settings-ai-model")).toHaveValue("deepseek/deepseek-v4-flash");
+  await expect(page.locator("#settings-ai-model option[value='deepseek/deepseek-v4-flash']")).toHaveCount(1);
+  await page.locator("#settings-agentic-rag-provider").selectOption("deepseek");
+  await expect(page.locator("#settings-agentic-rag-base-url")).toHaveValue("https://api.deepseek.com");
+  await page.locator("#settings-agentic-rag-provider").selectOption("opencode-go");
+  await expect(page.locator("#settings-agentic-rag-base-url")).toHaveValue("https://opencode.ai/zen/go/v1");
+  await page.locator("#settings-agentic-rag-provider").selectOption("command-code");
+  await expect(page.locator("#settings-agentic-rag-base-url")).toHaveValue("https://api.commandcode.ai/provider/v1");
+  await expect(page.locator("#settings-agentic-rag-model")).toHaveValue("deepseek/deepseek-v4-flash");
   await expect(page.locator("#settings-rag-max-results")).toBeVisible();
 
   // Settings is a workspace surface, so re-clicking its rail entry must not
@@ -731,77 +725,135 @@ test("中文章节在当前原生编辑器内完成语义识别与安全重构",
   );
 });
 
-test("编辑器直接抽取本章卡片并在全局 Agent 中完成选择", async ({ page, request }) => {
-  const projectId = `director${Date.now()}`;
-  const projectResponse = await request.post("/api/story/projects", {
-    data: { project_id: projectId, name: `导演回归 ${projectId}` },
-  });
-  expect(projectResponse.ok()).toBeTruthy();
-  const chapterResponse = await request.post(`/api/story/chapters?project_id=${encodeURIComponent(projectId)}`, {
-    data: { note_path: "01.md", title: "第一章", content: "雾从河面升起。", status: "drafting" },
-  });
-  expect(chapterResponse.ok()).toBeTruthy();
+test("正文实体高亮只装饰普通文本并可筛选、关闭和交给 Agent", async ({ page, request }) => {
+  const suffix = `${Date.now()}`;
+  const projectId = `entity-highlight-${suffix}`;
+  const entityName = `顾宁${suffix}`;
+  const alias = `阿宁${suffix}`;
+  const notePath = `高亮章节-${suffix}.md`;
 
-  await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
-  await page.goto("/");
-  await page.locator('button[data-nav-icon="story-overview"]').click();
-  await page.locator("#story-chapters").getByRole("button", { name: "打开正文" }).click();
-  await expect(page.locator("#note-editor")).toHaveValue("雾从河面升起。");
-  await expect(page.locator("#editor-story-actions")).toBeVisible();
-  await page.locator("#editor-story-draw-cards").click();
+  expect((await request.post("/api/story/projects", {
+    data: { project_id: projectId, name: `实体高亮回归 ${suffix}` },
+  })).ok()).toBeTruthy();
+  const entityResponse = await request.post(`/api/story/entities?project_id=${projectId}`, {
+    data: { kind: "character", name: entityName, aliases: [alias], summary: "灯塔守望者" },
+  });
+  expect(entityResponse.ok()).toBeTruthy();
+  const entity = await entityResponse.json();
+  const noiseResponse = await request.post(`/api/story/entities?project_id=${projectId}`, {
+    data: { kind: "character", name: "gu" },
+  });
+  expect(noiseResponse.ok()).toBeTruthy();
+  const content = [
+    "---",
+    `pov: ${entityName}`,
+    "---",
+    "",
+    `${entityName}走进灯塔，${alias}回头。`,
+    "gu 不应被导入噪声高亮。",
+    `\`${entityName}\` 不应被装饰。`,
+    "```",
+    entityName,
+    "```",
+    `<!-- ${entityName} -->`,
+    `[[${entity.id}|${entityName}]]`,
+  ].join("\n");
+  expect((await request.post(`/api/notes/${encodeURIComponent(notePath)}?project_id=${projectId}`, {
+    data: { content },
+  })).ok()).toBeTruthy();
+  expect((await request.post(`/api/story/chapters?project_id=${projectId}`, {
+    data: { note_path: notePath, title: `高亮章节 ${suffix}`, content, status: "drafting" },
+  })).ok()).toBeTruthy();
+
+  await page.addInitScript((id) => {
+    localStorage.setItem("storyProjectId", id);
+    localStorage.removeItem("storyEntityHighlightEnabled");
+    localStorage.removeItem("storyEntityHighlightKind");
+  }, projectId);
+  const noteUrl = `/${notePath.slice(0, -3).split("/").map(encodeURIComponent).join("/")}`;
+  await page.goto(noteUrl);
+  await expect(page.locator("#note-editor")).toHaveValue(content);
+  await expect(page.locator(".editor-semantic-gutter")).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.$root.storySemanticAnalysis?.mentions?.length || 0)).toBe(2);
+  await expect.poll(() => page.locator("#syntax-overlay .story-entity-mention").count()).toBe(2);
+
+  await page.locator('button[aria-label="项目概览"]').click();
+  await expect(page.locator("#story-workspace")).toBeVisible();
+  const chapterRow = page
+    .locator("#story-chapters div.flex.items-center.justify-between")
+    .filter({ hasText: `高亮章节 ${suffix}` });
+  await expect(chapterRow).toHaveCount(1);
+  await chapterRow.getByRole("button", { name: "打开正文" }).click();
+
+  await expect(page.locator(".editor-semantic-gutter")).toBeVisible();
+  await expect(page.locator("#story-entity-highlight-toggle")).toBeChecked();
+  await expect.poll(() => page.evaluate(() => window.$root.storySemanticAnalysis?.mentions?.length || 0)).toBe(2);
+  await expect.poll(() => page.locator("#syntax-overlay .story-entity-mention").count()).toBe(2);
+  await expect.poll(() => page.locator("#syntax-overlay .story-entity-mention").evaluateAll((nodes) => nodes.map((node) => node.textContent))).toEqual([
+    entityName,
+    alias,
+  ]);
+  await expect(page.locator("#note-editor")).toHaveValue(content);
+
+  await page.locator("#story-entity-highlight-kind").selectOption("place");
+  await expect(page.locator("#syntax-overlay .story-entity-mention")).toHaveCount(0);
+  await page.locator("#story-entity-highlight-kind").selectOption("character");
+  await expect(page.locator("#syntax-overlay .story-entity-mention")).toHaveCount(2);
+
+  const context = page.locator("#editor-story-context-drawer");
+  await page.locator("#editor-story-context").click();
+  await expect(context).toBeVisible();
+  await expect(context).toContainText(entityName);
+  await context.getByRole("button", { name: "正文位置", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const editor = document.getElementById("note-editor");
+    return editor ? editor.value.slice(editor.selectionStart, editor.selectionEnd) : "";
+  })).toBe(entityName);
+  await expect(context.getByRole("button", { name: "交给 Agent", exact: true })).toHaveCount(1);
+  await context.getByRole("button", { name: "交给 Agent", exact: true }).click();
   await expect(page.locator("#agent-panel")).toBeVisible();
-  await expect(page.locator("#agent-panel")).toContainText("已生成 3 张卡片");
-  await expect(page.locator("#agent-panel")).toContainText("叙事卡片集");
-  const cardSchema = await page.evaluate(() => {
-    const message = window.$root.agentMessages.find((item) => (
-      item.content?.type === "tool_result" && ["draw_cards", "plan_workflow"].includes(item.content.tool_name)
-    ));
-    return message?.content?.result?.card_schema;
+  await expect.poll(() => page.evaluate(() => window.$root.storyFocusedEntityId)).toBe(entity.id);
+  await expect(page.locator("#agent-input")).toHaveValue(new RegExp(entityName));
+  await expect.poll(() => page.evaluate(() => window.$root.agentContextPayload().entity_context)).toMatchObject({
+    entity_id: entity.id,
+    name: entityName,
+    kind: "character",
+    chapter_id: expect.any(String),
+    note_path: notePath,
   });
-  expect(cardSchema?.version).toBe(1);
-  expect(cardSchema?.fields.map((field) => field.source)).toEqual(["title", "type", "premise"]);
-  expect(cardSchema?.actions.map((action) => action.id)).toEqual(["select_card", "lock_card", "replace_card"]);
-  await expect(page.locator("#agent-panel .agent-card")).toHaveCount(3);
-  await expect(page.locator("#agent-panel .agent-card-action")).toHaveCount(9);
-  const selectCard = page.locator("#agent-panel").getByRole("button", { name: "选择", exact: true }).first();
-  await expect(selectCard).toBeVisible();
-  await selectCard.click();
-  await expect(page.locator("#agent-panel")).toContainText("已选择");
 
-  await page.locator("#agent-input").fill("看看当前故事上下文");
-  const contextResponse = page.waitForResponse((response) =>
-    response.request().method() === "POST" && response.url().includes("/api/agent/sessions/") && response.url().includes("/messages"),
-  );
-  await page.locator("#agent-panel").getByRole("button", { name: "发送", exact: true }).click();
-  expect((await contextResponse).ok()).toBeTruthy();
-  await expect(page.locator("#agent-panel")).toContainText("已整理");
-  const chapterSource = page.locator("#agent-panel button").filter({ hasText: "第一章" }).last();
-  await expect(chapterSource).toBeVisible();
-  await chapterSource.click();
-  await expect(page.locator("#agent-panel")).toBeHidden();
-  await expect(page.locator("#note-editor")).toHaveValue("雾从河面升起。");
+  await page.locator("#story-entity-highlight-toggle").uncheck();
+  await expect(page.locator("#syntax-overlay")).toBeHidden();
+  await expect(page.locator("#note-editor")).toHaveValue(content);
 });
 
-test("AI 设定候选入口保持作者确认边界并显式呈现离线状态", async ({ page, request }) => {
-  const projectId = `setting-ai${Date.now()}`;
+test("故事地图不重复渲染 AI 设置并把创作入口交给 Agent", async ({ page, request }) => {
+  const projectId = `story-map-ai-boundary${Date.now()}`;
   const projectResponse = await request.post("/api/story/projects", {
-    data: { project_id: projectId, name: `设定候选回归 ${projectId}` },
+    data: { project_id: projectId, name: `故事地图入口回归 ${projectId}` },
   });
   expect(projectResponse.ok()).toBeTruthy();
-  const settingsResponse = await request.put("/api/story/model-settings", {
-    data: { provider: "offline" },
-  });
-  expect(settingsResponse.ok()).toBeTruthy();
 
   await page.addInitScript((id) => localStorage.setItem("storyProjectId", id), projectId);
   await page.goto("/");
   await page.locator('button[data-nav-icon="story-overview"]').click();
-  const panel = page.locator("#story-setting-generation");
-  await expect(panel).toBeVisible();
-  await panel.locator("#story-setting-instruction").fill("生成一个人物和一个世界锚点");
-  await panel.getByRole("button", { name: "生成候选" }).click();
-  await expect(panel).toContainText("failed");
-  await expect(page.locator("#story-workspace")).toContainText("0 个设定");
+  await expect(page.locator("#story-map-agent-entry")).toBeVisible();
+  await expect(page.locator("#story-map-agent-entry")).toContainText("打开 Agent");
+  await expect(page.locator("#story-setting-generation")).toHaveCount(0);
+
+  await page.locator("#story-workspace-tools").click();
+  await expect(page.locator("#story-tools")).toBeVisible();
+  await expect(page.locator("#story-tool-ai")).toHaveCount(0);
+  await expect(page.locator('#story-tools [role="tab"]')).toHaveCount(4);
+  await expect(page.locator('#story-tools [role="tab"]', { hasText: "审阅与正典" })).toHaveCount(0);
+  await expect(page.locator("#story-tool-review")).toHaveCount(0);
+  await expect(page.locator("#story-canon-boundary")).toContainText("打开 Agent");
+  await expect(page.locator("#story-canon-boundary")).toContainText("查看 Story Commit");
+  await expect(page.locator("#story-tools-settings-link")).toBeVisible();
+
+  await page.locator("#story-tools-settings-link").click();
+  await expect(page.locator("#settings-page-header")).toBeVisible();
+  await expect(page.locator("#settings-ai-api")).toBeVisible();
 });
 
 test("小说交付在预检通过后生成可下载的有序文件", async ({ page, request }) => {

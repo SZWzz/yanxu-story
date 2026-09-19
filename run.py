@@ -31,6 +31,22 @@ def get_port():
     return "8000"
 
 
+def get_host():
+    """Get the bind host from STORYIDE_HOST, config.yaml, or localhost."""
+    if os.getenv("STORYIDE_HOST", "").strip():
+        return os.getenv("STORYIDE_HOST").strip()
+    config_path = Path("config.yaml")
+    if config_path.exists():
+        try:
+            import yaml
+            with open(config_path, 'r', encoding='utf-8') as f:
+                cfg = yaml.safe_load(f) or {}
+                return str(cfg.get('server', {}).get('host', '127.0.0.1')).strip() or '127.0.0.1'
+        except Exception:
+            pass
+    return "127.0.0.1"
+
+
 def ensure_frontend_assets():
     """Download frontend/vendor/ on first start, so `python run.py` just works.
 
@@ -65,15 +81,17 @@ def main():
 
     ensure_frontend_assets()
 
+    host = get_host()
     port = get_port()
-    print(f"📝 StoryIDE → http://localhost:{port}  (Ctrl+C to stop)")
+    display_host = "localhost" if host in {"127.0.0.1", "::1"} else host
+    print(f"📝 StoryIDE → http://{display_host}:{port}  (Ctrl+C to stop)")
     print()
 
     subprocess.call([
         sys.executable, "-m", "uvicorn",
         "backend.main:app",
         "--reload",
-        "--host", "0.0.0.0",
+        "--host", host,
         "--port", port,
         "--timeout-graceful-shutdown", "2"
     ])

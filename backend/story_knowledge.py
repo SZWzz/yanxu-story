@@ -25,6 +25,7 @@ from .story_state import (
     StoryStateError,
     StoryStateStore,
     THREAD_STATUSES,
+    canonical_relation_type,
 )
 from .story_rag import lexical_search, retrieve_story_context
 from .utils import (
@@ -1486,17 +1487,10 @@ def _canonical_rule_status(value: Any, allowed: set[str], default: str, field: s
 
 def _canonical_rule_relation_type(value: Any) -> str:
     raw = str(value or "").strip()
-    normalized = _normalized_rule_key(raw)
-    for relation_id, definition in RELATION_TYPES.items():
-        if normalized in {
-            _normalized_rule_key(relation_id),
-            _normalized_rule_key(definition.get("label")),
-        }:
-            return relation_id
-    mapped = _RULE_RELATION_ALIASES.get(normalized)
-    if mapped in RELATION_TYPES:
-        return mapped
-    raise StoryStateError(f"unsupported relation type: {raw}")
+    try:
+        return canonical_relation_type(raw)
+    except StoryStateError as exc:
+        raise StoryStateError(f"unsupported relation type: {raw}") from exc
 
 
 def _rule_display_entity_kind(value: Any) -> str:

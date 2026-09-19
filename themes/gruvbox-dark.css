@@ -13,7 +13,7 @@
     /* Text colors */
     --text-primary: #ebdbb2;   /* fg1 */
     --text-secondary: #a89984; /* fg4 */
-    --text-tertiary: #928374;  /* gray */
+    --text-tertiary: #a89984; /* accessible tertiary text */
     
     /* Border colors */
     --border-primary: #3c3836;   /* bg1 (Subtle borders) */

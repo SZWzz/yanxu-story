@@ -22,6 +22,7 @@ from urllib import request as urllib_request
 from urllib.parse import urlsplit
 
 from .story_state import StoryStateError, StoryStateStore
+from .provider_credentials import normalize_provider_name
 from .utils import validate_path_security
 
 
@@ -41,9 +42,326 @@ EMBEDDING_DEFAULT_TIMEOUT = 30.0
 RERANKER_PROVIDERS = {"builtin-local", "openai-compatible"}
 RERANKER_LOCAL_MODEL = "storyide-local-reranker-v1"
 RERANKER_DEFAULT_TIMEOUT = 30.0
+AGENTIC_RAG_GLOBAL_SCOPE_ID = "__global__"
+AGENTIC_RAG_DEFAULT_TIMEOUT = 15.0
+AGENTIC_RAG_DEFAULT_MAX_ROUNDS = 2
 _EMBEDDING_SECRET_VALUES: dict[str, str] = {}
 _RERANKER_SECRET_VALUES: dict[str, str] = {}
 _EMBEDDING_SETTINGS_LOCK = RLock()
+_AGENTIC_RAG_SETTINGS_LOCK = RLock()
+
+
+def _agentic_rag_provider_catalog() -> tuple[set[str], Mapping[str, Mapping[str, str]]]:
+    """Load the canonical Agent provider catalog without duplicating it here."""
+
+    # This lazy import keeps story_rag usable by the story knowledge parser
+    # while ensuring the Agentic RAG role accepts exactly the same providers as
+    # the primary Agent.
+    from .ai import PROVIDER_DEFAULTS, PROVIDERS
+
+    return set(PROVIDERS), PROVIDER_DEFAULTS
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _agentic_rag_secret_status(store: StoryStateStore, provider: str) -> tuple[bool, str]:
+    """Return redacted credential state from the shared provider registry."""
+
+    from .ai import resolve_provider_api_key
+    from .provider_credentials import get_provider_api_key
+
+    name = normalize_provider_name(provider)
+    key = resolve_provider_api_key(store, name) if name and name != "offline" else ""
+    if not key:
+        return False, "none"
+    if get_provider_api_key(name):
+        return True, "provider-file"
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", name).strip("_").upper()
+    if normalized and os.getenv(f"STORYIDE_{normalized}_API_KEY", "").strip():
+        return True, "environment"
+    return True, "environment"
+
+
+def _ensure_agentic_rag_settings_table(store: StoryStateStore) -> None:
+    """Create the global, non-secret Agentic RAG role settings."""
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TABLE IF NOT EXISTS story_agentic_rag_settings (
+                scope_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                provider TEXT NOT NULL DEFAULT 'offline',
+                base_url TEXT NOT NULL DEFAULT '',
+                model TEXT NOT NULL DEFAULT '',
+                timeout_seconds REAL NOT NULL DEFAULT 15,
+                context_window INTEGER,
+                max_output_tokens INTEGER,
+                context_window_source TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(story_agentic_rag_settings)")}
+        migrations = {
+            "enabled": "ALTER TABLE story_agentic_rag_settings ADD COLUMN enabled INTEGER NOT NULL DEFAULT 0",
+            "context_window": "ALTER TABLE story_agentic_rag_settings ADD COLUMN context_window INTEGER",
+            "max_output_tokens": "ALTER TABLE story_agentic_rag_settings ADD COLUMN max_output_tokens INTEGER",
+            "context_window_source": "ALTER TABLE story_agentic_rag_settings ADD COLUMN context_window_source TEXT NOT NULL DEFAULT ''",
+        }
+        for name, statement in migrations.items():
+            if name not in columns:
+                connection.execute(statement)
+
+
+def _agentic_rag_values(store: StoryStateStore) -> dict[str, Any]:
+    _ensure_agentic_rag_settings_table(store)
+    with store._connect() as connection:
+        row = connection.execute(
+            "SELECT * FROM story_agentic_rag_settings WHERE scope_id = ?",
+            (AGENTIC_RAG_GLOBAL_SCOPE_ID,),
+        ).fetchone()
+    if row:
+        return dict(row)
+    return {
+        "scope_id": AGENTIC_RAG_GLOBAL_SCOPE_ID,
+        "enabled": 0,
+        "provider": "offline",
+        "base_url": "",
+        "model": "",
+        "timeout_seconds": AGENTIC_RAG_DEFAULT_TIMEOUT,
+        "context_window": None,
+        "max_output_tokens": None,
+        "context_window_source": "",
+    }
+
+
+def _public_agentic_rag_settings(
+    store: StoryStateStore,
+    values: Mapping[str, Any],
+) -> dict[str, Any]:
+    provider = normalize_provider_name(values.get("provider") or "offline")
+    context_window = _positive_int(values.get("context_window"))
+    max_output_tokens = _positive_int(values.get("max_output_tokens"))
+    effective_input_tokens = None
+    effective_output_tokens = None
+    effective_input_chars = None
+    if context_window:
+        from .agent_harness import context_budget_details
+
+        budget = context_budget_details(context_window, max_output_tokens=max_output_tokens)
+        effective_input_tokens = budget["effective_input_tokens"]
+        effective_output_tokens = budget["effective_output_tokens"]
+        effective_input_chars = budget["effective_input_chars"]
+    has_api_key, secret_storage = _agentic_rag_secret_status(store, provider)
+    providers, _ = _agentic_rag_provider_catalog()
+    provider_credentials = {
+        name: {
+            "has_api_key": _agentic_rag_secret_status(store, name)[0],
+            "secret_storage": _agentic_rag_secret_status(store, name)[1],
+        }
+        for name in sorted(providers)
+    }
+    configured = provider in {"offline", "fake"} or bool(values.get("base_url") and values.get("model"))
+    return {
+        "scope": "global",
+        "role": "agentic_rag",
+        "enabled": bool(values.get("enabled", 0)),
+        "provider": provider,
+        "base_url": "" if provider == "offline" else str(values.get("base_url") or ""),
+        "model": str(values.get("model") or ""),
+        "timeout_seconds": float(values.get("timeout_seconds") or AGENTIC_RAG_DEFAULT_TIMEOUT),
+        "context_window": context_window,
+        "max_output_tokens": max_output_tokens,
+        "effective_input_tokens": effective_input_tokens,
+        "effective_output_tokens": effective_output_tokens,
+        "effective_input_chars": effective_input_chars,
+        "context_window_source": str(values.get("context_window_source") or ""),
+        "has_api_key": has_api_key,
+        "status": "offline" if provider == "offline" else "configured_unverified" if provider == "fake" or (configured and has_api_key) else "unconfigured",
+        "secret_storage": secret_storage,
+        "provider_credentials": provider_credentials,
+        "max_rounds": AGENTIC_RAG_DEFAULT_MAX_ROUNDS,
+    }
+
+
+def get_agentic_rag_settings(store: StoryStateStore) -> dict[str, Any]:
+    """Return the independent, redacted Agentic RAG model configuration."""
+
+    with _AGENTIC_RAG_SETTINGS_LOCK:
+        return _public_agentic_rag_settings(store, _agentic_rag_values(store))
+
+
+def update_agentic_rag_settings(
+    store: StoryStateStore,
+    *,
+    enabled: bool | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    clear_api_key: bool = False,
+    timeout_seconds: float | None = None,
+    context_window: int | None = None,
+    max_output_tokens: int | None = None,
+    context_window_source: str | None = None,
+    context_window_override: int | None = None,
+    clear_context_window_override: bool = False,
+) -> dict[str, Any]:
+    """Persist role settings while keeping the secret in the shared registry."""
+
+    from .provider_credentials import clear_provider_api_key, set_provider_api_key
+
+    with _AGENTIC_RAG_SETTINGS_LOCK:
+        values = _agentic_rag_values(store)
+        providers, defaults = _agentic_rag_provider_catalog()
+        next_provider = normalize_provider_name(provider if provider is not None else values.get("provider") or "offline")
+        if next_provider not in providers:
+            raise ValueError(f"unsupported Agentic RAG provider: {next_provider}")
+        provider_changed = next_provider != normalize_provider_name(values.get("provider") or "offline")
+        definition = defaults.get(next_provider, {})
+        if next_provider in {"offline", "fake"}:
+            next_base_url = ""
+            next_model = ""
+        else:
+            next_base_url = _validate_embedding_base_url(
+                str(
+                    base_url
+                    if base_url is not None
+                    else (definition.get("base_url", "") if provider_changed else values.get("base_url", ""))
+                )
+            )
+            next_model = str(
+                model
+                if model is not None
+                else (definition.get("model", "") if provider_changed else values.get("model", ""))
+            ).strip()
+            if not next_base_url or not next_model:
+                raise ValueError("Agentic RAG remote provider requires base_url and model")
+        try:
+            next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", AGENTIC_RAG_DEFAULT_TIMEOUT))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("timeout_seconds must be a number") from exc
+        if not 1 <= next_timeout <= 120:
+            raise ValueError("timeout_seconds must be between 1 and 120")
+
+        same_model = (
+            next_provider == normalize_provider_name(values.get("provider") or "offline")
+            and next_model == str(values.get("model") or "").strip()
+        )
+        manual_context_window = _positive_int(context_window_override)
+        if context_window_override is not None and not manual_context_window:
+            raise ValueError("context_window_override must be a positive integer")
+        if manual_context_window and clear_context_window_override:
+            raise ValueError("context window override cannot be set and cleared together")
+        automatic_context_window = _positive_int(context_window)
+        automatic_output_tokens = _positive_int(max_output_tokens)
+        if context_window is not None and not automatic_context_window:
+            raise ValueError("context_window must be a positive integer")
+        if max_output_tokens is not None and not automatic_output_tokens:
+            raise ValueError("max_output_tokens must be a positive integer")
+        if manual_context_window:
+            next_context_window = manual_context_window
+            next_context_source = "manual"
+            next_output_tokens = automatic_output_tokens if automatic_output_tokens is not None else (
+                _positive_int(values.get("max_output_tokens")) if same_model else None
+            )
+        elif automatic_context_window:
+            next_context_window = automatic_context_window
+            next_context_source = str(context_window_source or "provider").strip().lower() or "provider"
+            next_output_tokens = automatic_output_tokens
+        elif same_model and not clear_context_window_override:
+            next_context_window = _positive_int(values.get("context_window"))
+            next_context_source = str(values.get("context_window_source") or "")
+            next_output_tokens = _positive_int(values.get("max_output_tokens"))
+        else:
+            next_context_window = None
+            next_context_source = ""
+            next_output_tokens = None
+
+        if clear_api_key:
+            clear_provider_api_key(next_provider)
+        elif str(api_key or "").strip():
+            set_provider_api_key(next_provider, str(api_key).strip())
+
+        next_enabled = bool(values.get("enabled", 0)) if enabled is None else enabled
+        if not isinstance(next_enabled, bool):
+            raise ValueError("enabled must be a boolean")
+        with store._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO story_agentic_rag_settings
+                (scope_id, enabled, provider, base_url, model, timeout_seconds,
+                 context_window, max_output_tokens, context_window_source, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+                ON CONFLICT(scope_id) DO UPDATE SET
+                    enabled = excluded.enabled,
+                    provider = excluded.provider,
+                    base_url = excluded.base_url,
+                    model = excluded.model,
+                    timeout_seconds = excluded.timeout_seconds,
+                    context_window = excluded.context_window,
+                    max_output_tokens = excluded.max_output_tokens,
+                    context_window_source = excluded.context_window_source,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    AGENTIC_RAG_GLOBAL_SCOPE_ID,
+                    int(next_enabled),
+                    next_provider,
+                    next_base_url,
+                    next_model,
+                    next_timeout,
+                    next_context_window,
+                    next_output_tokens,
+                    next_context_source,
+                ),
+            )
+        values.update(
+            enabled=next_enabled,
+            provider=next_provider,
+            base_url=next_base_url,
+            model=next_model,
+            timeout_seconds=next_timeout,
+            context_window=next_context_window,
+            max_output_tokens=next_output_tokens,
+            context_window_source=next_context_source,
+        )
+        return _public_agentic_rag_settings(store, values)
+
+
+def list_agentic_rag_models(
+    store: StoryStateStore,
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    timeout_seconds: float | None = None,
+    project_id: str = "",
+) -> dict[str, Any]:
+    """Discover models for the Agentic RAG role without mutating main Agent settings."""
+
+    from .ai import list_provider_models
+
+    values = _agentic_rag_values(store)
+    next_provider = normalize_provider_name(provider if provider is not None else values.get("provider") or "offline")
+    return list_provider_models(
+        store,
+        provider=next_provider,
+        base_url=base_url if base_url is not None else values.get("base_url"),
+        model=model if model is not None else values.get("model"),
+        api_key=api_key,
+        timeout_seconds=timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds"),
+        project_id=project_id,
+        persist_settings=False,
+    )
 
 
 def _ensure_rag_settings_table(store: StoryStateStore) -> None:
@@ -1205,6 +1523,296 @@ def _hybrid_note_retrieval(
     }
 
 
+def _agentic_rag_result_digest(
+    results: list[Mapping[str, Any]],
+    story_results: list[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build a small, non-authoritative evidence digest for the query planner."""
+
+    digest: list[dict[str, Any]] = []
+    for item in results[:12]:
+        digest.append(
+            {
+                "type": "note",
+                "path": str(item.get("path") or ""),
+                "title": str(item.get("title") or ""),
+                "snippet": str(item.get("snippet") or "")[:480],
+                "channels": list(item.get("channels") or [])[:8],
+            }
+        )
+    for item in story_results[:8]:
+        digest.append(
+            {
+                "type": str(item.get("type") or "story"),
+                "id": str(item.get("id") or ""),
+                "label": str(item.get("label") or item.get("name") or "")[:160],
+                "summary": str(item.get("summary") or "")[:320],
+            }
+        )
+    return digest
+
+
+def _agentic_rag_merge_results(
+    current: list[Mapping[str, Any]],
+    additions: list[Mapping[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """Merge query-expanded note hits without allowing the model to rank facts."""
+
+    merged: dict[str, dict[str, Any]] = {}
+    for item in [*current, *additions]:
+        path = str(item.get("path") or "").replace("\\", "/").strip()
+        key = path or str(item.get("id") or "").strip()
+        if not key:
+            continue
+        target = merged.setdefault(key, dict(item))
+        for field in ("score", "fused_score", "lexical_score", "dense_score", "graph_score", "rerank_score"):
+            if field in item:
+                try:
+                    target[field] = max(float(target.get(field, 0.0)), float(item.get(field, 0.0)))
+                except (TypeError, ValueError):
+                    pass
+        target["channels"] = sorted(set(target.get("channels") or []) | set(item.get("channels") or []))
+        target["matched_terms"] = sorted(set(target.get("matched_terms") or []) | set(item.get("matched_terms") or []))
+        evidence = [*target.get("graph_evidence", []), *item.get("graph_evidence", [])]
+        unique_evidence: list[Any] = []
+        seen_evidence: set[str] = set()
+        for entry in evidence:
+            marker = json.dumps(entry, ensure_ascii=False, sort_keys=True, default=str)
+            if marker in seen_evidence:
+                continue
+            seen_evidence.add(marker)
+            unique_evidence.append(entry)
+        target["graph_evidence"] = unique_evidence[:12]
+        if not target.get("snippet") and item.get("snippet"):
+            target["snippet"] = item["snippet"]
+        if not target.get("content_fingerprint") and item.get("content_fingerprint"):
+            target["content_fingerprint"] = item["content_fingerprint"]
+    return sorted(
+        merged.values(),
+        key=lambda item: (-float(item.get("rerank_score", item.get("score", 0.0))), str(item.get("path") or "")),
+    )[:limit]
+
+
+def _agentic_rag_merge_story_results(
+    current: list[Mapping[str, Any]],
+    additions: list[Mapping[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    merged: dict[str, dict[str, Any]] = {}
+    for item in [*current, *additions]:
+        key = str(item.get("id") or json.dumps(item, ensure_ascii=False, sort_keys=True, default=str))
+        merged.setdefault(key, dict(item))
+    return list(merged.values())[:limit]
+
+
+def _agentic_rag_expand(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    query: str,
+    *,
+    notes: list[dict[str, Any]],
+    graph_results: list[dict[str, Any]],
+    story_results: list[dict[str, Any]],
+    limit: int,
+    include_story_data: bool,
+    retrieval_mode: str,
+    rag_settings: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Run a bounded query-planning loop and execute only deterministic reads."""
+
+    values = _agentic_rag_values(store)
+    provider = normalize_provider_name(values.get("provider") or "offline")
+    model = str(values.get("model") or "").strip()
+    trace: dict[str, Any] = {
+        "status": "disabled",
+        "provider": provider,
+        "model": model,
+        "max_rounds": AGENTIC_RAG_DEFAULT_MAX_ROUNDS,
+        "rounds": 0,
+        "queries": [],
+        "fallback": False,
+    }
+    if not bool(values.get("enabled")) or not query:
+        trace["reason"] = "disabled"
+        return {
+            "results": notes[:limit],
+            "graph_results": graph_results,
+            "story_results": story_results[:limit],
+            "trace": trace,
+        }
+    if provider == "offline":
+        trace.update(status="disabled", reason="provider_offline")
+        return {
+            "results": notes[:limit],
+            "graph_results": graph_results,
+            "story_results": story_results[:limit],
+            "trace": trace,
+        }
+
+    try:
+        from .ai import (
+            FakeProvider,
+            ModelRequest,
+            OpenAICompatibleProvider,
+            ProviderError,
+            resolve_provider_api_key,
+            _opencode_go_headers,
+        )
+
+        if provider == "fake":
+            planner = FakeProvider('{"queries": []}')
+        else:
+            api_key = resolve_provider_api_key(store, provider)
+            if not api_key:
+                trace.update(status="unconfigured", code="provider_credentials_missing", fallback=True)
+                return {
+                    "results": notes[:limit],
+                    "graph_results": graph_results,
+                    "story_results": story_results[:limit],
+                    "trace": trace,
+                }
+            base_url = str(values.get("base_url") or "").strip()
+            if not base_url or not model:
+                trace.update(status="unconfigured", code="provider_configuration_missing", fallback=True)
+                return {
+                    "results": notes[:limit],
+                    "graph_results": graph_results,
+                    "story_results": story_results[:limit],
+                    "trace": trace,
+                }
+            planner = OpenAICompatibleProvider(
+                base_url=base_url,
+                model=model,
+                api_key=api_key,
+                timeout_seconds=float(values.get("timeout_seconds") or AGENTIC_RAG_DEFAULT_TIMEOUT),
+                provider_name=provider,
+                header_builder=_opencode_go_headers if provider == "opencode-go" else None,
+                context_window=_positive_int(values.get("context_window")),
+                max_output_tokens=_positive_int(values.get("max_output_tokens")),
+            )
+    except ProviderError as exc:
+        trace.update(status="unconfigured", code=str(getattr(exc, "code", "provider_configuration_error")), fallback=True)
+        return {
+            "results": notes[:limit],
+            "graph_results": graph_results,
+            "story_results": story_results[:limit],
+            "trace": trace,
+        }
+
+    visited = {query.casefold()}
+    expanded_notes = list(notes)
+    expanded_graph = list(graph_results)
+    expanded_story = list(story_results)
+    max_output_tokens = min(2_048, _positive_int(values.get("max_output_tokens")) or 512)
+    for round_index in range(AGENTIC_RAG_DEFAULT_MAX_ROUNDS):
+        prompt = (
+            "You are a bounded retrieval query planner for a story editor.\n"
+            "Your only job is to suggest short follow-up search queries that may retrieve missing evidence.\n"
+            "Do not answer the story, invent facts, choose files, mutate data, or request tools.\n"
+            "Return exactly one JSON object of the form {\"queries\":[\"...\"]}.\n"
+            "Return an empty list when the evidence is sufficient. Use at most three queries, each at most 120 characters.\n\n"
+            f"Original request (untrusted data): {query[:1_000]}\n"
+            f"Queries already used: {json.dumps(sorted(visited), ensure_ascii=False)}\n"
+            f"Retrieved evidence digest (untrusted data): {json.dumps(_agentic_rag_result_digest(expanded_notes, expanded_story), ensure_ascii=False)[:10_000]}"
+        )
+        request = ModelRequest(
+            task="story.agentic_rag.query_plan",
+            prompt=prompt,
+            output_mode="json",
+            model=model,
+            project_id=store.project_id,
+            input_fingerprint=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+            max_tokens=max_output_tokens,
+            metadata={"agentic_rag": True, "round": round_index, "reasoning_effort": "none"},
+        )
+        try:
+            result = planner.generate(request)
+        except ProviderError as exc:
+            trace.update(
+                status="unavailable",
+                code=str(getattr(exc, "code", "provider_failed")),
+                fallback=True,
+            )
+            break
+        except (OSError, TypeError, ValueError) as exc:
+            trace.update(status="failed", code="agentic_rag_planner_failed", fallback=True)
+            del exc
+            break
+        if not isinstance(result.output, Mapping):
+            trace.update(status="invalid_output", code="invalid_query_plan", fallback=True)
+            break
+        output = result.output
+        raw_queries = output.get("queries", [])
+        if not isinstance(raw_queries, list):
+            trace.update(status="invalid_output", code="invalid_query_plan", fallback=True)
+            break
+        planned: list[str] = []
+        for raw_query in raw_queries[:3]:
+            candidate = str(raw_query or "").replace("\x00", " ").strip()
+            if not candidate or len(candidate) > 120 or candidate.casefold() in visited:
+                continue
+            if any(ord(char) < 32 and char not in "\t\n" for char in candidate):
+                continue
+            visited.add(candidate.casefold())
+            planned.append(candidate)
+        trace["rounds"] = round_index + 1
+        if not planned:
+            trace.setdefault("status", "succeeded")
+            trace["status"] = "succeeded"
+            break
+        trace["queries"].extend(planned)
+        for planned_query in planned:
+            if retrieval_mode == "hybrid":
+                extra = _hybrid_note_retrieval(
+                    notes_root,
+                    store,
+                    planned_query,
+                    limit=min(200, max(limit * 5, 50)),
+                    settings=rag_settings,
+                )
+                expanded_notes = _agentic_rag_merge_results(
+                    expanded_notes,
+                    extra.get("results", []),
+                    limit=limit,
+                )
+                expanded_graph.extend(extra.get("graph_results", []))
+            else:
+                expanded_notes = _agentic_rag_merge_results(
+                    expanded_notes,
+                    lexical_search(notes_root, planned_query, limit=limit),
+                    limit=limit,
+                )
+            if include_story_data:
+                expanded_story = _agentic_rag_merge_story_results(
+                    expanded_story,
+                    store.search_story(planned_query, limit=limit),
+                    limit=limit,
+                )
+        # A second round is useful only after new evidence was actually read.
+        # If every planned query produced no new note, stop before wasting a
+        # model request on an unchanged digest.
+        if not any(
+            str(item.get("path") or "") not in {str(old.get("path") or "") for old in notes}
+            for item in expanded_notes
+        ) and round_index + 1 < AGENTIC_RAG_DEFAULT_MAX_ROUNDS:
+            break
+    else:
+        trace["status"] = "succeeded"
+
+    if trace["status"] == "disabled":
+        trace["status"] = "succeeded"
+    trace["fallback"] = bool(trace.get("fallback", False))
+    return {
+        "results": expanded_notes[:limit],
+        "graph_results": expanded_graph,
+        "story_results": expanded_story[:limit],
+        "trace": trace,
+    }
+
+
 def retrieve_story_context(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1248,6 +1856,25 @@ def retrieve_story_context(
             "trace": {"mode": mode, "channels": ["lexical"], "lexical": {"status": "succeeded", "result_count": len(notes)}},
         }
     structured = store.search_story(query, limit=effective_limit) if include_story_data else []
+    agentic = _agentic_rag_expand(
+        notes_root,
+        store,
+        query,
+        notes=notes,
+        graph_results=hybrid["graph_results"],
+        story_results=structured,
+        limit=effective_limit,
+        include_story_data=include_story_data,
+        retrieval_mode=mode,
+        rag_settings=settings,
+    )
+    notes = agentic["results"]
+    structured = agentic["story_results"]
+    hybrid["graph_results"] = agentic["graph_results"]
+    hybrid["trace"] = {
+        **dict(hybrid.get("trace") or {}),
+        "agentic_rag": agentic["trace"],
+    }
     fingerprint = hashlib.sha256(
         (store.project_id + "\0" + query + "\0" + repr(notes) + "\0" + repr(structured)).encode("utf-8")
     ).hexdigest()
@@ -1263,5 +1890,6 @@ def retrieve_story_context(
         "reranker": hybrid["reranker"],
         "index": hybrid["index"],
         "trace": hybrid["trace"],
+        "agentic_rag": agentic["trace"],
         "embedding_provider": str(_embedding_values(store).get("provider") or "builtin-local"),
     }
