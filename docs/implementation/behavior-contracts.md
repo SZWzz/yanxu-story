@@ -26,16 +26,26 @@
 node frontend/scripts/extract-ui-test-inventory.mjs > /tmp/ui-test-inventory.txt
 ```
 
-提取到 **85 条行为线索**，按信号类型分布：
+提取到 **99 条行为线索**，按信号类型分布：
 
-| 信号 | 条数 |
-| --- | --- |
-| Alpine 事件绑定（`@click` / `@change`） | 14 |
-| Alpine 双向绑定（`x-model`） | 11 |
-| Alpine 循环（`x-for`） | 2 |
-| DOM id 契约 | 57 |
-| 查询选择器 | 1 |
-| **合计** | **85** |
+| 类别 | 条数 | 明细 |
+| --- | --- | --- |
+| Alpine 事件 | 18 | `@click` 11、`@change` 3、`@submit.prevent` 4 |
+| Alpine 指令 | 17 | `x-model` 11、`x-show` 3、`x-for` 2、`x-text` 1 |
+| Alpine 属性绑定 | 6 | `:aria-label` 5、`:aria-expanded` 1 |
+| DOM id 契约 | 57 | — |
+| 查询选择器 | 1 | — |
+| **合计** | **99** | — |
+
+> **2026-09-19 补注（Fix pass 4）**：旧版提取器用五个手挑的正则，只认 `@[a-z]+="`、
+> `x-model="`、`x-for="`，产出 85 条。手挑清单的失效方式与 `extract-alpine-inventory.mjs`
+> 在 Task 6 修复前完全相同——`@submit.prevent="..."`（修饰符链）匹配不到，
+> `x-show=` / `x-text=` / `x-if=` / `:prop=` 没有任何信号。现改为「发现」：扫描断言里
+> 出现的**全部** `@事件`、`x-*` 指令与 `:prop` 属性绑定（冒号参数链、点修饰符链、前缀锚定
+> 与生成物同一套规则），线索取属性值，与旧口径一致。99 条是 85 条的**严格超集**
+> （旧 85 条一条不少，新增 14 条：4 条 `@submit.prevent`、`x-show` 3、`:aria-*` 6、
+> `x-text` 1，其中 `storyRagDraft.max_results` 同时来自 `x-model` 与 `x-model.number`
+> 两处断言，故逐类相加为 100、按值去重为 99）。
 
 ### 来源 B：`frontend/index.html` 引用的 `app.js` 视图层方法
 
@@ -52,6 +62,12 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 > `@compositionstart` / `@compositionend` / `@pointer*` / `@dblclick` / `@blur` / `@mousedown` /
 > `@dragover` / `@dragenter` / `@dragleave` / `x-html` 等指令现在都有 `BI-` 行。
 > §6 的 BC-0086–BC-0115 仍是有效契约，但已不再是「生成物查不到」的例证。
+>
+> **2026-09-19 复测（Fix pass 4）**：生成物的「片段」列改为围绕命中指令开窗后（此前是 160 字前缀，
+> 会把长行上的方法名截掉），按同一判据（方法名能否在 `behavior-inventory.md` 里检索到）实测：
+> **287 个可检索到、19 个查不到**（改动前为 249/57）。这 19 个全部只出现在 `:prop` 属性绑定里，
+> 而绑定按设计只做汇总、不逐条成行，属**范围**而非漏提取。276/30 作为历史口径保留不动；
+> 见 §7 的同名复测条目。
 
 ---
 
@@ -72,12 +88,19 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 4. **否定型断言也是契约**：`assert ... not in ...` 是「新实现中不得存在该结构」的硬要求，
    记为**否定契约**，与正向条目同等强度。
 
-按此规则，85 条线索的归属：
+按此规则，99 条线索的归属：
 
 | 归属 | 条数 | 说明 |
 | --- | --- | --- |
-| 引用既有 `BI-` 行 | 26 | 14 条事件绑定里的 13 条 + 11 条双向绑定 + 2 条循环 |
-| 新增契约条目 | 59 | 57 条 DOM id + 1 条查询选择器 + 1 条否定契约（`openStoryTools('review')`） |
+| 引用既有 `BI-` 行 | 35 | Alpine 事件与指令类线索：`@click` 11、`x-model` 11、`@submit.prevent` 4、`x-show` 3、`@change` 3、`x-for` 2、`x-text` 1 |
+| 新增契约条目 | 64 | 57 条 DOM id + 1 条查询选择器 + 6 条 `:prop` 属性绑定（提取器只做汇总，不逐条成行） |
+
+其中 2 条 Alpine 线索出自否定断言（`@click="openStoryTools('review')"`、`x-show="false"`，两者都写作
+`assert ... not in index`）：它们的值在 `index.html` 里**不存在**，因此没有对应的 `BI-` 行，
+按规则 4 记为否定契约（BC-0014、BC-0084）。
+
+> 85 → 99 是 Fix pass 4 扩了提取器口径的结果，`BC-` 编号不受影响：既有 115 条一条未改，
+> 新增条目从 `BC-0116` 起续编号。
 
 ### 生成物未收录的指令类型（缺口）
 
@@ -245,6 +268,18 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 | --- | --- | --- | --- |
 | BC-0085 | `` querySelectorAll('story-entity-picker') `` | — | 该字面量出现在 `app.js`（不在 `index.html`）：`document.querySelectorAll('story-entity-picker')` 找出页面里全部实体选择器实例并调用其 `refreshOptions()`。选择器本体由 `frontend/story-entity-picker.js` 定义，刷新时若 `projectId` 缺失则直接返回（`if (!projectId)`），否则请求带上 `params.set('project_id', projectId)`。验收：切换项目后所有已挂载的实体选择器都刷新为新项目的实体；无项目时不发请求。 |
 
+### 5.7 可访问名（`aria-label`）契约（Fix pass 4 补）
+
+`tests/test_story_ui.py` 直接断言了三条 `:aria-label` 字面量，而生成物对 `:prop` 绑定只做汇总、
+不逐条成行，此前三条都没有接手的条目。可访问名正是重写最容易静默丢失的细节，故逐条补为契约。
+编号续在既有条目之后（`BC-0116`–`BC-0118`），不改动任何既有编号与既有条目。
+
+| 契约 ID | 来源线索 | 关联 | 语义契约与验收要点 |
+| --- | --- | --- | --- |
+| BC-0116 | `:aria-label="t('story.workspace_aria')"`（`tests/test_story_ui.py:19`） | BC-0059（`#story-workspace`） | 故事工作区根容器 `#story-workspace` 的可访问名取自 `t('story.workspace_aria')`，不得省略、也不得在模板里硬编码成中英文字面量。验收：`#story-workspace` 上的无障碍名等于 `story.workspace_aria` 的当前语言值；切换语言后该名同步变化。 |
+| BC-0117 | `:aria-label="t('story.open_project')"`（`tests/test_story_ui.py:21`） | BC-0011（`openStoryProjectCreator()`）、BC-0065（`#story-project-gate`） | 项目选择下拉（`x-model="storyProjectId"`、`@change="openStoryProject($event.target.value)"`）的可访问名取自 `t('story.open_project')`；同一开关里指向该控件的可见 `<label for="story-project-gate-select">` 用同一个 key。验收：下拉必须有非空可访问名（可见标签或 `aria-label` 至少其一，且两者一致）；选择后打开的项目与选项一致。 |
+| BC-0118 | `:aria-label="storyLabel('delete_setting_for', { name: entity.name })"`（`tests/test_story_ui.py:664`） | BI-0026、BC-0004（`deleteStoryEntity(entity)`）、BC-0010 | 实体删除按钮的可访问名由 `storyLabel('delete_setting_for', { name: entity.name })` 生成，与 BC-0010 的 `open_setting_for` 成对：实体卡片上「打开」与「删除」两个按钮的无障碍名都要带上实体名，不能只靠可见图标区分。验收：同一实体卡片上两个按钮的 `aria-label` 都包含该实体名且互不相同。 |
+
 ---
 
 ## 六、`frontend/app.js` 视图层方法补全（Task 7 Step 4）
@@ -318,10 +353,40 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 
 ## 七、覆盖率自检
 
-- §3–§5 覆盖 §1 来源 A 的全部 **85** 条线索：26 条引用既有 `BI-` 行，59 条为本文件新增。
-  核对方式：重跑提取脚本，逐条线索的字面量都应能在本文件中检索到。
+- §3–§5 覆盖 §1 来源 A 的全部 **99** 条线索：35 条引用既有 `BI-` 行，64 条为本文件新增。
+  核对方式：重跑提取脚本，逐条线索的字面量都应能在本文件中检索到（脚本输出保留 Python 源码里的
+  `\'` 转义，本文件按未转义的原文书写，检索时先做一次 `\'` → `'` 归一）。
 - §6 覆盖 §1 来源 B 的 **306** 个引用方法：276 个由生成物覆盖，30 个新增（含 1 条噪声登记，见 BC-0115）。
-  该划分按写作时只收录 11 类指令的生成物口径统计；`0f34664` 扩展提取范围后，这 30 条仍是本文件新增的
-  契约条目（见 §1 来源 B 与 §2 缺口的补注）。
+  该 276/30 划分按写作时只收录 11 类指令的生成物口径统计，作为历史口径保留；`0f34664` 扩展提取范围后，
+  这 30 条仍是本文件新增的契约条目（见 §1 来源 B 与 §2 缺口的补注）。
+- **2026-09-19 复测（Fix pass 4）**：生成物的片段改为围绕命中指令开窗后，方法名不再被 160 字前缀截掉，
+  可检索到的引用方法由 249 增至 **287**，生成物查不到的降到 **19**（改写前为 57）。这 19 个
+  （`agentWorkspaceState`、`generateQRCode`、`shareSlugOk`、`storyRelationshipAllowedKinds`、
+  `settingsBackendValue` 等）全部只出现在 `:prop` 属性绑定里，而绑定按设计只做汇总、不逐条成行——
+  属于**范围**而非漏提取。判据：方法名（`grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u`，
+  共 306 个）是否能在 `behavior-inventory.md` 中检索到。
 - 本文件的条目只增不减。若生成物重跑后 `BI-` ID 发生位移，说明 `index.html` 或提取器的 `PATTERNS`
   被改动过，应当先确认那次改动是有意为之，再决定是否修正本文件的引用。
+
+---
+
+## 八、断言原文补记（Fix pass 4 补）
+
+`tests/test_story_ui.py` 断言的是**整段字面量**（`指令="值"`）。上面各节引用时多数只写了值，
+而生成物的「片段」列对 `:prop` 绑定只做汇总、或在极长的行上只截取一部分——该文件一旦删除，
+这些断言原文就没有第二个可检索处。因此把「无法从两份文件里原样检索到」的字面量逐条补记在此
+（完整扫描 43 条断言字面量，其余 34 条已能在生成物或本文件中原样检索到）：
+
+| 断言原文 | 出处 | 已在何处按值引用 |
+| --- | --- | --- |
+| `:aria-expanded="storyEditorContextOpen.toString()"` | `tests/test_story_ui.py:504` | BC-0013 |
+| `:aria-label="t('editor.view_modes')"` | `tests/test_story_ui.py:661` | BC-0038 |
+| `:aria-label="t('story.workspace_aria')"` | `tests/test_story_ui.py:19` | BC-0116 |
+| `:aria-label="t('story.open_project')"` | `tests/test_story_ui.py:21` | BC-0117 |
+| `:aria-label="storyLabel('open_setting_for', { name: entity.name })"` | `tests/test_story_ui.py:663` | BC-0010 |
+| `:aria-label="storyLabel('delete_setting_for', { name: entity.name })"` | `tests/test_story_ui.py:664` | BC-0118 |
+| `:kind="storyRelationshipAllowedKinds('source')"` | `tests/test_story_ui.py:51` | BC-0112 |
+| `@click="diffStoryCommit(commit)"` | `tests/test_story_ui.py:23` | BC-0006 |
+| `x-text="storyProject?.name \|\| projectRoot?.id \|\| storyProjectId"` | `tests/test_story_ui.py:427` | BC-0076 |
+
+最后一条在生成物里写作片段时，`|` 会转义为 `\|`，所以检索原文前需要先还原转义。
