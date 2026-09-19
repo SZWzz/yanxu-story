@@ -1,0 +1,248 @@
+import type { DragEvent, KeyboardEvent, MouseEvent } from "react";
+import type { FolderNode, NoteSummary } from "@app/domain/folder-tree";
+import type { SortMode } from "@app/domain/sort";
+import { getFolderSortComparator } from "@app/domain/sort";
+import { EditPencil, NavArrowRight, PagePlus, Trash, mediaIconFor, type MediaKind } from "@app/design/icons";
+import { t } from "@app/i18n";
+import { useUiStore } from "@app/state/ui-store";
+import { cn } from "@app/utils/cn";
+
+/**
+ * 拖拽 MIME —— **隐性契约，必须逐字保留**（Global Constraints「必须保留的既有探针与锚点」）。
+ *
+ * 来源是冻结的迁移层 `react/app/WorkspaceFilePanel.tsx:351-353`。两版同用一个 MIME
+ * 才能在切换阶段互拖；改名会让「旧版拖到新版」静默变成 no-op（拖拽不报错，只是什么也不发生）。
+ */
+export const DRAG_PATH_MIME = "text/storyide-path";
+export const DRAG_KIND_MIME = "text/storyide-kind";
+
+/**
+ * 树行的动作出口。组件本身**不碰 service、不碰 localStorage**——它只把「用户点了哪一行」
+ * 报上去，具体请求由 FilePanel 转发给 Task 6 的 mutation。
+ */
+export type TreeHandlers = {
+  onOpenNote: (path: string) => void;
+  onToggleFolder: (path: string) => void;
+  onRequestNewNote: (folderPath: string) => void;
+  onRequestRenameFolder: (folderPath: string, folderName: string) => void;
+  onRequestDeleteFolder: (folderPath: string, folderName: string) => void;
+  onRequestDeleteNote: (note: NoteSummary) => void;
+};
+
+type TreeRowProps = {
+  handlers: TreeHandlers;
+  /** 文件夹行（与 `note` 二选一）。 */
+  folder?: FolderNode;
+  /** 笔记/媒体行。 */
+  note?: NoteSummary;
+};
+
+/** 子目录顺序：旧版 `getFolderSortComparator()`（`app.js:8572-8574`），只有 z-a 与默认两档。 */
+export function sortedFolderNodes(node: FolderNode, sortMode: SortMode): FolderNode[] {
+  return Object.values(node.children).sort(getFolderSortComparator(sortMode));
+}
+
+/**
+ * 文件树的一行：文件夹行或笔记行。
+ *
+ * **可访问名的来源在两种行上刻意不同**（两处都实测过，不是猜的）：
+ * - **文件夹行显式给 `aria-label={`展开文件夹 ${name}`}`**。旧版的行名是模板拼出来的
+ *   `展开文件夹 <name>`（`react-workspace-migration.spec.mjs:21` 用
+ *   `getByRole("button", { name: /展开文件夹 chapters/ })` 锁住了这个形态），
+ *   而行内只有「名字」这一个文本节点——按内容取名只会得到 `第一卷`。
+ *   实测：删掉这个 `aria-label`，FileTree 的两条用例立刻红在
+ *   `Unable to find ... name "展开文件夹 第一卷"`。
+ * - **笔记行不写 `aria-label`**，名字按内容取。这既是对齐迁移层 `NoteRow`
+ *   （`WorkspaceFilePanel.tsx:96-116`，冻结断言 `getByRole("button", { name: "react-opening" })`），
+ *   也因为实测确认了**行内按钮的 `aria-label` 不会渗进行名**：删掉笔记行的 `aria-label`
+ *   后 `getByRole("button", { name: "草稿" })` 仍然通过，行名没有被
+ *   `«sidebar.delete_file_for»` 污染。少一个属性就少一处可能与内容不同步的副本。
+ *
+ * 行的角色是 `role="button"`（而不是 `<button>`）+ 内部真按钮：旧版行是 `<div onclick>`
+ * 套 `<button onclick>`，照抄成 `<button>` 套 `<button>` 会触发 React 的嵌套校验告警，
+ * 而 `next-shell.spec.mjs` 有一条「页面无控制台错误」的用例。
+ */
+export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
+  const expandedFolders = useUiStore((state) => state.expandedFolders);
+  const toggleFolderExpanded = useUiStore((state) => state.toggleFolderExpanded);
+  const dragOverFolder = useUiStore((state) => state.dragOverFolder);
+  const setDragOverFolder = useUiStore((state) => state.setDragOverFolder);
+  const setDraggedItem = useUiStore((state) => state.setDraggedItem);
+  const sortMode = useUiStore((state) => state.sortMode);
+
+  if (folder) {
+    const expanded = expandedFolders.has(folder.path);
+    const isEmpty = folder.notes.length === 0 && Object.keys(folder.children).length === 0;
+    const isDragOver = dragOverFolder === folder.path;
+
+    const beginDrag = (event: DragEvent<HTMLDivElement>) => {
+      event.dataTransfer.setData(DRAG_PATH_MIME, folder.path);
+      event.dataTransfer.setData(DRAG_KIND_MIME, "folder");
+      event.dataTransfer.effectAllowed = "move";
+      setDraggedItem({ path: folder.path, kind: "folder" });
+    };
+    const stopRowClick = (event: MouseEvent<HTMLDivElement>) => event.stopPropagation();
+    const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      handlers.onToggleFolder(folder.path);
+    };
+
+    return (
+      <div>
+        <div
+          className={cn(
+            "folder-item hover-accent group relative flex cursor-pointer items-center gap-1 rounded-chip px-2 py-1 text-sm text-ink hover:bg-hover",
+            isDragOver && "drag-item-over bg-accent-tint",
+          )}
+          data-path={folder.path}
+          data-name={folder.name}
+          role="button"
+          tabIndex={0}
+          aria-label={`展开文件夹 ${folder.name}`}
+          aria-expanded={expanded}
+          draggable
+          onDragStart={beginDrag}
+          onDragEnd={() => setDraggedItem(null)}
+          onDragOver={(event) => {
+            event.preventDefault();
+            setDragOverFolder(folder.path);
+          }}
+          onDragEnter={(event) => {
+            event.preventDefault();
+            setDragOverFolder(folder.path);
+          }}
+          onDragLeave={() => setDragOverFolder(null)}
+          onDrop={(event) => {
+            // 移动请求本身归 Task 6（`folders.cannot_move_into_self` / `move.failed_note`
+            // 是那里的文案）；本任务只保证拖拽态与既有的 MIME 契约不变。
+            event.preventDefault();
+            event.stopPropagation();
+            setDragOverFolder(null);
+          }}
+          onClick={() => handlers.onToggleFolder(folder.path)}
+          onKeyDown={onKeyDown}
+        >
+          <span
+            aria-hidden="true"
+            className={cn(
+              "flex h-4 w-4 shrink-0 items-center justify-center text-ink-3 transition-transform",
+              expanded && "rotate-90",
+            )}
+          >
+            <NavArrowRight />
+          </span>
+          <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={folder.name}>
+            <span className="truncate font-medium">{folder.name}</span>
+            {isEmpty && expanded && (
+              <span className="text-xs font-normal text-ink-3">{`(${t("folders.empty")})`}</span>
+            )}
+          </span>
+          {/* 行内按钮**绝对定位**在右端，而不是作为 flex 子项：旧版就是 `absolute right-2`
+              + `pointer-events: none`（`index.html:1540` 起的 `.hover-buttons` 规则）。
+              排在流里的后果实测过：一整行的几何中心会落到按钮上，于是点击「文件夹行」
+              实际点到了「新建文档」按钮——树看起来点不动。`opacity-0` 时还要 `pointer-events-none`，
+              否则用户会点到看不见的按钮。 */}
+          <span
+            className="hover-buttons absolute right-2 top-1/2 flex -translate-y-1/2 gap-1 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
+            onClick={stopRowClick}
+          >
+            <button
+              type="button"
+              className="rounded-chip bg-inset px-1.5 py-0.5 text-xs text-ink-2"
+              aria-label={t("sidebar.new_note_in_folder", { name: folder.name })}
+              title={t("sidebar.new_note")}
+              onClick={() => handlers.onRequestNewNote(folder.path)}
+            >
+              <PagePlus aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              className="rounded-chip bg-inset px-1.5 py-0.5 text-xs text-ink-2"
+              aria-label={t("sidebar.rename_folder_for", { name: folder.name })}
+              title={t("sidebar.rename_folder")}
+              onClick={() => handlers.onRequestRenameFolder(folder.path, folder.name)}
+            >
+              <EditPencil aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              className="rounded-chip bg-inset px-1 py-0.5 text-xs text-red"
+              aria-label={t("sidebar.delete_folder_for", { name: folder.name })}
+              title={t("sidebar.delete_folder")}
+              onClick={() => handlers.onRequestDeleteFolder(folder.path, folder.name)}
+            >
+              <Trash aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </span>
+        </div>
+
+        {expanded && (
+          <div className="folder-contents pl-2.5">
+            {sortedFolderNodes(folder, sortMode).map((child) => (
+              <TreeRow key={child.path} folder={child} handlers={handlers} />
+            ))}
+            {folder.notes.map((item) => (
+              <TreeRow key={item.path} note={item} handlers={handlers} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (!note) return null;
+
+  const MediaIcon = mediaIconFor(note.type as MediaKind);
+  // 删除按钮的 title 按类型分档（旧版 `renderNoteItem` 的三分支，`app.js:8600-8606`）。
+  const deleteTitle = note.type === "note"
+    ? t("toolbar.delete_note")
+    : note.type === "drawing"
+      ? t("toolbar.delete_drawing")
+      : t("toolbar.delete_image");
+
+  return (
+    <div
+      className="note-item hover-accent group relative flex cursor-pointer items-center gap-1 rounded-chip px-2 py-1 text-sm text-ink hover:bg-hover"
+      data-path={note.path}
+      data-name={note.name}
+      data-type={note.type}
+      role="button"
+      tabIndex={0}
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.setData(DRAG_PATH_MIME, note.path);
+        event.dataTransfer.setData(DRAG_KIND_MIME, note.type || "note");
+        event.dataTransfer.effectAllowed = "move";
+        setDraggedItem({ path: note.path, kind: "note" });
+      }}
+      onDragEnd={() => setDraggedItem(null)}
+      onClick={() => handlers.onOpenNote(note.path)}
+      onKeyDown={(event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        handlers.onOpenNote(note.path);
+      }}
+    >
+      {MediaIcon ? (
+        <MediaIcon aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-ink-3" />
+      ) : null}
+      <span className="truncate pr-7" title={note.name}>
+        {note.name}
+      </span>
+      <button
+        type="button"
+        className="note-delete-btn absolute right-2 top-1/2 -translate-y-1/2 rounded-chip px-1 py-0.5 text-xs text-red opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto"
+        aria-label={t("sidebar.delete_file_for", { name: note.name })}
+        title={deleteTitle}
+        onClick={(event) => {
+          // 旧版 `handleDeleteItemClick` 先 `stopPropagation()` 再删除，否则会顺带打开该笔记。
+          event.stopPropagation();
+          handlers.onRequestDeleteNote(note);
+        }}
+      >
+        <Trash aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
