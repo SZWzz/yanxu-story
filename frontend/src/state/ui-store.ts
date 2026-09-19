@@ -161,7 +161,9 @@ export const useUiStore = create<UiState>((set, get) => ({
     }
     if (panel === "settings") {
       set({ activePanel: panel, sidebarPanelCollapsed: false });
-      write("sidebarPanelCollapsed", false);
+      // 旧版只在真的从折叠态展开时才写回（app.js:6927-6935 的 `if (this.sidebarPanelCollapsed)`）；
+      // 本来就展开时无条件写会在 localStorage 里留下一次多余的持久化。
+      if (sidebarPanelCollapsed) write("sidebarPanelCollapsed", false);
       return;
     }
     if (sidebarPanelCollapsed) {
@@ -177,7 +179,11 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ activePanel: panel });
   },
 
+  // 旧版 `toggleSidebarPanel()`（app.js:6898-6902）在 settings 面板下是 **no-op**：
+  // 设置页有自己的整屏布局，折叠开关在那里不生效。少了这道守卫就是一个用户可见的偏离，
+  // 而折叠态不进请求序列，oracle 抓不到它。
   toggleSidebarCollapsed: () => {
+    if (get().activePanel === "settings") return;
     const next = !get().sidebarPanelCollapsed;
     write("sidebarPanelCollapsed", next);
     set({ sidebarPanelCollapsed: next });
