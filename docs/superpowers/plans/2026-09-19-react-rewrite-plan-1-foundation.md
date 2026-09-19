@@ -41,8 +41,8 @@
 | `frontend/src/main.tsx` | 新版唯一入口 |
 | `frontend/src/design/globals.css` | beautiful-ui 基础层（一次性全量引入，不得裁剪 token 块） |
 | `frontend/src/design/fonts.css` | 思源黑体 `@font-face` + `unicode-range` 声明 |
-| `frontend/src/design/fonts/` | 分包后的 woff2 产物（由脚本生成，提交到仓库） |
-| `frontend/scripts/slice-cjk-font.py` | 把思源黑体切成 `unicode-range` 分片并生成 CSS |
+| `frontend/public/fonts/` | 分包后的 woff2 载荷（由脚本生成，**不进 git**） |
+| `frontend/scripts/fetch-cjk-font.py` | 获取思源黑体、切成 `unicode-range` 分片并生成 CSS 契约 |
 | `frontend/src/shell/AppShell.tsx` | 应用外壳（本计划只做最小可渲染版本） |
 | `frontend/tsconfig.app.json` | 新版 TS 配置，覆盖 `src/**` |
 | `frontend/vitest.config.mjs` | 单元测试配置 |
@@ -643,64 +643,88 @@ git commit -m "feat(app): 引入 beautiful-ui 基础样式层与 Tailwind v4"
 
 ### Task 4: 思源黑体自托管与 unicode-range 分包
 
-中文写作应用的字体子集化与常规不同：编辑器要渲染不可预知的任意正文汉字，不能按 UI 文案子集。本任务建立分包流水线并测量体积。
+中文写作应用的字体子集化与常规不同：编辑器要渲染不可预知的任意正文汉字，不能按 UI 文案子集。本任务建立获取与分包流水线。
+
+**存储约定——契约与载荷分离。** 分包产物约 30MB 二进制，**不进 git**。仓库目前零二进制块（最大的已跟踪文件是 704KB 的 `app.js`），且已有明确约定：大型 vendor 资产由脚本获取到 gitignored 目录（见 `scripts/vendor_assets.py`，它把浏览器库下载到 `frontend/vendor/`，带固定哈希与锁文件）。
+
+| 路径 | 进 git？ | 性质 |
+| --- | --- | --- |
+| `frontend/src/design/fonts.css` | **是** | 契约：声明有哪些字重、哪些 Unicode 区间。类比 `package.json` |
+| `frontend/public/fonts/*.woff2` | 否 | 载荷，约 30MB。类比 `node_modules` |
+| `frontend/vendor/source-han/` | 否 | 源字体，95MB，下载缓存 |
+
+代价是**新环境多一步 `fonts:setup`**。因此构建与 dev server 都必须**在字体缺失时直接报错**，而不是静默产出无字体的站点——静默失败正是本任务要避免的。
 
 **Files:**
 
-- Create: `frontend/scripts/slice-cjk-font.py`
-- Create: `frontend/src/design/fonts.css`（由脚本生成）
-- Create: `frontend/src/design/fonts/`（由脚本生成）
+- Create: `frontend/scripts/fetch-cjk-font.py`
+- Create: `frontend/src/design/fonts.css`（脚本生成，提交）
+- Modify: `.gitignore`
+- Modify: `frontend/package.json`（新增 `fonts:setup`）
+- Modify: `frontend/vite.app.config.mjs`（字体守卫插件）
+- Modify: `frontend/src/main.tsx`
+- Modify: `frontend/src/shell/AppShell.tsx`
 
 **Interfaces:**
 
 - Consumes: Task 3 的全局样式入口
-- Produces: `@app/design/fonts.css`；CSS 变量 `--font-cjk`
+- Produces: `@app/design/fonts.css`；CSS 变量 `--font-sans` / `--font-mono` / `--font-cjk`；npm script `fonts:setup`
 
-- [ ] **Step 1: 准备源字体**
+- [ ] **Step 1: 补齐 .gitignore**
 
-思源黑体需手动放置，脚本不联网下载：
+在 `.gitignore` 的 vendor 区块内追加（沿用既有注释风格）：
 
-```bash
-mkdir -p /tmp/source-han
-# 从 https://github.com/adobe-fonts/source-han-sans/releases 下载 SourceHanSansSC.zip
-# 解压后把以下文件放入 /tmp/source-han/：
-#   SourceHanSansSC-Regular.otf
-#   SourceHanSansSC-Medium.otf
-#   SourceHanSansSC-Bold.otf
-ls /tmp/source-han/
+```gitignore
+# CJK 字体分包产物与源字体：由 scripts/fetch-cjk-font.py 生成，均为二进制载荷。
+# 契约文件 src/design/fonts.css 仍进版本库。
+frontend/public/fonts/
+frontend/vendor/source-han/
 ```
 
-Expected: 三个 `.otf` 文件。许可为 SIL OFL 1.1，可自由分发。
+验证：`git status --short` 中不应出现任何 `.woff2`。
 
-- [ ] **Step 2: 编写分包脚本**
+- [ ] **Step 2: 写获取与分包脚本**
 
-创建 `frontend/scripts/slice-cjk-font.py`：
+创建 `frontend/scripts/fetch-cjk-font.py`：
 
 ```python
 #!/usr/bin/env python3
-"""把思源黑体切成 unicode-range 分片。
+"""获取思源黑体并按 unicode-range 分包。
 
 中文写作应用的正文包含不可预知的任意汉字，无法按 UI 文案子集化。
-按 Unicode 区间切片后，浏览器只下载页面实际用到的区间，
-首屏不必加载整套 CJK 字形。
+按 Unicode 区间切片后，浏览器只下载页面实际用到的区间。
+
+存储约定（与 scripts/vendor_assets.py 一致）：
+  源字体        frontend/vendor/source-han/   95MB，gitignored
+  分包载荷      frontend/public/fonts/*.woff2 约 30MB，gitignored
+  契约声明      frontend/src/design/fonts.css 提交进版本库
 """
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 import sys
+import urllib.request
+import zipfile
 from pathlib import Path
 
-SOURCE_DIR = Path("/tmp/source-han")
-OUT_DIR = Path(__file__).resolve().parent.parent / "src" / "design" / "fonts"
-CSS_PATH = Path(__file__).resolve().parent.parent / "src" / "design" / "fonts.css"
+FRONTEND = Path(__file__).resolve().parent.parent
+VENDOR = FRONTEND / "vendor" / "source-han"
+OUT_DIR = FRONTEND / "public" / "fonts"
+CSS_PATH = FRONTEND / "src" / "design" / "fonts.css"
 
-# 思源黑体简中的实际覆盖：基本区 + 扩展 A + 兼容区 + 常用标点/全角形式。
-# 每个区间切成一片，片内再按 256 码位细分，避免单文件过大。
+# Source Han Sans 2.005R，简体中文，含全部 7 个字重。
+SOURCE_URL = "https://github.com/adobe-fonts/source-han-sans/releases/download/2.005R/09_SourceHanSansSC.zip"
+# 首次运行前为空：脚本会下载、算出哈希、打印出来，然后要求你把它填回这里。
+# 这是有意的两遍引导——先信任一次，之后每次都校验。
+SOURCE_SHA256 = ""
+
+# 思源黑体简中的实际覆盖。
 RANGES = [
-    (0x0020, 0x007E),   # Basic Latin（保留，用于中英混排的拉丁部分）
-    (0x2000, 0x206F),   # General Punctuation（含中文引号、省略号）
-    (0x3000, 0x303F),   # CJK Symbols and Punctuation（、。「」等）
+    (0x0020, 0x007E),   # Basic Latin（中英混排的拉丁部分）
+    (0x2000, 0x206F),   # General Punctuation（中文引号、省略号）
+    (0x3000, 0x303F),   # CJK Symbols and Punctuation（、。「」）
     (0x3400, 0x4DBF),   # CJK Extension A
     (0x4E00, 0x9FFF),   # CJK Unified Ideographs（常用汉字主体）
     (0xF900, 0xFAFF),   # CJK Compatibility Ideographs
@@ -716,7 +740,6 @@ WEIGHTS = {
 
 
 def slices() -> list[tuple[int, int]]:
-    """把每个区间按 SLICE_SIZE 细分。"""
     out: list[tuple[int, int]] = []
     for start, end in RANGES:
         cursor = start
@@ -727,12 +750,41 @@ def slices() -> list[tuple[int, int]]:
     return out
 
 
-def build_face(weight: str, source_name: str, low: int, high: int) -> str:
-    source = SOURCE_DIR / source_name
-    if not source.exists():
-        sys.exit(f"缺少源字体：{source}")
+def ensure_source() -> Path:
+    """下载源字体并校验哈希；返回解压目录。"""
+    VENDOR.mkdir(parents=True, exist_ok=True)
+    archive = VENDOR / "09_SourceHanSansSC.zip"
+
+    if not archive.exists():
+        print(f"下载源字体（约 95MB）：{SOURCE_URL}")
+        with urllib.request.urlopen(SOURCE_URL) as response:
+            archive.write_bytes(response.read())
+
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    if not SOURCE_SHA256:
+        sys.exit(
+            "SOURCE_SHA256 尚未固定。请把下面这行填入脚本后重跑：\n"
+            f'SOURCE_SHA256 = "{digest}"'
+        )
+    if digest != SOURCE_SHA256:
+        sys.exit(f"源字体哈希不匹配。\n  期望 {SOURCE_SHA256}\n  实际 {digest}")
+
+    extracted = VENDOR / "extracted"
+    if not extracted.exists():
+        with zipfile.ZipFile(archive) as bundle:
+            bundle.extractall(extracted)
+    return extracted
+
+
+def find_otf(extracted: Path, name: str) -> Path:
+    matches = list(extracted.rglob(name))
+    if not matches:
+        sys.exit(f"压缩包内找不到 {name}")
+    return matches[0]
+
+
+def build_face(weight: str, source: Path, low: int, high: int) -> str:
     target = OUT_DIR / f"cjk-{weight}-{low:04x}.woff2"
-    # --flavor=woff2 产出 woff2；--layout-features 保留中文排版必需的标点挤压与竖排特性。
     subprocess.run(
         [
             sys.executable, "-m", "fontTools.subset", str(source),
@@ -743,14 +795,16 @@ def build_face(weight: str, source_name: str, low: int, high: int) -> str:
         ],
         check=True,
     )
-    return f"""@font-face {{
-  font-family: "Source Han Sans SC";
-  font-style: normal;
-  font-weight: {weight};
-  font-display: swap;
-  src: url("./fonts/{target.name}") format("woff2");
-  unicode-range: U+{low:04X}-{high:04X};
-}}"""
+    return (
+        f"@font-face {{\n"
+        f'  font-family: "Source Han Sans SC";\n'
+        f"  font-style: normal;\n"
+        f"  font-weight: {weight};\n"
+        f"  font-display: swap;\n"
+        f'  src: url("/fonts/{target.name}") format("woff2");\n'
+        f"  unicode-range: U+{low:04X}-U+{high:04X};\n"
+        f"}}"
+    )
 
 
 def main() -> None:
@@ -760,19 +814,24 @@ def main() -> None:
         sys.exit(
             "缺少 fonttools。请先运行：\n"
             "  .venv/bin/python -m pip install fonttools brotli\n"
-            "（fonttools 是构建期工具，不是运行时依赖。）"
+            "（构建期工具，不是运行时依赖。）"
         )
+
+    extracted = ensure_source()
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+
     parts: list[str] = [
-        "/* 由 scripts/slice-cjk-font.py 生成，请勿手改。",
-        "   源代码字体：思源黑体 Source Han Sans SC（SIL OFL 1.1）。",
+        "/* 由 scripts/fetch-cjk-font.py 生成，请勿手改。",
+        "   源字体：思源黑体 Source Han Sans SC（SIL OFL 1.1）。",
         "",
         "   beautiful-ui 的 globals.css 把 --font-sans 指向 --font-inter，而该变量由",
         "   Next.js 的 next/font 注入。本项目没有该环节，变量未定义会导致整站静默",
         "   回落到系统字体，因此这里必须显式覆盖。思源黑体自带拉丁字形，",
         "   --font-sans 直接指向它即可覆盖中英混排。",
-        "   --font-mono 使用系统等宽栈（系统字体不属于远程字体，符合约束）；",
-        "   中文在等宽场景回落，这是可接受的。 */",
+        "   --font-mono 使用系统等宽栈（系统字体不属于远程字体，符合约束）。",
+        "",
+        "   本文件是契约，进版本库；它对指向的 woff2 载荷不进版本库，",
+        "   缺失时由 vite.app.config.mjs 的守卫直接报错，而不是静默无字体。 */",
         "",
         ":root {",
         '  --font-sans: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
@@ -781,43 +840,99 @@ def main() -> None:
         "}",
         "",
     ]
-    for weight, source_name in WEIGHTS.items():
+    for weight, name in WEIGHTS.items():
+        source = find_otf(extracted, name)
         for low, high in slices():
-            parts.append(build_face(weight, source_name, low, high))
+            parts.append(build_face(weight, source, low, high))
+
     CSS_PATH.write_text("\n".join(parts) + "\n", encoding="utf-8")
-    files = list(OUT_DIR.glob("*.woff2"))
+
+    files = sorted(OUT_DIR.glob("*.woff2"))
     total = sum(f.stat().st_size for f in files)
     print(f"生成 {len(files)} 个分片，合计 {total / 1024 / 1024:.2f} MB")
-    print(f"单字重平均占用 {total / len(WEIGHTS) / 1024 / 1024:.2f} MB")
-    # 这是仓库总体积，不是运行时下载量——unicode-range 保证浏览器只取用到的分片。
-    # 阈值只用于防止仓库膨胀与字重档位失控。
+    print(f"单字重平均 {total / len(WEIGHTS) / 1024 / 1024:.2f} MB")
+    # 这是仓库外载荷的总体积，不是运行时下载量——unicode-range 保证只取用到的分片。
     if total > 36 * 1024 * 1024:
-        sys.exit(
-            "仓库总体积超出 36 MB。请削减字重档位（保留 400 与 700，去掉 500）"
-            "或扩大 SLICE_SIZE 以减少分片碎片。"
-        )
+        sys.exit("分包总量超出 36 MB，请削减字重档位或扩大 SLICE_SIZE。")
 
 
 if __name__ == "__main__":
     main()
 ```
 
-- [ ] **Step 3: 运行脚本**
+- [ ] **Step 3: 加字体守卫**
 
-先确保构建期依赖就位：
+字体不进 git 的代价是「新环境可能忘记获取」。**必须让缺失变成硬失败**，否则会静默产出无字体的站点——而 `next-design.spec.mjs` 是在 dev server 上跑的，静默缺失会让断言失去意义。
 
-```bash
-.venv/bin/python -m pip install fonttools brotli
+在 `frontend/vite.app.config.mjs` 中新增守卫插件并注册进 `plugins`：
+
+```javascript
+// 分包产物不进 git（约 30MB），因此缺失是预期会发生的状态。
+// 但绝不能静默：dev 与 build 都必须报错，否则会产出无字体的站点，
+// 而依赖计算样式的下一个测试会在缺失时给出假结果。
+const requireCjkFonts = {
+  name: "storyide-require-cjk-fonts",
+  buildStart() {
+    assertFontsPresent(this.error.bind(this));
+  },
+  configureServer() {
+    assertFontsPresent((message) => {
+      throw new Error(message);
+    });
+  },
+};
 ```
 
-再运行：
+同文件顶部加入实现：
 
-Run: `.venv/bin/python frontend/scripts/slice-cjk-font.py`
-Expected: 输出形如 `生成 342 个分片，合计 X.XX MB`（分片数约 340：七个 Unicode 区间按每片 256 码位细分，约 114 片 × 3 字重），且 `frontend/src/design/fonts.css` 存在。
+```javascript
+import { existsSync, readdirSync } from "node:fs";
 
-**把实测体积回填到设计文档 §12 第 4 项**，并在计划 1 阶段记录（Task 10）中登记同一数值。
+function assertFontsPresent(fail) {
+  const dir = resolve(root, "public", "fonts");
+  const present =
+    existsSync(dir) && readdirSync(dir).some((name) => name.endsWith(".woff2"));
+  if (!present) {
+    fail(
+      "缺少思源黑体分包产物：frontend/public/fonts/ 下没有 .woff2。\n" +
+        "该产物不进 git，请先运行：\n" +
+        "  npm --prefix frontend run fonts:setup",
+    );
+  }
+}
+```
 
-- [ ] **Step 4: 接入全局样式**
+- [ ] **Step 4: 登记脚本**
+
+在 `frontend/package.json` 的 `scripts` 中新增（不要改动已有脚本）：
+
+```json
+    "fonts:setup": "../.venv/bin/python scripts/fetch-cjk-font.py"
+```
+
+注意两点：
+
+- 路径是 `../.venv/bin/python` 而不是 `.venv/bin/python`：npm 以 `frontend/` 为工作目录运行脚本，而虚拟环境在仓库根。写成 `.venv/...` 会去找 `frontend/.venv/`，不存在。
+- 必须用 venv 里的解释器，因为需要 `fonttools`。这是构建期工具，不是运行时依赖。
+
+- [ ] **Step 5: 引导并固定源字体哈希**
+
+```bash
+cd <REPO>
+.venv/bin/python -m pip install fonttools brotli
+npm --prefix frontend run fonts:setup
+```
+
+Expected: 首次运行**必然失败**，并打印出 `SOURCE_SHA256 = "<哈希>"` 这一行。这是有意的两遍引导。
+
+把打印出的哈希填回 `frontend/scripts/fetch-cjk-font.py` 的 `SOURCE_SHA256`，再次运行：
+
+Run: `npm --prefix frontend run fonts:setup`
+Expected: 输出形如 `生成 342 个分片，合计 X.XX MB`（约 342 = 七个区间按每片 256 码位细分约 114 片 × 3 字重），且 `frontend/src/design/fonts.css` 存在。
+
+**把实测体积回填到设计文档 §12 第 4 项**，并在 Task 10 的阶段记录里登记同一数值。
+
+- [ ] **Step 6: 接线**
 
 在 `frontend/src/main.tsx` 中，`globals.css` 之后新增（顺序不可颠倒，`fonts.css` 要覆盖 `globals.css` 的 `--font-sans`）：
 
@@ -825,7 +940,7 @@ Expected: 输出形如 `生成 342 个分片，合计 X.XX MB`（分片数约 34
 import "@app/design/fonts.css";
 ```
 
-在 `AppShell` 根节点加上中文样本。**注意：不要在这段上加内联 `font-family`**——它必须依赖从 `:root` 继承的 `--font-sans`，否则验证的是内联样式而不是全局接线：
+在 `AppShell` 中加中文样本。**不要加内联 `font-family`**——它必须依赖从 `:root` 继承的 `--font-sans`，否则验证的是内联样式而不是全局接线：
 
 ```tsx
 <p data-cjk-sample="true">
@@ -833,26 +948,36 @@ import "@app/design/fonts.css";
 </p>
 ```
 
-- [ ] **Step 5: 用计算样式验证全局接线（不要只靠肉眼）**
+- [ ] **Step 7: 用计算样式验证全局接线**
 
-肉眼比对会给出假阳性：只要那段样本自带内联字体，看起来就是对的，而全站其余文字可能仍是系统字体。因此必须验计算样式。
+肉眼比对会给出假阳性：只要样本自带内联字体，看起来就是对的，而全站其余文字可能仍是系统字体。必须验计算样式。
 
-Run: `npm --prefix frontend run dev:app`，浏览器打开 `http://localhost:5174/app.html`，在 DevTools Console 执行：
+Run: `npm --prefix frontend run dev:app`，浏览器打开 `http://127.0.0.1:5174/app.html`，在 DevTools Console 执行：
 
 ```javascript
 getComputedStyle(document.body).fontFamily;
 ```
 
-Expected: 返回值以 `"Source Han Sans SC"` 开头。**若返回值里出现 `--font-inter` 或直接是系统字体栈，说明 `fonts.css` 没有覆盖成功或导入顺序错了，必须修正后再继续。**
+Expected: 返回值以 `"Source Han Sans SC"` 开头。**若出现 `--font-inter` 或直接是系统字体栈，说明 `fonts.css` 没有覆盖成功或导入顺序错，必须修正后再继续。**
 
 同时确认 Network 面板中**只有被文本实际覆盖的少数 woff2 分片被请求**，而非全部 342 个。若全部被请求，说明 `unicode-range` 未生效。
 
-- [ ] **Step 6: 提交**
+- [ ] **Step 8: 验证守卫真的会拦**
+
+Run: `mv frontend/public/fonts /tmp/fonts-backup && npm --prefix frontend run build:app`
+Expected: **构建失败**，报错文本指向 `npm --prefix frontend run fonts:setup`
+
+Run: `mv /tmp/fonts-backup frontend/public/fonts && npm --prefix frontend run build:app`
+Expected: 构建成功
+
+- [ ] **Step 9: 提交**
 
 ```bash
-git add frontend/scripts/slice-cjk-font.py frontend/src/design/fonts.css frontend/src/design/fonts frontend/src/main.tsx
-git commit -m "feat(app): 自托管思源黑体并按 unicode-range 分包"
+git add .gitignore frontend/scripts/fetch-cjk-font.py frontend/src/design/fonts.css frontend/vite.app.config.mjs frontend/src/main.tsx frontend/src/shell/AppShell.tsx frontend/package.json
+git commit -m "feat(app): 思源黑体按 unicode-range 分包并由脚本获取"
 ```
+
+提交后确认 `git status --short` 里没有 `.woff2`：`git status --short | grep woff2 || echo "干净"`
 
 ---
 
