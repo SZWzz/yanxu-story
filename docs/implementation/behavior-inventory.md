@@ -1,11 +1,18 @@
-# StoryIDE 行为清单
+# StoryIDE 行为清单（机械提取部分）
 
-本文件是「严格对齐」的验收定义。**机械提取，不得凭回忆增删。**
+**本文件由 `frontend/scripts/extract-alpine-inventory.mjs` 生成，重跑会整份覆盖。**
+不要手工编辑。人工维护的语义契约写在 `docs/implementation/behavior-contracts.md`，
+按本文件的 `BI-` ID 引用；两份文件共同构成「严格对齐」的验收定义。
 
-提取来源：`frontend/index.html` 的 Alpine 指令、`tests/test_story_ui.py` 的断言、
-`frontend/app.js` 中被模板引用的方法。
+本期提取来源：**仅** `frontend/index.html` 的 Alpine 指令。
 
-每条格式：`ID | 类型 | 指令 | 位置 | 出现次数 | 片段 | 契约（待补） | 状态（待验收）`
+以下来源**尚未提取**，由 Task 7 补进 `behavior-contracts.md`。
+在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整：
+
+- `tests/test_story_ui.py` 的 301 条断言
+- `frontend/app.js` 中被模板引用的 349 个方法
+
+每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）
 
 ## 提取统计
 
