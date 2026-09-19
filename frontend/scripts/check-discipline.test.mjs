@@ -5,7 +5,9 @@ import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findViolations } from "./check-discipline.mjs";
+import { findViolations, reactBitsComponentName } from "./check-discipline.mjs";
+
+const SCRIPT_PATH = fileURLToPath(new URL("./check-discipline.mjs", import.meta.url));
 
 test("检出 MutationObserver 删除旧 DOM", () => {
   const source = `new MutationObserver(() => { document.querySelector("#x")?.remove(); });`;
@@ -136,17 +138,87 @@ test("react-bits 根级桶文件不被当成组件放行", () => {
   assert.equal(found.length, 1);
 });
 
-// --- 修复 4：符号链接调用不得静默关掉门禁 ---
+// --- 修复 1（第二 pass）：清单内组件的文件夹不得成为子文件的豁免伞 ---
+// 组件名不再取"路径第一段"，嵌套路径按自身文件名判定（附属文件除外）。
+
+test("清单内组件的文件夹里、非附属文件仍被检出", () => {
+  const source = `export default function Ballpit() { return <canvas />; }`;
+  for (const [file, name] of [
+    ["components/react-bits/DotField/Ballpit.tsx", "Ballpit"],
+    ["components/react-bits/DotField/Curtain.tsx", "Curtain"],
+  ]) {
+    const found = findViolations(file, source);
+    assert.equal(found.length, 1, `漏报：${file}`);
+    assert.match(found[0].rule, /选用清单/);
+    assert.match(found[0].rule, new RegExp(name), `违规信息应点名 ${name}：${file}`);
+  }
+});
+
+test("清单内组件的附属文件（index / 同名 / 同名.stories）不误报", () => {
+  const source = `export { default } from "./DotField";`;
+  for (const file of [
+    "components/react-bits/DotField/index.tsx",
+    "components/react-bits/DotField/DotField.tsx",
+    "components/react-bits/DotField/DotField.stories.tsx",
+  ]) {
+    assert.deepEqual(findViolations(file, source), [], `误报：${file}`);
+  }
+});
+
+test("组件名判定：嵌套取目录名，非附属文件取自身文件名", () => {
+  const cases = [
+    ["components/react-bits/DotField.tsx", "DotField"],
+    ["components/react-bits/DotField.stories.tsx", "DotField"],
+    ["components/react-bits/DotField/index.tsx", "DotField"],
+    ["components/react-bits/DotField/DotField.tsx", "DotField"],
+    ["components/react-bits/DotField/DotField.stories.tsx", "DotField"],
+    ["components/react-bits/DotField/Ballpit.tsx", "Ballpit"],
+    ["components/react-bits/DotField/Curtain.tsx", "Curtain"],
+    ["components/react-bits/Ballpit/index.tsx", "Ballpit"],
+    ["components/react-bits/Ballpit.stories.tsx", "Ballpit"],
+    ["components/react-bits/index.ts", "index"],
+  ];
+  for (const [file, expected] of cases) {
+    assert.equal(reactBitsComponentName(file), expected, file);
+  }
+});
+
+// --- 修复 2（第二 pass）：附属后缀白名单与注释口径一致 ---
+// 注释写明的白名单只有 .stories，故 helpers/types 仍按自身文件名判定、会被检出。
+
+test("附属后缀白名单只有 .stories：helpers/types 不被豁免", () => {
+  const source = `export const x = 1;`;
+  assert.deepEqual(findViolations("components/react-bits/DotField.stories.tsx", source), []);
+  for (const file of [
+    "components/react-bits/DotField.helpers.tsx",
+    "components/react-bits/DotField.types.ts",
+    "components/react-bits/DotField/DotField.helpers.tsx",
+  ]) {
+    const found = findViolations(file, source);
+    assert.equal(found.length, 1, `漏报：${file}`);
+    assert.match(found[0].rule, /选用清单/);
+  }
+});
+
+// --- 修复 4：门禁必须在真实树上生效；符号链接调用不得静默关掉它 ---
+
+test("真实的 src/ 树通过门禁", () => {
+  // 该断言直接对 src/（npm test 里的门禁对象）取值：贡献者在 src/ 里放入违规文件时，
+  // execFileSync 因非 0 退出码抛错，CI 报的是这条以真实树命名的测试，而不是符号链接那条。
+  const out = execFileSync(process.execPath, [SCRIPT_PATH], { encoding: "utf8" });
+  assert.match(out, /三条硬纪律检查通过/);
+  // 修复 5：通过时必须打印扫描文件数，空转与干净可区分。
+  assert.match(out, /已扫描 \d+ 个文件/);
+});
 
 test("通过符号链接调用时 CLI 依然运行", () => {
-  const scriptPath = fileURLToPath(new URL("./check-discipline.mjs", import.meta.url));
+  // 注意：symlinkSync 在 Windows 上需要开发者模式/提权；CI 只跑 ubuntu，故可接受。
   const dir = mkdtempSync(join(tmpdir(), "discipline-link-"));
   const linkPath = join(dir, "check-discipline-link.mjs");
-  symlinkSync(scriptPath, linkPath);
+  symlinkSync(SCRIPT_PATH, linkPath);
   try {
     const out = execFileSync(process.execPath, [linkPath], { encoding: "utf8" });
     assert.match(out, /三条硬纪律检查通过/);
-    // 修复 5：通过时必须打印扫描文件数，空转与干净可区分。
     assert.match(out, /已扫描 \d+ 个文件/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
