@@ -66,6 +66,11 @@ frontend/.agent-build/
 frontend/agent-react.js
 frontend/dist-app/
 
+# CJK 字体分包产物与源字体：由 scripts/fetch-cjk-font.py 生成，均为二进制载荷。
+# 契约文件 src/design/fonts.css 仍进版本库。
+frontend/public/fonts/
+frontend/vendor/source-han/
+
 # Tooling scratch (code index, editor plugin state)
 .codegraph/
 .impeccable/

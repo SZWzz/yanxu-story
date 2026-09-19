@@ -13,6 +13,7 @@
     "tauri:build": "tauri build",
     "dev:app": "vite --config vite.app.config.mjs",
     "build:app": "vite build --config vite.app.config.mjs",
+    "fonts:setup": "../.venv/bin/python scripts/fetch-cjk-font.py",
     "typecheck:app": "tsc --noEmit -p tsconfig.app.json",
     "test:unit:app": "vitest run --config vitest.config.mjs"
   },

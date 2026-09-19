@@ -1,10 +1,24 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
+
+function assertFontsPresent(fail) {
+  const dir = resolve(root, "public", "fonts");
+  const present =
+    existsSync(dir) && readdirSync(dir).some((name) => name.endsWith(".woff2"));
+  if (!present) {
+    fail(
+      "缺少思源黑体分包产物：frontend/public/fonts/ 下没有 .woff2。\n" +
+        "该产物不进 git，请先运行：\n" +
+        "  npm --prefix frontend run fonts:setup",
+    );
+  }
+}
 
 // 开发服务器把根路径重定向到新版宿主页面，
 // 否则会命中遗留的 frontend/index.html（旧版冻结页面）。
@@ -65,10 +79,25 @@ const keepManifestAsBackendRoute = {
   },
 };
 
+// 分包产物不进 git（约 30MB），因此缺失是预期会发生的状态。
+// 但绝不能静默：dev 与 build 都必须报错，否则会产出无字体的站点，
+// 而依赖计算样式的下一个测试会在缺失时给出假结果。
+const requireCjkFonts = {
+  name: "storyide-require-cjk-fonts",
+  buildStart() {
+    assertFontsPresent(this.error.bind(this));
+  },
+  configureServer() {
+    assertFontsPresent((message) => {
+      throw new Error(message);
+    });
+  },
+};
+
 // 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss(), redirectRootToApp, keepManifestAsBackendRoute],
+  plugins: [react(), tailwindcss(), redirectRootToApp, keepManifestAsBackendRoute, requireCjkFonts],
   resolve: {
     alias: { "@app": resolve(root, "src") },
   },
