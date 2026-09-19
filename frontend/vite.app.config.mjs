@@ -32,6 +32,9 @@ export default defineConfig({
   server: {
     port: 5174,
     strictPort: true,
+    // 显式绑定 IPv4 回环。本机 node v22 下 Vite 默认只监听 [::1]，
+    // 而 Playwright 的 baseURL 与 uvicorn 后端都用 127.0.0.1，不显式绑定会连不上。
+    host: "127.0.0.1",
     // 把 API 转发到承载旧版的同一个 FastAPI 后端，使两版可同时运行。
     proxy: {
       "/api": {
