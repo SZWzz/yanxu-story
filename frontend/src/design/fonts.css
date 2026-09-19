@@ -7,13 +7,19 @@
    --font-sans 直接指向它即可覆盖中英混排。
    --font-mono 使用系统等宽栈（系统字体不属于远程字体，符合约束）。
 
-   本文件是契约，进版本库；它对指向的 woff2 载荷不进版本库，
+   本文件是契约，进版本库；它所指向的 woff2 载荷不进版本库，
    缺失时由 vite.app.config.mjs 的守卫直接报错，而不是静默无字体。 */
 
 :root {
   --font-sans: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --font-cjk: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;
+  /* globals.css 的 @theme inline 把 --font-sans/--font-mono 展开成对这两个变量的引用，
+     而它们原本由 Next.js 的 next/font 注入，本项目没有该环节。不定义它们，
+     .font-sans / .font-mono 这两个 utility 生成的声明会因引用未定义的 var() 而整体失效，
+     元素转而继承父级字体——.font-mono 会静默变成无衬线。 */
+  --font-inter: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;
+  --font-mono-face: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 
   /* 只覆盖 --font-sans 是不够的。globals.css 的 @theme inline 在构建期就把
      --font-sans 展开成了 --default-font-family: var(--font-inter), ...，
