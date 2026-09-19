@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -9,13 +9,34 @@ const root = fileURLToPath(new URL(".", import.meta.url));
 
 function assertFontsPresent(fail) {
   const dir = resolve(root, "public", "fonts");
-  const present =
-    existsSync(dir) && readdirSync(dir).some((name) => name.endsWith(".woff2"));
-  if (!present) {
+  const cssPath = resolve(root, "src", "design", "fonts.css");
+  const setupHint = "该产物不进 git，请先运行：\n  npm --prefix frontend run fonts:setup";
+
+  if (!existsSync(cssPath)) {
+    fail(`缺少思源黑体分包契约：frontend/src/design/fonts.css 不存在。\n${setupHint}`);
+    return;
+  }
+
+  // 需求从进版本库的契约里派生，而不是硬编码一份分片清单——清单会漂移，契约不会。
+  const expected = [
+    ...readFileSync(cssPath, "utf8").matchAll(/url\("\/fonts\/([^"]+\.woff2)"\)/g),
+  ].map((match) => match[1]);
+  if (expected.length === 0) {
+    fail(`思源黑体契约 frontend/src/design/fonts.css 未引用任何 .woff2 分片。\n${setupHint}`);
+    return;
+  }
+
+  const present = new Set(
+    existsSync(dir) ? readdirSync(dir).filter((name) => name.endsWith(".woff2")) : [],
+  );
+  // 逐个核对，而不是只看「目录里有没有 .woff2」：那样只要有一个分片在就通过，
+  // 而契约引用的分片缺任何一个，对应的 unicode-range 都会静默回落到系统字体，
+  // 正是本守卫要防的那种无声降级（计算样式测试也看不出来）。
+  const missing = expected.filter((name) => !present.has(name));
+  if (missing.length > 0) {
     fail(
-      "缺少思源黑体分包产物：frontend/public/fonts/ 下没有 .woff2。\n" +
-        "该产物不进 git，请先运行：\n" +
-        "  npm --prefix frontend run fonts:setup",
+      `缺少思源黑体分包产物：frontend/public/fonts/ 中缺 ${missing.length} / ${expected.length} 个分片，` +
+        `例如 ${missing[0]}。\n${setupHint}`,
     );
   }
 }

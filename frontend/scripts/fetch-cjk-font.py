@@ -67,7 +67,8 @@ def ensure_source() -> Path:
 
     if not archive.exists():
         print(f"下载源字体（约 95MB）：{SOURCE_URL}")
-        with urllib.request.urlopen(SOURCE_URL) as response:
+        # 显式超时：连接或读取停滞时直接失败，而不是无声挂死。
+        with urllib.request.urlopen(SOURCE_URL, timeout=120) as response:
             archive.write_bytes(response.read())
 
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -77,7 +78,12 @@ def ensure_source() -> Path:
             f'SOURCE_SHA256 = "{digest}"'
         )
     if digest != SOURCE_SHA256:
-        sys.exit(f"源字体哈希不匹配。\n  期望 {SOURCE_SHA256}\n  实际 {digest}")
+        # 命名要删的文件：中断的下载会留下半个压缩包，而它的哈希每次都一样地不匹配，
+        # 不给出恢复提示就会永远失败在同一个地方。
+        sys.exit(
+            f"源字体哈希不匹配。\n  期望 {SOURCE_SHA256}\n  实际 {digest}\n"
+            f"压缩包可能已损坏或不完整，删除后重跑：\n  rm {archive}"
+        )
 
     extracted = VENDOR / "extracted"
     if not extracted.exists():
@@ -146,13 +152,19 @@ def main() -> None:
         "   --font-sans 直接指向它即可覆盖中英混排。",
         "   --font-mono 使用系统等宽栈（系统字体不属于远程字体，符合约束）。",
         "",
-        "   本文件是契约，进版本库；它对指向的 woff2 载荷不进版本库，",
+        "   本文件是契约，进版本库；它所指向的 woff2 载荷不进版本库，",
         "   缺失时由 vite.app.config.mjs 的守卫直接报错，而不是静默无字体。 */",
         "",
         ":root {",
         '  --font-sans: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
         '  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;',
         '  --font-cjk: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
+        "  /* globals.css 的 @theme inline 把 --font-sans/--font-mono 展开成对这两个变量的引用，",
+        "     而它们原本由 Next.js 的 next/font 注入，本项目没有该环节。不定义它们，",
+        "     .font-sans / .font-mono 这两个 utility 生成的声明会因引用未定义的 var() 而整体失效，",
+        "     元素转而继承父级字体——.font-mono 会静默变成无衬线。 */",
+        '  --font-inter: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
+        '  --font-mono-face: ui-monospace, "SF Mono", Menlo, Consolas, monospace;',
         "",
         "  /* 只覆盖 --font-sans 是不够的。globals.css 的 @theme inline 在构建期就把",
         "     --font-sans 展开成了 --default-font-family: var(--font-inter), ...，",
