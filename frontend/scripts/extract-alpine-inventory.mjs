@@ -49,12 +49,19 @@ const known = new Set(PATTERNS.map((entry) => entry.directive));
 const discovered = new Map();
 lines.forEach((text, index) => {
   if (inStyle(index + 1)) return;
-  for (const m of text.matchAll(/(^|[\s"'])@([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
-    const directive = `@${m[2]}`;
+  // 名字有两种后缀，缺一不可：
+  //   1) 冒号参数链——它是指令名本身的一部分，必须并入 directive：
+  //      `x-transition:enter`、`x-bind:class`、`x-on:click`、`@custom:event`。
+  //      漏掉它会让整类行为静默消失：index.html 里 x-transition 的 6 种冒号形态共 69 处，
+  //      此前只认出裸的 1 处，表格却把它显示成「1 条 / 1 次」，把漏统计伪装成统计结果。
+  //   2) 点修饰符链——`@click.stop`、`@keydown.enter.prevent`、`x-model.number`，
+  //      不改变名字，只需在终止符前吞掉。
+  for (const m of text.matchAll(/(^|[\s"'])@([a-z][a-z0-9-]*)((?::[a-z][a-z0-9-]*)*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `@${m[2]}${m[3]}`;
     if (!known.has(directive)) discovered.set(directive, { kind: "动作", label: "事件" });
   }
-  for (const m of text.matchAll(/(^|[\s"'])x-([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
-    const directive = `x-${m[2]}`;
+  for (const m of text.matchAll(/(^|[\s"'])x-([a-z][a-z0-9-]*)((?::[a-z][a-z0-9-]*)*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `x-${m[2]}${m[3]}`;
     if (!known.has(directive)) discovered.set(directive, { kind: "指令", label: "指令" });
   }
 });
