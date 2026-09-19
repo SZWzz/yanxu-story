@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -154,10 +154,11 @@ test("清单内组件的文件夹里、非附属文件仍被检出", () => {
   }
 });
 
-test("清单内组件的附属文件（index / 同名 / 同名.stories）不误报", () => {
+test("清单内组件的附属文件（index / index.<后缀> / 同名 / 同名.<后缀>）不误报", () => {
   const source = `export { default } from "./DotField";`;
   for (const file of [
     "components/react-bits/DotField/index.tsx",
+    "components/react-bits/DotField/index.stories.tsx",
     "components/react-bits/DotField/DotField.tsx",
     "components/react-bits/DotField/DotField.stories.tsx",
   ]) {
@@ -170,6 +171,9 @@ test("组件名判定：嵌套取目录名，非附属文件取自身文件名",
     ["components/react-bits/DotField.tsx", "DotField"],
     ["components/react-bits/DotField.stories.tsx", "DotField"],
     ["components/react-bits/DotField/index.tsx", "DotField"],
+    // 第三 pass 修复 1：先剥附属后缀、再比 index，故 index.stories 归其目录（此前误判为 index.stories）。
+    ["components/react-bits/DotField/index.stories.tsx", "DotField"],
+    ["components/react-bits/Ballpit/index.stories.tsx", "Ballpit"],
     ["components/react-bits/DotField/DotField.tsx", "DotField"],
     ["components/react-bits/DotField/DotField.stories.tsx", "DotField"],
     ["components/react-bits/DotField/Ballpit.tsx", "Ballpit"],
@@ -213,13 +217,18 @@ test("真实的 src/ 树通过门禁", () => {
 
 test("通过符号链接调用时 CLI 依然运行", () => {
   // 注意：symlinkSync 在 Windows 上需要开发者模式/提权；CI 只跑 ubuntu，故可接受。
+  // 本测试只断言"扫到了文件"这一行，不断言"检查通过"，也不看退出码：门禁被静默
+  // 关掉时它什么都不打印（stdout 为空），故这一行足以抓住回归。改成 spawnSync 而非
+  // execFileSync 是必须的——src/ 里有违规时检查器以退出码 1 结束，execFileSync 会
+  // 直接抛错，那样这条测试仍会跟着真实树一起变红、把维护者指向符号链接而非违规
+  // 文件。违规的归因交给"真实的 src/ 树通过门禁"那条。
   const dir = mkdtempSync(join(tmpdir(), "discipline-link-"));
   const linkPath = join(dir, "check-discipline-link.mjs");
   symlinkSync(SCRIPT_PATH, linkPath);
   try {
-    const out = execFileSync(process.execPath, [linkPath], { encoding: "utf8" });
-    assert.match(out, /三条硬纪律检查通过/);
-    assert.match(out, /已扫描 \d+ 个文件/);
+    // 两路输出都要看：通过时扫描行在 stdout，发现违规时改为写入 stderr。
+    const { stdout, stderr } = spawnSync(process.execPath, [linkPath], { encoding: "utf8" });
+    assert.match(`${stdout ?? ""}${stderr ?? ""}`, /已扫描 \d+ 个文件/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
