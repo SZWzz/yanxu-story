@@ -22,7 +22,7 @@ export default function IconRail() {
 
   return (
     <nav
-      className="icon-rail flex shrink-0 flex-col items-center gap-1 py-2"
+      className="icon-rail flex shrink-0 flex-col items-center gap-1 py-2 max-md:hidden"
       data-surface="workspace-navigation"
       role="navigation"
       aria-label={t("sidebar.workspace_navigation")}

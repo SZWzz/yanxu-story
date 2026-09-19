@@ -1,13 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
 import SidebarResizer from "./SidebarResizer";
 import { clampSidebarWidth } from "./sidebar-width";
 import { useUiStore } from "@app/state/ui-store";
 
-// Testing Library 的自动清理靠测试运行器的**全局** `afterEach` 注册，而本仓的
-// vitest.config.mjs 没有开 `globals`，那条路径不会生效。少了这行，同一个文件里第二次
-// render 之后 `screen` 会同时找到上一次挂载的节点（表现为 "Found multiple elements"）。
-afterEach(cleanup);
+// Testing Library 的 cleanup 由 vitest.config.mjs 的 setupFiles（src/test-setup.ts）统一登记，
+// 不再逐文件重复。
 
 describe("clampSidebarWidth", () => {
   it("夹取在 200–600，非法值回落默认宽度", () => {

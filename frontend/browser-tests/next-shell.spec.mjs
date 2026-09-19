@@ -38,3 +38,28 @@ test.describe("新版应用骨架", () => {
     expect(errors).toEqual([]);
   });
 });
+
+// 宽度机制必须被浏览器断言钉住——jsdom 不实现媒体查询，单元测试**永远**验不了它，
+// 而失效方式是静默的（内联 style 压过类）。这两条一起构成「宽度机制的哨兵」：
+// 只测移动端会漏掉「桌面端宽度根本没生效」，只测桌面端会漏掉内联 style 那个静默失效。
+test("移动端抽屉宽度受 300px 上限约束，不受持久化的桌面宽度影响", async ({ page }) => {
+  // 用户可能把桌面侧栏拖到 600px；该值不该被套到手机视口上（那会溢出且不可滚动）。
+  await page.addInitScript(() => localStorage.setItem("sidebarWidth", "600"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/app.html");
+  await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  // 量**抽屉本身**（`data-testid`），不是里面的面板：抽屉有 1px 右边框，而 Tailwind 的
+  // preflight 让一切走 border-box，量面板会得到 411 这种差一像素的数字。
+  const box = await page.locator("[data-testid='workspace-sidebar']").boundingBox();
+  expect(box?.width ?? 0).toBeLessThanOrEqual(300);
+  expect(box?.width ?? 0).toBeLessThanOrEqual(390);
+});
+
+test("桌面端侧栏宽度等于持久化值（宽度确实在 md: 断点被消费）", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("sidebarWidth", "412"));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/app.html");
+  await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  const box = await page.locator("[data-testid='workspace-sidebar']").boundingBox();
+  expect(Math.round(box?.width ?? 0)).toBe(412);
+});
