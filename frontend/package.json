@@ -31,8 +31,12 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "iconoir-react": "^7.12.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "shadow-plugin": "^2.1.1"
+    "shadow-plugin": "^2.1.1",
+    "tailwind-merge": "^3.7.0"
   }
 }
