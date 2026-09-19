@@ -6,11 +6,13 @@
 
 本期提取来源：**仅** `frontend/index.html` 的 Alpine 指令。
 
-以下来源**尚未提取**，由 Task 7 补进 `behavior-contracts.md`。
-在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整：
+下列两个来源不在本文件的提取范围（本文件只收 `index.html` 的 Alpine 指令），
+已由 Task 7 翻译成语义契约、补进 `behavior-contracts.md`，并按 `BI-` ID 回指本文件：
 
-- `tests/test_story_ui.py` 的 301 条断言
-- `frontend/app.js` 中被模板引用的 349 个方法
+- `tests/test_story_ui.py` 的 301 条断言 —— 已收入 `behavior-contracts.md`
+- `frontend/app.js` 中被模板引用的 306 个方法 —— 已收入 `behavior-contracts.md`（§6）
+
+在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整。
 
 每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）
 
@@ -72,8 +74,11 @@
 
 ## `:` 属性绑定汇总（不逐条展开）
 
-属性绑定多是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录，
-因此只做汇总、不逐条成行。此处列出是为了让缺口可见——本表为空才说明真的没有绑定。
+属性绑定只做汇总、不逐条成行。表内多数（`:class`、`:style`、`:title`、`:aria-*` 等）
+是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录。
+但 `:disabled` 与 `:readonly` **不是**展示投影——它们门控交互，决定某个操作此刻能否触发；
+汇总对它们同样完整（种类与计数俱在），只是不能用「展示投影」一个理由概括整张表。
+此处列出是为了让缺口可见——本表为空才说明真的没有绑定。
 
 | 绑定 | 出现次数 |
 | --- | --- |
@@ -133,30 +138,30 @@
 | BI-0002 | 动作 | `@click` | 5411 | 1 | `@click="openStoryTools('jobs')"` |
 | BI-0003 | 动作 | `@click` | 5414 | 1 | `<button type="button" class="btn btn-secondary story-workspace-action" @click="closeStoryWorkspace()" x-text="t('story.back_to_document')"></button>` |
 | BI-0004 | 动作 | `@click` | 5440 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspa` |
-| BI-0005 | 动作 | `@click` | 5450 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-continue-writing'}" :aria-current="storyWorks` |
-| BI-0006 | 动作 | `@click` | 5451 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-chapters'}" :aria-current="storyWorkspaceActi` |
-| BI-0007 | 动作 | `@click` | 5452 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-settings-section'}" :aria-current="storyWorks` |
-| BI-0008 | 动作 | `@click` | 5453 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-relationships-section'}" :aria-current="story` |
-| BI-0009 | 动作 | `@click` | 5454 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-canon-boundary'}" :aria-current="storyWorkspa` |
-| BI-0010 | 动作 | `@click` | 5455 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-deterministic-checks'}" :aria-current="storyW` |
+| BI-0005 | 动作 | `@click` | 5450 | 1 | `…ing' ? 'true' : null" aria-controls="story-continue-writing" @click="scrollStoryWorkspaceTo('story-continue-writing')" x-text="…` |
+| BI-0006 | 动作 | `@click` | 5451 | 1 | `…ry-chapters' ? 'true' : null" aria-controls="story-chapters" @click="scrollStoryWorkspaceTo('story-chapters')" x-text="t('story…` |
+| BI-0007 | 动作 | `@click` | 5452 | 1 | `…ion' ? 'true' : null" aria-controls="story-settings-section" @click="scrollStoryWorkspaceTo('story-settings-section')" x-text="…` |
+| BI-0008 | 动作 | `@click` | 5453 | 1 | `…? 'true' : null" aria-controls="story-relationships-section" @click="scrollStoryWorkspaceTo('story-relationships-section')" x-t…` |
+| BI-0009 | 动作 | `@click` | 5454 | 1 | `…ndary' ? 'true' : null" aria-controls="story-canon-boundary" @click="scrollStoryWorkspaceTo('story-canon-boundary')" x-text="t(…` |
+| BI-0010 | 动作 | `@click` | 5455 | 1 | `… ? 'true' : null" aria-controls="story-deterministic-checks" @click="scrollStoryWorkspaceTo('story-deterministic-checks')" x-te…` |
 | BI-0011 | 动作 | `@click` | 5469 | 1 | `@click="storyCurrentChapter() ? openStoryChapter(storyCurrentChapter()) : focusStoryChapterCreator()"` |
 | BI-0012 | 动作 | `@click` | 5483 | 1 | `<button type="button" class="btn btn-secondary story-overview-context-toggle" @click="toggleStoryContext()" x-text="t('story.toggle_context')"></button>` |
 | BI-0013 | 动作 | `@click` | 5492 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="openAgentPanel()" x-text="t('s` |
-| BI-0014 | 动作 | `@click` | 5493 | 1 | `<button id="story-map-settings-entry" type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primar` |
+| BI-0014 | 动作 | `@click` | 5493 | 1 | `…--text-secondary); border: 1px solid var(--border-primary);" @click="openSidebarPanel('settings')" x-text="t('story.open_global…` |
 | BI-0015 | 动作 | `@click` | 5506 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStorySeman` |
 | BI-0016 | 动作 | `@click` | 5532 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryChapter(` |
-| BI-0017 | 动作 | `@click` | 5553 | 1 | `<button type="button" class="w-full flex items-center justify-between gap-3 text-left rounded px-2 py-1.5 text-xs" style="background: var(--bg-primary); border:` |
-| BI-0018 | 动作 | `@click` | 5567 | 1 | `<button type="button" class="rounded px-1.5 py-0.5" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :title="storySemanticHover(re` |
+| BI-0017 | 动作 | `@click` | 5553 | 1 | `…var(--bg-primary); border: 1px solid var(--border-primary);" @click="navigateStorySemantic(diagnostic)">` |
+| BI-0018 | 动作 | `@click` | 5567 | 1 | `…r(--border-primary);" :title="storySemanticHover(reference)" @click="openStorySemanticDefinition(reference)" x-text="t('story.s…` |
 | BI-0019 | 动作 | `@click` | 5568 | 1 | `<button type="button" class="rounded px-1.5 py-0.5" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="findStoryReferences(r` |
 | BI-0020 | 动作 | `@click` | 5577 | 1 | `<button type="button" class="w-full text-left rounded px-2 py-1 text-[11px]" style="color: var(--text-secondary); background: var(--bg-primary);" @click="openSt` |
-| BI-0021 | 动作 | `@click` | 5594 | 1 | `<button type="button" class="rounded px-2 py-1" style="background: var(--accent-primary); color: white;" x-show="storyRefactorPreview?.changes?.length > 0" :dis` |
+| BI-0021 | 动作 | `@click` | 5594 | 1 | `…rPreview?.changes?.length > 0" :disabled="storyRefactorBusy" @click="applyStoryRefactor()" x-text="t('story.semantic_apply')"><…` |
 | BI-0022 | 动作 | `@click` | 5612 | 1 | `<button type="button" class="rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryEntit` |
 | BI-0023 | 动作 | `@click` | 5654 | 1 | `<button type="button" @click="storyShowHiddenEntities = !storyShowHiddenEntities" x-text="storyShowHiddenEntities ? t('story.settings_show_clean') : t('story.se` |
 | BI-0024 | 动作 | `@click` | 5671 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="insertSt` |
 | BI-0025 | 动作 | `@click` | 5672 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStor` |
-| BI-0026 | 动作 | `@click` | 5673 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === e` |
+| BI-0026 | 动作 | `@click` | 5673 | 1 | `…d var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" :aria-label="storyLabel('delete…` |
 | BI-0027 | 动作 | `@click` | 5692 | 1 | `@click="focusStoryRelationshipCreator()"` |
-| BI-0028 | 动作 | `@click` | 5702 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relat` |
+| BI-0028 | 动作 | `@click` | 5702 | 1 | `…--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDelete…` |
 | BI-0029 | 动作 | `@click` | 5717 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openAgentPanel()"` |
 | BI-0030 | 动作 | `@click` | 5718 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyHistoryOpen ` |
 | BI-0031 | 动作 | `@click` | 5726 | 1 | `<button type="button" class="rounded px-3 py-1.5 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" @click="refreshStoryDiagnostics` |
@@ -165,21 +170,21 @@
 | BI-0034 | 动作 | `@click` | 5788 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceVie` |
 | BI-0035 | 动作 | `@click` | 5805 | 1 | `<button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm" style="color: var(--accent-primary); border: 1px solid var(--accent-primary);" @click="prev` |
 | BI-0036 | 动作 | `@click` | 5806 | 1 | `<button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="createStoryDelive` |
-| BI-0037 | 动作 | `@click` | 5854 | 1 | `<button id="story-tools-settings-link" type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-prima` |
+| BI-0037 | 动作 | `@click` | 5854 | 1 | `…--text-secondary); border: 1px solid var(--border-primary);" @click="openSidebarPanel('settings')" x-text="t('story.open_global…` |
 | BI-0038 | 动作 | `@click` | 5855 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceVie` |
-| BI-0039 | 动作 | `@click` | 5859 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'rag' ? 'font-semibold' : ''" :style="storyToolView === 'rag' ? 'ba` |
-| BI-0040 | 动作 | `@click` | 5860 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'jobs' ? 'font-semibold' : ''" :style="storyToolView === 'jobs' ? '` |
-| BI-0041 | 动作 | `@click` | 5861 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'backup' ? 'font-semibold' : ''" :style="storyToolView === 'backup'` |
-| BI-0042 | 动作 | `@click` | 5862 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'data' ? 'font-semibold' : ''" :style="storyToolView === 'data' ? '` |
+| BI-0039 | 动作 | `@click` | 5859 | 1 | `…-border-primary);'" :aria-selected="storyToolView === 'rag'" @click="storyToolView = 'rag'; loadStoryToolView('rag')" x-text="t…` |
+| BI-0040 | 动作 | `@click` | 5860 | 1 | `…border-primary);'" :aria-selected="storyToolView === 'jobs'" @click="storyToolView = 'jobs'; loadStoryToolView('jobs')" x-text=…` |
+| BI-0041 | 动作 | `@click` | 5861 | 1 | `…rder-primary);'" :aria-selected="storyToolView === 'backup'" @click="storyToolView = 'backup'; loadStoryToolView('backup')" x-t…` |
+| BI-0042 | 动作 | `@click` | 5862 | 1 | `…border-primary);'" :aria-selected="storyToolView === 'data'" @click="storyToolView = 'data'; loadStoryToolView('data')" x-text=…` |
 | BI-0043 | 动作 | `@click` | 5891 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openGraphNode({ t` |
 | BI-0044 | 动作 | `@click` | 5892 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="graphQuery = stor` |
 | BI-0045 | 动作 | `@click` | 5932 | 1 | `<button type="button" class="rounded-full px-2 py-1 text-[11px]" style="background: var(--accent-light); color: var(--accent-primary);" @click="openGraphNode({ ` |
-| BI-0046 | 动作 | `@click` | 5954 | 1 | `<div class="px-4 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: v` |
-| BI-0047 | 动作 | `@click` | 5958 | 1 | `<div role="button" tabindex="0" class="w-full rounded p-3 text-left" :class="storySelectedJobId === job.id ? 'ring-1 ring-[var(--accent-primary)]' : ''" style="` |
+| BI-0046 | 动作 | `@click` | 5954 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="loadStoryJobs()" x-text="t('story.refresh_jobs')"></button…` |
+| BI-0047 | 动作 | `@click` | 5958 | 1 | `…var(--bg-primary); border: 1px solid var(--border-primary);" @click="selectStoryJob(job)" @keydown.enter="selectStoryJob(job)" …` |
 | BI-0048 | 动作 | `@click` | 5961 | 1 | `<div class="mt-2 flex flex-wrap gap-2" @click.stop>` |
-| BI-0049 | 动作 | `@click` | 5962 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'q` |
-| BI-0050 | 动作 | `@click` | 5963 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" x-show="job.status === 'q` |
-| BI-0051 | 动作 | `@click` | 5964 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'f` |
+| BI-0049 | 动作 | `@click` | 5962 | 1 | `…lid var(--border-primary);" x-show="job.status === 'queued'" @click="runStoryJob(job)" x-text="t('story.job_run')"></button>` |
+| BI-0050 | 动作 | `@click` | 5963 | 1 | `…x-show="job.status === 'queued' \|\| job.status === 'running'" @click="cancelStoryJob(job)" x-text="t('story.job_cancel')"></butt…` |
+| BI-0051 | 动作 | `@click` | 5964 | 1 | `…led' \|\| job.status === 'canceled' \|\| job.status === 'stale'" @click="retryStoryJob(job)" x-text="t('story.job_retry')"></button…` |
 | BI-0052 | 动作 | `@click` | 5997 | 1 | `<button type="button" class="shrink-0 rounded px-3 py-1.5 text-xs font-medium" style="background: var(--accent-light); color: var(--accent-primary);" @click="op` |
 | BI-0053 | 动作 | `@click` | 6010 | 1 | `<button type="button" class="rounded p-2 text-left" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click="openGraphNode(node)"` |
 | BI-0054 | 动作 | `@click` | 6030 | 1 | `@click="openAgentPanel()"` |
@@ -191,7 +196,7 @@
 | BI-0060 | 动作 | `@click` | 6177 | 1 | `@click="agentToggleTurn(turn)"` |
 | BI-0061 | 动作 | `@click` | 6222 | 1 | `@click="restoreAgentDraft(turn)"` |
 | BI-0062 | 动作 | `@click` | 6234 | 1 | `<button type="button" class="agent-activity-toggle" @click="agentToggleActivity(turn.id)" :aria-expanded="agentActivityExpanded(turn.id)" :aria-controls="'agent` |
-| BI-0063 | 动作 | `@click` | 6284 | 1 | `<button type="button" class="agent-question-option" data-agent-question-option :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractio` |
+| BI-0063 | 动作 | `@click` | 6284 | 1 | `… 'expired', 'stale'].includes(agentInteractionStatus(item))" @click="submitAgentQuestionOption(turn, item, option)" x-text="opt…` |
 | BI-0064 | 动作 | `@click` | 6336 | 1 | `<button type="button" class="btn btn-sm btn-primary" :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractionStatus(item))" @click="re` |
 | BI-0065 | 动作 | `@click` | 6337 | 1 | `<button type="button" class="btn btn-sm btn-secondary" :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractionStatus(item))" @click="` |
 | BI-0066 | 动作 | `@click` | 6341 | 1 | `<button type="button" class="btn btn-sm btn-primary" :disabled="agentBusy \|\| !agentPendingAnswerFor(item).trim()" @click="resolveAgentInteraction(turn, null, it` |
@@ -205,23 +210,23 @@
 | BI-0074 | 动作 | `@click` | 6512 | 1 | `<button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" x-cloak x-show="storyProjectReady()" @click="openStoryWorkspace()"` |
 | BI-0075 | 动作 | `@click` | 6517 | 1 | `@click="closeStoryContext()"` |
 | BI-0076 | 动作 | `@click` | 6535 | 1 | `<button type="button" class="mt-4 w-full rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCr` |
-| BI-0077 | 动作 | `@click` | 6550 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-2 text-left text-xs" style="background: var(--bg-primary); color: var(--accent-primary); border: 1px so` |
+| BI-0077 | 动作 | `@click` | 6550 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryProjectClaimCreator(project.id)">` |
 | BI-0078 | 动作 | `@click` | 6592 | 1 | `<button type="button" class="min-w-0 flex-1 rounded px-3 py-2 text-left" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @click=` |
-| BI-0079 | 动作 | `@click` | 6596 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-2 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" :aria-label="t('` |
-| BI-0080 | 动作 | `@click` | 6597 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :aria-label="t('` |
-| BI-0081 | 动作 | `@click` | 6630 | 1 | `<button type="button" class="w-full rounded px-3 py-2 text-sm font-medium" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyProjectD` |
+| BI-0079 | 动作 | `@click` | 6596 | 1 | `…y.entity_go_to_text')" :title="t('story.entity_go_to_text')" @click="focusStoryEntityMention(entity)" x-text="t('story.entity_g…` |
+| BI-0080 | 动作 | `@click` | 6597 | 1 | `…entity_focus_agent')" :title="t('story.entity_focus_agent')" @click="focusStoryEntityForAgent(entity)" x-text="t('story.entity_…` |
+| BI-0081 | 动作 | `@click` | 6630 | 1 | `…efaultProjectId ? t('story.default_project_protected') : ''" @click="deleteStoryProject()" x-text="storyProjectDeleteBusy ? t('…` |
 | BI-0082 | 动作 | `@click` | 6640 | 1 | `<button type="button" class="w-full rounded px-2 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryT` |
-| BI-0083 | 动作 | `@click` | 6642 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
-| BI-0084 | 动作 | `@click` | 6643 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
-| BI-0085 | 动作 | `@click` | 6644 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
+| BI-0083 | 动作 | `@click` | 6642 | 1 | `…--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.tool_rag')"></butt…` |
+| BI-0084 | 动作 | `@click` | 6643 | 1 | `…--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('story.tool_jobs')"></bu…` |
+| BI-0085 | 动作 | `@click` | 6644 | 1 | `…--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('backup')" x-text="t('story.tool_backup')">…` |
 | BI-0086 | 动作 | `@click` | 6677 | 1 | `<button type="button" @click="storyShowHiddenEntities = !storyShowHiddenEntities" x-text="storyShowHiddenEntities ? t('story.settings_show_clean') : t('story.se` |
 | BI-0087 | 动作 | `@click` | 6689 | 1 | `<button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEnti` |
-| BI-0088 | 动作 | `@click` | 6690 | 1 | `<button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity` |
+| BI-0088 | 动作 | `@click` | 6690 | 1 | `…d var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" :aria-label="storyLabel('delete…` |
 | BI-0089 | 动作 | `@click` | 6707 | 1 | `<button type="button" class="rounded px-2 py-1" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="cancelEditingStoryRelatio` |
 | BI-0090 | 动作 | `@click` | 6780 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="startEditingStor` |
-| BI-0091 | 动作 | `@click` | 6781 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relations` |
+| BI-0091 | 动作 | `@click` | 6781 | 1 | `…--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDelete…` |
 | BI-0092 | 动作 | `@click` | 6797 | 1 | `<button type="button" class="w-full rounded px-3 py-2 text-sm" style="background: var(--accent-light); color: var(--accent-primary);" @click="refreshStoryDiagno` |
-| BI-0093 | 动作 | `@click` | 6827 | 1 | `<button type="button" class="flex-1 rounded px-2 py-1 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" x-show="proposal.status !=` |
+| BI-0093 | 动作 | `@click` | 6827 | 1 | `…us !== 'accepted' \|\| agentProposalIsCanonMutation(proposal)" @click="updateStoryProposal(proposal, 'accepted')" x-text="agentPr…` |
 | BI-0094 | 动作 | `@click` | 6829 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="updateStoryPropos` |
 | BI-0095 | 动作 | `@click` | 6847 | 1 | `@click="toggleZenMode()"` |
 | BI-0096 | 动作 | `@click` | 6890 | 1 | `@click="dismissToast(item.id)"` |
@@ -252,23 +257,23 @@
 | BI-0121 | 动作 | `@click` | 7320 | 1 | `@click="expandAllFolders()"` |
 | BI-0122 | 动作 | `@click` | 7329 | 1 | `@click="collapseAllFolders()"` |
 | BI-0123 | 动作 | `@click` | 7443 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
-| BI-0124 | 动作 | `@click` | 7460 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
-| BI-0125 | 动作 | `@click` | 7480 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-0124 | 动作 | `@click` | 7460 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('world')" :disabled="storySidebarBu…` |
+| BI-0125 | 动作 | `@click` | 7480 | 1 | `…d var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === e…` |
 | BI-0126 | 动作 | `@click` | 7502 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
-| BI-0127 | 动作 | `@click` | 7513 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
+| BI-0127 | 动作 | `@click` | 7513 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('entities')" :disabled="storySideba…` |
 | BI-0128 | 动作 | `@click` | 7514 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
-| BI-0129 | 动作 | `@click` | 7534 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-0129 | 动作 | `@click` | 7534 | 1 | `…d var(--error);" :disabled="storyDeleteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === e…` |
 | BI-0130 | 动作 | `@click` | 7556 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
-| BI-0131 | 动作 | `@click` | 7567 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
+| BI-0131 | 动作 | `@click` | 7567 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('relations')" :disabled="storySideb…` |
 | BI-0132 | 动作 | `@click` | 7568 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
-| BI-0133 | 动作 | `@click` | 7585 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-0133 | 动作 | `@click` | 7585 | 1 | `…--error);" :disabled="storyDeleteBusyId === relationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDelete…` |
 | BI-0134 | 动作 | `@click` | 7607 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
-| BI-0135 | 动作 | `@click` | 7618 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
+| BI-0135 | 动作 | `@click` | 7618 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEntryDocument('threads')" :disabled="storySidebar…` |
 | BI-0136 | 动作 | `@click` | 7619 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
 | BI-0137 | 动作 | `@click` | 7649 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
 | BI-0138 | 动作 | `@click` | 7661 | 1 | `<button type="button" class="w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStor` |
 | BI-0139 | 动作 | `@click` | 7679 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
-| BI-0140 | 动作 | `@click` | 7690 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
+| BI-0140 | 动作 | `@click` | 7690 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryGraph('unified')" x-text="t('story.sidebar_open_g…` |
 | BI-0141 | 动作 | `@click` | 7691 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="loa` |
 | BI-0142 | 动作 | `@click` | 7723 | 1 | `@click="searchQuery = ''; searchResults = []; currentSearchHighlight = ''; clearSearchHighlights();"` |
 | BI-0143 | 动作 | `@click` | 7742 | 1 | `<button @click="previousMatch()" class="px-2 py-1 rounded hover:bg-opacity-80" style="background-color: var(--bg-primary); color: var(--text-primary);" :title="` |
@@ -280,20 +285,20 @@
 | BI-0149 | 动作 | `@click` | 7896 | 1 | `@click="scrollToHeading(heading)"` |
 | BI-0150 | 动作 | `@click` | 7940 | 1 | `@click="navigateToBacklink(bl.path)"` |
 | BI-0151 | 动作 | `@click` | 8005 | 1 | `@click="openItem(item.path, 'note')"` |
-| BI-0152 | 动作 | `@click` | 8055 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-workspace-card'}" :aria-current="settingsActiv` |
-| BI-0153 | 动作 | `@click` | 8056 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-ai-api'}" :aria-current="settingsActiveSection` |
-| BI-0154 | 动作 | `@click` | 8057 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-agentic-rag'}" :aria-current="settingsActiveSe` |
-| BI-0155 | 动作 | `@click` | 8058 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-rag'}" :aria-current="settingsActiveSection ==` |
-| BI-0156 | 动作 | `@click` | 8059 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-device-preferences'}" :aria-current="settingsA` |
-| BI-0157 | 动作 | `@click` | 8060 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-creation-preferences'}" :aria-current="setting` |
-| BI-0158 | 动作 | `@click` | 8061 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-backend-status'}" :aria-current="settingsActiv` |
+| BI-0152 | 动作 | `@click` | 8055 | 1 | `…rd' ? 'true' : null" aria-controls="settings-workspace-card" @click="scrollSettingsTo('settings-workspace-card')" x-text="t('se…` |
+| BI-0153 | 动作 | `@click` | 8056 | 1 | `…ngs-ai-api' ? 'true' : null" aria-controls="settings-ai-api" @click="scrollSettingsTo('settings-ai-api')" x-text="t('settings.n…` |
+| BI-0154 | 动作 | `@click` | 8057 | 1 | `…c-rag' ? 'true' : null" aria-controls="settings-agentic-rag" @click="scrollSettingsTo('settings-agentic-rag')" x-text="t('setti…` |
+| BI-0155 | 动作 | `@click` | 8058 | 1 | `…'settings-rag' ? 'true' : null" aria-controls="settings-rag" @click="scrollSettingsTo('settings-rag')" x-text="t('settings.nav_…` |
+| BI-0156 | 动作 | `@click` | 8059 | 1 | `…? 'true' : null" aria-controls="settings-device-preferences" @click="scrollSettingsTo('settings-device-preferences')" x-text="t…` |
+| BI-0157 | 动作 | `@click` | 8060 | 1 | `…'true' : null" aria-controls="settings-creation-preferences" @click="scrollSettingsTo('settings-creation-preferences')" x-text=…` |
+| BI-0158 | 动作 | `@click` | 8061 | 1 | `…us' ? 'true' : null" aria-controls="settings-backend-status" @click="scrollSettingsTo('settings-backend-status')" x-text="t('se…` |
 | BI-0159 | 动作 | `@click` | 8083 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryWorkspace()"` |
 | BI-0160 | 动作 | `@click` | 8084 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('j` |
 | BI-0161 | 动作 | `@click` | 8092 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openSto` |
 | BI-0162 | 动作 | `@click` | 8130 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
 | BI-0163 | 动作 | `@click` | 8167 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStoryModel` |
 | BI-0164 | 动作 | `@click` | 8239 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
-| BI-0165 | 动作 | `@click` | 8283 | 1 | `<button type="button" class="shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs" style="min-width: 7.5rem; color: var(--accent-primary); border: 1px solid var` |
+| BI-0165 | 动作 | `@click` | 8283 | 1 | `…--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStoryAgenticRagModels()" :disabled="storyAgenticRag…` |
 | BI-0166 | 动作 | `@click` | 8327 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
 | BI-0167 | 动作 | `@click` | 8386 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
 | BI-0168 | 动作 | `@click` | 8494 | 1 | `@click="toggleSyntaxHighlight()"` |
@@ -315,7 +320,7 @@
 | BI-0184 | 动作 | `@click` | 8876 | 1 | `<button type="button" class="graph-toolbar-close" @click="showGraph = false" :aria-label="t('story.back')" :title="t('story.back')">` |
 | BI-0185 | 动作 | `@click` | 8883 | 1 | `<button type="button" class="graph-toolbar-reload" @click="initGraph()" x-text="t('graph.reload')"></button>` |
 | BI-0186 | 动作 | `@click` | 8910 | 1 | `<button type="button" class="graph-source-item" @click="openGraphNode(node)">` |
-| BI-0187 | 动作 | `@click` | 8935 | 1 | `<button type="button" class="w-full rounded p-3 text-left transition-colors" style="background: var(--bg-primary); border: 1px solid var(--border-primary);" @cl` |
+| BI-0187 | 动作 | `@click` | 8935 | 1 | `…var(--bg-primary); border: 1px solid var(--border-primary);" @click="openGraphReference(item)">` |
 | BI-0188 | 动作 | `@click` | 8958 | 1 | `@click="mobileSidebarOpen = !mobileSidebarOpen"` |
 | BI-0189 | 动作 | `@click` | 8978 | 1 | `<button type="button" class="btn btn-primary btn-lg" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>` |
 | BI-0190 | 动作 | `@click` | 8991 | 1 | `@click="dropdownTargetFolder = selectedHomepageFolder; toggleNewDropdown($event)"` |
@@ -352,10 +357,10 @@
 | BI-0221 | 动作 | `@click` | 9600 | 1 | `@click="promoteCurrentDraftToChapter()"` |
 | BI-0222 | 动作 | `@click` | 9623 | 1 | `<button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="op` |
 | BI-0223 | 动作 | `@click` | 9624 | 1 | `<button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="cl` |
-| BI-0224 | 动作 | `@click` | 9662 | 1 | `<button type="button" class="w-full flex items-center justify-between gap-3 rounded px-2 py-1.5 text-left text-xs" style="border: 1px solid var(--border-primary` |
+| BI-0224 | 动作 | `@click` | 9662 | 1 | `…ft text-xs" style="border: 1px solid var(--border-primary);" @click="navigateStorySemantic(diagnostic)">` |
 | BI-0225 | 动作 | `@click` | 9681 | 1 | `<button type="button" class="min-w-0 flex-1 rounded px-2 py-1.5 text-left" style="border: 1px solid var(--border-primary);" @click="openStoryEntity(entity)">` |
-| BI-0226 | 动作 | `@click` | 9685 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1.5 text-[11px]" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" :aria-labe` |
-| BI-0227 | 动作 | `@click` | 9686 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1.5 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :aria-labe` |
+| BI-0226 | 动作 | `@click` | 9685 | 1 | `…y.entity_go_to_text')" :title="t('story.entity_go_to_text')" @click="focusStoryEntityMention(entity)" x-text="t('story.entity_g…` |
+| BI-0227 | 动作 | `@click` | 9686 | 1 | `…entity_focus_agent')" :title="t('story.entity_focus_agent')" @click="focusStoryEntityForAgent(entity)" x-text="t('story.entity_…` |
 | BI-0228 | 动作 | `@click` | 9709 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryWorkspa` |
 | BI-0229 | 动作 | `@click` | 9715 | 1 | `<button @click="formatText('bold')" class="format-btn" :title="t('format.bold') + ' (Ctrl+B)'">` |
 | BI-0230 | 动作 | `@click` | 9718 | 1 | `<button @click="formatText('italic')" class="format-btn" :title="t('format.italic') + ' (Ctrl+I)'">` |
@@ -420,9 +425,9 @@
 | BI-0289 | 动作 | `@click` | 10851 | 1 | `@click="openStoryWorkspace(); mobileSidebarOpen = false;"` |
 | BI-0290 | 动作 | `@click` | 10863 | 1 | `@click="openStoryGraph('documents'); mobileSidebarOpen = false;"` |
 | BI-0291 | 动作 | `@click` | 10875 | 1 | `@click="activePanel = 'settings'; mobileSidebarOpen = true;"` |
-| BI-0292 | 键盘 | `@keydown` | 5958 | 2 | `<div role="button" tabindex="0" class="w-full rounded p-3 text-left" :class="storySelectedJobId === job.id ? 'ring-1 ring-[var(--accent-primary)]' : ''" style="` |
+| BI-0292 | 键盘 | `@keydown` | 5958 | 2 | `…x solid var(--border-primary);" @click="selectStoryJob(job)" @keydown.enter="selectStoryJob(job)" @keydown.space.prevent="selectStoryJo…` |
 | BI-0293 | 键盘 | `@keydown` | 6049 | 1 | `@keydown.escape="closeAgentPanel()"` |
-| BI-0294 | 键盘 | `@keydown` | 6340 | 1 | `<input x-model="agentPendingAnswers[agentInteractionKey(item)]" class="min-w-0 flex-1 rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: ` |
+| BI-0294 | 键盘 | `@keydown` | 6340 | 1 | `…ion' ? 'agent-question-' + agentInteractionKey(item) : null" @keydown.enter.prevent="resolveAgentInteraction(turn, null, item)">` |
 | BI-0295 | 键盘 | `@keydown` | 6451 | 1 | `@keydown="agentSendOnKeydown($event)"` |
 | BI-0296 | 键盘 | `@keydown` | 8495 | 1 | `@keydown.enter.prevent="toggleSyntaxHighlight()"` |
 | BI-0297 | 键盘 | `@keydown` | 8496 | 1 | `@keydown.space.prevent="toggleSyntaxHighlight()"` |
@@ -463,11 +468,11 @@
 | BI-0332 | 动作 | `@submit` | 5874 | 1 | `<form class="p-4 flex flex-col gap-2 sm:flex-row" @submit.prevent="searchStoryRag()">` |
 | BI-0333 | 动作 | `@submit` | 5902 | 1 | `<form class="p-3 space-y-2" @submit.prevent="previewStoryContext()">` |
 | BI-0334 | 动作 | `@submit` | 5943 | 1 | `<form class="p-4 space-y-3" @submit.prevent="createStoryJob()">` |
-| BI-0335 | 动作 | `@submit` | 5981 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0336 | 动作 | `@submit` | 5982 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0337 | 动作 | `@submit` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
-| BI-0338 | 动作 | `@submit` | 5988 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0339 | 动作 | `@submit` | 5989 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-0335 | 动作 | `@submit` | 5981 | 1 | `….backup_description')"></p></div><form class="p-4 space-y-3" @submit.prevent="createStoryBackup()"><label class="block text-sm font-medi…` |
+| BI-0336 | 动作 | `@submit` | 5982 | 1 | `…restore_description')"></p></div><form class="p-4 space-y-3" @submit.prevent="restoreStoryBackup()"><input x-model="storyRestoreDraft.pa…` |
+| BI-0337 | 动作 | `@submit` | 5986 | 1 | `…'story.data_description')"></p><form class="mt-3 flex gap-2" @submit.prevent="searchStoryData()"><input x-model="storySearchQuery" class…` |
+| BI-0338 | 动作 | `@submit` | 5988 | 1 | `…xt="t('story.facts')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryFact()"><select x-model="storyDataDraft.subject…` |
+| BI-0339 | 动作 | `@submit` | 5989 | 1 | `…="t('story.threads')"></h3></div><form class="p-4 space-y-2" @submit.prevent="createStoryThread()"><input x-model="storyThreadDraft.titl…` |
 | BI-0340 | 动作 | `@submit` | 6377 | 1 | `<form class="agent-composer" @submit.prevent="sendAgentMessage()">` |
 | BI-0341 | 动作 | `@submit` | 6621 | 1 | `<form class="px-3 pb-3 space-y-2" @submit.prevent="saveStoryProject()">` |
 | BI-0342 | 动作 | `@submit` | 6654 | 1 | `<form class="px-3 pb-3 space-y-2" @submit.prevent="createStoryEntity()">` |
@@ -479,7 +484,7 @@
 | BI-0348 | 动作 | `@submit` | 8390 | 1 | `<form class="space-y-3" @submit.prevent="saveStoryEmbeddingSettings()">` |
 | BI-0349 | 动作 | `@submit` | 8433 | 1 | `<form class="space-y-3" @submit.prevent="saveStoryRerankerSettings()">` |
 | BI-0350 | 动作 | `@submit` | 9911 | 1 | `<form class="mt-2 flex gap-1.5" @submit.prevent="addCurrentNoteTag()">` |
-| BI-0351 | 表单 | `@change` | 5796 | 1 | `<select id="story-delivery-format" class="min-h-[44px] rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px ` |
+| BI-0351 | 表单 | `@change` | 5796 | 1 | `…r(--border-primary);" x-model="storyWorkflow.deliveryFormat" @change="previewStoryDelivery()">` |
 | BI-0352 | 表单 | `@change` | 6401 | 1 | `@change="switchAgentSession(agentSessionChoice)"` |
 | BI-0353 | 表单 | `@change` | 6417 | 1 | `@change="changeAgentAuthorizationMode($event.target.value)"` |
 | BI-0354 | 表单 | `@change` | 6539 | 1 | `<select id="story-project-gate-select" x-model="storyProjectId" @change="openStoryProject($event.target.value)" class="w-full rounded px-2 py-2 text-sm" style="` |
@@ -513,24 +518,24 @@
 | BI-0382 | 表单 | `x-model` | 5634 | 1 | `<select x-model="storyEntityEditorDraft.status" class="rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px ` |
 | BI-0383 | 表单 | `x-model` | 5648 | 1 | `<input x-model="storyEntityQuery" class="w-44 max-w-[45%] rounded px-2 py-1.5 text-xs" style="background: var(--bg-primary); color: var(--text-primary); border:` |
 | BI-0384 | 表单 | `x-model` | 5750 | 1 | `<input x-model="storyCommitMessage" class="flex-1 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid` |
-| BI-0385 | 表单 | `x-model` | 5796 | 1 | `<select id="story-delivery-format" class="min-h-[44px] rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px ` |
-| BI-0386 | 表单 | `x-model` | 5803 | 1 | `<input id="story-delivery-title" class="min-h-[44px] w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border:` |
+| BI-0385 | 表单 | `x-model` | 5796 | 1 | `…r(--text-primary); border: 1px solid var(--border-primary);" x-model="storyWorkflow.deliveryFormat" @change="previewStoryDeliver…` |
+| BI-0386 | 表单 | `x-model` | 5803 | 1 | `…r(--text-primary); border: 1px solid var(--border-primary);" x-model="storyWorkflow.deliveryTitle">` |
 | BI-0387 | 表单 | `x-model` | 5875 | 1 | `<input x-model="storyRagQuery" class="flex-1 rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border: 1px solid var(` |
 | BI-0388 | 表单 | `x-model` | 5904 | 1 | `<select x-model="storyContextDraft.scene" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1px so` |
 | BI-0389 | 表单 | `x-model` | 5910 | 1 | `<select x-model="storyContextDraft.chapter_id" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1` |
 | BI-0390 | 表单 | `x-model` | 5915 | 1 | `<input x-model="storyContextDraft.query" class="w-full rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: ` |
 | BI-0391 | 表单 | `x-model` | 5917 | 1 | `<input x-model="storyContextDraft.tag_filters" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1` |
 | BI-0392 | 表单 | `x-model` | 5918 | 1 | `<input x-model="storyContextDraft.source_ids" class="rounded px-2 py-1.5 text-xs" style="background: var(--bg-secondary); color: var(--text-primary); border: 1p` |
-| BI-0393 | 表单 | `x-model` | 5921 | 1 | `<label class="flex-1 text-xs" style="color: var(--text-secondary);"><span class="sr-only" x-text="t('story.context_budget')"></span><input type="number" min="12` |
+| BI-0393 | 表单 | `x-model` | 5921 | 1 | `…</span><input type="number" min="128" max="50000" step="128" x-model.number="storyContextDraft.max_chars" class="w-full rounded px-2 py…` |
 | BI-0394 | 表单 | `x-model` | 5945 | 1 | `<div><label class="block text-sm font-medium mb-1" for="story-job-task" x-text="t('story.job_task')"></label><select id="story-job-task" x-model="storyJobDraft.` |
-| BI-0395 | 表单 | `x-model` | 5946 | 1 | `<div><label class="block text-sm font-medium mb-1" for="story-job-output-mode" x-text="t('story.job_output_mode')"></label><select id="story-job-output-mode" x-` |
+| BI-0395 | 表单 | `x-model` | 5946 | 1 | `…ob_output_mode')"></label><select id="story-job-output-mode" x-model="storyJobDraft.output_mode" class="w-full rounded px-3 py-2…` |
 | BI-0396 | 表单 | `x-model` | 5948 | 1 | `<textarea x-model="storyJobDraft.prompt" rows="7" class="w-full rounded px-3 py-2 text-sm resize-y" style="background: var(--bg-primary); color: var(--text-prim` |
 | BI-0397 | 表单 | `x-model` | 5949 | 1 | `<input x-model="storyJobDraft.idempotency_key" class="w-full rounded px-3 py-2 text-sm" style="background: var(--bg-primary); color: var(--text-primary); border` |
-| BI-0398 | 表单 | `x-model` | 5981 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0399 | 表单 | `x-model` | 5982 | 2 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0400 | 表单 | `x-model` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
-| BI-0401 | 表单 | `x-model` | 5988 | 5 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0402 | 表单 | `x-model` | 5989 | 3 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-0398 | 表单 | `x-model` | 5981 | 1 | `…('story.backup_path')"></label><input id="story-backup-path" x-model="storyBackupDraft.path" class="w-full rounded px-3 py-2 tex…` |
+| BI-0399 | 表单 | `x-model` | 5982 | 2 | `…p-4 space-y-3" @submit.prevent="restoreStoryBackup()"><input x-model="storyRestoreDraft.path" class="w-full rounded px-3 py-2 te…` |
+| BI-0400 | 表单 | `x-model` | 5986 | 1 | `…"mt-3 flex gap-2" @submit.prevent="searchStoryData()"><input x-model="storySearchQuery" class="flex-1 rounded px-3 py-2 text-sm"…` |
+| BI-0401 | 表单 | `x-model` | 5988 | 5 | `…="p-4 space-y-2" @submit.prevent="createStoryFact()"><select x-model="storyDataDraft.subject_entity_id" class="w-full rounded px…` |
+| BI-0402 | 表单 | `x-model` | 5989 | 3 | `…"p-4 space-y-2" @submit.prevent="createStoryThread()"><input x-model="storyThreadDraft.title" class="w-full rounded px-3 py-2 te…` |
 | BI-0403 | 表单 | `x-model` | 6340 | 1 | `<input x-model="agentPendingAnswers[agentInteractionKey(item)]" class="min-w-0 flex-1 rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: ` |
 | BI-0404 | 表单 | `x-model` | 6399 | 1 | `x-model="agentSessionChoice"` |
 | BI-0405 | 表单 | `x-model` | 6415 | 1 | `x-model="agentAuthorizationMode"` |
@@ -579,9 +584,9 @@
 | BI-0448 | 表单 | `x-model` | 8341 | 1 | `<input id="settings-rag-max-results" type="number" min="1" max="100" step="1" x-model.number="storyRagDraft.max_results" class="w-full rounded px-2 py-1.5 text-` |
 | BI-0449 | 表单 | `x-model` | 8344 | 1 | `<input type="checkbox" class="mt-0.5 flex-shrink-0" x-model="storyRagDraft.include_story_data">` |
 | BI-0450 | 表单 | `x-model` | 8352 | 1 | `<select id="settings-rag-mode" x-model="storyRagDraft.retrieval_mode" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); color: va` |
-| BI-0451 | 表单 | `x-model` | 8358 | 1 | `<label class="block text-xs" style="color: var(--text-secondary);"><span class="block font-medium mb-1" x-text="t('settings.rag_weight_lexical')"></span><input ` |
-| BI-0452 | 表单 | `x-model` | 8359 | 1 | `<label class="block text-xs" style="color: var(--text-secondary);"><span class="block font-medium mb-1" x-text="t('settings.rag_weight_dense')"></span><input ty` |
-| BI-0453 | 表单 | `x-model` | 8360 | 1 | `<label class="block text-xs" style="color: var(--text-secondary);"><span class="block font-medium mb-1" x-text="t('settings.rag_weight_graph')"></span><input ty` |
+| BI-0451 | 表单 | `x-model` | 8358 | 1 | `…l')"></span><input type="number" min="0" max="1" step="0.05" x-model.number="storyRagDraft.lexical_weight" class="w-full rounded px-2 p…` |
+| BI-0452 | 表单 | `x-model` | 8359 | 1 | `…e')"></span><input type="number" min="0" max="1" step="0.05" x-model.number="storyRagDraft.dense_weight" class="w-full rounded px-2 py-…` |
+| BI-0453 | 表单 | `x-model` | 8360 | 1 | `…h')"></span><input type="number" min="0" max="1" step="0.05" x-model.number="storyRagDraft.graph_weight" class="w-full rounded px-2 py-…` |
 | BI-0454 | 表单 | `x-model` | 8393 | 1 | `<select id="settings-embedding-provider" x-model="storyEmbeddingDraft.provider" @change="normalizeStoryEmbeddingDraft()" class="w-full rounded px-2 py-1.5 text-` |
 | BI-0455 | 表单 | `x-model` | 8401 | 1 | `<input id="settings-embedding-base-url" x-model="storyEmbeddingDraft.base_url" :disabled="storyEmbeddingDraft.provider === 'builtin-local'" class="w-full rounde` |
 | BI-0456 | 表单 | `x-model` | 8405 | 1 | `<input id="settings-embedding-model" x-model="storyEmbeddingDraft.model" :readonly="storyEmbeddingDraft.provider === 'builtin-local'" class="w-full rounded px-2` |
@@ -589,10 +594,10 @@
 | BI-0458 | 表单 | `x-model` | 8415 | 1 | `<input id="settings-embedding-key" type="password" autocomplete="new-password" x-model="storyEmbeddingDraft.api_key" :disabled="storyEmbeddingDraft.provider ===` |
 | BI-0459 | 表单 | `x-model` | 8416 | 1 | `<label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyEmbeddingDraft.clear_api_key" :di` |
 | BI-0460 | 表单 | `x-model` | 8436 | 1 | `<select id="settings-reranker-provider" x-model="storyRerankerDraft.provider" class="w-full rounded px-2 py-1.5 text-sm" style="background: var(--bg-primary); c` |
-| BI-0461 | 表单 | `x-model` | 8442 | 1 | `<div><label class="block text-xs font-medium mb-1" for="settings-reranker-base-url" style="color: var(--text-secondary);" x-text="t('settings.reranker_base_url'` |
-| BI-0462 | 表单 | `x-model` | 8443 | 1 | `<div><label class="block text-xs font-medium mb-1" for="settings-reranker-model" style="color: var(--text-secondary);" x-text="t('settings.reranker_model')"></l` |
-| BI-0463 | 表单 | `x-model` | 8446 | 1 | `<div><label class="block text-xs font-medium mb-1" for="settings-reranker-timeout" style="color: var(--text-secondary);" x-text="t('settings.reranker_timeout')"` |
-| BI-0464 | 表单 | `x-model` | 8447 | 2 | `<div><label class="block text-xs font-medium mb-1" for="settings-reranker-key" style="color: var(--text-secondary);" x-text="t('settings.reranker_api_key')"></l` |
+| BI-0461 | 表单 | `x-model` | 8442 | 1 | `…r_base_url')"></label><input id="settings-reranker-base-url" x-model="storyRerankerDraft.base_url" :disabled="storyRerankerDraft…` |
+| BI-0462 | 表单 | `x-model` | 8443 | 1 | `…eranker_model')"></label><input id="settings-reranker-model" x-model="storyRerankerDraft.model" :readonly="storyRerankerDraft.pr…` |
+| BI-0463 | 表单 | `x-model` | 8446 | 1 | `…="settings-reranker-timeout" type="number" min="1" max="120" x-model.number="storyRerankerDraft.timeout_seconds" :disabled="storyRerank…` |
+| BI-0464 | 表单 | `x-model` | 8447 | 2 | `…gs-reranker-key" type="password" autocomplete="new-password" x-model="storyRerankerDraft.api_key" :disabled="storyRerankerDraft.…` |
 | BI-0465 | 表单 | `x-model` | 8463 | 1 | `x-model="currentTheme"` |
 | BI-0466 | 表单 | `x-model` | 8478 | 1 | `x-model="currentLocale"` |
 | BI-0467 | 表单 | `x-model` | 8596 | 1 | `x-model="newButtonAction"` |
@@ -742,9 +747,9 @@
 | BI-0611 | 列表 | `x-for` | 5931 | 1 | `<template x-for="source in (storyContextBundle?.manifest \|\| []).slice(0, 8)" :key="'context-source-' + source.source_id">` |
 | BI-0612 | 列表 | `x-for` | 5957 | 1 | `<template x-for="job in storyJobs" :key="job.id">` |
 | BI-0613 | 列表 | `x-for` | 5975 | 1 | `<div class="space-y-2"><template x-for="event in storyJobEvents" :key="event.seq"><div class="rounded p-2 text-xs" style="background: var(--bg-primary); border:` |
-| BI-0614 | 列表 | `x-for` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
-| BI-0615 | 列表 | `x-for` | 5988 | 3 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0616 | 列表 | `x-for` | 5989 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-0614 | 列表 | `x-for` | 5986 | 1 | `…rch')"></button></form><div class="mt-3 space-y-1"><template x-for="(result, index) in storySearchResults" :key="result.id \|\| …` |
+| BI-0615 | 列表 | `x-for` | 5988 | 3 | `…value="" x-text="t('story.fact_subject')"></option><template x-for="entity in storyEntities" :key="'fact-subject-' + entity.id…` |
+| BI-0616 | 列表 | `x-for` | 5989 | 1 | `…"></button></form><div class="px-4 pb-4 space-y-2"><template x-for="thread in storyThreads" :key="thread.id"><div class="round…` |
 | BI-0617 | 列表 | `x-for` | 6009 | 1 | `<template x-for="node in (storyUnifiedGraph.nodes \|\| []).slice(0, 6)" :key="'story-graph-node-' + node.id">` |
 | BI-0618 | 列表 | `x-for` | 6163 | 1 | `<template x-for="turn in agentTurnsForRender()" :key="turn.id">` |
 | BI-0619 | 列表 | `x-for` | 6242 | 1 | `<template x-for="event in agentTurnActivities(turn)" :key="turn.id + '-' + event.sequence">` |
@@ -820,7 +825,7 @@
 | BI-0689 | 显隐 | `x-show` | 5591 | 1 | `<div x-show="storyRefactorPreview" x-cloak class="mt-3 rounded p-3 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">` |
 | BI-0690 | 显隐 | `x-show` | 5594 | 1 | `<button type="button" class="rounded px-2 py-1" style="background: var(--accent-primary); color: white;" x-show="storyRefactorPreview?.changes?.length > 0" :dis` |
 | BI-0691 | 显隐 | `x-show` | 5606 | 1 | `<section x-show="storySelectedEntityId" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">` |
-| BI-0692 | 显隐 | `x-show` | 5671 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="insertSt` |
+| BI-0692 | 显隐 | `x-show` | 5671 | 1 | `…lid var(--border-primary);" @click="insertStoryLink(entity)" x-show="currentNote" :aria-label="storyLabel('insert_story_link_fo…` |
 | BI-0693 | 显隐 | `x-show` | 5773 | 1 | `<div x-show="storyCommitDiff && storyCommitDiff.base_commit_id === commit.id" x-cloak class="pb-2 text-xs" style="color: var(--text-secondary);" x-text="storyCo` |
 | BI-0694 | 显隐 | `x-show` | 5780 | 1 | `<div id="story-delivery" class="story-workspace-content story-delivery-content" x-show="storyWorkspaceView === 'delivery'" x-cloak>` |
 | BI-0695 | 显隐 | `x-show` | 5791 | 1 | `<div x-show="storyWorkflow.error" x-cloak class="rounded border px-4 py-3 text-sm" style="background: var(--bg-secondary); border-color: var(--error, #b91c1c); ` |
@@ -830,8 +835,8 @@
 | BI-0699 | 显隐 | `x-show` | 5868 | 1 | `<section id="story-tool-rag" role="tabpanel" x-show="storyToolView === 'rag'" x-cloak class="rounded border" style="background: var(--bg-secondary); border-colo` |
 | BI-0700 | 显隐 | `x-show` | 5879 | 1 | `<span x-show="storyRagStatus" x-text="t('story.rag_provider_status') + ': ' + storyRagStatusLabel(storyRagStatus)"></span>` |
 | BI-0701 | 显隐 | `x-show` | 5880 | 1 | `<span x-show="storyRagResults.length" x-text="t('story.rag_result_count', { count: storyRagResults.length })"></span>` |
-| BI-0702 | 显隐 | `x-show` | 5888 | 1 | `<div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);"><span x-text="result.path \|\| result.source \|\| t('story.rag_sou` |
-| BI-0703 | 显隐 | `x-show` | 5891 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openGraphNode({ t` |
+| BI-0702 | 显隐 | `x-show` | 5888 | 1 | `…path \|\| result.source \|\| t('story.rag_source')"></span><span x-show="result.score !== undefined" x-text="result.score"></span><…` |
+| BI-0703 | 显隐 | `x-show` | 5891 | 1 | `… result.id \|\| ('note:' + result.path), path: result.path })" x-show="result.path \|\| (result.id && result.id.startsWith('note:')…` |
 | BI-0704 | 显隐 | `x-show` | 5925 | 1 | `<div x-show="storyContextBundle" x-cloak class="px-3 pb-3" aria-live="polite">` |
 | BI-0705 | 显隐 | `x-show` | 5939 | 1 | `<section id="story-tool-jobs" role="tabpanel" x-show="storyToolView === 'jobs'" x-cloak class="space-y-5">` |
 | BI-0706 | 显隐 | `x-show` | 5962 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'q` |
@@ -839,10 +844,10 @@
 | BI-0708 | 显隐 | `x-show` | 5964 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'f` |
 | BI-0709 | 显隐 | `x-show` | 5971 | 1 | `<section x-show="storySelectedJob" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">` |
 | BI-0710 | 显隐 | `x-show` | 5980 | 1 | `<section id="story-tool-backup" role="tabpanel" x-show="storyToolView === 'backup'" x-cloak class="grid gap-5 lg:grid-cols-2">` |
-| BI-0711 | 显隐 | `x-show` | 5981 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-0712 | 显隐 | `x-show` | 5982 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-0711 | 显隐 | `x-show` | 5981 | 1 | `…('common.loading') : t('story.create_backup')"></button><pre x-show="storyBackupResult" x-cloak class="rounded p-3 text-xs whit…` |
+| BI-0712 | 显隐 | `x-show` | 5982 | 1 | `…BackupBusy" x-text="t('story.restore_backup')"></button><pre x-show="storyRestoreResult" x-cloak class="rounded p-3 text-xs whi…` |
 | BI-0713 | 显隐 | `x-show` | 5985 | 1 | `<section id="story-tool-data" role="tabpanel" x-show="storyToolView === 'data'" x-cloak class="space-y-5">` |
-| BI-0714 | 显隐 | `x-show` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
+| BI-0714 | 显隐 | `x-show` | 5986 | 1 | `…ndary);" x-text="JSON.stringify(result)"></div></template><p x-show="storySearchQuery && !storySearchResults.length" x-cloak cl…` |
 | BI-0715 | 显隐 | `x-show` | 6004 | 1 | `<span x-show="storyUnifiedGraphLoading" role="status" x-text="t('common.loading')"></span>` |
 | BI-0716 | 显隐 | `x-show` | 6006 | 1 | `<p x-show="storyUnifiedGraphError" x-cloak class="mt-2 text-xs" style="color: var(--error);" role="alert" x-text="storyUnifiedGraphError"></p>` |
 | BI-0717 | 显隐 | `x-show` | 6007 | 1 | `<div x-show="!storyUnifiedGraphLoading && !storyUnifiedGraphError && !(storyUnifiedGraph.nodes \|\| []).length" class="mt-3 rounded p-3 text-sm" style="background` |
@@ -1039,14 +1044,14 @@
 | BI-0908 | 展示 | `x-text` | 5431 | 1 | `<label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-name" x-text="t('story.new_project_name')"></label>` |
 | BI-0909 | 展示 | `x-text` | 5435 | 1 | `<label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-project-setup-description" x-text="t('story.description_optional')"` |
 | BI-0910 | 展示 | `x-text` | 5438 | 1 | `<div x-show="storyError" x-cloak class="text-sm" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>` |
-| BI-0911 | 展示 | `x-text` | 5440 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryWorkspa` |
+| BI-0911 | 展示 | `x-text` | 5440 | 1 | `…solid var(--border-primary);" @click="closeStoryWorkspace()" x-text="t('common.cancel')"></button>` |
 | BI-0912 | 展示 | `x-text` | 5441 | 1 | `<button type="submit" class="rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" x-text="storyProjectClaimId ? t('story` |
-| BI-0913 | 展示 | `x-text` | 5450 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-continue-writing'}" :aria-current="storyWorks` |
-| BI-0914 | 展示 | `x-text` | 5451 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-chapters'}" :aria-current="storyWorkspaceActi` |
-| BI-0915 | 展示 | `x-text` | 5452 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-settings-section'}" :aria-current="storyWorks` |
-| BI-0916 | 展示 | `x-text` | 5453 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-relationships-section'}" :aria-current="story` |
-| BI-0917 | 展示 | `x-text` | 5454 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-canon-boundary'}" :aria-current="storyWorkspa` |
-| BI-0918 | 展示 | `x-text` | 5455 | 1 | `<button type="button" class="story-overview-nav-item" :class="{'is-active': storyWorkspaceActiveSection === 'story-deterministic-checks'}" :aria-current="storyW` |
+| BI-0913 | 展示 | `x-text` | 5450 | 1 | `…g" @click="scrollStoryWorkspaceTo('story-continue-writing')" x-text="t('story.continue_writing')"></button>` |
+| BI-0914 | 展示 | `x-text` | 5451 | 1 | `…-chapters" @click="scrollStoryWorkspaceTo('story-chapters')" x-text="t('story.chapters')"></button>` |
+| BI-0915 | 展示 | `x-text` | 5452 | 1 | `…n" @click="scrollStoryWorkspaceTo('story-settings-section')" x-text="t('story.settings')"></button>` |
+| BI-0916 | 展示 | `x-text` | 5453 | 1 | `…lick="scrollStoryWorkspaceTo('story-relationships-section')" x-text="t('story.relationships')"></button>` |
+| BI-0917 | 展示 | `x-text` | 5454 | 1 | `…ary" @click="scrollStoryWorkspaceTo('story-canon-boundary')" x-text="t('story.canon_changes')"></button>` |
+| BI-0918 | 展示 | `x-text` | 5455 | 1 | `…click="scrollStoryWorkspaceTo('story-deterministic-checks')" x-text="t('story.deterministic_checks')"></button>` |
 | BI-0919 | 展示 | `x-text` | 5460 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.continue_writing')"></div>` |
 | BI-0920 | 展示 | `x-text` | 5461 | 1 | `<div class="mt-1 text-sm truncate" style="color: var(--text-secondary);" x-text="storyCurrentChapter()?.title \|\| t('story.choose_chapter_to_continue')"></div>` |
 | BI-0921 | 展示 | `x-text` | 5462 | 1 | `<div x-show="storyCurrentChapter()" x-cloak class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="storyTaskDockHeadline()"></div>` |
@@ -1060,11 +1065,11 @@
 | BI-0929 | 展示 | `x-text` | 5488 | 1 | `<div id="story-map-agent-entry-title" class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.story_map_agent_title')"></div>` |
 | BI-0930 | 展示 | `x-text` | 5489 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-secondary);" x-text="t('story.story_map_agent_description')"></p>` |
 | BI-0931 | 展示 | `x-text` | 5492 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="openAgentPanel()" x-text="t('s` |
-| BI-0932 | 展示 | `x-text` | 5493 | 1 | `<button id="story-map-settings-entry" type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primar` |
+| BI-0932 | 展示 | `x-text` | 5493 | 1 | `…ar(--border-primary);" @click="openSidebarPanel('settings')" x-text="t('story.open_global_settings')"></button>` |
 | BI-0933 | 展示 | `x-text` | 5501 | 1 | `<div class="font-semibold" x-text="t('story.chapters')"></div>` |
 | BI-0934 | 展示 | `x-text` | 5502 | 1 | `<div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('story.chapter_base_hint')"></div>` |
 | BI-0935 | 展示 | `x-text` | 5505 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyChapters.length"></span>` |
-| BI-0936 | 展示 | `x-text` | 5506 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStorySeman` |
+| BI-0936 | 展示 | `x-text` | 5506 | 1 | `…"refreshStorySemantics()" :disabled="!storyCurrentChapter()" x-text="t('story.semantic_check')"></button>` |
 | BI-0937 | 展示 | `x-text` | 5513 | 1 | `<option value="planned" x-text="t('story.chapter_status_planned')"></option>` |
 | BI-0938 | 展示 | `x-text` | 5514 | 1 | `<option value="drafting" x-text="t('story.chapter_status_drafting')"></option>` |
 | BI-0939 | 展示 | `x-text` | 5515 | 1 | `<option value="review" x-text="t('story.chapter_status_review')"></option>` |
@@ -1074,7 +1079,7 @@
 | BI-0943 | 展示 | `x-text` | 5527 | 1 | `<div class="font-medium truncate" style="color: var(--text-primary);" x-text="chapter.title"></div>` |
 | BI-0944 | 展示 | `x-text` | 5528 | 1 | `<div class="text-xs mt-1 truncate" style="color: var(--text-tertiary);" x-text="chapter.note_path + ' · ' + chapter.current_revision_id"></div>` |
 | BI-0945 | 展示 | `x-text` | 5531 | 1 | `<span class="text-xs" style="color: var(--text-secondary);" x-text="t('story.chapter_status_' + chapter.status)"></span>` |
-| BI-0946 | 展示 | `x-text` | 5532 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryChapter(` |
+| BI-0946 | 展示 | `x-text` | 5532 | 1 | `…d var(--border-primary);" @click="openStoryChapter(chapter)" x-text="t('story.open_chapter')"></button>` |
 | BI-0947 | 展示 | `x-text` | 5539 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.semantic_diagnostics')"></div>` |
 | BI-0948 | 展示 | `x-text` | 5540 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storySemanticAnalysis ? t('story.semantic_references') + ': ' + storySemanticAnalysis.referen` |
 | BI-0949 | 展示 | `x-text` | 5543 | 1 | `<p class="text-sm" style="color: var(--text-tertiary);" x-text="t('common.loading')"></p>` |
@@ -1085,21 +1090,21 @@
 | BI-0954 | 展示 | `x-text` | 5560 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide mb-2" style="color: var(--text-tertiary);" x-text="t('story.semantic_reference_list')"></div>` |
 | BI-0955 | 展示 | `x-text` | 5564 | 1 | `<span class="min-w-0 truncate" style="color: var(--text-primary);" x-text="reference.label \|\| reference.target"></span>` |
 | BI-0956 | 展示 | `x-text` | 5566 | 1 | `<span class="shrink-0" :class="semanticReferenceStateClass(reference.state)" x-text="storySemanticStateLabel(reference.state)"></span>` |
-| BI-0957 | 展示 | `x-text` | 5567 | 1 | `<button type="button" class="rounded px-1.5 py-0.5" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :title="storySemanticHover(re` |
-| BI-0958 | 展示 | `x-text` | 5568 | 1 | `<button type="button" class="rounded px-1.5 py-0.5" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="findStoryReferences(r` |
+| BI-0957 | 展示 | `x-text` | 5567 | 1 | `…(reference)" @click="openStorySemanticDefinition(reference)" x-text="t('story.semantic_go_to')"></button>` |
+| BI-0958 | 展示 | `x-text` | 5568 | 1 | `…(--border-primary);" @click="findStoryReferences(reference)" x-text="t('story.semantic_find_references')"></button>` |
 | BI-0959 | 展示 | `x-text` | 5573 | 1 | `<div x-show="storySemanticReferenceLoading" class="mt-2 text-xs" style="color: var(--text-tertiary);" x-text="t('common.loading')"></div>` |
 | BI-0960 | 展示 | `x-text` | 5575 | 1 | `<div class="text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.semantic_found_references', { count: storySemanticFoundReferences.length })"></di` |
-| BI-0961 | 展示 | `x-text` | 5577 | 1 | `<button type="button" class="w-full text-left rounded px-2 py-1 text-[11px]" style="color: var(--text-secondary); background: var(--bg-primary);" @click="openSt` |
+| BI-0961 | 展示 | `x-text` | 5577 | 1 | `… var(--bg-primary);" @click="openStoryFoundReference(found)" x-text="found.chapter_title + ' · ' + found.note_path"></button>` |
 | BI-0962 | 展示 | `x-text` | 5583 | 1 | `<option value="" x-text="t('story.semantic_refactor_entity')"></option>` |
 | BI-0963 | 展示 | `x-text` | 5585 | 1 | `<option :value="entity.id" x-text="entity.name"></option>` |
 | BI-0964 | 展示 | `x-text` | 5589 | 1 | `<button type="submit" class="rounded px-2 py-1.5 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" x-text="t('story.semantic_previ` |
 | BI-0965 | 展示 | `x-text` | 5593 | 1 | `<span style="color: var(--text-secondary);" x-text="storyRefactorPreview?.changes?.length ? t('story.semantic_change_count', { count: storyRefactorPreview.chang` |
-| BI-0966 | 展示 | `x-text` | 5594 | 1 | `<button type="button" class="rounded px-2 py-1" style="background: var(--accent-primary); color: white;" x-show="storyRefactorPreview?.changes?.length > 0" :dis` |
+| BI-0966 | 展示 | `x-text` | 5594 | 1 | `… :disabled="storyRefactorBusy" @click="applyStoryRefactor()" x-text="t('story.semantic_apply')"></button>` |
 | BI-0967 | 展示 | `x-text` | 5598 | 1 | `<code class="break-all" style="color: var(--text-tertiary);" x-text="change.original"></code>` |
 | BI-0968 | 展示 | `x-text` | 5599 | 1 | `<code class="break-all" style="color: var(--accent-primary);" x-text="change.replacement"></code>` |
 | BI-0969 | 展示 | `x-text` | 5609 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.setting')"></div>` |
 | BI-0970 | 展示 | `x-text` | 5610 | 1 | `<div class="font-semibold" style="color: var(--text-primary);" x-text="storyEntityEditorDraft.name"></div>` |
-| BI-0971 | 展示 | `x-text` | 5612 | 1 | `<button type="button" class="rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="closeStoryEntit` |
+| BI-0971 | 展示 | `x-text` | 5612 | 1 | `…id var(--border-primary);" @click="closeStoryEntityEditor()" x-text="t('story.back_to_settings')"></button>` |
 | BI-0972 | 展示 | `x-text` | 5617 | 1 | `<option value="character" x-text="storyKindLabel('character')"></option>` |
 | BI-0973 | 展示 | `x-text` | 5618 | 1 | `<option value="organization" x-text="storyKindLabel('organization')"></option>` |
 | BI-0974 | 展示 | `x-text` | 5619 | 1 | `<option value="faction" x-text="storyKindLabel('faction')"></option>` |
@@ -1123,9 +1128,9 @@
 | BI-0992 | 展示 | `x-text` | 5666 | 1 | `<div class="font-medium" style="color: var(--text-primary);" x-text="entity.name"></div>` |
 | BI-0993 | 展示 | `x-text` | 5667 | 1 | `<div class="text-xs" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind) + ' · ' + storyStatusLabel(entity.status)"></div>` |
 | BI-0994 | 展示 | `x-text` | 5670 | 1 | `<div class="text-xs text-right max-w-[16rem]" style="color: var(--text-secondary);" x-text="entity.summary"></div>` |
-| BI-0995 | 展示 | `x-text` | 5671 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="insertSt` |
-| BI-0996 | 展示 | `x-text` | 5672 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStor` |
-| BI-0997 | 展示 | `x-text` | 5673 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === e` |
+| BI-0995 | 展示 | `x-text` | 5671 | 1 | `…"storyLabel('insert_story_link_for', { name: entity.name })" x-text="t('story.insert_story_link')"></button>` |
+| BI-0996 | 展示 | `x-text` | 5672 | 1 | `…abel="storyLabel('open_setting_for', { name: entity.name })" x-text="t('story.open')"></button>` |
+| BI-0997 | 展示 | `x-text` | 5673 | 1 | `…el="storyLabel('delete_setting_for', { name: entity.name })" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t(…` |
 | BI-0998 | 展示 | `x-text` | 5681 | 1 | `<div class="px-4 py-3 font-semibold" style="color: var(--text-primary); border-bottom: 1px solid var(--border-primary);" x-text="t('story.relationships')"></div` |
 | BI-0999 | 展示 | `x-text` | 5685 | 1 | `<p x-text="t('story.relationships_hint')"></p>` |
 | BI-1000 | 展示 | `x-text` | 5686 | 1 | `<p class="mt-2" x-text="t('story.relationships_empty_cta')"></p>` |
@@ -1133,14 +1138,14 @@
 | BI-1002 | 展示 | `x-text` | 5699 | 1 | `<div class="font-medium text-sm" style="color: var(--text-primary);" x-text="storyRelationshipLabel(relationship)"></div>` |
 | BI-1003 | 展示 | `x-text` | 5700 | 1 | `<div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipMeta(relationship)"></div>` |
 | BI-1004 | 展示 | `x-text` | 5701 | 1 | `<div class="text-xs mt-1" style="color: var(--text-secondary);" x-text="relationship.evidence?.length ? relationship.evidence.map(item => storyEvidenceLabel(ite` |
-| BI-1005 | 展示 | `x-text` | 5702 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relat` |
+| BI-1005 | 展示 | `x-text` | 5702 | 1 | `…ationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading'…` |
 | BI-1006 | 展示 | `x-text` | 5711 | 1 | `<div class="font-semibold" style="color: var(--text-primary);" x-text="t('story.canon_changes')"></div>` |
 | BI-1007 | 展示 | `x-text` | 5712 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.canon_change_count', { count: storyProposals.length })"></span>` |
 | BI-1008 | 展示 | `x-text` | 5715 | 1 | `<p class="max-w-2xl text-sm leading-6" style="color: var(--text-secondary);" x-text="t('story.author_control_desc')"></p>` |
-| BI-1009 | 展示 | `x-text` | 5717 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openAgentPanel()"` |
-| BI-1010 | 展示 | `x-text` | 5718 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyHistoryOpen ` |
+| BI-1009 | 展示 | `x-text` | 5717 | 1 | `… 1px solid var(--border-primary);" @click="openAgentPanel()" x-text="t('story.open_agent')"></button>` |
+| BI-1010 | 展示 | `x-text` | 5718 | 1 | `…yOpen = true; scrollStoryWorkspaceTo('story-story-control')" x-text="t('story.view_story_history')"></button>` |
 | BI-1011 | 展示 | `x-text` | 5725 | 1 | `<div class="font-semibold" style="color: var(--text-primary);" x-text="t('story.deterministic_checks')"></div>` |
-| BI-1012 | 展示 | `x-text` | 5726 | 1 | `<button type="button" class="rounded px-3 py-1.5 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" @click="refreshStoryDiagnostics` |
+| BI-1012 | 展示 | `x-text` | 5726 | 1 | `…: var(--accent-primary);" @click="refreshStoryDiagnostics()" x-text="t('story.run_checks')"></button>` |
 | BI-1013 | 展示 | `x-text` | 5730 | 1 | `<p class="story-empty-state" role="status" x-text="t('story.no_findings')"></p>` |
 | BI-1014 | 展示 | `x-text` | 5734 | 1 | `<span style="color: var(--text-primary);" x-text="storyDiagnosticLabel(diagnostic.code)"></span>` |
 | BI-1015 | 展示 | `x-text` | 5735 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyDiagnosticSeverityLabel(diagnostic.severity)"></span>` |
@@ -1153,20 +1158,20 @@
 | BI-1022 | 展示 | `x-text` | 5760 | 1 | `<p class="story-empty-state" role="status" x-text="t('story.no_checkpoints')"></p>` |
 | BI-1023 | 展示 | `x-text` | 5765 | 1 | `<div class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="commit.message"></div>` |
 | BI-1024 | 展示 | `x-text` | 5766 | 1 | `<div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="[commit.author, commit.created_at].filter(Boolean).join(' · ')"></div>` |
-| BI-1025 | 展示 | `x-text` | 5769 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="diffStoryCommit(c` |
-| BI-1026 | 展示 | `x-text` | 5770 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="restoreStoryCommi` |
+| BI-1025 | 展示 | `x-text` | 5769 | 1 | `…yCommit(commit)" :aria-label="t('story.compare_checkpoint')" x-text="t('story.compare_checkpoint')"></button>` |
+| BI-1026 | 展示 | `x-text` | 5770 | 1 | `…yCommit(commit)" :aria-label="t('story.restore_checkpoint')" x-text="t('story.restore_checkpoint')"></button>` |
 | BI-1027 | 展示 | `x-text` | 5773 | 1 | `<div x-show="storyCommitDiff && storyCommitDiff.base_commit_id === commit.id" x-cloak class="pb-2 text-xs" style="color: var(--text-secondary);" x-text="storyCo` |
 | BI-1028 | 展示 | `x-text` | 5784 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.delivery')"></div>` |
 | BI-1029 | 展示 | `x-text` | 5785 | 1 | `<h2 class="mt-1 text-lg font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_description')"></h2>` |
 | BI-1030 | 展示 | `x-text` | 5786 | 1 | `<p class="mt-2 text-sm" style="color: var(--text-secondary);" x-text="t('story.delivery_boundary')"></p>` |
-| BI-1031 | 展示 | `x-text` | 5788 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceVie` |
-| BI-1032 | 展示 | `x-text` | 5791 | 1 | `<div x-show="storyWorkflow.error" x-cloak class="rounded border px-4 py-3 text-sm" style="background: var(--bg-secondary); border-color: var(--error, #b91c1c); ` |
+| BI-1031 | 展示 | `x-text` | 5788 | 1 | `…--border-primary);" @click="storyWorkspaceView = 'overview'" x-text="t('story.back_to_story')"></button>` |
+| BI-1032 | 展示 | `x-text` | 5791 | 1 | `…error, #b91c1c); color: var(--error, #b91c1c);" role="alert" x-text="storyWorkflow.error"></div>` |
 | BI-1033 | 展示 | `x-text` | 5795 | 1 | `<label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-delivery-format" x-text="t('story.delivery_format')"></label>` |
 | BI-1034 | 展示 | `x-text` | 5802 | 1 | `<label class="block text-sm font-medium mb-1" style="color: var(--text-primary);" for="story-delivery-title" x-text="t('story.delivery_title')"></label>` |
-| BI-1035 | 展示 | `x-text` | 5805 | 1 | `<button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm" style="color: var(--accent-primary); border: 1px solid var(--accent-primary);" @click="prev` |
-| BI-1036 | 展示 | `x-text` | 5806 | 1 | `<button type="button" class="min-h-[44px] rounded px-4 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="createStoryDelive` |
+| BI-1035 | 展示 | `x-text` | 5805 | 1 | `…olid var(--accent-primary);" @click="previewStoryDelivery()" x-text="t('story.delivery_refresh')"></button>` |
+| BI-1036 | 展示 | `x-text` | 5806 | 1 | `…w.busy \|\| storyWorkflow.deliveryPreview?.status !== 'ready'" x-text="storyWorkflow.busy ? t('common.loading') : t('story.create…` |
 | BI-1037 | 展示 | `x-text` | 5809 | 1 | `<span style="color: var(--text-primary);" x-text="t('story.delivery_status')"></span>` |
-| BI-1038 | 展示 | `x-text` | 5810 | 1 | `<span class="rounded-full px-2.5 py-1 text-xs" :style="storyWorkflow.deliveryPreview?.status === 'ready' ? 'background: var(--accent-light); color: var(--accent` |
+| BI-1038 | 展示 | `x-text` | 5810 | 1 | `…kground: var(--bg-tertiary); color: var(--error, #b91c1c);'" x-text="storyWorkflow.deliveryPreview?.status \|\| t('common.loading…` |
 | BI-1039 | 展示 | `x-text` | 5811 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyWorkflow.deliveryPreview ? t('story.delivery_chapter_count', { count: storyWorkflow.deli` |
 | BI-1040 | 展示 | `x-text` | 5815 | 1 | `<div class="rounded border px-3 py-2 text-sm" style="border-color: var(--error, #b91c1c); color: var(--error, #b91c1c);" x-text="issue.code + (issue.note_path ?` |
 | BI-1041 | 展示 | `x-text` | 5820 | 1 | `<h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_order')"></h3>` |
@@ -1174,16 +1179,16 @@
 | BI-1043 | 展示 | `x-text` | 5825 | 1 | `<span class="shrink-0 text-xs" style="color: var(--text-tertiary);" x-text="chapter.note_path"></span>` |
 | BI-1044 | 展示 | `x-text` | 5831 | 1 | `<h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.delivery_history')"></h3>` |
 | BI-1045 | 展示 | `x-text` | 5833 | 1 | `<p class="mt-3 text-sm" style="color: var(--text-tertiary);" x-text="t('story.delivery_empty')"></p>` |
-| BI-1046 | 展示 | `x-text` | 5837 | 1 | `<a class="flex min-h-[44px] items-center justify-between gap-3 rounded border px-3 py-2 text-sm" style="color: var(--accent-primary); border-color: var(--border` |
+| BI-1046 | 展示 | `x-text` | 5837 | 1 | `…URIComponent(storyProjectId)" target="_blank" rel="noopener" x-text="artifact.manifest?.title + ' · ' + artifact.format"></a>` |
 | BI-1047 | 展示 | `x-text` | 5850 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.tools')"></div>` |
 | BI-1048 | 展示 | `x-text` | 5851 | 1 | `<h2 class="mt-1 text-lg font-semibold" style="color: var(--text-primary);" x-text="t('story.tools_description')"></h2>` |
-| BI-1049 | 展示 | `x-text` | 5854 | 1 | `<button id="story-tools-settings-link" type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-prima` |
-| BI-1050 | 展示 | `x-text` | 5855 | 1 | `<button type="button" class="rounded px-3 py-2 text-sm" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="storyWorkspaceVie` |
-| BI-1051 | 展示 | `x-text` | 5859 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'rag' ? 'font-semibold' : ''" :style="storyToolView === 'rag' ? 'ba` |
-| BI-1052 | 展示 | `x-text` | 5860 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'jobs' ? 'font-semibold' : ''" :style="storyToolView === 'jobs' ? '` |
-| BI-1053 | 展示 | `x-text` | 5861 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'backup' ? 'font-semibold' : ''" :style="storyToolView === 'backup'` |
-| BI-1054 | 展示 | `x-text` | 5862 | 1 | `<button type="button" role="tab" class="rounded px-3 py-2 text-sm" :class="storyToolView === 'data' ? 'font-semibold' : ''" :style="storyToolView === 'data' ? '` |
-| BI-1055 | 展示 | `x-text` | 5866 | 1 | `<div x-show="storyError" x-cloak class="rounded px-4 py-3 text-sm" style="background: var(--bg-secondary); color: var(--error, #b91c1c); border: 1px solid var(-` |
+| BI-1049 | 展示 | `x-text` | 5854 | 1 | `…ar(--border-primary);" @click="openSidebarPanel('settings')" x-text="t('story.open_global_settings')"></button>` |
+| BI-1050 | 展示 | `x-text` | 5855 | 1 | `…--border-primary);" @click="storyWorkspaceView = 'overview'" x-text="t('story.back_to_story')"></button>` |
+| BI-1051 | 展示 | `x-text` | 5859 | 1 | `…g'" @click="storyToolView = 'rag'; loadStoryToolView('rag')" x-text="t('story.tool_rag')"></button>` |
+| BI-1052 | 展示 | `x-text` | 5860 | 1 | `…" @click="storyToolView = 'jobs'; loadStoryToolView('jobs')" x-text="t('story.tool_jobs')"></button>` |
+| BI-1053 | 展示 | `x-text` | 5861 | 1 | `…lick="storyToolView = 'backup'; loadStoryToolView('backup')" x-text="t('story.tool_backup')"></button>` |
+| BI-1054 | 展示 | `x-text` | 5862 | 1 | `…" @click="storyToolView = 'data'; loadStoryToolView('data')" x-text="t('story.tool_data')"></button>` |
+| BI-1055 | 展示 | `x-text` | 5866 | 1 | `…c1c); border: 1px solid var(--error, #b91c1c);" role="alert" x-text="storyError"></div>` |
 | BI-1056 | 展示 | `x-text` | 5870 | 1 | `<h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.rag_title')"></h3>` |
 | BI-1057 | 展示 | `x-text` | 5871 | 1 | `<p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.rag_description')"></p>` |
 | BI-1058 | 展示 | `x-text` | 5872 | 1 | `<p class="mt-2 text-[11px]" style="color: var(--text-secondary);" x-text="t('settings.global_config_scope')"></p>` |
@@ -1193,8 +1198,8 @@
 | BI-1062 | 展示 | `x-text` | 5884 | 1 | `<p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.rag_no_results')"></p>` |
 | BI-1063 | 展示 | `x-text` | 5888 | 2 | `<div class="flex items-center justify-between gap-3 text-xs" style="color: var(--text-tertiary);"><span x-text="result.path \|\| result.source \|\| t('story.rag_sou` |
 | BI-1064 | 展示 | `x-text` | 5889 | 1 | `<p class="mt-2 text-sm whitespace-pre-wrap" style="color: var(--text-secondary);" x-text="result.snippet \|\| result.excerpt \|\| result.text \|\| result.content \|\| '` |
-| BI-1065 | 展示 | `x-text` | 5891 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openGraphNode({ t` |
-| BI-1066 | 展示 | `x-text` | 5892 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="graphQuery = stor` |
+| BI-1065 | 展示 | `x-text` | 5891 | 1 | `…result.path \|\| (result.id && result.id.startsWith('note:'))" x-text="t('graph.open_source')"></button>` |
+| BI-1066 | 展示 | `x-text` | 5892 | 1 | `…" @click="graphQuery = storyRagQuery; openStoryGraph('rag')" x-text="t('graph.view_in_graph')"></button>` |
 | BI-1067 | 展示 | `x-text` | 5899 | 1 | `<h3 class="font-semibold text-sm" style="color: var(--text-primary);" x-text="t('story.context_builder_title')"></h3>` |
 | BI-1068 | 展示 | `x-text` | 5900 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.context_builder_description')"></p>` |
 | BI-1069 | 展示 | `x-text` | 5905 | 1 | `<option value="chapter_generation" x-text="t('story.scene_chapter_generation')"></option>` |
@@ -1207,34 +1212,34 @@
 | BI-1076 | 展示 | `x-text` | 5922 | 1 | `<button type="submit" class="rounded px-3 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyContextBusy" x-text=` |
 | BI-1077 | 展示 | `x-text` | 5927 | 1 | `<span x-text="t('story.context_ready', { count: (storyContextBundle?.visible_sources \|\| []).length })"></span>` |
 | BI-1078 | 展示 | `x-text` | 5928 | 1 | `<span class="ml-2" x-text="t('story.context_fingerprint') + ': ' + (storyContextBundle?.fingerprint \|\| '').slice(0, 12)"></span>` |
-| BI-1079 | 展示 | `x-text` | 5932 | 1 | `<button type="button" class="rounded-full px-2 py-1 text-[11px]" style="background: var(--accent-light); color: var(--accent-primary);" @click="openGraphNode({ ` |
+| BI-1079 | 展示 | `x-text` | 5932 | 1 | `…_id.startsWith('note:') ? source.source_id.slice(5) : '' })" x-text="source.title \|\| source.source_id"></button>` |
 | BI-1080 | 展示 | `x-text` | 5942 | 2 | `<div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.jo` |
 | BI-1081 | 展示 | `x-text` | 5945 | 5 | `<div><label class="block text-sm font-medium mb-1" for="story-job-task" x-text="t('story.job_task')"></label><select id="story-job-task" x-model="storyJobDraft.` |
 | BI-1082 | 展示 | `x-text` | 5946 | 3 | `<div><label class="block text-sm font-medium mb-1" for="story-job-output-mode" x-text="t('story.job_output_mode')"></label><select id="story-job-output-mode" x-` |
-| BI-1083 | 展示 | `x-text` | 5950 | 1 | `<button type="submit" class="rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" :disabled="storyJobBusyId === 'new'" x` |
-| BI-1084 | 展示 | `x-text` | 5954 | 2 | `<div class="px-4 py-3 flex items-center justify-between gap-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: v` |
+| BI-1083 | 展示 | `x-text` | 5950 | 1 | `…var(--accent-primary);" :disabled="storyJobBusyId === 'new'" x-text="storyJobBusyId === 'new' ? t('common.loading') : t('story.…` |
+| BI-1084 | 展示 | `x-text` | 5954 | 2 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.jobs_title')"></h3><button type="button" class="r…` |
 | BI-1085 | 展示 | `x-text` | 5956 | 1 | `<template x-if="storyJobs.length === 0"><p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.job_queue_empty')"></p></template>` |
 | BI-1086 | 展示 | `x-text` | 5959 | 2 | `<div class="flex items-center justify-between gap-3"><span class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="job.task"></span><sp` |
 | BI-1087 | 展示 | `x-text` | 5960 | 1 | `<div class="mt-1 text-xs truncate" style="color: var(--text-secondary);" x-text="job.id"></div>` |
-| BI-1088 | 展示 | `x-text` | 5962 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'q` |
-| BI-1089 | 展示 | `x-text` | 5963 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" x-show="job.status === 'q` |
-| BI-1090 | 展示 | `x-text` | 5964 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" x-show="job.status === 'f` |
+| BI-1088 | 展示 | `x-text` | 5962 | 1 | `…" x-show="job.status === 'queued'" @click="runStoryJob(job)" x-text="t('story.job_run')"></button>` |
+| BI-1089 | 展示 | `x-text` | 5963 | 1 | `…d' \|\| job.status === 'running'" @click="cancelStoryJob(job)" x-text="t('story.job_cancel')"></button>` |
+| BI-1090 | 展示 | `x-text` | 5964 | 1 | `…eled' \|\| job.status === 'stale'" @click="retryStoryJob(job)" x-text="t('story.job_retry')"></button>` |
 | BI-1091 | 展示 | `x-text` | 5972 | 1 | `<div class="px-4 py-3" style="border-bottom: 1px solid var(--border-primary);"><h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.jo` |
 | BI-1092 | 展示 | `x-text` | 5974 | 2 | `<div><div class="text-xs mb-2" style="color: var(--text-tertiary);" x-text="storySelectedJob?.id"></div><pre class="rounded p-3 text-xs whitespace-pre-wrap over` |
-| BI-1093 | 展示 | `x-text` | 5975 | 3 | `<div class="space-y-2"><template x-for="event in storyJobEvents" :key="event.seq"><div class="rounded p-2 text-xs" style="background: var(--bg-primary); border:` |
-| BI-1094 | 展示 | `x-text` | 5981 | 5 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-1095 | 展示 | `x-text` | 5982 | 4 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-1096 | 展示 | `x-text` | 5986 | 5 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
-| BI-1097 | 展示 | `x-text` | 5988 | 7 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-1098 | 展示 | `x-text` | 5989 | 6 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-1093 | 展示 | `x-text` | 5975 | 3 | `…ify-between gap-2"><span style="color: var(--text-primary);" x-text="event.event_type"></span><span style="color: var(--text-te…` |
+| BI-1094 | 展示 | `x-text` | 5981 | 5 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.backup_title')"></h3><p class="mt-1 text-xs" styl…` |
+| BI-1095 | 展示 | `x-text` | 5982 | 4 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.restore_title')"></h3><p class="mt-1 text-xs" sty…` |
+| BI-1096 | 展示 | `x-text` | 5986 | 5 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.data_title')"></h3><p class="mt-1 text-xs" style=…` |
+| BI-1097 | 展示 | `x-text` | 5988 | 7 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.facts')"></h3></div><form class="p-4 space-y-2" @…` |
+| BI-1098 | 展示 | `x-text` | 5989 | 6 | `…h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.threads')"></h3></div><form class="p-4 space-y-2"…` |
 | BI-1099 | 展示 | `x-text` | 5994 | 1 | `<h3 class="font-semibold" style="color: var(--text-primary);" x-text="t('story.unified_graph')"></h3>` |
 | BI-1100 | 展示 | `x-text` | 5995 | 1 | `<p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('story.unified_graph_description')"></p>` |
-| BI-1101 | 展示 | `x-text` | 5997 | 1 | `<button type="button" class="shrink-0 rounded px-3 py-1.5 text-xs font-medium" style="background: var(--accent-light); color: var(--accent-primary);" @click="op` |
+| BI-1101 | 展示 | `x-text` | 5997 | 1 | `…: var(--accent-primary);" @click="openStoryGraph('unified')" x-text="t('story.open_unified_graph')"></button>` |
 | BI-1102 | 展示 | `x-text` | 6001 | 1 | `<span x-text="t('graph.nodes_count', { count: (storyUnifiedGraph.nodes \|\| []).length })"></span>` |
 | BI-1103 | 展示 | `x-text` | 6003 | 1 | `<span x-text="t('graph.edges_count', { count: (storyUnifiedGraph.edges \|\| []).length })"></span>` |
 | BI-1104 | 展示 | `x-text` | 6004 | 1 | `<span x-show="storyUnifiedGraphLoading" role="status" x-text="t('common.loading')"></span>` |
 | BI-1105 | 展示 | `x-text` | 6006 | 1 | `<p x-show="storyUnifiedGraphError" x-cloak class="mt-2 text-xs" style="color: var(--error);" role="alert" x-text="storyUnifiedGraphError"></p>` |
-| BI-1106 | 展示 | `x-text` | 6007 | 1 | `<div x-show="!storyUnifiedGraphLoading && !storyUnifiedGraphError && !(storyUnifiedGraph.nodes \|\| []).length" class="mt-3 rounded p-3 text-sm" style="background` |
+| BI-1106 | 展示 | `x-text` | 6007 | 1 | `…background: var(--bg-primary); color: var(--text-tertiary);" x-text="t('graph.no_nodes')"></div>` |
 | BI-1107 | 展示 | `x-text` | 6011 | 1 | `<span class="block text-[11px] uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="graphNodeTypeLabel(node.type)"></span>` |
 | BI-1108 | 展示 | `x-text` | 6012 | 1 | `<span class="mt-1 block truncate text-sm" style="color: var(--text-primary);" x-text="node.label \|\| node.id"></span>` |
 | BI-1109 | 展示 | `x-text` | 6063 | 1 | `<div class="agent-panel-title" x-text="t('story.agent')"></div>` |
@@ -1268,7 +1273,7 @@
 | BI-1137 | 展示 | `x-text` | 6279 | 1 | `<div class="agent-question-label" x-text="storyLabel('agent_question_prompt')"></div>` |
 | BI-1138 | 展示 | `x-text` | 6280 | 1 | `<div class="agent-question-prompt" data-agent-question :id="'agent-question-' + agentInteractionKey(item)" x-text="agentQuestionFor(item)"></div>` |
 | BI-1139 | 展示 | `x-text` | 6282 | 1 | `<div class="agent-question-options-label" x-text="storyLabel('agent_question_options')"></div>` |
-| BI-1140 | 展示 | `x-text` | 6284 | 1 | `<button type="button" class="agent-question-option" data-agent-question-option :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractio` |
+| BI-1140 | 展示 | `x-text` | 6284 | 1 | `…em))" @click="submitAgentQuestionOption(turn, item, option)" x-text="option.label"></button>` |
 | BI-1141 | 展示 | `x-text` | 6295 | 1 | `<strong x-text="storyLabel('agent_canon_write_title')"></strong>` |
 | BI-1142 | 展示 | `x-text` | 6296 | 1 | `<span x-text="storyLabel('agent_canon_write_prompt')"></span>` |
 | BI-1143 | 展示 | `x-text` | 6298 | 1 | `<div class="agent-interaction-preview" x-show="agentApprovalPreview(item).summary" x-text="agentApprovalPreview(item).summary"></div>` |
@@ -1287,9 +1292,9 @@
 | BI-1156 | 展示 | `x-text` | 6331 | 1 | `<pre class="agent-interaction-detail" x-text="agentFormatValue(item.args)"></pre>` |
 | BI-1157 | 展示 | `x-text` | 6333 | 1 | `<div class="agent-interaction-preview agent-interaction-preview-error" x-show="agentApprovalPreview(item).error" x-text="agentApprovalPreview(item).error"></div` |
 | BI-1158 | 展示 | `x-text` | 6334 | 1 | `<div class="agent-interaction-meta" x-show="agentInteractionStatus(item)" x-text="agentInteractionStatus(item)"></div>` |
-| BI-1159 | 展示 | `x-text` | 6336 | 1 | `<button type="button" class="btn btn-sm btn-primary" :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractionStatus(item))" @click="re` |
-| BI-1160 | 展示 | `x-text` | 6337 | 1 | `<button type="button" class="btn btn-sm btn-secondary" :disabled="agentBusy \|\| ['resolved', 'expired', 'stale'].includes(agentInteractionStatus(item))" @click="` |
-| BI-1161 | 展示 | `x-text` | 6341 | 1 | `<button type="button" class="btn btn-sm btn-primary" :disabled="agentBusy \|\| !agentPendingAnswerFor(item).trim()" @click="resolveAgentInteraction(turn, null, it` |
+| BI-1159 | 展示 | `x-text` | 6336 | 1 | `…s(item))" @click="resolveAgentInteraction(turn, true, item)" x-text="storyLabel('agent_approval_approve')"></button>` |
+| BI-1160 | 展示 | `x-text` | 6337 | 1 | `…(item))" @click="resolveAgentInteraction(turn, false, item)" x-text="storyLabel('agent_approval_reject')"></button>` |
+| BI-1161 | 展示 | `x-text` | 6341 | 1 | `…).trim()" @click="resolveAgentInteraction(turn, null, item)" x-text="storyLabel('agent_question_submit')"></button>` |
 | BI-1162 | 展示 | `x-text` | 6351 | 1 | `<div x-text="turn.error_message"></div>` |
 | BI-1163 | 展示 | `x-text` | 6352 | 1 | `<div x-show="turn.error_code" x-cloak data-agent-turn-error-code class="agent-turn-error-code" x-text="storyLabel('agent_error_code') + ': ' + turn.error_code">` |
 | BI-1164 | 展示 | `x-text` | 6358 | 1 | `<span class="text-xs" x-text="operation.preview?.target \|\| operation.tool_name"></span>` |
@@ -1297,7 +1302,7 @@
 | BI-1166 | 展示 | `x-text` | 6360 | 1 | `<button type="button" class="btn btn-sm btn-secondary" :disabled="agentBusy" @click="reconcileAgentOperation(turn, operation, 'not_applied')" x-text="storyLabel` |
 | BI-1167 | 展示 | `x-text` | 6366 | 1 | `<button type="button" class="btn btn-sm btn-secondary" :disabled="agentBusy" @click="retryAgentTurn(turn)" x-text="storyLabel('agent_retry')"></button>` |
 | BI-1168 | 展示 | `x-text` | 6367 | 1 | `<button type="button" class="btn btn-sm btn-secondary" :disabled="agentBusy" @click="restoreAgentDraft(turn)" x-text="storyLabel('agent_restore_input')"></butto` |
-| BI-1169 | 展示 | `x-text` | 6374 | 1 | `<div x-show="agentError" x-cloak data-agent-error role="alert" class="rounded px-3 py-2 text-xs" style="border: 1px solid var(--error, #b91c1c); color: var(--er` |
+| BI-1169 | 展示 | `x-text` | 6374 | 1 | `… solid var(--error, #b91c1c); color: var(--error, #b91c1c);" x-text="agentError"></div>` |
 | BI-1170 | 展示 | `x-text` | 6391 | 1 | `<span class="sr-only" x-text="currentNoteName \|\| storyLabel('agent_no_chapter')"></span>` |
 | BI-1171 | 展示 | `x-text` | 6395 | 1 | `<label for="agent-session-select" class="sr-only" x-text="storyLabel('agent_session_label')"></label>` |
 | BI-1172 | 展示 | `x-text` | 6405 | 1 | `<option :value="item.id" x-text="agentSessionLabel(item)"></option>` |
@@ -1315,13 +1320,13 @@
 | BI-1184 | 展示 | `x-text` | 6467 | 1 | `x-text="storyLabel('agent_stop')"` |
 | BI-1185 | 展示 | `x-text` | 6508 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.context')"></div>` |
 | BI-1186 | 展示 | `x-text` | 6509 | 1 | `<div class="text-sm font-semibold truncate" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title \|\| (storyProjectReady() ? storyProject.name` |
-| BI-1187 | 展示 | `x-text` | 6512 | 1 | `<button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" x-cloak x-show="storyProjectReady()" @click="openStoryWorkspace()"` |
+| BI-1187 | 展示 | `x-text` | 6512 | 1 | `…k x-show="storyProjectReady()" @click="openStoryWorkspace()" x-text="t('story.open_workspace')"></button>` |
 | BI-1188 | 展示 | `x-text` | 6527 | 1 | `<div x-show="storyLoading" class="px-3 py-3 text-sm" style="color: var(--text-secondary);" role="status" x-text="t('story.loading_context')"></div>` |
-| BI-1189 | 展示 | `x-text` | 6528 | 1 | `<div x-show="storyError" x-cloak class="mx-3 mt-3 px-3 py-2 rounded text-sm" style="background: var(--bg-primary); color: var(--error); border: 1px solid var(--` |
+| BI-1189 | 展示 | `x-text` | 6528 | 1 | `… var(--error); border: 1px solid var(--error);" role="alert" x-text="storyError"></div>` |
 | BI-1190 | 展示 | `x-text` | 6532 | 1 | `<div class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.new_project')"></div>` |
 | BI-1191 | 展示 | `x-text` | 6533 | 1 | `<h2 class="mt-2 text-base font-semibold" style="color: var(--text-primary);" x-text="t('story.project_entry_heading')"></h2>` |
 | BI-1192 | 展示 | `x-text` | 6534 | 1 | `<p class="mt-2 text-sm leading-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>` |
-| BI-1193 | 展示 | `x-text` | 6535 | 1 | `<button type="button" class="mt-4 w-full rounded px-3 py-2 text-sm font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProjectCr` |
+| BI-1193 | 展示 | `x-text` | 6535 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>` |
 | BI-1194 | 展示 | `x-text` | 6538 | 1 | `<label class="block text-xs font-semibold mb-2" style="color: var(--text-tertiary);" for="story-project-gate-select" x-text="t('story.open_project')"></label>` |
 | BI-1195 | 展示 | `x-text` | 6540 | 1 | `<option value="" x-text="t('story.choose_project')"></option>` |
 | BI-1196 | 展示 | `x-text` | 6541 | 1 | `<template x-for="project in storyProjects" :key="'gate-' + project.id"><option :value="project.id" x-text="project.name + ' · ' + project.id"></option></templat` |
@@ -1342,8 +1347,8 @@
 | BI-1211 | 展示 | `x-text` | 6588 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_links')"></p>` |
 | BI-1212 | 展示 | `x-text` | 6593 | 1 | `<span class="block text-sm font-medium truncate" style="color: var(--text-primary);" x-text="entity.name"></span>` |
 | BI-1213 | 展示 | `x-text` | 6594 | 1 | `<span class="block mt-1 text-xs" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>` |
-| BI-1214 | 展示 | `x-text` | 6596 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-2 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" :aria-label="t('` |
-| BI-1215 | 展示 | `x-text` | 6597 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :aria-label="t('` |
+| BI-1214 | 展示 | `x-text` | 6596 | 1 | `…ntity_go_to_text')" @click="focusStoryEntityMention(entity)" x-text="t('story.entity_go_to_text')"></button>` |
+| BI-1215 | 展示 | `x-text` | 6597 | 1 | `…ity_focus_agent')" @click="focusStoryEntityForAgent(entity)" x-text="t('story.entity_focus_agent')"></button>` |
 | BI-1216 | 展示 | `x-text` | 6604 | 1 | `<span x-text="t('story.chapter_relationships')"></span>` |
 | BI-1217 | 展示 | `x-text` | 6605 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyContextRelationships().length"></span>` |
 | BI-1218 | 展示 | `x-text` | 6609 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_relationships')"></p>` |
@@ -1352,13 +1357,13 @@
 | BI-1221 | 展示 | `x-text` | 6619 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyProject.id"></span>` |
 | BI-1222 | 展示 | `x-text` | 6624 | 1 | `<option :value="project.id" x-text="project.name + ' · ' + project.id"></option>` |
 | BI-1223 | 展示 | `x-text` | 6629 | 1 | `<button type="submit" class="w-full rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" x-text="t('sto` |
-| BI-1224 | 展示 | `x-text` | 6630 | 1 | `<button type="button" class="w-full rounded px-3 py-2 text-sm font-medium" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyProjectD` |
+| BI-1224 | 展示 | `x-text` | 6630 | 1 | `…ault_project_protected') : ''" @click="deleteStoryProject()" x-text="storyProjectDeleteBusy ? t('common.loading') : t('story.de…` |
 | BI-1225 | 展示 | `x-text` | 6636 | 1 | `<span x-text="t('story.tools')"></span>` |
 | BI-1226 | 展示 | `x-text` | 6637 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.tools_short_description')"></span>` |
-| BI-1227 | 展示 | `x-text` | 6640 | 1 | `<button type="button" class="w-full rounded px-2 py-2 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryT` |
-| BI-1228 | 展示 | `x-text` | 6642 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
-| BI-1229 | 展示 | `x-text` | 6643 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
-| BI-1230 | 展示 | `x-text` | 6644 | 1 | `<button type="button" class="rounded px-2 py-2 text-xs text-left" style="background: var(--bg-primary); color: var(--text-secondary); border: 1px solid var(--bo` |
+| BI-1227 | 展示 | `x-text` | 6640 | 1 | `…olid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('story.open_tools')"></button>` |
+| BI-1228 | 展示 | `x-text` | 6642 | 1 | `…solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.tool_rag')"></button>` |
+| BI-1229 | 展示 | `x-text` | 6643 | 1 | `…olid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('story.tool_jobs')"></button>` |
+| BI-1230 | 展示 | `x-text` | 6644 | 1 | `…id var(--border-primary);" @click="openStoryTools('backup')" x-text="t('story.tool_backup')"></button>` |
 | BI-1231 | 展示 | `x-text` | 6651 | 1 | `<span x-text="t('story.global_settings')"></span>` |
 | BI-1232 | 展示 | `x-text` | 6652 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyDisplayEntities().length"></span>` |
 | BI-1233 | 展示 | `x-text` | 6657 | 1 | `<option value="character" x-text="storyKindLabel('character')"></option>` |
@@ -1377,13 +1382,13 @@
 | BI-1246 | 展示 | `x-text` | 6681 | 1 | `<p class="story-empty-state" data-empty-state="story-context-settings" role="status" x-text="t('story.settings_empty_cta')"></p>` |
 | BI-1247 | 展示 | `x-text` | 6686 | 1 | `<span class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="entity.name"></span>` |
 | BI-1248 | 展示 | `x-text` | 6688 | 1 | `<span class="text-[10px] uppercase" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>` |
-| BI-1249 | 展示 | `x-text` | 6689 | 1 | `<button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryEnti` |
-| BI-1250 | 展示 | `x-text` | 6690 | 1 | `<button type="button" class="rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === entity` |
+| BI-1249 | 展示 | `x-text` | 6689 | 1 | `…abel="storyLabel('open_setting_for', { name: entity.name })" x-text="t('story.open')"></button>` |
+| BI-1250 | 展示 | `x-text` | 6690 | 1 | `…el="storyLabel('delete_setting_for', { name: entity.name })" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t(…` |
 | BI-1251 | 展示 | `x-text` | 6693 | 1 | `<p x-show="entity.summary" class="mt-1 text-xs" style="color: var(--text-secondary);" x-text="entity.summary"></p>` |
 | BI-1252 | 展示 | `x-text` | 6701 | 1 | `<span x-text="t('story.relationships')"></span>` |
 | BI-1253 | 展示 | `x-text` | 6702 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="storyRelationships.length"></span>` |
 | BI-1254 | 展示 | `x-text` | 6706 | 1 | `<span x-text="t('story.editing_relationship')"></span>` |
-| BI-1255 | 展示 | `x-text` | 6707 | 1 | `<button type="button" class="rounded px-2 py-1" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="cancelEditingStoryRelatio` |
+| BI-1255 | 展示 | `x-text` | 6707 | 1 | `…-border-primary);" @click="cancelEditingStoryRelationship()" x-text="t('story.cancel_edit')"></button>` |
 | BI-1256 | 展示 | `x-text` | 6718 | 1 | `<option value="" x-text="t('story.relationship_type') + '…'"></option>` |
 | BI-1257 | 展示 | `x-text` | 6720 | 1 | `<option :value="relationType.id" x-text="storyRelationTypeLabel(relationType.id)"></option>` |
 | BI-1258 | 展示 | `x-text` | 6733 | 1 | `<option value="active" x-text="storyRelationStatusLabel('active')"></option>` |
@@ -1402,17 +1407,17 @@
 | BI-1271 | 展示 | `x-text` | 6754 | 1 | `<option value="confirmed" x-text="storyConfidenceLabel('confirmed')"></option>` |
 | BI-1272 | 展示 | `x-text` | 6755 | 1 | `<option value="probable" x-text="storyConfidenceLabel('probable')"></option>` |
 | BI-1273 | 展示 | `x-text` | 6756 | 1 | `<option value="uncertain" x-text="storyConfidenceLabel('uncertain')"></option>` |
-| BI-1274 | 展示 | `x-text` | 6770 | 1 | `<button type="submit" class="w-full rounded px-3 py-2 text-sm font-medium" style="background: var(--accent-light); color: var(--accent-primary);" :aria-label="t` |
+| BI-1274 | 展示 | `x-text` | 6770 | 1 | `…accent-primary);" :aria-label="t('story.save_relationship')" x-text="t('story.save_relationship')"></button>` |
 | BI-1275 | 展示 | `x-text` | 6774 | 1 | `<p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.relationships_after_settings')"></p>` |
 | BI-1276 | 展示 | `x-text` | 6779 | 1 | `<div x-text="storyRelationshipLabel(relationship)"></div>` |
-| BI-1277 | 展示 | `x-text` | 6780 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="startEditingStor` |
-| BI-1278 | 展示 | `x-text` | 6781 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId === relations` |
+| BI-1277 | 展示 | `x-text` | 6780 | 1 | `…mary);" @click="startEditingStoryRelationship(relationship)" x-text="t('story.edit')"></button>` |
+| BI-1278 | 展示 | `x-text` | 6781 | 1 | `…ationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading'…` |
 | BI-1279 | 展示 | `x-text` | 6783 | 1 | `<div class="mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipTimeline(relationship)"></div>` |
 | BI-1280 | 展示 | `x-text` | 6784 | 1 | `<div class="mt-1" style="color: var(--text-tertiary);" x-text="storyRelationshipSourceMeta(relationship)"></div>` |
 | BI-1281 | 展示 | `x-text` | 6785 | 1 | `<div x-show="relationship.evidence?.length" class="mt-1" style="color: var(--text-secondary);" x-text="relationship.evidence.map(item => storyEvidenceLabel(item` |
 | BI-1282 | 展示 | `x-text` | 6793 | 1 | `<span x-text="t('story.deterministic_checks')"></span>` |
 | BI-1283 | 展示 | `x-text` | 6794 | 1 | `<span class="text-xs" style="color: var(--text-tertiary);" x-text="(storyDiagnostics \|\| []).length"></span>` |
-| BI-1284 | 展示 | `x-text` | 6797 | 1 | `<button type="button" class="w-full rounded px-3 py-2 text-sm" style="background: var(--accent-light); color: var(--accent-primary);" @click="refreshStoryDiagno` |
+| BI-1284 | 展示 | `x-text` | 6797 | 1 | `…: var(--accent-primary);" @click="refreshStoryDiagnostics()" x-text="t('story.run_story_checks')"></button>` |
 | BI-1285 | 展示 | `x-text` | 6799 | 1 | `<p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.no_findings')"></p>` |
 | BI-1286 | 展示 | `x-text` | 6804 | 1 | `<span class="font-medium" style="color: var(--text-primary);" x-text="storyDiagnosticLabel(diagnostic.code)"></span>` |
 | BI-1287 | 展示 | `x-text` | 6805 | 1 | `<span style="color: var(--text-tertiary);" x-text="storyDiagnosticSeverityLabel(diagnostic.severity)"></span>` |
@@ -1422,9 +1427,9 @@
 | BI-1291 | 展示 | `x-text` | 6820 | 1 | `<p class="text-sm" style="color: var(--text-tertiary);" x-text="t('story.no_canon_changes')"></p>` |
 | BI-1292 | 展示 | `x-text` | 6824 | 2 | `<div class="text-xs font-medium" style="color: var(--text-primary);"><span x-text="proposal.kind"></span><span class="ml-2" style="color: var(--text-tertiary);"` |
 | BI-1293 | 展示 | `x-text` | 6825 | 1 | `<pre class="mt-1 whitespace-pre-wrap text-[11px]" style="color: var(--text-secondary);" x-text="JSON.stringify(proposal.payload, null, 2)"></pre>` |
-| BI-1294 | 展示 | `x-text` | 6827 | 1 | `<button type="button" class="flex-1 rounded px-2 py-1 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" x-show="proposal.status !=` |
-| BI-1295 | 展示 | `x-text` | 6828 | 1 | `<span class="flex-1 rounded px-2 py-1 text-xs text-center" style="color: var(--text-tertiary); border: 1px solid var(--border-primary);" x-show="proposal.status` |
-| BI-1296 | 展示 | `x-text` | 6829 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="updateStoryPropos` |
+| BI-1294 | 展示 | `x-text` | 6827 | 1 | `…roposal)" @click="updateStoryProposal(proposal, 'accepted')" x-text="agentProposalActionLabel(proposal)"></button>` |
+| BI-1295 | 展示 | `x-text` | 6828 | 1 | `…s === 'accepted' && !agentProposalIsCanonMutation(proposal)" x-text="storyLabel('agent_review_ready')"></span>` |
+| BI-1296 | 展示 | `x-text` | 6829 | 1 | `…rimary);" @click="updateStoryProposal(proposal, 'rejected')" x-text="t('story.dismiss')"></button>` |
 | BI-1297 | 展示 | `x-text` | 6836 | 1 | `<div class="px-3 py-3 text-xs" style="color: var(--text-tertiary);" x-text="t('story.canon_changes_note')"></div>` |
 | BI-1298 | 展示 | `x-text` | 6854 | 1 | `<span x-text="t('zen_mode.exit')"></span>` |
 | BI-1299 | 展示 | `x-text` | 6885 | 1 | `<span class="flex-1 min-w-0 break-words leading-snug" x-text="item.message"></span>` |
@@ -1437,7 +1442,7 @@
 | BI-1306 | 展示 | `x-text` | 7229 | 1 | `<span x-text="t('sidebar.new_button')"></span>` |
 | BI-1307 | 展示 | `x-text` | 7237 | 1 | `<div class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.project_required')"></div>` |
 | BI-1308 | 展示 | `x-text` | 7238 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.project_entry_description')"></p>` |
-| BI-1309 | 展示 | `x-text` | 7239 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openSto` |
+| BI-1309 | 展示 | `x-text` | 7239 | 1 | `…-primary); color: white;" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>` |
 | BI-1310 | 展示 | `x-text` | 7249 | 1 | `<span id="project-root-label" class="truncate" x-text="storyProject?.name \|\| projectRoot?.id \|\| storyProjectId"></span>` |
 | BI-1311 | 展示 | `x-text` | 7265 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" x-text="t('sidebar.favorites_title')"></span>` |
 | BI-1312 | 展示 | `x-text` | 7288 | 1 | `<span class="text-xs truncate" x-text="fav.name"></span>` |
@@ -1450,28 +1455,28 @@
 | BI-1319 | 展示 | `x-text` | 7436 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_world')"></span>` |
 | BI-1320 | 展示 | `x-text` | 7441 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1321 | 展示 | `x-text` | 7442 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1322 | 展示 | `x-text` | 7443 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1322 | 展示 | `x-text` | 7443 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1323 | 展示 | `x-text` | 7449 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="storyProject.name"></div>` |
 | BI-1324 | 展示 | `x-text` | 7450 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_world_hint')"></p>` |
 | BI-1325 | 展示 | `x-text` | 7456 | 1 | `<div class="text-xs mt-1" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entry_file')"></div>` |
 | BI-1326 | 展示 | `x-text` | 7458 | 1 | `<span class="text-xs" :style="storyRuleStatusStyle('world')" x-text="storyRuleStatusLabel('world')"></span>` |
-| BI-1327 | 展示 | `x-text` | 7460 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
+| BI-1327 | 展示 | `x-text` | 7460 | 1 | `…penStoryEntryDocument('world')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_…` |
 | BI-1328 | 展示 | `x-text` | 7462 | 1 | `<span x-text="t('story.rule_items_count', { count: storyRuleCount('world') })"></span>` |
 | BI-1329 | 展示 | `x-text` | 7464 | 1 | `<div x-show="storyRuleCount('world') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>` |
 | BI-1330 | 展示 | `x-text` | 7467 | 1 | `<div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="rule.text \|\| (rule.name + '：' + rule.value)"` |
 | BI-1331 | 展示 | `x-text` | 7472 | 1 | `<div class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.world_records')"></div>` |
 | BI-1332 | 展示 | `x-text` | 7477 | 1 | `<div class="truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></div>` |
 | BI-1333 | 展示 | `x-text` | 7478 | 1 | `<div class="text-[10px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></div>` |
-| BI-1334 | 展示 | `x-text` | 7480 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-1334 | 展示 | `x-text` | 7480 | 1 | `…leteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t(…` |
 | BI-1335 | 展示 | `x-text` | 7487 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
 | BI-1336 | 展示 | `x-text` | 7495 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entities')"></span>` |
 | BI-1337 | 展示 | `x-text` | 7500 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1338 | 展示 | `x-text` | 7501 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1339 | 展示 | `x-text` | 7502 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1339 | 展示 | `x-text` | 7502 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1340 | 展示 | `x-text` | 7507 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_entities_hint')"></p>` |
 | BI-1341 | 展示 | `x-text` | 7511 | 1 | `<span class="text-xs" style="color: var(--text-secondary);" x-text="storyCharacterEntities().length + ' ' + t('story.settings')"></span>` |
-| BI-1342 | 展示 | `x-text` | 7513 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
-| BI-1343 | 展示 | `x-text` | 7514 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
+| BI-1342 | 展示 | `x-text` | 7513 | 1 | `…StoryEntryDocument('entities')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_…` |
+| BI-1343 | 展示 | `x-text` | 7514 | 1 | `…olid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>` |
 | BI-1344 | 展示 | `x-text` | 7516 | 1 | `<span :style="storyRuleStatusStyle('entities')" x-text="storyRuleStatusLabel('entities')"></span>` |
 | BI-1345 | 展示 | `x-text` | 7518 | 1 | `<span x-text="t('story.rule_items_count', { count: storyRuleCount('entities') })"></span>` |
 | BI-1346 | 展示 | `x-text` | 7520 | 1 | `<div x-show="storyRuleCount('entities') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>` |
@@ -1479,32 +1484,32 @@
 | BI-1348 | 展示 | `x-text` | 7527 | 1 | `<div class="text-xs font-medium" style="color: var(--text-secondary);" x-text="t('story.character_records')"></div>` |
 | BI-1349 | 展示 | `x-text` | 7531 | 1 | `<div class="truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></div>` |
 | BI-1350 | 展示 | `x-text` | 7532 | 1 | `<div class="text-[10px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></div>` |
-| BI-1351 | 展示 | `x-text` | 7534 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-1351 | 展示 | `x-text` | 7534 | 1 | `…leteBusyId === entity.id" @click="deleteStoryEntity(entity)" x-text="storyDeleteBusyId === entity.id ? t('common.loading') : t(…` |
 | BI-1352 | 展示 | `x-text` | 7541 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
 | BI-1353 | 展示 | `x-text` | 7549 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_relations')"></span>` |
 | BI-1354 | 展示 | `x-text` | 7554 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1355 | 展示 | `x-text` | 7555 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1356 | 展示 | `x-text` | 7556 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1356 | 展示 | `x-text` | 7556 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1357 | 展示 | `x-text` | 7561 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_relations_hint')"></p>` |
 | BI-1358 | 展示 | `x-text` | 7565 | 1 | `<span class="text-xs" style="color: var(--text-secondary);" x-text="storyRelationships.length + ' ' + t('story.relationships')"></span>` |
-| BI-1359 | 展示 | `x-text` | 7567 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
-| BI-1360 | 展示 | `x-text` | 7568 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
+| BI-1359 | 展示 | `x-text` | 7567 | 1 | `…toryEntryDocument('relations')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_…` |
+| BI-1360 | 展示 | `x-text` | 7568 | 1 | `…olid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>` |
 | BI-1361 | 展示 | `x-text` | 7570 | 1 | `<span :style="storyRuleStatusStyle('relations')" x-text="storyRuleStatusLabel('relations')"></span>` |
 | BI-1362 | 展示 | `x-text` | 7572 | 1 | `<span x-text="t('story.rule_items_count', { count: storyRuleCount('relations') })"></span>` |
 | BI-1363 | 展示 | `x-text` | 7574 | 1 | `<div x-show="storyRuleCount('relations') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>` |
 | BI-1364 | 展示 | `x-text` | 7577 | 1 | `<div class="rounded px-2 py-1 text-xs" style="background: var(--bg-primary); color: var(--text-secondary);" x-text="entry.source_name ? entry.source_name + ' → ` |
 | BI-1365 | 展示 | `x-text` | 7581 | 1 | `<div class="text-xs font-medium" style="color: var(--text-secondary);" x-text="t('story.relationship_records')"></div>` |
 | BI-1366 | 展示 | `x-text` | 7584 | 1 | `<div class="min-w-0 text-xs" style="color: var(--text-secondary);" x-text="storyRelationshipLabel(relationship)"></div>` |
-| BI-1367 | 展示 | `x-text` | 7585 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1 text-[11px]" style="color: var(--error); border: 1px solid var(--error);" :disabled="storyDeleteBusyId =` |
+| BI-1367 | 展示 | `x-text` | 7585 | 1 | `…ationship.id" @click="deleteStoryRelationship(relationship)" x-text="storyDeleteBusyId === relationship.id ? t('common.loading'…` |
 | BI-1368 | 展示 | `x-text` | 7592 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
 | BI-1369 | 展示 | `x-text` | 7600 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_threads')"></span>` |
 | BI-1370 | 展示 | `x-text` | 7605 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1371 | 展示 | `x-text` | 7606 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1372 | 展示 | `x-text` | 7607 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1372 | 展示 | `x-text` | 7607 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1373 | 展示 | `x-text` | 7612 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_threads_hint')"></p>` |
 | BI-1374 | 展示 | `x-text` | 7616 | 1 | `<span class="text-xs" style="color: var(--text-secondary);" x-text="storyThreads.length + ' ' + t('story.threads')"></span>` |
-| BI-1375 | 展示 | `x-text` | 7618 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
-| BI-1376 | 展示 | `x-text` | 7619 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="ope` |
+| BI-1375 | 展示 | `x-text` | 7618 | 1 | `…nStoryEntryDocument('threads')" :disabled="storySidebarBusy" x-text="storySidebarBusy ? t('common.loading') : t('story.sidebar_…` |
+| BI-1376 | 展示 | `x-text` | 7619 | 1 | `…olid var(--border-primary);" @click="openStoryTools('data')" x-text="t('story.sidebar_open_structured')"></button>` |
 | BI-1377 | 展示 | `x-text` | 7621 | 1 | `<span :style="storyRuleStatusStyle('threads')" x-text="storyRuleStatusLabel('threads')"></span>` |
 | BI-1378 | 展示 | `x-text` | 7623 | 1 | `<span x-text="t('story.rule_items_count', { count: storyRuleCount('threads') })"></span>` |
 | BI-1379 | 展示 | `x-text` | 7625 | 1 | `<div x-show="storyRuleCount('threads') === 0" class="mt-2 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.rule_no_items')"></div>` |
@@ -1513,22 +1518,22 @@
 | BI-1382 | 展示 | `x-text` | 7642 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_rag')"></span>` |
 | BI-1383 | 展示 | `x-text` | 7647 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1384 | 展示 | `x-text` | 7648 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1385 | 展示 | `x-text` | 7649 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1385 | 展示 | `x-text` | 7649 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1386 | 展示 | `x-text` | 7654 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_rag_hint')"></p>` |
 | BI-1387 | 展示 | `x-text` | 7656 | 1 | `<label class="sr-only" for="story-sidebar-rag-query" x-text="t('story.story_search')"></label>` |
-| BI-1388 | 展示 | `x-text` | 7658 | 1 | `<button type="submit" class="w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyRagBusy" x-te` |
+| BI-1388 | 展示 | `x-text` | 7658 | 1 | `…background: var(--accent-primary);" :disabled="storyRagBusy" x-text="storyRagBusy ? t('common.loading') : t('story.sidebar_sear…` |
 | BI-1389 | 展示 | `x-text` | 7660 | 1 | `<div x-show="storyRagStatus \|\| storyRagResults.length" class="text-xs" style="color: var(--text-tertiary);" x-text="storyRagResults.length + ' · ' + (storyRagSt` |
-| BI-1390 | 展示 | `x-text` | 7661 | 1 | `<button type="button" class="w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStor` |
+| BI-1390 | 展示 | `x-text` | 7661 | 1 | `…solid var(--border-primary);" @click="openStoryTools('rag')" x-text="t('story.sidebar_open_rag')"></button>` |
 | BI-1391 | 展示 | `x-text` | 7664 | 1 | `<div x-show="storyError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>` |
 | BI-1392 | 展示 | `x-text` | 7672 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('story.sidebar_graph')"></span>` |
 | BI-1393 | 展示 | `x-text` | 7677 | 1 | `<div class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('story.sidebar_project_required')"></div>` |
 | BI-1394 | 展示 | `x-text` | 7678 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_panel_hint')"></p>` |
-| BI-1395 | 展示 | `x-text` | 7679 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" @click="openStoryProject` |
+| BI-1395 | 展示 | `x-text` | 7679 | 1 | `…: var(--accent-primary);" @click="openStoryProjectCreator()" x-text="t('story.sidebar_open_project')"></button>` |
 | BI-1396 | 展示 | `x-text` | 7684 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.sidebar_graph_hint')"></p>` |
 | BI-1397 | 展示 | `x-text` | 7687 | 1 | `<span class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('story.unified_graph')"></span>` |
 | BI-1398 | 展示 | `x-text` | 7688 | 1 | `<span class="text-xs" style="color: var(--text-secondary);" x-text="storyUnifiedGraph.nodes.length + ' / ' + storyUnifiedGraph.edges.length"></span>` |
-| BI-1399 | 展示 | `x-text` | 7690 | 1 | `<button type="button" class="mt-3 w-full rounded px-2 py-1.5 text-xs font-medium" style="color: var(--accent-primary); border: 1px solid var(--border-primary);"` |
-| BI-1400 | 展示 | `x-text` | 7691 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="loa` |
+| BI-1399 | 展示 | `x-text` | 7690 | 1 | `…d var(--border-primary);" @click="openStoryGraph('unified')" x-text="t('story.sidebar_open_graph')"></button>` |
+| BI-1400 | 展示 | `x-text` | 7691 | 1 | `…wledgeGraph('unified')" :disabled="storyUnifiedGraphLoading" x-text="storyUnifiedGraphLoading ? t('common.loading') : t('graph.…` |
 | BI-1401 | 展示 | `x-text` | 7695 | 1 | `<div x-show="storyUnifiedGraphError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyUnifiedGraphError"></div>` |
 | BI-1402 | 展示 | `x-text` | 7704 | 1 | `<span class="text-xs font-semibold uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="t('sidebar.search_title')"></span>` |
 | BI-1403 | 展示 | `x-text` | 7740 | 1 | `<span x-text="t('search.match_of', { current: currentMatchIndex + 1, total: totalMatches })"></span>` |
@@ -1570,25 +1575,25 @@
 | BI-1439 | 展示 | `x-text` | 8043 | 1 | `<h1 class="mt-1 text-2xl font-semibold tracking-tight" style="color: var(--text-primary);" x-text="t('settings.page_title')"></h1>` |
 | BI-1440 | 展示 | `x-text` | 8044 | 1 | `<p class="mt-1 max-w-2xl text-sm leading-5" style="color: var(--text-tertiary);" x-text="t('settings.page_description')"></p>` |
 | BI-1441 | 展示 | `x-text` | 8048 | 1 | `<span x-text="settingsHasUnsavedChanges() ? t('settings.unsaved_changes') : t('settings.settings_synced')"></span>` |
-| BI-1442 | 展示 | `x-text` | 8055 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-workspace-card'}" :aria-current="settingsActiv` |
-| BI-1443 | 展示 | `x-text` | 8056 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-ai-api'}" :aria-current="settingsActiveSection` |
-| BI-1444 | 展示 | `x-text` | 8057 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-agentic-rag'}" :aria-current="settingsActiveSe` |
-| BI-1445 | 展示 | `x-text` | 8058 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-rag'}" :aria-current="settingsActiveSection ==` |
-| BI-1446 | 展示 | `x-text` | 8059 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-device-preferences'}" :aria-current="settingsA` |
-| BI-1447 | 展示 | `x-text` | 8060 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-creation-preferences'}" :aria-current="setting` |
-| BI-1448 | 展示 | `x-text` | 8061 | 1 | `<button type="button" class="settings-section-nav-item" :class="{'is-active': settingsActiveSection === 'settings-backend-status'}" :aria-current="settingsActiv` |
+| BI-1442 | 展示 | `x-text` | 8055 | 1 | `…e-card" @click="scrollSettingsTo('settings-workspace-card')" x-text="t('settings.nav_workspace')"></button>` |
+| BI-1443 | 展示 | `x-text` | 8056 | 1 | `…ettings-ai-api" @click="scrollSettingsTo('settings-ai-api')" x-text="t('settings.nav_model_connections')"></button>` |
+| BI-1444 | 展示 | `x-text` | 8057 | 1 | `…entic-rag" @click="scrollSettingsTo('settings-agentic-rag')" x-text="t('settings.nav_agentic_rag')"></button>` |
+| BI-1445 | 展示 | `x-text` | 8058 | 1 | `…ols="settings-rag" @click="scrollSettingsTo('settings-rag')" x-text="t('settings.nav_retrieval')"></button>` |
+| BI-1446 | 展示 | `x-text` | 8059 | 1 | `…es" @click="scrollSettingsTo('settings-device-preferences')" x-text="t('settings.nav_editor')"></button>` |
+| BI-1447 | 展示 | `x-text` | 8060 | 1 | `…" @click="scrollSettingsTo('settings-creation-preferences')" x-text="t('settings.nav_creation')"></button>` |
+| BI-1448 | 展示 | `x-text` | 8061 | 1 | `…status" @click="scrollSettingsTo('settings-backend-status')" x-text="t('settings.nav_system')"></button>` |
 | BI-1449 | 展示 | `x-text` | 8064 | 1 | `<span class="settings-global-notice-badge" x-text="t('settings.scope_global')"></span>` |
 | BI-1450 | 展示 | `x-text` | 8065 | 1 | `<span x-text="t('settings.global_config_scope')"></span>` |
 | BI-1451 | 展示 | `x-text` | 8071 | 1 | `<h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.workspace_title')"></h2>` |
 | BI-1452 | 展示 | `x-text` | 8072 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.workspace_description')"></p>` |
 | BI-1453 | 展示 | `x-text` | 8078 | 1 | `<span class="text-sm font-medium truncate" style="color: var(--text-primary);" x-text="storyProject.name"></span>` |
-| BI-1454 | 展示 | `x-text` | 8079 | 1 | `<span class="settings-workspace-project-id text-[10px] font-mono px-1.5 py-0.5 rounded" style="color: var(--text-tertiary); background-color: var(--bg-hover);" ` |
+| BI-1454 | 展示 | `x-text` | 8079 | 1 | `…t.id" :aria-label="t('project_id') + ': ' + storyProject.id" x-text="storyProject.id"></span>` |
 | BI-1455 | 展示 | `x-text` | 8081 | 1 | `<p class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="t('settings.workspace_document_count', { count: notes.length })"></p>` |
-| BI-1456 | 展示 | `x-text` | 8083 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openStoryWorkspace()"` |
-| BI-1457 | 展示 | `x-text` | 8084 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="openStoryTools('j` |
+| BI-1456 | 展示 | `x-text` | 8083 | 1 | `…ccent-primary); color: white;" @click="openStoryWorkspace()" x-text="t('settings.open_story_workspace')"></button>` |
+| BI-1457 | 展示 | `x-text` | 8084 | 1 | `…olid var(--border-primary);" @click="openStoryTools('jobs')" x-text="t('settings.open_story_tools')"></button>` |
 | BI-1458 | 展示 | `x-text` | 8090 | 1 | `<p class="text-sm font-medium" style="color: var(--text-primary);" x-text="t('settings.no_workspace_project')"></p>` |
 | BI-1459 | 展示 | `x-text` | 8091 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.no_workspace_project_desc')"></p>` |
-| BI-1460 | 展示 | `x-text` | 8092 | 1 | `<button type="button" class="mt-2 w-full rounded px-2 py-1.5 text-xs font-medium" style="background-color: var(--accent-primary); color: white;" @click="openSto` |
+| BI-1460 | 展示 | `x-text` | 8092 | 1 | `…-primary); color: white;" @click="openStoryProjectCreator()" x-text="t('settings.create_workspace_project')"></button>` |
 | BI-1461 | 展示 | `x-text` | 8099 | 1 | `<h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.ai_api_title')"></h2>` |
 | BI-1462 | 展示 | `x-text` | 8100 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.ai_api_description')"></p>` |
 | BI-1463 | 展示 | `x-text` | 8104 | 1 | `<dt style="color: var(--text-tertiary);" x-text="t('story.model_status')"></dt>` |
@@ -1603,7 +1608,7 @@
 | BI-1472 | 展示 | `x-text` | 8121 | 1 | `<dd id="settings-ai-effective-context" class="mt-0.5 font-medium" style="color: var(--text-primary);" x-text="storyModelEffectiveContextLabel()"></dd>` |
 | BI-1473 | 展示 | `x-text` | 8125 | 1 | `<p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>` |
 | BI-1474 | 展示 | `x-text` | 8129 | 1 | `<p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>` |
-| BI-1475 | 展示 | `x-text` | 8130 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
+| BI-1475 | 展示 | `x-text` | 8130 | 1 | `…--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>` |
 | BI-1476 | 展示 | `x-text` | 8136 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-ai-provider" style="color: var(--text-secondary);" x-text="t('story.model_provider')"></label>` |
 | BI-1477 | 展示 | `x-text` | 8138 | 1 | `<option value="offline" x-text="t('story.provider_offline')"></option>` |
 | BI-1478 | 展示 | `x-text` | 8139 | 1 | `<option value="fake" x-text="t('story.provider_fake')"></option>` |
@@ -1618,7 +1623,7 @@
 | BI-1487 | 展示 | `x-text` | 8151 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-ai-base-url" style="color: var(--text-secondary);" x-text="t('story.model_base_url')"></label>` |
 | BI-1488 | 展示 | `x-text` | 8155 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-ai-model" style="color: var(--text-secondary);" x-text="t('story.model_name')"></label>` |
 | BI-1489 | 展示 | `x-text` | 8159 | 1 | `<option :value="option.value" x-text="option.label"></option>` |
-| BI-1490 | 展示 | `x-text` | 8167 | 1 | `<button type="button" class="rounded px-2 py-1 text-xs" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="refreshStoryModel` |
+| BI-1490 | 展示 | `x-text` | 8167 | 1 | `…lick="refreshStoryModels()" :disabled="storyModelModelsBusy" x-text="storyModelModelsBusy ? t('story.models_refreshing') : t('s…` |
 | BI-1491 | 展示 | `x-text` | 8168 | 1 | `<span class="text-[11px]" style="color: var(--text-tertiary);" x-text="storyModelModelsStatus \|\| t('story.models_hint')"></span>` |
 | BI-1492 | 展示 | `x-text` | 8170 | 1 | `<p class="mt-1 text-[11px]" style="color: var(--text-tertiary);" x-text="storyModelContextLabel()"></p>` |
 | BI-1493 | 展示 | `x-text` | 8172 | 1 | `<label class="block text-[11px] font-medium mb-1" for="settings-ai-context-override" style="color: var(--text-secondary);" x-text="t('story.model_context_overri` |
@@ -1629,7 +1634,7 @@
 | BI-1498 | 展示 | `x-text` | 8186 | 1 | `<p class="text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="storyModelProviderNote()"></p>` |
 | BI-1499 | 展示 | `x-text` | 8189 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-ai-timeout" style="color: var(--text-secondary);" x-text="t('story.model_timeout')"></label>` |
 | BI-1500 | 展示 | `x-text` | 8193 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-ai-key" style="color: var(--text-secondary);" x-text="t('story.api_key')"></label>` |
-| BI-1501 | 展示 | `x-text` | 8195 | 1 | `<label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyModelDraft.clear_api_key"> <span ` |
+| BI-1501 | 展示 | `x-text` | 8195 | 1 | `…pe="checkbox" x-model="storyModelDraft.clear_api_key"> <span x-text="t('story.clear_api_key')"></span></label>` |
 | BI-1502 | 展示 | `x-text` | 8199 | 1 | `<button type="submit" class="rounded px-2.5 py-1.5 text-xs font-medium text-white" style="background: var(--accent-primary);" :disabled="storyModelBusy" x-text=` |
 | BI-1503 | 展示 | `x-text` | 8201 | 1 | `<p class="text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.ai_key_storage')"></p>` |
 | BI-1504 | 展示 | `x-text` | 8208 | 1 | `<h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.agentic_rag_title')"></h2>` |
@@ -1646,7 +1651,7 @@
 | BI-1515 | 展示 | `x-text` | 8230 | 1 | `<dd class="mt-0.5 font-medium" style="color: var(--text-primary);" x-text="storyAgenticRagSettings.max_rounds \|\| 2"></dd>` |
 | BI-1516 | 展示 | `x-text` | 8234 | 1 | `<p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>` |
 | BI-1517 | 展示 | `x-text` | 8238 | 1 | `<p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>` |
-| BI-1518 | 展示 | `x-text` | 8239 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
+| BI-1518 | 展示 | `x-text` | 8239 | 1 | `…--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>` |
 | BI-1519 | 展示 | `x-text` | 8246 | 1 | `<span class="block text-xs font-medium" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_enabled')"></span>` |
 | BI-1520 | 展示 | `x-text` | 8247 | 1 | `<span class="mt-1 block text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.agentic_rag_enabled_desc')"></span>` |
 | BI-1521 | 展示 | `x-text` | 8252 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-provider" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_provider` |
@@ -1663,7 +1668,7 @@
 | BI-1532 | 展示 | `x-text` | 8267 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-base-url" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_base_url` |
 | BI-1533 | 展示 | `x-text` | 8271 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-model" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_model')"></` |
 | BI-1534 | 展示 | `x-text` | 8275 | 1 | `<option :value="option.value" x-text="option.label"></option>` |
-| BI-1535 | 展示 | `x-text` | 8283 | 1 | `<button type="button" class="shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs" style="min-width: 7.5rem; color: var(--accent-primary); border: 1px solid var` |
+| BI-1535 | 展示 | `x-text` | 8283 | 1 | `…Busy" :aria-label="t('settings.agentic_rag_refresh_models')" x-text="storyAgenticRagModelsBusy ? t('story.agentic_rag_models_re…` |
 | BI-1536 | 展示 | `x-text` | 8284 | 1 | `<span class="text-[11px]" style="color: var(--text-tertiary);" x-text="storyAgenticRagModelsStatus \|\| t('settings.agentic_rag_models_hint')"></span>` |
 | BI-1537 | 展示 | `x-text` | 8286 | 1 | `<p class="mt-1 text-[11px]" style="color: var(--text-tertiary);" x-text="storyAgenticRagContextLabel()"></p>` |
 | BI-1538 | 展示 | `x-text` | 8289 | 1 | `<label class="block text-[11px] font-medium mb-1" for="settings-agentic-rag-context-override" style="color: var(--text-secondary);" x-text="t('settings.agentic_` |
@@ -1671,14 +1676,14 @@
 | BI-1540 | 展示 | `x-text` | 8295 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-timeout" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_timeout')` |
 | BI-1541 | 展示 | `x-text` | 8299 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-output" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_max_output` |
 | BI-1542 | 展示 | `x-text` | 8304 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-agentic-rag-key" style="color: var(--text-secondary);" x-text="t('settings.agentic_rag_api_key')"></` |
-| BI-1543 | 展示 | `x-text` | 8306 | 1 | `<label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyAgenticRagDraft.clear_api_key"> <` |
-| BI-1544 | 展示 | `x-text` | 8309 | 1 | `<button type="submit" class="shrink-0 whitespace-nowrap rounded px-2.5 py-1.5 text-xs font-medium text-white" style="min-width: 10rem; min-height: 2.125rem; bac` |
+| BI-1543 | 展示 | `x-text` | 8306 | 1 | `…heckbox" x-model="storyAgenticRagDraft.clear_api_key"> <span x-text="t('settings.agentic_rag_clear_api_key')"></span></label>` |
+| BI-1544 | 展示 | `x-text` | 8309 | 1 | `…AgenticRagBusy" :aria-label="t('settings.agentic_rag_save')" x-text="storyAgenticRagBusy ? t('common.saving') : t('settings.age…` |
 | BI-1545 | 展示 | `x-text` | 8311 | 1 | `<p class="text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.agentic_rag_key_storage')"></p>` |
 | BI-1546 | 展示 | `x-text` | 8318 | 1 | `<h2 class="text-sm font-semibold" style="color: var(--text-primary);" x-text="t('settings.rag_title')"></h2>` |
 | BI-1547 | 展示 | `x-text` | 8319 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.rag_description')"></p>` |
 | BI-1548 | 展示 | `x-text` | 8322 | 1 | `<p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>` |
 | BI-1549 | 展示 | `x-text` | 8326 | 1 | `<p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>` |
-| BI-1550 | 展示 | `x-text` | 8327 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
+| BI-1550 | 展示 | `x-text` | 8327 | 1 | `…--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>` |
 | BI-1551 | 展示 | `x-text` | 8334 | 1 | `<span class="block text-xs font-medium" style="color: var(--text-secondary);" x-text="t('settings.rag_enabled')"></span>` |
 | BI-1552 | 展示 | `x-text` | 8335 | 1 | `<span class="mt-1 block text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.rag_enabled_desc')"></span>` |
 | BI-1553 | 展示 | `x-text` | 8340 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-rag-max-results" style="color: var(--text-secondary);" x-text="t('settings.rag_max_results')"></labe` |
@@ -1699,7 +1704,7 @@
 | BI-1568 | 展示 | `x-text` | 8378 | 1 | `<p class="mt-1 text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('settings.embedding_description')"></p>` |
 | BI-1569 | 展示 | `x-text` | 8381 | 1 | `<p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.global_config_loading')"></p>` |
 | BI-1570 | 展示 | `x-text` | 8385 | 1 | `<p class="text-xs leading-5" style="color: var(--error);" x-text="settingsGlobalConfigError"></p>` |
-| BI-1571 | 展示 | `x-text` | 8386 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="loadSettingsPa` |
+| BI-1571 | 展示 | `x-text` | 8386 | 1 | `…--border-primary);" @click="loadSettingsPageConfiguration()" x-text="t('settings.retry_global_config')"></button>` |
 | BI-1572 | 展示 | `x-text` | 8392 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-embedding-provider" style="color: var(--text-secondary);" x-text="t('settings.embedding_provider')">` |
 | BI-1573 | 展示 | `x-text` | 8394 | 1 | `<option value="builtin-local" x-text="t('settings.embedding_provider_builtin')"></option>` |
 | BI-1574 | 展示 | `x-text` | 8395 | 1 | `<option value="openai-compatible" x-text="t('settings.embedding_provider_openai_compatible')"></option>` |
@@ -1707,7 +1712,7 @@
 | BI-1576 | 展示 | `x-text` | 8404 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-embedding-model" style="color: var(--text-secondary);" x-text="t('settings.embedding_model')"></labe` |
 | BI-1577 | 展示 | `x-text` | 8410 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-embedding-timeout" style="color: var(--text-secondary);" x-text="t('settings.embedding_timeout')"></` |
 | BI-1578 | 展示 | `x-text` | 8414 | 1 | `<label class="block text-xs font-medium mb-1" for="settings-embedding-key" style="color: var(--text-secondary);" x-text="t('settings.embedding_api_key')"></labe` |
-| BI-1579 | 展示 | `x-text` | 8416 | 1 | `<label class="mt-2 flex items-center gap-2 text-xs" style="color: var(--text-secondary);"><input type="checkbox" x-model="storyEmbeddingDraft.clear_api_key" :di` |
+| BI-1579 | 展示 | `x-text` | 8416 | 1 | `…ed="storyEmbeddingDraft.provider === 'builtin-local'"> <span x-text="t('settings.embedding_clear_api_key')"></span></label>` |
 | BI-1580 | 展示 | `x-text` | 8420 | 2 | `<span><span x-text="t('settings.embedding_status')"></span> · <strong style="color: var(--text-primary);" x-text="storyEmbeddingSettings.status === 'ready' ? t(` |
 | BI-1581 | 展示 | `x-text` | 8421 | 1 | `<button type="submit" class="btn btn-primary btn-sm" :disabled="storyEmbeddingBusy" x-text="storyEmbeddingBusy ? t('common.saving') : t('settings.save_embedding` |
 | BI-1582 | 展示 | `x-text` | 8423 | 1 | `<p class="text-[11px] leading-4" style="color: var(--text-tertiary);" x-text="t('settings.embedding_key_storage')"></p>` |
@@ -1756,7 +1761,7 @@
 | BI-1625 | 展示 | `x-text` | 8666 | 1 | `<span class="text-[10px] uppercase tracking-wide" style="color: var(--text-tertiary);" x-text="settingsBackendState === 'ready' ? t('settings.backend_ready') : ` |
 | BI-1626 | 展示 | `x-text` | 8669 | 1 | `<p class="text-xs" style="color: var(--text-secondary);" role="status" x-text="t('settings.backend_loading_desc')"></p>` |
 | BI-1627 | 展示 | `x-text` | 8673 | 1 | `<p class="text-xs leading-5" style="color: var(--error);" x-text="settingsBackendError \|\| t('settings.backend_unavailable')"></p>` |
-| BI-1628 | 展示 | `x-text` | 8674 | 1 | `<button type="button" class="mt-2 rounded px-2 py-1 text-xs" style="color: var(--text-primary); border: 1px solid var(--border-primary);" @click="retrySettingsB` |
+| BI-1628 | 展示 | `x-text` | 8674 | 1 | `…olid var(--border-primary);" @click="retrySettingsBackend()" x-text="t('settings.retry_backend')"></button>` |
 | BI-1629 | 展示 | `x-text` | 8679 | 2 | `<div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_version')"></dt><dd class="font-mono" ` |
 | BI-1630 | 展示 | `x-text` | 8680 | 2 | `<div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_search')"></dt><dd style="color: var(-` |
 | BI-1631 | 展示 | `x-text` | 8681 | 2 | `<div class="flex items-center justify-between gap-3"><dt style="color: var(--text-tertiary);" x-text="t('settings.backend_autosave')"></dt><dd style="color: var` |
@@ -1790,8 +1795,8 @@
 | BI-1659 | 展示 | `x-text` | 8844 | 1 | `<span x-text="t('story.canon_changes_note')"></span>` |
 | BI-1660 | 展示 | `x-text` | 8862 | 1 | `<div class="graph-toolbar-eyebrow" x-text="t('graph.title')"></div>` |
 | BI-1661 | 展示 | `x-text` | 8863 | 1 | `<div class="graph-toolbar-title" x-text="graphFocusMode === 'references' ? t('graph.mode_references') : t('graph.mode_network')"></div>` |
-| BI-1662 | 展示 | `x-text` | 8866 | 1 | `<button type="button" data-graph-mode="network" class="graph-mode-button" :aria-pressed="graphFocusMode === 'network'" @click="graphFocusMode = 'network'; graph` |
-| BI-1663 | 展示 | `x-text` | 8867 | 1 | `<button type="button" data-graph-mode="references" class="graph-mode-button" :aria-pressed="graphFocusMode === 'references'" @click="openReferenceGraph()" x-tex` |
+| BI-1662 | 展示 | `x-text` | 8866 | 1 | `…ck="graphFocusMode = 'network'; graphRoot = ''; initGraph()" x-text="t('graph.mode_network')"></button>` |
+| BI-1663 | 展示 | `x-text` | 8867 | 1 | `…aphFocusMode === 'references'" @click="openReferenceGraph()" x-text="t('graph.mode_references')"></button>` |
 | BI-1664 | 展示 | `x-text` | 8869 | 1 | `<label class="sr-only" for="graph-view-select" x-text="t('graph.view')"></label>` |
 | BI-1665 | 展示 | `x-text` | 8871 | 1 | `<option value="documents" x-text="t('graph.view_documents')"></option>` |
 | BI-1666 | 展示 | `x-text` | 8872 | 1 | `<option value="story" x-text="t('graph.view_story')"></option>` |
@@ -1817,14 +1822,14 @@
 | BI-1686 | 展示 | `x-text` | 8937 | 1 | `<span class="truncate text-sm font-medium" style="color: var(--text-primary);" x-text="item.name"></span>` |
 | BI-1687 | 展示 | `x-text` | 8938 | 1 | `<span class="shrink-0 text-[11px]" style="color: var(--text-tertiary);" x-text="item.referenceType"></span>` |
 | BI-1688 | 展示 | `x-text` | 8941 | 1 | `<div class="mt-1 truncate text-xs" style="color: var(--text-secondary);" x-text="'L' + reference.line_number + ' · ' + reference.context"></div>` |
-| BI-1689 | 展示 | `x-text` | 8947 | 1 | `<div x-show="!graphNodeReferencesLoading && !graphNodeReferencesError && !graphReferenceItems().length" class="rounded p-4 text-sm leading-6" style="background:` |
+| BI-1689 | 展示 | `x-text` | 8947 | 1 | `…-text-secondary); border: 1px dashed var(--border-primary);" x-text="t('backlinks.no_backlinks')"></div>` |
 | BI-1690 | 展示 | `x-text` | 8976 | 1 | `<h1 class="text-2xl font-bold mb-2" style="color: var(--text-primary);" x-text="t('story.project_required')"></h1>` |
 | BI-1691 | 展示 | `x-text` | 8977 | 1 | `<p class="max-w-md mb-6" style="color: var(--text-secondary);" x-text="t('story.project_entry_description')"></p>` |
 | BI-1692 | 展示 | `x-text` | 8978 | 1 | `<button type="button" class="btn btn-primary btn-lg" @click="openStoryProjectCreator()" x-text="t('story.create_open_project')"></button>` |
 | BI-1693 | 展示 | `x-text` | 8988 | 1 | `<h2 class="text-2xl font-bold mb-2" style="color: var(--text-primary);" x-text="t('homepage.no_notes_title')"></h2>` |
 | BI-1694 | 展示 | `x-text` | 8989 | 1 | `<p class="mb-6" style="color: var(--text-secondary);" x-text="t('homepage.no_notes_desc')"></p>` |
 | BI-1695 | 展示 | `x-text` | 8994 | 1 | `<span x-text="t('sidebar.new_button')"></span>` |
-| BI-1696 | 展示 | `x-text` | 9008 | 1 | `<h1 class="text-3xl font-bold mb-2 storyide-wordmark-text" :class="{'storyide-visually-hidden': appName === 'StoryIDE'}" style="color: var(--text-primary);" x-t` |
+| BI-1696 | 展示 | `x-text` | 9008 | 1 | `…appName === 'StoryIDE'}" style="color: var(--text-primary);" x-text="appName"></h1>` |
 | BI-1697 | 展示 | `x-text` | 9009 | 1 | `<p class="text-lg" style="color: var(--text-secondary);" x-text="t('app.tagline')"></p>` |
 | BI-1698 | 展示 | `x-text` | 9015 | 2 | `<span><strong x-text="t('demo.title') + ':'"></strong> <span x-text="t('demo.warning')"></span></span>` |
 | BI-1699 | 展示 | `x-text` | 9033 | 1 | `x-text="crumb.name"` |
@@ -1838,7 +1843,7 @@
 | BI-1707 | 展示 | `x-text` | 9074 | 1 | `<span x-text="t('sidebar.new_button')"></span>` |
 | BI-1708 | 展示 | `x-text` | 9110 | 1 | `<h3 class="font-semibold text-sm sm:text-base" style="color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" x-text="folde` |
 | BI-1709 | 展示 | `x-text` | 9115 | 1 | `<span x-text="folder.noteCount + ' ' + (folder.noteCount === 1 ? t('homepage.note_singular') : t('homepage.note_plural'))"></span>` |
-| BI-1710 | 展示 | `x-text` | 9147 | 1 | `<h3 class="font-semibold text-sm sm:text-base mb-1 sm:mb-2" style="color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" ` |
+| BI-1710 | 展示 | `x-text` | 9147 | 1 | `…flow: hidden; text-overflow: ellipsis; white-space: nowrap;" x-text="note.name"></h3>` |
 | BI-1711 | 展示 | `x-text` | 9151 | 1 | `<span x-text="formatDate(note.modified)"></span>` |
 | BI-1712 | 展示 | `x-text` | 9152 | 1 | `<span class="hidden sm:inline" x-text="formatSize(note.size)"></span>` |
 | BI-1713 | 展示 | `x-text` | 9162 | 1 | `<span x-text="t('homepage.showing_notes', { shown: Math.min(HOMEPAGE_MAX_NOTES, homepageNotes().length), total: homepageNotes().length })"></span>` |
@@ -1866,8 +1871,8 @@
 | BI-1735 | 展示 | `x-text` | 9617 | 1 | `<span class="font-medium" style="color: var(--text-primary);" x-text="storyCurrentChapter()?.title"></span>` |
 | BI-1736 | 展示 | `x-text` | 9618 | 1 | `<span x-text="storyCurrentChapter()?.status ? t('story.chapter_status_' + storyCurrentChapter().status) : ''"></span>` |
 | BI-1737 | 展示 | `x-text` | 9619 | 1 | `<span x-show="storyCurrentChapter()?.current_revision_id" x-text="storyCurrentChapter()?.current_revision_id"></span>` |
-| BI-1738 | 展示 | `x-text` | 9623 | 1 | `<button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="op` |
-| BI-1739 | 展示 | `x-text` | 9624 | 1 | `<button type="button" class="min-h-[40px] rounded px-3 py-1.5 text-xs" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" @click="cl` |
+| BI-1738 | 展示 | `x-text` | 9623 | 1 | `… solid var(--border-primary);" @click="openStoryWorkspace()" x-text="t('story.open_story_map')"></button>` |
+| BI-1739 | 展示 | `x-text` | 9624 | 1 | `…d var(--border-primary);" @click="closeStoryEditorContext()" x-text="t('story.close_context')"></button>` |
 | BI-1740 | 展示 | `x-text` | 9628 | 1 | `<p class="text-xs leading-5" style="color: var(--text-tertiary);" x-text="t('story.story_direction_hint')"></p>` |
 | BI-1741 | 展示 | `x-text` | 9631 | 1 | `<span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.story_direction')"></span>` |
 | BI-1742 | 展示 | `x-text` | 9632 | 1 | `<span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storyEditorWorkspaceHint()"></span>` |
@@ -1877,7 +1882,7 @@
 | BI-1746 | 展示 | `x-text` | 9640 | 1 | `<span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storySemanticReferences().length"></span>` |
 | BI-1747 | 展示 | `x-text` | 9643 | 1 | `<span class="block text-[11px]" style="color: var(--text-tertiary);" x-text="t('story.semantic_diagnostics')"></span>` |
 | BI-1748 | 展示 | `x-text` | 9644 | 1 | `<span class="block mt-1 text-sm font-medium" style="color: var(--text-primary);" x-text="storySemanticDiagnostics().length"></span>` |
-| BI-1749 | 展示 | `x-text` | 9648 | 1 | `<div x-show="storySemanticError" x-cloak class="rounded px-3 py-2 text-xs" style="color: var(--error); background: var(--bg-primary); border: 1px solid var(--er` |
+| BI-1749 | 展示 | `x-text` | 9648 | 1 | `…--bg-primary); border: 1px solid var(--error);" role="alert" x-text="storySemanticError"></div>` |
 | BI-1750 | 展示 | `x-text` | 9651 | 1 | `<span x-text="t('story.semantic_diagnostics')"></span>` |
 | BI-1751 | 展示 | `x-text` | 9652 | 1 | `<span style="color: var(--text-tertiary);" x-text="storySemanticDiagnostics().length"></span>` |
 | BI-1752 | 展示 | `x-text` | 9656 | 1 | `<p class="text-xs" style="color: var(--text-tertiary);" role="status" x-text="t('common.loading')"></p>` |
@@ -1889,14 +1894,14 @@
 | BI-1758 | 展示 | `x-text` | 9677 | 1 | `<p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_links')"></p>` |
 | BI-1759 | 展示 | `x-text` | 9682 | 1 | `<span class="block truncate text-xs font-medium" style="color: var(--text-primary);" x-text="entity.name"></span>` |
 | BI-1760 | 展示 | `x-text` | 9683 | 1 | `<span class="block mt-0.5 text-[11px]" style="color: var(--text-tertiary);" x-text="storyKindLabel(entity.kind)"></span>` |
-| BI-1761 | 展示 | `x-text` | 9685 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1.5 text-[11px]" style="color: var(--text-secondary); border: 1px solid var(--border-primary);" :aria-labe` |
-| BI-1762 | 展示 | `x-text` | 9686 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1.5 text-[11px]" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" :aria-labe` |
+| BI-1761 | 展示 | `x-text` | 9685 | 1 | `…ntity_go_to_text')" @click="focusStoryEntityMention(entity)" x-text="t('story.entity_go_to_text')"></button>` |
+| BI-1762 | 展示 | `x-text` | 9686 | 1 | `…ity_focus_agent')" @click="focusStoryEntityForAgent(entity)" x-text="t('story.entity_focus_agent')"></button>` |
 | BI-1763 | 展示 | `x-text` | 9694 | 1 | `<span x-text="t('story.chapter_relationships')"></span>` |
 | BI-1764 | 展示 | `x-text` | 9695 | 1 | `<span style="color: var(--text-tertiary);" x-text="storyContextRelationships().length"></span>` |
 | BI-1765 | 展示 | `x-text` | 9699 | 1 | `<p class="text-xs" style="color: var(--text-tertiary);" x-text="t('story.chapter_no_relationships')"></p>` |
 | BI-1766 | 展示 | `x-text` | 9702 | 1 | `<div class="rounded px-2 py-1.5 text-xs" style="border: 1px solid var(--border-primary); color: var(--text-secondary);" x-text="storyRelationshipLabel(relations` |
 | BI-1767 | 展示 | `x-text` | 9708 | 1 | `<span x-text="t('story.editor_context_global_hint')"></span>` |
-| BI-1768 | 展示 | `x-text` | 9709 | 1 | `<button type="button" class="shrink-0 rounded px-2 py-1" style="color: var(--accent-primary); border: 1px solid var(--border-primary);" @click="openStoryWorkspa` |
+| BI-1768 | 展示 | `x-text` | 9709 | 1 | `… solid var(--border-primary);" @click="openStoryWorkspace()" x-text="t('story.open_story_map')"></button>` |
 | BI-1769 | 展示 | `x-text` | 9760 | 1 | `<span x-text="t('story.semantic_gutter')"></span>` |
 | BI-1770 | 展示 | `x-text` | 9761 | 1 | `<span class="editor-semantic-gutter-status" x-show="storySemanticLoading" x-text="t('common.loading')"></span>` |
 | BI-1771 | 展示 | `x-text` | 9762 | 1 | `<span class="editor-semantic-gutter-status" x-show="!storySemanticLoading && storySemanticAnalysis" x-text="t('story.semantic_references') + ': ' + storySemanti` |
@@ -1913,7 +1918,7 @@
 | BI-1782 | 展示 | `x-text` | 9900 | 1 | `<span class="text-xs w-16 shrink-0 pt-0.5" style="color: var(--text-tertiary);" x-text="t('tags.title')"></span>` |
 | BI-1783 | 展示 | `x-text` | 9905 | 1 | `<button type="button" class="cursor-pointer" @click="toggleTag(tag.toLowerCase())" x-text="'#' + tag" :aria-label="t('tags.filter_by', { tag: tag, count: '' })"` |
 | BI-1784 | 展示 | `x-text` | 9909 | 1 | `<span x-show="!getMetadataTags().length" class="text-xs" style="color: var(--text-tertiary);" x-text="t('tags.no_note_tags')"></span>` |
-| BI-1785 | 展示 | `x-text` | 9913 | 1 | `<button type="submit" class="rounded px-2 py-1 text-xs" style="background: var(--accent-light); color: var(--accent-primary);" :disabled="noteTagBusy \|\| !noteTa` |
+| BI-1785 | 展示 | `x-text` | 9913 | 1 | `…t-primary);" :disabled="noteTagBusy \|\| !noteTagDraft.trim()" x-text="noteTagBusy ? t('common.saving') : t('tags.add')"></button…` |
 | BI-1786 | 展示 | `x-text` | 9921 | 1 | `<span class="w-16 shrink-0 pt-0.5" style="color: var(--text-tertiary);" x-text="field.key"></span>` |
 | BI-1787 | 展示 | `x-text` | 9929 | 1 | `x-text="item"` |
 | BI-1788 | 展示 | `x-text` | 9972 | 1 | `<div class="text-lg font-medium" style="color: var(--text-primary);" x-text="currentMedia.split('/').pop()"></div>` |
@@ -1965,7 +1970,7 @@
 | BI-1834 | 展示 | `x-text` | 10343 | 1 | `<option :value="template.name" x-text="template.name"></option>` |
 | BI-1835 | 展示 | `x-text` | 10350 | 1 | `<label class="block text-sm font-medium mb-2" style="color: var(--text-secondary);" x-text="t('notes.prompt_name')">` |
 | BI-1836 | 展示 | `x-text` | 10365 | 1 | `<strong x-text="t('templates.available_placeholders') + ':'"></strong><br>` |
-| BI-1837 | 展示 | `x-text` | 10377 | 1 | `<div x-show="availableTemplates.length === 0" class="mb-4 text-sm p-3 rounded" style="background-color: var(--bg-tertiary); color: var(--text-secondary);" x-tex` |
+| BI-1837 | 展示 | `x-text` | 10377 | 1 | `…nd-color: var(--bg-tertiary); color: var(--text-secondary);" x-text="t('templates.no_templates')">` |
 | BI-1838 | 展示 | `x-text` | 10390 | 1 | `x-text="t('templates.create_note')"` |
 | BI-1839 | 展示 | `x-text` | 10399 | 1 | `x-text="t('common.cancel')"` |
 | BI-1840 | 展示 | `x-text` | 10416 | 1 | `<h2 class="text-xl font-bold" style="color: var(--text-primary);" :class="createNameModalHelpText().trim() ? 'mb-2' : 'mb-4'" x-text="createNameModalTitle()"></` |
@@ -2136,7 +2141,7 @@
 | BI-2005 | 动作 | `@pointerdown` | 10024 | 1 | `@pointerdown.prevent="drawingPointerDown($event)"` |
 | BI-2006 | 动作 | `@pointermove` | 10025 | 1 | `@pointermove.prevent="drawingPointerMove($event)"` |
 | BI-2007 | 动作 | `@pointerup` | 10026 | 1 | `@pointerup.prevent="drawingPointerUp($event)"` |
-| BI-2008 | 动作 | `@scroll` | 5446 | 1 | `<div id="story-overview-scroll" class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar" x-show="storyWorkspaceView !== 'project-setup'" x-cloak @` |
+| BI-2008 | 动作 | `@scroll` | 5446 | 1 | `…bar" x-show="storyWorkspaceView !== 'project-setup'" x-cloak @scroll.passive="updateStoryWorkspaceActiveSection($event.currentTarget)">` |
 | BI-2009 | 动作 | `@scroll` | 6131 | 1 | `<div id="agent-messages" class="agent-messages custom-scrollbar" aria-live="polite" aria-relevant="additions text" @scroll.passive="agentUpdateMessageScrollPosi` |
 | BI-2010 | 动作 | `@scroll` | 8052 | 1 | `<div class="settings-page-scroll flex-1 overflow-y-auto custom-scrollbar" @scroll.passive="updateSettingsActiveSection($event.currentTarget)">` |
 | BI-2011 | 动作 | `@scroll` | 9799 | 1 | `@scroll="syncOverlayScroll()"` |
@@ -2165,10 +2170,10 @@
 | BI-2034 | 指令 | `x-cloak` | 5939 | 1 | `<section id="story-tool-jobs" role="tabpanel" x-show="storyToolView === 'jobs'" x-cloak class="space-y-5">` |
 | BI-2035 | 指令 | `x-cloak` | 5971 | 1 | `<section x-show="storySelectedJob" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">` |
 | BI-2036 | 指令 | `x-cloak` | 5980 | 1 | `<section id="story-tool-backup" role="tabpanel" x-show="storyToolView === 'backup'" x-cloak class="grid gap-5 lg:grid-cols-2">` |
-| BI-2037 | 指令 | `x-cloak` | 5981 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
-| BI-2038 | 指令 | `x-cloak` | 5982 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-2037 | 指令 | `x-cloak` | 5981 | 1 | `…ry.create_backup')"></button><pre x-show="storyBackupResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap" style="back…` |
+| BI-2038 | 指令 | `x-cloak` | 5982 | 1 | `….restore_backup')"></button><pre x-show="storyRestoreResult" x-cloak class="rounded p-3 text-xs whitespace-pre-wrap" style="back…` |
 | BI-2039 | 指令 | `x-cloak` | 5985 | 1 | `<section id="story-tool-data" role="tabpanel" x-show="storyToolView === 'data'" x-cloak class="space-y-5">` |
-| BI-2040 | 指令 | `x-cloak` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
+| BI-2040 | 指令 | `x-cloak` | 5986 | 1 | `…e><p x-show="storySearchQuery && !storySearchResults.length" x-cloak class="mt-2 text-sm" style="color: var(--text-tertiary);" x…` |
 | BI-2041 | 指令 | `x-cloak` | 6006 | 1 | `<p x-show="storyUnifiedGraphError" x-cloak class="mt-2 text-xs" style="color: var(--error);" role="alert" x-text="storyUnifiedGraphError"></p>` |
 | BI-2042 | 指令 | `x-cloak` | 6024 | 1 | `<div class="agent-toggle-wrap zen-hide" x-show="!agentOpen" x-cloak>` |
 | BI-2043 | 指令 | `x-cloak` | 6046 | 1 | `x-cloak` |
@@ -2268,18 +2273,18 @@
 | BI-2137 | 指令 | `x-transition:enter-end` | 5358 | 1 | `x-transition:enter-end="opacity-100"` |
 | BI-2138 | 指令 | `x-transition:enter-end` | 6846 | 1 | `x-transition:enter-end="opacity-60 translate-y-0"` |
 | BI-2139 | 指令 | `x-transition:enter-end` | 6870 | 1 | `x-transition:enter-end="opacity-100 translate-y-0"` |
-| BI-2140 | 指令 | `x-transition:enter-end` | 7216 | 1 | `<div id="sidebar-file-panel" x-show="activePanel === 'files'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-trans` |
+| BI-2140 | 指令 | `x-transition:enter-end` | 7216 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="sidebar-file-panel flex flex-col h-ful…` |
 | BI-2141 | 指令 | `x-transition:enter-end` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
-| BI-2142 | 指令 | `x-transition:enter-end` | 7434 | 1 | `<div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
-| BI-2143 | 指令 | `x-transition:enter-end` | 7493 | 1 | `<div id="story-entities-panel" x-show="activePanel === 'story-entities'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity` |
-| BI-2144 | 指令 | `x-transition:enter-end` | 7547 | 1 | `<div id="story-relations-panel" x-show="activePanel === 'story-relations'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opaci` |
-| BI-2145 | 指令 | `x-transition:enter-end` | 7598 | 1 | `<div id="story-threads-panel" x-show="activePanel === 'story-threads'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0` |
-| BI-2146 | 指令 | `x-transition:enter-end` | 7640 | 1 | `<div id="story-rag-panel" x-show="activePanel === 'story-rag'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
-| BI-2147 | 指令 | `x-transition:enter-end` | 7670 | 1 | `<div id="story-graph-panel" x-show="activePanel === 'story-graph'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2142 | 指令 | `x-transition:enter-end` | 7434 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
+| BI-2143 | 指令 | `x-transition:enter-end` | 7493 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
+| BI-2144 | 指令 | `x-transition:enter-end` | 7547 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
+| BI-2145 | 指令 | `x-transition:enter-end` | 7598 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
+| BI-2146 | 指令 | `x-transition:enter-end` | 7640 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
+| BI-2147 | 指令 | `x-transition:enter-end` | 7670 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
 | BI-2148 | 指令 | `x-transition:enter-end` | 7701 | 1 | `<div x-show="activePanel === 'search'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
 | BI-2149 | 指令 | `x-transition:enter-end` | 7799 | 1 | `<div x-show="activePanel === 'tags'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-` |
 | BI-2150 | 指令 | `x-transition:enter-end` | 7881 | 1 | `<div x-show="activePanel === 'outline'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opaci` |
-| BI-2151 | 指令 | `x-transition:enter-end` | 7925 | 1 | `<div id="backlinks-panel" x-show="activePanel === 'backlinks'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2151 | 指令 | `x-transition:enter-end` | 7925 | 1 | `… ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="flex flex-col h-full">` |
 | BI-2152 | 指令 | `x-transition:enter-end` | 7994 | 1 | `<div x-show="activePanel === 'shared'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
 | BI-2153 | 指令 | `x-transition:enter-end` | 10234 | 1 | `x-transition:enter-end="transform opacity-100 scale-100"` |
 | BI-2154 | 指令 | `x-transition:enter-end` | 10756 | 1 | `x-transition:enter-end="opacity-100 transform scale-100"` |
@@ -2303,16 +2308,16 @@
 | BI-2172 | 指令 | `x-transition:enter-start` | 10755 | 1 | `x-transition:enter-start="opacity-0 transform scale-95"` |
 | BI-2173 | 指令 | `x-transition:leave` | 5359 | 1 | `x-transition:leave="transition ease-in duration-150"` |
 | BI-2174 | 指令 | `x-transition:leave` | 6871 | 1 | `x-transition:leave="transition ease-in duration-150"` |
-| BI-2175 | 指令 | `x-transition:leave` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2175 | 指令 | `x-transition:leave` | 7275 | 1 | `…late-y-1" x-transition:enter-end="opacity-100 translate-y-0" x-transition:leave="transition ease-in duration-100" x-transition:leave-start=…` |
 | BI-2176 | 指令 | `x-transition:leave` | 10235 | 1 | `x-transition:leave="transition ease-in duration-75"` |
 | BI-2177 | 指令 | `x-transition:leave` | 10757 | 1 | `x-transition:leave="transition ease-in duration-150"` |
 | BI-2178 | 指令 | `x-transition:leave-end` | 5361 | 1 | `x-transition:leave-end="opacity-0"` |
 | BI-2179 | 指令 | `x-transition:leave-end` | 6873 | 1 | `x-transition:leave-end="opacity-0 -translate-y-1"` |
-| BI-2180 | 指令 | `x-transition:leave-end` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2180 | 指令 | `x-transition:leave-end` | 7275 | 1 | `…ease-in duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0" class="mt-1">` |
 | BI-2181 | 指令 | `x-transition:leave-end` | 10237 | 1 | `x-transition:leave-end="transform opacity-0 scale-95"` |
 | BI-2182 | 指令 | `x-transition:leave-end` | 10759 | 1 | `x-transition:leave-end="opacity-0 transform scale-95"` |
 | BI-2183 | 指令 | `x-transition:leave-start` | 5360 | 1 | `x-transition:leave-start="opacity-100"` |
 | BI-2184 | 指令 | `x-transition:leave-start` | 6872 | 1 | `x-transition:leave-start="opacity-100"` |
-| BI-2185 | 指令 | `x-transition:leave-start` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2185 | 指令 | `x-transition:leave-start` | 7275 | 1 | `…te-y-0" x-transition:leave="transition ease-in duration-100" x-transition:leave-start="opacity-100" x-transition:leave-end="opacity-0" class="mt-…` |
 | BI-2186 | 指令 | `x-transition:leave-start` | 10236 | 1 | `x-transition:leave-start="transform opacity-100 scale-100"` |
 | BI-2187 | 指令 | `x-transition:leave-start` | 10758 | 1 | `x-transition:leave-start="opacity-100 transform scale-100"` |
