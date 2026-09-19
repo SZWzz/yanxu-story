@@ -1151,10 +1151,19 @@ let seq = 0;
 for (const { directive, kind, label } of PATTERNS) {
   // 转义正则元字符，`:class` 需按字面匹配
   const escaped = directive.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // 前缀要求行首、空白或引号，避免 x-if 误匹配 x-if-anything、:class 误匹配 x-bind:class。
+  // 指令名后可跟 Alpine 修饰符链（`@click.stop`、`@keydown.enter.prevent`、`x-model.number`）；
+  // 修饰符只由 `.` 加字母数字下划线组成，末尾必须是属性名结束符（`=`、空白、`>`、`/` 或行尾），
+  // 否则归入更长的属性名而不计入。
+  //
+  // 漏掉修饰符链会静默清零整类行为：`@submit` 全部写作 `@submit.prevent`（24 处会归零），
+  // `@keydown` 几乎全带 `.enter`/`.escape`（36 处里 34 处会丢失）。
+  // 用 g 标志统计同一行内的出现次数：设计文档的口径是「处」，不是「行」。
   lines.forEach((text, index) => {
-    // 前缀要求行首、空白或引号，避免 x-if 误匹配 x-if-anything。
-    // 用 g 标志统计同一行内的出现次数：设计文档的口径是「处」，不是「行」。
-    const regex = new RegExp(`(^|[\\s"'])${escaped}=`, "g");
+    const regex = new RegExp(
+      `(^|[\\s"'])${escaped}(\\.[A-Za-z0-9_.]+)?(?==|[\\s>/]|$)`,
+      "g",
+    );
     const hits = [...text.matchAll(regex)].length;
     if (hits === 0) return;
     seq += 1;
