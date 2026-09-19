@@ -197,7 +197,7 @@ export function normalizeProjectId(trace, projectId) {
 }
 
 /**
- * 折叠**相邻且完全相同**的 GET。
+ * 折叠**相邻且完全相同**的 GET，并**报出折叠掉的数量**。
  *
  * 只用于 next 一侧：新版跑在 Vite dev server 上即开发模式 React，StrictMode 会双调用
  * effect，mount 时的重复读是**预期内**的开发期产物。
@@ -205,9 +205,17 @@ export function normalizeProjectId(trace, projectId) {
  * - 只对 GET 生效——重复的**写**请求是真差异，必须暴露；
  * - 只折叠**相邻**的重复——间隔出现的重复是真实的重复调用；
  * - 只折叠**完全相同**的方法+路径。
+ *
+ * ⚠️ **调用方必须断言 `collapsed`**。返回计数是这个函数存在的意义：宽容规则只要不计数，
+ * 就会把「新版多发了一次请求」静默吞掉——正是本工具最危险的失败模式。正确形态是
+ * 「本用例期望折叠 N 次」写成显式断言，条件一变就红。
+ *
+ * @param {Array<{method: string, path: string}>} trace
+ * @returns {{ trace: Array<{method: string, path: string}>, collapsed: number }}
  */
 export function collapseStrictModeDuplicates(trace) {
   const out = [];
+  let collapsed = 0;
   for (const entry of trace) {
     const previous = out[out.length - 1];
     if (
@@ -216,11 +224,12 @@ export function collapseStrictModeDuplicates(trace) {
       && entry.method === "GET"
       && previous.path === entry.path
     ) {
+      collapsed += 1;
       continue;
     }
     out.push(entry);
   }
-  return out;
+  return { trace: out, collapsed };
 }
 
 /**

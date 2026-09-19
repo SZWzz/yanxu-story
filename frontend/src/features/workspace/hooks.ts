@@ -1,7 +1,11 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { createApiClient } from "@app/services/api-client";
-import { createProjectService, type ProjectSummary } from "@app/services/project-service";
+import {
+  createProjectService,
+  type ProjectSummary,
+  type UnclaimedProject,
+} from "@app/services/project-service";
 import { createDocumentService } from "@app/services/document-service";
 import { projectKeys } from "@app/state/query-keys";
 import { isProjectReady, resolveActiveProjectId } from "./project-state";
@@ -64,8 +68,12 @@ export function useProjects() {
 }
 
 /**
- * 项目作用域的第一个数据查询。本任务只负责「切换项目会按新 key 重新取数」，
- * **树的渲染在 Task 5**，本任务不消费它的数据。
+ * 项目作用域的第一个数据查询。
+ *
+ * 本任务只负责「切换项目会按新 key 重新取数」并给首页占位报一个条数，
+ * **树的渲染在 Task 5**、首页网格在 Task 8。它必须有真实调用方（`WorkspaceMain`）：
+ * 没有调用方时，切换项目**一个笔记请求都不会发**，而旧版每次切换都会发——
+ * 那条差异会在 oracle 里被读成「新版未实现」。
  */
 export function useNotesQuery(projectId: string) {
   return useQuery({
@@ -90,6 +98,32 @@ export function useProjectReady(): boolean {
   const { activeId } = useActiveProjectId();
   const { data } = useProjects();
   return isProjectReady({ activeId, projects: data?.projects ?? [] });
+}
+
+type ProjectsPayload = {
+  projects: ProjectSummary[];
+  unclaimed_projects: UnclaimedProject[];
+};
+
+/**
+ * 就地修补项目目录缓存——创建/认领/保存项目都走这里，**不重取**。
+ *
+ * 依据是旧版的分界（逐条对齐）：
+ * - 创建 `app.js:2725-2726`：`storyProjects = [...storyProjects, project].sort(按名称)`
+ * - 认领 `app.js:2825-2831`：同样的 append + sort，并从 `storyUnclaimedProjects` 里 filter 掉
+ * - 保存 `app.js:6304`：`storyProjects = storyProjects.map(替换同 id 那一项)`
+ *   以上三处都**只改内存里的数组**；只有删除 `app.js:6343` 才 `await this.loadStoryProjects()`。
+ *
+ * 目录还没加载过时**不写入**：本地更新是「对已知事实的增量修正」，凭空造一份只有一个项目的
+ * 目录会让首屏短暂显示错误的列表（旧版同样是在那份已加载的数组上原地改）。
+ */
+function patchProjectsCache(
+  queryClient: QueryClient,
+  patch: (payload: ProjectsPayload) => ProjectsPayload,
+): void {
+  const current = queryClient.getQueryData<ProjectsPayload>(projectKeys.list());
+  if (!current) return;
+  queryClient.setQueryData(projectKeys.list(), patch(current));
 }
 
 export function useSwitchProject() {
@@ -125,7 +159,10 @@ export function useCreateProject() {
       projectService.createProject(input),
     onSuccess: (project) => {
       writeStoredProjectId(project.id);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
+      patchProjectsCache(queryClient, (payload) => ({
+        ...payload,
+        projects: [...payload.projects, project].sort((left, right) => left.name.localeCompare(right.name)),
+      }));
     },
   });
 }
@@ -134,14 +171,17 @@ export function useClaimProject() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: { project_id: string; name: string; description?: string }) =>
-      api.json<ProjectSummary>(`/api/story/projects/${encodeURIComponent(input.project_id)}/claim`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ name: input.name, description: input.description ?? "" }),
+      projectService.claimProject(input.project_id, {
+        name: input.name,
+        description: input.description ?? "",
       }),
-    onSuccess: (project) => {
+    onSuccess: (project, input) => {
       writeStoredProjectId(project.id);
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
+      patchProjectsCache(queryClient, (payload) => ({
+        ...payload,
+        projects: [...payload.projects, project].sort((left, right) => left.name.localeCompare(right.name)),
+        unclaimed_projects: payload.unclaimed_projects.filter((item) => item.id !== input.project_id),
+      }));
     },
   });
 }
@@ -154,6 +194,9 @@ export function useClaimProject() {
  * 即 `PUT /api/story/project?project_id=<id>`，body 是 `{ name, description }`（**不含** id）。
  * 注意任务书正文把这处写成 `PATCH projects/<id>`——那是**任务的笔误**，冻结的旧版
  * 代码是 PUT `project`，此处以冻结代码为准（报告里贴了原文）。
+ *
+ * 保存只**就地替换**列表里的那一条（旧版 `app.js:6304` 的
+ * `storyProjects.map(item => item.id === project.id ? project : item)`），不重取目录。
  */
 export function useSaveProject() {
   const queryClient = useQueryClient();
@@ -163,8 +206,11 @@ export function useSaveProject() {
         name: input.name,
         description: input.description ?? "",
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
+    onSuccess: (project) => {
+      patchProjectsCache(queryClient, (payload) => ({
+        ...payload,
+        projects: payload.projects.map((item) => (item.id === project.id ? project : item)),
+      }));
     },
   });
 }
@@ -176,6 +222,10 @@ export function useDeleteProject() {
     onSuccess: (_result, projectId) => {
       if (readStoredProjectId() === projectId) clearStoredProjectId();
       queryClient.removeQueries({ predicate: (query) => query.queryKey[1] === projectId });
+      // 删除**是唯一**重取项目目录的动作：旧版删完之后确实调 `loadStoryProjects()`
+      // （app.js:6343），而创建/认领/保存都只改内存里那份数组（:2725-2726、:2825-2831、:6304）。
+      // 这条分界不是风格问题：在另外三个动作上重取会多打一条 `GET /api/story/projects`，
+      // oracle 会把它报成「新版发出了旧版没有的请求」。
       void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
     },
   });

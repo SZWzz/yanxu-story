@@ -143,7 +143,7 @@ test("normalizeProjectId 只替换本侧的项目 id 字面量", () => {
   ]);
 });
 
-test("collapseStrictModeDuplicates 只折叠相邻且完全相同的 GET", () => {
+test("collapseStrictModeDuplicates 只折叠相邻且完全相同的 GET，并报出折叠数量", () => {
   const trace = [
     { method: "GET", path: "/api/notes?project_id=p" },
     { method: "GET", path: "/api/notes?project_id=p" },
@@ -151,13 +151,46 @@ test("collapseStrictModeDuplicates 只折叠相邻且完全相同的 GET", () =>
     { method: "POST", path: "/api/notes/a.md?project_id=p" },
     { method: "GET", path: "/api/folders?project_id=p" },
   ];
-  expect(collapseStrictModeDuplicates(trace)).toEqual([
+  expect(collapseStrictModeDuplicates(trace).trace).toEqual([
     { method: "GET", path: "/api/notes?project_id=p" },
     // POST 是写：即使相邻相同也不折叠，重复的写请求是真差异
     { method: "POST", path: "/api/notes/a.md?project_id=p" },
     { method: "POST", path: "/api/notes/a.md?project_id=p" },
     { method: "GET", path: "/api/folders?project_id=p" },
   ]);
+  // 计数必须真的报出来：上面 5 条里只有 1 组相邻相同的 GET。
+  // 没有这个数字，「折叠了几次」就无从断言，宽容规则会变成静默吞差异的口子。
+  expect(collapseStrictModeDuplicates(trace).collapsed).toBe(1);
+});
+
+test("collapseStrictModeDuplicates 的计数语义：非相邻不折叠、写请求不折叠、无重复为 0", () => {
+  // 非相邻的重复是真实的重复调用（两次 mount、两次手点），必须保留且不计入折叠。
+  const interleaved = [
+    { method: "GET", path: "/api/notes?project_id=p" },
+    { method: "GET", path: "/api/folders?project_id=p" },
+    { method: "GET", path: "/api/notes?project_id=p" },
+  ];
+  expect(collapseStrictModeDuplicates(interleaved).collapsed).toBe(0);
+  expect(collapseStrictModeDuplicates(interleaved).trace).toEqual(interleaved);
+
+  // 写请求的相邻重复是真差异，一次也不许折叠。
+  expect(
+    collapseStrictModeDuplicates([
+      { method: "POST", path: "/api/notes/a.md?project_id=p" },
+      { method: "POST", path: "/api/notes/a.md?project_id=p" },
+    ]).collapsed,
+  ).toBe(0);
+
+  // 三连相同折叠 2 次（不是 1 次）：数字是「被丢掉的条数」，不是「重复组数」。
+  expect(
+    collapseStrictModeDuplicates([
+      { method: "GET", path: "/api/notes?project_id=p" },
+      { method: "GET", path: "/api/notes?project_id=p" },
+      { method: "GET", path: "/api/notes?project_id=p" },
+    ]).collapsed,
+  ).toBe(2);
+
+  expect(collapseStrictModeDuplicates([]).collapsed).toBe(0);
 });
 
 test("dropUnmigratedLegacyRequests 只删声明的模式，并报出每条命中次数", () => {

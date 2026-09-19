@@ -14,6 +14,12 @@ const NEXT_PORT = 5174;
 // 依赖此变量的实测命令）。新版 project 的地址固定为 NEXT_PORT，不受它影响。
 const externalBaseURL = process.env.STORYIDE_BROWSER_URL;
 
+// 两侧地址从**同一处**导出，供 oracle 对照 spec 手工开第二个 context 时使用。
+// 硬编码在 spec 里会在端口或外部实例变更时悄悄指向别处——那时对照会退化成
+// 「拿同一个应用跟自己比」（两条 trace 相同、diff 为空），而它不会报错，只会**假通过**。
+export const LEGACY_BASE_URL = externalBaseURL || `http://127.0.0.1:${LEGACY_PORT}`;
+export const NEXT_BASE_URL = `http://127.0.0.1:${NEXT_PORT}`;
+
 // 新版 dev server 依赖仓库外字体载荷（frontend/public/fonts/*.woff2，约 30MB，不进 git，
 // 需先跑 fonts:setup）。而 webServer 是 **顶层** 选项，对 --project=legacy 同样生效：
 // 若在这里不判断，一次 legacy-only 运行也会因缺少载荷而整体失败，把冻结的旧版基线
@@ -46,7 +52,7 @@ export default defineConfig({
       testIgnore: ["**/runtime/**", "**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/**"],
       use: {
         ...devices["Desktop Chrome"],
-        baseURL: externalBaseURL || `http://127.0.0.1:${LEGACY_PORT}`,
+        baseURL: LEGACY_BASE_URL,
       },
     },
     {
@@ -60,7 +66,7 @@ export default defineConfig({
       // 测试文件 import 测试文件（"should not import test file"），会导致
       // 整个 next 项目收集失败、0 测试运行。
       testMatch: ["**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/*.test.mjs"],
-      use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${NEXT_PORT}` },
+      use: { ...devices["Desktop Chrome"], baseURL: NEXT_BASE_URL },
     },
   ],
   use: {

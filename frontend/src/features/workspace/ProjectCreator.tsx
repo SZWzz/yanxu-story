@@ -50,6 +50,21 @@ export default function ProjectCreator({
       name: draft.name.trim(),
       description: draft.description.trim(),
     };
+    // 认领模式**不校验 id 的 pattern**：id 由服务端/URL 决定，输入框是 `readonly`，用户改不了。
+    // 旧版 `claimStoryProject`（app.js:2810-2816）同样只看 `claimId && draft.name.trim()`；
+    // 而 HTML 的 `pattern` 对 readonly 输入根本不参与约束校验，所以它在这里从来没生效过。
+    // 若照搬创建模式那套校验，目录名不是 `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` 的隐式项目
+    // （例如中文目录名）会**永远认领不了**，而用户没有任何办法改 id——一个卡死人的缺陷。
+    if (isClaim) {
+      if (!trimmed.name) {
+        setError(t("story.required_project_id_name"));
+        return;
+      }
+      setError("");
+      onSubmit(trimmed);
+      return;
+    }
+
     const result = validateProjectDraft(trimmed);
     if (!result.valid) {
       setError(
