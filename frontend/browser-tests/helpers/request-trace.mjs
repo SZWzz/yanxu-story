@@ -3,10 +3,18 @@
 // 为什么不比 DOM：本项目「风格重做、行为对齐」，视觉差异是预期内的。
 // 请求序列与落库状态才是行为契约的客观载体。
 
-/** 去掉 scheme/host/query，只保留方法 + 路径，使两版（不同端口）可比。 */
+/**
+ * 去掉 scheme/host，只保留路径 + query，使两版（不同端口）可比。
+ *
+ * ⚠️ query **必须保留**：本仓库几乎把所有列表接口的项目作用域放在 query 里
+ * （`/api/story/chapters?project_id=…`、`/api/story/entities?project_id=…`、
+ * `/api/folders?project_id=…`、`/api/notes?project_id=…`）。若剥掉 query，
+ * 「新版取了错误项目的章节」会与正确实现产生完全相同的 trace，
+ * diff 报无差异——这是对「项目隔离」这一首要不变量的自信误判。
+ */
 export function normalizeUrl(rawUrl) {
   const url = new URL(rawUrl);
-  return url.pathname;
+  return url.pathname + url.search;
 }
 
 /**
@@ -18,9 +26,12 @@ export function normalizeUrl(rawUrl) {
 export async function recordRequestTrace(page, action) {
   const trace = [];
   const listener = (request) => {
-    const url = request.url();
-    if (!url.includes("/api/")) return;
-    trace.push({ method: request.method(), path: normalizeUrl(url) });
+    // 只解析一次，并用 pathname 前缀判断是否 /api 请求。
+    // 用 `url.includes("/api/")` 会误收 `?redirect=/api/notes` 这类 query 命中，
+    // 又会漏掉不带尾斜杠的裸 `/api`。
+    const url = new URL(request.url());
+    if (!url.pathname.startsWith("/api/")) return;
+    trace.push({ method: request.method(), path: url.pathname + url.search });
   };
   page.on("request", listener);
   try {
@@ -39,12 +50,14 @@ export async function recordRequestTrace(page, action) {
  *
  * - **顺序**：`GET a` 后 `GET b` 与反过来，diff 为空。
  * - **次数**：`GET /api/notes` 调 1 次与调 3 次，diff 为空。
- * - **query / body**：`normalizeUrl` 刻意剥掉 query，且从未记录 body，
- *   所以 `?folder=x` 与 `?folder=y`、不同请求体，diff 都为空。
+ *   （新版跑在 Vite dev server + React StrictMode 下，effect 会被刻意双调用，
+ *   mount 时重复 fetch 是**预期内**的分歧，本函数会把这种差异误判为一致。）
+ * - **body**：从未记录 body，所以请求体不同，diff 也为空。
  * - **响应**：只看请求。请求发对了但结果不同，这里看不出来。
  *
- * 需要顺序或次数敏感时，应另建一个有序比对函数（例如 `diffTracesOrdered`），
- * 而不是直接改这个——它的语义已被后续任务的调用方依赖。
+ * **推荐**：oracle 对照 spec 用 `diffTracesOrdered`——它序列比对，顺序与次数敏感。
+ * 本函数只保留给「整体缺失」这种集合级判断，不要直接改它的语义，
+ * 后续任务的调用方已依赖它。
  *
  * @param {Array<{method: string, path: string}>} legacy
  * @param {Array<{method: string, path: string}>} next
@@ -57,4 +70,34 @@ export function diffTraces(legacy, next) {
     onlyInLegacy: legacy.filter((entry) => !nextKeys.has(key(entry))),
     onlyInNext: next.filter((entry) => !legacyKeys.has(key(entry))),
   };
+}
+
+/**
+ * **有序**比对两条请求序列：逐位比较，顺序与次数都敏感。
+ *
+ * 与 `diffTraces` 的区别：
+ * - 重复：旧版调 1 次、新版调 2 次 → 多出的那一次记入 `onlyInNext`（集合版为空 diff）。
+ * - 顺序：`GET a, GET b` 对 `GET b, GET a` → 两个位置都错位，两侧均上报（集合版为空 diff）。
+ *
+ * 新版在 React StrictMode 下 mount 会双调用 effect，因此**首次**跑出重复请求属预期；
+ * oracle spec 应对已知的 StrictMode 双调用做显式归一，而不是退回集合版掩盖它。
+ *
+ * @param {Array<{method: string, path: string}>} legacy
+ * @param {Array<{method: string, path: string}>} next
+ */
+export function diffTracesOrdered(legacy, next) {
+  const key = (entry) => `${entry.method} ${entry.path}`;
+  const onlyInLegacy = [];
+  const onlyInNext = [];
+  const length = Math.max(legacy.length, next.length);
+  for (let index = 0; index < length; index += 1) {
+    const legacyEntry = legacy[index];
+    const nextEntry = next[index];
+    const legacyKey = legacyEntry === undefined ? undefined : key(legacyEntry);
+    const nextKey = nextEntry === undefined ? undefined : key(nextEntry);
+    if (legacyKey === nextKey) continue;
+    if (legacyEntry !== undefined) onlyInLegacy.push(legacyEntry);
+    if (nextEntry !== undefined) onlyInNext.push(nextEntry);
+  }
+  return { onlyInLegacy, onlyInNext };
 }
