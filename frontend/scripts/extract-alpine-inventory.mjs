@@ -72,6 +72,26 @@ const ALL_PATTERNS = [
     .sort((a, b) => a.directive.localeCompare(b.directive)),
 ];
 
+// 片段必须包含它自己记录的那条指令。直接截前 160 字，长行上会把指令截到窗外，
+// 于是「指令」列在片段里查无此字——那等于把一行行为的证据截掉一半（最坏的一例是
+// 一行标 `@click`、片段却停在 `:disabled="storyDeleteBu…`）。
+// 规则：首次命中已落在旧的 160 字前缀内时保持旧口径（避免整表无谓抖动）；
+// 否则以命中位置为中心向两侧各开 60 字，被裁掉的一端补省略号。确定性：只看命中位置。
+const EXCERPT_WIDTH = 160;
+const EXCERPT_CONTEXT = 60;
+const excerptAround = (text, match) => {
+  const body = text.trim();
+  const indent = text.length - text.trimStart().length; // 缩进长度，用于把命中位置换算到 body 坐标
+  const index = Math.max(0, match.index - indent);
+  if (index + match[0].length <= EXCERPT_WIDTH) {
+    return body.slice(0, EXCERPT_WIDTH).replaceAll("|", "\\|");
+  }
+  const from = Math.max(0, index - EXCERPT_CONTEXT);
+  const to = Math.min(body.length, index + match[0].length + EXCERPT_CONTEXT);
+  const window = `${from > 0 ? "…" : ""}${body.slice(from, to)}${to < body.length ? "…" : ""}`;
+  return window.replaceAll("|", "\\|");
+};
+
 const rows = [];
 let seq = 0;
 for (const { directive, kind, label } of ALL_PATTERNS) {
@@ -87,8 +107,8 @@ for (const { directive, kind, label } of ALL_PATTERNS) {
   );
   lines.forEach((text, index) => {
     if (inStyle(index + 1)) return;
-    const hits = [...text.matchAll(regex)].length;
-    if (hits === 0) return;
+    const matches = [...text.matchAll(regex)];
+    if (matches.length === 0) return;
     seq += 1;
     rows.push({
       id: `BI-${String(seq).padStart(4, "0")}`,
@@ -96,14 +116,17 @@ for (const { directive, kind, label } of ALL_PATTERNS) {
       label,
       directive,
       line: index + 1,
-      occurrences: hits,
-      excerpt: text.trim().slice(0, 160).replaceAll("|", "\\|"),
+      occurrences: matches.length,
+      excerpt: excerptAround(text, matches[0]),
     });
   });
 }
 
-// `:` 属性绑定只做汇总，不逐条展开：它们多是从同一状态派生的展示投影，
-// 源头状态已在事件与 x-* 里被记录。汇总仍给出，使缺口可见而非静默。
+// `:` 属性绑定只做汇总，不逐条展开。表内多数（`:class`、`:style`、`:title`、`:aria-*` 等）
+// 是从同一状态派生的展示投影，源头状态已在事件与 x-* 里被记录；
+// 但 `:disabled` 与 `:readonly` 例外——它们**门控交互**（决定某个操作此刻能否触发），
+// 不是展示投影。整张汇总表对它们同样完整，只是不能用「展示投影」一句话概括全部绑定。
+// 汇总仍给出，使缺口可见而非静默。
 const bindingCounts = {};
 lines.forEach((text, index) => {
   if (inStyle(index + 1)) return;
@@ -131,11 +154,13 @@ const header = [
   "",
   "本期提取来源：**仅** `frontend/index.html` 的 Alpine 指令。",
   "",
-  "以下来源**尚未提取**，由 Task 7 补进 `behavior-contracts.md`。",
-  "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整：",
+  "下列两个来源不在本文件的提取范围（本文件只收 `index.html` 的 Alpine 指令），",
+  "已由 Task 7 翻译成语义契约、补进 `behavior-contracts.md`，并按 `BI-` ID 回指本文件：",
   "",
-  "- `tests/test_story_ui.py` 的 301 条断言",
-  "- `frontend/app.js` 中被模板引用的 349 个方法",
+  "- `tests/test_story_ui.py` 的 301 条断言 —— 已收入 `behavior-contracts.md`",
+  "- `frontend/app.js` 中被模板引用的 306 个方法 —— 已收入 `behavior-contracts.md`（§6）",
+  "",
+  "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整。",
   "",
   "每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）",
   "",
@@ -156,8 +181,11 @@ const header = [
   "",
   "## `:` 属性绑定汇总（不逐条展开）",
   "",
-  "属性绑定多是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录，",
-  "因此只做汇总、不逐条成行。此处列出是为了让缺口可见——本表为空才说明真的没有绑定。",
+  "属性绑定只做汇总、不逐条成行。表内多数（`:class`、`:style`、`:title`、`:aria-*` 等）",
+  "是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录。",
+  "但 `:disabled` 与 `:readonly` **不是**展示投影——它们门控交互，决定某个操作此刻能否触发；",
+  "汇总对它们同样完整（种类与计数俱在），只是不能用「展示投影」一个理由概括整张表。",
+  "此处列出是为了让缺口可见——本表为空才说明真的没有绑定。",
   "",
   "| 绑定 | 出现次数 |",
   "| --- | --- |",
