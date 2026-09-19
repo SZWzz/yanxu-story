@@ -19,4 +19,3 @@ test.describe("新版应用骨架", () => {
     expect(errors).toEqual([]);
   });
 });
-

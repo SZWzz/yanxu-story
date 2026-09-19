@@ -11,6 +11,10 @@
  * `/api/folders?project_id=…`、`/api/notes?project_id=…`）。若剥掉 query，
  * 「新版取了错误项目的章节」会与正确实现产生完全相同的 trace，
  * diff 报无差异——这是对「项目隔离」这一首要不变量的自信误判。
+ *
+ * ⚠️ query 是**按原始字符串**参与比对的，不做任何归一：参数顺序不同、
+ * 百分号编码不同（`%20` 与 `+`）、多一个冗余空参数、带 cache-buster，
+ * 都会产生假 diff。调用方必须保证两侧 query 构造一致。
  */
 export function normalizeUrl(rawUrl) {
   const url = new URL(rawUrl);
@@ -19,8 +23,18 @@ export function normalizeUrl(rawUrl) {
 
 /**
  * 执行 action 并记录期间所有 /api 请求。
+ *
+ * ⚠️ **契约：`action` 必须在返回前等网络落定。** 本函数在 `action()` resolve 的
+ * 那一刻就摘掉监听器，因此 action 返回**之后** app 才发出的请求——debounce 触发的
+ * 请求、由某个响应触发的 effect——会被静默漏掉。两侧都漏掉时 diff 为空，于是
+ * 「两边都没真正验证到」被报成「行为一致」：这是本工具最危险的假阴性。
+ *
+ * 因此 `action` 结尾必须等网络静默或逐个等被测请求，例如：
+ * - `await page.waitForLoadState("networkidle")`；或
+ * - 对被测的每个请求显式 `await page.waitForResponse(...)`。
+ *
  * @param {import("@playwright/test").Page} page
- * @param {() => Promise<void>} action
+ * @param {() => Promise<void>} action 返回前必须等网络落定（见上）
  * @returns {Promise<Array<{method: string, path: string}>>}
  */
 export async function recordRequestTrace(page, action) {
@@ -28,7 +42,7 @@ export async function recordRequestTrace(page, action) {
   const listener = (request) => {
     // 只解析一次，并用 pathname 前缀判断是否 /api 请求。
     // 用 `url.includes("/api/")` 会误收 `?redirect=/api/notes` 这类 query 命中，
-    // 又会漏掉不带尾斜杠的裸 `/api`。
+    // 改用 pathname 前缀后即不再误收（裸 `/api` 仍被排除，但后端没有该路由）。
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
     trace.push({ method: request.method(), path: url.pathname + url.search });
@@ -56,8 +70,9 @@ export async function recordRequestTrace(page, action) {
  * - **响应**：只看请求。请求发对了但结果不同，这里看不出来。
  *
  * **推荐**：oracle 对照 spec 用 `diffTracesOrdered`——它序列比对，顺序与次数敏感。
- * 本函数只保留给「整体缺失」这种集合级判断，不要直接改它的语义，
- * 后续任务的调用方已依赖它。
+ * 本函数只保留给「整体缺失」这种集合级判断，且不要直接改它的语义、
+ * 把两类比对混在一起。保留两个函数只是取舍（集合版更易读）：若日后确认
+ * 没有集合级调用方，二者完全可以合并，不必以「怕破坏调用方」为由保留。
  *
  * @param {Array<{method: string, path: string}>} legacy
  * @param {Array<{method: string, path: string}>} next

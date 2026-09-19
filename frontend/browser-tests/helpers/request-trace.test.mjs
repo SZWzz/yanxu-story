@@ -93,7 +93,11 @@ test("recordRequestTrace 真的抓得到请求（404 也会发 request 事件）
     await page.goto("/app.html");
     await page.evaluate(() => fetch("/api/__trace_probe__").catch(() => {}));
   });
-  expect(trace).toEqual([{ method: "GET", path: "/api/__trace_probe__" }]);
+  // 断言「抓到了 probe」而非全等于整条 trace：后者会在 app 于 mount 后多发
+  // 请求时失败，把「oracle 坏了」误报成回归。
+  expect(trace).toContainEqual({ method: "GET", path: "/api/__trace_probe__" });
+  // 负向断言仍锁死过滤器：任何非 /api/ 路径被收进来都应失败。
+  expect(trace.some((entry) => !entry.path.startsWith("/api/"))).toBe(false);
 });
 
 test("recordRequestTrace 只收 pathname 以 /api/ 开头的请求", async ({ page }) => {
@@ -107,7 +111,11 @@ test("recordRequestTrace 只收 pathname 以 /api/ 开头的请求", async ({ pa
       ]),
     );
   });
-  expect(trace).toEqual([
-    { method: "GET", path: "/api/__trace_probe_offset__?project_id=x" },
-  ]);
+  expect(trace).toContainEqual({
+    method: "GET",
+    path: "/api/__trace_probe_offset__?project_id=x",
+  });
+  // 负向断言：旧实现 `url.includes("/api/")` 会把带 `?redirect=/api/notes` 的
+  // `/not-api` 一并收进来——这里显式锁死「不误收」。
+  expect(trace.some((entry) => entry.path.startsWith("/not-api"))).toBe(false);
 });
