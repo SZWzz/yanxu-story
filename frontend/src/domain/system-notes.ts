@@ -1,7 +1,12 @@
 import type { NoteSummary } from "./folder-tree";
 
-/** 搬运自 `app.js:8646-8648`（`storySystemDocumentNames`）。 */
-export const SYSTEM_NOTE_PATHS = new Set(["人物.md", "世界.md", "关系.md", "故事线.md"]);
+/**
+ * 搬运自 `app.js:8646-8648`（`storySystemDocumentNames`）。
+ *
+ * 旧版每次调用都返回一个**新建**的 Set，这里是模块级共享常量：类型收成 `ReadonlySet`
+ * 才能保住同样的隔离性——导出可变 Set 会让任意一处的增删静默影响全仓的判定。
+ */
+export const SYSTEM_NOTE_PATHS: ReadonlySet<string> = new Set(["人物.md", "世界.md", "关系.md", "故事线.md"]);
 
 /**
  * 搬运自 `app.js:8650-8653`。

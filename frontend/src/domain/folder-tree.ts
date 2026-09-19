@@ -20,7 +20,7 @@ export type FolderNode = {
 
 export type FolderTree = Record<string, FolderNode>;
 
-/** 根目录笔记的哨兵键：path 为空串（旧版 `app.js:8210`）。 */
+/** 根目录笔记的哨兵键：path 为空串（旧版 `app.js:8223-8229` 的 `tree['__root__']` 赋值）。 */
 export const ROOT_KEY = "__root__";
 
 type BuildOptions = { sortMode: SortMode; hideUnderscoreFolders: boolean };
