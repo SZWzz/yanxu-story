@@ -1069,7 +1069,7 @@ export function cn(...inputs: ClassValue[]) {
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `npm --prefix frontend run test:unit:app`
-Expected: 4 passed（TokenProbe 1 + StatusPill 3）
+Expected: **7 passed**（globals 3 + TokenProbe 1 + StatusPill 3）
 
 - [ ] **Step 5: 确认没有残留付费图标引用**
 
