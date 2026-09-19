@@ -52,7 +52,8 @@
 | `frontend/scripts/extract-alpine-inventory.mjs` | 从 `index.html` 提取 Alpine 指令清单 |
 | `frontend/scripts/extract-ui-test-inventory.mjs` | 从 `tests/test_story_ui.py` 断言提取行为清单 |
 | `frontend/scripts/check-discipline.mjs` | 三条硬纪律的静态检查 |
-| `docs/implementation/behavior-inventory.md` | **行为清单**（主要交付物） |
+| `docs/implementation/behavior-inventory.md` | **行为清单**（主要交付物，由脚本生成） |
+| `docs/implementation/beautiful-ui-adaptations.md` | beautiful-ui 原语适配台账与图标对照（人工维护） |
 
 ---
 
@@ -1077,7 +1078,9 @@ Expected: 输出 `干净`
 
 - [ ] **Step 6: 记录原语适配台账**
 
-在 `docs/implementation/behavior-inventory.md` 末尾新增一节 `## beautiful-ui 原语适配台账`，逐条记录每次复制的适配动作：
+创建 `docs/implementation/beautiful-ui-adaptations.md`，逐条记录每次复制的适配动作：
+
+**不要写在 `behavior-inventory.md` 里**——那个文件由 Task 6 的脚本整体覆盖生成，写进去会被抹掉。行为清单是机器生成的，适配台账是人维护的，两者生命周期不同。
 
 ```markdown
 | 原语 | 来源 | 移除 use client | cn 路径改写 | 图标替换 |
@@ -1090,7 +1093,7 @@ Expected: 输出 `干净`
 - [ ] **Step 7: 提交**
 
 ```bash
-git add frontend/src/components frontend/src/utils frontend/package.json frontend/package-lock.json docs/implementation/behavior-inventory.md
+git add frontend/src/components frontend/src/utils frontend/package.json frontend/package-lock.json docs/implementation/beautiful-ui-adaptations.md
 git commit -m "feat(app): 引入 StatusPill 原语并确立原语适配流程"
 ```
 
