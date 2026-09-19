@@ -106,10 +106,12 @@ export function useSwitchProject() {
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== "projects" && query.queryKey[1] !== projectId,
       });
-      // 项目目录也要重取：冻结基线在每次切换项目时都会重新拉一次
-      // `GET /api/story/projects`（oracle 抓到的实测），而 `/api/story/projects*`
-      // 属本切片范围内（附录 C），少发它会被 oracle 报成行为缺失。
-      void queryClient.invalidateQueries({ queryKey: projectKeys.list() });
+      // **刻意不**在这里重取项目目录（`['projects']`）。
+      // 实测（抓 fetch 调用栈）：切换项目时旧版打出的 `GET /api/story/projects` 全部来自
+      // `frontend/react/` 迁移层，Alpine 侧只在初始化与删除项目时调 `loadStoryProjects`
+      // （app.js:1017 / :6343）。迁移层已按附录 C 第 4 条排除出对照基准，因此在这里重取
+      // 项目目录反而变成「新版多发请求」。跨项目的 `['projects']` 由创建/认领/删除三个
+      // 动作各自 invalidate。
     },
     [queryClient],
   );

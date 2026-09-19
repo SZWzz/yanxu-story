@@ -144,6 +144,14 @@ export function diffTracesOrdered(legacy, next) {
  * 本函数用事件驱动而不是「等一个固定时长」：只有 `requestfinished` / `requestfailed`
  * 把在飞集合清空之后才继续，机器快慢不影响结论。
  *
+ * 两条使用约束：
+ * - **每一次操作之后都要调用**。少调一次，那次操作触发的尾部请求就会被记进下一步，
+ *   于是「同一动作」的两次录制长度不同、逐位比对失去意义；若被截断的是**新版**一侧，
+ *   形态还会从「失败」退化成「一致」——最危险的那种假阴性。
+ * - **超时必须有限**（`timeoutMs` 默认 15 秒）。这里刻意不提供「无限等」：网络不静默时
+ *   应当**失败**并报出还有多少请求在飞，而不是把用例挂死。`idleMs` 只决定判定静默的窗口
+ *   长度，不改变超时的存在性。
+ *
  * @param {import("@playwright/test").Page} page
  * @param {{ idleMs?: number, timeoutMs?: number }} [options]
  */
