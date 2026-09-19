@@ -85,3 +85,19 @@ test("桌面端折叠后侧栏真正收干净（不留空白柱，且把手已�
     .toBe(0);
   await expect(page.locator("[data-testid='sidebar-resizer']")).toBeHidden();
 });
+
+test("在桌面折叠过的设备跨到移动端，抽屉不能是空的", async ({ page }) => {
+  // 折叠态是断点无关的 store 状态（从 localStorage 恢复），而移动端打开路径刻意不清它。
+  // 若折叠态把面板内容卸载掉，这里就会打开一个空抽屉——而该视口没有任何控件能恢复。
+  await page.addInitScript(() => localStorage.setItem("sidebarPanelCollapsed", "true"));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/app.html");
+  await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  await page.locator(".mobile-bottom-tab").first().click();
+  const sidebar = page.locator("[data-testid='workspace-sidebar']");
+  const box = await sidebar.boundingBox();
+  expect(box).not.toBeNull();
+  expect(box.width).toBeGreaterThan(0);
+  // 抽屉里必须有真内容，而不是一个空的装饰壳
+  await expect(page.locator("#sidebar-file-panel")).toBeVisible();
+});
