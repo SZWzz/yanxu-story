@@ -65,8 +65,10 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 >
 > **2026-09-19 复测（Fix pass 4）**：生成物的「片段」列改为围绕命中指令开窗后（此前是 160 字前缀，
 > 会把长行上的方法名截掉），按同一判据（方法名能否在 `behavior-inventory.md` 里检索到）实测：
-> **287 个可检索到、19 个查不到**（改动前为 249/57）。这 19 个全部只出现在 `:prop` 属性绑定里，
-> 而绑定按设计只做汇总、不逐条成行，属**范围**而非漏提取。276/30 作为历史口径保留不动；
+> **287 个可检索到、19 个查不到**（改动前为 249/57）。这 19 个分两类：**7 个只出现在 `:prop`
+> 属性绑定里**，而绑定按设计只做汇总、不逐条成行，属**范围**而非漏提取；**另 12 个落在已逐条
+> 收录的 `@click` / `@scroll` / `x-text` 值里**，只是名字落在该行「片段」列的窗口之外——按同行的
+> 「行号」列即可定位到对应 `BI-` 行，**没有行为丢失**。276/30 作为历史口径保留不动；
 > 见 §7 的同名复测条目。
 
 ---
@@ -360,10 +362,21 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
   该 276/30 划分按写作时只收录 11 类指令的生成物口径统计，作为历史口径保留；`0f34664` 扩展提取范围后，
   这 30 条仍是本文件新增的契约条目（见 §1 来源 B 与 §2 缺口的补注）。
 - **2026-09-19 复测（Fix pass 4）**：生成物的片段改为围绕命中指令开窗后，方法名不再被 160 字前缀截掉，
-  可检索到的引用方法由 249 增至 **287**，生成物查不到的降到 **19**（改写前为 57）。这 19 个
-  （`agentWorkspaceState`、`generateQRCode`、`shareSlugOk`、`storyRelationshipAllowedKinds`、
-  `settingsBackendValue` 等）全部只出现在 `:prop` 属性绑定里，而绑定按设计只做汇总、不逐条成行——
-  属于**范围**而非漏提取。判据：方法名（`grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u`，
+  可检索到的引用方法由 249 增至 **287**，生成物查不到的降到 **19**（改写前为 57）。这 19 个分两类：
+
+  - **7 个只在 `:prop` 属性绑定里**——`agentInteractionRole`、`agentWorkspaceState`、
+    `generateQRCode`、`shareSlugOk`、`storyRelationshipAllowedKinds`、
+    `storyModelApiKeyPlaceholder`、`storyAgenticRagApiKeyPlaceholder`。绑定按设计只做汇总、
+    不逐条成行，属**范围**而非漏提取。
+  - **另 12 个并非漏提取，只是不在片段窗口内**——它们出现在生成物**已逐条收录**的指令值里：
+    `restoreStoryCommit` / `createStoryDelivery` / `loadStoryKnowledgeGraph`（`@click`）、
+    `agentUpdateMessageScrollPosition`（`@scroll`）、`storyCommitDiffSummary` /
+    `storyJobStatusLabel` / `agentProposalStatusLabel` / `storyRagModeLabel` /
+    `storyRagScopeLabel` / `settingsBackendValue` / `settingsBackendBoolean` /
+    `settingsPluginSummary`（`x-text`）。这些方法名被 160 字片段窗口截掉，但其所在行为
+    **有 `BI-` 行、有精确行号**，按「行号」列可定位。不要据此认为它们缺失。
+
+  判据：方法名（`grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u`，
   共 306 个）是否能在 `behavior-inventory.md` 中检索到。
 - 本文件的条目只增不减。若生成物重跑后 `BI-` ID 发生位移，说明 `index.html` 或提取器的 `PATTERNS`
   被改动过，应当先确认那次改动是有意为之，再决定是否修正本文件的引用。
