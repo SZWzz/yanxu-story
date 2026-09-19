@@ -33,9 +33,15 @@ jobs:
       - run: npm ci --prefix frontend
       - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend test
+      # 新版门禁中不依赖字体载荷的一半：typecheck:app / test:unit:app / test:scripts /
+      # check:discipline。完整 gate:app 还含 build:app，而它需要仓库外的字体载荷
+      # （约 30MB，不进 git），干净检出上无法运行，故 CI 只跑这个子集。
+      - run: npm --prefix frontend run gate:app:fonts-free
       - run: npm --prefix frontend run build
       - run: npx --prefix frontend playwright install --with-deps chromium
-      - run: npm --prefix frontend run test:browser
+      # 仅跑旧版 project：next project 的 Vite dev server 同样需要字体载荷，
+      # 干净检出上没有；缺失时 next-shell.spec.mjs 会点名 fonts:setup 失败。
+      - run: npm --prefix frontend run test:browser -- --project=legacy
 
   compose:
     runs-on: ubuntu-latest

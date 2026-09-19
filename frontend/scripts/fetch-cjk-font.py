@@ -147,7 +147,13 @@ def main() -> None:
         )
 
     extracted = ensure_source()
+
+    # 生成前清空 OUT_DIR：改动 SLICE_SIZE / RANGES 后，上一轮的切片会作为**孤儿分片**
+    # 留在目录里。它们仍会被复制进 dist-app/，也会虚增下面的体积统计，把一次真实回归
+    # 报成误报失败。载荷目录由本脚本独占（vendor_assets.py 只写 vendor/），整目录重建安全。
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for stale in OUT_DIR.glob("*.woff2"):
+        stale.unlink()
 
     parts: list[str] = [
         "/* 由 scripts/fetch-cjk-font.py 生成，请勿手改。",
@@ -190,15 +196,40 @@ def main() -> None:
         for low, high in slices():
             parts.append(build_face(weight, source, low, high))
 
-    CSS_PATH.write_text("\n".join(parts) + "\n", encoding="utf-8")
-
+    # 体积与切片数全部**先**校验，最后才写 fonts.css：契约一旦写出，vite.app.config.mjs
+    # 的守卫就会按它去核对载荷；失败退出前留下契约，等于留下一个自相矛盾的半成品状态。
     files = sorted(OUT_DIR.glob("*.woff2"))
-    total = sum(f.stat().st_size for f in files)
+    expected_slices = len(slices()) * len(WEIGHTS)
+    if len(files) != expected_slices:
+        sys.exit(
+            f"分片数不符：期望 {len(slices())} × {len(WEIGHTS)} = {expected_slices}，"
+            f"实际 {len(files)}。slices() 或 WEIGHTS 的覆盖已漂移。"
+        )
+
+    per_weight: dict[str, int] = {weight: 0 for weight in WEIGHTS}
+    for path in files:
+        # 文件名形如 cjk-<字重>-<区间起点>.woff2。
+        per_weight[path.name.split("-")[1]] += path.stat().st_size
+    total = sum(per_weight.values())
+
     print(f"生成 {len(files)} 个分片，合计 {total / 1024 / 1024:.2f} MB")
     print(f"单字重平均 {total / len(WEIGHTS) / 1024 / 1024:.2f} MB")
+
     # 这是仓库外载荷的总体积，不是运行时下载量——unicode-range 保证只取用到的分片。
     if total > 36 * 1024 * 1024:
         sys.exit("分包总量超出 36 MB，请削减字重档位或扩大 SLICE_SIZE。")
+
+    # 同一阈值按字重再述一遍（3 × 12 MB = 36 MB，闸值不变）：总量检查漏得掉单字重回归，
+    # 而余量已不足 10%，早一步报警更划算。
+    for weight, size in per_weight.items():
+        if size > 12 * 1024 * 1024:
+            sys.exit(
+                f"字重 {weight} 的分包体积 {size / 1024 / 1024:.2f} MB 超出单字重 12 MB 上限。"
+            )
+
+    CSS_PATH.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    print(f"体积校验通过，已写入契约 {CSS_PATH}")
+    print("冷启动预算（外壳 + 典型章节）仍未自动化，见设计 §12.4。")
 
 
 if __name__ == "__main__":

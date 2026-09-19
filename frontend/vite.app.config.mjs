@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -50,6 +50,33 @@ function assertFontsPresent(fail) {
       `思源黑体分包产物已损坏：frontend/public/fonts/ 中有 ${empty.length} / ${expected.length} 个分片为 0 字节，` +
         `例如 ${empty[0]}。\n${setupHint}`,
     );
+    return;
+  }
+
+  // 非空还不够：**被截断但非空**的分片同样会让浏览器当作不可用而静默回落到系统字体，
+  // 而只查体积会放行它。woff2 的头 12 字节足够判定：signature("wOF2") + flavor + **总长度**。
+  // 只查 4 字节签名不够——「保留文件头、尾部被截断」的分片签名仍然合法，实测 200 字节的
+  // 前缀照样通过；声明长度与实际文件大小对不上才是截断的直接证据，两者一并校验。
+  // 只读文件头，不把整份载荷读进内存。
+  const badHeader = expected.filter((name) => {
+    const path = join(dir, name);
+    const fd = openSync(path, "r");
+    try {
+      const header = Buffer.alloc(12);
+      if (readSync(fd, header, 0, 12, 0) < 12) return true;
+      return (
+        header.toString("latin1", 0, 4) !== "wOF2" || header.readUInt32BE(8) !== statSync(path).size
+      );
+    } finally {
+      closeSync(fd);
+    }
+  });
+  if (badHeader.length > 0) {
+    fail(
+      `思源黑体分包产物已损坏：frontend/public/fonts/ 中有 ${badHeader.length} / ${expected.length} 个分片` +
+        `不是有效的 woff2（wOF2 签名或声明长度与实际大小不符，通常意味着文件被截断），` +
+        `例如 ${badHeader[0]}。\n${setupHint}`,
+    );
   }
 }
 
@@ -66,6 +93,34 @@ const redirectRootToApp = {
         res.end();
         return;
       }
+      next();
+    });
+  },
+};
+
+// Vite 的默认 appType: "spa" 会把任何**无扩展名**路径重写成 /index.html；而本项目的 root
+// 是 frontend/，那个 index.html 正是**冻结的旧版宿主**。于是 next 端口上的一个深链接
+// （/some/deep/chapter-path）会加载旧版应用：对 oracle 来说就是 legacy-vs-legacy，
+// 两条 trace 相同、diff 为空——正是设计 §9.2 点名的「空对空假通过」。
+//
+// 所以这里把「导航请求」改写到新版宿主 app.html，且保留原 URL（不重定向）：
+// 深链接是工作区的进入方式，路径本身要留给应用读取。
+// 只改导航请求——模块/资源请求（/@vite/client、/src/main.tsx）的 Accept 不含 text/html，
+// 若被一并改写，浏览器会拿 HTML 当脚本解析，整页崩掉。
+const appHtmlDeepLink = {
+  name: "storyide-deep-link-to-app-html",
+  configureServer(server) {
+    server.middlewares.use((req, _res, next) => {
+      const pathname = (req.url ?? "").split("?")[0];
+      const acceptsHtml = (req.headers.accept ?? "").includes("text/html");
+      // /api 走代理、/assets 与任何带扩展名的路径都是真实资源，一律不放行到本改写。
+      const isBackendOrAsset = /^\/(api|assets)(\/|$)/.test(pathname);
+      const hasExtension = /\.[^/]+$/.test(pathname);
+      if (!acceptsHtml || isBackendOrAsset || hasExtension) {
+        next();
+        return;
+      }
+      req.url = "/app.html";
       next();
     });
   },
@@ -92,6 +147,11 @@ const keepManifestAsBackendRoute = {
   name: "storyide-keep-manifest-as-backend-route",
   enforce: "post",
   generateBundle(_options, bundle) {
+    // 现有验证全是**负向**断言（grep 到 0 处哈希副本、href 不是哈希路径），而一个静默
+    // no-op 同样满足它们。这里显式记账，插件整个空转时用 this.warn 让它可见：
+    // 入口改名、assetsDir 改动或标记漂移都会走到这个分支，而不会静默回归。
+    let sawAppHtml = false;
+    let changedAnything = false;
     for (const [fileName, output] of Object.entries(bundle)) {
       if (output.type !== "asset") {
         continue;
@@ -99,15 +159,30 @@ const keepManifestAsBackendRoute = {
       // Vite 为 manifest.json 产出的副本，删掉，避免被误当作可直接使用的 manifest。
       if (/^assets\/manifest-[\w-]+\.json$/.test(fileName)) {
         delete bundle[fileName];
+        changedAnything = true;
         continue;
       }
       if (fileName === "app.html") {
+        sawAppHtml = true;
         // 只改 rel="manifest" 那个 link，且不改动标签内其它属性。
-        output.source = String(output.source).replace(
+        const source = String(output.source);
+        const rewritten = source.replace(
           /<link\b[^>]*\brel="manifest"[^>]*>/g,
           (tag) => tag.replace(/\bhref="[^"]*"/, 'href="/manifest.json"'),
         );
+        if (rewritten !== source) {
+          changedAnything = true;
+        }
+        output.source = rewritten;
       }
+    }
+    if (!sawAppHtml) {
+      this.warn("产物中没有 app.html：manifest 归属守卫未生效（入口是否被改名？）。");
+    } else if (!changedAnything) {
+      this.warn(
+        "manifest 归属守卫未改写任何内容：Vite 已不再复制 manifest.json，或匹配规则已漂移——" +
+          "两种情况下这个插件都已成为 no-op，需要重新确认 /manifest.json 的归属。",
+      );
     }
   },
 };
@@ -130,7 +205,14 @@ const requireCjkFonts = {
 // 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss(), redirectRootToApp, keepManifestAsBackendRoute, requireCjkFonts],
+  plugins: [
+    react(),
+    tailwindcss(),
+    redirectRootToApp,
+    appHtmlDeepLink,
+    keepManifestAsBackendRoute,
+    requireCjkFonts,
+  ],
   resolve: {
     alias: { "@app": resolve(root, "src") },
   },

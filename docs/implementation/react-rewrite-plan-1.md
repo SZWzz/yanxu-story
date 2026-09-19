@@ -255,3 +255,134 @@ Alpine 指令的**机械提取结果**与从 `test_story_ui.py` 断言 / `app.js
 - 未进版本库的构建产物（`frontend/agent-react.js`、`frontend/dist/`、`frontend/dist-app/`、
   `frontend/public/fonts/`、`.playwright-data/`）在跑门禁时会被重新生成，这是预期行为，
   不构成对冻结基线的修改。
+
+---
+
+## 9. 最终全分支评审后的修复（2026-09-19）
+
+计划 1 收口后的全分支评审确认了五个问题，共同点是「**本地全绿，干净检出或别的机器上不成立**」。
+本节记录处置与实测证据。冻结三路径（`frontend/app.js`、`frontend/index.html`、
+`frontend/react/`）仍然零改动。
+
+### 9.1 字体载荷不再拖垮旧版基线，CI 覆盖范围显式声明（阻断项）
+
+`playwright.config.mjs` 的 `webServer` 是 **顶层** 选项（存在于 `TestConfig`/`FullConfig`，
+不在 `FullProject` 上），因此分支上新增的第二个入口——新版 Vite dev server——对
+`--project=legacy` 同样生效。该 dev server 在干净检出上起不来（载荷不进 git、`fonts:setup`
+需要 `../.venv` 的 python + fonttools + 约 95 MB 下载），于是整个浏览器步骤失败，
+**连冻结的 74 用例旧版基线一起带走**。
+
+处置：
+
+- Vite dev server 入口改为**仅在载荷存在时加入**（`src/design/fonts.css` 存在且
+  `public/fonts/` 下至少有一个 `.woff2`）；缺失时该入口不出现，`--project=legacy` 与字体无关。
+- 载荷缺失时，`next` 由 `next-shell.spec.mjs` 的前置断言失败，文案点名
+  `npm --prefix frontend run fonts:setup`（实测约 5 秒失败，不再空等 webServer 的 120 秒）。
+- `gate:app` 拆为两段：
+  `gate:app:fonts-free` = `typecheck:app` + `test:unit:app` + `test:scripts` + `check:discipline`；
+  `gate:app` = 它 + `build:app`。
+
+**CI 的字体路径不在本次范围内（显式记录，不再默认它已被覆盖）：**
+`.github/workflows/quality.yml` 现在跑 `gate:app:fonts-free`，浏览器步骤限定
+`--project=legacy`。**新版 `next` project 的浏览器门禁在 CI 中未被覆盖**——干净检出上没有
+字体载荷，而把它接进 CI 需要单独决策（缓存构建产物、上传 artifact，或放宽字体策略）。
+在此之前必须这样读那些绿色数字：`gate:app` 与 `--project=next` 的结果**只在装有载荷的
+机器上成立**。
+
+### 9.2 深链接不再落到冻结的旧版宿主（Fix 2）
+
+Vite 默认 `appType: "spa"` 会把任何无扩展名路径重写成 `/index.html`，而项目根是
+`frontend/`，那个 `index.html` 正是旧版宿主。评审复现：`curl -H 'Accept: text/html'
+http://127.0.0.1:5174/some/deep/chapter-path` 返回旧版页面。
+
+处置：新增 `storyide-deep-link-to-app-html` 中间件，把「接受 `text/html` 且无扩展名且不以
+`/api`、`/assets` 开头」的请求**改写**（不是重定向，路径要留给应用读取）到 `/app.html`。
+实测：
+
+| 请求 | 修复后 |
+| --- | --- |
+| `GET /some/deep/chapter-path`（Accept: text/html） | 与 `/app.html` **逐字节相同**，0 处旧版标记 |
+| `GET /` | 302 → `/app.html`（既有行为保持） |
+| `GET /src/main.tsx` | 200 `text/javascript` |
+| `GET /@vite/client`（Accept: `*/*`） | 200 `text/javascript`，未被改写 |
+| `GET /api/config` | 200，JSON 来自 4173 后端，代理未受影响 |
+
+### 9.3 `STORYIDE_BROWSER_URL` 恢复为真正的旧版地址覆盖（Fix 3）
+
+分支上的新配置只保留「设置后不启动 webServer」，丢掉了 `use.baseURL` 回退并写死两个端口，
+于是设置该变量会同时**禁用服务器并把页面指向一个死端口**——而本仓库有约 20 条实测命令
+依赖它。现已把 `legacy` project 的 baseURL 恢复为 `STORYIDE_BROWSER_URL || 127.0.0.1:4173`。
+
+实测：停掉 4173，在 8765 另起一个实例，`STORYIDE_BROWSER_URL=http://127.0.0.1:8765` 下跑
+legacy 用例 **1 passed**（旧配置在该场景必然连接失败）。
+
+### 9.4 思源黑体覆盖的自动化守卫（Fix 4）
+
+此前被自动化的只有「文件存在 / 字节数 / `globals.css` 字符串匹配」，**没有一条断言落在
+`fonts.css` 上**。`next-design.spec.mjs` 新增：
+
+- `getComputedStyle(document.body).fontFamily` 以 `"Source Han Sans SC"` 开头；
+- 单次首屏的 `.woff2` 请求数 `> 0` 且 `≤ 64`（今天实测 **31** 片，总载荷 342 片）。
+
+**这条断言已证明是承重的，不是空转：** 临时移除 `main.tsx` 里的
+`import "@app/design/fonts.css"` 后，计算字体变为
+`-apple-system, "system-ui", …`、woff2 请求数为 **0**，测试失败并打印实际字体；恢复后
+计算字体为 `"Source Han Sans SC", ui-sans-serif, …`、请求数回到 31，测试通过。
+（注意：只删 `fonts.css` 里的 `--default-font-family` 一行**不会**让这条断言失败——
+`--font-inter` 的重定义已足够决定 `body` 的字体。别把那一行当作唯一承重点。）
+
+### 9.5 Task 10 待办声明与 `fetch-cjk-font.py` 收口（Fix 5）
+
+设计 §12.4 曾写「Task 10 已把『按字重 ≤ 12 MiB』与冷启动预算列为待办」，**实际从未建过
+该清单**（计划 1 的收口记录里没有它）。已改为如实记录：按字重上限已在脚本里实现，
+**冷启动预算仍未自动化，是明确未关闭的缺口**。
+
+脚本同时补上三件事，并实测：
+
+| 改动 | 证据 |
+| --- | --- |
+| 生成前清理 `OUT_DIR` | 植入孤儿分片 `cjk-400-ffff.woff2` 后重跑，343 → **342**，孤儿被删除 |
+| 体积校验移到写契约**之前** | 临时把单字重上限调到 1 MB 重跑：脚本以「字重 400 …超出」退出，`fonts.css` 的 sha256 **逐字节未变** |
+| 断言分片数 = `len(slices()) * len(WEIGHTS)` | 正常重跑输出 `生成 342 个分片，合计 31.53 MB / 单字重平均 10.51 MB` |
+| 新增单字重 ≤ 12 MB 检查 | 同上（总量 36 MB 闸值保留，阈值不变） |
+
+重跑后的载荷与重跑前**逐字节相同**（342 片，确定性生成）。
+
+### 9.6 一并修掉的静默失败项
+
+- `vite.app.config.mjs` 字体守卫：新增 woff2 头校验。只查 4 字节 `wOF2` 签名**不够**——
+  保留文件头、尾部被截断的分片签名仍合法（实测 200 字节前缀照样通过）。因此同时校验头 12
+  字节里的**声明总长度**与实际文件大小。实测：2 字节文件、`JUNK+0x00` 垃圾文件、200 字节
+  截断文件都让 `build:app` 失败并给出中文原因；恢复后构建通过。
+- `vite.app.config.mjs` manifest 插件：不再静默 no-op。未改写任何内容或产物里没有
+  `app.html` 时 `this.warn`。实测把入口判断改名后，构建输出出现
+  `[plugin storyide-keep-manifest-as-backend-route] 产物中没有 app.html…`。
+- `AppShell.tsx` 的 `<TokenProbe />` 移到 `main.tsx` 的**根挂载点**（并在两处写明原因）：
+  原来挂在计划 2 会整体重写的占位外壳里，外壳一换，`next-design.spec.mjs` 的断言对象
+  会随之外壳一起消失。
+- `beautiful-ui-adaptations.md` 补上「上游注释逐字保留，中文注释规则只适用于新写的代码」。
+- `package.json`：`shadow-plugin` 从 `dependencies` 移到 `devDependencies`（与
+  `tailwindcss`/`@tailwindcss/vite` 一致）；`package-lock.json` 同步，`npm ci --dry-run` 通过。
+- `next-shell.spec.mjs` 的注释改为与配置一致的说明（该 spec 只进 `next` project）。
+- `playwright.config.mjs` 注释里的旧版基线数字由 64 改为实测的 **74**。
+- SDD 台账：删除已失效的 `--layout-features=` 条目（shipped 代码已是 `+=`，留着会引来
+  「再修一次」而把它改回 `=`），合并重复的 `OUT_DIR` 条目。
+
+### 9.7 本次门禁结果
+
+| Gate | 命令 | 结果 |
+| --- | --- | --- |
+| 新版完整门禁 | `npm --prefix frontend run gate:app` | **退出码 0** |
+| ├ 新版单元 | `npm run test:unit:app` | **7 passed**（3 个文件） |
+| ├ 脚本单元 | `npm run test:scripts` | **22 passed / 0 failed** |
+| ├ 纪律门禁 | `npm run check:discipline` | `三条硬纪律检查通过（已扫描 8 个文件）` |
+| └ 新版构建 | `npm run build:app` | 成功，无 warning（manifest 守卫确实改写了内容） |
+| 无字体子集 | `npm --prefix frontend run gate:app:fonts-free` | **退出码 0** |
+| 旧版单元 | `npm --prefix frontend test` | **44 passed / 0 failed** |
+| 旧版类型检查 | `npm --prefix frontend run typecheck` | 退出码 0 |
+| 新版浏览器 | `… test:browser:app -- --project=next` | **15 passed**（原 13，新增 2 条前置/守卫断言） |
+| 旧版浏览器 | `npm --prefix frontend run test:browser -- --project=legacy` | **74 passed / 0 failed**（载荷**缺失**时实测，证明旧版不再依赖它） |
+| 旧版浏览器（载荷存在，三次干净重跑） | `… test:browser:app -- --project=legacy` | **73/1、73/1、72/2**；三次失败项**各不相同**，且单独重跑均通过——即 §3 脚注记录的既有抖动，与本次改动无关（本次未触碰旧版代码路径），机器负载 5.2–5.5 |
+
+> 读法：旧版基线请以 **74 / 0** 记录，但**它不是严格可复现的**；单次 1 例失败先重跑一次
+> 再当回归。`next` project 的 15 passed **只在装有字体载荷的机器上成立**（见 §9.1）。

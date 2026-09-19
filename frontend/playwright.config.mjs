@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { existsSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,6 +9,22 @@ const repoRoot = resolve(frontendRoot, "..");
 const LEGACY_PORT = 4173;
 const NEXT_PORT = 5174;
 
+// STORYIDE_BROWSER_URL 指向一个已在运行的旧版实例：设置后不启动任何 webServer，
+// 并由 legacy project 直接使用该地址（docs/implementation/rebuild-progress.md 中有多条
+// 依赖此变量的实测命令）。新版 project 的地址固定为 NEXT_PORT，不受它影响。
+const externalBaseURL = process.env.STORYIDE_BROWSER_URL;
+
+// 新版 dev server 依赖仓库外字体载荷（frontend/public/fonts/*.woff2，约 30MB，不进 git，
+// 需先跑 fonts:setup）。而 webServer 是 **顶层** 选项，对 --project=legacy 同样生效：
+// 若在这里不判断，一次 legacy-only 运行也会因缺少载荷而整体失败，把冻结的旧版基线
+// 一起拖红——这正是「本地全绿、干净检出全红」的来源。载荷缺失时跳过 next 的 dev server，
+// 由 next-shell.spec.mjs 的前置断言给出点名 fonts:setup 的明确失败。
+const fontPayloadDir = resolve(frontendRoot, "public", "fonts");
+const hasFontPayload =
+  existsSync(resolve(frontendRoot, "src", "design", "fonts.css")) &&
+  existsSync(fontPayloadDir) &&
+  readdirSync(fontPayloadDir).some((name) => name.endsWith(".woff2"));
+
 export default defineConfig({
   testDir: "./browser-tests",
   testIgnore: ["**/runtime/**"],
@@ -16,10 +33,13 @@ export default defineConfig({
   projects: [
     {
       // 旧版：跑原有全部 spec，但排除新版专属与工具目录，
-      // 这样「旧版基线 64 passed」这个数字保持纯净可比。
+      // 这样「旧版基线 74 passed」这个数字保持纯净可比。
       name: "legacy",
       testIgnore: ["**/runtime/**", "**/next-*.spec.mjs", "**/helpers/**"],
-      use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${LEGACY_PORT}` },
+      use: {
+        ...devices["Desktop Chrome"],
+        baseURL: externalBaseURL || `http://127.0.0.1:${LEGACY_PORT}`,
+      },
     },
     {
       // 新版：只跑新版专属 spec 与对照工具。oracle 对照 spec 用 `oracle-*` 前缀，
@@ -37,7 +57,7 @@ export default defineConfig({
     locale: "zh-CN",
     trace: "retain-on-failure",
   },
-  webServer: process.env.STORYIDE_BROWSER_URL
+  webServer: externalBaseURL
     ? undefined
     : [
         {
@@ -51,13 +71,19 @@ export default defineConfig({
           reuseExistingServer: !process.env.CI,
           timeout: 120_000,
         },
-        {
-          command: `npm run dev:app -- --port ${NEXT_PORT}`,
-          cwd: frontendRoot,
-          env: { STORYIDE_API_URL: `http://127.0.0.1:${LEGACY_PORT}` },
-          url: `http://127.0.0.1:${NEXT_PORT}/app.html`,
-          reuseExistingServer: !process.env.CI,
-          timeout: 120_000,
-        },
+        // 载荷缺失时整条入口不出现：next 项目改由 next-shell.spec.mjs 的前置断言失败，
+        // 报错文案里带 fonts:setup，而不是让 Playwright 空等 webServer 120 秒。
+        ...(hasFontPayload
+          ? [
+              {
+                command: `npm run dev:app -- --port ${NEXT_PORT}`,
+                cwd: frontendRoot,
+                env: { STORYIDE_API_URL: `http://127.0.0.1:${LEGACY_PORT}` },
+                url: `http://127.0.0.1:${NEXT_PORT}/app.html`,
+                reuseExistingServer: !process.env.CI,
+                timeout: 120_000,
+              },
+            ]
+          : []),
       ],
 });
