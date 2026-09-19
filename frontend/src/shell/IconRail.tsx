@@ -18,7 +18,9 @@ export default function IconRail() {
   const openSidebarPanel = useUiStore((state) => state.openSidebarPanel);
   const toggleSidebarCollapsed = useUiStore((state) => state.toggleSidebarCollapsed);
 
-  const isMobile = () => window.innerWidth <= 768;
+  // 与 `max-md:hidden` 对齐：rail 只在 **严格小于** 768px 时隐藏，故 768px 整点上它仍是桌面布局，
+  // 点击必须走桌面分支。旧版侧用的是 `max-width: 768px`，这里刻意选不落半像素的那个边界。
+  const isMobile = () => window.innerWidth < 768;
 
   return (
     <nav

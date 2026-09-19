@@ -48,11 +48,15 @@ test("移动端抽屉宽度受 300px 上限约束，不受持久化的桌面宽�
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/app.html");
   await expect(page.locator("[data-react-app='true']")).toBeVisible();
-  // 量**抽屉本身**（`data-testid`），不是里面的面板：抽屉有 1px 右边框，而 Tailwind 的
-  // preflight 让一切走 border-box，量面板会得到 411 这种差一像素的数字。
-  const box = await page.locator("[data-testid='workspace-sidebar']").boundingBox();
-  expect(box?.width ?? 0).toBeLessThanOrEqual(300);
-  expect(box?.width ?? 0).toBeLessThanOrEqual(390);
+  // 旧版在 ≤768px 隐藏整个 icon rail，移动端只留底部标签栏（否则会出现两个 Files 入口）。
+  await expect(page.locator(".icon-rail")).toBeHidden();
+  // 打开抽屉再量——量的是用户真正会看到的那个状态（关闭态是 -translate-x-full 的离屏变体）。
+  await page.getByRole("button", { name: /文件|Files/ }).last().click();
+  const sidebar = page.locator("[data-testid='workspace-sidebar']");
+  const box = await sidebar.boundingBox();
+  // `boundingBox()` 在元素不存在或 display:none 时返回 null；少了这条，`?? 0` 会让整条断言恒真。
+  expect(box).not.toBeNull();
+  expect(box.width).toBeLessThanOrEqual(300);
 });
 
 test("桌面端侧栏宽度等于持久化值（宽度确实在 md: 断点被消费）", async ({ page }) => {
@@ -60,6 +64,24 @@ test("桌面端侧栏宽度等于持久化值（宽度确实在 md: 断点被消
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/app.html");
   await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  await expect(page.locator(".icon-rail")).toBeVisible();
   const box = await page.locator("[data-testid='workspace-sidebar']").boundingBox();
-  expect(Math.round(box?.width ?? 0)).toBe(412);
+  expect(box).not.toBeNull();
+  expect(Math.round(box.width)).toBe(412);
+});
+
+test("桌面端折叠后侧栏真正收干净（不留空白柱，且把手已消失）", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto("/app.html");
+  await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  const sidebar = page.locator("[data-testid='workspace-sidebar']");
+  // 未持久化时默认 256px
+  await expect.poll(async () => Math.round((await sidebar.boundingBox())?.width ?? -1)).toBe(256);
+  await page.locator('[data-nav-icon="panel-toggle"]').click();
+  await expect
+    .poll(async () => Math.round((await sidebar.boundingBox())?.width ?? -1), {
+      message: "折叠后侧栏仍占着宽度——空内容盒被 min-width 撑成了拖不回来的空白柱",
+    })
+    .toBe(0);
+  await expect(page.locator("[data-testid='sidebar-resizer']")).toBeHidden();
 });
