@@ -8,7 +8,7 @@
 
 | 文件 | 归属 | 生命周期 | 内容 |
 | --- | --- | --- | --- |
-| `behavior-inventory.md` | 提取脚本 | 每次重跑整份覆盖 | 机械可再生的 HTML 指令清单（`BI-0001`–`BI-1957`） |
+| `behavior-inventory.md` | 提取脚本 | 每次重跑整份覆盖 | 机械可再生的 HTML 指令清单（当前 `BI-0001`–`BI-2187`，随生成物扩展而增长） |
 | 本文件 | 人 | 只增不减 | 从断言与实现里翻译出的语义契约，按 `BI-` ID 引用生成物 |
 
 ---
@@ -44,7 +44,14 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 ```
 
 共 **306** 个唯一方法名。逐条核对后，**276 个**能对应到生成物的 `BI-` 行（方法名出现在被收录指令的值里），
-**30 个**落在生成物覆盖范围之外，已在 §4.5 补成契约条目。
+**30 个**落在生成物覆盖范围之外，已在 §6 补成契约条目。
+
+> **2026-09-19 补注**：276/30 的划分按**当时**只收录 11 类指令的生成物统计，作为历史口径保留不动。
+> `0f34664`（`docs: 从 Alpine 指令机械提取行为清单骨架`）起，生成物已覆盖 `index.html` 里全部
+> `@` 事件与 `x-*` 指令，这 30 个方法所在的 `@input` / `@drop` / `@scroll` / `@paste` /
+> `@compositionstart` / `@compositionend` / `@pointer*` / `@dblclick` / `@blur` / `@mousedown` /
+> `@dragover` / `@dragenter` / `@dragleave` / `x-html` 等指令现在都有 `BI-` 行。
+> §6 的 BC-0086–BC-0115 仍是有效契约，但已不再是「生成物查不到」的例证。
 
 ---
 
@@ -52,10 +59,12 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 
 本文件不是 `behavior-inventory.md` 的副本，判断「引用既有 `BI-` 行」还是「新增条目」按以下规则：
 
-1. **线索字面量本身就是生成物收录的 Alpine 指令值**（`@click` / `@keydown` / `@submit` / `@change` /
-   `x-model` / `x-if` / `x-for` / `x-show` / `x-text` / `:class`）→ 记为**引用**，在「对应 BI」列写出全部命中的 `BI-` ID。
-2. **线索字面量不是生成物收录的指令值**（DOM id、`querySelector` 选择器、未收录的事件指令、
-   未收录的绑定、`x-html` 运行时引用）→ 一律**新增条目**，「对应 BI」列记 `—`。生成物的提取范围
+1. **线索字面量本身就是生成物收录的 Alpine 指令值**（写作本文件时生成物只收录十类：
+   `@click` / `@keydown` / `@submit` / `@change` / `x-model` / `x-if` / `x-for` / `x-show` /
+   `x-text` / `:class`；`0f34664` 起已扩展到 `index.html` 的全部 `@` 事件与 `x-*` 指令，
+   §2 末尾有更新说明）→ 记为**引用**，在「对应 BI」列写出全部命中的 `BI-` ID。
+2. **线索字面量不是生成物收录的指令值**（DOM id、`querySelector` 选择器，以及提取器只做汇总、
+   不逐条成行的 `:prop` 属性绑定）→ 一律**新增条目**，「对应 BI」列记 `—`。生成物的提取范围
    仅限 `index.html` 的 Alpine 指令，它从不提取 `id=` 属性，因此「生成物里找不到」是**范围问题**，
    不是「行为不存在」。
 3. **同一元素上的关联**：若某条线索所在的 `index.html` 行上另有 `BI-` 行（即同一元素被生成物收录过
@@ -72,14 +81,29 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 
 ### 生成物未收录的指令类型（缺口）
 
-`behavior-inventory.md` 的统计表显示 `x-bind` 为 0 条，这暴露了提取器的覆盖面：下列指令/绑定
-在 `index.html` 中真实存在，但没有对应的 `BI-` 行。新实现不要因为「生成物里没有」就认为它们可以丢：
+> **2026-09-19 更新：本节所列缺口已关闭。** 本节原先记录的是「手挑的 11 类指令之外，
+> 生成物一概不收录」这一覆盖面缺口。生成脚本在 `0f34664`（`docs: 从 Alpine 指令机械提取
+> 行为清单骨架`）中改为提取「`index.html` 中出现的**全部** `@` 事件与 `x-*` 指令」，
+> `0ba336b`（`fix(docs): 提取器补上冒号参数链，x-transition 的 69 处不再丢失`）
+> 又补上了**冒号参数**形态（`x-transition:enter` 等 6 种、共 69 处，
+> 此前被静默丢弃，统计表误报为 `x-transition | 1 | 1`）。生成物现为
+> `BI-0001`–`BI-2187`（2187 条 / 2255 次出现）。
+>
+> 因此下表第 1、3 行「事件指令」「运行时渲染」的指令**现在都有 `BI-` 行**，
+> 不再需要用本文件补记；第 2 行「属性绑定」是提取器**有意**只做汇总的类别（不是漏项）——
+> 汇总见生成物的「`: 属性绑定汇总`」一节（45 种 / 691 处），源头状态已在事件与 `x-*` 指令里逐条记录。
 
-| 类别 | 未收录的指令 | 备注 |
+`behavior-inventory.md` 的统计表显示 `x-bind` 为 0 条：这是**真实值**而非漏提取——
+`index.html` 未使用 `x-bind` 长写法，属性绑定一律写成 `:prop` 简写（见上表第 2 行）。
+命名空间的 `x-bind:*` / `x-on:*` / `@custom:event` 已在提取范围内，当前计数为 0 同样是真实值。
+
+原先的缺口清单保留如下，供追溯「哪些指令曾经不能靠生成物查到」：
+
+| 类别 | 曾经的未收录指令 | 现状 |
 | --- | --- | --- |
-| 事件指令 | `@input`、`@drop`、`@dragover`、`@dragenter`、`@dragleave`、`@paste`、`@scroll`、`@scroll.passive`、`@blur`、`@mousedown`、`@pointerdown`、`@pointermove`、`@pointerup`、`@pointercancel`、`@dblclick`、`@compositionstart`、`@compositionend` | 生成物只收录 `@click`、`@keydown`、`@submit`、`@change` 四种 |
-| 属性绑定 | `:aria-label`、`:aria-busy`、`:aria-expanded`、`:aria-controls`、`:disabled`、`:style`、`:kind`、`:data-*`、`:src` | 生成物只收录 `:class` |
-| 运行时渲染 | `x-html` | 未收录 |
+| 事件指令 | `@input`、`@drop`、`@dragover`、`@dragenter`、`@dragleave`、`@paste`、`@scroll`、`@scroll.passive`、`@blur`、`@mousedown`、`@pointerdown`、`@pointermove`、`@pointerup`、`@pointercancel`、`@dblclick`、`@compositionstart`、`@compositionend` | **已收录**（`0f34664`）；提取范围还覆盖 `@mouseenter`、`@mouseleave`、`@mouseout`、`@mouseover`、`@story-entity-picker-change`、`@toggle` 等其余事件 |
+| 属性绑定 | `:aria-label`、`:aria-busy`、`:aria-expanded`、`:aria-controls`、`:disabled`、`:style`、`:kind`、`:data-*`、`:src` | **有意只汇总、不逐条展开**（生成物「`: 属性绑定汇总`」：45 种 / 691 处） |
+| 运行时渲染 | `x-html` | **已收录**（`0f34664`）；同批纳入的还有 `x-cloak`、`x-data`、`x-effect`、`x-init`、`x-ref` |
 
 ---
 
@@ -252,8 +276,10 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 
 抽样中 18/20 有生成物覆盖；2 个未覆盖的都落在生成物不收录的指令上（`@drop`、`@scroll`）。
 
-全量核对后 **30 个方法**（含 1 个提取噪声）没有对应 `BI-` 行，原因全部是生成物不收录其所在指令
-（`@input`、`@drop`、`@scroll` 等，见 §2 缺口表），因此按规则 2 在这里新增条目：
+全量核对后 **30 个方法**（含 1 个提取噪声）没有对应 `BI-` 行。核对是在生成物只收录 11 类指令时做的，
+当时它们所在的指令（`@input`、`@drop`、`@scroll` 等，见 §2 缺口表）不在收录范围内，因此按规则 2
+在这里新增条目。`0f34664` 已把这些指令全部纳入提取（见 §1 来源 B 的补注），这些契约依然有效，
+只是不再是「生成物查不到」的例证：
 
 | 契约 ID | 来源方法 | 所在指令 | 语义契约与验收要点 |
 | --- | --- | --- | --- |
@@ -295,5 +321,7 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 - §3–§5 覆盖 §1 来源 A 的全部 **85** 条线索：26 条引用既有 `BI-` 行，59 条为本文件新增。
   核对方式：重跑提取脚本，逐条线索的字面量都应能在本文件中检索到。
 - §6 覆盖 §1 来源 B 的 **306** 个引用方法：276 个由生成物覆盖，30 个新增（含 1 条噪声登记，见 BC-0115）。
+  该划分按写作时只收录 11 类指令的生成物口径统计；`0f34664` 扩展提取范围后，这 30 条仍是本文件新增的
+  契约条目（见 §1 来源 B 与 §2 缺口的补注）。
 - 本文件的条目只增不减。若生成物重跑后 `BI-` ID 发生位移，说明 `index.html` 或提取器的 `PATTERNS`
   被改动过，应当先确认那次改动是有意为之，再决定是否修正本文件的引用。
