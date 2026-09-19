@@ -25,7 +25,11 @@ export default defineConfig({
       // 新版：只跑新版专属 spec 与对照工具。oracle 对照 spec 用 `oracle-*` 前缀，
       // 同时纳入两个 project（见计划 4 起）。
       name: "next",
-      testMatch: ["**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/**"],
+      // 只收集 helpers/ 下的**测试**文件。写 `**/helpers/**` 会把
+      // request-trace.mjs 这类实现模块也当成测试文件收集，而 Playwright 禁止
+      // 测试文件 import 测试文件（"should not import test file"），会导致
+      // 整个 next 项目收集失败、0 测试运行。
+      testMatch: ["**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/*.test.mjs"],
       use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${NEXT_PORT}` },
     },
   ],
