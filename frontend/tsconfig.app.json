@@ -11,9 +11,5 @@
     "types": ["vite/client"],
     "paths": { "@app/*": ["./src/*"] }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx"],
-  // 测试文件由 vitest 负责加载与执行，其中会用到 node:fs / node:url 等内建模块，
-  // 解析这些模块需要 @types/node，而本项目刻意未引入该类型包（本任务只新增 shadow-plugin）。
-  // 因此把测试排除出应用类型检查，否则 typecheck:app 会因 TS2307 变红。
-  "exclude": ["src/**/*.test.ts", "src/**/*.test.tsx"]
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
 }
