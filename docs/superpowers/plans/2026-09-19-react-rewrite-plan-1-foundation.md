@@ -1507,33 +1507,57 @@ git commit -m "docs: 从 UI 测试断言补全行为清单契约"
 
 - [ ] **Step 1: 写失败测试**
 
-创建 `frontend/browser-tests/helpers/request-trace.test.mjs`：
+创建 `frontend/browser-tests/helpers/request-trace.test.mjs`。
+
+**以下片段是验收下限，不是完整清单**——仓库里已落地的 `request-trace.test.mjs`（10 个用例）是权威版本。这段之所以重写，是因为初版写的三个用例里有两个是空洞的：一个把**同一个数组引用**传给两侧（必然相等），另一个只断言 `Array.isArray(trace)`（恒真）。两者在工具彻底损坏时依然会通过。
 
 ```javascript
 import { expect, test } from "@playwright/test";
-import { diffTraces, normalizeUrl } from "./request-trace.mjs";
+import {
+  diffTraces,
+  diffTracesOrdered,
+  normalizeUrl,
+  recordRequestTrace,
+} from "./request-trace.mjs";
 
-test("normalizeUrl 去掉易变部分", () => {
+test("normalizeUrl 去掉 scheme/host/port，但保留查询串", () => {
   expect(normalizeUrl("http://127.0.0.1:4173/api/notes/a.md")).toBe("/api/notes/a.md");
   expect(normalizeUrl("http://127.0.0.1:5174/api/notes/a.md")).toBe("/api/notes/a.md");
 });
 
-test("diffTraces 报告新增与缺失", () => {
-  const legacy = [{ method: "GET", path: "/api/notes" }];
-  const next = [
-    { method: "GET", path: "/api/notes" },
-    { method: "POST", path: "/api/folders" },
-  ];
+test("查询串参与比对——否则「请求了错误项目」会被判成零差异", () => {
+  const legacy = [{ method: "GET", path: "/api/story/chapters?project_id=a" }];
+  const next = [{ method: "GET", path: "/api/story/chapters?project_id=b" }];
   const diff = diffTraces(legacy, next);
-  expect(diff.onlyInNext).toEqual([{ method: "POST", path: "/api/folders" }]);
-  expect(diff.onlyInLegacy).toEqual([]);
+  expect(diff.onlyInLegacy).toHaveLength(1);
+  expect(diff.onlyInNext).toHaveLength(1);
 });
 
-test("diffTraces 对完全一致返回空差异", () => {
-  const trace = [{ method: "GET", path: "/api/story/chapters" }];
-  const diff = diffTraces(trace, trace);
-  expect(diff.onlyInLegacy).toEqual([]);
-  expect(diff.onlyInNext).toEqual([]);
+test("diffTraces 报出旧版有而新版没有的调用", () => {
+  // 两个入参必须是**不同**的对象；传同一个引用会让断言必然成立
+  const legacy = [{ method: "GET", path: "/api/story/chapters" }];
+  const next = [];
+  expect(diffTraces(legacy, next).onlyInLegacy).toEqual([
+    { method: "GET", path: "/api/story/chapters" },
+  ]);
+});
+
+test("diffTracesOrdered 能抓到集合语义漏掉的重复请求", () => {
+  const once = [{ method: "GET", path: "/api/notes" }];
+  const twice = [
+    { method: "GET", path: "/api/notes" },
+    { method: "GET", path: "/api/notes" },
+  ];
+  expect(diffTraces(once, twice).onlyInLegacy).toEqual([]); // 集合语义：看不见
+  expect(diffTracesOrdered(once, twice).length).toBeGreaterThan(0); // 序列语义：看得见
+});
+
+test("recordRequestTrace 真的记录下页面上发出的请求", async ({ page }) => {
+  const trace = await recordRequestTrace(page, async () => {
+    await page.goto("/app.html");
+    await page.evaluate(() => fetch("/api/__trace_probe__").catch(() => {}));
+  });
+  expect(trace).toContainEqual({ method: "GET", path: "/api/__trace_probe__" });
 });
 ```
 
@@ -1607,32 +1631,26 @@ export function diffTraces(legacy, next) {
 - [ ] **Step 4: 运行测试确认通过**
 
 Run: `npm --prefix frontend run test:browser:app -- request-trace --project=next --reporter=line`
-Expected: 3 passed
+Expected: 10 passed
 
-- [ ] **Step 5: 用真实场景验证一次**
+- [ ] **Step 5: 确认整套 next 项目仍然绿**
 
-在 `frontend/browser-tests/next-shell.spec.mjs` 追加一个用例，证明工具在真实页面上可用：
+Run: `npm --prefix frontend run test:browser:app -- --project=next --reporter=line`
+Expected: **13 passed**（helper 10 + next-design 1 + next-shell 2）
+
+**不要往 `next-shell.spec.mjs` 里加「启动时记录的请求序列可被比对」这类用例。** 初版确实加了，断言是 `expect(Array.isArray(trace)).toBe(true)`——**它恒真**，工具彻底损坏时照样通过；注释还写着「这本身是有效断言」，属于自证其说。它在复审中被删除，而非改写，因为真实页面上的捕获已由 Step 1 的 `recordRequestTrace` 用例覆盖（那个用例断言了一次真实 fetch 被记录成具体条目，会因捕获损坏而失败）。
+
+若日后确要在此文件加同类用例，必须断言**具体内容**，例如：
 
 ```javascript
-import { recordRequestTrace } from "./helpers/request-trace.mjs";
-
-test("启动时记录的请求序列可被比对", async ({ page }) => {
-  const trace = await recordRequestTrace(page, async () => {
-    await page.goto("/app.html");
-    await page.locator("[data-react-app='true']").waitFor();
-  });
-  // 新应用尚无数据请求，序列应为空数组——这本身是有效断言。
-  expect(Array.isArray(trace)).toBe(true);
-});
+// 断言具体的负向事实，而不是「它是个数组」
+expect(trace.some((entry) => entry.path.startsWith("/api/"))).toBe(false);
 ```
-
-Run: `npm --prefix frontend run test:browser:app -- next-shell --project=next --reporter=line`
-Expected: 3 passed
 
 - [ ] **Step 6: 提交**
 
 ```bash
-git add frontend/browser-tests/helpers frontend/browser-tests/next-shell.spec.mjs
+git add frontend/browser-tests/helpers
 git commit -m "test(app): 新增基于请求序列的 oracle 对照工具"
 ```
 
