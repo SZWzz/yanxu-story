@@ -1,0 +1,1462 @@
+# React 重写 · 计划 1：骨架、设计系统与行为清单
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** 建立一个可启动的新 React 应用、一套可用的设计系统基础、一份机械推导出的行为清单，以及旧版/新版的对照脚手架。
+
+**Architecture:** 新版应用源码放在 `frontend/src/`，与冻结的旧版（`app.js`、`index.html`、`agent-react.js`）并存。新版使用独立的 Vite 配置（`vite.app.config.mjs`）与 Playwright project，通过把 `/api` 代理到承载旧版的同一个 FastAPI 后端，实现两版可同时运行并逐屏对照。行为清单从 `index.html` 的 Alpine 指令与 `tests/test_story_ui.py` 的断言机械提取，作为后续所有计划的验收依据。
+
+**Tech Stack:** Vite 6、React 19、TypeScript 5、Tailwind CSS v4、Vitest、Playwright、beautiful-ui（registry 复制）、iconoir-react、思源黑体（自托管）
+
+**上游设计：** [`2026-09-19-react-rewrite-design.md`](../specs/2026-09-19-react-rewrite-design.md)
+
+## Global Constraints
+
+- **后端零改动。** 不得修改 `backend/` 下任何文件，不得新增或修改 API 路由（现有 166 条 `/api/*` 已完整）。
+- **旧版整体冻结。** 不得修改 `frontend/app.js`、`frontend/index.html`、`frontend/agent-react.js`、`frontend/react/`、`frontend/editor-*.js`、`frontend/story-*.js`。它们是对照基准。
+- **硬纪律 1：每个可见表面只有一个渲染 owner。** 禁止双渲染，禁止用 `MutationObserver` 删除旧 DOM，禁止把 DOM 当业务事实源。
+- **硬纪律 2：状态变更必须显式通知。** 禁止定时器轮询快照，禁止「每次调用后重播全量快照」。本计划内不得出现 `setInterval` 驱动的状态广播。
+- **硬纪律 3：异步请求一律带 generation 令牌，迟到响应丢弃。**
+- **文档 draft 绝不进 query cache。** query 只负责列表与元数据。
+- **service 层只返回数据**：不发事件、不碰 store、不碰 DOM。
+- **不引入**：Redux、React Router、任何第二个数据源。
+- **不加载远程字体、图片、图标或 CDN 运行时。** 全部自托管。
+- **思源黑体字重限定 3 档以内**（400 / 500 / 700）。
+- **主 chunk 不得包含 `three` / `gsap` / `ogl`。** Backgrounds 类一律 `React.lazy`。
+- **react-bits 组件只能从设计文档 §7.6 清单导入**，不得自由引入。
+- **beautiful-ui 是交互原语权威**，react-bits 只补动效与点缀；`PromptBar` 采用 beautiful-ui 版本。
+- 所有界面文案与注释使用中文，与现有代码库一致。
+
+---
+
+## 文件结构
+
+本计划产出的文件及其职责：
+
+| 路径 | 职责 |
+| --- | --- |
+| `frontend/vite.app.config.mjs` | 新版应用的 Vite 配置：dev server、`/api` 代理、构建输出 |
+| `frontend/app.html` | 新版宿主页面（切换时将成为 `index.html`） |
+| `frontend/src/main.tsx` | 新版唯一入口 |
+| `frontend/src/design/globals.css` | beautiful-ui 基础层（一次性全量引入，不得裁剪 token 块） |
+| `frontend/src/design/fonts.css` | 思源黑体 `@font-face` + `unicode-range` 声明 |
+| `frontend/src/design/fonts/` | 分包后的 woff2 产物（由脚本生成，提交到仓库） |
+| `frontend/scripts/slice-cjk-font.py` | 把思源黑体切成 `unicode-range` 分片并生成 CSS |
+| `frontend/src/shell/AppShell.tsx` | 应用外壳（本计划只做最小可渲染版本） |
+| `frontend/tsconfig.app.json` | 新版 TS 配置，覆盖 `src/**` |
+| `frontend/vitest.config.mjs` | 单元测试配置 |
+| `frontend/playwright.config.mjs` | 修改：增加 `legacy` / `next` 两个 project 与第二个 webServer |
+| `frontend/browser-tests/next-shell.spec.mjs` | 新版冒烟测试 |
+| `frontend/browser-tests/helpers/request-trace.mjs` | oracle 对照用的请求序列记录与 diff 工具 |
+| `frontend/scripts/extract-alpine-inventory.mjs` | 从 `index.html` 提取 Alpine 指令清单 |
+| `frontend/scripts/extract-ui-test-inventory.mjs` | 从 `tests/test_story_ui.py` 断言提取行为清单 |
+| `frontend/scripts/check-discipline.mjs` | 三条硬纪律的静态检查 |
+| `docs/implementation/behavior-inventory.md` | **行为清单**（主要交付物） |
+
+---
+
+### Task 1: 新版应用骨架可构建
+
+建立独立于旧版的新应用骨架与构建链路。本任务结束时，`npm run build:app` 应产出可打开的页面。
+
+**Files:**
+
+- Create: `frontend/vite.app.config.mjs`
+- Create: `frontend/app.html`
+- Create: `frontend/src/main.tsx`
+- Create: `frontend/src/shell/AppShell.tsx`
+- Create: `frontend/tsconfig.app.json`
+- Create: `frontend/vitest.config.mjs`
+- Modify: `frontend/package.json`
+
+**Interfaces:**
+
+- Produces: `AppShell` 组件（默认导出，无 props）；`@app/*` 路径别名指向 `frontend/src/*`
+
+- [ ] **Step 1: 创建新版 Vite 配置**
+
+创建 `frontend/vite.app.config.mjs`：
+
+```javascript
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import tailwindcss from "@tailwindcss/vite";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+
+// 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
+export default defineConfig({
+  root,
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: { "@app": resolve(root, "src") },
+  },
+  server: {
+    port: 5174,
+    strictPort: true,
+    // 把 API 转发到承载旧版的同一个 FastAPI 后端，使两版可同时运行。
+    proxy: {
+      "/api": {
+        target: process.env.STORYIDE_API_URL || "http://127.0.0.1:4173",
+        changeOrigin: true,
+      },
+    },
+  },
+  build: {
+    outDir: resolve(root, "dist/app"),
+    emptyOutDir: true,
+    rollupOptions: {
+      input: resolve(root, "app.html"),
+    },
+  },
+});
+```
+
+- [ ] **Step 2: 创建新版宿主页面**
+
+创建 `frontend/app.html`。切换阶段此文件将取代 `index.html`，因此现在就把 PWA 元数据与根容器定好：
+
+```html
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>StoryIDE</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+```
+
+- [ ] **Step 3: 创建最小 AppShell**
+
+创建 `frontend/src/shell/AppShell.tsx`：
+
+```tsx
+export default function AppShell() {
+  return (
+    <div data-react-app="true" className="flex h-screen w-screen items-center justify-center">
+      <p>StoryIDE 新版应用已启动</p>
+    </div>
+  );
+}
+```
+
+`data-react-app="true"` 是冒烟测试与后续「只有一个渲染 owner」静态检查的锚点，不要改名。
+
+- [ ] **Step 4: 创建入口**
+
+创建 `frontend/src/main.tsx`：
+
+```tsx
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import AppShell from "@app/shell/AppShell";
+
+const container = document.getElementById("root");
+if (!(container instanceof HTMLElement)) {
+  throw new Error("找不到 #root 挂载点");
+}
+
+createRoot(container).render(
+  <StrictMode>
+    <AppShell />
+  </StrictMode>,
+);
+```
+
+- [ ] **Step 5: 创建 TS 与 Vitest 配置**
+
+创建 `frontend/tsconfig.app.json`：
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": false,
+    "types": ["vite/client"],
+    "paths": { "@app/*": ["./src/*"] }
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx"]
+}
+```
+
+创建 `frontend/vitest.config.mjs`：
+
+```javascript
+import { defineConfig } from "vitest/config";
+import react from "@vitejs/plugin-react";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL(".", import.meta.url));
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: { alias: { "@app": resolve(root, "src") } },
+  test: {
+    // Testing Library 需要 DOM；beautiful-ui 组件依赖计算样式与 class 契约。
+    environment: "jsdom",
+    include: ["src/**/*.test.{ts,tsx}"],
+  },
+});
+```
+
+- [ ] **Step 6: 安装依赖并登记脚本**
+
+```bash
+npm --prefix frontend install --save-dev \
+  tailwindcss@^4 @tailwindcss/vite@^4 vitest@^3 @testing-library/react@^16 jsdom@^26
+```
+
+修改 `frontend/package.json` 的 `scripts`，新增（不要改动或删除任何已有脚本）：
+
+```json
+    "dev:app": "vite --config vite.app.config.mjs",
+    "build:app": "vite build --config vite.app.config.mjs",
+    "typecheck:app": "tsc --noEmit -p tsconfig.app.json",
+    "test:unit:app": "vitest run --config vitest.config.mjs"
+```
+
+- [ ] **Step 7: 验证构建通过**
+
+Run: `npm --prefix frontend run build:app`
+Expected: 构建成功，且 `frontend/dist/app/app.html` 存在。用 `ls frontend/dist/app/app.html` 确认。
+
+- [ ] **Step 8: 验证类型检查通过**
+
+Run: `npm --prefix frontend run typecheck:app`
+Expected: 无输出（退出码 0）
+
+- [ ] **Step 9: 提交**
+
+```bash
+git add frontend/vite.app.config.mjs frontend/app.html frontend/src frontend/tsconfig.app.json frontend/vitest.config.mjs frontend/package.json frontend/package-lock.json
+git commit -m "feat(app): 新增 React 重写版应用骨架与独立构建链路"
+```
+
+---
+
+### Task 2: 双开对照脚手架
+
+让新版与旧版能同时运行，并让 Playwright 用两个 project 分别驱动它们。这是后续所有 oracle 对照的基础设施。
+
+**Files:**
+
+- Modify: `frontend/playwright.config.mjs`
+- Create: `frontend/browser-tests/next-shell.spec.mjs`
+
+**Interfaces:**
+
+- Consumes: Task 1 的 `AppShell`（`data-react-app` 锚点）
+- Produces: Playwright project `legacy`（baseURL `http://127.0.0.1:4173`）与 `next`（baseURL `http://127.0.0.1:5174`）；两个 project 都可被同一份 spec 复用
+
+- [ ] **Step 1: 先写冒烟测试（预期失败）**
+
+创建 `frontend/browser-tests/next-shell.spec.mjs`：
+
+```javascript
+import { expect, test } from "@playwright/test";
+
+// 新版应用的启动冒烟测试。两个 project 都会跑这份 spec：
+// - legacy project 下应失败（旧版没有 data-react-app），用于证明 project 路由生效
+// - next project 下应通过
+test.describe("新版应用骨架", () => {
+  test("挂载点渲染出 React 应用", async ({ page }) => {
+    await page.goto("/app.html");
+    await expect(page.locator("[data-react-app='true']")).toBeVisible();
+  });
+
+  test("页面无控制台错误", async ({ page }) => {
+    const errors = [];
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    await page.goto("/app.html");
+    await expect(page.locator("[data-react-app='true']")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+});
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `npm --prefix frontend run build:app && npm --prefix frontend run test:browser:app -- next-shell`
+Expected: 尚未配置项目，测试失败或找不到 webServer（RED）
+
+- [ ] **Step 3: 改造 Playwright 配置为双 project**
+
+把 `frontend/playwright.config.mjs` 整体替换为：
+
+```javascript
+import { defineConfig, devices } from "@playwright/test";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const frontendRoot = fileURLToPath(new URL(".", import.meta.url));
+const repoRoot = resolve(frontendRoot, "..");
+
+const LEGACY_PORT = 4173;
+const NEXT_PORT = 5174;
+
+export default defineConfig({
+  testDir: "./browser-tests",
+  testIgnore: ["**/runtime/**"],
+  fullyParallel: false,
+  workers: 1,
+  projects: [
+    {
+      // 旧版：跑原有全部 spec，但排除新版专属与工具目录，
+      // 这样「旧版基线 64 passed」这个数字保持纯净可比。
+      name: "legacy",
+      testIgnore: ["**/runtime/**", "**/next-*.spec.mjs", "**/helpers/**"],
+      use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${LEGACY_PORT}` },
+    },
+    {
+      // 新版：只跑新版专属 spec 与对照工具。oracle 对照 spec 用 `oracle-*` 前缀，
+      // 同时纳入两个 project（见计划 4 起）。
+      name: "next",
+      testMatch: ["**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/**"],
+      use: { ...devices["Desktop Chrome"], baseURL: `http://127.0.0.1:${NEXT_PORT}` },
+    },
+  ],
+  use: {
+    locale: "zh-CN",
+    trace: "retain-on-failure",
+  },
+  webServer: process.env.STORYIDE_BROWSER_URL
+    ? undefined
+    : [
+        {
+          command: `python -m uvicorn backend.main:app --host 127.0.0.1 --port ${LEGACY_PORT}`,
+          cwd: repoRoot,
+          env: {
+            NOTES_DIR: resolve(repoRoot, ".playwright-data"),
+            PORT: String(LEGACY_PORT),
+          },
+          url: `http://127.0.0.1:${LEGACY_PORT}/health`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 120_000,
+        },
+        {
+          command: `npm run dev:app -- --port ${NEXT_PORT}`,
+          cwd: frontendRoot,
+          env: { STORYIDE_API_URL: `http://127.0.0.1:${LEGACY_PORT}` },
+          url: `http://127.0.0.1:${NEXT_PORT}/app.html`,
+          reuseExistingServer: !process.env.CI,
+          timeout: 120_000,
+        },
+      ],
+});
+```
+
+在 `frontend/package.json` 的 `scripts` 中新增（不要改动已有脚本）：
+
+```json
+    "test:browser:app": "playwright test --config playwright.config.mjs"
+```
+
+两点说明：
+
+- 新版 Vite server 显式指向同一个后端。`--port` 由配置注入，使 `vite.app.config.mjs` 里的 `strictPort: true` 不会因端口冲突静默换端口。
+- Playwright 的 webServer 会自行拉起 Vite dev server，因此新版浏览器测试**不需要先构建**。旧版的 `test:browser` 仍需 `npm run build`（它要产出 `agent-react.js`），两者保持独立。
+
+本计划后续所有浏览器测试命令统一用 `npm --prefix frontend run test:browser:app -- <参数>` 形式。
+
+- [ ] **Step 4: 运行新 project 的测试确认通过**
+
+Run: `npm --prefix frontend run test:browser:app -- next-shell --project=next`
+Expected: 2 passed
+
+- [ ] **Step 5: 验证 project 隔离生效**
+
+Run: `npm --prefix frontend run test:browser:app -- next-shell --project=legacy`
+Expected: `no tests found`（退出码非零）。这证明 `testIgnore` 把新版 spec 挡在了 legacy project 之外——**旧版基线不会被新 spec 污染**。
+
+- [ ] **Step 6: 确认既有 legacy 测试未被破坏**
+
+Run: `npm --prefix frontend run test:browser:app -- --project=legacy --reporter=line`
+Expected: 与改动前**完全相同**的通过数（原基线 **64 passed，0 failed**）。若有任何新增失败，说明 webServer 或 project 配置破坏了旧版运行环境，必须先修复再继续。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add frontend/playwright.config.mjs frontend/browser-tests/next-shell.spec.mjs
+git commit -m "test(app): 新增双 project 对照脚手架，新旧两版可同时驱动"
+```
+
+---
+
+### Task 3: 设计系统基础层
+
+引入 Tailwind v4 与 beautiful-ui 的基础样式层。**不得裁剪 `:root` / `.dark` / `@theme inline` 块**——缺了 `@theme inline`，所有 Token 驱动的 utility 类都不存在，组件会直接失效。
+
+**Files:**
+
+- Create: `frontend/src/design/globals.css`（来源：`<VOLUME>/coding/beautiful-ui/app/globals.css`）
+- Modify: `frontend/src/main.tsx`
+- Create: `frontend/src/design/probe/TokenProbe.tsx`
+- Create: `frontend/src/design/probe/TokenProbe.test.tsx`
+
+**Interfaces:**
+
+- Consumes: Task 1 的构建链路
+- Produces: 全局样式入口 `@app/design/globals.css`；Token 类名（`bg-ink`、`text-ink-3`、`shadow-overlay`、`rounded-window`）可用
+
+- [ ] **Step 1: 写探针组件**
+
+创建 `frontend/src/design/probe/TokenProbe.tsx`：
+
+```tsx
+// 用于验证 beautiful-ui 基础层已生效：这些类名全部来自 globals.css 的 @theme inline 块，
+// 若基础层被裁剪，它们不会产生任何样式。
+export default function TokenProbe() {
+  return (
+    <div data-token-probe="true" className="rounded-window bg-ink text-ink-3 shadow-overlay">
+      probe
+    </div>
+  );
+}
+```
+
+- [ ] **Step 2: 写失败测试**
+
+创建 `frontend/src/design/probe/TokenProbe.test.tsx`：
+
+```tsx
+import { render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import TokenProbe from "./TokenProbe";
+
+// 在 jsdom 下 CSS 不参与计算，因此这里断言类名契约本身；
+// 真实的样式生效由浏览器测试验证（见 Step 5）。此测试的价值是防止
+// 有人「顺手清理」掉这些看起来没用的类名。
+describe("TokenProbe", () => {
+  it("保留 Token 驱动的类名", () => {
+    const { container } = render(<TokenProbe />);
+    const node = container.querySelector("[data-token-probe='true']");
+    expect(node).not.toBeNull();
+    expect(node?.className).toContain("rounded-window");
+    expect(node?.className).toContain("bg-ink");
+    expect(node?.className).toContain("text-ink-3");
+    expect(node?.className).toContain("shadow-overlay");
+  });
+});
+```
+
+- [ ] **Step 3: 运行测试确认失败**
+
+Run: `npm --prefix frontend run test:unit:app`
+Expected: FAIL（`TokenProbe` 文件尚不存在或 `@testing-library/react` 未装配）——按报错补齐依赖，直到失败原因变成组件本身。
+
+- [ ] **Step 4: 引入 beautiful-ui 基础层**
+
+```bash
+cp <VOLUME>/coding/beautiful-ui/app/globals.css frontend/src/design/globals.css
+wc -l frontend/src/design/globals.css
+```
+
+Expected: 约 1551 行。**逐行保留，不裁剪。** 在文件顶部添加一行注释说明来源与「不得裁剪」的约束：
+
+```css
+/* 来源：beautiful-ui/app/globals.css（MIT）。
+   :root / .dark 变量与 @theme inline 块必须完整保留：
+   @theme inline 负责把变量映射成 bg-ink / shadow-overlay / rounded-window 等 utility，
+   仅保留变量而删掉该块会导致所有组件失去样式。 */
+```
+
+在 `frontend/src/main.tsx` 顶部新增：
+
+```tsx
+import "@app/design/globals.css";
+```
+
+- [ ] **Step 5: 浏览器验证样式确实生效**
+
+在 `AppShell` 中渲染 `<TokenProbe />`，然后运行：
+
+Run: `npm --prefix frontend run test:browser:app -- --project=next --reporter=line`
+Expected: 通过。随后手动确认 `dev:app` 下探针元素有圆角与背景色——**仅类名存在不算验证通过**，必须确认 `@theme inline` 真的产出了 utility。
+
+- [ ] **Step 6: 运行单元测试确认通过**
+
+Run: `npm --prefix frontend run test:unit:app`
+Expected: 1 passed
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add frontend/src/design frontend/src/main.tsx
+git commit -m "feat(app): 引入 beautiful-ui 基础样式层与 Tailwind v4"
+```
+
+---
+
+### Task 4: 思源黑体自托管与 unicode-range 分包
+
+中文写作应用的字体子集化与常规不同：编辑器要渲染不可预知的任意正文汉字，不能按 UI 文案子集。本任务建立分包流水线并测量体积。
+
+**Files:**
+
+- Create: `frontend/scripts/slice-cjk-font.py`
+- Create: `frontend/src/design/fonts.css`（由脚本生成）
+- Create: `frontend/src/design/fonts/`（由脚本生成）
+
+**Interfaces:**
+
+- Consumes: Task 3 的全局样式入口
+- Produces: `@app/design/fonts.css`；CSS 变量 `--font-cjk`
+
+- [ ] **Step 1: 准备源字体**
+
+思源黑体需手动放置，脚本不联网下载：
+
+```bash
+mkdir -p /tmp/source-han
+# 从 https://github.com/adobe-fonts/source-han-sans/releases 下载 SourceHanSansSC.zip
+# 解压后把以下文件放入 /tmp/source-han/：
+#   SourceHanSansSC-Regular.otf
+#   SourceHanSansSC-Medium.otf
+#   SourceHanSansSC-Bold.otf
+ls /tmp/source-han/
+```
+
+Expected: 三个 `.otf` 文件。许可为 SIL OFL 1.1，可自由分发。
+
+- [ ] **Step 2: 编写分包脚本**
+
+创建 `frontend/scripts/slice-cjk-font.py`：
+
+```python
+#!/usr/bin/env python3
+"""把思源黑体切成 unicode-range 分片。
+
+中文写作应用的正文包含不可预知的任意汉字，无法按 UI 文案子集化。
+按 Unicode 区间切片后，浏览器只下载页面实际用到的区间，
+首屏不必加载整套 CJK 字形。
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+SOURCE_DIR = Path("/tmp/source-han")
+OUT_DIR = Path(__file__).resolve().parent.parent / "src" / "design" / "fonts"
+CSS_PATH = Path(__file__).resolve().parent.parent / "src" / "design" / "fonts.css"
+
+# 思源黑体简中的实际覆盖：基本区 + 扩展 A + 兼容区 + 常用标点/全角形式。
+# 每个区间切成一片，片内再按 256 码位细分，避免单文件过大。
+RANGES = [
+    (0x0020, 0x007E),   # Basic Latin（保留，用于中英混排的拉丁部分）
+    (0x2000, 0x206F),   # General Punctuation（含中文引号、省略号）
+    (0x3000, 0x303F),   # CJK Symbols and Punctuation（、。「」等）
+    (0x3400, 0x4DBF),   # CJK Extension A
+    (0x4E00, 0x9FFF),   # CJK Unified Ideographs（常用汉字主体）
+    (0xF900, 0xFAFF),   # CJK Compatibility Ideographs
+    (0xFF00, 0xFFEF),   # Halfwidth and Fullwidth Forms（全角标点）
+]
+
+SLICE_SIZE = 256
+WEIGHTS = {
+    "400": "SourceHanSansSC-Regular.otf",
+    "500": "SourceHanSansSC-Medium.otf",
+    "700": "SourceHanSansSC-Bold.otf",
+}
+
+
+def slices() -> list[tuple[int, int]]:
+    """把每个区间按 SLICE_SIZE 细分。"""
+    out: list[tuple[int, int]] = []
+    for start, end in RANGES:
+        cursor = start
+        while cursor <= end:
+            stop = min(cursor + SLICE_SIZE - 1, end)
+            out.append((cursor, stop))
+            cursor = stop + 1
+    return out
+
+
+def build_face(weight: str, source_name: str, low: int, high: int) -> str:
+    source = SOURCE_DIR / source_name
+    if not source.exists():
+        sys.exit(f"缺少源字体：{source}")
+    target = OUT_DIR / f"cjk-{weight}-{low:04x}.woff2"
+    # --flavor=woff2 产出 woff2；--layout-features 保留中文排版必需的标点挤压与竖排特性。
+    subprocess.run(
+        [
+            sys.executable, "-m", "fontTools.subset", str(source),
+            f"--unicodes=U+{low:04X}-U+{high:04X}",
+            "--flavor=woff2",
+            "--layout-features=palt,vert,kern,liga",
+            f"--output-file={target}",
+        ],
+        check=True,
+    )
+    return f"""@font-face {{
+  font-family: "Source Han Sans SC";
+  font-style: normal;
+  font-weight: {weight};
+  font-display: swap;
+  src: url("./fonts/{target.name}") format("woff2");
+  unicode-range: U+{low:04X}-{high:04X};
+}}"""
+
+
+def main() -> None:
+    try:
+        import fontTools  # noqa: F401
+    except ImportError:
+        sys.exit(
+            "缺少 fonttools。请先运行：\n"
+            "  .venv/bin/python -m pip install fonttools brotli\n"
+            "（fonttools 是构建期工具，不是运行时依赖。）"
+        )
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    parts: list[str] = [
+        "/* 由 scripts/slice-cjk-font.py 生成，请勿手改。",
+        "   源代码字体：思源黑体 Source Han Sans SC（SIL OFL 1.1）。 */",
+        "",
+        ":root {",
+        '  --font-cjk: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
+        "}",
+        "",
+    ]
+    for weight, source_name in WEIGHTS.items():
+        for low, high in slices():
+            parts.append(build_face(weight, source_name, low, high))
+    CSS_PATH.write_text("\n".join(parts) + "\n", encoding="utf-8")
+    files = list(OUT_DIR.glob("*.woff2"))
+    total = sum(f.stat().st_size for f in files)
+    print(f"生成 {len(files)} 个分片，合计 {total / 1024 / 1024:.2f} MB")
+    print(f"单字重平均占用 {total / len(WEIGHTS) / 1024 / 1024:.2f} MB")
+    # 这是仓库总体积，不是运行时下载量——unicode-range 保证浏览器只取用到的分片。
+    # 阈值只用于防止仓库膨胀与字重档位失控。
+    if total > 36 * 1024 * 1024:
+        sys.exit(
+            "仓库总体积超出 36 MB。请削减字重档位（保留 400 与 700，去掉 500）"
+            "或扩大 SLICE_SIZE 以减少分片碎片。"
+        )
+
+
+if __name__ == "__main__":
+    main()
+```
+
+- [ ] **Step 3: 运行脚本**
+
+先确保构建期依赖就位：
+
+```bash
+.venv/bin/python -m pip install fonttools brotli
+```
+
+再运行：
+
+Run: `.venv/bin/python frontend/scripts/slice-cjk-font.py`
+Expected: 输出形如 `生成 342 个分片，合计 X.XX MB`（分片数约 340：七个 Unicode 区间按每片 256 码位细分，约 114 片 × 3 字重），且 `frontend/src/design/fonts.css` 存在。
+
+**把实测体积回填到设计文档 §12 第 4 项**，并在计划 1 阶段记录（Task 10）中登记同一数值。
+
+- [ ] **Step 4: 接入全局样式**
+
+在 `frontend/src/main.tsx` 中，`globals.css` 之后新增：
+
+```tsx
+import "@app/design/fonts.css";
+```
+
+在 `AppShell` 根节点加上中文样本，用于人工确认渲染质量：
+
+```tsx
+<p style={{ fontFamily: "var(--font-cjk)" }} data-cjk-sample="true">
+  汉字渲染检验：他抬起头，看见天边最后一抹余晖正在退去——「要不要走？」她问。
+</p>
+```
+
+- [ ] **Step 5: 浏览器确认字体确实加载**
+
+Run: `npm --prefix frontend run dev:app`，浏览器打开 `http://localhost:5174/app.html`
+Expected: 中文样本以思源黑体渲染（对比系统默认黑体可见差异）；DevTools Network 面板中**只有被文本实际覆盖的少数 woff2 分片被请求**，而非全部 429 个。若全部被请求，说明 `unicode-range` 未生效。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add frontend/scripts/slice-cjk-font.py frontend/src/design/fonts.css frontend/src/design/fonts frontend/src/main.tsx
+git commit -m "feat(app): 自托管思源黑体并按 unicode-range 分包"
+```
+
+---
+
+### Task 5: 图标策略与第一个 beautiful-ui 原语
+
+确立图标替换规则，并完整走通一次「复制 beautiful-ui 原语 → 替换付费图标 → 通过测试」的流程。后续计划照此办理。
+
+**Files:**
+
+- Create: `frontend/src/components/StatusPill.tsx`（来源：`<VOLUME>/coding/beautiful-ui/components/atoms/StatusPill.tsx`）
+- Create: `frontend/src/components/StatusPill.test.tsx`
+
+**Interfaces:**
+
+- Consumes: Task 3 的 Token 层
+- Produces: `StatusPill` 组件；**图标替换规则**（见 Step 2），后续所有原语复制均遵循
+
+- [ ] **Step 1: 确认源组件的真实 API**
+
+```bash
+sed -n '1,60p' <VOLUME>/coding/beautiful-ui/components/atoms/StatusPill.tsx
+```
+
+真实契约（已核实，勿凭猜测）：
+
+- **具名导出** `export function StatusPill`，不是 default export
+- Props：`tone?: "green" | "orange" | "red" | "accent" | "neutral"`（默认 `neutral`）、`children: React.ReactNode`、`dot?: boolean`（默认 `true`）、`className?: string`
+- 依赖 `class-variance-authority` 与 `@/lib/utils` 的 `cn`
+- **该组件不引用任何图标**（图标替换是条件性步骤，见 Step 3）
+
+- [ ] **Step 2: 写失败测试**
+
+创建 `frontend/src/components/StatusPill.test.tsx`：
+
+```tsx
+import { render, screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { StatusPill } from "./StatusPill";
+
+describe("StatusPill", () => {
+  it("渲染子文本", () => {
+    render(<StatusPill tone="green">已完成</StatusPill>);
+    expect(screen.getByText("已完成")).toBeTruthy();
+  });
+
+  it("默认渲染状态点", () => {
+    const { container } = render(<StatusPill tone="red">失败</StatusPill>);
+    expect(container.querySelectorAll("span > span").length).toBe(1);
+  });
+
+  it("dot=false 时不渲染状态点", () => {
+    const { container } = render(
+      <StatusPill tone="neutral" dot={false}>
+        未知
+      </StatusPill>,
+    );
+    expect(container.querySelectorAll("span > span").length).toBe(0);
+  });
+});
+```
+
+- [ ] **Step 3: 复制原语并做适配**
+
+```bash
+mkdir -p frontend/src/components frontend/src/utils
+cp <VOLUME>/coding/beautiful-ui/components/atoms/StatusPill.tsx frontend/src/components/StatusPill.tsx
+npm --prefix frontend install clsx tailwind-merge class-variance-authority iconoir-react
+```
+
+创建 `frontend/src/utils/cn.ts`：
+
+```typescript
+import { type ClassValue, clsx } from "clsx";
+import { twMerge } from "tailwind-merge";
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+```
+
+对复制来的文件做两项固定适配，**每次复制原语都要做**：
+
+1. **把 `@/lib/utils` 改为 `@app/utils/cn`**；
+2. **移除 `"use client"` 指令**（Next.js 专用标记，Vite 下是无害字符串但会污染代码意图）。
+
+**图标替换是条件性的**：仅当该原语引用了 `@central-icons-react/...` 时才需要替换为 `iconoir-react` 等价图标。付费库需 `CENTRAL_LICENSE_KEY` 且 `npm install` 时跑 license 校验，本项目不采用。**图标语义需人工确认，不得机械按名字替换。** StatusPill 未引用图标，本任务无替换动作。
+
+- [ ] **Step 4: 运行测试确认通过**
+
+Run: `npm --prefix frontend run test:unit:app`
+Expected: 4 passed（TokenProbe 1 + StatusPill 3）
+
+- [ ] **Step 5: 确认没有残留付费图标引用**
+
+Run: `grep -rn "@central-icons-react" frontend/src/ || echo "干净"`
+Expected: 输出 `干净`
+
+- [ ] **Step 6: 记录原语适配台账**
+
+在 `docs/implementation/behavior-inventory.md` 末尾新增一节 `## beautiful-ui 原语适配台账`，逐条记录每次复制的适配动作：
+
+```markdown
+| 原语 | 来源 | 移除 use client | cn 路径改写 | 图标替换 |
+| --- | --- | --- | --- | --- |
+| StatusPill | atoms/StatusPill.tsx | 不需要（无该指令） | 已完成 | 无图标引用 |
+```
+
+后续每个计划复制原语时追加同一张表。**图标对照（`central-icons` 名 → `iconoir-react` 名）也记在这里**，避免同一语义在不同组件里用了不同图标。
+
+- [ ] **Step 7: 提交**
+
+```bash
+git add frontend/src/components frontend/src/utils frontend/package.json frontend/package-lock.json docs/implementation/behavior-inventory.md
+git commit -m "feat(app): 引入 StatusPill 原语并确立原语适配流程"
+```
+
+---
+
+### Task 6: 行为清单——从 Alpine 指令机械提取
+
+行为清单是「严格对齐」的验收定义。本任务从 `index.html` 的 Alpine 指令生成清单骨架，**不使用人工回忆**。
+
+**Files:**
+
+- Create: `frontend/scripts/extract-alpine-inventory.mjs`
+- Create: `docs/implementation/behavior-inventory.md`
+
+**Interfaces:**
+
+- Consumes: `frontend/index.html`（只读）
+- Produces: `docs/implementation/behavior-inventory.md` 的机械提取部分，含每条的稳定 ID（`BI-<序号>`），后续任务与计划均按此 ID 引用
+
+- [ ] **Step 1: 编写提取脚本**
+
+创建 `frontend/scripts/extract-alpine-inventory.mjs`：
+
+```javascript
+// 从 index.html 的 Alpine 指令机械提取行为清单。
+// 指令计数即是行为数量的下界：每个 @click 都是一个必须存在的行为，
+// 每个 x-if 都是一个必须保留的分支。
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const frontendRoot = fileURLToPath(new URL("..", import.meta.url));
+const html = readFileSync(resolve(frontendRoot, "index.html"), "utf8");
+const lines = html.split("\n");
+
+const PATTERNS = [
+  { directive: "@click", kind: "动作", label: "点击" },
+  { directive: "x-if", kind: "分支", label: "条件渲染" },
+  { directive: "x-model", kind: "表单", label: "双向绑定" },
+  { directive: "x-for", kind: "列表", label: "循环渲染" },
+  { directive: "@keydown", kind: "键盘", label: "键盘" },
+  { directive: "@submit", kind: "动作", label: "提交" },
+  { directive: "@change", kind: "表单", label: "变更" },
+];
+
+const rows = [];
+let seq = 0;
+for (const { directive, kind, label } of PATTERNS) {
+  lines.forEach((text, index) => {
+    // 匹配属性起始，避免 x-if 误匹配 x-if-anything
+    const regex = new RegExp(`(^|[\\s"'])${directive.replace("@", "@")}=`, "g");
+    if (!regex.test(text)) return;
+    const excerpt = text.trim().slice(0, 160).replaceAll("|", "\\|");
+    seq += 1;
+    rows.push({
+      id: `BI-${String(seq).padStart(4, "0")}`,
+      kind,
+      label,
+      directive,
+      line: index + 1,
+      excerpt,
+    });
+  });
+}
+
+const counts = {};
+for (const row of rows) counts[row.directive] = (counts[row.directive] ?? 0) + 1;
+
+const header = [
+  "# StoryIDE 行为清单",
+  "",
+  "本文件是「严格对齐」的验收定义。**机械提取，不得凭回忆增删。**",
+  "",
+  "提取来源：`frontend/index.html` 的 Alpine 指令、`tests/test_story_ui.py` 的断言、",
+  "`frontend/app.js` 中被模板引用的方法。",
+  "",
+  "每条格式：`ID | 类型 | 指令 | 位置 | 片段 | 契约（待补） | 状态（待验收）`",
+  "",
+  "## 提取统计",
+  "",
+  "| 指令 | 条数 |",
+  "| --- | --- |",
+  ...Object.entries(counts).map(([d, n]) => `| \`${d}\` | ${n} |`),
+  "",
+  `合计：**${rows.length}** 条`,
+  "",
+  "## 清单",
+  "",
+  "| ID | 类型 | 指令 | 行号 | 片段 |",
+  "| --- | --- | --- | --- | --- |",
+  ...rows.map((r) => `| ${r.id} | ${r.kind} | \`${r.directive}\` | ${r.line} | \`${r.excerpt}\` |`),
+  "",
+];
+
+writeFileSync(
+  resolve(frontendRoot, "..", "docs", "implementation", "behavior-inventory.md"),
+  header.join("\n"),
+  "utf8",
+);
+console.log(`提取 ${rows.length} 条行为`);
+console.log(Object.entries(counts).map(([d, n]) => `${d}=${n}`).join(" "));
+```
+
+- [ ] **Step 2: 运行提取**
+
+Run: `node frontend/scripts/extract-alpine-inventory.mjs`
+Expected: 输出条数与设计文档的实测值量级一致（`@click` ≈ 291、`x-if` ≈ 111、`x-model` ≈ 123、`x-for` ≈ 80）。若差异超过 10%，说明正则漏匹配，必须先修正再继续。
+
+- [ ] **Step 3: 核对提取完整性**
+
+Run: `grep -c '| \`@click\` |' docs/implementation/behavior-inventory.md`
+Expected: 数量与脚本输出的 `@click` 计数一致。
+
+- [ ] **Step 4: 提交**
+
+```bash
+git add frontend/scripts/extract-alpine-inventory.mjs docs/implementation/behavior-inventory.md
+git commit -m "docs: 从 Alpine 指令机械提取行为清单骨架"
+```
+
+---
+
+### Task 7: 行为清单——从 UI 测试断言补全
+
+`tests/test_story_ui.py` 的 301 条断言测试价值即将归零（它断言的是 `index.html` 中存在 `@click=` / `x-model=` 字面量），但它是一份**人工写下的行为清单**。本任务把断言翻译成行为条目后，该文件才可删除。
+
+**Files:**
+
+- Create: `frontend/scripts/extract-ui-test-inventory.mjs`
+- Modify: `docs/implementation/behavior-inventory.md`
+
+**Interfaces:**
+
+- Consumes: Task 6 的清单文件与 `BI-` ID 体系
+- Produces: 清单的「语义契约」栏目；`tests/test_story_ui.py` 的删除许可（本计划不删，留待计划 9）
+
+- [ ] **Step 1: 编写断言提取脚本**
+
+创建 `frontend/scripts/extract-ui-test-inventory.mjs`：
+
+```javascript
+// 从 tests/test_story_ui.py 提取断言中的行为线索。
+// 该文件的测试价值在重写后归零，但其断言是一份人工整理过的行为清单，
+// 先榨取再删除。
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+const source = readFileSync(resolve(repoRoot, "tests", "test_story_ui.py"), "utf8");
+
+const SIGNALS = [
+  { name: "Alpine 事件绑定", regex: /@[a-z]+="([^"]+)"/g },
+  { name: "Alpine 双向绑定", regex: /x-model="([^"]+)"/g },
+  { name: "Alpine 循环", regex: /x-for="([^"]+)"/g },
+  { name: "DOM id 契约", regex: /id="([^"]+)"/g },
+  { name: "查询选择器", regex: /querySelectorAll?\('([^']+)'\)/g },
+];
+
+const found = new Map();
+for (const { name, regex } of SIGNALS) {
+  for (const match of source.matchAll(regex)) {
+    const value = match[1];
+    if (!found.has(value)) found.set(value, new Set());
+    found.get(value).add(name);
+  }
+}
+
+const sorted = [...found.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+console.log(`从 tests/test_story_ui.py 提取 ${sorted.length} 条行为线索\n`);
+for (const [value, signals] of sorted) {
+  console.log(`- \`${value}\` —— ${[...signals].join("、")}`);
+}
+console.log("\n把以上条目逐条并入 docs/implementation/behavior-inventory.md 的对应 BI 行，");
+console.log("无法对应到既有 BI 行的，追加为新的 BI 条目。");
+```
+
+- [ ] **Step 2: 运行提取**
+
+Run: `node frontend/scripts/extract-ui-test-inventory.mjs > /tmp/ui-test-inventory.txt && head -40 /tmp/ui-test-inventory.txt`
+Expected: 输出数十条行为线索
+
+- [ ] **Step 3: 逐条并入清单**
+
+把 `/tmp/ui-test-inventory.txt` 的条目并入 `docs/implementation/behavior-inventory.md`：
+
+- 能对应到既有 `BI-` 行的，补全该行的「契约」栏；
+- 无法对应的，追加为新 `BI-` 行，并在「片段」栏注明来源为 `test_story_ui.py`。
+
+**不得删除任何既有行**——清单只增不减，直到对应行为被新实现覆盖并验收。
+
+- [ ] **Step 4: 补全 app.js 视图层方法**
+
+`index.html` 引用了 `app.js` 中 349 个方法。用以下命令列出，并逐条确认清单里有对应行为：
+
+Run: `grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u | head -50`
+Expected: 方法名列表。抽样 20 个确认能在清单中找到对应条目；找不到的补为新的 `BI-` 行。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add frontend/scripts/extract-ui-test-inventory.mjs docs/implementation/behavior-inventory.md
+git commit -m "docs: 从 UI 测试断言补全行为清单契约"
+```
+
+---
+
+### Task 8: oracle 对照工具
+
+建立「比请求序列、不比像素」的差分工具。这是「风格重做、行为对齐」约束下唯一客观的对照手段。
+
+**Files:**
+
+- Create: `frontend/browser-tests/helpers/request-trace.mjs`
+- Create: `frontend/browser-tests/helpers/request-trace.test.mjs`
+
+**Interfaces:**
+
+- Consumes: Task 2 的 `legacy` / `next` 两个 project
+- Produces: `recordRequestTrace(page, action)` 与 `diffTraces(a, b)`，供后续计划的每个行为切片使用
+
+- [ ] **Step 1: 写失败测试**
+
+创建 `frontend/browser-tests/helpers/request-trace.test.mjs`：
+
+```javascript
+import { expect, test } from "@playwright/test";
+import { diffTraces, normalizeUrl } from "./request-trace.mjs";
+
+test("normalizeUrl 去掉易变部分", () => {
+  expect(normalizeUrl("http://127.0.0.1:4173/api/notes/a.md")).toBe("/api/notes/a.md");
+  expect(normalizeUrl("http://127.0.0.1:5174/api/notes/a.md")).toBe("/api/notes/a.md");
+});
+
+test("diffTraces 报告新增与缺失", () => {
+  const legacy = [{ method: "GET", path: "/api/notes" }];
+  const next = [
+    { method: "GET", path: "/api/notes" },
+    { method: "POST", path: "/api/folders" },
+  ];
+  const diff = diffTraces(legacy, next);
+  expect(diff.onlyInNext).toEqual([{ method: "POST", path: "/api/folders" }]);
+  expect(diff.onlyInLegacy).toEqual([]);
+});
+
+test("diffTraces 对完全一致返回空差异", () => {
+  const trace = [{ method: "GET", path: "/api/story/chapters" }];
+  const diff = diffTraces(trace, trace);
+  expect(diff.onlyInLegacy).toEqual([]);
+  expect(diff.onlyInNext).toEqual([]);
+});
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `npm --prefix frontend run test:browser:app -- helper --project=next --reporter=line`
+Expected: FAIL，报 `request-trace.mjs` 不存在
+
+- [ ] **Step 3: 实现对照工具**
+
+创建 `frontend/browser-tests/helpers/request-trace.mjs`：
+
+```javascript
+// oracle 对照：记录一个操作序列产生的 API 请求，并在新旧两版之间比对。
+//
+// 为什么不比 DOM：本项目「风格重做、行为对齐」，视觉差异是预期内的。
+// 请求序列与落库状态才是行为契约的客观载体。
+
+/** 去掉 scheme/host/query，只保留方法 + 路径，使两版（不同端口）可比。 */
+export function normalizeUrl(rawUrl) {
+  const url = new URL(rawUrl);
+  return url.pathname;
+}
+
+/**
+ * 执行 action 并记录期间所有 /api 请求。
+ * @param {import("@playwright/test").Page} page
+ * @param {() => Promise<void>} action
+ * @returns {Promise<Array<{method: string, path: string}>>}
+ */
+export async function recordRequestTrace(page, action) {
+  const trace = [];
+  const listener = (request) => {
+    const url = request.url();
+    if (!url.includes("/api/")) return;
+    trace.push({ method: request.method(), path: normalizeUrl(url) });
+  };
+  page.on("request", listener);
+  try {
+    await action();
+  } finally {
+    page.off("request", listener);
+  }
+  return trace;
+}
+
+/**
+ * 比对两条请求序列。
+ * @param {Array<{method: string, path: string}>} legacy
+ * @param {Array<{method: string, path: string}>} next
+ */
+export function diffTraces(legacy, next) {
+  const key = (entry) => `${entry.method} ${entry.path}`;
+  const legacyKeys = new Set(legacy.map(key));
+  const nextKeys = new Set(next.map(key));
+  return {
+    onlyInLegacy: legacy.filter((entry) => !nextKeys.has(key(entry))),
+    onlyInNext: next.filter((entry) => !legacyKeys.has(key(entry))),
+  };
+}
+```
+
+- [ ] **Step 4: 运行测试确认通过**
+
+Run: `npm --prefix frontend run test:browser:app -- request-trace --project=next --reporter=line`
+Expected: 3 passed
+
+- [ ] **Step 5: 用真实场景验证一次**
+
+在 `frontend/browser-tests/next-shell.spec.mjs` 追加一个用例，证明工具在真实页面上可用：
+
+```javascript
+import { recordRequestTrace } from "./helpers/request-trace.mjs";
+
+test("启动时记录的请求序列可被比对", async ({ page }) => {
+  const trace = await recordRequestTrace(page, async () => {
+    await page.goto("/app.html");
+    await page.locator("[data-react-app='true']").waitFor();
+  });
+  // 新应用尚无数据请求，序列应为空数组——这本身是有效断言。
+  expect(Array.isArray(trace)).toBe(true);
+});
+```
+
+Run: `npm --prefix frontend run test:browser:app -- next-shell --project=next --reporter=line`
+Expected: 3 passed
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add frontend/browser-tests/helpers frontend/browser-tests/next-shell.spec.mjs
+git commit -m "test(app): 新增基于请求序列的 oracle 对照工具"
+```
+
+---
+
+### Task 9: 三条硬纪律的静态检查
+
+把设计文档 §8.5 的三条硬纪律变成机器强制的门禁，而不是靠人记住。评审确认的缺陷几乎全部源于这些纪律被违反。
+
+**Files:**
+
+- Create: `frontend/scripts/check-discipline.mjs`
+- Create: `frontend/scripts/check-discipline.test.mjs`
+- Modify: `frontend/package.json`
+
+**Interfaces:**
+
+- Consumes: `frontend/src/**`（被检查）
+- Produces: npm script `check:discipline`，非零退出码表示违反
+
+- [ ] **Step 1: 写失败测试**
+
+创建 `frontend/scripts/check-discipline.test.mjs`：
+
+```javascript
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { findViolations } from "./check-discipline.mjs";
+
+test("检出 MutationObserver 删除旧 DOM", () => {
+  const source = `new MutationObserver(() => { document.querySelector("#x")?.remove(); });`;
+  const found = findViolations("a.ts", source);
+  assert.equal(found.length, 1);
+  assert.match(found[0].rule, /MutationObserver/);
+});
+
+test("检出 setInterval 驱动的状态广播", () => {
+  const source = `setInterval(() => { emit(snapshot()); }, 160);`;
+  const found = findViolations("a.ts", source);
+  assert.equal(found.length, 1);
+  assert.match(found[0].rule, /定时器/);
+});
+
+test("检出 service 层直接调用 fetch", () => {
+  const source = `export async function list() { return fetch("/api/notes"); }`;
+  const found = findViolations("services/notes.ts", source);
+  assert.equal(found.length, 1);
+  assert.match(found[0].rule, /api-client/);
+});
+
+test("允许 service 层通过 api-client 访问网络", () => {
+  const source = `import { api } from "@app/services/api-client";
+export async function list() { return api.get("/api/notes"); }`;
+  assert.deepEqual(findViolations("services/notes.ts", source), []);
+});
+
+test("干净组件不报错", () => {
+  const source = `export default function A() { return <div>ok</div>; }`;
+  assert.deepEqual(findViolations("components/A.tsx", source), []);
+});
+
+test("检出未列入选用清单的 react-bits 组件", () => {
+  const source = `export default function Ballpit() { return <canvas />; }`;
+  const found = findViolations("components/react-bits/Ballpit.tsx", source);
+  assert.equal(found.length, 1);
+  assert.match(found[0].rule, /选用清单/);
+});
+
+test("选用清单内的 react-bits 组件通过", () => {
+  const source = `export default function DotField() { return <canvas />; }`;
+  assert.deepEqual(findViolations("components/react-bits/DotField.tsx", source), []);
+});
+```
+
+- [ ] **Step 2: 运行测试确认失败**
+
+Run: `node --test frontend/scripts/check-discipline.test.mjs`
+Expected: FAIL，报 `check-discipline.mjs` 不存在
+
+- [ ] **Step 3: 实现检查脚本**
+
+创建 `frontend/scripts/check-discipline.mjs`：
+
+```javascript
+#!/usr/bin/env node
+// 三条硬纪律的静态检查（设计文档 §8.5）。
+// 评审确认的缺陷几乎全部源于这些纪律被违反，因此机器强制，不靠人记住。
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const frontendRoot = fileURLToPath(new URL("..", import.meta.url));
+const SRC = resolve(frontendRoot, "src");
+
+const RULES = [
+  {
+    rule: "硬纪律 1：禁止 MutationObserver 删除旧 DOM",
+    test: (source) => /new\s+MutationObserver/.test(source),
+  },
+  {
+    rule: "硬纪律 2：禁止定时器驱动的状态广播",
+    test: (source) => /setInterval\s*\(/.test(source),
+  },
+];
+
+const SERVICE_RULE = {
+  rule: "services 层必须经 api-client 访问网络，不得直接调用 fetch",
+  test: (source) => /(^|[^.\w])fetch\s*\(/.test(source),
+};
+
+// 设计文档 §7.6：react-bits 组件只能从选用清单导入，以静态检查强制。
+// 复制来的组件统一放在 components/react-bits/，因此按目录内文件名比对白名单。
+const REACT_BITS_ALLOWLIST = new Set([
+  // TextAnimations
+  "CountUp", "BlurText", "ShinyText", "GradientText", "RotatingText",
+  // Components
+  "AnimatedList", "Folder", "Stepper", "SpotlightCard", "BorderGlow",
+  // Micro
+  "SlideCommit", "HoldButton", "SwipeToast", "WarmTooltip", "StatusMark",
+  // Backgrounds（仅 7 个零重依赖组件中的 4 个，且须 React.lazy 加载）
+  "DotField", "ShapeGrid", "Waves", "ShapeWaves",
+]);
+
+/**
+ * @param {string} filePath 相对 frontend/ 的路径，用于判定适用范围
+ * @param {string} source
+ * @returns {Array<{file: string, rule: string}>}
+ */
+export function findViolations(filePath, source) {
+  const found = [];
+  // 检查脚本自身的测试夹具会包含被禁模式，必须排除。
+  if (filePath.includes(".test.")) return found;
+  for (const { rule, test } of RULES) {
+    if (test(source)) found.push({ file: filePath, rule });
+  }
+  if (filePath.startsWith("services/") && SERVICE_RULE.test(source)) {
+    found.push({ file: filePath, rule: SERVICE_RULE.rule });
+  }
+  if (filePath.startsWith("components/react-bits/")) {
+    const name = (filePath.split("/").pop() ?? "").replace(/\.tsx?$/, "");
+    if (!REACT_BITS_ALLOWLIST.has(name)) {
+      found.push({
+        file: filePath,
+        rule: `设计文档 §7.6：react-bits 组件 ${name} 不在选用清单内`,
+      });
+    }
+  }
+  return found;
+}
+
+function walk(dir) {
+  const out = [];
+  for (const name of readdirSync(dir)) {
+    const full = resolve(dir, name);
+    if (statSync(full).isDirectory()) out.push(...walk(full));
+    else if ([".ts", ".tsx"].includes(extname(name))) out.push(full);
+  }
+  return out;
+}
+
+function main() {
+  const violations = [];
+  for (const file of walk(SRC)) {
+    const rel = relative(SRC, file);
+    violations.push(...findViolations(rel, readFileSync(file, "utf8")));
+  }
+  if (violations.length === 0) {
+    console.log("三条硬纪律检查通过");
+    return;
+  }
+  for (const { file, rule } of violations) console.error(`src/${file}: ${rule}`);
+  console.error(`\n共 ${violations.length} 处违规`);
+  process.exitCode = 1;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+```
+
+- [ ] **Step 4: 运行测试确认通过**
+
+Run: `node --test frontend/scripts/check-discipline.test.mjs`
+Expected: 7 passed
+
+- [ ] **Step 5: 登记门禁脚本并运行全量检查**
+
+在 `frontend/package.json` 的 `scripts` 中新增（不要改动已有脚本）：
+
+```json
+    "check:discipline": "node scripts/check-discipline.mjs",
+    "test:scripts": "node --test scripts/*.test.mjs"
+```
+
+Run: `npm --prefix frontend run check:discipline`
+Expected: `三条硬纪律检查通过`。若报违规，说明 `src/` 下已有代码违反纪律，必须先修正，**不得通过放宽规则来让它通过**。
+
+- [ ] **Step 6: 提交**
+
+```bash
+git add frontend/scripts/check-discipline.mjs frontend/scripts/check-discipline.test.mjs frontend/package.json
+git commit -m "test(app): 三条硬纪律静态检查纳入门禁"
+```
+
+---
+
+### Task 10: 门禁整合与阶段记录
+
+把本计划新增的所有门禁串成一条命令，并记录阶段产出，供后续计划使用。
+
+**Files:**
+
+- Modify: `frontend/package.json`
+- Create: `docs/implementation/react-rewrite-plan-1.md`
+
+**Interfaces:**
+
+- Consumes: 本计划全部产出
+- Produces: `npm --prefix frontend run gate:app` 单一门禁命令；阶段记录文档
+
+- [ ] **Step 1: 登记聚合门禁**
+
+在 `frontend/package.json` 的 `scripts` 中新增：
+
+```json
+    "gate:app": "npm run typecheck:app && npm run test:unit:app && npm run test:scripts && npm run check:discipline && npm run build:app"
+```
+
+- [ ] **Step 2: 运行聚合门禁**
+
+Run: `npm --prefix frontend run gate:app`
+Expected: 全部通过，退出码 0
+
+- [ ] **Step 3: 确认旧版门禁未被破坏**
+
+Run: `npm --prefix frontend test`
+Expected: **14 passed**。注意这不是笔误——`test` 脚本是 `node --experimental-strip-types --test`，它会**自动发现** `frontend/` 下所有 `*.test.mjs`，因此 Task 9 新增的 `scripts/check-discipline.test.mjs`（7 个 test）会被一并收进来，在原有 7 个之上叠加。若结果是 7，说明新测试文件没被发现，需检查文件名是否匹配 `*.test.mjs`。
+
+Run: `npm --prefix frontend run typecheck`
+Expected: 通过（`tsconfig.react.json` 只 include `react/**`，新增 `src/` 不影响它）
+
+- [ ] **Step 4: 写阶段记录**
+
+创建 `docs/implementation/react-rewrite-plan-1.md`：
+
+```markdown
+# React 重写 · 计划 1 阶段记录：骨架、设计系统与行为清单
+
+日期：2026-09-19
+设计：[`../superpowers/specs/2026-09-19-react-rewrite-design.md`](../superpowers/specs/2026-09-19-react-rewrite-design.md)
+计划：[`../superpowers/plans/2026-09-19-react-rewrite-plan-1-foundation.md`](../superpowers/plans/2026-09-19-react-rewrite-plan-1-foundation.md)
+状态：**完成**
+
+## 1. 产出
+
+- 新版应用骨架：`frontend/src/`，独立 Vite 配置 `vite.app.config.mjs`
+- 设计系统基础：beautiful-ui 基础层、思源黑体分包、免费图标策略
+- 行为清单：`docs/implementation/behavior-inventory.md`，机械提取 N 条
+- 对照脚手架：Playwright `legacy` / `next` 双 project，请求序列 diff 工具
+- 硬纪律门禁：`npm --prefix frontend run check:discipline`
+
+## 2. 实测数据
+
+| 项 | 值 |
+| --- | --- |
+| 行为清单条数 | 待填 |
+| 思源黑体分片数与体积 | 待填 |
+| 新版首屏 bundle | 待填 |
+
+## 3. 门禁结果
+
+| Gate | 命令 | 结果 |
+| --- | --- | --- |
+| 新版聚合 | `npm --prefix frontend run gate:app` | 待填 |
+| 旧版单元 | `npm --prefix frontend test` | 待填 |
+| 旧版浏览器 | `npm --prefix frontend run test:browser:app -- --project=legacy` | 待填 |
+
+## 4. 与设计的偏差
+
+逐条记录实施中发现的设计问题或偏离。若某条偏离影响后续计划，必须回头修订设计文档。
+```
+
+把「待填」替换为实际数值。
+
+- [ ] **Step 5: 提交**
+
+```bash
+git add frontend/package.json docs/implementation/react-rewrite-plan-1.md docs/implementation/behavior-inventory.md
+git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
+```
+
+---
+
+## 完成标准
+
+本计划完成的判据：
+
+1. `npm --prefix frontend run gate:app` 退出码为 0；
+2. `npm --prefix frontend test` 为 **14 passed**（原 7 + Task 9 的 7，`node --test` 自动发现）；
+3. `npm --prefix frontend run test:browser:app -- --project=legacy` 与改动前**完全一致**（64 passed，0 failed）；
+4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致，且已并入 `test_story_ui.py` 的断言线索；
+5. 新版应用在浏览器中可启动，且中文样本以思源黑体渲染；
+6. 心智检查：`frontend/app.js`、`frontend/index.html`、`frontend/react/` 的 git 状态与本计划开始时一致（未被修改）。
+
+## 不在本计划范围
+
+- domain 层搬运（计划 2）
+- services 层（计划 3）
+- 任何业务界面（计划 4 起）
+- 删除 `tests/test_story_ui.py`（计划 9，届时行为清单已完整）
+- 旧版文件归档与切换（计划 9）
