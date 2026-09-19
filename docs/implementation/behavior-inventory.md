@@ -61,8 +61,14 @@
 | `x-init` | 2 | 2 |
 | `x-ref` | 2 | 2 |
 | `x-transition` | 1 | 1 |
+| `x-transition:enter` | 18 | 18 |
+| `x-transition:enter-end` | 18 | 18 |
+| `x-transition:enter-start` | 18 | 18 |
+| `x-transition:leave` | 5 | 5 |
+| `x-transition:leave-end` | 5 | 5 |
+| `x-transition:leave-start` | 5 | 5 |
 
-合计：**2118** 条 / **2186** 次出现
+合计：**2187** 条 / **2255** 次出现
 
 ## `:` 属性绑定汇总（不逐条展开）
 
@@ -2241,3 +2247,72 @@
 | BI-2116 | 指令 | `x-ref` | 10010 | 1 | `x-ref="drawingCanvasWrap"` |
 | BI-2117 | 指令 | `x-ref` | 10015 | 1 | `x-ref="drawingCanvas"` |
 | BI-2118 | 指令 | `x-transition` | 7253 | 1 | `<div x-show="projectRootExpanded" x-transition class="border-t px-1.5 pb-1.5" style="border-color: var(--border-primary);">` |
+| BI-2119 | 指令 | `x-transition:enter` | 5356 | 1 | `x-transition:enter="transition ease-out duration-200"` |
+| BI-2120 | 指令 | `x-transition:enter` | 6844 | 1 | `x-transition:enter="transition ease-out duration-300"` |
+| BI-2121 | 指令 | `x-transition:enter` | 6868 | 1 | `x-transition:enter="transition ease-out duration-200"` |
+| BI-2122 | 指令 | `x-transition:enter` | 7216 | 1 | `<div id="sidebar-file-panel" x-show="activePanel === 'files'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-trans` |
+| BI-2123 | 指令 | `x-transition:enter` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2124 | 指令 | `x-transition:enter` | 7434 | 1 | `<div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2125 | 指令 | `x-transition:enter` | 7493 | 1 | `<div id="story-entities-panel" x-show="activePanel === 'story-entities'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity` |
+| BI-2126 | 指令 | `x-transition:enter` | 7547 | 1 | `<div id="story-relations-panel" x-show="activePanel === 'story-relations'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opaci` |
+| BI-2127 | 指令 | `x-transition:enter` | 7598 | 1 | `<div id="story-threads-panel" x-show="activePanel === 'story-threads'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0` |
+| BI-2128 | 指令 | `x-transition:enter` | 7640 | 1 | `<div id="story-rag-panel" x-show="activePanel === 'story-rag'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2129 | 指令 | `x-transition:enter` | 7670 | 1 | `<div id="story-graph-panel" x-show="activePanel === 'story-graph'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2130 | 指令 | `x-transition:enter` | 7701 | 1 | `<div x-show="activePanel === 'search'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2131 | 指令 | `x-transition:enter` | 7799 | 1 | `<div x-show="activePanel === 'tags'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-` |
+| BI-2132 | 指令 | `x-transition:enter` | 7881 | 1 | `<div x-show="activePanel === 'outline'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opaci` |
+| BI-2133 | 指令 | `x-transition:enter` | 7925 | 1 | `<div id="backlinks-panel" x-show="activePanel === 'backlinks'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2134 | 指令 | `x-transition:enter` | 7994 | 1 | `<div x-show="activePanel === 'shared'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2135 | 指令 | `x-transition:enter` | 10232 | 1 | `x-transition:enter="transition ease-out duration-100"` |
+| BI-2136 | 指令 | `x-transition:enter` | 10754 | 1 | `x-transition:enter="transition ease-out duration-200"` |
+| BI-2137 | 指令 | `x-transition:enter-end` | 5358 | 1 | `x-transition:enter-end="opacity-100"` |
+| BI-2138 | 指令 | `x-transition:enter-end` | 6846 | 1 | `x-transition:enter-end="opacity-60 translate-y-0"` |
+| BI-2139 | 指令 | `x-transition:enter-end` | 6870 | 1 | `x-transition:enter-end="opacity-100 translate-y-0"` |
+| BI-2140 | 指令 | `x-transition:enter-end` | 7216 | 1 | `<div id="sidebar-file-panel" x-show="activePanel === 'files'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-trans` |
+| BI-2141 | 指令 | `x-transition:enter-end` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2142 | 指令 | `x-transition:enter-end` | 7434 | 1 | `<div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2143 | 指令 | `x-transition:enter-end` | 7493 | 1 | `<div id="story-entities-panel" x-show="activePanel === 'story-entities'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity` |
+| BI-2144 | 指令 | `x-transition:enter-end` | 7547 | 1 | `<div id="story-relations-panel" x-show="activePanel === 'story-relations'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opaci` |
+| BI-2145 | 指令 | `x-transition:enter-end` | 7598 | 1 | `<div id="story-threads-panel" x-show="activePanel === 'story-threads'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0` |
+| BI-2146 | 指令 | `x-transition:enter-end` | 7640 | 1 | `<div id="story-rag-panel" x-show="activePanel === 'story-rag'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2147 | 指令 | `x-transition:enter-end` | 7670 | 1 | `<div id="story-graph-panel" x-show="activePanel === 'story-graph'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2148 | 指令 | `x-transition:enter-end` | 7701 | 1 | `<div x-show="activePanel === 'search'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2149 | 指令 | `x-transition:enter-end` | 7799 | 1 | `<div x-show="activePanel === 'tags'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-` |
+| BI-2150 | 指令 | `x-transition:enter-end` | 7881 | 1 | `<div x-show="activePanel === 'outline'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opaci` |
+| BI-2151 | 指令 | `x-transition:enter-end` | 7925 | 1 | `<div id="backlinks-panel" x-show="activePanel === 'backlinks'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2152 | 指令 | `x-transition:enter-end` | 7994 | 1 | `<div x-show="activePanel === 'shared'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2153 | 指令 | `x-transition:enter-end` | 10234 | 1 | `x-transition:enter-end="transform opacity-100 scale-100"` |
+| BI-2154 | 指令 | `x-transition:enter-end` | 10756 | 1 | `x-transition:enter-end="opacity-100 transform scale-100"` |
+| BI-2155 | 指令 | `x-transition:enter-start` | 5357 | 1 | `x-transition:enter-start="opacity-0"` |
+| BI-2156 | 指令 | `x-transition:enter-start` | 6845 | 1 | `x-transition:enter-start="opacity-0 translate-y-4"` |
+| BI-2157 | 指令 | `x-transition:enter-start` | 6869 | 1 | `x-transition:enter-start="opacity-0 -translate-y-2"` |
+| BI-2158 | 指令 | `x-transition:enter-start` | 7216 | 1 | `<div id="sidebar-file-panel" x-show="activePanel === 'files'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-trans` |
+| BI-2159 | 指令 | `x-transition:enter-start` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2160 | 指令 | `x-transition:enter-start` | 7434 | 1 | `<div id="story-world-panel" x-show="activePanel === 'story-world'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2161 | 指令 | `x-transition:enter-start` | 7493 | 1 | `<div id="story-entities-panel" x-show="activePanel === 'story-entities'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity` |
+| BI-2162 | 指令 | `x-transition:enter-start` | 7547 | 1 | `<div id="story-relations-panel" x-show="activePanel === 'story-relations'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opaci` |
+| BI-2163 | 指令 | `x-transition:enter-start` | 7598 | 1 | `<div id="story-threads-panel" x-show="activePanel === 'story-threads'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0` |
+| BI-2164 | 指令 | `x-transition:enter-start` | 7640 | 1 | `<div id="story-rag-panel" x-show="activePanel === 'story-rag'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2165 | 指令 | `x-transition:enter-start` | 7670 | 1 | `<div id="story-graph-panel" x-show="activePanel === 'story-graph'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-` |
+| BI-2166 | 指令 | `x-transition:enter-start` | 7701 | 1 | `<div x-show="activePanel === 'search'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2167 | 指令 | `x-transition:enter-start` | 7799 | 1 | `<div x-show="activePanel === 'tags'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-` |
+| BI-2168 | 指令 | `x-transition:enter-start` | 7881 | 1 | `<div x-show="activePanel === 'outline'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opaci` |
+| BI-2169 | 指令 | `x-transition:enter-start` | 7925 | 1 | `<div id="backlinks-panel" x-show="activePanel === 'backlinks'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-tran` |
+| BI-2170 | 指令 | `x-transition:enter-start` | 7994 | 1 | `<div x-show="activePanel === 'shared'" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0" x-transition:enter-end="opacit` |
+| BI-2171 | 指令 | `x-transition:enter-start` | 10233 | 1 | `x-transition:enter-start="transform opacity-0 scale-95"` |
+| BI-2172 | 指令 | `x-transition:enter-start` | 10755 | 1 | `x-transition:enter-start="opacity-0 transform scale-95"` |
+| BI-2173 | 指令 | `x-transition:leave` | 5359 | 1 | `x-transition:leave="transition ease-in duration-150"` |
+| BI-2174 | 指令 | `x-transition:leave` | 6871 | 1 | `x-transition:leave="transition ease-in duration-150"` |
+| BI-2175 | 指令 | `x-transition:leave` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2176 | 指令 | `x-transition:leave` | 10235 | 1 | `x-transition:leave="transition ease-in duration-75"` |
+| BI-2177 | 指令 | `x-transition:leave` | 10757 | 1 | `x-transition:leave="transition ease-in duration-150"` |
+| BI-2178 | 指令 | `x-transition:leave-end` | 5361 | 1 | `x-transition:leave-end="opacity-0"` |
+| BI-2179 | 指令 | `x-transition:leave-end` | 6873 | 1 | `x-transition:leave-end="opacity-0 -translate-y-1"` |
+| BI-2180 | 指令 | `x-transition:leave-end` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2181 | 指令 | `x-transition:leave-end` | 10237 | 1 | `x-transition:leave-end="transform opacity-0 scale-95"` |
+| BI-2182 | 指令 | `x-transition:leave-end` | 10759 | 1 | `x-transition:leave-end="opacity-0 transform scale-95"` |
+| BI-2183 | 指令 | `x-transition:leave-start` | 5360 | 1 | `x-transition:leave-start="opacity-100"` |
+| BI-2184 | 指令 | `x-transition:leave-start` | 6872 | 1 | `x-transition:leave-start="opacity-100"` |
+| BI-2185 | 指令 | `x-transition:leave-start` | 7275 | 1 | `<div x-show="favoritesExpanded" x-transition:enter="transition ease-out duration-150" x-transition:enter-start="opacity-0 -translate-y-1" x-transition:enter-end` |
+| BI-2186 | 指令 | `x-transition:leave-start` | 10236 | 1 | `x-transition:leave-start="transform opacity-100 scale-100"` |
+| BI-2187 | 指令 | `x-transition:leave-start` | 10758 | 1 | `x-transition:leave-start="opacity-100 transform scale-100"` |
