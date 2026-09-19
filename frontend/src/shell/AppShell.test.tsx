@@ -1,14 +1,12 @@
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it } from "vitest";
 import AppShell from "./AppShell";
 import { resolveMobileFilesTabAction } from "./mobile-tabs";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { useUiStore } from "@app/state/ui-store";
 
-// Testing Library 的自动清理靠测试运行器的**全局** `afterEach` 注册，而本仓的
-// vitest.config.mjs 没有开 `globals`，那条路径不会生效。少了这行，第二条用例的
-// `getByRole("status")` 会同时命中上一条用例留下的主内容区（"Found multiple elements"）。
-afterEach(cleanup);
+// Testing Library 的 cleanup 由 vitest.config.mjs 的 setupFiles（src/test-setup.ts）统一登记，
+// 不再逐文件重复。
 
 describe("AppShell", () => {
   beforeEach(() => {

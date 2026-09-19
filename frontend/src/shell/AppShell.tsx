@@ -1,3 +1,4 @@
+import type { CSSProperties } from "react";
 import IconRail from "@app/shell/IconRail";
 import SidebarResizer from "@app/shell/SidebarResizer";
 import MobileTabs from "@app/shell/MobileTabs";
@@ -13,8 +14,12 @@ import { useUiStore } from "@app/state/ui-store";
  * - `data-cjk-sample="true"`：中英混排观感验证点，刻意不带内联 font-family。
  *   `TokenProbe` **不**在这里——它挂在 main.tsx 的根上，见那里的注释。
  *
- * 侧栏宽度用内联 style（旧版同款做法：宽度是像素级拖拽结果，不是设计 token）。
- * 折叠时是「自动宽度 + 零不透明 + 不可点击」，与旧版 `.sidebar-panel-collapsed` 等价。
+ * 侧栏宽度的传递方式（**不要改回内联 `width`**）：像素宽度经 CSS 变量 `--sidebar-w`
+ * **只在 `md:` 断点消费**。原因是一个会静默失效的 CSS 事实：内联 style 压过一切非
+ * `!important` 的类，把 `width` 写成内联会让 `w-4/5 max-w-[300px]`（移动端抽屉）与
+ * `md:w-auto` 全部变成死代码——于是一个在桌面上拖到 600px 的宽度会被套到 375px 的手机视口上，
+ * 抽屉溢出且不可滚动（根容器是 `overflow-hidden`）。折叠时只把宽度置为 auto 并卸载面板内容；
+ * 「零不透明 + 不可点击」在本实现里由卸载 + 移动端自己的类完成，不再有旧版那层 opacity 过渡。
  */
 export default function AppShell() {
   const collapsed = useUiStore((state) => state.sidebarPanelCollapsed);
@@ -28,16 +33,13 @@ export default function AppShell() {
         <IconRail />
 
         <div
+          data-testid="workspace-sidebar"
           className={
             mobileSidebarOpen
-              ? "mobile-sidebar mobile-sidebar-open absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] flex-col border-r border-line bg-surface md:static md:z-auto md:w-auto md:max-w-none"
-              : "mobile-sidebar absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] -translate-x-full flex-col border-r border-line bg-surface md:static md:z-auto md:translate-x-0 md:w-auto md:max-w-none"
+              ? "mobile-sidebar mobile-sidebar-open absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] flex-col border-r border-line bg-surface md:static md:z-auto md:w-(--sidebar-w) md:min-w-[200px] md:max-w-[600px]"
+              : "mobile-sidebar absolute inset-y-0 left-0 z-40 flex w-4/5 max-w-[300px] -translate-x-full flex-col border-r border-line bg-surface md:static md:z-auto md:translate-x-0 md:w-(--sidebar-w) md:min-w-[200px] md:max-w-[600px]"
           }
-          style={
-            collapsed
-              ? { width: "auto", minWidth: 0 }
-              : { width, minWidth: 200, maxWidth: 600 }
-          }
+          style={collapsed ? { width: "auto" } : ({ "--sidebar-w": `${width}px` } as CSSProperties)}
           aria-hidden={collapsed ? "true" : undefined}
         >
           {!collapsed && <FilePanel />}
