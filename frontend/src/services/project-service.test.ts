@@ -78,4 +78,19 @@ describe("project-service", () => {
     expect(calls[0].url).toBe("http://127.0.0.1:5174/api/templates/create-note?project_id=novel");
     expect(calls[0].body).toEqual({ templateName: "章节", notePath: "第一卷/开篇.md" });
   });
+
+  it("列表请求把 AbortSignal 透传到 fetch（迟到响应靠取消丢弃）", async () => {
+    const seen: Array<AbortSignal | null | undefined> = [];
+    const fetchImpl: FetchLike = async (_input, init) => {
+      seen.push(init?.signal);
+      return new Response(JSON.stringify({ notes: [], folders: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    };
+    const service = createProjectService(createApiClient({ fetchImpl }));
+    const controller = new AbortController();
+    await service.listNotes("novel", { signal: controller.signal });
+    expect(seen[0]).toBe(controller.signal);
+  });
 });

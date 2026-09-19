@@ -1,9 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
+  collapseStrictModeDuplicates,
   diffTraces,
   diffTracesOrdered,
+  dropUnmigratedLegacyRequests,
+  normalizeProjectId,
   normalizeUrl,
   recordRequestTrace,
+  waitForNetworkQuiet,
 } from "./request-trace.mjs";
 
 test("normalizeUrl 去掉易变部分", () => {
@@ -124,4 +128,84 @@ test("recordRequestTrace 只收 pathname 以 /api/ 开头的请求", async ({ pa
   // 负向断言：`pathname.includes("/api/")` 会误收 `/static/api/probe`——上一条
   // /not-api 探针锁不住它，因为其 pathname 里根本没有 /api/。
   expect(trace.some((entry) => entry.path.startsWith("/static/"))).toBe(false);
+});
+
+test("normalizeProjectId 只替换本侧的项目 id 字面量", () => {
+  const trace = [
+    { method: "GET", path: "/api/notes?project_id=alpha" },
+    { method: "GET", path: "/api/notes?project_id=beta" },
+  ];
+  expect(normalizeProjectId(trace, "alpha")).toEqual([
+    { method: "GET", path: "/api/notes?project_id={PROJECT}" },
+    // 同侧的**其它**项目 id 不被归一——它必然产生 diff，这正是我们要抓住的
+    // 「请求了别的项目」。
+    { method: "GET", path: "/api/notes?project_id=beta" },
+  ]);
+});
+
+test("collapseStrictModeDuplicates 只折叠相邻且完全相同的 GET", () => {
+  const trace = [
+    { method: "GET", path: "/api/notes?project_id=p" },
+    { method: "GET", path: "/api/notes?project_id=p" },
+    { method: "POST", path: "/api/notes/a.md?project_id=p" },
+    { method: "POST", path: "/api/notes/a.md?project_id=p" },
+    { method: "GET", path: "/api/folders?project_id=p" },
+  ];
+  expect(collapseStrictModeDuplicates(trace)).toEqual([
+    { method: "GET", path: "/api/notes?project_id=p" },
+    // POST 是写：即使相邻相同也不折叠，重复的写请求是真差异
+    { method: "POST", path: "/api/notes/a.md?project_id=p" },
+    { method: "POST", path: "/api/notes/a.md?project_id=p" },
+    { method: "GET", path: "/api/folders?project_id=p" },
+  ]);
+});
+
+test("dropUnmigratedLegacyRequests 只删声明的模式，并报出每条命中次数", () => {
+  const trace = [
+    { method: "GET", path: "/api/story/state?project_id={PROJECT}" },
+    { method: "GET", path: "/api/notes?project_id={PROJECT}" },
+    { method: "GET", path: "/api/tags?project_id={PROJECT}" },
+  ];
+  const patterns = ["GET /api/story/state?project_id={PROJECT}", "GET /api/tags?project_id={PROJECT}"];
+  const { trace: kept, matched } = dropUnmigratedLegacyRequests(trace, patterns);
+  expect(kept).toEqual([{ method: "GET", path: "/api/notes?project_id={PROJECT}" }]);
+  expect(matched).toEqual({ "GET /api/story/state?project_id={PROJECT}": 1, "GET /api/tags?project_id={PROJECT}": 1 });
+  // 未命中的模式在 matched 里是 0——调用方据此把「清单过期」变成失败，而不是静默放过。
+  const stale = dropUnmigratedLegacyRequests(trace, ["GET /api/never?project_id={PROJECT}"]);
+  expect(stale.matched["GET /api/never?project_id={PROJECT}"]).toBe(0);
+});
+
+test("waitForNetworkQuiet 等到在飞的请求结束，而不是「曾经静默过」就返回", async ({ page }) => {
+  await page.goto("/app.html");
+
+  // 用一道闸门把探针请求**确定性地**卡住：不依赖任何时间余量，机器快慢不影响结论。
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/api/__quiet_probe__", async (route) => {
+    await gate;
+    await route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+  });
+
+  // 关键次序：`waitForNetworkQuiet` 的函数体会**同步**跑到第一个 await（监听器已挂上），
+  // 因此「先起等待、后发请求」是确定的。若反过来先发请求再起等待，就会引入竞态。
+  const quiet = waitForNetworkQuiet(page, { idleMs: 100 });
+  await page.evaluate(() => {
+    window.__quietProbeSettled = false;
+    fetch("/api/__quiet_probe__")
+      .catch(() => {})
+      .then(() => {
+        window.__quietProbeSettled = true;
+      });
+  });
+
+  // 反证：此刻页面早已「静默过」（goto 之后的 networkidle 已经触发），
+  // 任何只看「曾经静默」的实现都会在这里提前返回，而探针还没结束。
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => window.__quietProbeSettled)).toBe(false);
+
+  release();
+  await quiet;
+  expect(await page.evaluate(() => window.__quietProbeSettled)).toBe(true);
 });
