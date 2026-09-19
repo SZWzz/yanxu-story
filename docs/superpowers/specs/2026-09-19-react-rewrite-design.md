@@ -453,6 +453,24 @@ agent-transport。
 
 这是最客观的手段，且完全不受「风格重做」影响——视觉差异是预期内的，请求序列与最终数据不是。
 
+**两条硬要求**（计划 1 实施中确认；第一个功能切片的计划必须把它们钉死，否则 oracle 会退化成两次各自独立的自证）：
+
+1. **比对必须包含查询串。** 本项目几乎每个列表接口都把作用域放在 query 里
+   （`?project_id=…`）。只比 pathname 会让「请求了错误项目」与「请求了正确项目」
+   产生**完全相同**的 trace——`diffTraces` 报零差异，而**项目隔离是本设计的首要不变量**。
+2. **每个 oracle spec 必须断言 `trace.length > 0`。** 过滤器收紧后，baseURL 或代理
+   配置不一致会产出**两条空 trace 与一个空 diff**，读起来就是「对齐通过」。
+   对一个已成为唯一客观验收手段的工具而言，空对空的假通过是最坏的失败模式。
+
+**汇合机制需要显式决定。** `recordRequestTrace` 是页面作用域的，而 Playwright 的
+project 机制会让同一个 `oracle-*.spec.mjs` 在两个独立进程里各跑一次——**没有任何东西
+把两条 trace 合到一起**。第一个切片必须二选一：在同一 spec 内开第二个
+`browser.newContext({ baseURL })` 取另一版，或把两条 trace 落盘后再比。
+
+**比较用 `diffTracesOrdered`（序列语义），不是 `diffTraces`（集合语义）。** 新版跑在
+Vite dev server 上，即开发模式 React——StrictMode 会双调用 effect，**重复请求是预期
+内最可能出现的真实差异**，而集合语义对此返回空 diff。
+
 ### 9.3 测试重建
 
 现状（评审实测）：
