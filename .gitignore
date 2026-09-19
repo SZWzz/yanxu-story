@@ -64,6 +64,7 @@ video/
 frontend/vendor/
 frontend/.agent-build/
 frontend/agent-react.js
+frontend/dist-app/
 
 # Tooling scratch (code index, editor plugin state)
 .codegraph/

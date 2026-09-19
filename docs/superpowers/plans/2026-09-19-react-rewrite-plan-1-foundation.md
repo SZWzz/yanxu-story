@@ -87,16 +87,36 @@ import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
+// 开发时根路径默认落到冻结的 legacy index.html（Vite 对 root 下的 index.html 有此约定），
+// 那会把一个半可用的旧版页面呈现在新应用的端口上，极易被误判成新版坏了。
+// 这里把根路径重定向到真正的新版宿主。仅影响 dev server，不影响构建产物。
+const redirectRootToApp = {
+  name: "storyide-redirect-root-to-app",
+  configureServer(server) {
+    server.middlewares.use((req, res, next) => {
+      if (req.url === "/" || req.url === "/index.html") {
+        res.writeHead(302, { Location: "/app.html" });
+        res.end();
+        return;
+      }
+      next();
+    });
+  },
+};
+
 // 新版应用独立于 vite.config.mjs（旧版 lib 构建），二者并存至切换阶段。
 export default defineConfig({
   root,
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), redirectRootToApp],
   resolve: {
     alias: { "@app": resolve(root, "src") },
   },
   server: {
     port: 5174,
     strictPort: true,
+    // 显式绑定 IPv4 回环。本机 node v22 下 Vite 默认只监听 [::1]，
+    // 而 Playwright 的 baseURL 与 uvicorn 后端都用 127.0.0.1，不显式绑定会连不上。
+    host: "127.0.0.1",
     // 把 API 转发到承载旧版的同一个 FastAPI 后端，使两版可同时运行。
     proxy: {
       "/api": {
@@ -106,7 +126,9 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: resolve(root, "dist/app"),
+    // 不能放在 frontend/dist/ 下：旧版构建 frontend/build.mjs:31 会
+    // rm(frontend/dist, {recursive:true})，把新版产物一并删除。
+    outDir: resolve(root, "dist-app"),
     emptyOutDir: true,
     rollupOptions: {
       input: resolve(root, "app.html"),
@@ -117,15 +139,41 @@ export default defineConfig({
 
 - [ ] **Step 2: 创建新版宿主页面**
 
-创建 `frontend/app.html`。切换阶段此文件将取代 `index.html`，因此现在就把 PWA 元数据与根容器定好：
+创建 `frontend/app.html`。切换阶段此文件将取代 `index.html`，因此 PWA 元数据必须现在就补齐——否则接管那一刻，图标、可安装性、状态栏配色会一起消失。
+
+**一层容易漏掉的契约**：`__APP_NAME__` 与 `__APP_VERSION__` 是**服务端占位符**，由 `backend/main.py:626` 在提供 HTML 时替换。**必须原样保留，不要硬编码应用名**，否则品牌配置失效。
+
+**不要照搬** `index.html` 里的 `<script src="/static/vendor/tailwindcss/tailwind.min.js">`——旧版用的是浏览器版 Tailwind，新版走 `@tailwindcss/vite` 构建期编译，两者不能共存。
 
 ```html
 <!doctype html>
+<!-- __APP_NAME__ / __APP_VERSION__ 由 backend/main.py:626 在服务端替换，勿硬编码应用名。
+     切换阶段本文件取代 index.html，因此 PWA 元数据在此一次性补齐。 -->
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>StoryIDE</title>
+    <title>__APP_NAME__</title>
+
+    <!-- Favicon -->
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png" />
+
+    <!-- PWA Manifest（从根路径提供，使 service worker 不会缓存过期的应用名） -->
+    <link rel="manifest" href="/manifest.json" />
+
+    <!-- PWA Meta Tags -->
+    <meta name="application-name" content="__APP_NAME__" />
+    <meta name="description" content="A local-first workspace for long-form writing" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="__APP_NAME__" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#2563EB" />
+    <meta name="msapplication-TileColor" content="#2563EB" />
+    <meta name="msapplication-tap-highlight" content="no" />
   </head>
   <body>
     <div id="root"></div>
@@ -133,6 +181,11 @@ export default defineConfig({
   </body>
 </html>
 ```
+
+与旧宿主的两处**有意差异**，记录在此以免日后被当成疏漏：
+
+- `lang` 由 `en` 改为 `zh-CN`（旧版声明英文却承载中文内容）；
+- `viewport` 增加 `viewport-fit=cover`，为后续移动端安全区适配做准备。
 
 - [ ] **Step 3: 创建最小 AppShell**
 
@@ -233,7 +286,12 @@ npm --prefix frontend install --save-dev \
 - [ ] **Step 7: 验证构建通过**
 
 Run: `npm --prefix frontend run build:app`
-Expected: 构建成功，且 `frontend/dist/app/app.html` 存在。用 `ls frontend/dist/app/app.html` 确认。
+Expected: 构建成功，且 `frontend/dist-app/app.html` 存在。用 `ls frontend/dist-app/app.html` 确认。
+
+随后验证旧版构建不会破坏它（这是 `dist-app` 这个命名存在的原因）：
+
+Run: `npm --prefix frontend run build && ls frontend/dist-app/app.html`
+Expected: 旧版构建成功，且 `frontend/dist-app/app.html` **仍然存在**。
 
 - [ ] **Step 8: 验证类型检查通过**
 
@@ -393,7 +451,9 @@ Run: `npm --prefix frontend run build`
 Expected: 构建成功，`frontend/agent-react.js` 的 mtime 更新
 
 Run: `npm --prefix frontend run test:browser:app -- --project=legacy --reporter=line`
-Expected: **64 passed，0 failed**。若数量不符，说明冻结的源码状态本身就与记录不符——**这是必须上报的基线漂移，不要靠调整测试来让它通过**。
+Expected: **74 passed，0 failed**（2026-09-19 在 `d1d5d14` 上用干净 `.playwright-data` 实测）。若数量不符，说明冻结的源码状态与记录不符——**这是必须上报的基线漂移，不要靠调整测试来让它通过**。
+
+注意：测量前必须删掉 `.playwright-data/`。残留的半截测试库会造成测试间污染，产生假的失败（本次实测中曾出现「1 failed」，清库后复测全绿）。
 
 - [ ] **Step 7: 提交**
 
@@ -1475,7 +1535,7 @@ git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
 
 1. `npm --prefix frontend run gate:app` 退出码为 0；
 2. `npm --prefix frontend test` 为 **14 passed**（原 7 + Task 9 的 7，`node --test` 自动发现）；
-3. `npm --prefix frontend run build` 重建旧版 bundle 后，`npm --prefix frontend run test:browser:app -- --project=legacy` 为 **64 passed，0 failed**；
+3. 删除 `.playwright-data/` 后，`npm --prefix frontend run build` 重建旧版 bundle，`npm --prefix frontend run test:browser:app -- --project=legacy` 为 **74 passed，0 failed**；
 4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致，且已并入 `test_story_ui.py` 的断言线索；
 5. 新版应用在浏览器中可启动，且中文样本以思源黑体渲染；
 6. 心智检查：`frontend/app.js`、`frontend/index.html`、`frontend/react/` 的 git 状态与本计划开始时一致（未被修改）。
