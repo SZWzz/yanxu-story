@@ -107,6 +107,9 @@ test("recordRequestTrace 只收 pathname 以 /api/ 开头的请求", async ({ pa
       Promise.all([
         // query 里出现 /api/ 但 pathname 不是 /api/*，不应被收。
         fetch("/not-api?redirect=/api/notes").catch(() => {}),
+        // pathname **中段**出现 /api/ 也不应被收：锁死「前缀判断」而非
+        // `pathname.includes("/api/")`（/not-api 的 pathname 不含 /api/，锁不住后者）。
+        fetch("/static/api/probe").catch(() => {}),
         fetch("/api/__trace_probe_offset__?project_id=x").catch(() => {}),
       ]),
     );
@@ -118,4 +121,7 @@ test("recordRequestTrace 只收 pathname 以 /api/ 开头的请求", async ({ pa
   // 负向断言：旧实现 `url.includes("/api/")` 会把带 `?redirect=/api/notes` 的
   // `/not-api` 一并收进来——这里显式锁死「不误收」。
   expect(trace.some((entry) => entry.path.startsWith("/not-api"))).toBe(false);
+  // 负向断言：`pathname.includes("/api/")` 会误收 `/static/api/probe`——上一条
+  // /not-api 探针锁不住它，因为其 pathname 里根本没有 /api/。
+  expect(trace.some((entry) => entry.path.startsWith("/static/"))).toBe(false);
 });
