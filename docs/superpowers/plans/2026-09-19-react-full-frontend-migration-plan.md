@@ -1,7 +1,7 @@
 # StoryIDE 全量 React 前端迁移计划（草案）
 
 日期：2026-09-19  
-状态：待审阅，不进入实施  
+状态：目标模式实施中（分支：`0.5.0-react`）
 建议版本：0.5.0  
 前置记录：[`2026-09-19-react-frontend-migration-plan.md`](./2026-09-19-react-frontend-migration-plan.md)
 

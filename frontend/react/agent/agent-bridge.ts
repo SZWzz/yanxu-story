@@ -11,6 +11,7 @@ import type {
   AgentSnapshot,
   AgentTurn,
 } from "./agent-types";
+import { STORYIDE_EVENTS } from "../state/events";
 
 function textOf(root: ParentNode, selector: string, fallback = "") {
   return root.querySelector<HTMLElement>(selector)?.textContent?.trim() || fallback;
@@ -299,7 +300,12 @@ export function observeAgentState(panel: HTMLElement, onChange: (snapshot: Agent
 }
 
 export function dispatchAgentChromeAction(action: AgentChromeAction) {
-  const event = new CustomEvent(`storyide:agent:${action}`, {
+  const eventName = {
+    "new-session": STORYIDE_EVENTS.agentNewSession,
+    close: STORYIDE_EVENTS.agentClose,
+    "open-context": STORYIDE_EVENTS.agentOpenContext,
+  }[action];
+  const event = new CustomEvent(eventName, {
     bubbles: true,
     composed: true,
   });

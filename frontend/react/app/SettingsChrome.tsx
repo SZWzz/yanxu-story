@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { WorkspaceSnapshot } from "./workspace-types";
 import { invokeWorkspace } from "./workspace-bridge";
+import { STORYIDE_EVENTS } from "../state/events";
+import SettingsPage from "./SettingsPage";
 
 type SettingsChromeProps = {
   initialSnapshot: WorkspaceSnapshot;
@@ -18,14 +20,15 @@ const sections = [
 
 export default function SettingsChrome({ initialSnapshot }: SettingsChromeProps) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
+  const [formsDirty, setFormsDirty] = useState(false);
 
   useEffect(() => {
     const listener = (event: Event) => {
       const detail = (event as CustomEvent<WorkspaceSnapshot>).detail;
       if (detail) setSnapshot(detail);
     };
-    window.addEventListener("storyide:workspace-state", listener);
-    return () => window.removeEventListener("storyide:workspace-state", listener);
+    window.addEventListener(STORYIDE_EVENTS.workspaceState, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.workspaceState, listener);
   }, []);
 
   useEffect(() => {
@@ -48,16 +51,16 @@ export default function SettingsChrome({ initialSnapshot }: SettingsChromeProps)
   if (snapshot.activePanel !== "settings") return null;
 
   return (
-    <div className="react-settings-chrome" data-react-settings-chrome>
+    <div className="react-settings-chrome flex h-full min-h-0 flex-col" data-react-settings-chrome>
       <header id="settings-page-header" className="settings-page-header flex-shrink-0" data-react-settings-chrome="true">
         <div className="min-w-0">
           <div className="text-xs font-semibold uppercase tracking-[0.16em]" style={{ color: "var(--accent-primary)" }}>工作区设置</div>
           <h1 className="mt-1 text-2xl font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>设置</h1>
           <p className="mt-1 max-w-2xl text-sm leading-5" style={{ color: "var(--text-tertiary)" }}>管理当前工作区、模型连接、编辑器与系统状态。</p>
         </div>
-        <div id="settings-unsaved-indicator" className={`settings-save-state ${snapshot.settingsDirty ? "is-dirty" : "is-synced"}`} role="status">
+        <div id="settings-unsaved-indicator" className={`settings-save-state ${snapshot.settingsDirty || formsDirty ? "is-dirty" : "is-synced"}`} role="status">
           <span className="settings-save-state-dot" aria-hidden="true" />
-          <span>{snapshot.settingsDirty ? "有未保存变更" : "设置已同步"}</span>
+          <span>{snapshot.settingsDirty || formsDirty ? "有未保存变更" : "设置已同步"}</span>
         </div>
       </header>
       <nav id="settings-section-nav" className="settings-section-nav" data-react-settings-chrome="true" aria-label="设置">
@@ -74,6 +77,7 @@ export default function SettingsChrome({ initialSnapshot }: SettingsChromeProps)
           </button>
         ))}
       </nav>
+      <SettingsPage snapshot={snapshot} onDirtyChange={setFormsDirty} />
     </div>
   );
 }

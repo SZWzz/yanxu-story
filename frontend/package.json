@@ -6,7 +6,7 @@
   "scripts": {
     "build": "vite build --config vite.config.mjs && node build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.react.json && node --check build.mjs && node --check vite.config.mjs && node --check playwright.config.mjs && node --check app.js && node --check editor-markdown-continue.js && node --check story-entity-picker.js && node --check host-adapter.js && node --check story-language-runtime.js && node --check story-language-service.js && node --check editor-document.js",
-    "test": "node --test",
+    "test": "node --experimental-strip-types --test",
     "test:browser": "npm run build && playwright test",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"

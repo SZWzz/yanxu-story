@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { WorkspaceSnapshot } from "./workspace-types";
 import { invokeWorkspace } from "./workspace-bridge";
+import { STORYIDE_EVENTS } from "../state/events";
 
 type StoryWorkspaceChromeProps = {
   initialSnapshot: WorkspaceSnapshot;
@@ -14,8 +15,8 @@ export default function StoryWorkspaceChrome({ initialSnapshot }: StoryWorkspace
       const detail = (event as CustomEvent<WorkspaceSnapshot>).detail;
       if (detail) setSnapshot(detail);
     };
-    window.addEventListener("storyide:workspace-state", listener);
-    return () => window.removeEventListener("storyide:workspace-state", listener);
+    window.addEventListener(STORYIDE_EVENTS.workspaceState, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.workspaceState, listener);
   }, []);
 
   useEffect(() => {

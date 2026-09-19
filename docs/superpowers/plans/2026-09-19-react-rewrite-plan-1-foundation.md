@@ -13,7 +13,8 @@
 ## Global Constraints
 
 - **后端零改动。** 不得修改 `backend/` 下任何文件，不得新增或修改 API 路由（现有 166 条 `/api/*` 已完整）。
-- **旧版整体冻结。** 不得修改 `frontend/app.js`、`frontend/index.html`、`frontend/agent-react.js`、`frontend/react/`、`frontend/editor-*.js`、`frontend/story-*.js`。它们是对照基准。
+- **旧版整体冻结。** 不得修改 `frontend/app.js`、`frontend/index.html`、`frontend/react/`、`frontend/editor-*.js`、`frontend/story-*.js`、`frontend/story-language-service.js`。它们是对照基准。
+- **`frontend/agent-react.js` 是构建产物，且不在 git 中**（见 `.gitignore:66`）。它由 `npm run build` 从 `frontend/react/` 生成。**冻结的是源码，不是产物。** 因此对照旧版前必须先 `npm run build` 重建——磁盘上遗留的旧产物可能与源码不一致，用它对照等于对照一个不可复现的状态。不要手工编辑它，也不要试图单独提交它。
 - **硬纪律 1：每个可见表面只有一个渲染 owner。** 禁止双渲染，禁止用 `MutationObserver` 删除旧 DOM，禁止把 DOM 当业务事实源。
 - **硬纪律 2：状态变更必须显式通知。** 禁止定时器轮询快照，禁止「每次调用后重播全量快照」。本计划内不得出现 `setInterval` 驱动的状态广播。
 - **硬纪律 3：异步请求一律带 generation 令牌，迟到响应丢弃。**
@@ -386,8 +387,13 @@ Expected: `no tests found`（退出码非零）。这证明 `testIgnore` 把新�
 
 - [ ] **Step 6: 确认既有 legacy 测试未被破坏**
 
+**先重建旧版 bundle**。`test:browser:app` 不会构建（新版走 Vite dev server，不需要），而 legacy project 跑的是磁盘上的 `agent-react.js`——它是构建产物且不在 git 中，可能落后于 `react/` 源码。不重建就等于对照一个不可复现的状态。
+
+Run: `npm --prefix frontend run build`
+Expected: 构建成功，`frontend/agent-react.js` 的 mtime 更新
+
 Run: `npm --prefix frontend run test:browser:app -- --project=legacy --reporter=line`
-Expected: 与改动前**完全相同**的通过数（原基线 **64 passed，0 failed**）。若有任何新增失败，说明 webServer 或 project 配置破坏了旧版运行环境，必须先修复再继续。
+Expected: **64 passed，0 failed**。若数量不符，说明冻结的源码状态本身就与记录不符——**这是必须上报的基线漂移，不要靠调整测试来让它通过**。
 
 - [ ] **Step 7: 提交**
 
@@ -462,7 +468,10 @@ Expected: FAIL（`TokenProbe` 文件尚不存在或 `@testing-library/react` 未
 
 - [ ] **Step 4: 引入 beautiful-ui 基础层**
 
+**先装 `shadow-plugin`**——`globals.css` 第 5 行是 `@import "shadow-plugin/unprefixed"`，缺了它在构建期直接报解析失败，且 `--shadow-xs…lg` 整套语义阴影都不存在：
+
 ```bash
+npm --prefix frontend install shadow-plugin@^2.1.0
 cp /Volumes/etx/coding/beautiful-ui/app/globals.css frontend/src/design/globals.css
 wc -l frontend/src/design/globals.css
 ```
@@ -627,9 +636,18 @@ def main() -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     parts: list[str] = [
         "/* 由 scripts/slice-cjk-font.py 生成，请勿手改。",
-        "   源代码字体：思源黑体 Source Han Sans SC（SIL OFL 1.1）。 */",
+        "   源代码字体：思源黑体 Source Han Sans SC（SIL OFL 1.1）。",
+        "",
+        "   beautiful-ui 的 globals.css 把 --font-sans 指向 --font-inter，而该变量由",
+        "   Next.js 的 next/font 注入。本项目没有该环节，变量未定义会导致整站静默",
+        "   回落到系统字体，因此这里必须显式覆盖。思源黑体自带拉丁字形，",
+        "   --font-sans 直接指向它即可覆盖中英混排。",
+        "   --font-mono 使用系统等宽栈（系统字体不属于远程字体，符合约束）；",
+        "   中文在等宽场景回落，这是可接受的。 */",
         "",
         ":root {",
+        '  --font-sans: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
+        '  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;',
         '  --font-cjk: "Source Han Sans SC", ui-sans-serif, system-ui, sans-serif;',
         "}",
         "",
@@ -672,24 +690,33 @@ Expected: 输出形如 `生成 342 个分片，合计 X.XX MB`（分片数约 34
 
 - [ ] **Step 4: 接入全局样式**
 
-在 `frontend/src/main.tsx` 中，`globals.css` 之后新增：
+在 `frontend/src/main.tsx` 中，`globals.css` 之后新增（顺序不可颠倒，`fonts.css` 要覆盖 `globals.css` 的 `--font-sans`）：
 
 ```tsx
 import "@app/design/fonts.css";
 ```
 
-在 `AppShell` 根节点加上中文样本，用于人工确认渲染质量：
+在 `AppShell` 根节点加上中文样本。**注意：不要在这段上加内联 `font-family`**——它必须依赖从 `:root` 继承的 `--font-sans`，否则验证的是内联样式而不是全局接线：
 
 ```tsx
-<p style={{ fontFamily: "var(--font-cjk)" }} data-cjk-sample="true">
+<p data-cjk-sample="true">
   汉字渲染检验：他抬起头，看见天边最后一抹余晖正在退去——「要不要走？」她问。
 </p>
 ```
 
-- [ ] **Step 5: 浏览器确认字体确实加载**
+- [ ] **Step 5: 用计算样式验证全局接线（不要只靠肉眼）**
 
-Run: `npm --prefix frontend run dev:app`，浏览器打开 `http://localhost:5174/app.html`
-Expected: 中文样本以思源黑体渲染（对比系统默认黑体可见差异）；DevTools Network 面板中**只有被文本实际覆盖的少数 woff2 分片被请求**，而非全部 429 个。若全部被请求，说明 `unicode-range` 未生效。
+肉眼比对会给出假阳性：只要那段样本自带内联字体，看起来就是对的，而全站其余文字可能仍是系统字体。因此必须验计算样式。
+
+Run: `npm --prefix frontend run dev:app`，浏览器打开 `http://localhost:5174/app.html`，在 DevTools Console 执行：
+
+```javascript
+getComputedStyle(document.body).fontFamily;
+```
+
+Expected: 返回值以 `"Source Han Sans SC"` 开头。**若返回值里出现 `--font-inter` 或直接是系统字体栈，说明 `fonts.css` 没有覆盖成功或导入顺序错了，必须修正后再继续。**
+
+同时确认 Network 面板中**只有被文本实际覆盖的少数 woff2 分片被请求**，而非全部 342 个。若全部被请求，说明 `unicode-range` 未生效。
 
 - [ ] **Step 6: 提交**
 
@@ -1448,7 +1475,7 @@ git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
 
 1. `npm --prefix frontend run gate:app` 退出码为 0；
 2. `npm --prefix frontend test` 为 **14 passed**（原 7 + Task 9 的 7，`node --test` 自动发现）；
-3. `npm --prefix frontend run test:browser:app -- --project=legacy` 与改动前**完全一致**（64 passed，0 failed）；
+3. `npm --prefix frontend run build` 重建旧版 bundle 后，`npm --prefix frontend run test:browser:app -- --project=legacy` 为 **64 passed，0 failed**；
 4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致，且已并入 `test_story_ui.py` 的断言线索；
 5. 新版应用在浏览器中可启动，且中文样本以思源黑体渲染；
 6. 心智检查：`frontend/app.js`、`frontend/index.html`、`frontend/react/` 的 git 状态与本计划开始时一致（未被修改）。

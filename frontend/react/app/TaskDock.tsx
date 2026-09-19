@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import type { WorkspaceSnapshot } from "./workspace-types";
 import { invokeWorkspace, setWorkspaceBottomDetailMode } from "./workspace-bridge";
+import { STORYIDE_EVENTS } from "../state/events";
 
 type TaskDockProps = {
   initialSnapshot: WorkspaceSnapshot;
@@ -21,13 +22,13 @@ function countCopy(label: string, count: number, empty: string) {
 export default function TaskDock({ initialSnapshot }: TaskDockProps) {
   const [snapshot, setSnapshot] = useState(initialSnapshot);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const listener = (event: Event) => {
       const detail = (event as CustomEvent<WorkspaceSnapshot>).detail;
       if (detail) setSnapshot(detail);
     };
-    window.addEventListener("storyide:workspace-state", listener);
-    return () => window.removeEventListener("storyide:workspace-state", listener);
+    window.addEventListener(STORYIDE_EVENTS.workspaceState, listener);
+    return () => window.removeEventListener(STORYIDE_EVENTS.workspaceState, listener);
   }, []);
 
   const visible = snapshot.storyProjectReady;
@@ -40,11 +41,17 @@ export default function TaskDock({ initialSnapshot }: TaskDockProps) {
   const refreshDiagnostics = () => void invokeWorkspace("refreshStoryDiagnostics");
   const openJobs = () => void invokeWorkspace("openStoryTools", "jobs");
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!visible) return;
     // React owns this visible projection. Keep Alpine as a bundle-failure
     // fallback until the React tree has committed.
-    document.querySelector<HTMLElement>('#story-task-dock:not([data-react-task-dock="true"])')?.remove();
+    const removeLegacy = () => {
+      document.querySelectorAll<HTMLElement>('#story-task-dock:not([data-react-task-dock="true"])').forEach((node) => node.remove());
+    };
+    removeLegacy();
+    const observer = new MutationObserver(removeLegacy);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => observer.disconnect();
   }, [visible]);
 
   if (!visible) return null;
