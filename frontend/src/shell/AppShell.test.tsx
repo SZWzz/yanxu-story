@@ -26,10 +26,16 @@ describe("AppShell", () => {
     expect(screen.getByRole("status")).toBeTruthy();
   });
 
-  it("侧栏折叠时不给把手与面板留位置", () => {
+  it("侧栏折叠时不给把手与面板留位置（宽度变量置 0，面板仍挂载）", () => {
     useUiStore.setState({ sidebarPanelCollapsed: true });
     const { container } = render(<AppShell />);
     expect(container.querySelector("[data-testid='sidebar-resizer']")).toBeNull();
+    // 面板内容**不**因折叠而卸载（卸载会让跨到移动端的用户看到一个空抽屉）。
+    expect(container.querySelector("#sidebar-file-panel")).toBeTruthy();
+    // 折叠的几何：jsdom 不做布局，所以断言内联自定义属性本身，而不是像素宽度。
+    // 「收干净」的视觉效果由 `--sidebar-w: 0px` + `md:invisible` + `overflow-hidden` 共同完成。
+    const sidebar = container.querySelector("[data-testid='workspace-sidebar']");
+    expect(sidebar?.getAttribute("style")).toContain("--sidebar-w: 0px");
   });
 });
 
