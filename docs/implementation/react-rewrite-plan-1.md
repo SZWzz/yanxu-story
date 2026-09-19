@@ -67,7 +67,7 @@
 | 旧版单元 | `npm --prefix frontend test` | **44 passed / 0 failed** |
 | 旧版类型检查 | `npm --prefix frontend run typecheck` | 退出码 0 |
 | next 项目浏览器 | `npm --prefix frontend run test:browser:app -- --project=next` | **13 passed** |
-| 旧版浏览器 | `npm --prefix frontend run build` 后 `… test:browser:app -- --project=legacy` | **74 passed / 0 failed**（见下方脚注） |
+| 旧版浏览器 | `npm --prefix frontend run build` 后 `… test:browser:app -- --project=legacy` | **74 passed / 0 failed**（7 次干净重跑中 4 次如此；见下方脚注——基线仍非严格可复现） |
 
 聚合门禁的实际定义（`frontend/package.json`）：
 
@@ -78,20 +78,42 @@
 注意它**不包含**任何浏览器测试。浏览器门禁要起 uvicorn 与 Vite dev server，
 不适合塞进这条命令；两版浏览器基线各自独立运行，命令见上表。
 
-**脚注：旧版浏览器基线存在偶发失败（本任务实测，与计划 1 的改动无关）。**
-按上表命令连续跑三次：第一次 73 passed / 1 failed，第二次 73 passed / 1 failed，
-第三次 **74 passed / 0 failed**。三次失败项**各不相同**，都在
-`browser-tests/agent-harness-rebuild.spec.mjs`（该文件共 20 个用例），形态一致——
-都是「点击后 5 秒内某个 agent DOM 元素没出现」：
+**脚注：旧版浏览器基线存在偶发失败，`expect.timeout` 提到 15 秒后仍未消除（2026-09-19 复测）。**
+首次测量（`expect.timeout` 为默认 5 秒）为 73/1、73/1、74/0，失败项各不相同，形态一致——
+都是「点击后 5 秒内某个 agent DOM 元素没出现」。据此把
+`frontend/playwright.config.mjs` 的 `expect.timeout` 提到 **15 000 ms**（未开 `retries`），
+再按「每次 `rm -rf .playwright-data`、先 `npm --prefix frontend run build` 重建 bundle」
+连续干净重跑七次：
 
-1. `:583` `[data-agent-role='user']` 未出现（乐观用户轮）
-2. `:1085` `[data-agent-turn-error]` 未出现（写入结果未知的错误轮）
-3. `:117`（单独跑该 spec 时）授权下拉宽度 34，期望 ≥ 180
+| 次 | 机器负载 | 结果 | 失败项 |
+| --- | --- | --- | --- |
+| 1 | 5.69 | 72 passed / 2 failed | `storyide-rebuild.spec.mjs:663`、`ui-repair.spec.mjs:481` |
+| 2 | 6.31 | **74 / 0** | — |
+| 3 | 8.20 | **74 / 0** | — |
+| 4 | 6.99 | 73 / 1 | `agent-harness-rebuild.spec.mjs:239` |
+| 5 | 7.32 | **74 / 0** | — |
+| 6 | 5.12 | 73 / 1 | `storyide-rebuild.spec.mjs:696` |
+| 7 | 7.97 | **74 / 0** | — |
 
-这些用例全部用 `page.route` 打桩，不依赖后端与模型；失败时页面快照显示应用正常渲染、
-只是那一处状态没跟上。机器当时负载均值 6.07 / 10 核（外部 IDE 占约 190% CPU），
-最可能是 5 秒默认超时在负载下的竞态。**判据 3 按第三次的 74 / 0 记录，但这条基线不是
-严格可复现的**：后续计划拿它作对照时，单次 1 例失败应先重跑一次再当回归。
+**结论：基线仍然抖动，只是抬超时并不能修好它**（负载最高的第三次反而全绿，说明它与负载
+不是简单正相关）。两个失败项各自说明了原因，二者都不在「慢一点就过」的量级上：
+
+1. `agent-harness-rebuild.spec.mjs:239`「上滑查看历史时新事件不会强制跳回最新」：
+   `expect.poll` **跑满 15 000 ms**（`Timeout 15000ms exceeded while waiting on the
+   predicate`），谓词 `scrollTop + clientHeight >= scrollHeight - 1` 始终为假——
+   点击 `[data-agent-latest]` 后容器没有滚到底。再给时间也不会变真，是应用侧行为竞态。
+2. `storyide-rebuild.spec.mjs:696`：**根本不是超时**，是
+   `strict mode violation: locator('#note-editor') resolved to 2 elements`——React
+   `DocumentEditor`（`data-react-document-editor="true"`）与旧版 Alpine `#note-editor`
+   同时挂在 DOM 上，两个同 id 元素并存满 15 秒。这是 React 接管与旧版模板交接的
+   **真实重复 id 缺陷**，超时对它完全无效。
+3. 复测第 1 次的 `storyide-rebuild.spec.mjs:663`（与第 6 次同为该 spec 的 `#note-editor`
+   断言）单独重跑通过。
+
+**读法**：旧版基线是 74 个用例，但**不是严格可复现的**；后续计划拿它作对照时，单次 1–2 例
+失败应先单独重跑确认，不要把环境性抖动当回归。**不要为此开 `retries`**——那会把真实的
+oracle 差异一起吞掉，而 oracle 是本项目唯一的客观验收手段。上述两个失败项建议按独立缺陷
+排查（详见 `.superpowers/sdd/final-fix-report.md` 的「Owner decisions」一节）。
 
 ---
 
@@ -382,7 +404,10 @@ legacy 用例 **1 passed**（旧配置在该场景必然连接失败）。
 | 旧版类型检查 | `npm --prefix frontend run typecheck` | 退出码 0 |
 | 新版浏览器 | `… test:browser:app -- --project=next` | **15 passed**（原 13，新增 2 条前置/守卫断言） |
 | 旧版浏览器 | `npm --prefix frontend run test:browser -- --project=legacy` | **74 passed / 0 failed**（载荷**缺失**时实测，证明旧版不再依赖它） |
-| 旧版浏览器（载荷存在，三次干净重跑） | `… test:browser:app -- --project=legacy` | **73/1、73/1、72/2**；三次失败项**各不相同**，且单独重跑均通过——即 §3 脚注记录的既有抖动，与本次改动无关（本次未触碰旧版代码路径），机器负载 5.2–5.5 |
+| 旧版浏览器（载荷存在，三次干净重跑） | `… test:browser:app -- --project=legacy` | **73/1、73/1、72/2**（`expect.timeout` 仍为默认 5 秒时）；**提到 15 秒后复测七次为 74/0 ×4、73/1 ×2、72/2 ×1**，仍非严格可复现——见 §3 脚注 |
 
-> 读法：旧版基线请以 **74 / 0** 记录，但**它不是严格可复现的**；单次 1 例失败先重跑一次
-> 再当回归。`next` project 的 15 passed **只在装有字体载荷的机器上成立**（见 §9.1）。
+> 读法：旧版基线请以 **74 / 0** 记录，但**它不是严格可复现的**（`expect.timeout` 提到
+> 15 秒后仍会偶发，失败项见 §3 脚注）；单次 1 例失败先重跑一次再当回归。
+> `next` project 的 15 passed 需要字体载荷；`rewrite/react-frontend` 后续已把该载荷接进
+> CI 缓存并全量跑两个 project（见 §3 脚注与 `.superpowers/sdd/final-fix-report.md` 的
+> 「Owner decisions」一节）。
