@@ -40,7 +40,13 @@ describe("ui-store", () => {
     store().openSidebarPanel("files", { isMobile: false });
     expect(store().sidebarPanelCollapsed).toBe(true);
 
-    // 折叠态、点任意面板 → 展开并切换
+    // 折叠态、点非 settings 面板 → 展开并切换（**这一条必须有**：settings 分支在这条之前返回，
+    // 少了它，「折叠态 → 展开」这条分支在整个测试文件里就是死代码，删掉也能全绿）
+    store().openSidebarPanel("files", { isMobile: false });
+    expect(store().sidebarPanelCollapsed).toBe(false);
+    expect(store().activePanel).toBe("files");
+
+    // 展开态、点 settings → 切换且强制展开
     store().openSidebarPanel("settings", { isMobile: false });
     expect(store().sidebarPanelCollapsed).toBe(false);
     expect(store().activePanel).toBe("settings");
@@ -58,6 +64,18 @@ describe("ui-store", () => {
     store().openSidebarPanel("files", { isMobile: true });
     expect(store().sidebarPanelCollapsed).toBe(false);
     expect(store().mobileSidebarOpen).toBe(false);
+  });
+
+  it("settings 面板下折叠开关是 no-op（旧版 app.js:6898-6899 的守卫）", () => {
+    const store = useUiStore.getState;
+    store().openSidebarPanel("settings", { isMobile: false });
+    store().toggleSidebarCollapsed();
+    expect(store().sidebarPanelCollapsed).toBe(false);
+    expect(localStorage.getItem("sidebarPanelCollapsed")).toBeNull();
+    // 切回 files 后开关恢复生效
+    store().openSidebarPanel("files", { isMobile: false });
+    store().toggleSidebarCollapsed();
+    expect(store().sidebarPanelCollapsed).toBe(true);
   });
 
   it("折叠态与宽度写回 localStorage，键名逐字不变", () => {
