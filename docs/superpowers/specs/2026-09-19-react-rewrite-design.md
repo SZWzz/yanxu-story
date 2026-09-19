@@ -1,0 +1,518 @@
+# StoryIDE 前端重写设计：Alpine → 纯 React
+
+日期：2026-09-19
+执行分支：`0.5.0-react`（重写应在独立分支上进行）
+状态：**已评审，待实施**
+前序文档：
+
+- [`2026-09-19-react-full-frontend-migration-plan.md`](../plans/2026-09-19-react-full-frontend-migration-plan.md)（增量迁移计划，本设计取代其执行路径）
+- [`react-migration-stage-0.md`](../../implementation/react-migration-stage-0.md)（所有权矩阵与状态合同，大部分结论仍有效）
+
+---
+
+## 1. 背景
+
+StoryIDE 当前是 React + Alpine 的过渡架构。一次只读评审（2026-09-19）确认了 20 条缺陷，
+其中多条是静默数据丢失级别的（章节保存后重新拉取覆盖缓冲区；切换项目残留旧项目文档状态；
+宿主打开的命名弹窗无法关闭）。
+
+这些缺陷的共同根源**不是「用了 React」或「用了 Alpine」，而是两套运行时同时活着**：React 接管
+渲染，Alpine 仍持有页面根状态，两者靠 160ms 全量快照轮询、每次宿主调用重播快照、
+以及十个组件里各自实现的 MutationObserver「删除旧 DOM」来同步。
+
+本次评审还发现：为迁移准备的抽象层（`react/state/workspace-store.ts`、`document-session.ts`）
+已被实现并有单测，但**没有任何运行期组件使用**——生产路径完全绕过它们。
+这构成了一个额外的失败模式：测试通过营造出竞态已处理的假象。
+
+## 2. 决策摘要
+
+| 决策点 | 结论 |
+| --- | --- |
+| 迁移方式 | **推倒重来**：冻结功能，新建干净 React 应用，完成后一次性切换 |
+| 起点 | **UI 层白纸重来**；现有 `frontend/react/`（约 6,800 行）归档删除 |
+| 领域逻辑 | **搬运**而非重写（见第 6 节） |
+| 功能范围 | **严格对齐现有功能**（行为对齐，非像素对齐） |
+| 风格 | **重做**。旧 CSS 不搬运，视觉不对齐 |
+| 冻结强度 | **完全冻结**：旧版只修致命 bug，不加功能 |
+| 旧版去向 | **整体冻结可运行**（含 `agent-react.js`），重写期作 oracle，切换时删除 |
+| 交互原语 | beautiful-ui（registry 方式引入） |
+| 点缀动画 | react-bits，**含 Backgrounds**（限非编辑器场景） |
+| 图标 | 换免费图标集（`iconoir-react`），不用付费的 `@central-icons-react` |
+| 中文字体 | **思源黑体**（Source Han Sans / Noto Sans SC，SIL OFL 1.1），自托管 + `unicode-range` 分包 |
+| 编辑器 | **CodeMirror 6**（取代 textarea + 蒙层） |
+| 状态层 | TanStack Query（服务端状态）+ 搬运的纯 reducer（文档会话）+ Zustand（UI 状态与 Agent 会话） |
+| 后端 | **零改动**（166 条 `/api/*` 路由已完整） |
+
+## 3. 目标与非目标
+
+### 目标
+
+- React 成为所有可见 UI 与交互的唯一渲染运行时；
+- 行为与现有实现严格对齐（编辑器除外，见 6.4）；
+- 每个可见表面只有一个渲染 owner，迁移即删旧，全程无双渲染；
+- 项目隔离、revision/CAS、作者确认、SSE cursor、draft 不丢失等不变量继续成立；
+- 后端、API、SSE、SQLite、Markdown、项目隔离与作者确认边界**完全不变**。
+
+### 非目标
+
+- 不改后端领域模型、Agent 工具、授权模式、SSE 事件与持久化 schema；
+- 不重做产品信息架构；
+- 不引入第二个 SPA、第二个编辑器或平行数据源；
+- 不引入 React Router（沿用单页 + URL 编码章节路径）；
+- 不在本次迁移中重做编辑器以外的交互设计。
+
+## 4. 策略：搬运式重写 + 旧版作 oracle
+
+评审确认的规模基线：
+
+| 文件 | 行数 | 构成 |
+| --- | --- | --- |
+| `frontend/app.js` | 15,376 | 约 45–48% 纯领域逻辑、约 38% 「fetch+状态+DOM」三合体、约 10–12% 纯 DOM 胶水 |
+| `frontend/index.html` | 10,914 | 5,238 行 `<style>` + 5,567 行 Alpine 模板 |
+| 独立脚本（编辑器与语义） | ~1,100 | `story-language-service.js`(478)、`editor-document.js`(272)、`story-entity-picker.js`(190)、`editor-markdown-continue.js`(135)、`story-language-runtime.js`(26) |
+| `frontend/react/` | ~6,800 | 现有迁移层，本次删除 |
+| 后端 | — | 166 条 `/api/*` 路由，零改动 |
+
+`index.html` 引用了 `app.js` 中 **349 个方法、合计 6,627 行（43%）**；其余约 300 个方法、
+7,996 行为内部逻辑。
+
+**策略的核心判断**：真正需要「重写」的只有 UI 层。那约 7,000 行领域逻辑与 UI 框架无关，
+应当搬运而非照着重写一遍。评审已经给出过反例：`DocumentEditor` 干净重写了输入框，
+却丢掉了 `handleEditorEnterKey` / `EditorMarkdownContinue` 的 Markdown 列表续行——
+因为真正的行为在 `app.js:6982`，而重写者不知道它存在。这不是疏忽，是默认结果。
+
+**旧版作 oracle**：重写期旧版保持可运行（冻结、不发布、只修致命 bug），用于行为差分对照。
+
+## 5. 骨架
+
+### 5.1 目录
+
+```text
+frontend/
+├── index.html          # 旧版宿主 —— 冻结，作 oracle
+├── app.js              # 旧版控制器 —— 冻结（15,376 行）
+├── editor-document.js  # ┐
+├── story-language-*.js # ├ 冻结
+├── story-entity-picker.js
+├── agent-react.js      # 旧版 React bundle —— 冻结
+├── react/              # 现有迁移层 —— 归档删除
+│
+├── src/                # ★ 新 React 应用
+│   ├── main.tsx        #   唯一入口
+│   ├── shell/          #   AppShell、视图路由、布局、响应式
+│   ├── features/       #   workspace / editor / story / settings / agent / task-dock
+│   ├── domain/         #   ★ 搬运来的领域逻辑，配单测
+│   ├── services/       #   typed API 客户端
+│   ├── state/          #   store、query client、selector
+│   └── design/         #   token、主题、全局样式
+├── app.html            # 新宿主（Vite 入口）
+└── vite.config.mjs
+```
+
+### 5.2 旧版如何作 oracle
+
+两版跑在同一个后端上，互不干扰：
+
+- legacy：走现有 FastAPI `/static` 挂载，浏览器开 `http://localhost:8000/`
+- 新版：走 Vite dev server `http://localhost:5173/`，用 proxy 把 `/api` 转发到同一后端
+
+**后端零改动。** 对照方式是两个标签页并排：同一个项目、同一份数据，逐屏比对。
+写操作时两版各用一个测试项目，避免互相污染。
+
+### 5.3 切换动作
+
+切换是一次提交：
+
+1. 新版构建产物成为 `frontend/index.html`；
+2. 删除 `app.js`、旧 `index.html`、`agent-react.js`、`react/`，以及已被 `domain/` 吸收的独立脚本；
+3. 移除 Alpine 依赖、`build.mjs` 的 lib 模式、迁移期 fallback CSS。
+
+**回滚**：保留上一版静态 bundle（git tag）。后端与数据零改动，回滚不涉及数据库。
+
+## 6. 搬运与重写的分界线
+
+### 6.1 搬运 → `src/domain/`
+
+**已独立成文件、边界干净的三块**：
+
+| 文件 | 行数 | 说明 |
+| --- | --- | --- |
+| `story-language-service.js` | 478 | 零全局引用，含 CJK 边界、mention、歧义诊断。已有 5 个 node 测试（含 CJK 用例）。整个迁移中最干净的可移植单元 |
+| `editor-document.js` | 272 | 9 个纯 reducer（文档会话状态机）。`createTextEditorAdapter`(185–271) 是 textarea 专用，随 CodeMirror 6 废弃 |
+| `editor-markdown-continue.js` | 135 | 从 `global.EditorMarkdownContinue` 改为 ES module 导出 |
+
+**`app.js` 内约 7,000 行纯逻辑**，含：
+
+- 解析：`parseTagsFromContent`、`parseMetadata` / `parseYamlValue`、`updateTagsInContent`
+- 树与统计：`buildFolderTree`(127)、`calculateStats`(111)、`extractOutline`
+- 路径与链接：`resolveWikiLink`、`resolveMediaWikilink`、`resolveMarkdownMediaPathForNote`、`buildNoteLookupMaps`
+- 扫描：`_scanTaskLines`、`_scanSourceLandmarks`(162，CodeMirror 6 后大部分不再需要)
+- 算法：绘制 flood fill、RGB/HEX 转换
+- slug：`_slugify`、`_toSlugAlphabet`、`_bodyWithoutFrontmatter`、`_suggestShareSlug`、`SLUG_TRANSLITERATIONS`(50 条音译表)
+- 格式化与 i18n：`formatSize`、`formatDate`、`getSortComparator`、`escapeHtml`、`t`
+- 约 60 个 `*Label` 映射（`storyKindLabel`、`agentEventLabel` 等）
+- **Agent 协议状态机**：`consumeAgentStream`(162)、`applyAgentEvent`、`agentMergeTimeline`、`ensureAgentSession`、`resolveAgentInteraction`，合计约 1,434 行。去掉 DOM 部分后搬运——SSE 帧解析、`sequence` 缺口检测与 `deferredEvents`、`AbortController` + generation 令牌、重连退避、`waiting_user` 停流边界、timeline 分页 cursor。**这些边界条件没有测试覆盖，重推一遍等于把已调通的行为再赌一次。**
+
+### 6.2 重写 → React 组件与服务
+
+- 5,567 行 Alpine 模板 → React 组件
+- 约 38% 的「fetch + 状态 + DOM」三合体 → 拆成 service + store + 组件
+- 约 10–12% 纯 DOM 胶水 → 直接消失（`window.$root` 17 处回调、`renderFolderRecursive`/`renderNoteItem` 的手写 HTML 字符串、`classList`/`dataset` 操作）
+
+### 6.3 九项后端没有对应接口的能力
+
+| 能力 | 旧位置 | 行数 | 新归属 |
+| --- | --- | --- | --- |
+| Markdown 预览渲染管线 | `app.js:12304–12839` | 536 | `services/markdown/` |
+| 编辑器↔预览滚动同步 | `12972–13692` | ~764 | CodeMirror 6 原生（剩约 100 行胶水） |
+| 语法高亮蒙层 | `7056–7197` | ~180 | CodeMirror 6 / Lezer（**消失**） |
+| 编辑器 undo / 选区格式化 | `11555–11878` | ~330 | CodeMirror 6 `history()` + 自定义命令 |
+| 白板绘图 | `9286–10224` | ~939 | `features/drawing/` |
+| 关系图 | `15071–15361` | ~530 | `features/story/graph/` |
+| Mermaid / MathJax | `12157–12278` | ~120 | `services/render/` |
+| 预览内搜索高亮 | `10806–10985` | ~195 | `features/editor/search/` |
+| 任务勾选写回 | `10235–10329` | ~90 | 搬运逻辑；写回仍走 `/api/notes/{path}` |
+
+**必须保留的隐性契约**：
+
+- Markdown 管线要保留 `data-task-index` 与 `data-source-line`（任务勾选与滚动同步靠它们定位）
+- 白板 PNG 导出要求「同 ops 同尺寸 → 同字节」（离屏 canvas 逐字节确定性）
+
+### 6.4 编辑器：CodeMirror 6
+
+**决定取代 textarea + 蒙层方案。** 直接收益是约 1,400 行最难的 DOM 测量代码消失：
+滚动同步（~764）由 `coordsAtPos` / `lineBlockAtHeight` 承担；语法高亮蒙层（~180 + CSS）
+由 Lezer Markdown 语法树承担，**零宽字符等长 hack 彻底消失**；
+`_scanSourceLandmarks`(162) 大部分不再需要；undo/redo 与选区格式化（~330）
+由 `history()` + `Transaction` 承担。
+
+**必须重新实现的 StoryIDE 特有行为**（逐条写为 CodeMirror 命令）：
+
+- `EditorMarkdownContinue.tryEnter` 的列表 / 引用 / 任务项续行与空项退出
+- Tab 缩进 / 反缩进、`trimSelectionTrailingSpace`
+- wikilink 与 media wikilink 插入
+- **实体 mention 装饰**：从 HTML 字符串注入改为 `Decoration` + `ViewPlugin`，
+  数据源仍是搬运过来的 `story-language-service.js`
+- 任务勾选回写
+
+**代价：编辑器上「严格对齐」不再成立。** CodeMirror 6 自行渲染 DOM，视觉呈现、
+IME 合成期行为、光标与选区语义、快捷键处理都会与现状不同。
+
+因此编辑器部分的可交付物包含一份 **编辑器行为差异清单**：把所有有意与旧版不同的行为
+逐条列出（预计涵盖视觉装饰呈现方式、IME 合成期行为、快捷键冲突处理、大文档滚动行为、
+选区拖拽语义），由项目所有者逐条确认。**没有这份清单，编辑器部分无法验收。**
+
+**前置 spike**：在进入编辑器阶段前，先做一次短技术验证，确认 CodeMirror 6 能承载
+实体 mention 装饰、Markdown 语法高亮与大文档性能。目的是把阻塞性发现提前，而不是留到最后。
+
+新增依赖：`@codemirror/*`（state、view、commands、language、lang-markdown、search）+ `@lezer/*`。
+
+### 6.5 挂起为独立决策
+
+`calculateStats`(111) 与后端 `/api/plugins/note_stats/calculate` 存在两套正则实现，
+后端 docstring 明说「web UI 自己算，不调这个接口」，两者口径未必一致。
+**本次迁移保持搬运前端实现**，是否切换到后端接口作为独立的产品决策另做。
+
+## 7. 设计系统与组件层
+
+### 7.1 分工
+
+- **beautiful-ui**：交互原语层。定位正好覆盖 StoryIDE 最厚的部分（Agent、审批、工具调用、数据表）。
+- **react-bits**：点缀层。**含 Backgrounds**，但限定在启动页、欢迎页、Agent 空闲态等
+  **非编辑器场景**；编辑器与正文区不使用背景动画。
+
+### 7.2 基础层
+
+beautiful-ui 的 `app/globals.css`（1,551 行）必须**一次性全量引入**。仅取 `:root` 变量不够——
+真正起作用的是 `@theme inline` 块，它把变量映射成 `bg-ink` / `shadow-overlay` / `rounded-window`
+这类 utility，缺失时组件直接不工作。
+
+这意味着**采用 Tailwind CSS v4**（`@tailwindcss/vite`），也就意味着旧 CSS 是重写而非搬运。
+「风格重做」的实际工作量主要在这里。
+
+**已验证的可移植性**：`components/atoms` 与 `components/primitives` 中**零 `next/*` 依赖**；
+26 个文件带 `"use client"` 指令，在 Vite 下是无害字符串，移除即可。
+
+### 7.3 组件映射
+
+| StoryIDE 表面 | beautiful-ui 原语 |
+| --- | --- |
+| Agent 对话流 | `AgentScreen`、`StreamingText`、`ThinkingState`、`ToolChips` |
+| Agent 审批 / 提问 | `ApprovalCard`、`SelectionActions` |
+| Agent 输入框 | `PromptBar`、`ChatComposer` |
+| RAG / 上下文检索 | `ContextCards` |
+| Story Commit、版本 diff | `DiffTable`、`RecordsTable` |
+| 任务坞 | `TaskRows`、`StatusPill` |
+| 工作区导航 / 菜单 | `SidebarNav`、`GlideMenu` |
+| 搜索 / 快速切换 | `SearchList` |
+| 实体与设定标签 | `EntityChip`、`Chip` |
+| 设置页 | `Switch`、`SegmentedControl`、`ValuePill`、`TextRow` |
+| 加载态 | `LoadingState`、`Shimmer`、`ProgressRing` |
+
+### 7.4 图标与字体
+
+- **图标**：替换 `@central-icons-react`（付费，`npm install` 时跑 license 校验）
+  为 `iconoir-react`（已是 beautiful-ui 依赖、免费）。需改动约 12 个图标导入点。
+  替换时把图标抽象一层，后续若买 license 可直接替换而不动组件。
+- **中文字体**：**确定使用思源黑体**（Source Han Sans / Noto Sans SC，SIL OFL 1.1，可自由
+  分发），自托管，遵循既有「不加载远程字体」约束。Inter 与 JetBrains Mono 均无中文字形；
+  beautiful-ui 通过 `next/font/google` 远程加载，须一并改为自托管。
+
+  **一个必须正视的困难：中文写作应用的字体子集化与常规做法不同。** UI 文案的子集很小
+  （几百个汉字，几十 KB），但编辑器与预览要渲染**不可预知的任意正文汉字**——常用汉字
+  全集约 8,000 字，含生僻字可达两万以上。因此两层策略不同：
+
+  - **界面层**（导航、按钮、标签、提示文案）→ 严格子集，体积可忽略；
+  - **正文与编辑器层** → 必须覆盖常用汉字全集。思源黑体简中单字重 woff2 约 10 MB 量级，
+    多字重线性倍增。
+
+  处置：正文层使用 **`unicode-range` 分包**——按 Unicode 区间切成约 100 个小文件，
+  浏览器按需下载。这是 CJK webfont 的标准做法。**字重限定在 3 档以内**（如 400 / 500 / 700），
+  否则体积不可控。
+
+  正文观感（行高、字距、标点挤压）需在**骨架阶段**用真实中文样本验证，不能留到编辑器阶段。
+
+### 7.5 依赖影响
+
+`frontend/package.json` 当前**只有 `react` 与 `react-dom` 两个运行时依赖**。
+本次引入：Tailwind v4、`motion`、`class-variance-authority`、`clsx`、`tailwind-merge`、
+`shadow-plugin`、`glimm`、`iconoir-react`、`liveline`、`@tanstack/react-query`、`zustand`、
+`@codemirror/*`、`@lezer/*`，以及被复制进来的 beautiful-ui 组件与选定的 react-bits 组件。
+
+现有 `agent-react.js` bundle 为 249.50 kB / gzip 73.60 kB。**需要在新版建立 bundle 基线**，
+并把 react-bits 的使用限制在明确清单内，避免 three.js / gsap 等重型依赖进入主 chunk。
+
+### 7.6 react-bits 组件清单与治理规则
+
+#### 治理规则
+
+**beautiful-ui 是交互原语权威，react-bits 只补它没有的——动效与点缀。凡功能重叠，一律以
+beautiful-ui 为准。**
+
+存在真实命名冲突：**`PromptBar` 在两套库中各有一个**（beautiful-ui 的是 agent 输入栏，
+react-bits Micro 里是另一件东西）。本设计裁定采用 **beautiful-ui 的 `PromptBar`**。
+
+react-bits 组件**只能从下方清单导入**，并以静态检查强制。理由：202 个组件、两套重叠的
+词汇表，没有约束则无法长期维持一致性。
+
+#### 依赖实测
+
+| 分类 | 无重依赖 / 总数 |
+| --- | --- |
+| Micro | 29 / 30 |
+| TextAnimations | 18 / 32 |
+| Components | 24 / 45 |
+| Animations | 15 / 38 |
+| **Backgrounds** | **7 / 57** |
+
+`ogl` 见于 50 个组件、`gsap` 36 个、`three` 24 个、`@react-three/fiber` 8 个。
+Backgrounds 是重依赖最集中的分类。
+
+#### 选用清单
+
+**文字与数字**：`CountUp`（统计数字——笔记数、字数、章节数、关系数，StoryIDE 多处需要）、
+`BlurText`（章节与故事标题、空状态文案入场）、`ShinyText` 或 `GradientText`
+（Agent「思考中」、品牌文字，极克制）、`RotatingText`（Agent 空闲态提示语轮换）。
+
+**结构与列表**：`AnimatedList`（章节 / 实体 / 交付列表入场，通用性最高）、
+`Folder`（**文件树**，与文件面板直接对口）、`Stepper`（**交付与 Story Commit 流程**）、
+`SpotlightCard` / `BorderGlow`（故事卡片、设定卡片悬停）。
+
+**Micro（只补 beautiful-ui 没有的）**：`SlideCommit` 或 `HoldButton`——**滑动 / 长按确认，
+对应 Story Commit 的作者确认边界，天然防误触**；`SwipeToast`、`WarmTooltip`、`StatusMark`。
+
+**Backgrounds（从 7 个干净组件中选 1–2 个）**：`DotField` 或 `ShapeGrid`（结构化、克制，
+与写作工具的秩序感一致）；启动页可用 `Waves` / `ShapeWaves`。
+
+> 注：`Aurora` 虽是最常见的背景选择，但它不在依赖干净的 7 个之内——选用前必须核实其依赖
+> 并纳入懒加载预算。
+
+#### 明确排除
+
+- **全部 Cursor 系列**（`BlobCursor`、`SplashCursor`、`GhostCursor`、`TargetCursor`、
+  `CursorGrid`、`ImageTrail`、`PixelTrail` 等）——写作应用加自定义光标是干扰。
+- **Art / 3D 类**（`MetallicPaint`、`Balatro`、`Ballpit`、`Galaxy`、`Hyperspeed`、
+  `Ferrofluid`、`MoltenMetal`、`LiquidChrome`、`ModelViewer`、`Lanyard`、`DomeGallery`）——
+  重依赖且与专注写作的目标冲突。
+- **与 beautiful-ui 重叠的 Micro**：`SquishSwitch`、`RubberSegment`、`JellyRadio`、
+  `LatticeLoader`、`ThoughtLine`、`PromptBar`。
+- **花式文字**：`GlitchText`、`DecryptedText`、`FuzzyText`、`ParticleText`、
+  `VariableProximity`——中文适配风险最高、收益最低。
+- `LetterGlitch`、`AeroShards`——背景类中最吵闹的两个。
+
+#### 中文适配警告
+
+react-bits 的文字动效**绝大多数按拉丁字符或单词切分设计**（`SplitText`、`ScrollFloat`、
+`TextPressure`、`VariableProximity`、`FallingText`）。中文没有空格分词，逐字动画的视觉
+节奏完全不同；CJK 字宽固定、字重可选范围窄，许多效果会失效或观感不佳。
+**文字类动效必须在中文样本上验证后再采用，不得照搬 demo。**
+
+#### Bundle 纪律
+
+主 chunk 只放 Micro 与少量 TextAnimations（几乎全部零依赖）。**Backgrounds 一律
+`React.lazy` 动态导入**，只挂在启动 / 加载 / 空状态视图。
+**`three` / `gsap` / `ogl` 一个都不进主 chunk。**
+
+## 8. 状态与服务架构
+
+设计依据：评审确认的缺陷可以统一解释为**三类性质不同的状态被当成一类处理**。
+
+| 状态类别 | 特征 | 评审中的对应缺陷 |
+| --- | --- | --- |
+| 服务端状态的镜像 | 有权威来源，需缓存/失效/去重/取消，按 `project_id` 隔离 | `activateWorkspaceProject` 漏掉项目清理；迟到响应串台 |
+| 本地会话状态 | 不进缓存，绝不能被重新拉取覆盖，有显式状态机 | `DocumentEditor` 保存后重新拉取覆盖缓冲区，静默丢字 |
+| 纯 UI 状态 | 低频、局部、丢了无所谓 | 160ms 全量快照使整棵树按显示刷新率重渲染 |
+
+### 8.1 分层
+
+**服务端状态 → TanStack Query。**
+query key 包含 `project_id`，使项目隔离从「必须小心遵守」变为**结构性不可能违反**——
+切换项目时旧 key 自然失效，串数据的 bug 无法构造出来。缓存、失效、去重、
+`AbortSignal` 取消、重试均为现成能力。
+
+**本地会话状态 → 搬运的纯 reducer + 极薄 store。**
+文档会话使用 `editor-document.js` 的 9 个纯 reducer（已有测试）。Agent 使用专用 store 接 SSE，
+按 `sequence` 驱动，不轮询。
+
+**纯 UI 状态 → Zustand。**
+UI 状态一个 slice（当前面板、布局、dialog、toast、主题、焦点），Agent 会话一个独立 store
+（见上）。两者同为 Zustand，但**必须分开存放**——Agent 流式输出是高频更新，
+与 UI 状态共用一个 store 会让 token 流触发整棵 UI 树重渲染，这正是评审确认过的失效模式。
+
+### 8.2 必须写死的规则：文档 draft 绝不进 query cache
+
+TanStack Query 的行为是数据变化即更新缓存、必要时重新拉取。若把当前文档放进 query，
+会**精确重现评审确认的丢字 bug**（保存 → revision 变化 → 重新拉取 → 覆盖缓冲区）。
+
+因此分工是硬性的：
+
+- **query 只负责列表与元数据**：笔记树、章节列表、实体、关系、图谱、设置、交付；
+- **当前文档由 session store 持有**，只在 `open()` 时读一次、只在 `save()` 时写。
+
+### 8.3 派生数据
+
+文件夹树、实体过滤、统计等派生数据用 **memoized selector，按源数据引用缓存**，
+不按渲染计算。这是评审中「整棵树每秒重渲染 6.25 次」问题的另一半成因。
+
+### 8.4 services 层纪律
+
+`services/` 是 typed、无 DOM、无 React，直接对着现有 166 条 `/api/*`。
+`api-client.ts`（现有 146 行，已验证）搬运，其上是 project / document / story / settings /
+agent-transport。
+
+**service 只返回数据，不发事件、不碰 store、不碰 DOM。** 副作用（导航、toast、焦点）
+由调用方决定。
+
+### 8.5 三条硬纪律
+
+每一条都直接对着评审确认的失效模式：
+
+1. **每个可见表面只有一个渲染 owner，迁移即删旧。**
+   不允许双渲染，不允许用 MutationObserver 删除旧节点，不允许桥接层把 DOM 当业务事实源。
+2. **状态变更必须显式通知，不做全量快照轮询。**
+   没有 160ms 定时器，没有「每次宿主调用后重播快照」。store 只在 reducer 真的改变值时
+   通知订阅者（引用比较）；agent 状态由 SSE 按 `sequence` 驱动。
+3. **异步请求一律带 generation 令牌，迟到响应丢弃。**
+   项目切换、文档加载、章节保存都必须有。这是 `editor-document.js` 已实现的模式，
+   推广到全部 service。
+
+**不引入**：Redux、React Router、任何第二个数据源。
+
+## 9. 验收
+
+### 9.1 行为清单（最高杠杆产出，必须在写代码前完成）
+
+「严格对齐」需要一个可验收的定义，而 26,800 行行为没有文档、没有测试、只有实现。
+清单必须机械推导，不能靠回忆枚举：
+
+- **`index.html` 的 Alpine 指令即入口清单**：291 处 `@click` = 291 个必须存在的行为；
+  111 处 `x-if` = 111 个必须保留的分支；123 处 `x-model` = 表单契约；80 处 `x-for` = 列表契约；
+  1,045 处 `x-text` = 展示契约。
+- **`tests/test_story_ui.py` 的 301 条断言是一份人工写下的行为清单**。测试价值归零
+  （它断言的是 `index.html` 中存在 `@click=` / `x-model=` 字面量），但把断言翻译成行为条目
+  比从零枚举可靠得多。**先榨出这份清单，再删文件。**
+- `app.js` 中被模板引用的 349 个方法 = 视图层行为清单。
+- 后端 166 条路由 = 数据行为清单（不变）。
+
+每条记为：入口 / 状态 / API / 持久化 / 键盘与移动端行为。
+
+### 9.2 oracle 对照：比请求序列，不比像素
+
+行为清单的每一条，在旧版与新版各执行一次，用 Playwright 的 `page.route` /
+`waitForResponse` **记录请求序列与落库状态并 diff**。
+
+这是最客观的手段，且完全不受「风格重做」影响——视觉差异是预期内的，请求序列与最终数据不是。
+
+### 9.3 测试重建
+
+现状（评审实测）：
+
+- Playwright 74 个用例 / 2,908 行 / 635 条 expect 中，519 条（82%）是 DOM 断言；
+  604 个 `locator()` 中 355 个指向只存在于 `index.html` 的 id。**约 60–70% 的 DOM 断言重写后失效。**
+- `tests/test_story_ui.py` 301 条断言 **100% 失效**。
+- `ownership-contract.test.mjs` 4 个 test **全部失效**（硬编码 `app.js`）。
+- **综合保护力约 20–30%**：行为/API 断言、纯模块单测、以及 60 个
+  `data-react-*` / `data-agent-*` 契约属性。
+
+需要特别指出口径问题：常规统计里的「18 个纯模块单测」中，有 12 个属于
+`react/state/*.test.mjs` 与 `react/services/*.test.mjs`——它们随 `react/` 一起删除，
+**不在保留之列**。实际可保留的只有 `story-language-service.test.js`(5) 与
+`editor-document.test.js`(1)，共 6 个。**真实保护力低于表面统计。**
+
+处置：
+
+- **保留**：`story-language-service.test.js`、`editor-document.test.js` 等纯模块单测
+- **新建**：domain / store / service 三层单测。搬运领域逻辑时**伴随测试一起搬**
+- **重写**：Playwright 用例不追求 1:1 移植，而是围绕行为清单的关键路径重写，
+  断言改为请求序列、落库结果与可访问名称
+- **删除**：`tests/test_story_ui.py`（先榨出清单）、`ownership-contract.test.mjs`（随 `react/` 删除）
+
+## 10. 推进顺序
+
+1. **行为清单**（第 9.1 节）——先于任何代码
+2. 骨架 + 设计系统 + 布局/视图（能跑起来，功能为空）
+3. **domain 层搬运 + 单测**——无 UI、风险最低、立刻建立信心
+4. services 层（对着 166 条路由）
+5. 工作区与文件树（第一个完整垂直切片，用于验证架构）
+6. 故事域
+7. 设置与全局交互
+8. Agent（搬协议状态机 + beautiful-ui 原语）
+9. **CodeMirror 6 spike** → 编辑器
+10. 切换
+
+编辑器放最后，因为它是风险最高、且已确定会偏离旧行为的一块——等架构被前七个阶段证实之后再动。
+spike 提前执行，避免把阻塞性发现留到最后。
+
+## 11. 风险与回滚
+
+| 风险 | 处理 |
+| --- | --- |
+| 重写丢行为（无安全网） | 行为清单驱动 + 旧版 oracle 差分对照；领域逻辑搬运而非重写 |
+| 重蹈双运行时覆辙 | 三条硬纪律（8.5）；迁移即删旧，禁止桥接与 MutationObserver |
+| 文档 draft 丢失 | 8.2 的硬性规则：当前文档不进 query cache；`editor-document.js` reducer 带测试搬运 |
+| 编辑器行为偏离无法验收 | 6.4 的「编辑器行为差异清单」作为交付物，逐条确认 |
+| bundle 体积膨胀 | 建立新版 bundle 基线；react-bits 限定在明确清单内；按功能边界做静态切分 |
+| 付费图标 / 字体许可 | 图标换免费集；字体自托管子集 |
+| 中文排版质量问题 | 自托管中文子集，不依赖系统回落 |
+| 领域逻辑搬运时「顺手重构」 | 搬运阶段禁止重构；改进留到搬运完成且有测试保护之后 |
+
+**停止条件**——出现以下任一情况立即停止并请求决策：
+
+- draft、revision、项目隔离或作者确认边界出现不可解释回归；
+- 新版与旧版无法确定单一状态权威；
+- 需要改变后端数据合同才能继续；
+- 出现无法访问、无法恢复或无文本说明的 loading / error / approval 状态；
+- CodeMirror 6 spike 未能通过（大文档性能或 mention 装饰）。
+
+## 12. 已知缺口
+
+以下事项在本设计中**未解决**，需在实施前或实施中单独决策：
+
+1. **`calculateStats` 口径**（6.5）：保持前端实现还是切到后端接口，挂起为独立决策。
+2. **编辑器行为差异清单**（6.4）：需在编辑器阶段产出。
+3. **新版 bundle 体积基线**（7.5）：尚未测量。
+4. **思源黑体正文层的实测体积**（7.4）：`unicode-range` 分包后的实际体积尚未测量，
+   需在骨架阶段确认；若超出预算则削减字重档位。
+5. **react-bits 清单的静态检查**（7.6）：规则已定，强制机制尚未实现。
+6. **beautiful-ui 组件的具体引入方式**（7.2）：registry 方式逐组件复制，尚未确定
+   哪些原语进入第一批，以及复制后的目录归属（`src/components/` 还是 `src/design/`）。
