@@ -1146,24 +1146,61 @@ const PATTERNS = [
   { directive: ":class", kind: "展示", label: "类名绑定" },
 ];
 
+// <style> 块内也有 @media / @keyframes。按行区间排除，避免被误当成 Alpine 事件；
+// 不直接删除块内容——那会让后续所有行号整体偏移。
+const styleRanges = [];
+{
+  const re = /<style[\s\S]*?<\/style>/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const start = html.slice(0, m.index).split("\n").length;
+    styleRanges.push([start, start + m[0].split("\n").length - 1]);
+  }
+}
+const inStyle = (lineNo) => styleRanges.some(([a, b]) => lineNo >= a && lineNo <= b);
+
+// 事件是行为的入口，x-* 是行为指令，两者全量展开。
+// 手挑的 PATTERNS 只覆盖 11 类，会漏掉 @compositionstart/@compositionend（输入法合成，
+// 中文写作的核心行为）、@paste/@drop（编辑器粘贴与拖放）、@pointer*（白板绘制）、
+// @input/@scroll/@blur 等。
+//
+// 顺序很关键：先用 PATTERNS 生成既有 11 类，保住 BI-0001..BI-1957 的既有编号
+// （Task 7 的契约文件已按这些 ID 引用）；再把新发现的名字按字典序追加在后面。
+const known = new Set(PATTERNS.map((entry) => entry.directive));
+const discovered = new Map();
+lines.forEach((text, index) => {
+  if (inStyle(index + 1)) return;
+  for (const m of text.matchAll(/(^|[\s"'])@([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `@${m[2]}`;
+    if (!known.has(directive)) discovered.set(directive, { kind: "动作", label: "事件" });
+  }
+  for (const m of text.matchAll(/(^|[\s"'])x-([a-z][a-z0-9-]*)(\.[A-Za-z0-9_.-]+)?(?==|[\s>/]|$)/g)) {
+    const directive = `x-${m[2]}`;
+    if (!known.has(directive)) discovered.set(directive, { kind: "指令", label: "指令" });
+  }
+});
+const ALL_PATTERNS = [
+  ...PATTERNS,
+  ...[...discovered.entries()]
+    .map(([directive, meta]) => ({ directive, ...meta }))
+    .sort((a, b) => a.directive.localeCompare(b.directive)),
+];
+
 const rows = [];
 let seq = 0;
-for (const { directive, kind, label } of PATTERNS) {
+for (const { directive, kind, label } of ALL_PATTERNS) {
   // 转义正则元字符，`:class` 需按字面匹配
   const escaped = directive.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // 前缀要求行首、空白或引号，避免 x-if 误匹配 x-if-anything、:class 误匹配 x-bind:class。
-  // 指令名后可跟 Alpine 修饰符链（`@click.stop`、`@keydown.enter.prevent`、`x-model.number`）；
-  // 修饰符只由 `.` 加字母数字下划线组成，末尾必须是属性名结束符（`=`、空白、`>`、`/` 或行尾），
-  // 否则归入更长的属性名而不计入。
-  //
-  // 漏掉修饰符链会静默清零整类行为：`@submit` 全部写作 `@submit.prevent`（24 处会归零），
-  // `@keydown` 几乎全带 `.enter`/`.escape`（36 处里 34 处会丢失）。
+  // 前缀要求行首、空白或引号，避免 x-if 误匹配 x-if-anything、:class 误匹配 x-bind:class；
+  // 指令名后可跟 Alpine 修饰符链（`@click.stop`、`@keydown.enter.prevent`、`x-model.number`）。
+  // 漏掉修饰符链会静默清零整类行为：@submit 全部写作 @submit.prevent，@keydown 几乎全带 .enter/.escape。
   // 用 g 标志统计同一行内的出现次数：设计文档的口径是「处」，不是「行」。
+  const regex = new RegExp(
+    `(^|[\\s"'])${escaped}(\\.[A-Za-z0-9_.]+)?(?==|[\\s>/]|$)`,
+    "g",
+  );
   lines.forEach((text, index) => {
-    const regex = new RegExp(
-      `(^|[\\s"'])${escaped}(\\.[A-Za-z0-9_.]+)?(?==|[\\s>/]|$)`,
-      "g",
-    );
+    if (inStyle(index + 1)) return;
     const hits = [...text.matchAll(regex)].length;
     if (hits === 0) return;
     seq += 1;
@@ -1179,7 +1216,17 @@ for (const { directive, kind, label } of PATTERNS) {
   });
 }
 
-// 两个口径都给出：条目数（可逐条执行的清单行）与出现次数（设计文档用的口径）。
+// `:` 属性绑定只做汇总，不逐条展开：它们多是从同一状态派生的展示投影，
+// 源头状态已在事件与 x-* 里被记录。汇总仍给出，使缺口可见而非静默。
+const bindingCounts = {};
+lines.forEach((text, index) => {
+  if (inStyle(index + 1)) return;
+  for (const m of text.matchAll(/(^|[\s"']):([a-z][a-z0-9-]*)(?==)/g)) {
+    const binding = `:${m[2]}`;
+    bindingCounts[binding] = (bindingCounts[binding] ?? 0) + 1;
+  }
+});
+
 const counts = {};
 const occurrencesByDirective = {};
 for (const row of rows) {
@@ -1213,13 +1260,26 @@ const header = [
   "",
   "| 指令 | 条目数 | 出现次数 |",
   "| --- | --- | --- |",
-  // 按 PATTERNS 顺序输出，使计数为 0 的类别也留在表里（缺失本身就是信息）
-  ...PATTERNS.map(
+  // 按 ALL_PATTERNS 顺序输出，使计数为 0 的类别也留在表里（缺失本身就是信息）
+  ...ALL_PATTERNS.map(
     ({ directive: d }) =>
       `| \`${d}\` | ${counts[d] ?? 0} | ${occurrencesByDirective[d] ?? 0} |`,
   ),
   "",
   `合计：**${rows.length}** 条 / **${totalOccurrences}** 次出现`,
+  "",
+  "## `:` 属性绑定汇总（不逐条展开）",
+  "",
+  "属性绑定多是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录，",
+  "因此只做汇总、不逐条成行。此处列出是为了让缺口可见——本表为空才说明真的没有绑定。",
+  "",
+  "| 绑定 | 出现次数 |",
+  "| --- | --- |",
+  ...Object.entries(bindingCounts)
+    .sort((a, b) => b[1] - a[1])
+    .map(([name, n]) => `| \`${name}\` | ${n} |`),
+  "",
+  `绑定合计：**${Object.keys(bindingCounts).length}** 种 / **${Object.values(bindingCounts).reduce((a, b) => a + b, 0)}** 处`,
   "",
   "## 清单",
   "",
@@ -1239,18 +1299,30 @@ writeFileSync(
 );
 console.log(`提取 ${rows.length} 条（${totalOccurrences} 次出现）`);
 console.log(
-  PATTERNS.map(({ directive: d }) => `${d}=${occurrencesByDirective[d] ?? 0}`).join(" "),
+  ALL_PATTERNS.map(({ directive: d }) => `${d}=${occurrencesByDirective[d] ?? 0}`).join(" "),
+);
+console.log(
+  `属性绑定汇总：${Object.keys(bindingCounts).length} 种 / ${Object.values(bindingCounts).reduce((a, b) => a + b, 0)} 处`,
 );
 ```
 
 - [ ] **Step 2: 运行提取**
 
 Run: `node frontend/scripts/extract-alpine-inventory.mjs`
-Expected: **出现次数**一栏与设计文档 §9.1 的实测值量级一致——`@click` ≈ 291、`x-show` ≈ 224、`x-model` ≈ 123、`x-if` ≈ 111、`x-for` ≈ 80、`x-text` ≈ 1045。
 
-对照的是**出现次数**而不是条目数：文档的数字是「处」，同一行上出现两次会算两处。
+Expected：**既有 11 类的出现次数**与设计文档 §9.1 的实测值一致——`@click` 291、`x-show` 224、`x-model` 123、`x-if` 111、`x-for` 80、`x-text` 1045、`@keydown` 36、`@submit` 24、`@change` 19、`:class` 72、`x-bind` 0。对照的是**出现次数**而非条目数：文档的口径是「处」。
 
-若任一类别差异超过 10%，说明正则漏匹配或误匹配（例如 `x-if` 被 `x-if-anything` 干扰、`:class` 被 `x-bind:class` 干扰），**必须先修正再继续**，不要带着不完整的清单往下走——这份清单是后续所有任务的验收定义。
+**这 11 类的 `BI-0001`–`BI-1957` 编号必须与本任务首次生成时完全一致**——Task 7 的契约文件已按这些 ID 引用。新发现的类别只能追加在它们之后。若既有编号发生位移，说明新代码打乱了顺序，必须先修好再继续。
+
+Expected：新增事件类至少包含 `@compositionstart`、`@compositionend`（输入法合成）、`@paste`、`@drop`、`@pointerdown`、`@input`、`@scroll`、`@blur`、`@mouseenter`、`@mouseleave`；新增 `x-*` 类至少包含 `x-html`、`x-init`、`x-ref`、`x-effect`、`x-transition`、`x-cloak`。
+
+Expected：`<style>` 块内的 CSS at-rule **不得**出现在事件类里——`@media`、`@keyframes` 出现即说明行区间排除失效。
+
+Expected：文末的 `:` 绑定汇总表非空（45 种 / 691 处量级）。
+
+若既有 11 类中任一类别差异超过 10%，说明正则漏匹配或误匹配（例如 `x-if` 被 `x-if-anything` 干扰、`:class` 被 `x-bind:class` 干扰），**必须先修正再继续**——这份清单是后续所有任务的验收定义。
+
+完成后**回报 `BI-0001` 与 `BI-1957` 两行内容未变**（它们是既有编号未位移的证据）。
 
 - [ ] **Step 3: 核对提取完整性**
 
