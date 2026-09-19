@@ -1273,12 +1273,12 @@ git commit -m "docs: 从 Alpine 指令机械提取行为清单骨架"
 **Files:**
 
 - Create: `frontend/scripts/extract-ui-test-inventory.mjs`
-- Modify: `docs/implementation/behavior-inventory.md`
+- Create: `docs/implementation/behavior-contracts.md`
 
 **Interfaces:**
 
 - Consumes: Task 6 的清单文件与 `BI-` ID 体系
-- Produces: 清单的「语义契约」栏目；`tests/test_story_ui.py` 的删除许可（本计划不删，留待计划 9）
+- Produces: `docs/implementation/behavior-contracts.md`（人工维护的语义契约，按 `BI-` ID 引用生成物）；`tests/test_story_ui.py` 的删除许可（本计划不删，留待计划 9）
 
 - [ ] **Step 1: 编写断言提取脚本**
 
@@ -1317,8 +1317,9 @@ console.log(`从 tests/test_story_ui.py 提取 ${sorted.length} 条行为线索\
 for (const [value, signals] of sorted) {
   console.log(`- \`${value}\` —— ${[...signals].join("、")}`);
 }
-console.log("\n把以上条目逐条并入 docs/implementation/behavior-inventory.md 的对应 BI 行，");
-console.log("无法对应到既有 BI 行的，追加为新的 BI 条目。");
+console.log("\n把以上条目逐条写进 docs/implementation/behavior-contracts.md：");
+console.log("能对应到既有 BI 行的，按该 ID 记录语义契约；对不上的在契约文件里新增条目。");
+console.log("不要写进 behavior-inventory.md——该文件由脚本整份覆盖生成。");
 ```
 
 - [ ] **Step 2: 运行提取**
@@ -1342,7 +1343,7 @@ Expected: 输出数十条行为线索
 `index.html` 引用了 `app.js` 中 349 个方法。用以下命令列出，并逐条确认清单里有对应行为：
 
 Run: `grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u | head -50`
-Expected: 方法名列表。抽样 20 个确认能在清单中找到对应条目；找不到的补为新的 `BI-` 行。
+Expected: 方法名列表。抽样 20 个确认能在生成物或契约文件中找到对应条目；对不上的在契约文件里新增条目，**不要往生成物里加行**。
 
 - [ ] **Step 5: 提交**
 
@@ -1780,7 +1781,7 @@ Expected: 通过（`tsconfig.react.json` 只 include `react/**`，新增 `src/` 
 - [ ] **Step 5: 提交**
 
 ```bash
-git add frontend/package.json docs/implementation/react-rewrite-plan-1.md docs/implementation/behavior-inventory.md
+git add frontend/package.json docs/implementation/react-rewrite-plan-1.md docs/implementation/behavior-contracts.md
 git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
 ```
 
@@ -1793,7 +1794,7 @@ git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
 1. `npm --prefix frontend run gate:app` 退出码为 0；
 2. `npm --prefix frontend test` 为 **29 passed**（限定范围后的 22 + Task 9 的 7）；
 3. 删除 `.playwright-data/` 后，`npm --prefix frontend run build` 重建旧版 bundle，`npm --prefix frontend run test:browser:app -- --project=legacy` 为 **74 passed，0 failed**；
-4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致，且已并入 `test_story_ui.py` 的断言线索；
+4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致（该文件只反映 Alpine 来源，不含断言线索）；`docs/implementation/behavior-contracts.md` 已覆盖 `test_story_ui.py` 的断言线索；
 5. 新版应用在浏览器中可启动，且中文样本以思源黑体渲染；
 6. 心智检查：`frontend/app.js`、`frontend/index.html`、`frontend/react/` 的 git 状态与本计划开始时一致（未被修改）。
 
