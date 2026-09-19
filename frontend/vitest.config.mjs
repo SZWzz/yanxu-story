@@ -12,5 +12,10 @@ export default defineConfig({
     // Testing Library 需要 DOM 环境。
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
+    // 默认 css:false 时 vitest 的 vitest:css-disable 插件（enforce:"pre"）会把
+    // 所有 .css 请求（含 ?raw）替换成空字符串，globals.test.ts 的
+    // `import ... from "./globals.css?raw"` 会拿到 "" 而全部断言失败。
+    // 开启 CSS 处理才能让 Vite 的 ?raw 真正返回源文件内容。
+    css: true,
   },
 });
