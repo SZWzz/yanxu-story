@@ -1,3 +1,4 @@
+import "@app/design/globals.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import AppShell from "@app/shell/AppShell";
