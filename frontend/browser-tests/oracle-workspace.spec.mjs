@@ -21,16 +21,22 @@ const NEXT_BASE_URL = "http://127.0.0.1:5174";
 
 // 两侧各建一个**自己的**测试项目：写操作互不污染（设计 §5.2）。因此两侧的 project_id
 // 字面量必然不同，比对前各侧只归一**自己**那个字面量（见 normalizeProjectId）。
+//
+// ⚠️ 归一的**范围被刻意限定在这两个种子项目上**：`{PROJECT}` 只替换 `legacyProjectId` 或
+// `nextProjectId`。除切换目标（下一条）以外，任何其它 project_id 字面量都不归一——
+// 「新版取了别的项目的数据」必须直接产生 diff，不能被归一悄悄抹平。
 const legacyProjectId = `oracle-workspace-legacy-${Date.now()}`;
 const nextProjectId = `oracle-workspace-next-${Date.now()}`;
 
-// 切换目标**两侧共用同一个项目**，而不是各建一个。
+// 切换目标**两侧共用同一个项目**，而不是各建一个（刻意如此，所有者已认可）。
 //
 // 为什么共用：本用例要「先切走再切回」，于是两侧的 trace 里都会出现切换目标的 project_id。
 // 若两侧各建一个，这个字面量必然不同，逐位比对会把「同一行为的两侧」报成两条差异，
 // 而抹平它需要**第二条归一化规则**——那是 Global Constraints 的停止条件。
 // 共用在语义上也是安全的：切换目标在录制窗口内**只被读、从不被写**，
 // 「写操作不互相污染」的理由在这里不成立，因此不需要为它各建一份。
+// 直接后果是：**这个 id 完全不需要归一化**（两侧字面量逐字相同），
+// `normalizeProjectId` 因此仍然只作用于各侧自己的种子项目。
 const switchTargetId = `oracle-switch-target-${Date.now()}`;
 
 /** 两侧共用的种子数据。路径与名称必须逐字相同，否则两侧 trace 必然不同。 */
@@ -60,13 +66,15 @@ async function seed(request, projectId) {
 }
 
 /**
- * 每次操作之后的静默窗口，刻意给到 1.2 秒（helper 默认 400ms 不够）。
+ * 每次操作之后的静默窗口，刻意给到 1.2 秒（helper 默认 400ms）。
  *
- * 冻结基线的一次项目切换里有**两段互不等待**的异步级联：Alpine 的
- * `refreshProjectWorkspace`（notes/templates/shared-notes/tags）与 `frontend/react/`
- * 迁移层的面板重取（story 域 + 两个 notes + 项目目录）。实测同一份代码连跑两次，
- * 400ms 的窗口会落在两段之间的空档上，于是第二段被记进下一次操作——trace 长度
- * 48 / 51 不等。把窗口拉长到覆盖那个空档，录制边界才是确定的。
+ * 旧版一侧的一次项目切换不是「一次爆发」，而是**多段带空档的爆发**：故事域 Promise.all
+ * 一批 → 实体选择器随 Alpine 重渲染再发一条 → `refreshProjectWorkspace` 的
+ * notes/templates/shared-notes 一批 → `loadNotes` 完成后又续一条 tags。
+ * 窗口短于段间空档时，录制会在级联中途收口，尾部被记进**下一次**操作，两次「同一动作」
+ * 的 trace 就不再可比。实测 400ms 下同一份代码两次运行得到 48 / 51 条不等。
+ * 那个不稳定的主要来源（`frontend/react/` 迁移层的 160ms 轮询）现已按附录 C 第 4 条排除，
+ * 但窗口仍刻意留宽：它防的是「录制边界依赖机器快慢」这一类问题，成本只是一次操作的 1.2 秒。
  */
 const QUIET = { idleMs: 1_200 };
 
@@ -88,13 +96,16 @@ function withProject(methodAndPath, token) {
 const PROJECT_TOKENS = ["{PROJECT}", switchTargetId];
 
 /**
- * 故事域（计划 3 故事工作台）。两个来源，都是冻结基线的一部分：
- * - `loadStoryState`：每次 `openStoryProject` 一次性拉取（app.js:2557-2600）；
- * - `frontend/react/` 迁移层的故事面板（`agent-react.js`）：项目变化后重取
- *   实体/关系/事实/线程/规则/图谱。
+ * 故事域（计划 3 故事工作台）：`loadStoryState` 在每次 `openStoryProject` 里
+ * 用 Promise.all 一次性拉取的 10 条（app.js:2557-2600）。
  *
  * 关闭判据：计划 3 交付故事状态/章节/实体后，这些请求由新版的 story 查询发出，
  * 本清单条目随之删除。
+ *
+ * ⚠️ 清单里**不得**出现只由 `frontend/react/` 迁移层发出的路径
+ * （`/api/story/facts`、`/api/story/threads`、`/api/story/graph` 就是这一类）：
+ * 那一层已在 beforeAll 里被排除，写进来只会命中 0 次、把用例变成「清单过期」的失败。
+ * 同理，为让用例变绿而**缩短清单**也是禁止的——清单只允许随对应计划落地而变短。
  */
 const STORY_DOMAIN = [
   "GET /api/story/project",
@@ -107,9 +118,6 @@ const STORY_DOMAIN = [
   "GET /api/story/diagnostics",
   "GET /api/story/commits",
   "GET /api/story/rules",
-  "GET /api/story/facts",
-  "GET /api/story/threads",
-  "GET /api/story/graph?view=unified",
 ];
 
 /**
@@ -172,16 +180,35 @@ test.describe("oracle：工作区与文件树", () => {
     // 认证：.env 默认 AUTHENTICATION_ENABLED=false（backend/main.py:186），本地无需 cookie。
     // 若跑在开着认证的变体上（`/login` 会先出现），把 legacy 侧拿到的 cookie 复制给 next 侧，
     // 避免 next 侧静默 401 而 legacy 侧正常——那会表现成「两侧请求不同」的假差异。
+    // ── 排除冻结的 `frontend/react/` 迁移层（只对 legacy 一侧）──────────────────────
+    // 三条依据（所有者裁定，已作为附录 C 第 4 条写进计划）：
+    //   1. `frontend/react/` 是设计 §5.1/§5.3 判定为「归档删除」的**上一轮**迁移层，
+    //      不是产品行为——切换阶段它随 index.html 一起消失。把它算进对照基准，
+    //      等于要求新版去复刻一个已被否决的实现的请求。
+    //   2. 它由 **160ms 全量快照轮询**驱动取数：`react/app/workspace-bridge.ts:187`
+    //      每 160ms 广播一次 workspace 快照，`react/app/WorkspaceFilePanel.tsx:251-258`
+    //      在 projectId 变化**或** documentTreeRevision 变化时都会触发 `listNotes`。
+    //      于是它会在**任何**录制窗口里随机注入请求——这正是「每条模式至少命中一次」
+    //      这类数量敏感断言会间歇失败的原因（实测同一份代码两次运行的 trace 长度 48 / 51）。
+    //   3. 它同时是 legacy 基线抖动的已记录根因（两套运行时并存 → `#note-editor` 重复 id）。
+    //
+    // ⚠️ 这**不是**归一化规则：它不删 trace 里的任何条目，而是让旧版一侧在**另一个合法
+    // 产品形态**下运行（不装载被归档的迁移层）。Global Constraints 的归一化规则仍然只有
+    // 两条（`{PROJECT}` 占位符替换、StrictMode 相邻重复折叠）。
+    // 本 spec 操作的选择器全部是 Alpine 侧的选择器（`#story-context-rail select`），
+    // 不落在被排除的这一层上，因此动作本身不受影响。
+    await legacyContext.route("**/agent-react.js*", (route) => route.abort());
+
     legacyPage = await legacyContext.newPage();
     nextPage = await nextContext.newPage();
     await legacyPage.goto("/");
     const cookies = await legacyContext.cookies();
     if (cookies.length > 0) await nextContext.addCookies(cookies);
     await nextPage.goto("/app.html");
-    // 旧版的就绪信号取**本用例要操作的那个元素**本身，而不是 `#sidebar-file-panel`：
-    // 冻结基线里文件面板已由 `react/` 迁移层接管（`#app-main[data-react-file-panel-ready='true']
-    // #sidebar-file-panel` 被隐藏，见 react-workspace-migration.spec.mjs），
-    // 拿它当就绪信号会永远等不到。上下文抽屉才是切换下拉真正所在的容器。
+    // 旧版的就绪信号取**本用例要操作的那个元素**本身（切换下拉的容器），
+    // 而不是 `#sidebar-file-panel`：后者在装载了 `react/` 迁移层的形态下由该层接管并隐藏
+    // （见 react-workspace-migration.spec.mjs）。原生形态下它是可见的，但「操作对象就绪」
+    // 才是本用例真正需要的前置条件，两种形态下都成立。
     await expect(legacyPage.locator("#story-context-rail")).toBeVisible();
     await expect(nextPage.locator("[data-react-app='true']")).toBeVisible();
     // 首屏取数必须在录制窗口**之外**落定：否则还在飞的启动请求会被录进来，
