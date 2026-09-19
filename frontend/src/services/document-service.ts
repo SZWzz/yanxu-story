@@ -22,8 +22,8 @@ const JSON_HEADERS = { "content-type": "application/json" };
  */
 export function createDocumentService(api: ApiClient) {
   return {
-    read: (projectId: string, path: string) =>
-      api.forProject(projectId).json<NoteDocument>(`/api/notes/${path}`),
+    read: (projectId: string, path: string, options: { signal?: AbortSignal } = {}) =>
+      api.forProject(projectId).json<NoteDocument>(`/api/notes/${path}`, { signal: options.signal }),
 
     save: (projectId: string, path: string, content: string) =>
       api.forProject(projectId).json<unknown>(`/api/notes/${path}`, {

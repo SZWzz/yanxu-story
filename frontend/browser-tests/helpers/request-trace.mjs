@@ -130,3 +130,116 @@ export function diffTracesOrdered(legacy, next) {
   }
   return { onlyInLegacy, onlyInNext };
 }
+
+/**
+ * 等到「页面上没有任何在飞的请求，并持续 `idleMs` 毫秒」为止。
+ *
+ * **为什么不能用 `page.waitForLoadState("networkidle")`**：那是一个**生命周期状态**，
+ * 页面在首次达到之后就一直处于该状态，于是第二次调用**立即返回**。放在「两次操作之间」
+ * 当同步点用，第二次就什么也没等——录制窗口提前收口，尾部请求被静默漏掉。
+ * 对 oracle 而言这是最危险的一类静默失败：漏掉的是**旧版侧**的尾部时，
+ * 仅表现为 `onlyInLegacy` 少了几条（看上去像「清单写多了」），
+ * 漏掉的是**新版侧**的尾部时，则会把「新版少发了请求」读成两侧一致。
+ *
+ * 本函数用事件驱动而不是「等一个固定时长」：只有 `requestfinished` / `requestfailed`
+ * 把在飞集合清空之后才继续，机器快慢不影响结论。
+ *
+ * @param {import("@playwright/test").Page} page
+ * @param {{ idleMs?: number, timeoutMs?: number }} [options]
+ */
+export async function waitForNetworkQuiet(page, { idleMs = 400, timeoutMs = 15_000 } = {}) {
+  const inFlight = new Set();
+  const onRequest = (request) => inFlight.add(request);
+  const onSettled = (request) => inFlight.delete(request);
+  page.on("request", onRequest);
+  page.on("requestfinished", onSettled);
+  page.on("requestfailed", onSettled);
+  try {
+    const deadline = Date.now() + timeoutMs;
+    // 第一轮先等一个静默窗口：调用方发出动作与监听器挂上之间若有在飞的请求，
+    // 只靠「当前集合为空」会立刻返回。
+    for (;;) {
+      await page.waitForTimeout(idleMs);
+      if (inFlight.size === 0) return;
+      if (Date.now() > deadline) {
+        throw new Error(`网络在 ${timeoutMs}ms 内没有静默，仍有 ${inFlight.size} 个请求在飞`);
+      }
+    }
+  } finally {
+    page.off("request", onRequest);
+    page.off("requestfinished", onSettled);
+    page.off("requestfailed", onSettled);
+  }
+}
+
+/**
+ * 把某一侧 trace 里**本侧自己的**项目 id 字面量替换成 `{PROJECT}`。
+ *
+ * 为什么需要：两侧各建一个测试项目（写操作不互相污染，设计 §5.2），因此 project_id
+ * 字面量必然不同。归一**只**作用于本侧声明的那个 id：同侧出现的其它项目 id 保持原样，
+ * 于是「新版取了别的项目的数据」会直接产生 diff，而不是被归一悄悄抹平。
+ * **禁止**把这条规则扩展成「任何 project_id 都归一」——那会退化成假通过。
+ */
+export function normalizeProjectId(trace, projectId) {
+  if (!projectId) throw new Error("normalizeProjectId 需要一个具名的 projectId");
+  return trace.map((entry) => ({
+    ...entry,
+    path: entry.path.replaceAll(`project_id=${projectId}`, "project_id={PROJECT}"),
+  }));
+}
+
+/**
+ * 折叠**相邻且完全相同**的 GET。
+ *
+ * 只用于 next 一侧：新版跑在 Vite dev server 上即开发模式 React，StrictMode 会双调用
+ * effect，mount 时的重复读是**预期内**的开发期产物。
+ * 三条自我约束，防止它变成掩盖差异的口子：
+ * - 只对 GET 生效——重复的**写**请求是真差异，必须暴露；
+ * - 只折叠**相邻**的重复——间隔出现的重复是真实的重复调用；
+ * - 只折叠**完全相同**的方法+路径。
+ */
+export function collapseStrictModeDuplicates(trace) {
+  const out = [];
+  for (const entry of trace) {
+    const previous = out[out.length - 1];
+    if (
+      previous
+      && previous.method === "GET"
+      && entry.method === "GET"
+      && previous.path === entry.path
+    ) {
+      continue;
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * 从**旧版一侧**删掉「旧版已存在、新版尚未迁移」的请求，并报出每条模式的命中次数。
+ *
+ * 为什么不是在断言里容忍差异：`diffTracesOrdered` 是**逐位**比对、不做对齐，一次插入或
+ * 删除会让整个尾部错位（见本文件 diffTracesOrdered 的说明）。因此在比对**之前**删除，
+ * 才能保持位置可比。
+ *
+ * 三条防滥用约束（调用方必须落实）：
+ * 1. 只允许删**旧版侧**的请求。新版多发任何请求仍然失败；
+ * 2. `matched` 必须被断言：命中 0 次的模式说明清单过期（那条行为已经迁移完了），
+ *    调用方应让它失败，而不是留着一张越来越长的清单；
+ * 3. 每条模式都必须写明归属计划与关闭判据（写在 spec 的注释里）。
+ */
+export function dropUnmigratedLegacyRequests(trace, patterns) {
+  const matched = {};
+  for (const pattern of patterns) matched[pattern] = 0;
+  const allowed = new Set(patterns);
+  const kept = [];
+  for (const entry of trace) {
+    const key = `${entry.method} ${entry.path}`;
+    if (allowed.has(key)) {
+      matched[key] += 1;
+      continue;
+    }
+    kept.push(entry);
+  }
+  return { trace: kept, matched };
+}
