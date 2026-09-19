@@ -471,9 +471,12 @@ git commit -m "test(app): 新增双 project 对照脚手架，新旧两版可同
 **Files:**
 
 - Create: `frontend/src/design/globals.css`（来源：`<VOLUME>/coding/beautiful-ui/app/globals.css`）
+- Create: `frontend/src/design/globals.test.ts`（基础层契约测试，本任务的 RED 来源）
 - Modify: `frontend/src/main.tsx`
 - Create: `frontend/src/design/probe/TokenProbe.tsx`
 - Create: `frontend/src/design/probe/TokenProbe.test.tsx`
+- Modify: `frontend/src/shell/AppShell.tsx`
+- Create: `frontend/browser-tests/next-design.spec.mjs`
 
 **Interfaces:**
 
@@ -496,27 +499,38 @@ export default function TokenProbe() {
 }
 ```
 
-- [ ] **Step 2: 写失败测试**
+- [ ] **Step 2: 写基础层契约测试（这才是本任务真正的 RED）**
 
-创建 `frontend/src/design/probe/TokenProbe.test.tsx`：
+创建 `frontend/src/design/globals.test.ts`：
 
-```tsx
-import { render } from "@testing-library/react";
+```typescript
+// beautiful-ui 基础层契约测试。
+//
+// globals.css 的 :root/.dark 变量块与 @theme inline 映射块必须完整保留：
+// 只保留变量而删掉 @theme inline，bg-ink / shadow-overlay / rounded-window
+// 这类 utility 会全部不存在，组件静默失去样式且没有任何报错。
+// 在 jsdom 下 CSS 不参与计算，因此这里对源文件本身做契约断言；
+// utility 是否真的生效由 Step 7 的浏览器验证负责。
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import TokenProbe from "./TokenProbe";
 
-// 在 jsdom 下 CSS 不参与计算，因此这里断言类名契约本身；
-// 真实的样式生效由浏览器测试验证（见 Step 5）。此测试的价值是防止
-// 有人「顺手清理」掉这些看起来没用的类名。
-describe("TokenProbe", () => {
-  it("保留 Token 驱动的类名", () => {
-    const { container } = render(<TokenProbe />);
-    const node = container.querySelector("[data-token-probe='true']");
-    expect(node).not.toBeNull();
-    expect(node?.className).toContain("rounded-window");
-    expect(node?.className).toContain("bg-ink");
-    expect(node?.className).toContain("text-ink-3");
-    expect(node?.className).toContain("shadow-overlay");
+const cssPath = fileURLToPath(new URL("./globals.css", import.meta.url));
+
+describe("beautiful-ui 基础层契约", () => {
+  it("@theme inline 映射块存在", () => {
+    expect(readFileSync(cssPath, "utf8")).toContain("@theme inline");
+  });
+
+  it("语义 token 定义存在", () => {
+    const css = readFileSync(cssPath, "utf8");
+    for (const token of ["--shadow-overlay", "--radius-window", "--font-sans"]) {
+      expect(css, `缺少 ${token}`).toContain(token);
+    }
+  });
+
+  it("暗色变体块存在", () => {
+    expect(readFileSync(cssPath, "utf8")).toContain(".dark");
   });
 });
 ```
@@ -524,7 +538,9 @@ describe("TokenProbe", () => {
 - [ ] **Step 3: 运行测试确认失败**
 
 Run: `npm --prefix frontend run test:unit:app`
-Expected: FAIL（`TokenProbe` 文件尚不存在或 `@testing-library/react` 未装配）——按报错补齐依赖，直到失败原因变成组件本身。
+Expected: FAIL，报错指向 `frontend/src/design/globals.css` 不存在（ENOENT）——因为 Step 4 才会引入它。
+
+**如果测试通过了，说明 `globals.css` 已存在或断言写空，必须先查清再继续。** 不要为了推进而改动断言。
 
 - [ ] **Step 4: 引入 beautiful-ui 基础层**
 
@@ -551,22 +567,75 @@ Expected: 约 1551 行。**逐行保留，不裁剪。** 在文件顶部添加�
 import "@app/design/globals.css";
 ```
 
-- [ ] **Step 5: 浏览器验证样式确实生效**
-
-在 `AppShell` 中渲染 `<TokenProbe />`，然后运行：
-
-Run: `npm --prefix frontend run test:browser:app -- --project=next --reporter=line`
-Expected: 通过。随后手动确认 `dev:app` 下探针元素有圆角与背景色——**仅类名存在不算验证通过**，必须确认 `@theme inline` 真的产出了 utility。
-
-- [ ] **Step 6: 运行单元测试确认通过**
+- [ ] **Step 5: 运行契约测试确认通过（GREEN）**
 
 Run: `npm --prefix frontend run test:unit:app`
-Expected: 1 passed
+Expected: 3 passed
 
-- [ ] **Step 7: 提交**
+- [ ] **Step 6: 加探针渲染守卫**
+
+创建 `frontend/src/design/probe/TokenProbe.test.tsx`，防止有人「顺手清理」掉这些看起来没用的类名：
+
+```tsx
+import { render } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import TokenProbe from "./TokenProbe";
+
+describe("TokenProbe", () => {
+  it("保留 Token 驱动的类名", () => {
+    const { container } = render(<TokenProbe />);
+    const node = container.querySelector("[data-token-probe='true']");
+    expect(node).not.toBeNull();
+    for (const cls of ["rounded-window", "bg-ink", "text-ink-3", "shadow-overlay"]) {
+      expect(node?.className, `缺少 ${cls}`).toContain(cls);
+    }
+  });
+});
+```
+
+Run: `npm --prefix frontend run test:unit:app`
+Expected: 4 passed
+
+- [ ] **Step 7: 浏览器验证 utility 真的生效**
+
+类名存在**不等于**样式生效——`@theme inline` 被裁剪时类名依然在，页面却静默无样式。必须验计算样式。
+
+在 `AppShell` 中渲染 `<TokenProbe />`，创建 `frontend/browser-tests/next-design.spec.mjs`：
+
+```javascript
+import { expect, test } from "@playwright/test";
+
+// 验证 beautiful-ui 的 @theme inline 块真的产出了 utility。
+// 只断言类名存在是不够的：类名在而 utility 不存在时，页面静默无样式且不报错。
+test("Token 驱动的 utility 真的生效", async ({ page }) => {
+  await page.goto("/app.html");
+  const probe = page.locator("[data-token-probe='true']");
+  await expect(probe).toBeVisible();
+
+  const styles = await probe.evaluate((el) => {
+    const computed = getComputedStyle(el);
+    return {
+      radius: computed.borderTopLeftRadius,
+      background: computed.backgroundColor,
+      boxShadow: computed.boxShadow,
+    };
+  });
+
+  // 三者分别来自 --radius-window、bg-ink、shadow-overlay。
+  // 断言「不是初始值」而不是写死具体数值，避免 token 微调时测试变脆。
+  expect(styles.radius, "rounded-window 未生效").not.toBe("0px");
+  expect(styles.background, "bg-ink 未生效").not.toBe("rgba(0, 0, 0, 0)");
+  expect(styles.boxShadow, "shadow-overlay 未生效").not.toBe("none");
+});
+```
+
+Run: `npm --prefix frontend run test:browser:app -- --project=next --reporter=line`
+Expected: 3 passed（next-shell 2 + next-design 1）
+
+- [ ] **Step 8: 提交**
 
 ```bash
-git add frontend/src/design frontend/src/main.tsx
+git add frontend/src/design frontend/src/main.tsx frontend/src/shell/AppShell.tsx frontend/browser-tests/next-design.spec.mjs frontend/package.json frontend/package-lock.json
 git commit -m "feat(app): 引入 beautiful-ui 基础样式层与 Tailwind v4"
 ```
 
