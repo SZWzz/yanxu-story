@@ -30,6 +30,14 @@ export default defineConfig({
   testIgnore: ["**/runtime/**"],
   fullyParallel: false,
   workers: 1,
+  // 旧版基线的偶发失败是负载竞态：四次干净跑出 74/0、73/1、73/1、72/2，
+  // 每次都是某个被打桩的用例「点击后元素 5 秒内没出现」（详见
+  // docs/implementation/react-rewrite-plan-1.md §3 脚注）。默认 5 秒在负载下不够，
+  // 这里放宽到 15 秒。
+  //
+  // 刻意不加 retries：本项目唯一的客观验收手段是旧版基线的 oracle 对照，
+  // 重试会把真实的 oracle 差异一起吞掉，让门禁在回归面前仍然变绿。
+  expect: { timeout: 15_000 },
   projects: [
     {
       // 旧版：跑原有全部 spec，但排除新版专属与工具目录，
