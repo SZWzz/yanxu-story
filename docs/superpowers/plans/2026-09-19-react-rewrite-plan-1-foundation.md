@@ -1885,7 +1885,8 @@ Expected: 全部通过，退出码 0
 - [ ] **Step 3: 确认旧版门禁未被破坏**
 
 Run: `npm --prefix frontend test`
-Expected: **29 passed**（22 + Task 9 的 7）。
+Expected: **44 passed**。计数随任务推移增长：Task 9 引入检查器后为 29，其后的三轮加固把
+用例加到 44（`scripts/check-discipline.test.mjs` 现含 22 条）。参考值以下面 Gate 表的实测为准。
 
 **`test` 脚本必须显式限定范围。** 裸 `node --test`（无路径参数）会递归发现 `frontend/` 下所有 `*.test.*`，于是把 `src/` 下的 **Vitest** 测试（用了 `?raw` 这类 Vite 专有导入）也卷进来，在 Node 的 runner 下直接崩溃；`browser-tests/` 下的 **Playwright** 测试同理。这个回归是 Task 3 引入 `src/design/globals.test.ts` 时产生的，Task 6 发现并修复为：
 
@@ -1955,7 +1956,7 @@ git commit -m "docs: 记录 React 重写计划 1 阶段产出与门禁结果"
 本计划完成的判据：
 
 1. `npm --prefix frontend run gate:app` 退出码为 0；
-2. `npm --prefix frontend test` 为 **29 passed**（限定范围后的 22 + Task 9 的 7）；
+2. `npm --prefix frontend test` 为 **44 passed**（限定范围后含 `scripts/check-discipline.test.mjs` 的 22 条）；
 3. 删除 `.playwright-data/` 后，`npm --prefix frontend run build` 重建旧版 bundle，`npm --prefix frontend run test:browser:app -- --project=legacy` 为 **74 passed，0 failed**；
 4. `docs/implementation/behavior-inventory.md` 的条数与 `index.html` 指令计数一致（该文件只反映 Alpine 来源，不含断言线索）；`docs/implementation/behavior-contracts.md` 已覆盖 `test_story_ui.py` 的断言线索；
 5. 新版应用在浏览器中可启动，且中文样本以思源黑体渲染；
