@@ -12,7 +12,9 @@ const redirectRootToApp = {
   name: "storyide-redirect-root-to-app",
   configureServer(server) {
     server.middlewares.use((req, res, next) => {
-      if (req.url === "/" || req.url === "/index.html") {
+      // 先去查询串再比较，否则 /?foo=1 会绕过重定向、仍然命中冻结的旧版页面。
+      const pathname = (req.url ?? "").split("?")[0];
+      if (pathname === "/" || pathname === "/index.html") {
         res.writeHead(302, { Location: "/app.html" });
         res.end();
         return;

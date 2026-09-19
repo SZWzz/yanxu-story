@@ -9,7 +9,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: { alias: { "@app": resolve(root, "src") } },
   test: {
-    // Testing Library 需要 DOM；beautiful-ui 组件依赖计算样式与 class 契约。
+    // Testing Library 需要 DOM 环境。
     environment: "jsdom",
     include: ["src/**/*.test.{ts,tsx}"],
   },
