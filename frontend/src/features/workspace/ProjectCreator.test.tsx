@@ -42,6 +42,44 @@ describe("ProjectCreator", () => {
     expect(container.querySelector("[role='alert']")?.textContent).toBeTruthy();
   });
 
+  // 认领的 id 由服务端/URL 决定、输入框只读，因此**不能**拿创建模式的 id pattern 去卡它：
+  // 旧版 `claimStoryProject` 只看名称非空（app.js:2810-2816），且 HTML 的 `pattern` 对
+  // readonly 输入不参与约束校验。照搬校验会让中文目录名的隐式项目永远认领不了。
+  it("认领模式不校验 id pattern：中文/含点目录名照样能提交", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <ProjectCreator mode="claim" projectId="我的小说.v2" onSubmit={onSubmit} onCancel={vi.fn()} />,
+    );
+    fireEvent.change(container.querySelector("#story-project-setup-name")!, { target: { value: "我的小说" } });
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onSubmit).toHaveBeenCalledWith({
+      project_id: "我的小说.v2",
+      name: "我的小说",
+      description: "",
+    });
+    expect(container.querySelector("[role='alert']")).toBeNull();
+  });
+
+  it("认领模式仍要求名称非空", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(
+      <ProjectCreator mode="claim" projectId="我的小说" onSubmit={onSubmit} onCancel={vi.fn()} />,
+    );
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(container.querySelector("[role='alert']")?.textContent).toBeTruthy();
+  });
+
+  it("同一个 id 在创建模式下仍被拒（认领的放宽不外溢到创建）", () => {
+    const onSubmit = vi.fn();
+    const { container } = render(<ProjectCreator mode="create" onSubmit={onSubmit} onCancel={vi.fn()} />);
+    fireEvent.change(container.querySelector("#story-project-setup-id")!, { target: { value: "我的小说" } });
+    fireEvent.change(container.querySelector("#story-project-setup-name")!, { target: { value: "我的小说" } });
+    fireEvent.submit(container.querySelector("form")!);
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(container.querySelector("[role='alert']")?.textContent).toBeTruthy();
+  });
+
   it("合法输入提交 { project_id, name, description }（都 trim）", () => {
     const onSubmit = vi.fn();
     const { container } = render(<ProjectCreator mode="create" onSubmit={onSubmit} onCancel={vi.fn()} />);

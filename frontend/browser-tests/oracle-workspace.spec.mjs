@@ -7,6 +7,9 @@
 // 不可能发生。（另一个候选取「两条 trace 落盘再比」，需要额外路径约定与两级缺失防护，
 // 且比较与录制分离，读起来更容易自证。）
 import { expect, test } from "@playwright/test";
+// 两侧地址从**配置**取，不在这里硬编码：硬编码会在端口或外部实例（STORYIDE_BROWSER_URL）
+// 变更时悄悄指向别处，那时两条 trace 会来自同一个应用——diff 依旧是空的，用例**假通过**。
+import { LEGACY_BASE_URL, NEXT_BASE_URL } from "../playwright.config.mjs";
 import {
   collapseStrictModeDuplicates,
   diffTracesOrdered,
@@ -16,8 +19,8 @@ import {
   waitForNetworkQuiet,
 } from "./helpers/request-trace.mjs";
 
-const LEGACY_BASE_URL = "http://127.0.0.1:4173";
-const NEXT_BASE_URL = "http://127.0.0.1:5174";
+/** 本用例的腿数：先切走、再切回 = 2 次项目切换。 */
+const LEGS = 2;
 
 // 两侧各建一个**自己的**测试项目：写操作互不污染（设计 §5.2）。因此两侧的 project_id
 // 字面量必然不同，比对前各侧只归一**自己**那个字面量（见 normalizeProjectId）。
@@ -242,6 +245,17 @@ test.describe("oracle：工作区与文件树", () => {
     expect(legacyTrace.length, "legacy 侧没有录到任何 /api 请求").toBeGreaterThan(0);
     expect(nextTrace.length, "next 侧没有录到任何 /api 请求").toBeGreaterThan(0);
 
+    // 「排除生效」必须是**断言**，不能只是约定。附录 C 第 4 条排除了 legacy 一侧的
+    // `frontend/react/` 迁移层，而那层的文件面板每切一次会多打两条 `/api/notes`。
+    // 一旦排除失效（脚本改名、路径漂移、`route` 被误删），失败点会直接指到这里；
+    // 否则它只会呈现成一片「20 条 onlyInLegacy」，让人以为是清单写少了。
+    //
+    // 同时这条断言也钉住了**新版**：每条腿只取一次笔记。切换发生在已挂载的查询上，
+    // 没有重新挂载，所以不存在「多取一次也还行」的余地。
+    const notesOn = (trace) => trace.filter((entry) => entry.path.startsWith("/api/notes"));
+    expect(notesOn(legacyTrace).length, "legacy 侧 /api/notes 条数与腿数不符：react/ 迁移层是否没被排掉？").toBe(LEGS);
+    expect(notesOn(nextTrace).length, "next 侧 /api/notes 条数与腿数不符：每条腿应当只按新 project_id 取一次").toBe(LEGS);
+
     const legacyNormalized = normalizeProjectId(legacyTrace, legacyProjectId);
     const nextNormalized = normalizeProjectId(nextTrace, nextProjectId);
 
@@ -254,7 +268,13 @@ test.describe("oracle：工作区与文件树", () => {
       expect(count, `未迁移清单里的「${pattern}」一次都没命中——清单已过期，请删除该条`).toBeGreaterThan(0);
     }
 
-    const diff = diffTracesOrdered(legacyComparable, collapseStrictModeDuplicates(nextNormalized));
+    // StrictMode 折叠必须**计数并断言**：本用例的切换发生在**已挂载**的查询上，
+    // 不涉及「mount 时 effect 双调用」，所以期望是 0 次。宽容规则不计数，就会把
+    // 「新版多发了一次请求」静默吞掉——那正是它最容易被误用的地方。
+    const folded = collapseStrictModeDuplicates(nextNormalized);
+    expect(folded.collapsed, `新版 trace 出现了 ${folded.collapsed} 次相邻重复 GET：本用例不该有 StrictMode 双调用`).toBe(0);
+
+    const diff = diffTracesOrdered(legacyComparable, folded.trace);
     expect(diff.onlyInNext, "新版发出了旧版没有的请求").toEqual([]);
     expect(diff.onlyInLegacy, "旧版有、新版没有的请求（不在未迁移清单内）").toEqual([]);
   }
@@ -274,11 +294,15 @@ test.describe("oracle：工作区与文件树", () => {
 
       // 旧版 `openStoryProject` 的最后一句会把上下文抽屉收起来
       // （`this.storyContextOpen = false`）——那是它自己的交互结果，于是第二次切换时
-      // 下拉仍在 DOM 里但已隐藏。用 `force` 跳过可见性等待，而不是绕开应用去改 DOM：
-      // 事件仍然真实派发到同一个下拉上，走的是同一条 `@change="openStoryProject(...)"`。
-      // 若为了「看得见」去点开旧版的项目概览，那一动作本身就会打出一串 /api/story 请求，
-      // 把噪声混进正在比对的这条序列。
-      await page.selectOption(openSelect, ownId, { force: true });
+      // 下拉仍在 DOM 里但已隐藏。**只对 legacy 这一条腿**用 `force` 跳过可见性等待，
+      // 而不是绕开应用去改 DOM：事件仍然真实派发到同一个下拉上，走的是同一条
+      // `@change="openStoryProject(...)"`。若为了「看得见」去点开旧版的项目概览，
+      // 那一动作本身就会打出一串 /api/story 请求，把噪声混进正在比对的这条序列。
+      //
+      // 新版那侧**不加** `force`：它的 `#project-panel select` 本来就是可见可操作的，
+      // 加 `force` 等于顺手关掉可操作性检查——一个被隐藏、被遮挡或被禁用的下拉也会
+      // 「通过」，而那种新版恰恰是最该失败的新版。
+      await page.selectOption(openSelect, ownId, isLegacy ? { force: true } : {});
       // action 结束前等网络落定：recordRequestTrace 在 action resolve 的那一刻就摘监听器，
       // 之后由 debounce/effect 触发的请求会被静默漏掉（两侧都漏 = 「行为一致」的假阴性）。
       await waitForNetworkQuiet(page, QUIET);

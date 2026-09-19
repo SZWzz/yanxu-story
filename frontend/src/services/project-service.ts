@@ -64,6 +64,18 @@ export function createProjectService(api: ApiClient) {
         body: JSON.stringify({ name: input.name, description: input.description ?? "" }),
       }),
 
+    /**
+     * 认领未认领的故事数据。与旧版 `claimStoryProject`（app.js:2818-2825）逐字对齐：
+     * `POST /api/story/projects/<id>/claim`，body `{ name, description }`（**不含** id，
+     * id 在路径里、整段转义）。
+     */
+    claimProject: (projectId: string, input: { name: string; description?: string }) =>
+      api.json<ProjectSummary>(`/api/story/projects/${encodeURIComponent(projectId)}/claim`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ name: input.name, description: input.description ?? "" }),
+      }),
+
     /** 后端要求显式作者确认，缺 `confirm` 会被拒。 */
     deleteProject: (projectId: string) =>
       api.json<unknown>(`/api/story/projects/${encodeURIComponent(projectId)}`, {
