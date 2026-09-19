@@ -32,8 +32,92 @@
 | `x-text` | 988 | 1045 |
 | `x-bind` | 0 | 0 |
 | `:class` | 72 | 72 |
+| `@blur` | 3 | 3 |
+| `@compositionend` | 1 | 1 |
+| `@compositionstart` | 1 | 1 |
+| `@dblclick` | 1 | 1 |
+| `@dragenter` | 2 | 2 |
+| `@dragleave` | 2 | 2 |
+| `@dragover` | 2 | 2 |
+| `@drop` | 2 | 2 |
+| `@input` | 6 | 6 |
+| `@mousedown` | 2 | 2 |
+| `@mouseenter` | 10 | 10 |
+| `@mouseleave` | 9 | 9 |
+| `@mouseout` | 2 | 2 |
+| `@mouseover` | 2 | 2 |
+| `@paste` | 1 | 1 |
+| `@pointercancel` | 1 | 1 |
+| `@pointerdown` | 1 | 1 |
+| `@pointermove` | 1 | 1 |
+| `@pointerup` | 1 | 1 |
+| `@scroll` | 4 | 4 |
+| `@story-entity-picker-change` | 2 | 2 |
+| `@toggle` | 1 | 1 |
+| `x-cloak` | 89 | 89 |
+| `x-data` | 1 | 1 |
+| `x-effect` | 1 | 1 |
+| `x-html` | 8 | 8 |
+| `x-init` | 2 | 2 |
+| `x-ref` | 2 | 2 |
+| `x-transition` | 1 | 1 |
 
-合计：**1957** 条 / **2025** 次出现
+合计：**2118** 条 / **2186** 次出现
+
+## `:` 属性绑定汇总（不逐条展开）
+
+属性绑定多是从同一状态派生的展示投影，源头状态已在上面的事件与 x-* 指令里记录，
+因此只做汇总、不逐条成行。此处列出是为了让缺口可见——本表为空才说明真的没有绑定。
+
+| 绑定 | 出现次数 |
+| --- | --- |
+| `:aria-label` | 154 |
+| `:title` | 92 |
+| `:key` | 81 |
+| `:class` | 72 |
+| `:disabled` | 60 |
+| `:placeholder` | 59 |
+| `:style` | 59 |
+| `:aria-current` | 19 |
+| `:value` | 18 |
+| `:aria-expanded` | 9 |
+| `:aria-selected` | 6 |
+| `:aria-checked` | 6 |
+| `:aria-pressed` | 5 |
+| `:src` | 5 |
+| `:readonly` | 4 |
+| `:id` | 3 |
+| `:data-state` | 2 |
+| `:aria-controls` | 2 |
+| `:data-agent-role` | 2 |
+| `:aria-describedby` | 2 |
+| `:data-disabled` | 2 |
+| `:project-id` | 2 |
+| `:kind` | 2 |
+| `:label` | 2 |
+| `:data-story-entity-id` | 2 |
+| `:selected` | 2 |
+| `:data-entity-name` | 1 |
+| `:open` | 1 |
+| `:href` | 1 |
+| `:aria-busy` | 1 |
+| `:data-status` | 1 |
+| `:data-turn-id` | 1 |
+| `:data-agent-status` | 1 |
+| `:aria-hidden` | 1 |
+| `:data-event-type` | 1 |
+| `:data-risk` | 1 |
+| `:role` | 1 |
+| `:d` | 1 |
+| `:data-story-relationship-id` | 1 |
+| `:aria-valuemin` | 1 |
+| `:aria-valuemax` | 1 |
+| `:aria-valuenow` | 1 |
+| `:data-agent-workspace-state` | 1 |
+| `:alt` | 1 |
+| `:aria-labelledby` | 1 |
+
+绑定合计：**45** 种 / **691** 处
 
 ## 清单
 
@@ -1996,3 +2080,164 @@
 | BI-1955 | 展示 | `:class` | 10850 | 1 | `:class="{'active': storyWorkspaceOpen && storyWorkspaceView === 'overview'}"` |
 | BI-1956 | 展示 | `:class` | 10862 | 1 | `:class="{'active': showGraph && !mobileSidebarOpen}"` |
 | BI-1957 | 展示 | `:class` | 10874 | 1 | `:class="{'active': activePanel === 'settings' && mobileSidebarOpen}"` |
+| BI-1958 | 动作 | `@blur` | 9195 | 1 | `@blur="if (currentNote) renameNote()"` |
+| BI-1959 | 动作 | `@blur` | 9796 | 1 | `@blur="flushStoryRuleSync()"` |
+| BI-1960 | 动作 | `@blur` | 10046 | 1 | `@blur="drawingTextCommit()"` |
+| BI-1961 | 动作 | `@compositionend` | 9798 | 1 | `@compositionend="editorCompositionEnd()"` |
+| BI-1962 | 动作 | `@compositionstart` | 9797 | 1 | `@compositionstart="editorCompositionStart()"` |
+| BI-1963 | 动作 | `@dblclick` | 9802 | 1 | `@dblclick="trimSelectionTrailingSpace($event)"` |
+| BI-1964 | 动作 | `@dragenter` | 7355 | 1 | `@dragenter.prevent="if(draggedItem) dragOverFolder = '';"` |
+| BI-1965 | 动作 | `@dragenter` | 9805 | 1 | `@dragenter="onEditorDragEnter($event)"` |
+| BI-1966 | 动作 | `@dragleave` | 7356 | 1 | `@dragleave="if(draggedItem) dragOverFolder = null;"` |
+| BI-1967 | 动作 | `@dragleave` | 9806 | 1 | `@dragleave="onEditorDragLeave($event)"` |
+| BI-1968 | 动作 | `@dragover` | 7354 | 1 | `@dragover.prevent="if(draggedItem) dragOverFolder = '';"` |
+| BI-1969 | 动作 | `@dragover` | 9804 | 1 | `@dragover.prevent="onEditorDragOver($event)"` |
+| BI-1970 | 动作 | `@drop` | 7357 | 1 | `@drop="if(draggedItem) onFolderDrop('')"` |
+| BI-1971 | 动作 | `@drop` | 9803 | 1 | `@drop="onEditorDrop($event)"` |
+| BI-1972 | 动作 | `@input` | 7713 | 1 | `@input="debouncedSearchNotes()"` |
+| BI-1973 | 动作 | `@input` | 9194 | 1 | `@input="if (currentNote) currentNoteName = $event.target.value"` |
+| BI-1974 | 动作 | `@input` | 9795 | 1 | `@input="autoSave(); updateSyntaxHighlight(); refreshStorySemanticsDebounced()"` |
+| BI-1975 | 动作 | `@input` | 10047 | 1 | `@input="drawingTextOnInput($event)"` |
+| BI-1976 | 动作 | `@input` | 10646 | 1 | `@input="onShareSlugInput($event)"` |
+| BI-1977 | 动作 | `@input` | 10686 | 1 | `@input="onShareSlugInput($event)"` |
+| BI-1978 | 动作 | `@mousedown` | 8725 | 1 | `@mousedown="startResize($event)"` |
+| BI-1979 | 动作 | `@mousedown` | 9819 | 1 | `@mousedown="startSplitResize($event)"` |
+| BI-1980 | 动作 | `@mouseenter` | 7261 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-hover)'"` |
+| BI-1981 | 动作 | `@mouseenter` | 7294 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1982 | 动作 | `@mouseenter` | 9302 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1983 | 动作 | `@mouseenter` | 9321 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1984 | 动作 | `@mouseenter` | 9334 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1985 | 动作 | `@mouseenter` | 9348 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1986 | 动作 | `@mouseenter` | 9368 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1987 | 动作 | `@mouseenter` | 9383 | 1 | `@mouseenter="$el.style.backgroundColor = 'var(--bg-secondary)'"` |
+| BI-1988 | 动作 | `@mouseenter` | 10534 | 1 | `@mouseenter="$el.style.backgroundColor = confirmModalDanger ? '#dc2626' : 'var(--accent-hover)'"` |
+| BI-1989 | 动作 | `@mouseenter` | 10580 | 1 | `@mouseenter="quickSwitcherIndex = index">` |
+| BI-1990 | 动作 | `@mouseleave` | 7262 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1991 | 动作 | `@mouseleave` | 7295 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1992 | 动作 | `@mouseleave` | 9303 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1993 | 动作 | `@mouseleave` | 9322 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1994 | 动作 | `@mouseleave` | 9335 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1995 | 动作 | `@mouseleave` | 9349 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1996 | 动作 | `@mouseleave` | 9369 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1997 | 动作 | `@mouseleave` | 9384 | 1 | `@mouseleave="$el.style.backgroundColor = 'transparent'"` |
+| BI-1998 | 动作 | `@mouseleave` | 10535 | 1 | `@mouseleave="$el.style.backgroundColor = confirmModalDanger ? 'var(--error)' : 'var(--accent-primary)'"` |
+| BI-1999 | 动作 | `@mouseout` | 8729 | 1 | `@mouseout="if(!isResizing) $el.style.backgroundColor='transparent'"` |
+| BI-2000 | 动作 | `@mouseout` | 9823 | 1 | `@mouseout="if(!isResizingSplit) { $el.style.opacity='0.5'; $el.style.background='linear-gradient(90deg, transparent 0%, var(--border-secondary) 50%, transparent` |
+| BI-2001 | 动作 | `@mouseover` | 8728 | 1 | `@mouseover="$el.style.backgroundColor='var(--accent-primary)'"` |
+| BI-2002 | 动作 | `@mouseover` | 9822 | 1 | `@mouseover="$el.style.opacity='1'; $el.style.background='var(--accent-primary)'"` |
+| BI-2003 | 动作 | `@paste` | 9807 | 1 | `@paste="handlePaste($event)"` |
+| BI-2004 | 动作 | `@pointercancel` | 10027 | 1 | `@pointercancel.prevent="drawingPointerUp($event)"` |
+| BI-2005 | 动作 | `@pointerdown` | 10024 | 1 | `@pointerdown.prevent="drawingPointerDown($event)"` |
+| BI-2006 | 动作 | `@pointermove` | 10025 | 1 | `@pointermove.prevent="drawingPointerMove($event)"` |
+| BI-2007 | 动作 | `@pointerup` | 10026 | 1 | `@pointerup.prevent="drawingPointerUp($event)"` |
+| BI-2008 | 动作 | `@scroll` | 5446 | 1 | `<div id="story-overview-scroll" class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar" x-show="storyWorkspaceView !== 'project-setup'" x-cloak @` |
+| BI-2009 | 动作 | `@scroll` | 6131 | 1 | `<div id="agent-messages" class="agent-messages custom-scrollbar" aria-live="polite" aria-relevant="additions text" @scroll.passive="agentUpdateMessageScrollPosi` |
+| BI-2010 | 动作 | `@scroll` | 8052 | 1 | `<div class="settings-page-scroll flex-1 overflow-y-auto custom-scrollbar" @scroll.passive="updateSettingsActiveSection($event.currentTarget)">` |
+| BI-2011 | 动作 | `@scroll` | 9799 | 1 | `@scroll="syncOverlayScroll()"` |
+| BI-2012 | 动作 | `@story-entity-picker-change` | 6715 | 1 | `@story-entity-picker-change="storyRelationshipDraft.source_entity_id = $event.detail.id"` |
+| BI-2013 | 动作 | `@story-entity-picker-change` | 6729 | 1 | `@story-entity-picker-change="storyRelationshipDraft.target_entity_id = $event.detail.id"` |
+| BI-2014 | 动作 | `@toggle` | 5753 | 1 | `<details id="story-history-disclosure" class="story-history-disclosure" :open="storyHistoryOpen" @toggle="storyHistoryOpen = $el.open">` |
+| BI-2015 | 指令 | `x-cloak` | 5384 | 1 | `x-cloak` |
+| BI-2016 | 指令 | `x-cloak` | 5400 | 1 | `x-cloak` |
+| BI-2017 | 指令 | `x-cloak` | 5410 | 1 | `x-cloak` |
+| BI-2018 | 指令 | `x-cloak` | 5418 | 1 | `<div id="legacy-story-project-setup" x-show="storyWorkspaceView === 'project-setup'" x-cloak class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollb` |
+| BI-2019 | 指令 | `x-cloak` | 5438 | 1 | `<div x-show="storyError" x-cloak class="text-sm" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>` |
+| BI-2020 | 指令 | `x-cloak` | 5446 | 1 | `<div id="story-overview-scroll" class="story-workspace-scroll flex-1 overflow-y-auto custom-scrollbar" x-show="storyWorkspaceView !== 'project-setup'" x-cloak @` |
+| BI-2021 | 指令 | `x-cloak` | 5448 | 1 | `<div id="story-overview-content" class="story-workspace-content story-overview-content" x-show="storyWorkspaceView === 'overview'" x-cloak>` |
+| BI-2022 | 指令 | `x-cloak` | 5462 | 1 | `<div x-show="storyCurrentChapter()" x-cloak class="mt-1 text-xs" style="color: var(--text-tertiary);" x-text="storyTaskDockHeadline()"></div>` |
+| BI-2023 | 指令 | `x-cloak` | 5537 | 1 | `<div x-show="storyCurrentChapter()" x-cloak class="px-4 pb-4">` |
+| BI-2024 | 指令 | `x-cloak` | 5591 | 1 | `<div x-show="storyRefactorPreview" x-cloak class="mt-3 rounded p-3 text-xs" style="background: var(--bg-primary); border: 1px solid var(--border-primary);">` |
+| BI-2025 | 指令 | `x-cloak` | 5606 | 1 | `<section x-show="storySelectedEntityId" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">` |
+| BI-2026 | 指令 | `x-cloak` | 5773 | 1 | `<div x-show="storyCommitDiff && storyCommitDiff.base_commit_id === commit.id" x-cloak class="pb-2 text-xs" style="color: var(--text-secondary);" x-text="storyCo` |
+| BI-2027 | 指令 | `x-cloak` | 5780 | 1 | `<div id="story-delivery" class="story-workspace-content story-delivery-content" x-show="storyWorkspaceView === 'delivery'" x-cloak>` |
+| BI-2028 | 指令 | `x-cloak` | 5791 | 1 | `<div x-show="storyWorkflow.error" x-cloak class="rounded border px-4 py-3 text-sm" style="background: var(--bg-secondary); border-color: var(--error, #b91c1c); ` |
+| BI-2029 | 指令 | `x-cloak` | 5813 | 1 | `<div x-show="storyWorkflow.deliveryPreview?.issues?.length" x-cloak class="mt-4 space-y-2" role="alert">` |
+| BI-2030 | 指令 | `x-cloak` | 5846 | 1 | `<div id="story-tools" class="story-workspace-content story-tools-content" x-show="storyWorkspaceView === 'tools'" x-cloak>` |
+| BI-2031 | 指令 | `x-cloak` | 5866 | 1 | `<div x-show="storyError" x-cloak class="rounded px-4 py-3 text-sm" style="background: var(--bg-secondary); color: var(--error, #b91c1c); border: 1px solid var(-` |
+| BI-2032 | 指令 | `x-cloak` | 5868 | 1 | `<section id="story-tool-rag" role="tabpanel" x-show="storyToolView === 'rag'" x-cloak class="rounded border" style="background: var(--bg-secondary); border-colo` |
+| BI-2033 | 指令 | `x-cloak` | 5925 | 1 | `<div x-show="storyContextBundle" x-cloak class="px-3 pb-3" aria-live="polite">` |
+| BI-2034 | 指令 | `x-cloak` | 5939 | 1 | `<section id="story-tool-jobs" role="tabpanel" x-show="storyToolView === 'jobs'" x-cloak class="space-y-5">` |
+| BI-2035 | 指令 | `x-cloak` | 5971 | 1 | `<section x-show="storySelectedJob" x-cloak class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);">` |
+| BI-2036 | 指令 | `x-cloak` | 5980 | 1 | `<section id="story-tool-backup" role="tabpanel" x-show="storyToolView === 'backup'" x-cloak class="grid gap-5 lg:grid-cols-2">` |
+| BI-2037 | 指令 | `x-cloak` | 5981 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-2038 | 指令 | `x-cloak` | 5982 | 1 | `<section class="rounded border" style="background: var(--bg-secondary); border-color: var(--border-primary);"><div class="px-4 py-3" style="border-bottom: 1px s` |
+| BI-2039 | 指令 | `x-cloak` | 5985 | 1 | `<section id="story-tool-data" role="tabpanel" x-show="storyToolView === 'data'" x-cloak class="space-y-5">` |
+| BI-2040 | 指令 | `x-cloak` | 5986 | 1 | `<div class="rounded border p-4" style="background: var(--bg-secondary); border-color: var(--border-primary);"><h3 class="font-semibold" style="color: var(--text` |
+| BI-2041 | 指令 | `x-cloak` | 6006 | 1 | `<p x-show="storyUnifiedGraphError" x-cloak class="mt-2 text-xs" style="color: var(--error);" role="alert" x-text="storyUnifiedGraphError"></p>` |
+| BI-2042 | 指令 | `x-cloak` | 6024 | 1 | `<div class="agent-toggle-wrap zen-hide" x-show="!agentOpen" x-cloak>` |
+| BI-2043 | 指令 | `x-cloak` | 6046 | 1 | `x-cloak` |
+| BI-2044 | 指令 | `x-cloak` | 6121 | 1 | `x-cloak` |
+| BI-2045 | 指令 | `x-cloak` | 6134 | 1 | `x-cloak` |
+| BI-2046 | 指令 | `x-cloak` | 6174 | 1 | `x-cloak` |
+| BI-2047 | 指令 | `x-cloak` | 6188 | 1 | `x-cloak` |
+| BI-2048 | 指令 | `x-cloak` | 6193 | 1 | `x-cloak` |
+| BI-2049 | 指令 | `x-cloak` | 6212 | 1 | `x-cloak` |
+| BI-2050 | 指令 | `x-cloak` | 6229 | 1 | `x-cloak` |
+| BI-2051 | 指令 | `x-cloak` | 6241 | 1 | `<div x-show="agentActivityExpanded(turn.id)" x-cloak class="agent-activity-list" :id="'agent-activity-' + turn.id">` |
+| BI-2052 | 指令 | `x-cloak` | 6291 | 1 | `x-cloak` |
+| BI-2053 | 指令 | `x-cloak` | 6311 | 1 | `x-cloak` |
+| BI-2054 | 指令 | `x-cloak` | 6349 | 1 | `<div x-show="turn.error_message" x-cloak data-agent-turn-error role="alert" class="agent-turn-error">` |
+| BI-2055 | 指令 | `x-cloak` | 6352 | 1 | `<div x-show="turn.error_code" x-cloak data-agent-turn-error-code class="agent-turn-error-code" x-text="storyLabel('agent_error_code') + ': ' + turn.error_code">` |
+| BI-2056 | 指令 | `x-cloak` | 6374 | 1 | `<div x-show="agentError" x-cloak data-agent-error role="alert" class="rounded px-3 py-2 text-xs" style="border: 1px solid var(--error, #b91c1c); color: var(--er` |
+| BI-2057 | 指令 | `x-cloak` | 6465 | 1 | `x-cloak` |
+| BI-2058 | 指令 | `x-cloak` | 6492 | 1 | `x-cloak` |
+| BI-2059 | 指令 | `x-cloak` | 6512 | 1 | `<button type="button" class="px-2 py-1 rounded text-xs" style="color: var(--accent-primary);" x-cloak x-show="storyProjectReady()" @click="openStoryWorkspace()"` |
+| BI-2060 | 指令 | `x-cloak` | 6528 | 1 | `<div x-show="storyError" x-cloak class="mx-3 mt-3 px-3 py-2 rounded text-sm" style="background: var(--bg-primary); color: var(--error); border: 1px solid var(--` |
+| BI-2061 | 指令 | `x-cloak` | 6560 | 1 | `<div x-show="storyProjectReady()" x-cloak>` |
+| BI-2062 | 指令 | `x-cloak` | 6561 | 1 | `<section id="story-current-chapter-context" class="story-context-section px-3 py-3" x-show="storyCurrentChapter()" x-cloak>` |
+| BI-2063 | 指令 | `x-cloak` | 6581 | 1 | `<details id="story-context-linked-entities" class="story-context-section" open x-show="storyCurrentChapter()" x-cloak>` |
+| BI-2064 | 指令 | `x-cloak` | 6602 | 1 | `<details id="story-context-linked-relationships" class="story-context-section" x-show="storyCurrentChapter()" x-cloak>` |
+| BI-2065 | 指令 | `x-cloak` | 6705 | 1 | `<div x-show="storyRelationshipEditingId" x-cloak class="flex items-center justify-between gap-2 text-xs" style="color: var(--text-secondary);">` |
+| BI-2066 | 指令 | `x-cloak` | 6957 | 1 | `x-cloak` |
+| BI-2067 | 指令 | `x-cloak` | 6979 | 1 | `x-cloak` |
+| BI-2068 | 指令 | `x-cloak` | 7004 | 1 | `x-cloak` |
+| BI-2069 | 指令 | `x-cloak` | 7026 | 1 | `x-cloak` |
+| BI-2070 | 指令 | `x-cloak` | 7159 | 1 | `x-cloak` |
+| BI-2071 | 指令 | `x-cloak` | 7487 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
+| BI-2072 | 指令 | `x-cloak` | 7541 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
+| BI-2073 | 指令 | `x-cloak` | 7592 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
+| BI-2074 | 指令 | `x-cloak` | 7634 | 1 | `<div x-show="storySidebarError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storySidebarError"></div>` |
+| BI-2075 | 指令 | `x-cloak` | 7664 | 1 | `<div x-show="storyError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyError"></div>` |
+| BI-2076 | 指令 | `x-cloak` | 7695 | 1 | `<div x-show="storyUnifiedGraphError" x-cloak class="text-xs leading-5" style="color: var(--error, #b91c1c);" role="alert" x-text="storyUnifiedGraphError"></div>` |
+| BI-2077 | 指令 | `x-cloak` | 8744 | 1 | `x-cloak` |
+| BI-2078 | 指令 | `x-cloak` | 8776 | 1 | `<div id="story-task-dock-content" x-show="storyTaskDockOpen" x-cloak class="story-task-dock-content story-task-dock-content-unified">` |
+| BI-2079 | 指令 | `x-cloak` | 8807 | 1 | `x-cloak` |
+| BI-2080 | 指令 | `x-cloak` | 8819 | 1 | `<div id="story-task-dock-summary-content" x-show="storyBottomDetailMode === 'tasks' && storyTaskDockMode === 'summary'" x-cloak class="story-task-dock-summary-c` |
+| BI-2081 | 指令 | `x-cloak` | 8890 | 1 | `<p x-show="graphError" x-cloak class="mt-1 px-1 text-xs" style="color: var(--error);" role="alert" x-text="graphError"></p>` |
+| BI-2082 | 指令 | `x-cloak` | 8903 | 1 | `<div id="graph-source-list" x-show="graphLoaded && graphData && graphData.nodes && graphData.nodes.length" x-cloak class="graph-source-list">` |
+| BI-2083 | 指令 | `x-cloak` | 8917 | 1 | `<aside id="graph-reference-inspector" x-show="graphFocusMode === 'references'" x-cloak class="graph-reference-inspector">` |
+| BI-2084 | 指令 | `x-cloak` | 8930 | 1 | `<div x-show="graphNodeReferencesError" x-cloak class="rounded p-3 text-xs" style="color: var(--error); border: 1px solid var(--error);" role="alert" x-text="gra` |
+| BI-2085 | 指令 | `x-cloak` | 9310 | 1 | `<svg x-show="!isFavorite(currentNote)" x-cloak class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">` |
+| BI-2086 | 指令 | `x-cloak` | 9356 | 1 | `<svg x-show="linkCopied" x-cloak class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">` |
+| BI-2087 | 指令 | `x-cloak` | 9400 | 1 | `x-cloak` |
+| BI-2088 | 指令 | `x-cloak` | 9556 | 1 | `x-cloak` |
+| BI-2089 | 指令 | `x-cloak` | 9587 | 1 | `x-cloak` |
+| BI-2090 | 指令 | `x-cloak` | 9608 | 1 | `x-cloak` |
+| BI-2091 | 指令 | `x-cloak` | 9648 | 1 | `<div x-show="storySemanticError" x-cloak class="rounded px-3 py-2 text-xs" style="color: var(--error); background: var(--bg-primary); border: 1px solid var(--er` |
+| BI-2092 | 指令 | `x-cloak` | 9758 | 1 | `<div id="editor-semantic-gutter" x-show="storyCurrentChapter()" x-cloak class="editor-semantic-gutter flex flex-wrap items-center gap-2 px-3 py-1.5 text-[11px]"` |
+| BI-2093 | 指令 | `x-cloak` | 10067 | 1 | `x-cloak` |
+| BI-2094 | 指令 | `x-cloak` | 10240 | 1 | `x-cloak` |
+| BI-2095 | 指令 | `x-cloak` | 10325 | 1 | `x-cloak>` |
+| BI-2096 | 指令 | `x-cloak` | 10412 | 1 | `x-cloak>` |
+| BI-2097 | 指令 | `x-cloak` | 10460 | 1 | `x-cloak>` |
+| BI-2098 | 指令 | `x-cloak` | 10509 | 1 | `x-cloak>` |
+| BI-2099 | 指令 | `x-cloak` | 10549 | 1 | `x-cloak>` |
+| BI-2100 | 指令 | `x-cloak` | 10615 | 1 | `x-cloak>` |
+| BI-2101 | 指令 | `x-cloak` | 10704 | 1 | `<svg x-show="shareLinkCopied" x-cloak class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">` |
+| BI-2102 | 指令 | `x-cloak` | 10822 | 1 | `x-cloak` |
+| BI-2103 | 指令 | `x-cloak` | 10842 | 1 | `x-cloak` |
+| BI-2104 | 指令 | `x-data` | 5347 | 1 | `<body x-data="noteApp" x-init="init()" style="background-color: var(--bg-primary);" :class="{'zen-mode-active': zenMode}">` |
+| BI-2105 | 指令 | `x-effect` | 10546 | 1 | `x-effect="if (showQuickSwitcher) { quickSwitcherResults = filterQuickSwitcher(quickSwitcherQuery); quickSwitcherIndex = 0; }"` |
+| BI-2106 | 指令 | `x-html` | 6205 | 1 | `x-html="agentMessageHtml(turn.assistant_text)"` |
+| BI-2107 | 指令 | `x-html` | 7367 | 1 | `<div x-html="renderFolderRecursive(folder, 0, true)"></div>` |
+| BI-2108 | 指令 | `x-html` | 7371 | 1 | `<div x-html="renderRootItems()"></div>` |
+| BI-2109 | 指令 | `x-html` | 7768 | 1 | `<div class="text-xs truncate" style="color: var(--text-tertiary);" x-html="(note.matches && note.matches.length > 0) ? note.matches[0].context : (note.folder \|\|` |
+| BI-2110 | 指令 | `x-html` | 9788 | 1 | `x-html="(syntaxHighlightEnabled \|\| storySemanticHighlightActive()) ? highlightMarkdown(noteContent, storySemanticAnalysis) : ''"` |
+| BI-2111 | 指令 | `x-html` | 9870 | 1 | `<span style="color: var(--text-primary);" x-html="field.valueHtml" @click="field.isUrl && $event.stopPropagation()"></span>` |
+| BI-2112 | 指令 | `x-html` | 9936 | 1 | `<span style="color: var(--text-primary);" x-html="field.valueHtml"></span>` |
+| BI-2113 | 指令 | `x-html` | 9947 | 1 | `x-html="renderedMarkdown"` |
+| BI-2114 | 指令 | `x-init` | 5347 | 1 | `<body x-data="noteApp" x-init="init()" style="background-color: var(--bg-primary);" :class="{'zen-mode-active': zenMode}">` |
+| BI-2115 | 指令 | `x-init` | 6164 | 1 | `<article class="agent-turn" data-agent-turn :data-turn-id="turn.id" :class="{ 'agent-turn-collapsed': agentTurnIsCollapsed(turn) }" x-init="turn.status === 'out` |
+| BI-2116 | 指令 | `x-ref` | 10010 | 1 | `x-ref="drawingCanvasWrap"` |
+| BI-2117 | 指令 | `x-ref` | 10015 | 1 | `x-ref="drawingCanvas"` |
+| BI-2118 | 指令 | `x-transition` | 7253 | 1 | `<div x-show="projectRootExpanded" x-transition class="border-t px-1.5 pb-1.5" style="border-color: var(--border-primary);">` |
