@@ -322,6 +322,13 @@ describe("document-session", () => {
 
   // ── 自动保存的防抖延时（旧版 /api/config） ──────────────────────────────────
 
+  it("配置只在启动时取一次（StrictMode 双挂载不得打出两条 GET /api/config）", async () => {
+    // 旧版 `loadConfig()` 在 boot 里只调一次（app.js:1015）。挂载副作用在 StrictMode 下
+    // 跑两遍，没有这道闸门就会多一条重复请求。
+    expect(await hydrateAutosaveDelay(async () => ({ autosaveDelayMs: 300 }))).toBeUndefined();
+    expect(getAutosaveDelayMs()).toBe(300);
+  });
+
   it("防抖延时默认 1000ms；可由 /api/config 覆盖；非法值一律忽略", async () => {
     expect(getAutosaveDelayMs()).toBe(DEFAULT_AUTOSAVE_DELAY_MS);
     expect(DEFAULT_AUTOSAVE_DELAY_MS).toBe(1000); // 旧版 CONFIG.AUTOSAVE_DELAY（app.js:5）

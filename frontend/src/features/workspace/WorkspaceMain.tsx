@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { t } from "@app/i18n";
 import { filenameFromPath } from "@app/domain/path-utils";
 import {
+  hydrateAutosaveDelay,
   notePathFromLocation,
   selectActive,
   useDocumentSessionStore,
@@ -83,6 +84,17 @@ export default function WorkspaceMain() {
   const deleteMedia = useDeleteMedia(activeId);
 
   const activeDocument = useDocumentSessionStore(selectActive);
+
+  /**
+   * 启动时取一次自动保存的防抖延时（旧版 `loadConfig()`，`app.js:1015` 在 boot 里调）。
+   *
+   * **必须在启动时取**，不能等第一次打字再懒取：懒取会把 `GET /api/config` 插进
+   * 「打字 → 自动保存」所在的录制窗口里，而旧版这一条发生在启动阶段、在窗口之外——
+   * 一条时序不对的请求就是一条 oracle 会报出来的假差异。
+   */
+  useEffect(() => {
+    void hydrateAutosaveDelay();
+  }, []);
 
   /**
    * 项目切换 = 关闭当前文档。

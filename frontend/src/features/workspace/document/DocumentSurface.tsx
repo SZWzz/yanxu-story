@@ -1,8 +1,10 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { StatusPill } from "@app/components/StatusPill";
 import { t } from "@app/i18n";
 import { ApiError } from "@app/services/api-client";
 import {
+  documentKey,
+  getAutosaveDelayMs,
   noteUrl,
   selectActive,
   selectActiveStatus,
@@ -158,6 +160,61 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
     );
   };
 
+  const autosaveTimer = useRef<number | null>(null);
+  const autosaveKeyRef = useRef(documentKey(projectId, path));
+
+  const cancelAutosave = () => {
+    if (autosaveTimer.current !== null) {
+      window.clearTimeout(autosaveTimer.current);
+      autosaveTimer.current = null;
+    }
+  };
+
+  /**
+   * 排程一次防抖自动保存（旧版 `autoSave()`，`app.js:11479-11517`：`clearTimeout` 掉上一次，
+   * 再 `setTimeout(saveNote, autosaveDelayMs)`；延时默认 1000ms，由 `/api/config` 覆盖）。
+   *
+   * 三条刻意照抄旧版的细节：
+   * - **触发时不再看脏**：排的就是一次 `saveNote`。因此「打字 → 立刻 Ctrl+S」会打出**两次**
+   *   POST（手动在先、约 1 秒后防抖一次），两侧一致（`app.js:1147` 的 Ctrl+S 也不清定时器）。
+   * - **定时器属于文档，不属于组件**：回调先核对「排程时那篇文档还是当前文档」，切走了就不写
+   *   （旧版 `saveNote` 保存的也是 `this.currentNote`）。
+   * - **卸载不清定时器**（只在文档切换时清，见下面的 effect）：旧版编辑器是 `x-show`、
+   *   不卸载，而这个切片是条件渲染——若卸载时清掉，作者刚打完字就点「新建项目」查看表单
+   *   再取消，最后 1 秒的改动就不会自动落盘了。
+   */
+  const scheduleAutosave = () => {
+    cancelAutosave();
+    const scheduledKey = documentKey(projectId, path);
+    autosaveTimer.current = window.setTimeout(() => {
+      autosaveTimer.current = null;
+      const session = useDocumentSessionStore.getState();
+      if (session.activeKey !== scheduledKey) return;
+      runSave();
+    }, getAutosaveDelayMs());
+  };
+
+  /**
+   * 切换文档时清掉挂起的自动保存（旧版切文档会走 `loadNote`，那条路径上原先排的
+   * `saveTimeout` 仍在——本切片按评审要求显式清掉，避免它落到另一篇文档上）。
+   */
+  useEffect(() => {
+    const renderedKey = documentKey(projectId, path);
+    if (autosaveKeyRef.current === renderedKey) return; // 首次渲染：ref 就是当前 key，不清
+    autosaveKeyRef.current = renderedKey;
+    cancelAutosave();
+    // `cancelAutosave` 只是 ref 的读写，不参与依赖判定。
+  }, [projectId, path]);
+
+  const onChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const value = event.target.value;
+    useDocumentSessionStore.getState().edit(value);
+    // 旧版 `index.html:9795` 的 `@input="autoSave(); …"`。**只在真的变脏时**排程：
+    // 内容与已保存版本一致就没有要写的东西（旧版不做这个判断，多打一次恒等的 POST；
+    // 这是有意收紧的一处，见报告）。
+    if (useDocumentSessionStore.getState().getActive()?.dirty === true) scheduleAutosave();
+  };
+
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // 旧版 `app.js:1147`：(ctrlKey || metaKey) && key.toLowerCase() === 's'，
     // **不要求** !shiftKey——Ctrl/Cmd+Shift+S 在旧版同样保存。
@@ -166,6 +223,9 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
     // 阻止冒泡：Task 9 的全局快捷键里也有一条 Ctrl/Cmd+S（`use-global-shortcuts`），
     // 不拦住会让「焦点在正文里按一次 Ctrl+S」变成两次 POST。
     event.stopPropagation();
+    // **刻意不清**已排队的自动保存定时器（旧版 `app.js:1141-1153` 同样不清）：
+    // 「打字 → 立刻 Ctrl+S」在两侧都是两次 POST——手动一次、约 1 秒后防抖一次。
+    // 想「顺手改进」成取消，就会让两侧的请求序列对不上（Task 10 的编辑保存用例要比对这条）。
     runSave();
   };
 
@@ -212,7 +272,7 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
       {document ? (
         <textarea
           value={draft}
-          onChange={(event) => useDocumentSessionStore.getState().edit(event.target.value)}
+          onChange={onChange}
           onKeyDown={onKeyDown}
           // 旧版正文的 placeholder 与可访问名（`index.html:9813-9814`）——
           // 不是 `notes.input_placeholder`，那是命名框（「文档名称」）的 key。

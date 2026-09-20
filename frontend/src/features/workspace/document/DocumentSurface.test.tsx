@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DocumentSurface from "./DocumentSurface";
 import surfaceSource from "./DocumentSurface?raw";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
@@ -52,6 +52,11 @@ describe("DocumentSurface", () => {
     resetAutosaveDelayForTests();
     window.history.replaceState(null, "", "/app.html");
     installSentinelDictionary(KEYS);
+  });
+
+  afterEach(() => {
+    // 自动保存用假定时器测（见下），用例结束必须还原，否则后续用例的 waitFor 不再前进。
+    vi.useRealTimers();
   });
 
   it("编辑写进会话 store（不进 query cache），并显示脏状态", () => {
@@ -260,6 +265,150 @@ describe("DocumentSurface", () => {
     first.unmount();
     renderSurface({ projectId: "p1", path: "第一卷/开篇.md" });
     expect(window.history.length).toBe(historyLength);
+  });
+
+
+  // ── I2：1 秒防抖自动保存（旧版 autoSave，app.js:11479-11517） ────────────────
+
+  /** 打字：`fireEvent.change` 就是旧版 `index.html:9795` 的 @input 那条路径。 */
+  const typeInto = (value: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value } });
+
+  it("打字后约 1 秒自动保存一次；保存成功后不再重复排程", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文（改）");
+    // 未到延时：一次都不许发（防抖的意义就在这里）。
+    expect(save).not.toHaveBeenCalled();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("正文（改）");
+    expect(store().getActive()?.status).toBe("saved");
+    // 保存成功后不得再排一次：再等两倍延时，仍然只有那一次 POST。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("打字期间连续输入只发一次（每次 input 重新排程）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("一");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    typeInto("一二"); // 还没到 1 秒又打了一个字
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(save).not.toHaveBeenCalled(); // 累计 1.2 秒，但每次都被重新排程
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("一二");
+  });
+
+  it("Ctrl/Cmd+S **不取消**已排队的防抖定时器：手动一次 + 约 1 秒后防抖一次 = 两次 POST", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文（改）");
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 手动在先：此刻只有一次。
+    expect(save).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    // 防抖那一次**照样发**（旧版 app.js:1141-1153 的 Ctrl+S 也不清 saveTimeout）。
+    // 「顺手取消防抖」会让这条断言变成 1 —— Task 10 的编辑保存用例要按两次比对。
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls.map((call) => call[0])).toEqual(["正文（改）", "正文（改）"]);
+  });
+
+  it("防抖延时取自 /api/config（不是写死的 1000ms）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    const { hydrateAutosaveDelay } = await import("@app/state/document-session");
+    await hydrateAutosaveDelay(async () => ({ autosaveDelayMs: 200 }));
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改" } });
+    // 1000ms 还没到就该已经写过了（旧版把这条延时的来源放在服务端配置里）。
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it("切换文档会清掉挂起的定时器（那一篇不再发 POST）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    store().open("p1", "第二幕.md", "第二幕正文");
+    const view = renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("开篇改过");
+    // 切到另一篇文档（换的是 path → 触发切换清理）
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <DocumentSurface projectId="p1" path="第二幕.md" save={save} />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("未变脏不排程（把内容改回与已保存版本一致）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文"); // 与已保存版本一致 ⇒ 不脏
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(store().getActive()?.dirty).toBe(false);
+  });
+
+  it("卸载时不清定时器（组件没了，作者刚打的字仍要落盘）；文档切走则一次都不写", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    const view = renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文（改）");
+    view.unmount(); // 旧版编辑器是 x-show 不卸载；本切片条件渲染会卸载
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+
+    // 反向：定时器只对排程时那篇文档负责——切走之后它一次都不许写。
+    save.mockClear();
+    const second = renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("再改一次");
+    store().requestOpen("p1", "第二幕.md");
+    store().open("p1", "第二幕.md", "第二幕正文");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(save).not.toHaveBeenCalled();
+    // 当前文档仍是第二幕，它的草稿没有被别人写掉。
+    expect(store().getActive()?.path).toBe("第二幕.md");
+    expect(store().getActive()?.dirty).toBe(false);
+    second.unmount();
   });
 
   it("正文不进 query cache：组件源码里没有 react-query 的 import（结构性断言）", () => {
