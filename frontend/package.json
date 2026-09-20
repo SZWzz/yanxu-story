@@ -11,6 +11,7 @@
     "test:scripts": "node --test scripts/*.test.mjs",
     "test:browser": "npm run build && playwright test",
     "test:browser:app": "playwright test --config playwright.config.mjs",
+    "verify:legacy-baseline": "node scripts/verify-legacy-baseline.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "dev:app": "vite --config vite.app.config.mjs",
