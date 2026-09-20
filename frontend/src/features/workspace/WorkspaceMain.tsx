@@ -1,5 +1,12 @@
+import { useEffect, useRef } from "react";
 import { t } from "@app/i18n";
+import {
+  notePathFromLocation,
+  selectActive,
+  useDocumentSessionStore,
+} from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
+import DocumentSurface from "./document/DocumentSurface";
 import ProjectGate from "./ProjectGate";
 import ProjectCreator, { type ProjectDraft } from "./ProjectCreator";
 import ProjectPanel from "./ProjectPanel";
@@ -51,6 +58,68 @@ export default function WorkspaceMain() {
   const openProjectCreator = useUiStore((state) => state.openProjectCreator);
   const closeProjectCreator = useUiStore((state) => state.closeProjectCreator);
 
+  const activeDocument = useDocumentSessionStore(selectActive);
+
+  /**
+   * 项目切换 = 关闭当前文档。
+   *
+   * 旧版 `openStoryProject` 的第一步之一是 `clearProjectDocumentState()`（`app.js:2691`），
+   * 它把 `currentNote` 清空、URL 回到首页（`clearCurrentDocumentForStoryProject({updateUrl: true})`）。
+   * 少了这一条：切到 B 项目后编辑面仍拿着 A 项目的路径，`DocumentSurface` 会去 B 项目里
+   * 读同一篇笔记——一条旧版不存在的请求，而且读到的内容与作者以为的那篇无关。
+   *
+   * 写在**第一个** effect 的位置上是有意的：同一次提交里后面的「按 URL 打开」effect
+   * 会重新读 `location.pathname`，那时它已经被换回 `/`，于是不会用新项目去打开旧路径。
+   */
+  const previousProjectRef = useRef("");
+  useEffect(() => {
+    if (previousProjectRef.current && previousProjectRef.current !== activeId) {
+      useDocumentSessionStore.getState().close();
+      if (window.location.pathname !== "/") {
+        window.history.replaceState({ homepageFolder: "" }, "", "/");
+      }
+    }
+    previousProjectRef.current = activeId;
+  }, [activeId]);
+
+  /**
+   * 深链接 / 刷新恢复：URL 里是哪篇笔记就打开哪篇。
+   *
+   * 对应旧版 `loadItemFromURL()`（`app.js:10737`）→ `loadNote(path, false)`——**不写历史**，
+   * 因此刷新与直接进入深链接都不会多出一条后退记录（写历史只在编辑面真正打开一篇文档时发生）。
+   * 项目未就绪时不猜（旧版这时直接 `replaceState` 回首页）。
+   */
+  useEffect(() => {
+    if (!ready || !activeId) return;
+    const path = notePathFromLocation(window.location.pathname);
+    if (!path) return;
+    useDocumentSessionStore.getState().requestOpen(activeId, path);
+  }, [ready, activeId]);
+
+  /**
+   * 浏览器前进/后退（设计 §10 Stage 2 的「前进后退与刷新恢复」在本切片的部分实现：
+   * 只恢复笔记与首页目录，媒体查看器与面板状态属后续计划，已登记在覆盖台账里）。
+   *
+   * 位置读数**只**取自 `location.pathname`：旧版 `popstate` 读的是 `event.state.notePath`，
+   * 但那份 state 是旧版自己写进去的；新版写 `{ notePath }` 只是为了与旧版的历史条目形态
+   * 保持一致，读取口径以 URL 为准则不依赖它（state 在跨版本的历史条目里并不可靠）。
+   */
+  useEffect(() => {
+    if (!activeId) return;
+    const onPopState = () => {
+      const path = notePathFromLocation(window.location.pathname);
+      const session = useDocumentSessionStore.getState();
+      // 回到首页：旧版 popstate 的 else 分支（`currentNote = ''`）——关闭当前文档。
+      if (!path) {
+        session.close();
+        return;
+      }
+      session.requestOpen(activeId, path);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [activeId]);
+
   const projects = data?.projects ?? [];
   const unclaimed = data?.unclaimed_projects ?? [];
 
@@ -74,12 +143,23 @@ export default function WorkspaceMain() {
         />
       ) : ready ? (
         <div className="space-y-4">
-          <div className="rounded-card border border-line bg-surface p-6" role="status">
-            {/* 首页网格占位：Task 8 会用真实网格替换，届时这一行连同它的中文占位一起删掉。
-                这里刻意用字面量而不是词表 key——词表里没有「共 N 篇笔记」这类计数文案，
-                而为了一个会被替换掉的占位去扩词表，是把临时物的成本永久化。 */}
-            <p className="text-sm text-ink-2">{`共 ${notes.data?.notes.length ?? 0} 篇笔记`}</p>
-          </div>
+          {/* 有打开文档 → 文档编辑面；否则首页网格占位（Task 8 会用真实网格替换）。
+              `ProjectPanel` **两种情况下都渲染**：它是项目切换的唯一入口，把它挪进占位分支
+              会让「打开文档后切不了项目」——而项目切换在旧版永远可达。 */}
+          {activeDocument ? (
+            // 占位编辑面需要一个有界高度（textarea 靠 flex-1 撑开）；下一行的高度随
+            // 真实编辑器（CM6，计划 6）一起再定。
+            <div className="flex min-h-[480px] flex-col">
+              <DocumentSurface projectId={activeId} path={activeDocument.path} />
+            </div>
+          ) : (
+            <div className="rounded-card border border-line bg-surface p-6" role="status">
+              {/* 首页网格占位：Task 8 会用真实网格替换，届时这一行连同它的中文占位一起删掉。
+                  这里刻意用字面量而不是词表 key——词表里没有「共 N 篇笔记」这类计数文案，
+                  而为了一个会被替换掉的占位去扩词表，是把临时物的成本永久化。 */}
+              <p className="text-sm text-ink-2">{`共 ${notes.data?.notes.length ?? 0} 篇笔记`}</p>
+            </div>
+          )}
           <ProjectPanel />
         </div>
       ) : (
