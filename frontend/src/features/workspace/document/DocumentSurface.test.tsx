@@ -26,8 +26,10 @@ const KEYS = [
   "common.save", "common.saving", "common.saved", "common.error", "settings.unsaved_changes",
 ];
 
-/** 渲染壳：QueryClientProvider 是**故意保留**的——本组件不 import react-query（正文不进
- *  query cache），有 provider 也要能跑；少了它反而看不出一条「悄悄用了 useQuery」的改动。 */
+/**
+ * 渲染壳：QueryClientProvider 是**故意保留**的——本组件不 import react-query（正文不进
+ * query cache），有 provider 也要能跑；少了它反而看不出一条「悄悄用了 useQuery」的改动。
+ */
 function renderSurface(props: {
   projectId: string;
   path: string;
@@ -41,6 +43,21 @@ function renderSurface(props: {
 }
 
 const store = () => useDocumentSessionStore.getState();
+
+/**
+ * 走**生产路径**把一篇文档打开（`requestOpen` + 注入读取），替代已删除的 store 级 `open()`。
+ *
+ * 不用 `waitFor`：自动保存那几条用例整段跑在假定时器里，`waitFor` 会挂住。
+ */
+async function seedDocument(projectId: string, path: string, content: string): Promise<void> {
+  setDocumentReaderForTests(async () => ({ content }));
+  store().requestOpen(projectId, path);
+  for (let i = 0; i < 20 && store().getActive()?.draft !== content; i += 1) {
+    await Promise.resolve();
+  }
+  expect(store().getActive()?.draft).toBe(content);
+  resetDocumentReaderForTests();
+}
 
 describe("DocumentSurface", () => {
   beforeEach(() => {
@@ -59,8 +76,8 @@ describe("DocumentSurface", () => {
     vi.useRealTimers();
   });
 
-  it("编辑写进会话 store（不进 query cache），并显示脏状态", () => {
-    store().open("p1", "开篇.md", "正文");
+  it("编辑写进会话 store（不进 query cache），并显示脏状态", async () => {
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md" });
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "正文（改）" } });
     expect(store().getActive()?.draft).toBe("正文（改）");
@@ -69,18 +86,18 @@ describe("DocumentSurface", () => {
 
   it("Cmd/Ctrl+S 触发保存，且只保存一次（旧版 saveNote 的快捷键是 Ctrl/Cmd+S）", async () => {
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     store().edit("正文（改）");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍（避免读到半截输入法合成）
+    // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍
     expect(save).toHaveBeenCalledWith("正文（改）");
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
   });
 
-  it("保存按钮在未编辑时禁用（脏才可保存）", () => {
-    store().open("p1", "开篇.md", "正文");
+  it("保存按钮在未编辑时禁用（脏才可保存）", async () => {
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md" });
     expect((screen.getByRole("button", { name: sentinel("common.save") }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -111,10 +128,10 @@ describe("DocumentSurface", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
-  it("渲染一对没有会话条目的 (projectId, path) 不发任何请求（项目切换的那个窗口）", () => {
+  it("渲染一对没有会话条目的 (projectId, path) 不发任何请求（项目切换的那个窗口）", async () => {
     const read = vi.fn().mockResolvedValue({ content: "不该被读到" });
     setDocumentReaderForTests(read);
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     // 项目切换的那一次提交里，子组件的 effect 会先于父组件的 close() 跑：若读取挂在
     // 挂载上，这里就会拿 `开篇.md` 去**新项目**里读一次（旧版不存在的请求）。
     renderSurface({ projectId: "p2", path: "开篇.md" });
@@ -149,12 +166,14 @@ describe("DocumentSurface", () => {
     // 正文还没回来时不可编辑：不给作者一个「看起来是空文档」的表面。
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.getByRole("status").textContent).toBe(sentinel("common.loading"));
-    store().open("p1", "开篇.md", "先到的正文");
+    release({ content: "服务端的正文" });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端的正文"));
     store().edit("作者写的内容");
-    release({ content: "服务端的旧版本" });
-    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    // 再点开一次（或切走再切回）：**已有正文就不重读**，作者写的东西不会被动。
+    store().requestOpen("p1", "开篇.md");
     expect(store().getActive()?.draft).toBe("作者写的内容");
     expect(store().getActive()?.dirty).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it("打开失败：进入 error 并渲染可读文本的 role=alert（不允许无说明的失败）", async () => {
@@ -171,9 +190,26 @@ describe("DocumentSurface", () => {
     expect(screen.queryByRole("textbox")).toBeNull();
   });
 
+  it("打开失败后**再点开同一篇**会重试，成功后错误消失、正文出现", async () => {
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("断网"))
+      .mockResolvedValueOnce({ content: "重试成功的正文" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    renderSurface({ projectId: "p1", path: "开篇.md" });
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    // 用户在树里再点一次（旧版每次 loadNote 都重新 fetch）⇒ 必须真的再发一次。
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.draft).toBe("重试成功的正文"));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("重试成功的正文");
+  });
+
   it("保存失败（服务端拒绝）：保留草稿、pill 转红并显示可读原因", async () => {
     const save = vi.fn().mockRejectedValue(new ApiError(500, "保存失败：磁盘只读", null, null));
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     store().edit("改过的正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
@@ -188,7 +224,7 @@ describe("DocumentSurface", () => {
     // 断网/超时时服务端可能已经落盘，因此不能宣称「失败」——这一档就是 unknown 的来处。
     // 若把它并进 error，重试语义会被写错（作者会以为内容一定没保存）。
     const save = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     store().edit("改过的正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
@@ -199,7 +235,7 @@ describe("DocumentSurface", () => {
   });
 
   it("pill 文案随状态切换（就绪 → 未保存 → 失败），unknown 与 error 有意共用同一个 key", async () => {
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     const { container } = renderSurface({ projectId: "p1", path: "开篇.md" });
     // 用锚点读 pill：它的文案常常与按钮同 key（「保存中」/「已保存」两处同字），
     // 按文本查会同时命中按钮。
@@ -223,7 +259,7 @@ describe("DocumentSurface", () => {
     const save = vi.fn().mockReturnValue(new Promise<{ revisionId?: string | null }>((resolve) => {
       release = resolve;
     }));
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     expect(screen.getByRole("button", { name: sentinel("common.save") })).toBeTruthy();
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "改" } });
@@ -236,7 +272,7 @@ describe("DocumentSurface", () => {
 
   it("Ctrl+Shift+S 也保存（旧版不要求 !shiftKey），Ctrl+K 不保存（新 slice 里它不是保存键）", async () => {
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     store().edit("改过的正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     const textbox = screen.getByRole("textbox");
@@ -267,8 +303,7 @@ describe("DocumentSurface", () => {
     expect(window.history.length).toBe(historyLength);
   });
 
-
-  // ── I2：1 秒防抖自动保存（旧版 autoSave，app.js:11479-11517） ────────────────
+  // ── I2（二审 B）：store 里**一个**定时器，排程与触发都不查脏 ──────────────────
 
   /** 打字：`fireEvent.change` 就是旧版 `index.html:9795` 的 @input 那条路径。 */
   const typeInto = (value: string) => fireEvent.change(screen.getByRole("textbox"), { target: { value } });
@@ -276,7 +311,7 @@ describe("DocumentSurface", () => {
   it("打字后约 1 秒自动保存一次；保存成功后不再重复排程", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     typeInto("正文（改）");
     // 未到延时：一次都不许发（防抖的意义就在这里）。
@@ -294,10 +329,10 @@ describe("DocumentSurface", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
-  it("打字期间连续输入只发一次（每次 input 重新排程）", async () => {
+  it("打字期间连续输入只发一次（每次 input 重新武装同一个定时器）", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     typeInto("一");
     await act(async () => {
@@ -307,7 +342,7 @@ describe("DocumentSurface", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
-    expect(save).not.toHaveBeenCalled(); // 累计 1.2 秒，但每次都被重新排程
+    expect(save).not.toHaveBeenCalled(); // 累计 1.2 秒，但每次都被重新武装
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
@@ -318,7 +353,7 @@ describe("DocumentSurface", () => {
   it("Ctrl/Cmd+S **不取消**已排队的防抖定时器：手动一次 + 约 1 秒后防抖一次 = 两次 POST", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     typeInto("正文（改）");
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
@@ -336,14 +371,73 @@ describe("DocumentSurface", () => {
     expect(save.mock.calls.map((call) => call[0])).toEqual(["正文（改）", "正文（改）"]);
   });
 
+  it("卸载后重挂：同一份内容只发**一次** POST（组件级定时器会留下两个，发两次）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    await seedDocument("p1", "开篇.md", "正文");
+    const first = renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文（改）");
+    // 编辑面被卸载（例如点「新建项目」把就绪分支换成表单），随后又重挂（取消）。
+    // 定时器在 store 里**只有一个**，因此旧实例的武装不会被新实例重复一份。
+    first.unmount();
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("正文（改）");
+  });
+
+  it("打字 → 切换笔记 → 1 秒内：为**当时活动**的那篇发一次（旧版陈旧定时器的同序行为）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    // 先建第二幕、再建开篇：**后建的那篇是当前文档**（否则编辑面渲染的是另一个条目的草稿，
+    // 而它的 props 指向开篇——那种错配生产里不会出现，WorkspaceMain 传的就是条目的 path）。
+    await seedDocument("p1", "第二幕.md", "第二幕正文");
+    await seedDocument("p1", "开篇.md", "开篇正文");
+    // 打开开篇（当前文档），打字 → 武装定时器，然后切到第二幕。
+    const view = renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("开篇改过");
+    store().requestOpen("p1", "第二幕.md");
+    view.rerender(
+      <QueryClientProvider client={new QueryClient()}>
+        <DocumentSurface projectId="p1" path="第二幕.md" save={save} />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    // 旧版那条陈旧的 `saveTimeout` 触发时保存的是 `this.currentNote`——**当时**活动的那篇。
+    // 因此这一次保存落在第二幕上（载荷是第二幕的草稿），而不是被取消、也不是写回开篇。
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("第二幕正文");
+  });
+
+  it("排程不查脏：把内容改回与已保存版本一致**也照样**武装一次（旧版 autoSave 不查脏）", async () => {
+    vi.useFakeTimers();
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    await seedDocument("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    typeInto("正文"); // 与已保存版本一致 ⇒ 不脏
+    typeInto("正文（改）");
+    typeInto("正文"); // 又改回来 ⇒ 依然不脏
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    // 旧版 `@input` → `autoSave()` 是无条件武装的，因此这里会发一次（内容与已保存版本相同）。
+    // 上一版实现加了「脏才排程」的收紧，二审已裁定照抄旧版。
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledWith("正文");
+  });
+
   it("防抖延时取自 /api/config（不是写死的 1000ms）", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
     const { hydrateAutosaveDelay } = await import("@app/state/document-session");
     await hydrateAutosaveDelay(async () => ({ autosaveDelayMs: 200 }));
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改" } });
+    typeInto("改");
     // 1000ms 还没到就该已经写过了（旧版把这条延时的来源放在服务端配置里）。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(250);
@@ -351,68 +445,23 @@ describe("DocumentSurface", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
-  it("切换文档会清掉挂起的定时器（那一篇不再发 POST）", async () => {
+  it("自动保存走的是**登记的保存实现**（与手动保存同一条路）", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
-    store().open("p1", "第二幕.md", "第二幕正文");
-    const view = renderSurface({ projectId: "p1", path: "开篇.md", save });
-    typeInto("开篇改过");
-    // 切到另一篇文档（换的是 path → 触发切换清理）
-    view.rerender(
-      <QueryClientProvider client={new QueryClient()}>
-        <DocumentSurface projectId="p1" path="第二幕.md" save={save} />
-      </QueryClientProvider>,
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
-    });
-    expect(save).not.toHaveBeenCalled();
-  });
-
-  it("未变脏不排程（把内容改回与已保存版本一致）", async () => {
-    vi.useFakeTimers();
-    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
+    await seedDocument("p1", "开篇.md", "正文");
     renderSurface({ projectId: "p1", path: "开篇.md", save });
-    typeInto("正文"); // 与已保存版本一致 ⇒ 不脏
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
-    });
-    expect(save).not.toHaveBeenCalled();
-    expect(store().getActive()?.dirty).toBe(false);
-  });
-
-  it("卸载时不清定时器（组件没了，作者刚打的字仍要落盘）；文档切走则一次都不写", async () => {
-    vi.useFakeTimers();
-    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    store().open("p1", "开篇.md", "正文");
-    const view = renderSurface({ projectId: "p1", path: "开篇.md", save });
     typeInto("正文（改）");
-    view.unmount(); // 旧版编辑器是 x-show 不卸载；本切片条件渲染会卸载
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(1200);
     });
+    // 若自动保存绕开 prop 直接调 service，这里会因为 save 没被调用而红。
     expect(save).toHaveBeenCalledTimes(1);
-
-    // 反向：定时器只对排程时那篇文档负责——切走之后它一次都不许写。
-    save.mockClear();
-    const second = renderSurface({ projectId: "p1", path: "开篇.md", save });
-    typeInto("再改一次");
-    store().requestOpen("p1", "第二幕.md");
-    store().open("p1", "第二幕.md", "第二幕正文");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(save).not.toHaveBeenCalled();
-    // 当前文档仍是第二幕，它的草稿没有被别人写掉。
-    expect(store().getActive()?.path).toBe("第二幕.md");
-    expect(store().getActive()?.dirty).toBe(false);
-    second.unmount();
+    expect(store().getActive()?.status).toBe("saved");
   });
 
   it("正文不进 query cache：组件源码里没有 react-query 的 import（结构性断言）", () => {
     // 匹配 import 语句而不是包名字面量（注释里会出现包名）。
     expect(surfaceSource).not.toMatch(/from\s+["']@tanstack\/react-query["']/);
+    expect(surfaceSource).not.toMatch(/import\s*\(\s*["']@tanstack\/react-query["']/);
   });
 });
