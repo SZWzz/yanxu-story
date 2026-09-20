@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { inferredNewItemTargetFolder } from "@app/domain/path-utils";
 import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
@@ -28,8 +28,19 @@ import { useUiStore } from "@app/state/ui-store";
  * 挂载点在 `AppShell`：外壳在整个应用生命周期内只渲染一次，因此「一处监听」是结构性的
  * ——不是靠每个组件自觉。**监听必须用 `useEffect` 的 cleanup 摘掉**：StrictMode 下
  * 挂载/卸载/重挂会产生两个监听，一次按键就是两次保存。
+ *
+ * `projectReady` 由调用方注入（`AppShell` 传 `useProjectReady()`），**不在这里自己调那个
+ * hook**：本 hook 因此不依赖 React Query，测试用 `renderHook` + 派发 `KeyboardEvent` 就能跑
+ * （任务书 Step 4 的要求）。它是必填参数而非可选——漏传时 tsc 直接红，不会静默退回默认行为。
  */
-export function useGlobalShortcuts(): void {
+export function useGlobalShortcuts({ projectReady }: { projectReady: boolean }): void {
+  // 监听只注册一次（空依赖），因此回调里的就绪态必须走 ref：用闭包会永远看到首次渲染的值。
+  // 赋值放在 `useEffect` 里而不是渲染期（渲染期写 ref 在并发渲染下会被丢弃的那次渲染覆盖）。
+  const readyRef = useRef(projectReady);
+  useEffect(() => {
+    readyRef.current = projectReady;
+  });
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const modifier = event.ctrlKey || event.metaKey;
@@ -56,8 +67,11 @@ export function useGlobalShortcuts(): void {
       // ── Ctrl/Cmd + Alt + P：Quick Switcher ──────────────────────────────
       if (key === "p") {
         event.preventDefault();
-        // 只翻开关：查询词与选中项是浮层的**本地** state，关掉即卸载，重开自然归零
-        // （旧版 `openQuickSwitcher` 手工重置 `quickSwitcherQuery/index` 的等价物）。
+        // 「打开」这个动作每次都要**重置**：旧版 `openQuickSwitcher`（app.js:14433-14444）
+        // 无条件清空 `quickSwitcherQuery`、把 `quickSwitcherIndex` 归 0。而浮层是条件渲染的，
+        // `true → true` 不会重挂，所以 store 在每次打开时自增一个版本号
+        // （`quickSwitcherSession`），外壳拿它当 `key` 用 → 重挂即归零。
+        // 「关掉即卸载、重开自然归零」只对「先关再开」成立，不够。
         useUiStore.getState().setQuickSwitcherOpen(true);
         return;
       }
@@ -66,6 +80,17 @@ export function useGlobalShortcuts(): void {
       if (key === "n" || key === "f") {
         event.preventDefault();
         const ui = useUiStore.getState();
+        // 未就绪：旧版这两条都先过 `requireProjectForDocumentAction`（`app.js:2839-2843`，
+        // 由 `openCreateNameModal` 的第一句调用）——**打开项目创建器**、返回 false，
+        // 因此**不打开命名模态**。少了这道守卫，命名模态的可提交性会让新版在「无项目」时
+        // 发出旧版不存在的 `POST /api/notes/...`（oracle 的「无项目 → Ctrl+Alt+N → 输入 →
+        // 回车」用例：旧版零 POST，新版却有）。
+        // 旧版同时还弹一个 warning toast（`story.project_required`）——那属于计划 4，
+        // 这里登记为延迟项：本切片只做「打开创建器」这一半。
+        if (!readyRef.current) {
+          ui.openProjectCreator();
+          return;
+        }
         const currentNote = useDocumentSessionStore.getState().getActive()?.path ?? "";
         // 旧版 `openCreateNameModal` 的头两句（`app.js:11121-11122`）：先关下拉、再关移动端
         // 抽屉——否则同名模态会开在一个还开着的抽屉下面（那个抽屉还盖着主内容区）。

@@ -137,16 +137,14 @@ describe("Quick Switcher 的挂载（AppShell）", () => {
     await waitFor(() => expect(useDocumentSessionStore.getState().getActive()?.path).toBe("第一卷/开篇.md"));
     expect(switcher(), "选中之后浮层必须关闭").toBeNull();
     expect(useUiStore.getState().quickSwitcherOpen).toBe(false);
-    // **只用了那一条共用的查询**：外壳 + 面板 + 首页 + 浮层各自调用 `useNotesQuery`，
-    // 但缓存里始终只有两条 query。浮层自己再开一个 `useQuery`（哪怕 key 只差一点）
-    // 就会是三条——那等于打开浮层时多打一条 `GET /api/notes`，旧版没有这条请求。
-    expect(
-      client
-        .getQueryCache()
-        .getAll()
-        .map((query) => JSON.stringify(query.queryKey))
-        .sort(),
-    ).toEqual([JSON.stringify(["notes", "p1"]), JSON.stringify(["projects"])]);
+    // **不含 `notes` 的第二个查询**：外壳 + 面板 + 首页 + 浮层各自调用 `useNotesQuery`，
+    // 全部落在 `['notes', 'p1']` 这一条上。浮层自己再开一个 `useQuery`（哪怕 key 只差一点、
+    // 哪怕暂时 `enabled: false`）都会在这里露出来——那等于打开浮层时多打一条
+    // `GET /api/notes`，旧版没有这条请求。
+    // 刻意**不**断言「缓存里恰好只有这两条 key」（评审 Minor）：将来任何新增查询——即便
+    // 与笔记无关、即便禁用——都会把那条断言变红，而它与本用例要守的性质无关。
+    const keys = client.getQueryCache().getAll().map((query) => JSON.stringify(query.queryKey));
+    expect(keys.filter((key) => key.includes("notes"))).toEqual([JSON.stringify(["notes", "p1"])]);
   });
 
   it("Escape 关闭浮层（键盘处理挂在 document 上，焦点不必在输入框里）", () => {
@@ -157,6 +155,60 @@ describe("Quick Switcher 的挂载（AppShell）", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(switcher()).toBeNull();
     expect(useUiStore.getState().quickSwitcherOpen).toBe(false);
+  });
+
+  /**
+   * 评审 I3：快捷键在浮层**已经开着**时再按一次，旧版 `openQuickSwitcher`
+   * （`app.js:14433-14444`）**每次调用都无条件**清空 `quickSwitcherQuery`、把
+   * `quickSwitcherIndex` 归 0；新版浮层是条件渲染的，`true → true` 不会重挂，
+   * 查询词与选中项就留了下来。这里按「开着 → 输入 → 移动选中 → 再按一次」实测。
+   */
+  it("浮层已开着时再按一次 Ctrl/Cmd+Alt+P：查询词清空、选中项归 0、焦点回到输入框（旧版每次打开都重置）", () => {
+    mountedShell();
+    fireEvent.keyDown(document.body, { key: "p", ctrlKey: true, altKey: true });
+    const input = document.querySelector("#quickSwitcherInput") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "第二幕" } });
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(document.querySelectorAll("[data-quick-switcher-item]")).toHaveLength(1);
+
+    fireEvent.keyDown(document.body, { key: "p", ctrlKey: true, altKey: true });
+
+    const after = document.querySelector("#quickSwitcherInput") as HTMLInputElement;
+    expect(after.value, "查询词必须被清空").toBe("");
+    expect(document.querySelectorAll("[data-quick-switcher-item]")).toHaveLength(2);
+    expect(
+      document.querySelector(".quick-switcher-selected")?.getAttribute("title"),
+      "选中项必须回到第 0 条",
+    ).toBe("第一卷/开篇.md");
+    expect(document.activeElement, "旧版每次打开都重新 focus 输入框").toBe(after);
+  });
+
+  /**
+   * 评审 I4：未就绪项目时按 `Ctrl/Cmd+Alt+N/F`，旧版走
+   * `requireProjectForDocumentAction`（`app.js:2839-2843`）——**打开项目创建器**、
+   * 返回 false，命名模态根本不出现，因此这条路径上**一条请求都不会发**。
+   * 少了这道守卫，命名模态是可提交的，Oracle 的「无项目 → Ctrl+Alt+N → 输入 → 回车」
+   * 用例里旧版零 POST、新版却有。
+   */
+  it("未就绪项目：Ctrl/Cmd+Alt+N 只打开项目创建器，不打开命名模态、不发任何请求", () => {
+    localStorage.removeItem("storyProjectId");
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+    client.setQueryData(["projects"], { projects: [], unclaimed_projects: [] });
+    render(
+      <QueryClientProvider client={client}>
+        <AppShell />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.keyDown(document.body, { key: "n", ctrlKey: true, altKey: true });
+
+    expect(document.querySelector("[data-overlay='name']"), "命名模态不得出现").toBeNull();
+    expect(document.querySelector("#story-project-setup-id"), "必须打开唯一的项目创建器").toBeTruthy();
+    // 「零请求」的可判定形式：提交路径上唯一会发请求的东西是创建 mutation，
+    // 它一旦跑过就会在 mutation 缓存里留下条目（jsdom 里没有别的办法直接数 fetch）。
+    expect(client.getMutationCache().getAll()).toHaveLength(0);
+    // 反证：这条断言对「什么都不做的实现」也成立，所以再确认创建器确实是被这次按键打开的。
+    expect(useUiStore.getState().projectCreatorOpen).toBe(true);
   });
 });
 

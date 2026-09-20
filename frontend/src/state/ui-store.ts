@@ -100,6 +100,17 @@ type UiState = {
     danger: boolean;
   } | null;
   quickSwitcherOpen: boolean;
+  /**
+   * Quick Switcher 的**打开版本号**：`setQuickSwitcherOpen(true)` 每次都自增。
+   *
+   * 存在的理由是一次实测出来的可见偏离（Task 9 评审 I3）：快捷键在浮层**已经开着**时再按
+   * 一次，旧版 `openQuickSwitcher`（`app.js:14433-14444`）**无条件**把 `quickSwitcherQuery`
+   * 清空、`quickSwitcherIndex` 归 0；而新版的浮层是条件渲染的，`true → true` 不会重挂，
+   * 查询词与选中项就留了下来（「关掉即卸载、重开自然归零」只对「先关再开」成立）。
+   * 每次打开产生一个新的版本号，外壳把它当 `key` 用（`AppShell`），重挂即归零——
+   * 语义与旧版「每次打开都重置」等价，且不需要在组件之间传 ref 或再引一个数据源。
+   */
+  quickSwitcherSession: number;
   projectGateError: string;
   /** 面板上的可读错误（每个失败都必须有文本，见 Task 6 的 errors.ts）。 */
   panelError: string;
@@ -192,6 +203,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   nameModal: null,
   confirmModal: null,
   quickSwitcherOpen: false,
+  quickSwitcherSession: 0,
   projectGateError: "",
   panelError: "",
   projectCreatorOpen: false,
@@ -230,6 +242,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       nameModal: null,
       confirmModal: null,
       quickSwitcherOpen: false,
+      quickSwitcherSession: 0,
       projectGateError: "",
       panelError: "",
       projectCreatorOpen: false,
@@ -365,7 +378,13 @@ export const useUiStore = create<UiState>((set, get) => ({
     set({ confirmModal: null });
   },
 
-  setQuickSwitcherOpen: (quickSwitcherOpen) => set({ quickSwitcherOpen }),
+  // 每次**打开**都自增版本号（见 `quickSwitcherSession` 的说明）：已经是打开状态时再按一次
+  // 快捷键，外壳据此重挂浮层，查询词与选中项归零——旧版 `openQuickSwitcher` 就是这样。
+  // 关闭不自增：关掉会卸载浮层，状态本来就没了。
+  setQuickSwitcherOpen: (open) =>
+    open
+      ? set((state) => ({ quickSwitcherOpen: true, quickSwitcherSession: state.quickSwitcherSession + 1 }))
+      : set({ quickSwitcherOpen: false }),
   setNewDropdownOpen: (newDropdownOpen, action) =>
     set(action ? { newDropdownOpen, newDropdownAction: action } : { newDropdownOpen }),
   setTemplateModalOpen: (templateModalOpen) => set({ templateModalOpen }),
