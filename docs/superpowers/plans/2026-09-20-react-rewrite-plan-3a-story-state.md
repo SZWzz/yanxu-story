@@ -96,8 +96,10 @@
   `story-project-setup`(:72)、`story-chapters`(:88)、`story-content`(:124) 声明为 `owner: "react"`，
   本切片照旧**不改岛**（总设计 §5.1 判它计划 7 归档删除）。oracle 的旧版一侧沿用 abort
   `agent-react.js` 的办法跑纯 Alpine。每次人工目视检查必须在报告里写明看的是哪个运行时。
-- **G12 契约只增**：`behavior-contracts.md` 现有 **122 条**，本切片从 **`BC-0123`** 起续编，
-  既有编号与文案一条不改。
+- **G12 契约只增**：`behavior-contracts.md` 现有 **122 条**（控制器 HEAD 实测：122 行、122 个唯一 ID、
+  区间 `BC-0001`–`BC-0122`），本切片从 **`BC-0123`** 起续编、共立 **7 条**（`BC-0123`…`BC-0129`），
+  既有编号与文案一条不改。**本切片内该文件只有一个写者 = Task 9 的收口步骤**（`2026-09-20` 定）：
+  早期 Task 只在报告里点名契约的新实现落点，不往文件尾巴追加——否则多个 Task 追加同一文件会互相顶掉。
 
 ---
 
@@ -413,8 +415,11 @@ frontend/browser-tests/
   「`AppShell.tsx` **或** `WorkspaceMain.tsx`」，本 Task 两处都要动，理由在报告里一句话说清）、
   `src/shell/IconRail.tsx`（步骤 5）、`src/design/icons.ts`（步骤 5 的 `Dashboard`）、
   `src/state/story-store.ts`（**只在缺字段时**补，补了要点名）、
-  `docs/implementation/behavior-coverage.md`（14 行对照 + 延迟项）、
-  `docs/implementation/behavior-contracts.md`（`BC-0127`）
+  `docs/implementation/behavior-coverage.md`（14 行对照 + 延迟项）
+- **不写** `docs/implementation/behavior-contracts.md`（2026-09-20 更正：本条原先挂在 Task 3 名下且标
+  `BC-0127`，两处都不对——`BC-0127` 是「实体证据不影响导入噪音」的**否定契约**，出自 Task 2 的 §4.3 发现、
+  落点在 Task 6；而契约文件在本切片**只有一个写者 = Task 9 的收口步骤**，否则 5 个 Task 往同一个文件尾巴
+  追加会互相顶掉行与编号。本 Task 只需在报告里点名 `BC-0125`/`BC-0126` 的**新实现落点**在哪个文件哪一行）
 - `src/state/ui-store.ts` 预期**不动**（步骤 4 逐个实测过它已有的动作与行号）
 
 **Interfaces consumed**：Task 1 的 `story-store`（`storyWorkspaceOpen`、`storyWorkspaceView`、
@@ -567,7 +572,7 @@ frontend/browser-tests/
            frontend/browser-tests/next-story-workspace.spec.mjs \
            frontend/src/shell/IconRail.tsx frontend/src/shell/AppShell.tsx \
            frontend/src/features/workspace/WorkspaceMain.tsx frontend/src/design/icons.ts \
-           docs/implementation/behavior-coverage.md docs/implementation/behavior-contracts.md
+           docs/implementation/behavior-coverage.md
    git commit -m "feat(story): 故事工作区外壳与 header（入口显式反馈、壳层让位与 icon rail 故事入口）"
    ```
    **若**动了 `state/story-store.ts`，一并 `git add` 并在报告里单独点名。
@@ -577,7 +582,9 @@ frontend/browser-tests/
 各有测试（tools/agent → `panelError` + `role=alert`；settings → 真换面板；delivery → 换 view 但**零请求**）；
 `data-nav-icon="story-overview"` 已交付且在新文档里唯一；§2.9 的四条壳层效果由浏览器几何断言钉住
 （`relative`、侧栏宽 0、把手隐藏、文档区隐藏但保持挂载），且 `story-workspace-layout` 不出现在新版任何文件里；
-`BC-0127` 续编在 `BC-0122` 之后、既有 122 条未动；零新增 locale key / 依赖 / `scripts/*.test.mjs`；
+报告点名 `BC-0125`/`BC-0126` 的新实现落点（文件 + 行号）；**`behavior-contracts.md` 零改动**
+（`git diff --name-only HEAD -- docs/implementation/behavior-contracts.md` 空输出，单一写者是 Task 9）；
+零新增 locale key / 依赖 / `scripts/*.test.mjs`；
 `--check` 的 2187 / 2255 / 12 逐字未变；`npm test` 44/0；冻结核对空输出；一个自洽提交。
 
 ---
@@ -786,6 +793,14 @@ module 加载 `story-language-runtime.js`，其 `:20` 挂全局），**只有该
 加行算不算加宽需裁定。执行方式：写进报告「阻塞」节 + 上述 file:line，**继续做不受影响的部分**
 （步骤 1–6 与步骤 7 的 CRUD 面），不要因这一条停掉整个 Task。
 
+> **裁定已下（`2026-09-20`，设计「执行期更正」第 18 条）——不要再自选，也不要再当未决阻塞报**：
+> 走 **(c) 的正式版本**：本切片**不渲染语义/重构面板的内容**，那 **40 条**在收口台账里
+> **逐条登记为未覆盖 + 归属计划 6**（与 §1.4 更正后的口径一致：渲染但不可达 / 不渲染的行仍算在 260 行集内，
+> 由 `check-coverage-claims.mjs` 核「不重不漏」，不靠「实现了」这句话）。
+> 本 Task 的对照表因此是 **72 行 = 32 行有实现落点 + 40 行登记未覆盖**，
+> **不新增** `story-language-service` 的复刻（否掉 (a)），**不新增** `chapters/{id}/semantic` 的调用（否掉 (b)，
+> 它会让 oracle 多出旧版没有的一条 GET）。`storyRefactorPreview` 那一族的归属见设计 §11 与计划 6。
+
 ### 1. 边界裁定：99 = 72 + 27，先写进报告再动手
 
 实测（作者跑过）：`5498–5644` **跨了两个兄弟 `<section>`** —— `5498–5604` =
@@ -851,11 +866,13 @@ invalidate（多发 20 条 → 同样红）。§8 偏离 1 已把「整组重取
 - 反向 B：PATCH 返 `400 {detail:'chapter not found'}` → 走**兜底**分支、冲突分支**不**触发。
   只写 A 不写 B，则「任何 400 都算冲突」的实现也能全绿。
 - 机检（作者实测 `story-service.ts` 已无 409）：`grep -rn "409" frontend/src/features/story/ frontend/src/services/story-service.ts` → 空输出。
-- **冲突后的恢复语义是设计与旧版的冲突**：`BC-0123`/§2.3 要求「冲突后**必须重载**+可恢复提示」，
-  但旧版 `app.js:5867-5868` 实测**只 toast、不重载**（catch 后 `throw error`）。
-  → 按 `BC-0123` 实现（invalidate 全 10 条 + 提示），并**必须**在报告「有意偏离候选」加一行：
-  本处新版比旧版多发 10 条 GET，引 `BC-0123` 正文为据。这是设计自己的两处依据相互冲突，
-  不是实现者编的偏离。
+- **冲突后的恢复语义 = 与旧版同形，不重载**（`2026-09-20` 改判，见设计「执行期更正」第 15 条 + `12842b4`）。
+  本条**原先**写的是「§2.3/`BC-0123` 要求冲突后必须重载，而旧版只 toast → 按 BC-0123 实现并在报告里
+  登记『新版多发 10 条 GET』的偏离」。**那个前提是我的错**：实测 `app.js:5862–5876` 的 `.catch` 只
+  `storyError` + 条件 toast 然后原样 `throw`，`finally` 清 `_storyChapterSyncPromise`，**旧版从不因冲突重取**。
+  已改判后的口径：冲突分支**不得** `invalidateQueries`（与上面正向那条的「次数为 0」同一条规则），
+  因此**也不需要**在报告里登记「多发 10 条 GET」的偏离——照旧版做，oracle 才对齐。
+  谁若在本 Task 里加回「冲突后重取」，oracle 会立刻报「新版发出旧版没有的请求」，判回归不判偏离。
 
 ### 5. G9：不新增 locale key，冲突测试钉「缺 key 的回退形态本身」
 
@@ -895,18 +912,23 @@ npm --prefix frontend run test:unit:app -- src/features/story/StoryChaptersSecti
 npm --prefix frontend run typecheck:app     # 实测存在：tsc --noEmit -p tsconfig.app.json
 ```
 
-### 8. 99 条逐条对照表的**产出方法**（不是「对照」两个字）
+### 8. 本 Task 行集的逐条对照表的**产出方法**（不是「对照」两个字）
 
 取数：把步骤 1 脚本的 `console.log(rows.length, …)` 换成
 ``console.log(`| ${c[1]} | ${c[2]} | ${c[3]} | ${c[4]} | ${c[7]} |  |  |`)``（先按 `+c[4]` 升序排），
-重定向到临时文件。作者实测：输出 **99 行**，首两行 `BI-0933`/`BI-0934`（5501、5502）。粘进
+重定向到临时文件。**过滤条件必须是「切片 = plan-3a-story-state」且「行号 ∈ 5498–5604」**——
+只按切片过滤会捞出整片的 260 行。作者实测（改判后重跑）：本区间 **72 行**，首两行 `BI-0933`/`BI-0934`（5501、5502）。粘进
 `task-5-report.md` 并补表头 `BI- | 类型 | 指令 | index.html 行 | 旧版片段 | 新版落点 | 契约`。填写规则：
-- 「新版落点」必须是 `frontend/src/…:<行号>`；不落地写 `消除（§4.2，理由）` 或 `移交 Task 6`。**空一格算没交付。**
-- 「契约」只填既有 `BC-00xx`；立新的按 **G12 续编**。作者实测
-  `grep -o "BC-[0-9]\{4\}" docs/implementation/behavior-contracts.md | sort | tail -1` → **`BC-0122`**，
-  即 Task 1–4 **尚未回填**（`BC-0123`~`0126` 仍是「要立」状态）→ 起始编号取决于 Task 1 是否确已写入，
-  **开工前重跑该 grep 以实测值为准**。
-- 收尾统计：`72 实现 + 27 移交 + N 消除 = 99`，三类互斥、相加必须等于 99。
+- 「新版落点」必须是 `frontend/src/…:<行号>`；不落地写 `消除（§4.2，理由）`、`登记未覆盖（0.4 裁定，归计划 6）`
+  或 `移交 Task 6`。**空一格算没交付。**
+- 「契约」只填既有 `BC-00xx`；要立新的**不要往 `behavior-contracts.md` 写**（G12 改判后：本切片该文件
+  只有一个写者 = Task 9），在对照表里写「拟立 `BC-012x`」并把正文与出处放进报告。
+  作者实测 `grep -o "BC-[0-9]\{4\}" docs/implementation/behavior-contracts.md | sort | tail -1` →
+  控制器在 `f5cf4ee` 重跑同为 **`BC-0122`**（Task 1–3 全部零回填，符合单一写者裁定）→ 新契约的
+  最终编号由 Task 9 一次性续编，**开工前重跑该 grep 以实测值为准**。
+- 收尾统计（按 0.4 裁定与更正第 16 条重写；原先写的 `72 实现 + 27 移交 + N 消除 = 99` 把「已交付」
+  和「行集」混成一谈）：本 Task **`32 实现 + 40 登记未覆盖（归计划 6）= 72`**（若有 `消除` 项，
+  从 32 里分出、三类互斥、相加仍等于 72）；另外 **27 行移交 Task 6**。
 
 ### 9. 门禁与提交（一步提交，逐路径）
 
@@ -933,7 +955,10 @@ git commit -m "feat(story): 章节段 React 组件与写动作（CAS 双向判�
 
 ### 完成判据
 
-1. 99 行对照表逐行有落点，`72 + 27 移交 + N 消除 = 99`，无空格；一个自洽提交、`.superpowers/` 未入库。
+1. **72** 行对照表逐行有落点或**显式登记**：`32 有实现 + 40 登记未覆盖（归计划 6，见 0.4 裁定）= 72`，无空格。
+   （「99 行」是 §1.1 的旧口径，已由设计更正第 16 条拆成 `72 本 Task + 27 移交 Task 6`——
+   报告里若还写 99，按新口径更正，不要为了让旧句子成立而把 27 行塞回本 Task。）
+   一个自洽提交、`.superpowers/` 未入库。
 2. **G2**：报告原样点名「失效集合照抄 `app.js:5825`」+ 创建/同步不 invalidate 的 `:5786`/`:5863` 证据；
    测试存在 `invalidateQueries` 次数为 0 的断言（防过度失效）。
 3. **G3**：步骤 4 三条判别全在、`grep 409` 空。**G5**：未知 id 的 GET(404)/PATCH(400) 分路由各一条测试，
@@ -941,7 +966,9 @@ git commit -m "feat(story): 章节段 React 组件与写动作（CAS 双向判�
 4. **G9**：`git diff --name-only HEAD -- locales/` 空、断言钉 key 字面量。**G8**：中文 `title` 不参与排序键，
    贴出「换成 title 排序必红」的真实输出。
 5. 三项门禁退出码 0、`npm test` 44/0、`--check` 三数字不变、冻结 `git log` 空。
-6. 步骤 0.4 与 `BC-0123` 冲突重载都作为事实 + file:line 进了「阻塞」与「有意偏离候选」，**没被绕过**。
+6. 0.4 的裁定（不渲染语义面板、40 条登记未覆盖归计划 6）与「冲突后**不**重载」两条都在报告里
+   引到 file:line 并**照裁定实现**；报告不得把它们当成未决阻塞或「有意偏离」上报——
+   它们分别是控制器已下的裁定与已改判的旧错误（设计更正 15/18）。
 
 **作者实测过**：99/72/27 计数、`<section>` 嵌套（5498/5604、5606/5642、5645）、6 键 zh-CN/en-US 差集、
 `app.js` 全部 chapter file:line、`index.html` 5499/5509/5511/5520、`story-service.ts:222-241`、
@@ -1607,12 +1634,23 @@ Task 8 的 G2 表；`helpers/request-trace.mjs` 的六个导出（`recordRequest
      （设计 §4.3，归属写「旧版同样缺 key，非本切片回归」）。
      末尾汇总表（`:102` 之后）`plan-3a-story-state` 那行状态 实施中 → **已验收**。
    - `behavior-contracts.md`：新增 `## 十、计划 3A 新立的语义契约（Task 9 补）`，**从 `BC-0123` 起**
-     （G12；现有最大 `BC-0122` 在 `:420`，一条都不改）。`BC-0123`…`BC-0126` 用主文件「本切片要立的
-     新契约」表的四条原文与出处；再加两条本分片复核到的：`BC-0127`（交付面**只有三条** fetch 路由被旧版
+     （G12；现有最大 `BC-0122` 在 `:420`，一条都不改）。**本切片共立 7 条 = `BC-0123`…`BC-0129`**：
+     主文件「本切片要立的新契约」表**五行全搬**（`BC-0123`…`BC-0127`，其中 `BC-0127` 是
+     「实体证据字段不影响导入噪音」的**否定契约**，出处 `app.js:6386–6402`、落点 `domain/story-entities.ts`），
+     再加两条本分片复核到的：`BC-0128`（交付面**只有三条** fetch 路由被旧版
      使用，后端共 6 条，第四条 `download` 是 `<a href>`；出处 `app.js:4621/4630/4642` +
-     `main.py:2106–2150` + `index.html:5837`）、`BC-0128`（`POST /story/commits` **非幂等**、restore
+     `main.py:2106–2150` + `index.html:5837`）、`BC-0129`（`POST /story/commits` **非幂等**、restore
      **不要求 confirm**；出处 `story_state.py:2863–2899`、`:3038–3045`、`main.py:2782–2794`）。
-     机器核对：`grep -c "^| BC-01" docs/implementation/behavior-contracts.md` 期望 **128**（122 + 6）。
+     **编号冲突是这一步原先的错**：本节曾把「交付路由」写成 `BC-0127`、把总数写成 **128（122+6）**，
+     漏算了主表第五条 → 与 Task 2 的那条撞号。现为 `BC-0128`/`BC-0129`、总数 **129（122+7）**。
+     机器核对（控制器 `f5cf4ee` 之后在 HEAD 实测重做，**原先那条判据本身是错的**）：
+     ```bash
+     grep -c '^| BC-' docs/implementation/behavior-contracts.md          # 期望 129（122 + 7）
+     grep -o '^| BC-[0-9]*' docs/implementation/behavior-contracts.md | sort -u | wc -l   # 期望 129（防撞号）
+     ```
+     原判据写的是 `grep -c "^| BC-01" …` 期望 128——**两个数都不对**：该模式只匹配 `BC-01xx`，
+     在 HEAD 实测是 **23** 而不是 122（`BC-0001`~`BC-0099` 不以 `BC-01` 开头），所以它既验不出总数、
+     也验不出撞号；`122 + 6` 又漏了主表第五条。现文件实测 **122 行 / 122 个唯一 ID / 区间 BC-0001–BC-0122**。
 10. 收口记录 `docs/implementation/react-rewrite-plan-3a.md`，结构照
     `docs/implementation/react-rewrite-plan-2.md`：§1 产出 / §2 实测数据 / §3 门禁结果 /
     §4 与设计的偏差（4.1 计划内、4.2 实施中新发现）/ §5 oracle 覆盖与未迁移清单 /
