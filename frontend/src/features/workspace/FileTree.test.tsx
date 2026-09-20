@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import FileTree from "./FileTree";
 import { buildFolderTree } from "@app/domain/folder-tree";
+import { applyTranslations } from "@app/i18n";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { useUiStore } from "@app/state/ui-store";
 
@@ -10,6 +11,10 @@ const KEYS = [
   "sidebar.delete_file_for", "sidebar.new_note", "sidebar.rename_folder", "sidebar.delete_folder",
   "sidebar.folder_name", "sidebar.story_files", "sidebar.user_files", "folders.empty",
   "toolbar.delete_note", "folders.cannot_move_into_self", "move.failed_note",
+  // 树的可访问名应当取 `sidebar.folders_and_notes`。**两个 key 都装成哨兵**是有意的：
+  // 若实现仍写成 `sidebar.folder_name`，树名会是 `«sidebar.folder_name»`，
+  // 与 `«sidebar.folders_and_notes»` 不相等 → 断言直接红（这就是它想抓的那个错）。
+  "sidebar.folders_and_notes",
 ];
 
 const notes = [
@@ -55,10 +60,44 @@ describe("FileTree", () => {
     expect(note?.getAttribute("data-type")).toBe("note");
   });
 
+  it("树的可访问名来自 t('sidebar.folders_and_notes')（不是缺 key 的 folder_name）", () => {
+    renderTree();
+    // 用一个**具名的 key** 断言，而不是只断言「非空」：`sidebar.folder_name` 在两个词表里
+    // 都不存在，`t()` 缺 key 时会返回 key 本身——那种写法在生产环境里把字符串
+    // `sidebar.folder_name` 当成树的名字，而只断言「有名字」的测试永远抓不到它。
+    expect(
+      screen.getByRole("tree", { name: sentinel("sidebar.folders_and_notes") }),
+    ).toBeTruthy();
+  });
+
   it("文件夹按钮的可访问名是「展开文件夹 <名字>」，笔记按钮是笔记名", () => {
     renderTree();
     expect(screen.getByRole("button", { name: "展开文件夹 第一卷" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "草稿" })).toBeTruthy();
+  });
+
+  it("笔记行显式给出 aria-label（浏览器会把后代的删除按钮名算进行名，jsdom 不会）", () => {
+    const { container } = renderTree();
+    // 这条是**结构断言**，不是行为断言：真实浏览器推导行名时会把后代控件的 `aria-label`
+    // 计入（行名会变成「草稿 删除文件：草稿」，与冻结写法
+    // `getByRole("button", { name: "草稿" })` 撞成两条命中）；jsdom 侧的
+    // `dom-accessibility-api` 在递归时跳过嵌套控件（`skipToStep2E = recursion && isControl`），
+    // 所以这里只能钉住「属性存在且等于笔记名」。真实浏览器口径由 Task 10 的 oracle 用例覆盖。
+    const note = container.querySelector(".note-item[data-path='草稿.md']");
+    expect(note?.getAttribute("aria-label")).toBe("草稿");
+  });
+
+  it("参数化文案真的插值了 {{name}}（哨兵字典里没有占位符，测不到这一点）", () => {
+    // 哨兵的值是 `«sidebar.new_note_in_folder»`，**不含** `{{name}}`——用哨兵断言时
+    // 「实现把参数丢了」与「实现正确插值」都会通过。因此这一条换成词表里的**真实模板**
+    // （`locales/zh-CN.json` 的 `sidebar.new_note_in_folder`），断言目录名出现在可访问名里。
+    applyTranslations({
+      locale: { sidebar: { new_note_in_folder: "在“{{name}}”中新建文档" } },
+      fallback: {},
+    });
+    renderTree();
+    const button = screen.getByRole("button", { name: "在“第一卷”中新建文档" });
+    expect(button.getAttribute("aria-label")).toContain("第一卷");
   });
 
   it("折叠时子项不渲染；展开后出现（展开态来自 ui-store）", () => {

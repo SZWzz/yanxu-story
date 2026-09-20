@@ -7,8 +7,7 @@ import { cn } from "@app/utils/cn";
 import FavoritesSection from "./FavoritesSection";
 import FileTree from "./FileTree";
 import ProjectCreator, { type ProjectDraft } from "./ProjectCreator";
-import ProjectGate from "./ProjectGate";
-import { useActiveProjectId, useClaimProject, useCreateProject, useProjectReady, useProjects, useSwitchProject } from "./hooks";
+import { useActiveProjectId, useClaimProject, useCreateProject, useProjectReady, useProjects } from "./hooks";
 import type { TreeHandlers } from "./TreeRow";
 import { useFolderTree } from "./useFolderTree";
 
@@ -47,7 +46,6 @@ export default function FilePanel() {
   const ready = useProjectReady();
   const { activeId } = useActiveProjectId();
   const { data } = useProjects();
-  const switchProject = useSwitchProject();
   const createProject = useCreateProject();
   const claimProject = useClaimProject();
 
@@ -80,7 +78,6 @@ export default function FilePanel() {
   });
 
   const projects = data?.projects ?? [];
-  const unclaimed = data?.unclaimed_projects ?? [];
   const activeProject = projects.find((project) => project.id === activeId) ?? null;
   // 三级回退（旧版 `index.html:7249`）：项目名 → 项目根 id → 活动项目 id。
   // 末尾的 `|| ""` 保证未选项目时渲染的是空串而不是 `undefined` 文案。
@@ -148,22 +145,33 @@ export default function FilePanel() {
       </div>
 
       <div id="sidebar-project-tree" className="sidebar-project-tree flex-1 overflow-y-auto p-2">
-        {creatorForm}
-        {/* 未就绪 → 闸门（BI-0778 的 `x-show="storyProjectReady()"` 反例侧） */}
+        {creator && creatorForm}
+
+        {/* 未就绪：**只**渲染面板自己的状态卡（旧版 `index.html:7235-7241`，`role="status"`，
+            卡片**不带任何 id**）。工具条、拖拽区、项目根块一律不渲染——旧版把整块挂在
+            `x-show="storyProjectReady()"` + `x-show="projectRoot"` 之下（BI-0778 / BI-0779）。
+            曾经在这里复用 `ProjectGate`：它把自己的 `#story-project-gate`（以及
+            `#story-project-gate-select`）也带到侧栏，与主内容区的同一组件**重复 id**，
+            而且等于给一个不存在的项目提供展开/折叠/排序/拖拽。 */}
         {!creator && !ready && (
-          <ProjectGate
-            projects={projects}
-            unclaimed={unclaimed}
-            onSelect={(projectId) => switchProject.mutate(projectId)}
-            onCreate={() => setCreator({ mode: "create" })}
-            onClaim={(projectId) => setCreator({ mode: "claim", projectId })}
-          />
+          <div
+            role="status"
+            className="mt-1 rounded-card border border-dashed border-line bg-inset p-3"
+          >
+            <div className="text-sm font-medium text-ink">{t("story.project_required")}</div>
+            <p className="mt-1 text-xs leading-5 text-ink-3">{t("story.project_entry_description")}</p>
+            <button
+              type="button"
+              onClick={() => setCreator({ mode: "create" })}
+              className="mt-3 w-full rounded-control bg-accent px-2 py-1.5 text-xs font-medium text-white"
+            >
+              {t("story.create_open_project")}
+            </button>
+          </div>
         )}
 
-        <div
-          id="sidebar-project-root"
-          className={cn("sidebar-project-root mb-2 rounded-lg", creator && "hidden")}
-        >
+        {!creator && ready && (
+        <div id="sidebar-project-root" className="sidebar-project-root mb-2 rounded-lg">
           <div className="sidebar-project-root-header flex items-center gap-1 px-2 py-1.5">
             <button
               type="button"
@@ -275,7 +283,7 @@ export default function FilePanel() {
               </div>
             </div>
 
-            {ready && isLoading && notes.length === 0 && (
+            {isLoading && notes.length === 0 && (
               <div
                 aria-busy="true"
                 aria-label={t("sidebar.loading_notes")}
@@ -297,7 +305,7 @@ export default function FilePanel() {
               </div>
             )}
 
-            {ready && !isLoading && !hasAnyEntry && (
+            {!isLoading && !hasAnyEntry && (
               <div className="px-3 py-4 text-center text-sm text-ink-3">
                 <span>{t("sidebar.no_notes_yet")}</span>
                 <br />
@@ -305,13 +313,14 @@ export default function FilePanel() {
               </div>
             )}
 
-            {ready && <FileTree tree={tree} handlers={handlers} />}
+            <FileTree tree={tree} handlers={handlers} />
           </div>
         </div>
+        )}
 
         {/* 面板级错误文本：任何失败都必须有可见说明（设计 §8.5 的「无文本说明的 error 状态」）。
             文案沿用既有词表里的工作区加载失败 key——Task 6 的 errors.ts 会用服务端消息替换它。 */}
-        {isError && (
+        {!creator && isError && (
           <div role="alert" className="px-2 py-2 text-xs text-red">
             {t("settings.workspace_load_error")}
           </div>

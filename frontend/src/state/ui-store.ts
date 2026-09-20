@@ -8,8 +8,19 @@ export type NameModalKind = "note" | "folder" | "chapter";
 
 const SORT_MODES: SortMode[] = ["a-z", "z-a", "newest", "oldest", "largest", "smallest"];
 
-function readBool(key: string): boolean {
-  return localStorage.getItem(key) === "true";
+/**
+ * 读布尔偏好。**`fallback` 是承重参数**：`localStorage.getItem()` 在键不存在时返回 `null`，
+ * 把「没存过」与「存了 false」折成同一个值，会让「旧版默认 true」的字段在全新 profile 上
+ * 渲染成另一个状态。
+ *
+ * 具体到 `favoritesExpanded`：旧版默认 **true**（`app.js:62` 的 `default: true`、`app.js:365`
+ * 的字段初始化），而早先的 `readBool("favoritesExpanded")` 在空 profile 上给 `false`——表现是
+ * 「新装的机器上收藏区是收起的，旧版是展开的」。因此本文件每个 `readBool` 调用点都必须显式
+ * 写出该字段的缺省值（与旧版逐字一致），不允许省略。
+ */
+function readBool(key: string, fallback: boolean): boolean {
+  const stored = localStorage.getItem(key);
+  return stored === null ? fallback : stored === "true";
 }
 
 function readString(key: string, fallback: string): string {
@@ -95,16 +106,16 @@ type UiState = {
 export const useUiStore = create<UiState>((set, get) => ({
   // 首屏同步读：旧版在字段初始化里直接读 localStorage 就是为了避免闪一次默认值（app.js:419-426）。
   activePanel: "files",
-  sidebarPanelCollapsed: readBool("sidebarPanelCollapsed"),
+  sidebarPanelCollapsed: readBool("sidebarPanelCollapsed", false),
   sidebarWidth: clampSidebarWidth(Number(readString("sidebarWidth", "256")) || 256),
   isResizing: false,
   mobileSidebarOpen: false,
   sortMode: (SORT_MODES.includes(readString("sortMode", "a-z") as SortMode)
     ? readString("sortMode", "a-z")
     : "a-z") as SortMode,
-  hideUnderscoreFolders: readBool("hideUnderscoreFolders"),
+  hideUnderscoreFolders: readBool("hideUnderscoreFolders", false),
   favorites: readFavorites(),
-  favoritesExpanded: readBool("favoritesExpanded"),
+  favoritesExpanded: readBool("favoritesExpanded", true),
   expandedFolders: new Set<string>(),
   draggedItem: null,
   dragOverFolder: null,
@@ -121,10 +132,10 @@ export const useUiStore = create<UiState>((set, get) => ({
   hydrateFromLocalStorage: () =>
     set({
       sortMode: readString("sortMode", "a-z") as SortMode,
-      hideUnderscoreFolders: readBool("hideUnderscoreFolders"),
+      hideUnderscoreFolders: readBool("hideUnderscoreFolders", false),
       sidebarWidth: clampSidebarWidth(Number(readString("sidebarWidth", "256")) || 256),
-      sidebarPanelCollapsed: readBool("sidebarPanelCollapsed"),
-      favoritesExpanded: readBool("favoritesExpanded"),
+      sidebarPanelCollapsed: readBool("sidebarPanelCollapsed", false),
+      favoritesExpanded: readBool("favoritesExpanded", true),
       favorites: readFavorites(),
     }),
 

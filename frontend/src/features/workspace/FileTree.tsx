@@ -39,7 +39,12 @@ export default function FileTree({ tree, handlers }: FileTreeProps) {
     .sort(getFolderSortComparator(sortMode));
 
   return (
-    <div role="tree" aria-label={t("sidebar.folder_name")}>
+    // 树的可访问名取 `sidebar.folders_and_notes`（「项目文档」/「Project documents」），
+    // **不是** `sidebar.folder_name`：后者在两个词表里都不存在（存在的是 `folders.folder_name`），
+    // 而 `t()` 缺 key 时返回 key 本身——生产环境里树的名字会是字符串 `sidebar.folder_name`。
+    // 单测看不见这个错误（哨兵字典会把列出的 key 装成哨兵值，而「名字等于哨兵」正是断言本身），
+    // 所以由 FileTree.test.tsx 的 `getByRole("tree", { name: sentinel("sidebar.folders_and_notes") })` 钉住。
+    <div role="tree" aria-label={t("sidebar.folders_and_notes")}>
       {topLevelFolders.map((folder) => (
         <TreeRow key={folder.path} folder={folder} handlers={handlers} />
       ))}
