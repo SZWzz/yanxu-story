@@ -29,3 +29,19 @@ export function serverMessage(error: unknown): string {
   }
   return error instanceof Error ? error.message : "";
 }
+
+/**
+ * 只取服务端的 `detail`（拿不到就返回**空串**），给「detail 优先、否则回落固定文案」的调用点用。
+ *
+ * 与 `serverMessage` 的区别是**不回落**到 api-client 的泛化 message：旧版 `onFolderDrop`
+ * （`app.js:10532-10533`）的形态是 `errorData.detail || t('move.failed_folder')`——
+ * 回落目标是**按条目类型分档**的固定文案，而不是「StoryIDE API request failed (400)」。
+ * 非 `ApiError`（网络层失败）仍取 `error.message`，因为旧版那两处写的也是 `error.message || t(key)`。
+ */
+export function serverDetail(error: unknown): string {
+  if (error instanceof ApiError) {
+    const detail = (error.details as { detail?: unknown } | null | undefined)?.detail;
+    return typeof detail === "string" ? detail : "";
+  }
+  return error instanceof Error ? error.message : "";
+}

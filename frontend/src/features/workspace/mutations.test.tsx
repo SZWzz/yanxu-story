@@ -43,6 +43,7 @@ import {
 } from "./mutations";
 
 const PROJECT = "p1";
+type MoveKind = "note" | "folder" | "media";
 const MOVE_INTO_SELF = "folders.cannot_move_into_self";
 
 type LoggedRequest = { method: string; path: string; body: unknown };
@@ -352,6 +353,60 @@ describe("workspace mutations 的请求序列", () => {
     expect(countListRefetches()).toBe(0);
   });
 
+  /**
+   * C1 的 **mutation 级**回归：`renameFolder` 的乐观改写必须两处都按旧版的规则走
+   * （目录自身等值、后代边界前缀）。上面 `graph.test.ts` 钉的是纯函数，这里钉的是
+   * 「`useRenameFolder` 真的调了它」——一个把裸前缀写回 mutation 的实现能通过纯函数测试。
+   */
+  it("重命名文件夹：兄弟目录不被误伤（改 `第一卷` 不动 `第一卷修订`）", async () => {
+    const result = await mount();
+    const seeded = cached()!;
+    // 造一个**同名前缀**的兄弟目录与一篇同名前缀的笔记——旧版评审给的例子是
+    // 「改 `稿` 时 `稿纸` 会变成 `第一卷纸`」，这里用同一形态。
+    client.setQueryData(projectKeys.notes(PROJECT), {
+      ...seeded,
+      folders: [...seeded.folders, "第一卷修订"],
+      notes: [...seeded.notes, { path: "第一卷修订.md", name: "第一卷修订", type: "note" }],
+    });
+
+    await act(async () => {
+      await result.current.renameFolder.mutateAsync({ oldPath: "第一卷", newPath: "第二卷" });
+    });
+
+    expect(cachedPaths().folders).toEqual(["第二卷", "第二卷/第一幕", "第一卷修订"]);
+    expect(cachedPaths().notes).toEqual(["第二卷/第一幕/开篇.md", "草稿.md", "第一卷修订.md"]);
+  });
+
+  it("重命名文件夹：自我延伸只发生一次（`第一卷` → `第一卷修订` 不出现 `修订修订`）", async () => {
+    const result = await mount();
+
+    await act(async () => {
+      await result.current.renameFolder.mutateAsync({ oldPath: "第一卷", newPath: "第一卷修订" });
+    });
+
+    expect(cachedPaths().folders).toEqual(["第一卷修订", "第一卷修订/第一幕"]);
+    expect(cachedPaths().notes).toEqual(["第一卷修订/第一幕/开篇.md", "草稿.md"]);
+  });
+
+  it("拖拽移动文件夹：同样按等值 + 边界前缀改写（同名前缀的兄弟不动）", async () => {
+    const result = await mount();
+    const seeded = cached()!;
+    // 与旧路径**同名前缀**的兄弟目录：`第一卷/第一幕` 移动时它绝不能被一起改掉。
+    client.setQueryData(projectKeys.notes(PROJECT), {
+      ...seeded,
+      folders: [...seeded.folders, "第一卷/第一幕修订"],
+      notes: [...seeded.notes, { path: "第一卷/第一幕修订.md", name: "第一幕修订", type: "note" }],
+    });
+
+    await act(async () => {
+      await result.current.moveItem.mutateAsync({ path: "第一卷/第一幕", kind: "folder", targetFolder: "" });
+    });
+
+    expect(sequence()).toEqual([`POST /api/folders/move?project_id=${PROJECT}`]);
+    expect(cachedPaths().folders).toEqual(["第一卷", "第一幕", "第一卷/第一幕修订"]);
+    expect(cachedPaths().notes).toEqual(["第一幕/开篇.md", "草稿.md", "第一卷/第一幕修订.md"]);
+  });
+
   it("删除笔记：DELETE 该路径、收藏同步剔除、不重取整树", async () => {
     const result = await mount();
     useUiStore.getState().setFavorites(["草稿.md", "其它.md"]);
@@ -527,6 +582,101 @@ describe("workspace mutations 的请求序列", () => {
     expect(useUiStore.getState().panelError).toBe("Both oldPath and newPath required");
     await waitFor(() => expect(cachedPaths().notes).toEqual(["第一卷/第一幕/开篇.md", "草稿.md"]));
     await waitFor(() => expect(countListRefetches()).toBe(1));
+  });
+
+  /**
+   * 旧版 `renameNote`（`app.js:12023`）**不看** DELETE 的结果——`await fetch(oldPath, {method:'DELETE'})`
+   * 之后直接离开 try 块。把它当错误会让「POST 已经成功」的一次改名被回滚、并多打一条
+   * `GET /api/notes`（oracle 的 onlyInNext）。
+   */
+  it("重命名笔记：DELETE 返回非 2xx 不算失败（不回滚、不重取、无 panelError）", async () => {
+    const result = await mount();
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = String(init?.method ?? "GET").toUpperCase();
+      if (method === "DELETE") return json({ detail: "Not found" }, 404);
+      if (isListRequest(url, method)) return json(SEEDED_LIST);
+      return json(DOCUMENT);
+    });
+
+    await act(async () => {
+      await result.current.renameNote.mutateAsync({
+        oldPath: "第一卷/旧名.md",
+        newPath: "第一卷/新名.md",
+        content: "正文",
+      });
+    });
+
+    expect(result.current.renameNote.isError, "DELETE 的 404 不算失败").toBe(false);
+    expect(useUiStore.getState().panelError).toBe("");
+    expect(countListRefetches(), "成功后不得重取整树").toBe(0);
+  });
+
+  it("重命名笔记：DELETE 的网络层失败仍然算失败（旧版也会 catch 到）", async () => {
+    const result = await mount();
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = String(init?.method ?? "GET").toUpperCase();
+      if (method === "DELETE") throw new TypeError("Failed to fetch");
+      if (isListRequest(url, method)) return json(SEEDED_LIST);
+      return json(DOCUMENT);
+    });
+
+    await act(async () => {
+      await result.current.renameNote
+        .mutateAsync({ oldPath: "旧名.md", newPath: "新名.md", content: "正文" })
+        .catch(() => undefined);
+    });
+
+    expect(useUiStore.getState().panelError).toBe("Failed to fetch");
+    await waitFor(() => expect(countListRefetches()).toBe(1));
+  });
+
+  /**
+   * 拖拽失败的文案按旧版分档：服务端 `detail` 优先，否则回落**按条目类型**的固定文案
+   * （`app.js:10533`/`:10577-10578` 的三个 key）。用 `serverMessage` 会拿到 api-client 的
+   * 泛化 message，那既不是服务端原因、也不是旧版文案。
+   */
+  it("拖拽移动失败：没有 detail 时按条目类型回落 move.failed_*（三个 key 各自对号）", async () => {
+    installSentinelDictionary([MOVE_INTO_SELF, "move.failed_note", "move.failed_folder", "move.failed_media"]);
+    const result = await mount();
+    fetchMock.mockImplementation(async (input: string, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const method = String(init?.method ?? "GET").toUpperCase();
+      if (method === "POST" && url.pathname.includes("/move")) return json({}, 400);
+      if (isListRequest(url, method)) return json(SEEDED_LIST);
+      return json(DOCUMENT);
+    });
+
+    const cases: Array<[MoveKind, string, string]> = [
+      ["note", "第一卷/第一幕/开篇.md", "move.failed_note"],
+      ["media", "素材/图.png", "move.failed_media"],
+      ["folder", "第一卷/第一幕", "move.failed_folder"],
+    ];
+    for (const [kind, path, key] of cases) {
+      await act(async () => {
+        await result.current.moveItem
+          .mutateAsync({ path, kind, targetFolder: "" })
+          .catch(() => undefined);
+      });
+      expect(useUiStore.getState().panelError, `${kind} 的回落文案`).toBe(sentinel(key));
+    }
+  });
+
+  /**
+   * 新建笔记只展开**直接父目录**（旧版 `app.js:11234-11235` 只 `add(folderPart)`）。
+   * 用 `expandFolderForNote` 会把整条祖先链都展开——对多层目录而言是多的那一层。
+   */
+  it("新建笔记只展开直接父目录，不展开整条祖先链", async () => {
+    const result = await mount();
+
+    await act(async () => {
+      await result.current.createNote.mutateAsync("第一卷/第一幕/新章.md");
+    });
+
+    const expanded = useUiStore.getState().expandedFolders;
+    expect(expanded.has("第一卷/第一幕")).toBe(true);
+    expect(expanded.has("第一卷"), "祖先目录不在旧版的展开范围内").toBe(false);
   });
 
   it("删除失败也留文本：ApiError 没有 detail 时回落到 api-client 的 message", async () => {

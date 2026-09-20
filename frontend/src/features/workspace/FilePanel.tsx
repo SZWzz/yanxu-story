@@ -562,6 +562,7 @@ export default function FilePanel() {
           与主内容区 `ProjectPanel` 的删除项目都能用到同一个实例。 */}
       {confirmModal && (
         <ConfirmModal
+          title={confirmModal.title}
           message={confirmModal.message}
           confirmLabel={confirmModal.confirmLabel}
           cancelLabel={confirmModal.cancelLabel}

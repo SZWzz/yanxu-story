@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { EditPencil, Folder, FolderPlus, MultiplePages, Page, PagePlus } from "@app/design/icons";
 import { t } from "@app/i18n";
 
@@ -93,9 +94,11 @@ export default function NewItemDropdown({ position, onAction, onClose }: NewItem
     </button>
   );
 
-  return (
+  // portal 到 `body`：`position: fixed` 会被侧栏的 `translate` 属性改成相对侧栏定位（见 `overlay.ts`）。
+  return createPortal(
     <div
       ref={menuRef}
+      data-overlay="dropdown"
       // 内联样式承载定位（非 `!important` 的类会被内联样式压过，这是本项目已踩过的坑）。
       style={{ position: "fixed", top: position.top, left: position.left, zIndex: 1000 }}
       data-dropdown-estimated-height={DROP_DOWN_ESTIMATED_HEIGHT}
@@ -113,6 +116,7 @@ export default function NewItemDropdown({ position, onAction, onClose }: NewItem
         </div>
         {DOCUMENT_ACTIONS.map(renderItem)}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

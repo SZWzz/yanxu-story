@@ -96,6 +96,10 @@ export default function ProjectPanel() {
             // `askConfirm`，留在本地是错的——框是全局的，它只会执行交给它的那一个动作。
             askConfirm(
               {
+                // 标题来自旧版 `deleteStoryProject`（`app.js:6317` 的
+                // `title: this.storyLabel('delete_project_title')`）——不是默认的
+                // `common.confirm_title`。空了它，用户看到的是「确认」，而不是「删除故事项目」。
+                title: t("story.delete_project_title"),
                 message: t("story.delete_project_confirm", { name: active.name || active.id, id: active.id }),
                 confirmLabel: t("story.delete_project_confirm_button"),
                 cancelLabel: t("common.cancel"),

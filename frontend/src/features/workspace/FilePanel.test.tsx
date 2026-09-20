@@ -7,6 +7,25 @@ import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { useUiStore } from "@app/state/ui-store";
 import { resetFolderTreeCacheForTests } from "./useFolderTree";
 
+/**
+ * 浮层（下拉/命名/模板/确认）**portal 到 `document.body`**（评审 C2）：侧栏容器带 `translate`
+ * 属性（Tailwind v4）+ `overflow-hidden`，折叠时还有 `md:invisible`——浮层留在侧栏内部时
+ * `fixed inset-0` 量到的是侧栏那一列，折叠后更是看不见也点不动。因此它们的查询根是
+ * `document.body`，不是 RTL 的 `container`。
+ */
+const inOverlay = (selector: string) => document.body.querySelector(selector);
+
+/** 浮层根节点：必须**直接**挂在 `document.body` 上（C2 的结构判据，jsdom 唯一能验的部分）。 */
+function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLElement {
+  const element = document.querySelector(`[data-overlay='${which}']`);
+  expect(element, `浮层 ${which} 不存在`).toBeTruthy();
+  expect(
+    (element as HTMLElement).parentElement,
+    `浮层 ${which} 必须 portal 到 document.body`,
+  ).toBe(document.body);
+  return element as HTMLElement;
+}
+
 const KEYS = [
   "sidebar.files", "sidebar.new_button", "sidebar.loading_notes", "sidebar.no_notes_yet",
   "sidebar.create_first", "sidebar.drag_hint", "sidebar.root_folder", "sidebar.expand_all",
@@ -33,6 +52,7 @@ const KEYS = [
   "notes.input_placeholder", "sidebar.prompt_name", "story.project_root",
   "story.project_entry_heading", "story.open_project", "story.choose_project",
   "story.delete_project", "story.delete_project_confirm", "story.delete_project_confirm_button",
+  "story.delete_project_title",
   "story.project_name", "story.project_description", "story.save_project", "common.confirm_title",
 ];
 
@@ -291,12 +311,12 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     const { container } = await renderReadyTree();
     fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.new_note_in_folder")));
 
-    expect(container.querySelector("[role='menu']")).toBeTruthy();
+    expect(inOverlay("[role='menu']")).toBeTruthy();
     fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_note") }));
 
     // 有显式上下文 → 走 `notes.prompt_name_in_folder`，不是 `prompt_name_with_path`。
-    expect(container.textContent).toContain(sentinel("notes.prompt_name_in_folder"));
-    const input = container.querySelector("#create-name-modal-input") as HTMLInputElement;
+    expect(document.body.textContent).toContain(sentinel("notes.prompt_name_in_folder"));
+    const input = inOverlay("#create-name-modal-input") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "新章" } });
     fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
 
@@ -308,9 +328,9 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     // 项目根的 `+` 把上下文设成 ''（显式根），因此新建走 `validatePath`。
     fireEvent.click(within(container.querySelector("#sidebar-project-root") as HTMLElement).getByRole("button", { name: sentinel("sidebar.new_note") }));
     fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_folder") }));
-    expect(container.textContent).toContain(sentinel("folders.prompt_name_with_path"));
+    expect(document.body.textContent).toContain(sentinel("folders.prompt_name_with_path"));
 
-    const input = container.querySelector("#create-name-modal-input") as HTMLInputElement;
+    const input = inOverlay("#create-name-modal-input") as HTMLInputElement;
     fireEvent.change(input, { target: { value: "卷二//第二幕/" } });
     fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
     await waitFor(() => expect(service.createFolder).toHaveBeenCalledWith("p1", "卷二/第二幕"));
@@ -321,10 +341,10 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
     fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_from_template") }));
 
-    expect(container.textContent).toContain(sentinel("templates.create_from_template"));
-    expect(container.querySelector("#template-note-name-input")).toBeTruthy();
+    expect(document.body.textContent).toContain(sentinel("templates.create_from_template"));
+    expect(inOverlay("#template-note-name-input")).toBeTruthy();
     // 命名模态**不该**同时出现：两个模态叠在一起会让「确认」落到看不见的那一个上。
-    expect(container.querySelector("#create-name-modal-input")).toBeNull();
+    expect(inOverlay("#create-name-modal-input")).toBeNull();
   });
 
   it("下拉里的「新建项目」打开的是那唯一一个项目创建表单的开关", async () => {
@@ -372,6 +392,39 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     fireEvent.drop(container.querySelector("#sidebar-drag-zone") as HTMLElement);
     await waitFor(() => expect(service.moveMedia).toHaveBeenCalledWith("p1", "第一卷/图.png", "图.png"));
     expect(service.moveNote).not.toHaveBeenCalled();
+  });
+
+  /**
+   * **C2 的结构判据**（jsdom 能做的那一半）：四个浮层都必须挂到 `document.body` 上，
+   * 侧栏容器里**一个都不留**。留在侧栏里时，`md:translate-x-0`（Tailwind v4 生成的是
+   * `translate` **属性**）会让侧栏成为 `fixed` 的包含块——`fixed inset-0` 量到的是侧栏那一列；
+   * 折叠时 `md:invisible` 还会让整个浮层看不见也点不动（「删除项目」的按钮在主内容区，
+   * 于是那一次确认静默失效）。浏览器侧的证据见报告 §「C2 浏览器验证」。
+   */
+  it("四个浮层都 portal 到 body，侧栏容器里一个都不留", async () => {
+    const { container } = await renderReadyTree();
+
+    // 下拉
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    overlayRoot("dropdown");
+    // 命名模态
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_note") }));
+    overlayRoot("name");
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.cancel") }));
+    // 模板模态
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_from_template") }));
+    overlayRoot("template");
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.cancel") }));
+    // 确认框
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.delete_folder_for")));
+    overlayRoot("confirm");
+
+    expect(
+      container.querySelectorAll("[data-overlay]"),
+      "浮层不得留在侧栏容器内部（会被 translate/overflow/invisible 困住）",
+    ).toHaveLength(0);
+    expect(document.querySelectorAll("[data-overlay]")).toHaveLength(1);
   });
 
   it("面板级错误在树上方渲染成 role=alert（每个失败都有文本）", async () => {
@@ -481,6 +534,8 @@ describe("确认框只有一个", () => {
       "内联的第二份确认框必须已经删掉，否则它在覆盖层之下永远点不到",
     ).toHaveLength(0);
     expect(screen.getByRole("alertdialog").textContent).toContain(sentinel("story.delete_project_confirm"));
+    // 标题按旧版透传 `story.delete_project_title`（`app.js:6317`），不是默认的「确认」。
+    expect(inOverlay("#confirm-modal-title")?.textContent).toBe(sentinel("story.delete_project_title"));
 
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {

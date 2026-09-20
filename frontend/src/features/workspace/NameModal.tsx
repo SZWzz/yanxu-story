@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { FORBIDDEN_CHARS_DISPLAY } from "@app/domain/filename-validator";
 import { t } from "@app/i18n";
+import { useOverlayKeyboard } from "./overlay";
 
 /**
  * 新建/重命名共用的命名模态。
@@ -114,18 +116,18 @@ export default function NameModal({
     onSubmit();
   };
 
-  return (
+  // 键盘挂 `document`（旧版是 `@keydown.escape.window`），浮层 portal 到 `body`——理由见 `overlay.ts`。
+  useOverlayKeyboard({ onEnter: submit, onEscape: onCancel });
+
+  return createPortal(
     <div
+      data-overlay="name"
       // 遮罩层级与旧版一致：1100（低于确认框的 1250，高于下拉的 1000）。
       className="fixed inset-0 z-[1100] flex items-center justify-center"
       style={{ backgroundColor: "rgba(0, 0, 0, 0.5)" }}
       // `@click.self`：点遮罩本体才取消，点面板内部不取消。
       onClick={(event) => {
         if (event.target === event.currentTarget) onCancel();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel();
-        if (event.key === "Enter") submit();
       }}
     >
       <div className="mx-4 w-full max-w-md rounded-card border border-line bg-surface p-6">
@@ -179,6 +181,7 @@ export default function NameModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

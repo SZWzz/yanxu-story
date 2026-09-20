@@ -91,7 +91,14 @@ type UiState = {
    * 出现时，覆盖层（z-1250）会盖住内联的那个，而覆盖层上的按钮**没有**对应动作，
    * 结果是「点确认什么都不发生」。
    */
-  confirmModal: { message: string; confirmLabel: string; cancelLabel: string; danger: boolean } | null;
+  confirmModal: {
+    /** 标题，空串表示用默认的 `common.confirm_title`（旧版 `confirmModalTitle = title || t(...)`）。 */
+    title: string;
+    message: string;
+    confirmLabel: string;
+    cancelLabel: string;
+    danger: boolean;
+  } | null;
   quickSwitcherOpen: boolean;
   projectGateError: string;
   /** 面板上的可读错误（每个失败都必须有文本，见 Task 6 的 errors.ts）。 */
@@ -141,7 +148,7 @@ type UiState = {
    * 谁打开它、它就执行谁的动作。
    */
   askConfirm: (
-    options: { message: string; confirmLabel: string; cancelLabel: string; danger?: boolean },
+    options: { message: string; confirmLabel: string; cancelLabel: string; danger?: boolean; title?: string },
     action?: () => void,
   ) => void;
   /** 确认框点「确认」：执行动作并关闭。 */
@@ -200,7 +207,10 @@ export const useUiStore = create<UiState>((set, get) => ({
       favorites: readFavorites(),
     }),
 
-  resetForTests: () =>
+  resetForTests: () => {
+    // 模块级槽位**不在 state 里**，`set()` 清不掉它：漏了这行，上一个用例留下的
+    // 确认回调会在下一个用例里被 `runConfirm` 执行（跨用例串味的经典形态）。
+    pendingConfirmAction = null;
     set({
       activePanel: "files",
       sidebarPanelCollapsed: false,
@@ -224,7 +234,8 @@ export const useUiStore = create<UiState>((set, get) => ({
       panelError: "",
       projectCreatorOpen: false,
       projectCreatorClaimId: "",
-    }),
+    });
+  },
 
   // 旧版语义（app.js:6918-6936）逐条对齐：settings 永不折叠；移动端不改折叠态。
   openSidebarPanel: (panel, { isMobile }) => {
@@ -339,9 +350,9 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   // 动作放在**模块级槽位**而不是 state 里：`confirmModal` 始终保持「可渲染的纯数据」，
   // 而「谁在什么时候清掉回调」不再是双事实源问题——清它的只有 runConfirm/closeConfirm。
-  askConfirm: ({ message, confirmLabel, cancelLabel, danger = false }, action) => {
+  askConfirm: ({ title = "", message, confirmLabel, cancelLabel, danger = false }, action) => {
     pendingConfirmAction = action ?? null;
-    set({ confirmModal: { message, confirmLabel, cancelLabel, danger } });
+    set({ confirmModal: { title, message, confirmLabel, cancelLabel, danger } });
   },
   runConfirm: () => {
     const action = pendingConfirmAction;

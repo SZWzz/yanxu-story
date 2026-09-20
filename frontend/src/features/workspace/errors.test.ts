@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { serverMessage } from "./errors";
+import { serverDetail, serverMessage } from "./errors";
 import { ApiError } from "@app/services/api-client";
 
 describe("serverMessage", () => {
@@ -36,5 +36,30 @@ describe("serverMessage", () => {
     expect(serverMessage(undefined)).toBe("");
     expect(serverMessage(null)).toBe("");
     expect(serverMessage("字符串错误")).toBe("");
+  });
+});
+
+/**
+ * `serverDetail` 与 `serverMessage` 的**唯一**区别就是「拿不到 detail 时不回落泛化 message」。
+ * 这条差别正是拖拽移动的失败文案要的东西：旧版回落的是 `move.failed_*` 这类固定文案，
+ * 用 `serverMessage` 会显示「StoryIDE API request failed (400)」。
+ */
+describe("serverDetail", () => {
+  it("有 detail 就取 detail（与 serverMessage 相同）", () => {
+    expect(serverDetail(new ApiError(400, "泛化文案", null, { detail: "Both oldPath and newPath required" })))
+      .toBe("Both oldPath and newPath required");
+  });
+
+  it("没有 detail 时返回空串，**不**回落泛化 message", () => {
+    expect(serverDetail(new ApiError(400, "StoryIDE API request failed (400)", null, {}))).toBe("");
+    expect(serverDetail(new ApiError(400, "StoryIDE API request failed (400)", null, null))).toBe("");
+    // 同样输入下 serverMessage 会给出泛化文案——两者的差别在这里被显式对照。
+    expect(serverMessage(new ApiError(400, "StoryIDE API request failed (400)", null, {})))
+      .toBe("StoryIDE API request failed (400)");
+  });
+
+  it("非 ApiError 仍取 message（旧版是 `error.message || t(key)`）", () => {
+    expect(serverDetail(new Error("Failed to fetch"))).toBe("Failed to fetch");
+    expect(serverDetail(undefined)).toBe("");
   });
 });
