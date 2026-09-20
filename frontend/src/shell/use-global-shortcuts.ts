@@ -100,7 +100,14 @@ export function useGlobalShortcuts({ projectReady }: { projectReady: boolean }):
           key === "n" ? "note" : "folder",
           // 落点口径与面板的新建入口**同一个函数**（旧版也是同一个 `openCreateNameModal`）。
           // `dropdownTargetFolder` 传 `null`（= 没有显式上下文）：下拉的目标目录是 `FilePanel`
-          // 的本地 state，而全局快捷键不来自下拉——旧版这条路径上它同样是 null。
+          // 的本地 state，而全局快捷键不来自下拉。
+          //
+          // **与旧版的一处已知差异（窗口很窄，已登记）**：旧版是在 `closeDropdown()` **之前**
+          // 算落点的（`app.js:11110-11112` 的 `inferredNewItemTargetFolder()` 先于 `:11113`
+          // 的 `closeDropdown()`），因此「文件夹的 `+` 下拉还开着时按 Ctrl+Alt+N」在旧版落点是
+          // **那个文件夹**，新版落点是 `currentNote`/首页。要复刻它就得把下拉的目标目录搬进
+          // store（那是 `FilePanel` 的本地 state），代价大于收益；窗口只有「下拉开着且立刻用
+          // 快捷键」这一种，且不发请求、不改文件，只影响新文档落在哪一层。
           inferredNewItemTargetFolder({
             dropdownTargetFolder: null,
             currentNote,

@@ -214,13 +214,14 @@ describe("QuickSwitcher", () => {
     // `var(--accent-tint)`，从未被检查。现在把选中行纳入遍历，并断言**至少检查到一条引用**。
     const selectedRow = rows()[0];
     expect(selectedRow.getAttribute("style"), "选中行必须有内联的高亮底色").toContain("var(--accent-tint)");
-    let checked = 0;
+    // 遍历的三层里，`selectedRow` **必然**带一条 `var(--accent-tint)`（上面那一条刚断言过），
+    // 因此循环一定至少执行一次——非空转由那一条保证，不再另设计数器。
+    // 曾经这里还有一条 `expect(checked).toBeGreaterThan(0)`：它被上面那条断言**蕴含**
+    // （同一元素、同一属性串），单独不可能失败，属于「看起来更严」的假覆盖。
     for (const element of [root, card(), selectedRow]) {
       for (const match of (element.getAttribute("style") ?? "").matchAll(/var\((--[\w-]+)\)/g)) {
-        checked += 1;
         expect(globalsCss, `内联样式引用了主题里不存在的 token：${match[1]}`).toContain(`${match[1]}:`);
       }
     }
-    expect(checked, "一条内联 var() 都没检查到 = 这条用例在空转").toBeGreaterThan(0);
   });
 });

@@ -499,6 +499,29 @@ describe("document-session", () => {
     expect(useDocumentSessionStore.getState().entries.has("p1::草稿.md")).toBe(false);
   });
 
+  /**
+   * **撞名不覆盖**：目标键已被另一条会话占用时，改键必须**跳过**那一条。
+   * `Map.set` 是静默覆盖，后果是另一篇文档的内存草稿**无声消失**——作者切回去才发现
+   * 改动没了（服务端那条路径不存在，草稿只活在内存里）。可达路径很窄（把笔记拖进一个
+   * 已有同名笔记的目录，服务端也会覆盖那个文件），但代价是别人的未保存内容。
+   */
+  it("rekeyPaths：目标键已被占用时跳过，双方的条目与草稿都还在", async () => {
+    await openDocument("p1", "草稿.md", "草稿正文");
+    store().edit("草稿的未保存修改");
+    await openDocument("p1", "序章.md", "序章正文");
+    store().edit("序章的未保存修改");
+
+    // 把「草稿.md」改键到已被「序章.md」占用的那个键上。
+    store().rekeyPaths((path) => (path === "草稿.md" ? "序章.md" : path));
+
+    const entries = useDocumentSessionStore.getState().entries;
+    const draftOf = (key: string) => String(entries.get(key)?.document?.snapshot.body ?? "");
+    expect(entries.has("p1::草稿.md"), "撞名时保持旧键，不覆盖目标").toBe(true);
+    expect(draftOf("p1::草稿.md")).toBe("草稿的未保存修改");
+    expect(draftOf("p1::序章.md"), "被撞的那条不许被动").toBe("序章的未保存修改");
+    expect(entries.size, "只应有这两条").toBe(2);
+  });
+
   it("rekeyPaths：mapper 返回原值表示不受影响（兄弟目录/未命中都不动）", async () => {
     await openDocument("p1", "第一卷/开篇.md", "第一卷正文");
     await openDocument("p1", "第二卷/开篇.md", "第二卷正文");
@@ -510,6 +533,50 @@ describe("document-session", () => {
     expect(entries.has("p1::幕一/开篇.md")).toBe(true);
     expect(entries.has("p1::第二卷/开篇.md")).toBe(true);
     expect(entries.has("p1::第一卷/开篇.md")).toBe(false);
+  });
+
+  /**
+   * **改键后必须重新武装读取**：首读还在飞时改名/移动，`applyReadResult` 会按**旧键**
+   * 找条目、找不到就返回 → 条目永远停在 `loading`（编辑面一直转圈），直到作者再点一次。
+   * 这里让读取可控地"慢"，在它落地之前改键，断言最终正文落在**新键**上。
+   */
+  it("rekeyPaths：首读仍在飞时改键，读取重新武装并落到新键", async () => {
+    // 可控的读取：每一次调用都挂住，直到测试自己放行。
+    const resolvers: Array<(value: { content: string; revisionId: string | null }) => void> = [];
+    setDocumentReaderForTests(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    /** 冲干净微任务，让 `.then` 链上的落地逻辑跑完。 */
+    const flush = async () => {
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    };
+
+    store().requestOpen("p1", "草稿.md");
+    expect(resolvers, "首读已经武装").toHaveLength(1);
+    // 首读还在飞：条目存在但还没有正文（正是会卡在 loading 的那个形态）。
+    expect(useDocumentSessionStore.getState().entries.get("p1::草稿.md")?.document).toBeNull();
+
+    store().rekeyPaths((path) => (path === "草稿.md" ? "序章.md" : path));
+    expect(resolvers.length, "改键后必须重新武装一次读取").toBe(2);
+
+    // 旧键的那次读取落地：条目已经不在旧键上 → 只能是 no-op（不得写回任何东西）。
+    resolvers[0]({ content: "旧键的迟到正文", revisionId: null });
+    await flush();
+    const afterOld = useDocumentSessionStore.getState().entries;
+    expect(afterOld.has("p1::草稿.md"), "旧键不得被迟到响应复活").toBe(false);
+    expect(afterOld.get("p1::序章.md")?.document, "旧键的内容不得写进新键").toBeNull();
+
+    // 重新武装的那次读取落地 → 正文出现在**新键**上（界面不再停在 loading）。
+    resolvers[1]({ content: "新章正文", revisionId: "rev-1" });
+    await flush();
+    expect(
+      useDocumentSessionStore.getState().entries.get("p1::序章.md")?.document?.snapshot.body,
+      "正文必须落到新键上",
+    ).toBe("新章正文");
+    resetDocumentReaderForTests();
   });
 
   // ── 二审 B/C：保存与自动保存各只有一条路径 ──────────────────────────────────

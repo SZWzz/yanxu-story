@@ -675,10 +675,17 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     let activeKey = current.activeKey;
     let lastActiveWithDocument = current.lastActiveWithDocument;
     let changed = false;
+    /** 改键后仍**没有正文**的条目：需要重新武装一次读取（见下面的循环）。 */
+    const needsRead: Array<{ key: string; projectId: string; path: string }> = [];
     for (const entry of current.entries.values()) {
       const nextPath = mapper(entry.path);
       if (nextPath === entry.path) continue;
       const nextKey = documentKey(entry.projectId, nextPath);
+      // **目标键已被另一条条目占用时跳过**（不覆盖）：`Map.set` 会静默吃掉那一条，
+      // 后果是**另一篇文档的内存草稿无声消失**。可达路径很窄（把笔记拖进一个已有同名
+      // 笔记的目录；服务端也会覆盖那个文件），但代价是别人的未保存内容——
+      // 宁可让撞名的这一条保持旧键（作者还能看到它、还能保存），也不吃掉它。
+      if (nextKey !== entry.key && entries.has(nextKey)) continue;
       const next = new Map(entries);
       next.delete(entry.key);
       next.set(nextKey, {
@@ -695,11 +702,17 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
       changed = true;
       if (activeKey === entry.key) activeKey = nextKey;
       if (lastActiveWithDocument === entry.key) lastActiveWithDocument = nextKey;
+      // 这一条改键后**没有正文**（首读还在飞，或者还没读过）→ 重新武装一次。
+      // 不重新武装的后果：`applyReadResult` 按**旧键**找条目、找不到就返回，条目永远停在
+      // `loading`，作者看到的是一个一直转圈的编辑面，直到他再点一次那篇文档才自愈。
+      if (!entry.document) needsRead.push({ key: nextKey, projectId: entry.projectId, path: nextPath });
     }
     if (!changed) return;
     // 在飞的那次保存打的是**旧路径**（文件已经改名/移动，那条请求会 404）：丢掉挂起态，
     // 草稿照旧留在条目上（`dirty` 仍为 true），作者下一次保存会打到新路径。
     set({ entries, activeKey, lastActiveWithDocument, pending: null });
+    // 在**落地之后**再武装：`startRead` 的回调会读 store 的状态，先落地才不会读到旧 entries。
+    for (const target of needsRead) startRead(target.key, target.projectId, target.path);
   },
 
   saveNowFor: (key) => {
