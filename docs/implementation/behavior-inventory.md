@@ -91,8 +91,9 @@
 未归属 = 不属于任何切片区间：`<body x-data>`、Main Container 头部与库加载遮罩的指令。
 它们在 `behavior-coverage.md` 里登记为「由 React 根与事件系统替代，无对应物」。
 
-自检：`node frontend/scripts/extract-alpine-inventory.mjs --check`（不写文件，只断言上表与
-`slice-map.mjs` 的 `expected` 逐项相等、合计仍为 2187 条 / 2255 次出现、未归属仍为 12 条）。
+自检：`npm --prefix frontend run check:slice-map`（= `node scripts/extract-alpine-inventory.mjs --check`）
+——不写文件，只断言上表与 `slice-map.mjs` 的 `expected` 逐项相等、合计仍为 2187 条 / 2255 次出现、
+未归属仍为 12 条且 `BI-` 列表逐字相同。它接在 `gate:app:fonts-free` 里，所以本表随 CI 一起被核对。
 
 ## `:` 属性绑定汇总（不逐条展开）
 

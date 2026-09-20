@@ -25,7 +25,9 @@
   `filename-validator`/`quick-switcher`/`editor-document`）、services（`api-client` 逐字搬运、
   `project-service`、`document-service`）、state（`ui-store`、`document-session`）。共 41 个测试文件 / 389 条单测。
 - **行为清单的覆盖机制**：`frontend/scripts/slice-map.mjs`（有序切片表：数组顺序 = 优先级仲裁顺序）、
-  `extract-alpine-inventory.mjs` 的「切片」列 + 「切片归属」一节 + `--check` 自检模式、
+  `extract-alpine-inventory.mjs` 的「切片」列 + 「切片归属」一节 + `--check` 自检模式
+  （npm script `check:slice-map`，**接在 `gate:app:fonts-free` 里**——它不写文件、不需要构建，
+  适合进 CI；此前它只靠人记得手敲）、
   人工台账 [`behavior-coverage.md`](behavior-coverage.md)（逐切片登记 + 未覆盖条目逐条带原因与归属）。
 - **oracle 对照**：`frontend/browser-tests/oracle-workspace.spec.mjs`（**13 条用例**，
   同一 spec 内开第二个 `browser.newContext`，两侧 trace 在单条断言里汇合）。
@@ -85,13 +87,14 @@
 | ├ 新版单元 | `npm run test:unit:app` | `Test Files 41 passed (41)` / `Tests 389 passed (389)` |
 | ├ 脚本单元 | `npm run test:scripts` | `# pass 22` / `# fail 0` |
 | ├ 纪律门禁 | `npm run check:discipline` | `三条硬纪律检查通过（已扫描 96 个文件）` |
+| ├ 切片表自检 | `npm run check:slice-map` | **退出码 0**（Fix pass 1 新接入，见 §4.2 第 10 条） |
 | └ 新版构建 | `npm run build:app` | `✓ 1805 modules transformed` / `✓ built in 1.75s`（bundle 见 §2） |
-| 无字体子集 | `npm --prefix frontend run gate:app:fonts-free` | **退出码 0**（同上四项，不含 build） |
+| 无字体子集 | `npm --prefix frontend run gate:app:fonts-free` | **退出码 0**（同上五项，不含 build） |
 | 旧版单元 | `npm --prefix frontend test` | **44 passed / 0 failed**（`# tests 44 / # pass 44 / # fail 0`），构成 **6 + 16 + 22** |
 | 旧版类型检查 | `npm --prefix frontend run typecheck` | 退出码 0（`tsconfig.react.json` 不受影响，输出为空） |
 | next 浏览器 | `npm --prefix frontend run test:browser:app -- --project=next` | **41 passed**（1.7 分钟；16 helper + 13 oracle + 7 shell + 3 document-session + 2 design） |
 | legacy 浏览器 | `npm --prefix frontend run verify:legacy-baseline` | **通过**（干净 3/3 次，环境性 0，可疑 0；§6 有表格） |
-| 切片表自检 | `node frontend/scripts/extract-alpine-inventory.mjs --check` | **退出码 0**：`2187 条 / 2255 次出现；SLICE_MAP 的 22 个区间项与 5 个切片合计全部等于 expected；未归属 12 条且 BI- 列表逐字相同` |
+| 切片表自检 | `npm --prefix frontend run check:slice-map`（= `node frontend/scripts/extract-alpine-inventory.mjs --check`） | **退出码 0**：`2187 条 / 2255 次出现；SLICE_MAP 的 22 个区间项与 5 个切片合计全部等于 expected；未归属 12 条且 BI- 列表逐字相同`（同一件事也在 `gate:app:fonts-free` 里跑一遍） |
 | 会话自检 | `node frontend/scripts/verify-legacy-baseline.mjs --self-test` | **退出码 0**：14 条夹具全 `ok`（分类器 / 判定 / 收集计数 / 重试检测 / 交叉检查） |
 | 冻结核对 | 见 §8 | **空输出** |
 | Python 回归 | `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` | **354 passed**（后端零改动） |
@@ -167,6 +170,34 @@
    （数组顺序 = 仲裁顺序），生成物的顺序必须与它同源，否则读者无法从生成物反推仲裁优先级。
 9. **Task 3 的 `/api/notes` 计数断言诊断指向**：`startsWith("/api/notes")` 会误吞文档读取
    `/api/notes/<path>`（正确性由逐位比对保证，但失败信息会指向错误的方向）→ 登记为覆盖台账第 30 条。
+
+### 4.3 Fix pass 1（评审判定 Needs fixes）的补充决定
+
+10. **`--check` 接进门禁**（评审 Minor 2）：计划里它只是脚本自带模式，**没有任何东西调用它**——
+   没有 npm script、CI 也不跑，守卫的是「切片表与未归属算术」却只靠人记得手敲。
+    新增 `check:slice-map` 并接在 **`gate:app:fonts-free` 末尾**（不写文件、不需要构建，适合进 CI）。
+    反向验证：把 `expected` 改错后门禁确实红在它这一步；把这一步摘掉、同样的错误 `expected` 则门禁绿
+    ——证明这条接线是**承重的**，不是装饰（见 Fix pass 1 报告）。
+11. **逐区间项比对改为调用 `sliceOfLine`**（评审 Minor 3）：原来那个比较自己重写了一遍
+    「先命中者胜」的仲裁规则（直接读 `ranges`）→ 将来改 tie-break 规则时，生成逻辑会变而守卫
+    仍然自洽地通过。现在归属由 `sliceOfLine` 说了算，区间只用来把行落到**具体的区间项**上；
+    另加一条「有切片但没有落进任何区间项」的计数，修掉归零时的静默空洞。
+12. **覆盖台账第 6 条的理由与归属被更正**（评审 Important）：原文写「wordmark / `appName` / 演示横幅 …
+    **不在本切片区间** | 计划 4」，而那 6 行（`index.html:9004-9015`）落在**首页网格区间 8953–9168**、
+    生成物给它们标的切片就是 `plan-2-workspace`——也就是说它们**已经算在 347 条里**，
+    而计划 4 的区间（8036–8719）**不包含**它们。这正是本机制要防的洞：到计划 7 机械遍历时，
+    这 6 行会被读成「已被一个已验收的切片覆盖」。真实理由是实现里写着的
+    `/static/wordmark.svg` 在新版 dev server 下不存在（`HomeGrid.tsx:65-67`）。
+    已改为写明「本切片刻意不渲染 + 已在 347 之内 + 渲染前提」。
+13. **两条统计条的归属写清**（评审 Minor 4）：本切片新建的 `StatsBar.tsx` 对应的是**首页网格的**统计条
+    （`index.html:9040-9072`，归 `plan-2-workspace`）；旧版另有 `#editor-stats-bar`（`index.html:10077+`，
+    归 `plan-6-editor`，依赖 `calculateStats`，本切片未建）。不写清会让计划 6 被记上一批本切片已交付的行为。
+    （评审判定里把两条统计条说成一条，此处按实测更正。）
+14. **设计文档 §10 的链接是死路径**（评审 Minor 1）：`specs/` 下的 `../../plans/…` 解析到
+    `docs/plans/`（不存在），已改为与同文件第 8 行一致的 `../plans/…`；该文档的 4 条相对链接现在全部可解析。
+15. **「347 条」加了限定词**（评审 Minor 5）：它容易被读成「347 条全部实现」，
+    而同一节的未覆盖条目 1–4/6/8 正好落在这些区间里 → 改为明写
+    「这是**归属**本切片的条数，不是**已实现**的条数」。
 
 ---
 
@@ -328,7 +359,10 @@ $ git status --short
 
 ## 9. 未决事项（交给计划 3）
 
-1. **未迁移清单里有 26 条集中在故事域与标签/共享两个方向**（28 条中的 26 条）：
+1. **未迁移清单里有 26 条集中在故事域与标签/共享两个方向**。
+   算术：清单一共 **28 条 = 14 个模式 × 2 个 token**（`STORY_DOMAIN` 10 + entityPicker 1 +
+   `templates` 1 + `tags` 1 + `shared-notes` 1；每个模式各写 `{PROJECT}` 与切换目标 id 两种形态）；
+   其中 **26 条 = 13 个模式 × 2**——即**除掉** `GET /api/templates` 那 2 条（它归本切片 Task 6）。
    计划 3 交付故事域后要**批量删除**对应条目；删除是「清单只允许缩短」的正常路径，
    但必须逐条核对关闭判据，不能为了让用例变绿而**加长**清单（加长即触发停止条件）。
 2. **列表虚拟化 / 排序口径**：本切片的树与首页网格都直接渲染全量 `notes`（与旧版一致）。

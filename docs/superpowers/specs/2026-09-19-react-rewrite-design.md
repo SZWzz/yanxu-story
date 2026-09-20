@@ -502,7 +502,7 @@ Vite dev server 上，即开发模式 React——StrictMode 会双调用 effect�
 | # | 计划 | 产出 |
 | --- | --- | --- |
 | 1 | 骨架、设计系统与行为清单 | **已完成**（2026-09-19） |
-| 2 | [工作区与文件树](../../plans/2026-09-19-react-rewrite-plan-2-workspace.md) | 第一个功能垂直切片 —— **已完成**（2026-09-20，见 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)） |
+| 2 | [工作区与文件树](../plans/2026-09-19-react-rewrite-plan-2-workspace.md) | 第一个功能垂直切片 —— **已完成**（2026-09-20，见 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)） |
 | 3 | 故事域 | 章节、实体、关系、图谱、交付 |
 | 4 | 设置与全局交互 | 设置表单、弹窗、命令、toast |
 | 5 | Agent | 协议状态机 + beautiful-ui 原语 |

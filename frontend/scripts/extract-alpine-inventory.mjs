@@ -178,11 +178,21 @@ if (checkOnly) {
   }
   // 逐**区间项**比对（比逐切片更严）：同一 slice 的多段合并后比较会互相抵消
   // ——一段多 1、另一段少 1，切片合计仍然相等。这里对 SLICE_MAP 的每一项单独计数。
+  //
+  // **归属由 `sliceOfLine` 说了算**，区间只用来把这一行落到**具体的区间项**上
+  // （同一 slice 有多个区间项，所以不能只按 slice 名归组）。这里刻意不自己重写一遍
+  // 「先命中者胜」的仲裁规则：那个规则只有一处实现，改它的时候这个守卫必须跟着变，
+  // 否则守卫会在生成逻辑已经改变之后仍然自洽地通过。
+  //
+  // 不需要断言「每一行都落进了某个区间项」：`row.slice` 就是 `sliceOfLine(row.line)` 的结果，
+  // 而命中的那个区间项自身一定包含该行——那个断言恒真，加进来只会是一条不能失败的断言。
   const perEntry = SLICE_MAP.map(() => 0);
   for (const row of rows) {
     if (row.slice === "—") continue;
-    const index = SLICE_MAP.findIndex((entry) =>
-      entry.ranges.some(([from, to]) => row.line >= from && row.line <= to),
+    const index = SLICE_MAP.findIndex(
+      (entry) =>
+        entry.slice === sliceOfLine(row.line) &&
+        entry.ranges.some(([from, to]) => row.line >= from && row.line <= to),
     );
     if (index >= 0) perEntry[index] += 1;
   }
@@ -276,8 +286,9 @@ const header = [
   "未归属 = 不属于任何切片区间：`<body x-data>`、Main Container 头部与库加载遮罩的指令。",
   "它们在 `behavior-coverage.md` 里登记为「由 React 根与事件系统替代，无对应物」。",
   "",
-  "自检：`node frontend/scripts/extract-alpine-inventory.mjs --check`（不写文件，只断言上表与",
-  "`slice-map.mjs` 的 `expected` 逐项相等、合计仍为 2187 条 / 2255 次出现、未归属仍为 12 条）。",
+  "自检：`npm --prefix frontend run check:slice-map`（= `node scripts/extract-alpine-inventory.mjs --check`）",
+  "——不写文件，只断言上表与 `slice-map.mjs` 的 `expected` 逐项相等、合计仍为 2187 条 / 2255 次出现、",
+  "未归属仍为 12 条且 `BI-` 列表逐字相同。它接在 `gate:app:fonts-free` 里，所以本表随 CI 一起被核对。",
   "",
   "## `:` 属性绑定汇总（不逐条展开）",
   "",
