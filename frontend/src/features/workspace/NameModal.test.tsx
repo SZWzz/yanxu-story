@@ -21,7 +21,6 @@ function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLE
 
 /** 浮层内部的查询：浮层与它的内容都在 `document.body` 上，不在 RTL 的 `container` 里。 */
 const inOverlay = (selector: string) => document.body.querySelector(selector);
-const allInOverlay = (selector: string) => document.body.querySelectorAll(selector);
 
 
 const KEYS = [
@@ -103,6 +102,36 @@ describe("NameModal", () => {
   });
 
   /**
+   * Enter 的**范围**是可配的（`enterFrom`）：旧版命名/模板框把 Enter 绑在名称输入框上
+   * （`@keydown.enter`），只有确认框才是 window 级。焦点不在输入框里时按 Enter
+   * 不该替用户提交——那一下应当是激活用户真正聚焦的那个控件。
+   */
+  it("焦点不在输入框里时 Enter 不提交（enterFrom: 'input'）", () => {
+    const onSubmit = vi.fn();
+    render(
+      <NameModal kind="note" targetFolder="" value="开篇" error="" busy={false} onSubmit={onSubmit} onChange={vi.fn()} onCancel={vi.fn()} />,
+    );
+    fireEvent.keyDown(document.body, { key: "Enter" });
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  /**
+   * 中文输入法：回车上屏那一下的 `keydown` 带 `isComposing`，此时提交会把**候选词**
+   * 当成名字提交掉。这条是改进（旧版没有），不改变任何 oracle 可观察的请求序列。
+   */
+  it("输入法组合中的 Enter 不提交（isComposing）", () => {
+    const onSubmit = vi.fn();
+    render(
+      <NameModal kind="note" targetFolder="" value="开" error="" busy={false} onSubmit={onSubmit} onChange={vi.fn()} onCancel={vi.fn()} />,
+    );
+    fireEvent.keyDown(inOverlay("#create-name-modal-input")!, { key: "Enter", isComposing: true });
+    expect(onSubmit).not.toHaveBeenCalled();
+    // 组合结束后同一位置的 Enter 照常提交。
+    fireEvent.keyDown(inOverlay("#create-name-modal-input")!, { key: "Enter", isComposing: false });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  /**
    * 补：错误槽的文案必须来自 `t()`，不是把 key 原样回显。
    *
    * 任务书的那条断言只要求 `[role='alert']` 的 textContent **truthy**——一个把 `error`
@@ -125,6 +154,31 @@ describe("NameModal", () => {
     const alert = inOverlay("[role='alert']");
     expect(alert?.textContent).toBe(sentinel("validation.forbidden_chars"));
     expect(alert?.textContent).not.toBe("validation.forbidden_chars");
+  });
+
+  /**
+   * `errorParams` 必须真的插进文案里。哨兵字典里 `notes.already_exists` 没有占位符，
+   * 因此**只断言哨兵是看不见这个缺陷的**——这里用一个带 `{{name}}` 的字典断言真实插值，
+   * 并显式断言没有把 `{{name}}` 原样渲染出来。
+   */
+  it("错误文案按 errorParams 插值（不是把 {{name}} 原样渲染出来）", () => {
+    installSentinelDictionary(KEYS, { "notes.already_exists": "已存在名为「{{name}}」的文档。" });
+    render(
+      <NameModal
+        kind="note"
+        targetFolder="第一卷"
+        value="开篇"
+        error="notes.already_exists"
+        errorParams={{ name: "第一卷/开篇.md" }}
+        busy={false}
+        onSubmit={vi.fn()}
+        onChange={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    const alert = inOverlay("[role='alert']")!;
+    expect(alert.textContent).toBe("已存在名为「第一卷/开篇.md」的文档。");
+    expect(alert.textContent).not.toContain("{{name}}");
   });
 
   it("没有错误时不渲染错误槽（合法输入不该看起来像失败）", () => {

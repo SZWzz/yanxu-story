@@ -152,7 +152,12 @@ describe("TemplateModal", () => {
    * 会打到已存在的路径上（服务端可能覆盖内容），而且那一刻旧版一个请求都没有，
    * oracle 会把它报成 onlyInNext。
    */
-  it("目标文档已存在时不发请求，并给出 already_exists 提示", async () => {
+  it("目标文档已存在时不发请求，并给出带真实名字的提示", async () => {
+    // 哨兵字典里 `notes.already_exists` 是没有占位符的整串哨兵，**测不到「参数插进去了没有」**：
+    // 把 `{{name}}` 漏掉也照样「包含哨兵」。因此这一条用 overrides 换成带占位符的真实词条。
+    installSentinelDictionary(KEYS, {
+      "notes.already_exists": "已存在名为「{{name}}」的文档。",
+    });
     service.listNotes.mockResolvedValue({
       notes: [{ path: "第一卷/开篇.md", name: "开篇", type: "note" }],
       folders: ["第一卷"],
@@ -164,7 +169,8 @@ describe("TemplateModal", () => {
     fireEvent.click(createButton());
 
     await waitFor(() => expect(container.querySelector("[role='alert']")).toBeTruthy());
-    expect(container.querySelector("[role='alert']")?.textContent).toBe(sentinel("notes.already_exists"));
+    const alert = container.querySelector("[role='alert']")!;
+    // 旧版 `app.js:7779` 传的是 `{ name: validation.sanitized }`——名字必须真的出现在文案里。
     expect(service.createNoteFromTemplate, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
   });
 

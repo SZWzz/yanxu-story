@@ -264,6 +264,12 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.delete_folder_for")));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog.textContent).toContain(sentinel("folders.confirm_delete"));
+    // 标题：面板这三处删除（目录/笔记/媒体）旧版都**不传** title，因此回落到
+    // `common.confirm_title`（`app.js:11348` 的 `title || t('common.confirm_title')`）。
+    // 把「回落值非空」钉住——评审怀疑标题是空的；空标题只会在「既没传 title、
+    // `common.confirm_title` 也不存在」时出现，而那条 key 在两个词表里都有。
+    expect(inOverlay("#confirm-modal-title")?.textContent).toBe(sentinel("common.confirm_title"));
+    expect(inOverlay("#confirm-modal-title")?.textContent).not.toBe("");
     // 未确认之前一个请求都不发（旧版是 `await this.confirmModalAsk(...)` 之后才动）。
     expect(service.deleteFolder).not.toHaveBeenCalled();
 
@@ -321,6 +327,34 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
 
     await waitFor(() => expect(documents.create).toHaveBeenCalledWith("p1", "第一卷/新章.md"));
+  });
+
+  /**
+   * 面板的新建路径也要把 `{{name}}` 真的插进去（旧版 `app.js:11202` 传的是**完整笔记路径**，
+   * 含目录与 `.md`——与目录那条只传目录名不同，两处都照旧版走）。
+   * 哨兵字典下测不到插值，所以这一条用 overrides 换成带占位符的真实词条。
+   */
+  it("新建时命中已存在的文档：不发请求，且提示里带真实路径（不是字面量 {{name}}）", async () => {
+    installSentinelDictionary(KEYS, {
+      "notes.already_exists": "已存在名为「{{name}}」的文档。",
+    });
+    const { container } = await renderReadyTree();
+    fireEvent.click(
+      within(container.querySelector("#sidebar-project-root") as HTMLElement).getByRole("button", {
+        name: sentinel("sidebar.new_note"),
+      }),
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_note") }));
+    fireEvent.change(inOverlay("#create-name-modal-input") as HTMLInputElement, {
+      target: { value: "草稿" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
+
+    await waitFor(() => expect(inOverlay("[role='alert']")).toBeTruthy());
+    const alert = inOverlay("[role='alert']")!;
+    expect(alert.textContent, "旧版传的是完整笔记路径").toBe("已存在名为「草稿.md」的文档。");
+    expect(alert.textContent).not.toContain("{{name}}");
+    expect(documents.create, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
   });
 
   it("在项目根新建文件夹：走 validatePath（允许斜杠建多级），POST 的 path 是整条路径", async () => {
