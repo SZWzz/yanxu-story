@@ -96,6 +96,18 @@ export type DocumentSessionState = {
   entries: Map<string, DocumentEntry>;
   /** 当前文档的 key（`''` = 没有打开文档）。 */
   activeKey: string;
+  /**
+   * **旧版 `currentNote` 的对应物**：最后一个「有正文、且成为过活动文档」的 key。
+   *
+   * 存在的唯一理由是自动保存的回落（见 `scheduleAutosave`）：旧版 `loadNote` 是
+   * `await response.json()` **之后**才改 `currentNote`（`app.js:10621`），所以「打开另一篇、
+   * 而那一篇还没读到」的窗口里，`saveNote()` 保存的仍是**上一篇**。用 Map 的迭代顺序代替
+   * 是错的——`withEntry` 是 `new Map(entries).set(...)`，**Map 的顺序是首次插入顺序**，
+   * 重新打开一个已有条目不会改变它的位置，于是「最后一个」会退化成「最后首次打开的那个」，
+   * 与「上一个活动文档」在**两个以上候选**时分歧（分歧的后果正是回落想防的那件事：
+   * 上一篇的最后几笔改动没被冲刷，而定时器已经被消费掉了）。
+   */
+  lastActiveWithDocument: string;
   pending: PendingSave;
 
   /**
@@ -458,7 +470,10 @@ function applyReadResult(
   const entry = state.entries.get(key);
   if (!entry || entry.document) return; // 已有正文 ⇒ 丢弃（草稿优先）
   const entries = entriesWithDocument(state, projectId, path, result.content, result.revisionId ?? null);
-  if (entries) useDocumentSessionStore.setState({ entries });
+  if (!entries) return;
+  // 旧版在这里（`await response.json()` 之后）赋值 `currentNote`：正文到达的那篇就是
+  // 「当前文档」，即使它此刻不是 `activeKey`（作者又开了别篇），保存目标也仍按旧版口径走。
+  useDocumentSessionStore.setState({ entries, lastActiveWithDocument: key });
 }
 
 /** 读取失败落地：同样不切当前文档（失败的读取不得把别处的文档变成错误态）。 */
@@ -503,6 +518,7 @@ function blankEntry(projectId: string, path: string): DocumentEntry {
 export const useDocumentSessionStore = create<DocumentSessionState>((set, get) => ({
   entries: new Map<string, DocumentEntry>(),
   activeKey: "",
+  lastActiveWithDocument: "",
   pending: null,
 
   requestOpen: (projectId, path, options = {}) => {
@@ -513,7 +529,11 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     if (entry?.document) {
       // 已有正文：只切当前文档，**不重读**（草稿优先——重读的结果要么被丢弃，要么覆盖草稿）。
       // 旧版每次点击都会重读，这条差异已登记在报告里。
-      set({ activeKey: key, pending: current.activeKey === key ? current.pending : null });
+      set({
+        activeKey: key,
+        lastActiveWithDocument: key,
+        pending: current.activeKey === key ? current.pending : null,
+      });
       return;
     }
     set({
@@ -624,12 +644,13 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
         state.saveNow();
         return;
       }
-      // 当前活动条目**还没有正文**（正在读 / 读取失败）：回落到「最近打开、有正文且仍为脏」
-      // 的那一篇——这正是旧版的等价行为：`loadNote` 是在 fetch **返回之后**才改
-      // `currentNote`/`noteContent`（`app.js:10590-10700`），所以这个窗口里旧版 POST 的
-      // 就是原来那一篇。少了这一条，作者在 A 里打的最后一个字会停在内存里，直到他回到 A。
-      const fallback = [...state.entries.values()].filter((item) => item.document?.dirty).pop();
-      if (!fallback) return; // 没有可写的东西（没有正文、或都不脏）⇒ no-op
+      // 当前活动条目**还没有正文**（正在读 / 读取失败）：回落到「最后一个有正文的、
+      // 成为过活动文档的那一篇」——旧版在这个窗口里 POST 的就是它（`loadNote` 在
+      // `await response.json()` 之后才改 `currentNote`，`app.js:10621`）。
+      // **不查脏**：与主路径、与旧版 `saveNote()` 一致（`app.js:11878-11883` 没有脏检查，
+      // 因此「编辑 A → Ctrl+S 清脏 → 打开 C 且 C 挂住」在两侧都是会多发一次 A 的 POST）。
+      const fallback = state.entries.get(state.lastActiveWithDocument);
+      if (!fallback?.document) return; // 没有任何有正文的文档 ⇒ no-op
       state.saveNowFor(fallback.key);
     }, getAutosaveDelayMs());
   },
@@ -654,7 +675,15 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     });
   },
 
-  close: () => set({ activeKey: "", pending: null }),
+  close: () =>
+    set({
+      activeKey: "",
+      // 旧版 `clearCurrentDocumentForStoryProject` 把 `currentNote` 清空（`app.js:1660`），
+      // 于是那条陈旧的 `saveTimeout` 触发时 `saveNote()` 直接早退（没有 currentNote）——
+      // 这里的回落候选必须一起清掉，否则会多发一条旧版不会发的 POST。
+      lastActiveWithDocument: "",
+      pending: null,
+    }),
 
   getActive: () => {
     const state = get();
@@ -683,6 +712,11 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     clearReadState();
     cancelAutosaveForTests();
     documentSaver = null;
-    set({ entries: new Map<string, DocumentEntry>(), activeKey: "", pending: null });
+    set({
+      entries: new Map<string, DocumentEntry>(),
+      activeKey: "",
+      lastActiveWithDocument: "",
+      pending: null,
+    });
   },
 }));
