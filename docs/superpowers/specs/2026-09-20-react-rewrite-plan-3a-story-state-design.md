@@ -340,6 +340,19 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 新增 `oracle-story.spec.mjs`，沿用计划 2 的同一 spec 内双 `browser.newContext` 汇合、
 `diffTracesOrdered` 逐位比对、比对含查询串。**归一化规则不得新增**（第 3 条即停止条件）。
 
+**文件命名是承重的**（实测 `playwright.config.mjs`）：legacy project 的 `testIgnore` 是
+`["**/runtime/**", "**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/**"]`(:52)，
+next project 的 `testMatch` 是 `["**/next-*.spec.mjs", "**/oracle-*.spec.mjs", "**/helpers/*.test.mjs"]`(:68)。
+两边都是 **glob**，所以新 oracle spec 会被 next 自动收集、被 legacy 自动排除，
+**Task 9 不需要改 `playwright.config.mjs`**。
+（顺带更正一处会误导人的说法：计划 2 的冻结条款原文是
+「…、`frontend/playwright.config.mjs` **之外**的旧版构建入口」，那个 config **不在**冻结集合里，
+本重写期间它自己就有两次提交（`4959531`、`5419da6`，正是加这两个 project 规则的那两次）。
+改它是允许的，只是本切片用不着。）
+但前提是实现者按 `oracle-*.spec.mjs` 命名：写成 `story-oracle.spec.mjs` 就会被 legacy 收进去，
+两条腿同时打 4173、产出两条相同 trace 与一个空 diff——那正是计划 2 在 :61-62 的注释里
+专门警告过的「空对空假通过」。收口记录的 §3 要把这条作为一个显式核对项列出。
+
 用例集合（每条都要具名，且必须真的两侧汇合）：
 
 1. 打开一个已有故事项目 → 10 条并发取数的**序列**两侧一致；
