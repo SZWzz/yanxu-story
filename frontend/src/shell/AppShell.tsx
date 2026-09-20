@@ -1,11 +1,19 @@
-import type { CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import IconRail from "@app/shell/IconRail";
 import SidebarResizer from "@app/shell/SidebarResizer";
 import MobileTabs from "@app/shell/MobileTabs";
+import { useGlobalShortcuts } from "@app/shell/use-global-shortcuts";
 import FilePanel from "@app/features/workspace/FilePanel";
 import WorkspaceMain from "@app/features/workspace/WorkspaceMain";
+import QuickSwitcher from "@app/features/workspace/QuickSwitcher";
+import { useActiveProjectId, useNotesQuery } from "@app/features/workspace/hooks";
+import type { QuickSwitcherNote } from "@app/domain/quick-switcher";
+import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import { cn } from "@app/utils/cn";
+
+/** 列表未到达时的**稳定**空引用：每次渲染新建 `[]` 会让浮层的「结果变化→选中归零」每次都触发。 */
+const EMPTY_NOTES: QuickSwitcherNote[] = [];
 
 /**
  * 应用外壳：icon rail + 侧栏 + 主内容区 + 移动端标签栏。
@@ -36,6 +44,29 @@ export default function AppShell() {
   const width = useUiStore((state) => state.sidebarWidth);
   const mobileSidebarOpen = useUiStore((state) => state.mobileSidebarOpen);
   const setMobileSidebarOpen = useUiStore((state) => state.setMobileSidebarOpen);
+  const quickSwitcherOpen = useUiStore((state) => state.quickSwitcherOpen);
+  const setQuickSwitcherOpen = useUiStore((state) => state.setQuickSwitcherOpen);
+
+  /**
+   * 全局快捷键注册在**外壳**（Task 9）：整个应用生命周期里外壳只渲染一次，因此
+   * 「`Ctrl/Cmd+S` 只有一处绑定」是结构性的，不靠各个组件自觉。
+   */
+  useGlobalShortcuts();
+
+  /**
+   * Quick Switcher 的数据来自**文件树那一条**查询（`['notes', projectId]`）。
+   *
+   * 复用而不是新开 `useQuery`：同一个 key 由 React Query 去重，打开浮层不会多打一条
+   * `GET /api/notes`（旧版 Quick Switcher 自己不取数，读的是内存里的 `notes`）。
+   * 请求的**发起时机**也不变：`activeId` 要等 `['projects']` 回来才有值，
+   * 因此首屏的顺序仍是「项目目录 → 笔记列表」。
+   *
+   * 浮层的渲染 owner 放在外壳，是因为它是**跨两种主内容视图**（首页网格 / 文档编辑面）
+   * 的全局浮层；`FilePanel` 同时是另一个 Task 的渲染 owner，不接受本任务的改动。
+   */
+  const { activeId } = useActiveProjectId();
+  const notesQuery = useNotesQuery(activeId);
+  const notes = useMemo(() => notesQuery.data?.notes ?? EMPTY_NOTES, [notesQuery.data]);
 
   return (
     <div className="relative flex h-screen overflow-hidden bg-page text-ink">
@@ -83,6 +114,22 @@ export default function AppShell() {
         />
       )}
       <MobileTabs />
+
+      {/* Quick Switcher（浮层，portal 到 body、层级 1200）。关着时**不挂载**：
+          旧版 `x-show` 保留 DOM，但查询词与选中项是浮层的本地 state，卸载即归零——
+          与旧版 `openQuickSwitcher` 手工重置那两个字段同果。 */}
+      {quickSwitcherOpen && (
+        <QuickSwitcher
+          notes={notes}
+          onSelect={(path) => {
+            // 旧版 `selectQuickSwitcherNote` → `loadNote(note.path)`：只把这篇登记成当前文档，
+            // 正文由会话 store 按文档身份读一次（组件渲染不是请求来源）。
+            useDocumentSessionStore.getState().requestOpen(activeId, path);
+            setQuickSwitcherOpen(false);
+          }}
+          onClose={() => setQuickSwitcherOpen(false)}
+        />
+      )}
 
       {/* 中英混排样本：刻意不带内联 font-family，验证的是从 :root 继承的 --font-sans。 */}
       <p data-cjk-sample="true" className="sr-only">

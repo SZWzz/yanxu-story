@@ -18,7 +18,13 @@ import { serverMessage } from "../errors";
  * （Tab/Enter 缩进、Markdown 续行、输入法合成、语法蒙层、滚动同步、撤销栈……）
  * 也在那份计划里产出。本切片只保证**会话状态机成立**：草稿、脏标记、保存、
  * 迟到响应被丢弃、正文不进 query cache。因此这里的 textarea 只做三件事：
- * 显示会话草稿、把输入写回会话、按 Ctrl/Cmd+S 走一次保存。
+ * 显示会话草稿、把输入写回会话、把保存按钮的点击转给会话。
+ *
+ * **本组件刻意不绑 `Ctrl/Cmd+S`**（Task 9 的收口，二选一里的 ①）：旧版只有**一处**
+ * 全局监听（`app.js:1141-1145`）而编辑器并不自己绑，因此那一条绑定归
+ * `@app/shell/use-global-shortcuts`。这里若再绑一处，一次按键会走两条路、各发一条
+ * `POST /api/notes/<path>` —— 旧版没有这个请求序列，oracle 会报出来。收敛到全局之后，
+ * 焦点不在编辑器里（树行、工具栏）按键同样保存，与旧版一致。
  *
  * **本组件不读正文**：读取由会话 store 在 `requestOpen` 时发起（按文档身份，见
  * `state/document-session.ts`）。因此组件的渲染/卸载/重挂都不会产生任何请求——
@@ -153,19 +159,11 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
     session.scheduleAutosave();
   };
 
-  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    // 旧版 `app.js:1147`：(ctrlKey || metaKey) && key.toLowerCase() === 's'，
-    // **不要求** !shiftKey——Ctrl/Cmd+Shift+S 在旧版同样保存。
-    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
-    event.preventDefault();
-    // 阻止冒泡：Task 9 的全局快捷键里也有一条 Ctrl/Cmd+S（`use-global-shortcuts`），
-    // 不拦住会让「焦点在正文里按一次 Ctrl+S」变成两次 POST。
-    event.stopPropagation();
-    // **刻意不清**已排队的自动保存定时器（旧版 `app.js:1141-1153` 同样不清）：
-    // 「打字 → 立刻 Ctrl+S」在两侧都是两次 POST——手动一次、约 1 秒后防抖一次。
-    // 想「顺手改进」成取消，就会让两侧的请求序列对不上（Task 10 的编辑保存用例要比对这条）。
-    runSave();
-  };
+  // `Ctrl/Cmd+S` 的绑定**不在这里**（Task 9 的收口 ①，理由见文件头注释）：本文件删掉了
+  // 原先绑在 textarea 上的那一处，全局唯一绑定在 `@app/shell/use-global-shortcuts`。
+  // 由此保住的两条旧版语义：①「打字 → 立刻 Ctrl+S」仍是两次 POST（手动一次 + 约 1 秒后
+  // 防抖一次，全局那一处**刻意不清**已排队的定时器，旧版 `app.js:1141-1153` 同样不清）；
+  // ② 焦点不在编辑器里时按 Ctrl/Cmd+S 也保存（旧版是 window 级监听）。
 
   if (!projectId || !path) return null;
 
@@ -211,7 +209,6 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
         <textarea
           value={draft}
           onChange={onChange}
-          onKeyDown={onKeyDown}
           // 旧版正文的 placeholder 与可访问名（`index.html:9813-9814`）——
           // 不是 `notes.input_placeholder`，那是命名框（「文档名称」）的 key。
           placeholder={t("editor.placeholder")}
