@@ -59,14 +59,15 @@ export default function FavoritesSection({ notes, currentNote = "", onOpenNote }
         <div className="mt-1">
           {favoriteNotes.map((note) => {
             const active = currentNote === note.path;
+            // 收藏行是**普通 `div` + `:title`**（旧版 `index.html:7277-7283`），刻意**不给**
+            // `role="button"` 与 `aria-label`：凭空加按钮角色，会让同一篇笔记在「树里的行」
+            // 「收藏区的行」「行内删除按钮」三处都命中 `getByRole("button", { name: … })`，
+            // 严格模式定位器随即违规。行内只有移除按钮是真按钮（旧版也是 `<div @click>` 套 `<button>`）。
             return (
               <div
                 key={note.path}
                 data-path={note.path}
                 title={note.path}
-                role="button"
-                tabIndex={0}
-                aria-label={note.name}
                 onClick={() => onOpenNote(note.path)}
                 className={cn(
                   "hover-accent group flex cursor-pointer items-center justify-between rounded-chip px-2 py-1.5 text-xs",

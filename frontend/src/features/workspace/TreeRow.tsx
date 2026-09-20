@@ -45,18 +45,22 @@ export function sortedFolderNodes(node: FolderNode, sortMode: SortMode): FolderN
 /**
  * 文件树的一行：文件夹行或笔记行。
  *
- * **可访问名的来源在两种行上刻意不同**（两处都实测过，不是猜的）：
- * - **文件夹行显式给 `aria-label={`展开文件夹 ${name}`}`**。旧版的行名是模板拼出来的
- *   `展开文件夹 <name>`（`react-workspace-migration.spec.mjs:21` 用
- *   `getByRole("button", { name: /展开文件夹 chapters/ })` 锁住了这个形态），
- *   而行内只有「名字」这一个文本节点——按内容取名只会得到 `第一卷`。
- *   实测：删掉这个 `aria-label`，FileTree 的两条用例立刻红在
- *   `Unable to find ... name "展开文件夹 第一卷"`。
- * - **笔记行不写 `aria-label`**，名字按内容取。这既是对齐迁移层 `NoteRow`
- *   （`WorkspaceFilePanel.tsx:96-116`，冻结断言 `getByRole("button", { name: "react-opening" })`），
- *   也因为实测确认了**行内按钮的 `aria-label` 不会渗进行名**：删掉笔记行的 `aria-label`
- *   后 `getByRole("button", { name: "草稿" })` 仍然通过，行名没有被
- *   `«sidebar.delete_file_for»` 污染。少一个属性就少一处可能与内容不同步的副本。
+ * **两种行都显式给 `aria-label`**，都不靠「按内容取名」：
+ * - **文件夹行**：名字必须是 `展开文件夹 <name>`（`react-workspace-migration.spec.mjs:21` 用
+ *   `getByRole("button", { name: /展开文件夹 chapters/ })` 锁住了这个形态），而行内只有「名字」
+ *   一个文本节点——按内容取名只会得到 `第一卷`。实测：删掉这个 `aria-label`，FileTree 的两条用例
+ *   立刻红在 `Unable to find ... name "展开文件夹 第一卷"`。
+ * - **笔记行**：必须显式命名，因为行内嵌着一个带 `aria-label` 的删除按钮，而**真实浏览器推导行名
+ *   时会把后代控件（control）的 `aria-label` 计入**。不写显式 `aria-label` 时行名会变成
+ *   `草稿 删除文件：草稿`，于是冻结写法 `getByRole("button", { name: "草稿" })` 会**同时命中行与
+ *   删除按钮**（Playwright 未给 `exact: true` 时把 `=` 放宽成 `*=`）→ 严格模式违规。
+ *   旧版的行是普通 `<div>`（`app.js:8596`），只会命中一个。
+ *
+ * **这条缺陷在 jsdom 里看不见，原因是测试侧的实现细节、不是事实**：`dom-accessibility-api`
+ * 递归时跳过嵌套控件（`skipToStep2E = context.recursion && isControl(current)`）。所以
+ * 「删掉笔记行的 `aria-label`，单测仍全绿」只证明了两侧口径不同，**不能**证明这个属性冗余
+ * （同一份代码在真实浏览器里的行名是被污染的）。浏览器侧的后果由 Task 10 的 oracle 用例覆盖；
+ * 本任务先在 `FileTree.test.tsx` 里用一条结构断言（行上存在 `aria-label` 且等于笔记名）钉住它。
  *
  * 行的角色是 `role="button"`（而不是 `<button>`）+ 内部真按钮：旧版行是 `<div onclick>`
  * 套 `<button onclick>`，照抄成 `<button>` 套 `<button>` 会触发 React 的嵌套校验告警，
@@ -209,6 +213,7 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
       data-type={note.type}
       role="button"
       tabIndex={0}
+      aria-label={note.name}
       draggable
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAG_PATH_MIME, note.path);

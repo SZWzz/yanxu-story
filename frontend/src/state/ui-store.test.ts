@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useUiStore } from "@app/state/ui-store";
 
 function reset() {
@@ -83,6 +83,37 @@ describe("ui-store", () => {
     expect(localStorage.getItem("sidebarPanelCollapsed")).toBe("true");
     useUiStore.getState().commitSidebarWidth(280);
     expect(localStorage.getItem("sidebarWidth")).toBe("280");
+  });
+
+  it("布尔偏好的缺省值按字段给：favoritesExpanded 空 profile 是 true，存过 false 才是 false", () => {
+    // 旧版默认 `favoritesExpanded: true`（app.js:62 的 default、app.js:365 的字段初始化）。
+    // 把「没存过」折成 false 的后果是：新装的机器上收藏区画成收起，而旧版是展开的
+    // ——一个只能在「空 localStorage」下复现的偏离，正常用例（先写再读）永远碰不到。
+    expect(localStorage.getItem("favoritesExpanded")).toBeNull();
+    useUiStore.getState().hydrateFromLocalStorage();
+    expect(useUiStore.getState().favoritesExpanded).toBe(true);
+
+    localStorage.setItem("favoritesExpanded", "false");
+    useUiStore.getState().hydrateFromLocalStorage();
+    expect(useUiStore.getState().favoritesExpanded).toBe(false);
+
+    localStorage.setItem("favoritesExpanded", "true");
+    useUiStore.getState().hydrateFromLocalStorage();
+    expect(useUiStore.getState().favoritesExpanded).toBe(true);
+
+    // 反向对照：折叠态的缺省值**不是** true（旧版初始展开，但存过就是存过的值）。
+    localStorage.removeItem("sidebarPanelCollapsed");
+    useUiStore.getState().hydrateFromLocalStorage();
+    expect(useUiStore.getState().sidebarPanelCollapsed).toBe(false);
+  });
+
+  it("favoritesExpanded 的**初始化**（不是 hydrate）也取 true", async () => {
+    // 首屏同步读是另一条路径（模块初始化时读一次），hydrate 只是覆盖同一批值。
+    // 用动态 import + 重置模块注册表来观察真正的初始化值。
+    vi.resetModules();
+    localStorage.clear();
+    const fresh = await import("@app/state/ui-store");
+    expect(fresh.useUiStore.getState().favoritesExpanded).toBe(true);
   });
 
   it("收藏只有一个事实源：数组即真相，Set 是派生选择器", () => {
