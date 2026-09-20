@@ -109,16 +109,19 @@ describe("projectKeys.note 的调用方扫描器（夹具：证明上面那条�
   });
 
   it("去注释器不会「失败开口」：字符串里的 // 与 glob 里的 /* 都不得吞掉后面的真调用", () => {
-    const sneaky = [
-      'const host = "https://example.com";',
-      'const glob = "/src/**/*.{ts,tsx}";',
-      'const loader = import.meta.glob("/src/**", { query: "?raw" });',
+    // 夹具必须**真的能把调用藏起来**，否则这条断言对旧实现也成立（等于白写）：
+    // - 行注释形状：调用必须在**同一行的 `//` 之后**——正则版 `\/\/.*$` 会把该行后半截删掉；
+    // - 块注释形状：glod 串里的 `/*` 之后必须**再出现一个 `*/`**，正则版
+    //   `\/\*[\s\S]*?\*\/` 才会把两者之间的代码整段吃掉（含那次真调用）。
+    const sameLineHidden = 'const u = "https://x"; const q = projectKeys.note(p, x);';
+    const eager = [
+      'const glob = "/src/**";',
       'const q = projectKeys.note("p1", "x.md");',
+      '/* 一段普通注释 */',
     ].join("\n");
-    // 旧的正则版本会把 `//` 之后的同一行、以及 glob 串里的 `/*` 之后的一大段当成注释删掉，
-    // 于是最后那行真调用**被藏起来**（这一格就是钉那个失败口的）。
-    expect(findNoteKeyCallers({ "/src/e.tsx": sneaky })).toEqual(["/src/e.tsx"]);
-    // 反过来：注释里的符号（行注释与块注释）都不得被当成调用方。
+    expect(findNoteKeyCallers({ "/src/e.ts": sameLineHidden })).toEqual(["/src/e.ts"]);
+    expect(findNoteKeyCallers({ "/src/h.ts": eager })).toEqual(["/src/h.ts"]);
+    // 反向：注释里的符号（行注释与块注释）都不得被当成调用方。
     expect(findNoteKeyCallers({ "/src/f.ts": "/* projectKeys.note( */\n// projectKeys.note(" })).toEqual([]);
     // 字符串里带符号的形态（本文件自己就有这种夹具）应当被找到——说明它没被当成注释删掉。
     expect(findNoteKeyCallers({ "/src/g.tsx": 'it("projectKeys.note( 的调用方", () => {});' })).toEqual([
@@ -498,6 +501,51 @@ describe("document-session", () => {
     }
   });
 
+  it("自动保存的回落：活动条目还没有正文时，保存**最近有正文且仍为脏**的那一篇（旧版同序）", async () => {
+    vi.useFakeTimers();
+    try {
+      // A 有正文并被打字（脏）；随后打开 B，而 B 的读取**挂住**（正文还没到）。
+      await openDocument("p1", "A.md", "A 的正文");
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      store().setDocumentSaver(saver);
+      store().edit("A 改过");
+      let releaseB!: (value: DocumentReadResult) => void;
+      setDocumentReaderForTests(() => new Promise<DocumentReadResult>((resolve) => {
+        releaseB = resolve;
+      }));
+      store().requestOpen("p1", "B.md");
+      expect(store().getActive()?.path).toBe("B.md");
+      expect(selectActive(store())?.document).toBeNull(); // B 还没有正文
+      store().scheduleAutosave(); // 在 A 里打字之后武装（这里直接调，等价于那次 @input）
+      await vi.advanceTimersByTimeAsync(1200);
+      // 旧版 `loadNote` 是 fetch **返回之后**才改 `currentNote`（app.js:10590-10700），
+      // 因此这个窗口里它 POST 的是 A。少了这条回落，这一次写入会被整条吞掉。
+      expect(saver).toHaveBeenCalledTimes(1);
+      expect(saver).toHaveBeenCalledWith("A 改过");
+      releaseB({ content: "B 的正文" });
+    } finally {
+      resetDocumentReaderForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it("自动保存的回落：候选都不脏 ⇒ no-op（不写无关文档）", async () => {
+    vi.useFakeTimers();
+    try {
+      await openDocument("p1", "A.md", "A 的正文"); // 干净
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      store().setDocumentSaver(saver);
+      setDocumentReaderForTests(() => new Promise<DocumentReadResult>(() => {}));
+      store().requestOpen("p1", "B.md"); // 挂住 ⇒ 活动条目没有正文
+      store().scheduleAutosave();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(saver).not.toHaveBeenCalled();
+    } finally {
+      resetDocumentReaderForTests();
+      vi.useRealTimers();
+    }
+  });
+
   // ── I3（二审修正）：失败记到拥有者条目 ──────────────────────────────────────
 
   it("别的文档的保存失败不记到当前文档头上（但**记在它自己的条目上**）", async () => {
@@ -519,6 +567,24 @@ describe("document-session", () => {
     expect(owner?.document?.saving).toBe(false);
     expect(owner?.document?.saveError).toBeInstanceOf(Error);
     expect(documentStatus(owner!)).toBe("error");
+  });
+
+  it("切换文档后完成的那次保存落到**拥有者条目**上（不会永远停在 saving: true）", async () => {
+    await openDocument("p1", "开篇.md", "开篇正文");
+    store().edit("开篇改过");
+    const request = store().beginSave()!.request;
+    // 保存还在飞的时候切到另一篇：过去这份成功响应会被整条丢弃 ⇒ 开篇永远停在
+    // `saving: true`（脏标记也一直挂着）。
+    await openDocument("p1", "第二幕.md", "第二幕正文");
+    store().completeSave(request, { revisionId: "rev-3" });
+    const owner = useDocumentSessionStore.getState().entries.get("p1::开篇.md");
+    expect(owner?.document?.saving).toBe(false);
+    expect(owner?.document?.dirty).toBe(false);
+    expect(owner?.document?.sourceRevision).toBe("rev-3");
+    expect(documentStatus(owner!)).toBe("saved");
+    // 当前文档（第二幕）不受影响。
+    expect(store().getActive()?.path).toBe("第二幕.md");
+    expect(store().getActive()?.status).toBe("ready");
   });
 
   it("正向对照：本文档自己的保存失败**要**被记上（上一条不是「failSave 永远 no-op」）", async () => {

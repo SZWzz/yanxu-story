@@ -119,6 +119,8 @@ export type DocumentSessionState = {
   edit: (content: string) => void;
   /** 捕获当前草稿并返回 CAS 凭据；调用方拿它去 `documentService.save`。无文档时返回 null。 */
   beginSave: () => { request: EditorDocumentRequest } | null;
+  /** 捕获**指定条目**的草稿并返回 CAS 凭据（自动保存的回落路径用）。 */
+  beginSaveFor: (key: string) => { request: EditorDocumentRequest } | null;
   completeSave: (
     request: EditorDocumentRequest,
     result: { revisionId?: string | null } | null | undefined,
@@ -136,6 +138,11 @@ export type DocumentSessionState = {
    * `failSave` 的 documentRefId 判定）。没有当前文档时是 no-op。
    */
   saveNow: () => void;
+  /**
+   * 保存**指定**条目（自动保存在「活动条目还没有正文」时回落到上一篇用，见 `scheduleAutosave`）。
+   * 键不存在或没有正文时是 no-op。
+   */
+  saveNowFor: (key: string) => void;
   /**
    * 武装一次防抖自动保存（旧版 `autoSave()`，`app.js:11479-11517`）：总是先清掉上一个
    * 定时器再重新武装。**排程不查脏、触发也不查脏**，触发时保存**当时活动的那篇**。
@@ -535,8 +542,14 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
   },
 
   beginSave: () => {
+    const active = activeEntry(get());
+    if (!active) return null;
+    return get().beginSaveFor(active.key);
+  },
+
+  beginSaveFor: (key) => {
     const current = get();
-    const entry = activeEntry(current);
+    const entry = current.entries.get(key);
     if (!entry?.document) return null;
     const { state, request } = beginEditorDocumentSave(entry.document);
     set({
@@ -548,29 +561,40 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
 
   completeSave: (request, result) => {
     const current = get();
-    const entry = activeEntry(current);
+    // 与 `failSave` 对称：按 `request.documentRefId` 找到**拥有者条目**，而不是只看当前文档。
+    // 只看当前文档的后果是「切走之后完成的那次保存」被整条丢弃 ⇒ 拥有者条目永远停在
+    // `saving: true`（今天无害，但理由与 failSave 那处一字不差）。
+    const key = request?.documentRefId;
+    const entry = key ? current.entries.get(key) : null;
     if (!entry?.document) return;
     const document = completeEditorDocumentSave(
       entry.document,
       request,
       result?.revisionId ?? null,
     );
-    // CAS 早退：reducer 原样返回入参 ⇒ 这份响应不属于当前草稿（迟到、或别的文档）。
+    // CAS 早退：reducer 原样返回入参 ⇒ 这份响应不属于这份草稿（迟到、或版本对不上）。
     // **一个字都不改**，包括状态：把 pending 清掉会把「保存中」变成「已保存」。
     if (document === entry.document) return;
-    const settled = current.pending?.request === request ? null : current.pending;
+    const settled =
+      current.pending?.key === key && current.pending.request === request ? null : current.pending;
     set({
-      entries: withEntry(current.entries, entry.key, { ...entry, document, saveStatus: null }),
+      entries: withEntry(current.entries, key, { ...entry, document, saveStatus: null }),
       pending: settled,
     });
   },
 
   saveNow: () => {
-    const started = get().beginSave();
+    const active = selectActive(get());
+    if (!active) return;
+    get().saveNowFor(active.key);
+  },
+
+  saveNowFor: (key) => {
+    const started = get().beginSaveFor(key);
     if (!started) return;
     const { request } = started;
-    const entry = selectActive(get());
-    if (!entry) return;
+    const entry = useDocumentSessionStore.getState().entries.get(key);
+    if (!entry?.document) return;
     // 默认实现现取条目的 projectId/path：注入点只吃正文，目标文档由 store 决定。
     const saver = documentSaver ?? ((content: string) => defaultSave(entry.projectId, entry.path, content));
     saver(String(request.snapshot.body ?? "")).then(
@@ -593,10 +617,20 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     autosaveTimer = window.setTimeout(() => {
       autosaveTimer = null;
       // 触发时保存**当时活动的那篇**（旧版那条陈旧的 `saveTimeout` 回调里调的也是
-      // `this.saveNote()`，它保存 `this.currentNote`）。没有活动文档 ⇒ no-op。
-      // **触发也不查脏**：旧版排的就是一次 `saveNote`，因此「打字 → 立刻 Ctrl+S」
-      // 在两侧都是两次 POST（手动在先、约 1 秒后防抖一次）。
-      useDocumentSessionStore.getState().saveNow();
+      // `this.saveNote()`，它保存 `this.currentNote`）。**触发也不查脏**：旧版排的就是一次
+      // `saveNote`，因此「打字 → 立刻 Ctrl+S」在两侧都是两次 POST（手动在先、约 1 秒后防抖一次）。
+      const state = useDocumentSessionStore.getState();
+      if (selectActive(state)?.document) {
+        state.saveNow();
+        return;
+      }
+      // 当前活动条目**还没有正文**（正在读 / 读取失败）：回落到「最近打开、有正文且仍为脏」
+      // 的那一篇——这正是旧版的等价行为：`loadNote` 是在 fetch **返回之后**才改
+      // `currentNote`/`noteContent`（`app.js:10590-10700`），所以这个窗口里旧版 POST 的
+      // 就是原来那一篇。少了这一条，作者在 A 里打的最后一个字会停在内存里，直到他回到 A。
+      const fallback = [...state.entries.values()].filter((item) => item.document?.dirty).pop();
+      if (!fallback) return; // 没有可写的东西（没有正文、或都不脏）⇒ no-op
+      state.saveNowFor(fallback.key);
     }, getAutosaveDelayMs());
   },
 
