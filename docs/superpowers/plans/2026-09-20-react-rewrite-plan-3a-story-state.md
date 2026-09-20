@@ -57,6 +57,12 @@
 - **G1 取数形状**：`loadStoryState` 的 10 条（`app.js:2557–2600`）→ **10 个独立 query**，
   key 一律 `['story', projectId, <resource>]`，proposals 按 status 分两条。
   **禁止聚合成单个 `storyState` query**（聚合 = oracle 逐位比对必红 + 重新制造单一事实对象）。
+  **补注（2026-09-20 控制器实测，不改变本节已发布的步骤清单，只作为 Task 1 评审的必查项）**：
+  查询串顺序是契约——旧版把 `project_id` **拼在最后**（`app.js:2408–2410`），
+  proposals 实际发出 `/api/story/proposals?status=pending&project_id=X`，
+  而 gap 清单逐字如此（`oracle-workspace.spec.mjs:205–207`、`:233–244`）、oracle 比对含查询串。
+  用 `URLSearchParams({project_id, …})` 会把它挪到最前 → **单测全绿、Task 9 才红且报错信息误导**。
+  评审必须逐字比对服务层产出的完整 URL，缺一条「完整 URL 相等」的单测就发 fix pass。
 - **G2 写后失效集合** = 对应旧版调用点实际重取的那一组。旧版 `loadStoryState()` 共 **9 个调用点**：
   `app.js:1019`、`:2734`、`:5628`、`:5825`、`:6263`、`:6345`、`:6548`、`:6759`、`:11929`。
   每个写动作的 brief 必须点名它照抄的是哪一点，任务报告给 file:line。

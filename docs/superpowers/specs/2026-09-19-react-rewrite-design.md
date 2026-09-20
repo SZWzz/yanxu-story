@@ -511,7 +511,7 @@ Vite dev server 上，即开发模式 React——StrictMode 会双调用 effect�
 | --- | --- | --- |
 | 1 | 骨架、设计系统与行为清单 | **已完成**（2026-09-19） |
 | 2 | [工作区与文件树](../plans/2026-09-19-react-rewrite-plan-2-workspace.md) | 第一个功能垂直切片 —— **已完成**（2026-09-20，见 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)） |
-| 3A | 故事状态与审阅底座 | 章节、实体、关系、proposals / diagnostics / commits / rules、交付 —— 260 条 `BI-` |
+| 3A | [故事状态与审阅底座](../plans/2026-09-20-react-rewrite-plan-3a-story-state.md) | 章节、实体、关系、proposals / diagnostics / commits / rules、交付 —— 260 条 `BI-`（切片设计见 [`…plan-3a-story-state-design.md`](2026-09-20-react-rewrite-plan-3a-story-state-design.md)） |
 | 3B | 故事呈现面 | 上下文抽屉、侧栏六面板、图谱 overlay、任务坞的故事那一半 —— 449 条 `BI-` |
 | 4 | 设置与全局交互 | 设置表单、弹窗、命令、toast，**加**故事工具区（RAG / jobs / 备份 / 数据 / 统一图谱）—— 650 条 `BI-` |
 | 5 | Agent | 协议状态机 + beautiful-ui 原语 |

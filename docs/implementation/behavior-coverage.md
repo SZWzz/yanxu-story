@@ -105,7 +105,7 @@
 
 | 切片 | 计划文件 | 覆盖的 `BI-` 条数 | 状态 |
 | --- | --- | --- | --- |
-| `plan-3a-story-state` | （待派发） | 260（工作区 header + overview 五段 225，delivery 35） | 未开始 |
+| `plan-3a-story-state` | [`plans/2026-09-20-react-rewrite-plan-3a-story-state.md`](../superpowers/plans/2026-09-20-react-rewrite-plan-3a-story-state.md) | 260（工作区 header + overview 五段 225，delivery 35） | 实施中 |
 | `plan-3b-story-panels` | （待派发） | 449（上下文抽屉 173 + 侧栏六面板 171 + 主内容容器/任务坞/图谱 105） | 未开始 |
 | `plan-4-settings` | （待派发） | 650（15 + 97 + 328 + 56 + **故事工具区 154**） | 未开始 |
 | `plan-5-agent` | （待派发） | 171 | 未开始 |
