@@ -129,7 +129,10 @@ export default function WorkspaceMain() {
     if (!ready || !activeId) return;
     const path = notePathFromLocation(window.location.pathname);
     if (!path) return;
-    useDocumentSessionStore.getState().requestOpen(activeId, path);
+    // `dedupeInFlight`：这条 effect 在 StrictMode 下会跑两遍，而旧版由 URL 进入时只发一条
+    // `GET /api/notes/<path>`。用户动作（点树/点卡/前进后退）不带这个开关——旧版那些路径
+    // 每次都重新 fetch，挂住的请求要靠重发才救得回来。
+    useDocumentSessionStore.getState().requestOpen(activeId, path, { dedupeInFlight: true });
   }, [ready, activeId]);
 
   /**
@@ -272,9 +275,11 @@ export default function WorkspaceMain() {
             <div className="flex min-h-[480px] flex-col">
               {/* `projectId` 取**条目自己**的，而不是当前的 `activeId`：项目切换的那一次提交里，
                   子组件的 effect 会先于本组件的 `close()` 跑（React 的被动效应子先父后），
-                  若这里传 `activeId`，编辑面就会拿着**旧路径**去**新项目**里读同一篇笔记——
-                  一条旧版不存在的请求，读到的内容也与作者以为的那篇无关。
-                  取条目自己的 projectId 之后，「项目 / 路径」永远来自同一份文档身份。 */}
+                  两边会短暂地看到「新项目 + 旧路径」。读取已经移进会话 store（按文档身份），
+                  所以这不再是取数问题；**剩下的暴露面是写**——保存（手动与自动）用的是
+                  「条目自己的 projectId + path」，编辑面若拿到别的 projectId，
+                  作者的草稿会被写进另一个项目的同名笔记里。取条目自己的身份之后，
+                  「项目 / 路径」永远来自同一份文档身份。 */}
               <DocumentSurface projectId={activeDocument.projectId} path={activeDocument.path} />
             </div>
           ) : (

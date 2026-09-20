@@ -1,10 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import { StatusPill } from "@app/components/StatusPill";
 import { t } from "@app/i18n";
-import { ApiError } from "@app/services/api-client";
 import {
-  documentKey,
-  getAutosaveDelayMs,
   noteUrl,
   selectActive,
   selectActiveStatus,
@@ -12,7 +9,6 @@ import {
   type DocumentStatus,
 } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
-import { documentService } from "../hooks";
 import { serverMessage } from "../errors";
 
 /**
@@ -29,16 +25,23 @@ import { serverMessage } from "../errors";
  * 这条正是「切项目时用旧路径去新项目读同一篇」「同一篇文档重挂发第二次 GET」
  * 两个缺陷的结构性解法。本文件只剩三件事：显示、写回、保存。
  *
+ * **本组件不读正文、也不直接碰 service**：读取由会话 store 在 `requestOpen` 时发起，
+ * 保存（手动与自动）由 store 的 `saveNow()` 执行。组件只做三件事：
+ * 显示草稿、把输入写回会话（并武装防抖自动保存）、把用户的手动保存请求转给 store。
+ *
  * 三条硬规则落到本文件：
  *
  * 1. **正文不进 query cache。** 本组件不 import react-query；打开路径上没有任何
  *    「因为 revision 变了/保存成功了而重读」的分支。设计 §8.2 记录的丢字 bug
  *    （保存 → revision 变化 → 重新拉取 → 覆盖缓冲区）就死在这一条上。
  * 2. **迟到的响应不覆盖草稿。** 保存用 reducer 的 CAS（`documentRefId` + `editVersion`），
- *    本组件不实现自己的判定；保存的**载荷**取自 `beginSave()` 捕获的那份请求
- *    （见 `runSave`），而不是渲染时再读一次 DOM 或 state——这才是「不会把半截输入
- *    当成整篇写出去」的机制。
+ *    由 store 落地；**载荷**取自 `beginSave()` 捕获的那份请求，而不是渲染时再读一次
+ *    DOM 或 state——这才是「不会把半截输入当成整篇写出去」的机制。
  * 3. **失败必须有文本。** 打开失败与保存失败都渲染 `role="alert"` 且带原因文案。
+ *
+ * `save` 这个 prop 是**测试注入点**：组件在挂载时把它登记给会话（`setDocumentSaver`），
+ * 于是手动保存与自动保存走的是**同一条**路径。生产里它为空，store 用默认的
+ * `documentService.save`。
  */
 
 /**
@@ -125,94 +128,29 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
     }
   }, [projectId, path, expandFolderForNote]);
 
+  // 测试注入的保存实现交给会话：自动保存与手动保存必须走同一条路（否则两条路会漂移）。
+  // 刻意**不做 cleanup**：StrictMode 的卸载/重挂会让「先清后设」的清理顺序反过来，
+  // 把新实例刚登记的实现清掉；生产里这个值本来就是 undefined（store 用默认实现）。
+  useEffect(() => {
+    useDocumentSessionStore.getState().setDocumentSaver(save);
+  }, [save]);
+
   const document = entry?.document ?? null;
   const draft = document ? String(document.snapshot.body ?? "") : "";
   const error = entry?.openError ?? document?.saveError ?? null;
   const errorText = error ? serverMessage(error) || t("common.error") : "";
 
-  /**
-   * 保存。载荷取自 `beginSave()` 返回的 request（**那次保存捕获的草稿快照**），
-   * 而不是渲染时再读一次 DOM/state——两次保存请求各自携带自己那一刻的草稿，
-   * 迟到的响应也就无法冒充当前草稿（CAS 用 `editVersion` 把它挡在外面）。
-   */
-  const runSave = () => {
-    const session = useDocumentSessionStore.getState();
-    const started = session.beginSave();
-    if (!started) return;
-    const { request } = started;
-    const doSave = save ?? (async (content: string) => {
-      const payload = (await documentService.save(projectId, path, content)) as
-        | { revisionId?: string | null }
-        | null
-        | undefined;
-      return { revisionId: payload?.revisionId ?? null };
-    });
-    doSave(String(request.snapshot.body ?? "")).then(
-      (result) => useDocumentSessionStore.getState().completeSave(request, result),
-      (saveError: unknown) => {
-        // 服务端明确拒绝（4xx/5xx）→ 保存失败；请求根本没走通（断网、超时）→ **结果未知**，
-        // 不能宣称失败（服务端可能已经落盘），也不能宣称成功。这就是 unknown 那一档的来处。
-        const status = saveError instanceof ApiError ? "error" : "unknown";
-        // 带上 request：失败只记在**这次保存所属的文档**上，切走之后落地的失败不会
-        // 记到当前这篇头上（见 store 的 failSave）。
-        useDocumentSessionStore.getState().failSave(request, saveError, status);
-      },
-    );
-  };
-
-  const autosaveTimer = useRef<number | null>(null);
-  const autosaveKeyRef = useRef(documentKey(projectId, path));
-
-  const cancelAutosave = () => {
-    if (autosaveTimer.current !== null) {
-      window.clearTimeout(autosaveTimer.current);
-      autosaveTimer.current = null;
-    }
-  };
-
-  /**
-   * 排程一次防抖自动保存（旧版 `autoSave()`，`app.js:11479-11517`：`clearTimeout` 掉上一次，
-   * 再 `setTimeout(saveNote, autosaveDelayMs)`；延时默认 1000ms，由 `/api/config` 覆盖）。
-   *
-   * 三条刻意照抄旧版的细节：
-   * - **触发时不再看脏**：排的就是一次 `saveNote`。因此「打字 → 立刻 Ctrl+S」会打出**两次**
-   *   POST（手动在先、约 1 秒后防抖一次），两侧一致（`app.js:1147` 的 Ctrl+S 也不清定时器）。
-   * - **定时器属于文档，不属于组件**：回调先核对「排程时那篇文档还是当前文档」，切走了就不写
-   *   （旧版 `saveNote` 保存的也是 `this.currentNote`）。
-   * - **卸载不清定时器**（只在文档切换时清，见下面的 effect）：旧版编辑器是 `x-show`、
-   *   不卸载，而这个切片是条件渲染——若卸载时清掉，作者刚打完字就点「新建项目」查看表单
-   *   再取消，最后 1 秒的改动就不会自动落盘了。
-   */
-  const scheduleAutosave = () => {
-    cancelAutosave();
-    const scheduledKey = documentKey(projectId, path);
-    autosaveTimer.current = window.setTimeout(() => {
-      autosaveTimer.current = null;
-      const session = useDocumentSessionStore.getState();
-      if (session.activeKey !== scheduledKey) return;
-      runSave();
-    }, getAutosaveDelayMs());
-  };
-
-  /**
-   * 切换文档时清掉挂起的自动保存（旧版切文档会走 `loadNote`，那条路径上原先排的
-   * `saveTimeout` 仍在——本切片按评审要求显式清掉，避免它落到另一篇文档上）。
-   */
-  useEffect(() => {
-    const renderedKey = documentKey(projectId, path);
-    if (autosaveKeyRef.current === renderedKey) return; // 首次渲染：ref 就是当前 key，不清
-    autosaveKeyRef.current = renderedKey;
-    cancelAutosave();
-    // `cancelAutosave` 只是 ref 的读写，不参与依赖判定。
-  }, [projectId, path]);
+  /** 手动保存（按钮与 Ctrl/Cmd+S）：载荷与落地全在 store 的 `saveNow()` 里。 */
+  const runSave = () => useDocumentSessionStore.getState().saveNow();
 
   const onChange = (event: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = event.target.value;
-    useDocumentSessionStore.getState().edit(value);
-    // 旧版 `index.html:9795` 的 `@input="autoSave(); …"`。**只在真的变脏时**排程：
-    // 内容与已保存版本一致就没有要写的东西（旧版不做这个判断，多打一次恒等的 POST；
-    // 这是有意收紧的一处，见报告）。
-    if (useDocumentSessionStore.getState().getActive()?.dirty === true) scheduleAutosave();
+    const session = useDocumentSessionStore.getState();
+    session.edit(value);
+    // 旧版 `index.html:9795` 的 `@input="autoSave(); …"`：**无条件武装**一次防抖保存
+    // （`autoSave()` 不查脏，`app.js:11479`）。定时器只有一个、在 store 里，因此
+    // 组件卸载/重挂/切换文档都不会让两个定时器并存（这正是组件级 ref 做不到的地方）。
+    session.scheduleAutosave();
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {

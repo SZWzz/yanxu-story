@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import sessionSource from "./document-session?raw";
 import {
   DEFAULT_AUTOSAVE_DELAY_MS,
+  cancelAutosaveForTests,
   documentKey,
   documentStatus,
   getAutosaveDelayMs,
@@ -14,11 +15,11 @@ import {
   selectActive,
   setDocumentReaderForTests,
   useDocumentSessionStore,
+  type DocumentReadResult,
 } from "./document-session";
 
-
 /**
- * 全部源码（`?raw`），给 I4 的符号扫描用。
+ * 全部源码（`?raw`），给 `projectKeys.note(` 的符号扫描用。
  *
  * 用 `import.meta.glob` 而不是手写文件清单：清单会漂移，而漂移的后果是「扫描面变小、
  * 断言永远绿」——正是这条断言要防的那种失败。`eager` 让它在收集阶段就把源码读成字符串。
@@ -29,10 +30,52 @@ const ALL_SOURCES = import.meta.glob("/src/**/*.{ts,tsx}", {
   eager: true,
 }) as Record<string, string>;
 
-/** 去掉注释：注释里出现 `projectKeys.note(` 不是调用方（本项目已经吃过一次
- *  「按字面量断言被自己的注释打红」的亏）。 */
-function stripComments(source: string): string {
-  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+/**
+ * 去掉注释。**逐字符扫描而不是正则替换**：正则版本有两个会「失败开口」的形状——
+ * 字符串里的 `//`（例如 `"https://…"`）会把同一行后半截当成注释删掉；
+ * 而 glob 串里的 `/*` 会被当成块注释起点、把一大段代码吃掉。两者都会让真正的调用方
+ * **被藏起来**（断言于是永远不会红）。这里只在字符串字面量之外识别注释。
+ */
+export function stripComments(source: string): string {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out += ch;
+      i += 1;
+      while (i < source.length && source[i] !== quote) {
+        if (source[i] === "\\") {
+          out += source[i];
+          i += 1;
+        }
+        if (i < source.length) {
+          out += source[i];
+          i += 1;
+        }
+      }
+      if (i < source.length) {
+        out += source[i];
+        i += 1;
+      }
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
 }
 
 /**
@@ -43,7 +86,7 @@ function stripComments(source: string): string {
  * - `*.test.ts(x)`：规则约束的是**运行期代码**，而且本文件的检测器夹具里就写着这个符号，
  *   不豁免会把断言变成自指（「扫描到自己」）。
  */
-function findNoteKeyCallers(sources: Record<string, string>): string[] {
+export function findNoteKeyCallers(sources: Record<string, string>): string[] {
   return Object.entries(sources)
     .filter(([file]) => !file.endsWith("/state/query-keys.ts") && !/\.test\.tsx?$/.test(file))
     .filter(([, source]) => stripComments(source).includes("projectKeys.note("))
@@ -64,7 +107,50 @@ describe("projectKeys.note 的调用方扫描器（夹具：证明上面那条�
     expect(findNoteKeyCallers({ "/src/c.ts": "// 不许写 projectKeys.note(\nconst a = 1;" })).toEqual([]);
     expect(findNoteKeyCallers({ "/src/d.ts": "/* 别用 projectKeys.note( */" })).toEqual([]);
   });
+
+  it("去注释器不会「失败开口」：字符串里的 // 与 glob 里的 /* 都不得吞掉后面的真调用", () => {
+    const sneaky = [
+      'const host = "https://example.com";',
+      'const glob = "/src/**/*.{ts,tsx}";',
+      'const loader = import.meta.glob("/src/**", { query: "?raw" });',
+      'const q = projectKeys.note("p1", "x.md");',
+    ].join("\n");
+    // 旧的正则版本会把 `//` 之后的同一行、以及 glob 串里的 `/*` 之后的一大段当成注释删掉，
+    // 于是最后那行真调用**被藏起来**（这一格就是钉那个失败口的）。
+    expect(findNoteKeyCallers({ "/src/e.tsx": sneaky })).toEqual(["/src/e.tsx"]);
+    // 反过来：注释里的符号（行注释与块注释）都不得被当成调用方。
+    expect(findNoteKeyCallers({ "/src/f.ts": "/* projectKeys.note( */\n// projectKeys.note(" })).toEqual([]);
+    // 字符串里带符号的形态（本文件自己就有这种夹具）应当被找到——说明它没被当成注释删掉。
+    expect(findNoteKeyCallers({ "/src/g.tsx": 'it("projectKeys.note( 的调用方", () => {});' })).toEqual([
+      "/src/g.tsx",
+    ]);
+  });
 });
+
+/**
+ * 走**生产路径**打开一篇文档：`requestOpen` + 注入的读取实现，等正文落地。
+ *
+ * 这一层是刻意保留的：store 不再暴露「直接塞一份正文」的 `open()`——它与线上路径已经
+ * 漂移（线上走 `startRead` → `applyReadResult`，而且被动落地**不改 activeKey**），
+ * 因此测试也必须走同一条路，否则测试会为一条死方法背书（二审 C 条）。
+ */
+async function openDocument(
+  projectId: string,
+  path: string,
+  content: string,
+  revisionId: string | null = null,
+): Promise<void> {
+  setDocumentReaderForTests(async () => ({ content, revisionId }));
+  store().requestOpen(projectId, path);
+  // 刷新微任务让读取落地。**刻意不用 `waitFor`**：它在假定时器下会挂住（那几条自动保存
+  // 用例整段跑在假定时器里），于是「打开一篇文档」这个前置步骤会变成 5 秒超时。
+  for (let i = 0; i < 20 && store().getActive()?.draft !== String(content ?? ""); i += 1) {
+    await Promise.resolve();
+  }
+  // 断言仍然在：读取没落地就必须红，而不是静默继续（前置步骤失败会污染后面所有断言）。
+  expect(store().getActive()?.draft).toBe(String(content ?? ""));
+  resetDocumentReaderForTests();
+}
 
 const store = () => useDocumentSessionStore.getState();
 
@@ -76,19 +162,17 @@ describe("document-session", () => {
     resetAutosaveDelayForTests();
   });
 
-  it("打开文档后 draft 就是内容，未编辑时不算脏", () => {
-    store().open("p1", "开篇.md", "正文", "rev-1");
+  it("打开文档后 draft 就是内容，未编辑时不算脏", async () => {
+    await openDocument("p1", "开篇.md", "正文", "rev-1");
     expect(store().getActive()?.draft).toBe("正文");
     expect(store().getActive()?.dirty).toBe(false);
     expect(store().getActive()?.status).toBe("ready");
   });
 
-  it("编辑置脏；保存成功后回到干净并记住新 revision", () => {
-    store().open("p1", "开篇.md", "正文");
+  it("编辑置脏；保存成功后回到干净并记住新 revision", async () => {
+    await openDocument("p1", "开篇.md", "正文");
     store().edit("正文（改）");
     expect(store().getActive()?.dirty).toBe(true);
-    // `beginSave()` 在没有当前文档时返回 null（不让调用方拿着假凭据去 POST）；
-    // 这里断言的是「有文档的那条路径」，因此非空断言只是把这条前提写进类型。
     const { request } = store().beginSave()!;
     store().completeSave(request, { revisionId: "rev-2" });
     expect(store().getActive()?.dirty).toBe(false);
@@ -97,8 +181,8 @@ describe("document-session", () => {
     expect(store().getActive()?.savedContent).toBe("正文（改）");
   });
 
-  it("迟到保存不得覆盖更新的草稿（硬纪律 3 的会话级证据）", () => {
-    store().open("p1", "开篇.md", "一");
+  it("迟到保存不得覆盖更新的草稿（硬纪律 3 的会话级证据）", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("二");
     const first = store().beginSave()!;
     store().edit("三"); // 作者继续打字
@@ -108,22 +192,22 @@ describe("document-session", () => {
     expect(store().getActive()?.status).toBe("unsaved");
   });
 
-  it("切换项目时迟到响应被丢弃——key 不同即拒绝", () => {
-    store().open("p1", "开篇.md", "一");
+  it("切换项目时迟到响应被丢弃——key 不同即拒绝", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("二");
     const request = store().beginSave()!.request;
     store().close();
-    store().open("p2", "开篇.md", "另一个项目的内容");
+    await openDocument("p2", "开篇.md", "另一个项目的内容");
     store().completeSave(request, { revisionId: "rev-2" });
     expect(store().getActive()?.draft).toBe("另一个项目的内容");
     expect(store().getActive()?.sourceRevision).toBeNull();
   });
 
-  it("保存失败进入 error 并保留草稿；未知结果进入 unknown（不伪造成成功）", () => {
-    store().open("p1", "开篇.md", "一");
+  it("保存失败进入 error 并保留草稿；未知结果进入 unknown（不伪造成成功）", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("二");
     const request = store().beginSave()!.request;
-    // failSave 现在按**请求归属**（见 I3）：必须带上这次保存的 CAS 凭据。
+    // failSave 按**请求归属**：必须带上这次保存的 CAS 凭据。
     store().failSave(request, new Error("断网"));
     expect(store().getActive()?.status).toBe("error");
     expect(store().getActive()?.draft).toBe("二");
@@ -132,74 +216,131 @@ describe("document-session", () => {
     expect(store().getActive()?.status).toBe("unknown");
   });
 
-  it("草稿按 (projectId, path) 留存：切走再切回不丢稿", () => {
-    store().open("p1", "开篇.md", "一");
+  it("草稿按 (projectId, path) 留存：切走再切回不丢稿", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("未保存的修改");
-    store().open("p1", "第二幕.md", "另一篇");
-    store().open("p1", "开篇.md", "服务端版本"); // 再次 open 不得覆盖已有 draft
+    await openDocument("p1", "第二幕.md", "另一篇");
+    // 再打开同一篇：**已有正文就不重读**（读取都不该发生），草稿原样保留。
+    const read = vi.fn().mockResolvedValue({ content: "服务端版本" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    resetDocumentReaderForTests();
+    expect(read).not.toHaveBeenCalled();
     expect(store().getActive()?.draft).toBe("未保存的修改");
     expect(store().getActive()?.dirty).toBe(true);
   });
 
-  // ── 以下为 brief 未列出的分支：读一次/不覆盖/跨项目隔离/引用稳定 ──────────────
-
-  it("请求打开后正文尚未到达：文档是「打开中」，不冒充空文档", () => {
+  it("请求打开后正文尚未到达：文档是「打开中」，不冒充空文档", async () => {
+    let release!: (value: DocumentReadResult) => void;
+    setDocumentReaderForTests(() => new Promise<DocumentReadResult>((resolve) => {
+      release = resolve;
+    }));
     store().requestOpen("p1", "开篇.md");
     expect(selectActive(store())?.document).toBeNull();
     expect(store().getActive()?.status).toBe("loading");
-    // 空文档与「还没读到」必须可区分：拿到内容前不得给出可编辑的空白正文，
-    // 否则作者在正文到达前打的字会被随后的 open 丢弃（或被服务端版本顶掉）。
+    // 空文档与「还没读到」必须可区分：拿到内容前不得给出可编辑的空白正文。
     expect(store().getActive()).not.toBeNull();
-    store().open("p1", "开篇.md", "服务端正文", "rev-1");
-    expect(store().getActive()?.draft).toBe("服务端正文");
-    expect(store().getActive()?.status).toBe("ready");
-    expect(store().getActive()?.sourceRevision).toBe("rev-1");
+    release({ content: "服务端正文", revisionId: "rev-1" });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端正文"));
   });
 
-  it("读取返回时若已有草稿：内容与状态都不被覆盖（revision 变化不会重置草稿）", () => {
+  it("打开失败：进入 error 且原因可读", async () => {
+    setDocumentReaderForTests(async () => {
+      throw new Error("读取失败");
+    });
     store().requestOpen("p1", "开篇.md");
-    store().open("p1", "开篇.md", "初稿");
-    store().edit("作者的未保存修改");
-    // 迟到的一次读取（或某处顺手加的「保存后重取」）把服务端内容递回来：
-    store().open("p1", "开篇.md", "服务端的新版本", "rev-9");
-    expect(store().getActive()?.draft).toBe("作者的未保存修改");
-    expect(store().getActive()?.dirty).toBe(true);
-    expect(store().getActive()?.savedContent).toBe("初稿");
-    expect(store().getActive()?.sourceRevision).toBeNull();
-  });
-
-  it("打开失败记录原因并进入 error；已有正文的文档不会被失败的读取拖成错误态", () => {
-    store().requestOpen("p1", "开篇.md");
-    store().failOpen("p1", "开篇.md", new Error("读取失败"));
-    expect(store().getActive()?.status).toBe("error");
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
     expect(store().getActive()?.error).toBeInstanceOf(Error);
+    // 用条目本身断言「没有正文」，而不是投影：`getActive()` 的投影里没有 `document` 字段
+    // （它给的是 draft/dirty/status 这些展示用的量）。
+    expect(selectActive(store())?.document).toBeNull();
+  });
 
-    store().open("p1", "开篇.md", "正文");
-    store().failOpen("p1", "开篇.md", new Error("迟到的失败"));
+  // ── 二审 A：读取失败必须可重试 ──────────────────────────────────────────────
+
+  it("读取失败后**再打开同一篇会重试**（第二次真的发请求），成功后错误消失", async () => {
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("断网"))
+      .mockResolvedValueOnce({ content: "重试成功的正文", revisionId: "rev-2" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    // 用户再点一次（或切走再切回、或前进后退回来）：旧版每次 `loadNote` 都会重新 fetch，
+    // 所以这里必须**再发一次**——「整个会话内不再重试」会让这篇文档只能靠刷新页面恢复。
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.draft).toBe("重试成功的正文"));
+    expect(read).toHaveBeenCalledTimes(2);
     expect(store().getActive()?.status).toBe("ready");
-    expect(store().getActive()?.draft).toBe("正文");
+    expect(store().getActive()?.error).toBeNull();
   });
 
-  it("没有 requestOpen 的失败也要成为当前文档（否则错误没有承载它的表面）", () => {
-    store().open("p1", "第二幕.md", "另一篇");
-    store().failOpen("p1", "开篇.md", new Error("读取失败"));
-    expect(store().getActive()?.path).toBe("开篇.md");
-    expect(store().getActive()?.status).toBe("error");
+  it("失败后**切走再切回**同样会重试（不是只有「第一次打开」才算数）", async () => {
+    const read = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("断网"))
+      .mockResolvedValueOnce({ content: "第二幕" })
+      .mockResolvedValueOnce({ content: "开篇的重试结果" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    store().requestOpen("p1", "第二幕.md");
+    await waitFor(() => expect(store().getActive()?.draft).toBe("第二幕"));
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.draft).toBe("开篇的重试结果"));
+    expect(read).toHaveBeenCalledTimes(3);
   });
 
-  it("没有活动文档时 edit/beginSave/completeSave/failSave 都是 no-op（不抛、不造文档）", () => {
+  it("挂住的读取可以由用户重新打开来救（不是永远 loading）", async () => {
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(new Promise<DocumentReadResult>(() => {})) // 永远不落地（没有超时）
+      .mockResolvedValueOnce({ content: "第二次读到了" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    expect(store().getActive()?.status).toBe("loading");
+    // 用户再点一次：**照发**（旧版每次 loadNote 都 fetch）。若这里复用了那条挂住的请求，
+    // 这篇文档就永远停在「打开中」，只能刷新页面。
+    store().requestOpen("p1", "开篇.md");
+    await waitFor(() => expect(store().getActive()?.draft).toBe("第二次读到了"));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("旧响应后到：只认**最新**的那次读取（挂住的那条落地时不得覆盖新内容）", async () => {
+    const pending: Array<(value: DocumentReadResult) => void> = [];
+    setDocumentReaderForTests(() => new Promise<DocumentReadResult>((resolve) => {
+      pending.push(resolve);
+    }));
+    store().requestOpen("p1", "开篇.md"); // 第 1 次读取：挂住
+    store().requestOpen("p1", "开篇.md"); // 用户再点一次 → 第 2 次读取
+    pending[1]({ content: "最新一次读到的内容" });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("最新一次读到的内容"));
+    // 第 1 次（更旧的那条）现在才落地：必须被生成令牌挡掉，否则会把新内容换回旧的。
+    pending[0]({ content: "旧的迟到内容" });
+    await Promise.resolve();
+    expect(store().getActive()?.draft).toBe("最新一次读到的内容");
+  });
+
+  it("没有活动文档时 edit/beginSave/completeSave/failSave/saveNow/scheduleAutosave 都是 no-op（不抛、不造文档）", () => {
     expect(store().beginSave()).toBeNull();
     expect(() => store().edit("x")).not.toThrow();
-    expect(() => store().completeSave({ documentRefId: "p1::开篇.md", editVersion: 1, snapshot: { body: "x" } }, {})).not.toThrow();
+    expect(() =>
+      store().completeSave({ documentRefId: "p1::开篇.md", editVersion: 1, snapshot: { body: "x" } }, {}),
+    ).not.toThrow();
     expect(() =>
       store().failSave({ documentRefId: "p1::开篇.md", editVersion: 1, snapshot: { body: "x" } }, new Error("断网")),
     ).not.toThrow();
+    expect(() => store().saveNow()).not.toThrow();
+    expect(() => store().scheduleAutosave()).not.toThrow();
     expect(selectActive(store())).toBeNull();
     expect(store().getActive()).toBeNull();
+    cancelAutosaveForTests();
   });
 
-  it("保存期间继续打字：状态是 unsaved 而不是 saving（迟到响应不把 UI 拨回「保存中」）", () => {
-    store().open("p1", "开篇.md", "一");
+  it("保存期间继续打字：状态是 unsaved 而不是 saving（迟到响应不把 UI 拨回「保存中」）", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("二");
     expect(store().getActive()?.status).toBe("unsaved");
     store().beginSave();
@@ -209,8 +350,8 @@ describe("document-session", () => {
     expect(store().getActive()?.status).toBe("unsaved");
   });
 
-  it("close 只清 activeKey：Map 里的草稿保留，切回同一篇仍是同一份状态", () => {
-    store().open("p1", "开篇.md", "一");
+  it("close 只清 activeKey：Map 里的草稿保留，切回同一篇仍是同一份状态", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("草稿");
     const before = selectActive(store());
     store().close();
@@ -221,19 +362,19 @@ describe("document-session", () => {
     expect(store().getActive()?.draft).toBe("草稿");
   });
 
-  it("同 path 不同 project 是两篇文档（key 含 projectId，串稿在结构上不可能）", () => {
-    store().open("p1", "开篇.md", "项目一的正文");
-    store().open("p2", "开篇.md", "项目二的正文");
+  it("同 path 不同 project 是两篇文档（key 含 projectId，串稿在结构上不可能）", async () => {
+    await openDocument("p1", "开篇.md", "项目一的正文");
+    await openDocument("p2", "开篇.md", "项目二的正文");
     expect(documentKey("p1", "开篇.md")).not.toBe(documentKey("p2", "开篇.md"));
     expect(store().getActive()?.draft).toBe("项目二的正文");
-    store().open("p1", "开篇.md", "不该覆盖");
+    store().requestOpen("p1", "开篇.md");
     expect(store().getActive()?.draft).toBe("项目一的正文");
   });
 
-  it("selectActive 的引用稳定：无关的状态变更不得换掉 entry 对象（React 订阅的前提）", () => {
-    store().open("p1", "开篇.md", "一");
+  it("selectActive 的引用稳定：无关的状态变更不得换掉 entry 对象（React 订阅的前提）", async () => {
+    await openDocument("p1", "开篇.md", "一");
     const first = selectActive(store());
-    store().open("p1", "第二幕.md", "另一篇");
+    await openDocument("p1", "第二幕.md", "另一篇");
     // `documentStatus` 是纯函数；订阅方拿到的是**entry 引用**，否则每次 set 都会让
     // useSyncExternalStore 认为快照变了 → 无限重渲染（zustand v5 用 Object.is 比较）。
     expect(selectActive(store())).not.toBe(first);
@@ -242,20 +383,15 @@ describe("document-session", () => {
     expect(documentStatus(selectActive(store())!)).toBe("ready");
   });
 
-
-  // ── I1：读取由文档身份驱动（不是由组件挂载驱动） ────────────────────────────
-
-  it("读取在 requestOpen 里按文档身份发起，且同一篇文档只读一次", async () => {
+  it("deep-link 调用方带 dedupeInFlight：同一次挂载里的两次 requestOpen 只发一条", async () => {
     const read = vi.fn().mockResolvedValue({ content: "服务端正文" });
     setDocumentReaderForTests(read);
-    store().requestOpen("p1", "开篇.md");
-    store().requestOpen("p1", "开篇.md"); // 再点一次（树里重复点、组件重挂都会走到这里）
-    store().requestOpen("p1", "开篇.md");
-    await Promise.resolve();
-    // 三次打开、一次请求：读取属于这篇**文档**，不属于任何一次挂载。
+    // StrictMode 下深链接 effect 会跑两遍，而旧版由 URL 进入时只发一条 GET。
+    store().requestOpen("p1", "开篇.md", { dedupeInFlight: true });
+    store().requestOpen("p1", "开篇.md", { dedupeInFlight: true });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端正文"));
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith("p1", "开篇.md");
-    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端正文"));
   });
 
   it("迟到的读取只落在自己的 key 上，**不把当前文档拨回去**（切走之后响应才回来）", async () => {
@@ -268,7 +404,7 @@ describe("document-session", () => {
     setDocumentReaderForTests(read);
     store().requestOpen("p1", "开篇.md");
     store().requestOpen("p1", "第二幕.md"); // 作者立刻切走
-    // 两篇**不同**的文档 ⇒ 两条请求（同一篇才会去重）。
+    // 两篇**不同**的文档 ⇒ 两条请求。
     expect(read).toHaveBeenCalledTimes(2);
     expect(store().getActive()?.path).toBe("第二幕.md");
     pending.get("开篇.md")!({ content: "开篇的服务端正文" });
@@ -281,37 +417,112 @@ describe("document-session", () => {
     expect(store().getActive()?.draft).toBe("开篇的服务端正文");
   });
 
-  it("同一篇文档：读取失败过一次就不再重读（失败也是「已经试过」）", async () => {
-    const read = vi.fn().mockRejectedValue(new Error("断网"));
-    setDocumentReaderForTests(read);
-    store().requestOpen("p1", "开篇.md");
-    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
-    store().requestOpen("p1", "第二幕.md"); // 另一篇文档 ⇒ 又一次读取
-    store().requestOpen("p1", "开篇.md"); // 切回来：已经试过（并且失败过），不再重读
-    await Promise.resolve();
-    expect(read).toHaveBeenCalledTimes(2);
-    expect(store().getActive()?.status).toBe("error");
+  // ── 二审 B/C：保存与自动保存各只有一条路径 ──────────────────────────────────
+
+  it("saveNow 走登记的 saver，并把结果按 CAS 落地（手动与自动保存共用这条路）", async () => {
+    await openDocument("p1", "开篇.md", "正文");
+    store().edit("改过的正文");
+    const saver = vi.fn().mockResolvedValue({ revisionId: "rev-7" });
+    store().setDocumentSaver(saver);
+    store().saveNow();
+    await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+    // 载荷 = beginSave 捕获的那份草稿（注入点只吃正文；项目与路径由 store 从条目取）。
+    expect(saver).toHaveBeenCalledWith("改过的正文");
+    expect(store().getActive()?.sourceRevision).toBe("rev-7");
   });
 
-  // ── I3：failSave 按请求归属 ────────────────────────────────────────────────
+  it("saveNow 的失败按 ApiError 与非 ApiError 分成 error / unknown", async () => {
+    const { ApiError } = await import("@app/services/api-client");
+    await openDocument("p1", "开篇.md", "正文");
+    store().edit("改过的正文");
+    store().setDocumentSaver(vi.fn().mockRejectedValue(new ApiError(500, "磁盘只读", null, null)));
+    store().saveNow();
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    store().setDocumentSaver(vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    store().saveNow();
+    await waitFor(() => expect(store().getActive()?.status).toBe("unknown"));
+    expect(store().getActive()?.draft).toBe("改过的正文");
+  });
 
-  it("别的文档的保存失败不记到当前文档头上（跨文档渗漏）", () => {
-    store().open("p1", "开篇.md", "开篇正文");
+  it("scheduleAutosave：重新武装只留一个定时器，触发时保存**当时活动的那篇**", async () => {
+    vi.useFakeTimers();
+    try {
+      await openDocument("p1", "开篇.md", "正文");
+      store().edit("开篇改过");
+      const saver = vi.fn().mockResolvedValue({ revisionId: "rev-1" });
+      store().setDocumentSaver(saver);
+      store().scheduleAutosave();
+      await vi.advanceTimersByTimeAsync(600);
+      store().scheduleAutosave(); // 再武装一次：旧的必须被清掉
+      await vi.advanceTimersByTimeAsync(600);
+      expect(saver).not.toHaveBeenCalled(); // 累计 1.2s，但每次都被重新武装
+      await vi.advanceTimersByTimeAsync(500);
+      expect(saver).toHaveBeenCalledTimes(1); // 只有一个定时器 ⇒ 只有一次保存
+      expect(saver).toHaveBeenCalledWith("开篇改过");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("scheduleAutosave：触发时没有活动文档 ⇒ no-op（不抛、不发请求）", async () => {
+    vi.useFakeTimers();
+    try {
+      const saver = vi.fn();
+      store().setDocumentSaver(saver);
+      store().scheduleAutosave();
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(saver).not.toHaveBeenCalled();
+    } finally {
+      cancelAutosaveForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it("scheduleAutosave：触发时保存的是**当时**活动的那篇（旧版陈旧定时器的同序行为）", async () => {
+    vi.useFakeTimers();
+    try {
+      await openDocument("p1", "开篇.md", "开篇正文");
+      await openDocument("p1", "第二幕.md", "第二幕正文");
+      store().edit("第二幕改过");
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      store().setDocumentSaver(saver);
+      store().scheduleAutosave(); // 在「第二幕」是当前文档时武装
+      store().requestOpen("p1", "开篇.md"); // 1 秒内切到开篇（定时器**不**被清）
+      await vi.advanceTimersByTimeAsync(1200);
+      // 旧版那条陈旧的 saveTimeout 触发时保存的是 `this.currentNote`，即**当时**活动的那篇：
+      // 于是这次保存落在开篇上（载荷是开篇的草稿）。
+      expect(saver).toHaveBeenCalledTimes(1);
+      expect(saver).toHaveBeenCalledWith("开篇正文");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // ── I3（二审修正）：失败记到拥有者条目 ──────────────────────────────────────
+
+  it("别的文档的保存失败不记到当前文档头上（但**记在它自己的条目上**）", async () => {
+    await openDocument("p1", "开篇.md", "开篇正文");
     store().edit("开篇改过");
     const firstRequest = store().beginSave()!.request;
-    store().requestOpen("p1", "第二幕.md");
-    store().open("p1", "第二幕.md", "第二幕正文");
+    await openDocument("p1", "第二幕.md", "第二幕正文");
     store().edit("第二幕改过");
     expect(store().getActive()?.path).toBe("第二幕.md");
     // 开篇那次保存失败了——但它落地时当前文档已经是第二幕。
     store().failSave(firstRequest, new Error("开篇的保存失败"));
-    expect(store().getActive()?.status).toBe("unsaved"); // 第二幕只知道自己有未保存修改
-    expect(store().getActive()?.error).toBeNull();       // 不能显示别人的失败
-    expect(store().getActive()?.draft).toBe("第二幕改过"); // 挂起态也不许被清掉
+    // 当前文档（第二幕）不受影响：不显示别人的失败，草稿与挂起态也不动。
+    expect(store().getActive()?.status).toBe("unsaved");
+    expect(store().getActive()?.error).toBeNull();
+    expect(store().getActive()?.draft).toBe("第二幕改过");
+    // 而开篇那次失败的**确实被记在了开篇自己的条目上**：切回去看到的不是卡住的
+    // 「保存中」（旧实现整条丢弃 ⇒ 源条目永远停在 `saving: true`），而是一条带原因的 error。
+    const owner = useDocumentSessionStore.getState().entries.get("p1::开篇.md");
+    expect(owner?.document?.saving).toBe(false);
+    expect(owner?.document?.saveError).toBeInstanceOf(Error);
+    expect(documentStatus(owner!)).toBe("error");
   });
 
-  it("正向对照：本文档自己的保存失败**要**被记上（上一条不是「failSave 永远 no-op」）", () => {
-    store().open("p1", "开篇.md", "开篇正文");
+  it("正向对照：本文档自己的保存失败**要**被记上（上一条不是「failSave 永远 no-op」）", async () => {
+    await openDocument("p1", "开篇.md", "开篇正文");
     store().edit("开篇改过");
     const request = store().beginSave()!.request;
     store().failSave(request, new Error("断网"));
@@ -320,14 +531,13 @@ describe("document-session", () => {
     expect(store().getActive()?.dirty).toBe(true);
   });
 
-  // ── 自动保存的防抖延时（旧版 /api/config） ──────────────────────────────────
-
-  it("配置只在启动时取一次（StrictMode 双挂载不得打出两条 GET /api/config）", async () => {
-    // 旧版 `loadConfig()` 在 boot 里只调一次（app.js:1015）。挂载副作用在 StrictMode 下
-    // 跑两遍，没有这道闸门就会多一条重复请求。
-    expect(await hydrateAutosaveDelay(async () => ({ autosaveDelayMs: 300 }))).toBeUndefined();
-    expect(getAutosaveDelayMs()).toBe(300);
+  it("请求所属的文档已经不在会话里时 failSave 是 no-op（不造文档）", () => {
+    store().failSave({ documentRefId: "p1::早已关闭.md", editVersion: 1, snapshot: { body: "x" } }, new Error("断网"));
+    expect(selectActive(store())).toBeNull();
+    expect(useDocumentSessionStore.getState().entries.size).toBe(0);
   });
+
+  // ── 自动保存的延时来源（旧版 /api/config） ──────────────────────────────────
 
   it("防抖延时默认 1000ms；可由 /api/config 覆盖；非法值一律忽略", async () => {
     expect(getAutosaveDelayMs()).toBe(DEFAULT_AUTOSAVE_DELAY_MS);
@@ -346,8 +556,30 @@ describe("document-session", () => {
     expect(getAutosaveDelayMs()).toBe(250);
   });
 
-  it("保存的 CAS 凭据取自 store 捕获的草稿，而不是调用时再读一次 DOM/state", () => {
-    store().open("p1", "开篇.md", "一");
+  it("默认加载器只跑一次：两次启动调用只发一条 GET /api/config（StrictMode 双挂载）", async () => {
+    // 这条刻意**不传自定义 load**，直接 stub 掉 fetch 走真正的默认加载器
+    // （`loadBackendConfig` → `createApiClient().json("/api/config")`）。
+    // 上一版传了自定义 load，等于绕过 `usesDefaultLoader` 那道闸门——断言钉不住它命名的性质。
+    const fetchStub = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      new Response(JSON.stringify({ autosaveDelayMs: 300 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchStub);
+    try {
+      await hydrateAutosaveDelay();
+      await hydrateAutosaveDelay(); // StrictMode：挂载副作用跑第二遍
+      expect(fetchStub).toHaveBeenCalledTimes(1);
+      expect(String(fetchStub.mock.calls[0]?.[0])).toContain("/api/config");
+      expect(getAutosaveDelayMs()).toBe(300);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("保存的 CAS 凭据取自 store 捕获的草稿，而不是调用时再读一次 DOM/state", async () => {
+    await openDocument("p1", "开篇.md", "一");
     store().edit("二");
     const { request } = store().beginSave()!;
     // 打开不算一次编辑（editVersion 从 0 起），因此这里正好是 1；
@@ -366,19 +598,24 @@ describe("document-session", () => {
 });
 
 describe("硬规则的结构性断言", () => {
-  it("会话模块不 import react-query：当前文档不可能进 query cache", () => {
+  it("会话模块不 import react-query（静态或动态）：当前文档不可能进 query cache", () => {
     // 行为断言做不到这件事——「正文是否进过 query cache」只有在接上 React Query 时才有
     // 可观察结果，而那时丢字 bug 已经回来了。这里用源码断言把入口封死。
     //
-    // 匹配的是 **import 语句**而不是包名字面量：本文件的模块注释里就写着这个包名
-    //（「本模块不 import …」），按字面量断言会红在自己的注释上。
+    // 五条都要：静态 `from "…"`、**动态** `import("…")`（它没有 `from`），以及把正文读进
+    // 缓存的调用符号（`useQuery` / `getQueryData` / `fetchQuery`）。它们都是**符号**级断言，
+    // 而本模块的生产源码里没有这些符号（注释里也没有），因此不会被一句话误伤。
     expect(sessionSource).not.toMatch(/from\s+["']@tanstack\/react-query["']/);
+    expect(sessionSource).not.toMatch(/import\s*\(\s*["']@tanstack\/react-query["']/);
+    expect(sessionSource).not.toContain("useQuery");
+    expect(sessionSource).not.toContain("getQueryData");
+    expect(sessionSource).not.toContain("fetchQuery");
   });
 
   it("projectKeys.note( 除定义处外没有任何调用方（正文不进 query cache 的那把钥匙）", () => {
     // 抽样断言「没有 useQuery」是不够的：`queryClient.getQueryData(projectKeys.note(…))`、
     // `queryClient.fetchQuery/getQueryCache` 都能把正文读进缓存，而它们都不含 useQuery。
-    // 盯符号本身才覆盖得全。见下：注释会被剥掉，检测器本身也有夹具证明它抓得住。
+    // 盯符号本身才覆盖得全。见上：注释会被剥掉，检测器本身也有夹具证明它抓得住。
     expect(findNoteKeyCallers(ALL_SOURCES)).toEqual([]);
     // 反恒真：扫描面必须真的覆盖到了源码（空集合 / 半截集合都会让上面那行永远绿）。
     expect(Object.keys(ALL_SOURCES).length).toBeGreaterThan(50);
