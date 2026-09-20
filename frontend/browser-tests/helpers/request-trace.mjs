@@ -187,12 +187,25 @@ export async function waitForNetworkQuiet(page, { idleMs = 400, timeoutMs = 15_0
  * 字面量必然不同。归一**只**作用于本侧声明的那个 id：同侧出现的其它项目 id 保持原样，
  * 于是「新版取了别的项目的数据」会直接产生 diff，而不是被归一悄悄抹平。
  * **禁止**把这条规则扩展成「任何 project_id 都归一」——那会退化成假通过。
+ *
+ * 字面量有两种形态，都要替换（仍然是**同一条**规则、同一个 `{PROJECT}` 占位符，
+ * 不是新增归一化规则）：
+ * 1. query 形态 `project_id=<id>`（本仓库绝大多数接口的项目作用域在 query 里）；
+ * 2. **路径形态** `/api/story/projects/<id>`（附录 A 的 `DELETE /api/story/projects/{project_id}`
+ *    与 `POST …/{project_id}/claim`）。少了它，「删除项目」用例的两侧各删自己的项目，
+ *    两条 DELETE 会在两侧同时报成差异——而那正是该用例要钉住的那一次请求。
+ *
+ * 用字面量 `replaceAll` 而不是正则：id 由用例拼出（含 `-`、`.`），走正则要额外转义；
+ * 且 `replaceAll` 天然保证「本侧种子 id 是 `<id>-new` 的前缀」时，
+ * 路径形态与 query 形态归一后**形状一致**（都得到 `{PROJECT}-new`）。
  */
 export function normalizeProjectId(trace, projectId) {
   if (!projectId) throw new Error("normalizeProjectId 需要一个具名的 projectId");
   return trace.map((entry) => ({
     ...entry,
-    path: entry.path.replaceAll(`project_id=${projectId}`, "project_id={PROJECT}"),
+    path: entry.path
+      .replaceAll(`project_id=${projectId}`, "project_id={PROJECT}")
+      .replaceAll(`/api/story/projects/${projectId}`, "/api/story/projects/{PROJECT}"),
   }));
 }
 
