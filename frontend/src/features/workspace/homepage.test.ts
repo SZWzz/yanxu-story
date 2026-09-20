@@ -2,23 +2,31 @@ import { describe, expect, it } from "vitest";
 import { HOMEPAGE_MAX_NOTES, homepageBreadcrumb, homepageFolders, homepageNotes, isAppEmpty } from "./homepage";
 import { buildFolderTree } from "@app/domain/folder-tree";
 
+/**
+ * **参与排序的名字一律是 ASCII**（`vol-a`/`vol-b`/`dir-*`/`note-*`）。
+ * `homepageFolders` 的比较器与旧版同为不带 locale 参数的 `localeCompare`（`app.js:845-847`），
+ * 中文名在中文机器与 CI（ubuntu-latest，默认 en-US）上排出来的顺序**是反的**——
+ * 用中文名会让这些断言只在一种 locale 下绿。笔记名保留中文，因为它们的顺序
+ * 由 `sortMode` 决定、且本文件只断言单元素或原样透传。同一条口径见 `domain/sort.test.ts:51`。
+ */
 const notes = [
-  { path: "第一卷/开篇.md", name: "开篇", type: "note", folder: "第一卷" },
-  { path: "第一卷/第一幕/冲突.md", name: "冲突", type: "note", folder: "第一卷/第一幕" },
+  { path: "vol-b/开篇.md", name: "开篇", type: "note", folder: "vol-b" },
+  { path: "vol-b/act-1/冲突.md", name: "冲突", type: "note", folder: "vol-b/act-1" },
   { path: "草稿.md", name: "草稿", type: "note" },
 ];
-const folders = ["第一卷", "第一卷/第一幕", "空目录"];
+// 插入顺序（vol-b 在前）与升序结果相反：不排序的实现会在这里露出来。
+const folders = ["vol-b", "vol-b/act-1", "vol-a"];
 const tree = buildFolderTree(notes, folders, { sortMode: "a-z", hideUnderscoreFolders: false });
 
 describe("homepage 选择器", () => {
   it("根层只列根笔记与顶层目录，进入目录后列该目录的直接内容", () => {
     expect(homepageNotes(tree, "").map((n) => n.name)).toEqual(["草稿"]);
-    expect(homepageNotes(tree, "第一卷").map((n) => n.name)).toEqual(["开篇"]);
-    // 顶层目录含空目录，且按名称排序
-    expect(homepageFolders(tree, "").map((f) => f.name)).toEqual(["第一卷", "空目录"]);
-    expect(homepageFolders(tree, "第一卷").map((f) => f.name)).toEqual(["第一幕"]);
+    expect(homepageNotes(tree, "vol-b").map((n) => n.name)).toEqual(["开篇"]);
+    // 顶层目录含空目录 vol-a，且按名称排序
+    expect(homepageFolders(tree, "").map((f) => f.name)).toEqual(["vol-a", "vol-b"]);
+    expect(homepageFolders(tree, "vol-b").map((f) => f.name)).toEqual(["act-1"]);
     // 目录卡片带 noteCount（递归计数）
-    expect(homepageFolders(tree, "").find((f) => f.name === "第一卷")?.noteCount).toBe(2);
+    expect(homepageFolders(tree, "").find((f) => f.name === "vol-b")?.noteCount).toBe(2);
   });
 
   it("面包屑从根名开始逐级展开，路径逐段累积", () => {
@@ -53,22 +61,22 @@ describe("homepage 选择器", () => {
 describe("homepage 选择器（口径补充）", () => {
   it("目录卡恒按名称升序，不跟随树的 sortMode", () => {
     // 输入顺序即树里的插入顺序（`buildFolderTree` 只排 notes，不排 children 的键），
-    // 因此「甲,乙」在 z-a 下若被实现拿去排序会得到「乙,甲」——这条断言正是为它写的。
-    const descTree = buildFolderTree([], ["甲", "乙"], { sortMode: "z-a", hideUnderscoreFolders: false });
-    expect(homepageFolders(descTree, "").map((f) => f.name)).toEqual(["甲", "乙"]);
+    // 因此「dir-b, dir-a」若被实现拿去按 z-a 排序会得到「dir-b, dir-a」——这条断言正是为它写的。
+    const descTree = buildFolderTree([], ["dir-b", "dir-a"], { sortMode: "z-a", hideUnderscoreFolders: false });
+    expect(homepageFolders(descTree, "").map((f) => f.name)).toEqual(["dir-a", "dir-b"]);
   });
 
   it("笔记顺序直接取树节点上的顺序，选择器不重新排序", () => {
     const descTree = buildFolderTree(
       [
-        { path: "甲.md", name: "甲", type: "note" },
-        { path: "乙.md", name: "乙", type: "note" },
+        { path: "note-a.md", name: "note-a", type: "note" },
+        { path: "note-b.md", name: "note-b", type: "note" },
       ],
       [],
       { sortMode: "z-a", hideUnderscoreFolders: false },
     );
-    // z-a 下树里的顺序是 乙、甲；选择器原样透传（旧版返回 `folderNode.notes` 本身）。
-    expect(homepageNotes(descTree, "").map((n) => n.name)).toEqual(["乙", "甲"]);
+    // z-a 下树里的顺序是 note-b、note-a；选择器原样透传（旧版返回 `folderNode.notes` 本身）。
+    expect(homepageNotes(descTree, "").map((n) => n.name)).toEqual(["note-b", "note-a"]);
   });
 
   it("目录不存在时返回空，不抛异常也不回落到根", () => {

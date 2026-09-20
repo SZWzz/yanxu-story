@@ -59,12 +59,16 @@ describe("项目 mutation 的重取分界", () => {
 
   beforeEach(() => {
     localStorage.clear();
+    // **项目名一律是 ASCII**（gamma/alpha/beta）。排序键是名称的不带 locale 参数
+    // `localeCompare`（`hooks.ts:164`/`:182`，逐字对齐 `app.js:2726`/`:2826`），
+    // 中文名在中文机器与 CI（ubuntu-latest，默认 en-US）上排出来的顺序**是反的**，
+    // 会让本 describe 只在一种 locale 下绿。id 保留中文形态（它不是排序键）。
     service.listProjects.mockReset().mockResolvedValue({
-      projects: [{ id: "default", name: "默认" }],
+      projects: [{ id: "default", name: "gamma" }],
       unclaimed_projects: [{ id: "旧作.v1", has_story_data: true }],
     });
-    service.createProject.mockReset().mockResolvedValue({ id: "novel", name: "小说" });
-    service.claimProject.mockReset().mockResolvedValue({ id: "旧作.v1", name: "旧作" });
+    service.createProject.mockReset().mockResolvedValue({ id: "novel", name: "alpha" });
+    service.claimProject.mockReset().mockResolvedValue({ id: "旧作.v1", name: "beta" });
     service.updateProject.mockReset().mockResolvedValue({ id: "default", name: "改名" });
     service.deleteProject.mockReset().mockResolvedValue({});
     client = new QueryClient({
@@ -80,28 +84,28 @@ describe("项目 mutation 的重取分界", () => {
 
     // ── 创建：append + 按名称排序（旧版 app.js:2725-2726），不重取 ──────────────
     await act(async () => {
-      await result.current.create.mutateAsync({ project_id: "novel", name: "小说" });
+      await result.current.create.mutateAsync({ project_id: "novel", name: "alpha" });
     });
-    // 排序键是**名称**的 localeCompare（"默认" < "小说"），与旧版的 sort 逐字一致——
-    // 不是创建先后的 append 顺序。
+    // 排序键是**名称**的 localeCompare（"alpha" < "gamma"），与旧版的 sort 逐字一致——
+    // 不是创建先后的 append 顺序（那会是 default 在前）。
     await waitFor(() =>
       expect(result.current.projects.data?.projects.map((project) => project.id)).toEqual([
-        "default",
         "novel",
+        "default",
       ]),
     );
     expect(service.listProjects, "创建项目不得触发 GET /api/story/projects").toHaveBeenCalledTimes(1);
 
     // ── 认领：append + 排序，并从 unclaimed 里 filter 掉（旧版 app.js:2825-2831）──
     await act(async () => {
-      await result.current.claim.mutateAsync({ project_id: "旧作.v1", name: "旧作" });
+      await result.current.claim.mutateAsync({ project_id: "旧作.v1", name: "beta" });
     });
-    expect(service.claimProject).toHaveBeenCalledWith("旧作.v1", { name: "旧作", description: "" });
+    expect(service.claimProject).toHaveBeenCalledWith("旧作.v1", { name: "beta", description: "" });
     await waitFor(() =>
       expect(result.current.projects.data?.projects.map((project) => project.id)).toEqual([
+        "novel",
         "旧作.v1",
         "default",
-        "novel",
       ]),
     );
     expect(result.current.projects.data?.unclaimed_projects).toEqual([]);
