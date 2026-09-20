@@ -93,6 +93,16 @@
 `GET` 的并发去重由 react-query 的 key 语义天然承担；旧版另有一个手写 in-flight map
 （`app.js:2430–2436`，键为 `${projectId}|${resource}?${query}`），**搬运其语义、不搬运其实现**。
 
+**查询串的顺序是契约的一部分**（Task 1 最容易做错、又最快暴露不了的一条）：
+旧版把 `project_id` **拼在最后**——`app.js:2408–2410` 是
+`${query ? '&' : '?'}project_id=…`，所以 proposals 实际发出的是
+`/api/story/proposals?status=pending&project_id=X`。
+gap 清单逐字就是这么写的（`oracle-workspace.spec.mjs:205–207` 的 `withProject` 与 `:233–244` 的 10 条），
+而 oracle 的比对**包含查询串**。→ 服务层若用 `new URLSearchParams({ project_id, … })` 拼装，
+会发出 `?project_id=X&status=pending`，**单测全绿、到 Task 9 的 oracle 才红**，且失败信息只会指向
+「新版多发/少发」。规定：URL 拼装必须照 `storyRequest` 的拼接顺序，并有一条**逐字比较完整 URL**
+的单测钉住它（不是只断言「含 project_id」）。
+
 ### 2.2 写后重取：与旧版同形，不做精确失效
 
 `loadStoryState()` 的调用点实测 **9 处**：`app.js:1019`、`:2734`、`:5628`、`:5825`、`:6263`、`:6345`、
@@ -133,10 +143,14 @@
 
 ### 2.5 有一个 GET 会写库
 
-`GET /api/story/project` 在**省略 `project_id`** 时会 INSERT 一行隐式项目
-（`backend/main.py:1253` → `backend/story_state.py:577–585`）。
-所有 query 都必须先有 `projectId` 才启用（`enabled`），否则本切片会把「读一个项目」变成
-「创建一个项目」。这条写进 §7 验收，并要有判别性测试。
+`GET /api/story/project` 在**省略 `project_id`** 时 `create_if_missing=True`
+（`main.py:1256`），实测走到 `story_state.py` 的 `get_project()` 里执行
+`INSERT INTO projects … ON CONFLICT(id) DO NOTHING`，**并且随后还会 `_ensure_agent_profile(...)`
+为该隐式项目建一个子 Agent 行**——一条「读」接口造成两笔写。
+
+所以本切片规定：所有故事 query 必须 `enabled: Boolean(projectId)`。否则本切片会把
+「读一个项目」变成「创建项目 + 建 Agent 档案」。这条写进 §7 验收，并要有判别性测试
+（摘掉守卫必须红）。
 
 ### 2.6 generation 令牌与项目切换
 
