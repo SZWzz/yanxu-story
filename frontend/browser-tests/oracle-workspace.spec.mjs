@@ -2,9 +2,17 @@
 //
 // 只在 next project 下运行（playwright.config.mjs 的 legacy testIgnore 排除了 oracle-*）。
 //
-// ⚠️ **本 spec 在 CI 中不运行**：它需要两个 dev server（legacy 4173 + next 5174），
-// 而干净检出没有字体载荷、next 的 webServer 入口根本不会启动。CI 目前跑
-// `gate:app:fonts-free` 与 `--project=legacy`。**不得把「CI 绿」读成「oracle 通过」**。
+// ⚠️ **CI 会跑本 spec**（评审 Important #1 更正了这一条，方向很重要）：
+// `.github/workflows/quality.yml` 先**缓存字体载荷**（`frontend/public/fonts`，键取
+// `fetch-cjk-font.py` 的哈希），再跑 `gate:app`（含 build）与 `npm --prefix frontend run
+// test:browser`（**不带 `--project` 过滤**——注释里明说「两个 project 全跑：
+// legacy 与 next（含 oracle 对照）」）。因此 **CI 绿包含本 spec 的通过**，
+// CI 里的 oracle 红是**真红**，不是基础设施噪声。
+//
+// ⚠️ 反过来才是那条要记住的边界：**只有本地/任何没有字体载荷的环境**，
+// `playwright.config.mjs` 的 `hasFontPayload` 守卫才会跳过 next 的 dev server、
+// 于是 oracle **根本不跑**——那种「绿」不包含本 spec。
+// （曾经写在这里的「CI 不跑 oracle」是计划 1 收口时的旧事实，随字体缓存落地已失效。）
 //
 // ⚠️ **legacy 基线（74 个用例）与本 spec 跑的是旧版的两种不同形态**：
 // 基线按 `--project=legacy` 装载完整旧版，**包含**冻结的 `frontend/react/` 迁移层
@@ -98,7 +106,9 @@ const SEED = {
     "拖拽目标",
     // 参与「重命名 / 删除」的目录：**只被对应的那一条用例使用**，避免用例之间互相影响。
     "重命名前的文件夹",
+    // 删除用例删的是**子目录**（见该用例的注释：只有路径里带 `/` 才能分辨整段转义）。
     "删除目标文件夹",
+    "删除目标文件夹/内层",
   ],
   notes: [
     { path: "第一卷/第一幕/开篇.md", content: "# 开篇\n\n正文。" },
@@ -168,12 +178,27 @@ const DRAIN = { idleMs: 2_200 };
 
 /**
  * 「编辑并保存」用例的窗口：必须 > 服务端下发的自动保存防抖（`/api/config` 的
- * `autosaveDelayMs`，本机配置 1000ms），否则第二次 POST 被截断在窗口之外，
- * 用例会以「新版只发了一次」（onlyInLegacy）的形式失败——而那是**假**差异。
+ * `autosaveDelayMs`），否则第二次 POST 被截断在窗口之外，用例会以「新版只发了一次」
+ * （onlyInLegacy）的形式失败——而那是**假**差异。
  * 又不宜过长：删改类动作之后旧版会在 2 秒后补一条 `GET /api/tags`，窗口一旦越过它，
  * 这条请求就变成时序敏感项（见 DRAIN 的说明）。
+ *
+ * ⚠️ `autosaveDelayMs` 是**运行期配置**（`backend/main.py:449` 读 `ui.autosave_delay_ms`，
+ * 默认 1000），别人的环境里可能是别的值。写死 1600 就会在那种环境里得到一个
+ * 「新版只发了一次」的**假差异**。因此窗口由 `autosaveDelayMs` **推导**，
+ * 并且在 beforeAll 里**断言**它落在本实现能承载的区间内（见 `autosaveCheck`）。
  */
-const AUTOSAVE_QUIET = { idleMs: 1_600 };
+const AUTOSAVE_MARGIN_MS = 600;
+/** 本实现能承载的防抖上限：超过它，窗口就会越过旧版的 2 秒 `loadTagsDebounced`（见 DRAIN）。 */
+const AUTOSAVE_DELAY_MAX_MS = 1_000;
+
+/** 运行期读到的 `autosaveDelayMs`（beforeAll 里读 `/api/config` 并校验后赋值）。 */
+let autosaveDelayMs;
+
+/** 由运行期配置推导出的静默窗口（`autosaveDelayMs` + 余量）。 */
+function autosaveQuiet(delayMs) {
+  return { idleMs: delayMs + AUTOSAVE_MARGIN_MS };
+}
 
 /** 把「方法 + 路径（不含项目作用域）」补上 project_id，两种占位都支持。 */
 function withProject(methodAndPath, token) {
@@ -331,7 +356,14 @@ function newMenuItem(page, isLegacy, label) {
   });
 }
 
-test.describe("oracle：工作区与文件树", () => {
+// ⚠️ `serial`：本文件里有**顺序依赖**——「删除项目」删的是「创建项目」建出来的那个项目
+// （`<本侧种子 id>-new`，两侧各建自己的），因此它必须在前一条**成功之后**才跑。
+// 今天它靠 `workers: 1` + 文件内顺序侥幸成立；`serial` 把它写成显式契约：
+// 前一条失败时后续用例被**跳过**（而不是以「创建器没工作」这种误导性形态红一片），
+// 顺序也不再依赖 runner 的调度实现。代价要知情：一条早期失败会让后面的用例不再执行，
+// 排查时按顺序看这一条即可。（`--grep`/分片仍然可以只选中后半段用例——那种用法下
+// 「删除项目」会因缺前置数据而红，报错文案里已经写明它消费的是上一条建的项目。）
+test.describe.serial("oracle：工作区与文件树", () => {
   // 每条用例都要**重新加载两侧页面**（状态复位，见 resetToHomepage）并排空若干个
   // 1.2–2.2 秒的静默窗口，因此 30 秒的默认上限在这种用例里会先于「真实失败」到达：
   // 它会呈现成一句与本用例无关的 `Test timeout of 30000ms exceeded`。
@@ -356,6 +388,23 @@ test.describe("oracle：工作区与文件树", () => {
     expect((await request.post("/api/story/projects", {
       data: { project_id: fallbackAnchorId, name: `!oracle fallback anchor ${fallbackAnchorId}` },
     })).ok()).toBeTruthy();
+
+    // 「编辑并保存」的静默窗口由**运行期配置**推导，因此这里先把它读出来并**校验前提**
+    // （见 AUTOSAVE_MARGIN_MS 的说明）。配置是服务端给的（`ui.autosave_delay_ms`），
+    // 换成别的值本身不是缺陷，但本实现的窗口推导只在这个区间内成立——
+    // 那种情况下应当**响亮地红**，而不是给出一个「新版只发了一次」的假差异。
+    const config = await (await request.get("/api/config")).json();
+    autosaveDelayMs = Number(config.autosaveDelayMs);
+    expect(
+      Number.isFinite(autosaveDelayMs) && autosaveDelayMs > 0,
+      `/api/config 的 autosaveDelayMs 不是正数（收到 ${String(config.autosaveDelayMs)}）：本用例的静默窗口由它推导`,
+    ).toBe(true);
+    expect(
+      autosaveDelayMs,
+      `autosaveDelayMs=${autosaveDelayMs}ms 超出本实现能承载的上限 ${AUTOSAVE_DELAY_MAX_MS}ms：`
+        + "窗口需要随之变宽，而旧版在删改后会于 2 秒补一条 GET /api/tags，"
+        + "窗口越过它就会变成时序敏感项（见 DRAIN 的说明）——请调整窗口/排空策略后重跑",
+    ).toBeLessThanOrEqual(AUTOSAVE_DELAY_MAX_MS);
 
     // 同一份后端：next 的 dev server 把 /api 代理到 4173，因此两侧数据同源。
     legacyContext = await browser.newContext({ baseURL: LEGACY_BASE_URL, locale: "zh-CN" });
@@ -675,15 +724,20 @@ test.describe("oracle：工作区与文件树", () => {
   //    （`FilePanel.test.tsx` / `FileTree.test.tsx` / `HomeGrid.test.tsx` 等）。
   // 2. **首页网格的「打开」**：同上（`openItem` 只改会话与 URL）。覆盖来源：`HomeGrid.test.tsx`
   //    的 `onOpenItem` 断言与 `next-document-session.spec.mjs`。
-  // 3. **重命名笔记**：新版在本切片**没有这个动作的 UI 入口**——`useRenameNote` 已实现
-  //    （`mutations.ts` 的「写新 + 删旧」两条请求序列有单测），但 `DocumentSurface` 是
-  //    占位编辑面，不渲染旧版那个 `#editor-document-title` 输入框（旧版 `renameNote` 挂在
-  //    它的 `@blur` 上，`index.html:9193-9195`）。因此**这条动作无法两侧同时执行**：
-  //    只有旧版能发出 `POST /api/notes/{新}` + `DELETE /api/notes/{旧}`，新版一个请求都不发，
-  //    硬凑成用例只会红在 `onlyInLegacy`，而它的路径（`/api/notes/{path}`）是**在范围内**
-  //    的路径、不允许塞进未迁移清单（那等于把「新版没做入口」伪装成「尚未迁移」）。
-  //    覆盖来源：`mutations.test.tsx` 的重命名笔记请求序列单测；入口缺失本身记在报告与
-  //    覆盖台账里，属计划 6（真实编辑器）或收尾遗留轮的范围。
+  // 3. **【具名缺口】重命名笔记：本切片做不成 oracle 用例**（评审 Important #4 —— 这是一条
+  //    **要写进覆盖台账的缺口**，不是「已覆盖」）：
+  //    - 事实：新版在本切片**没有这个动作的 UI 入口**。`useRenameNote` 已实现（`mutations.ts`
+  //      的「写新 + 删旧」两条请求序列有单测），但 `DocumentSurface` 是占位编辑面，
+  //      不渲染旧版那个 `#editor-document-title` 输入框（旧版 `renameNote` 挂在它的
+  //      `@blur` 上，`index.html:9193-9195`）。
+  //    - 后果：**重命名写入路径（`POST /api/notes/{新}` + `DELETE /api/notes/{旧}`）在本切片
+  //      零 oracle 覆盖**。只有旧版能发出那两条请求，新版一个请求都不发，硬凑成用例只会红在
+  //      `onlyInLegacy`；而它的路径（`/api/notes/{path}`）是**在范围内**的路径、
+  //      不允许塞进未迁移清单——那等于把「新版没做入口」伪装成「尚未迁移」。
+  //    - 关闭判据：**计划 6 接上真实编辑器与重命名控件时补一条 oracle 用例**
+  //      （动作：改名 → 提交；期望两侧逐位相同：`POST /api/notes/{新}` → `DELETE /api/notes/{旧}`），
+  //      并把它从覆盖台账的缺口里划掉。
+  //    - 现有替代（不等价，只作参考）：`mutations.test.tsx` 的重命名笔记请求序列单测。
   // -------------------------------------------------------------------------
 
   test("切换项目：门禁选择另一项目后按新 project_id 重新取数", async () => {
@@ -760,9 +814,9 @@ test.describe("oracle：工作区与文件树", () => {
       // **刻意不取消已排队的防抖定时器**（旧版不清，新版照抄），因此手动这一次之后
       // 约 1 秒还会再来一次——两次 POST 正是本用例要钉的形态。
       await page.keyboard.press("ControlOrMeta+s");
-      // 窗口必须长于 1 秒的防抖延时，否则第二次 POST 被截断在窗口之外，
-      // 表现成「新版只发了一次」（onlyInLegacy 的假差异）。
-      await waitForNetworkQuiet(page, AUTOSAVE_QUIET);
+      // 窗口必须长于运行期读到的防抖延时（`autosaveDelayMs`，不是写死的 1 秒），
+      // 否则第二次 POST 被截断在窗口之外，表现成「新版只发了一次」（onlyInLegacy 的假差异）。
+      await waitForNetworkQuiet(page, autosaveQuiet(autosaveDelayMs));
     }, [], 2);
 
     // 条数断言只数条数；这里再钉住**两次 POST 都打在那一篇上**（旧版 `saveNote` 用的是
@@ -800,8 +854,10 @@ test.describe("oracle：工作区与文件树", () => {
       await page.getByRole("button", { name: "创建", exact: true }).click();
       // 落点：项目根（`inferredNewItemTargetFolder` 的三态里 `''` 就是根；
       // `resetToHomepage` 之后两侧的 `selectedHomepageFolder` 都是 `''`）。
-      // 旧版 `_finalizeCreateNote` 是 POST 之后立刻 `loadNote`，新版是 POST 之后
-      // 用响应体里的正文直接开会话——**两边都不会多打一次列表 GET**。
+      // 两条请求的形状两侧**同形**：旧版 `_finalizeCreateNote` 是 POST 之后立刻 `loadNote`
+      // （`GET /api/notes/{path}`），新版 `useCreateNote` 的 `mutationFn` 也是
+      // **先 `create` 再 `read`**（`mutations.ts` 的 `documentService.create` + `documentService.read`）
+      // ——不是「拿 POST 响应体直接开会话」。两侧都不多发一次**列表** GET。
       await waitForNetworkQuiet(page, QUIET);
     }, [], 2);
     // 落库验证（否则「POST + GET」也可能是打在别的路径上）。
@@ -874,19 +930,49 @@ test.describe("oracle：工作区与文件树", () => {
 
   test("删除文件夹：行内删除 → 确认 → DELETE /api/folders/{整段转义}", async () => {
     await resetToHomepage();
-    await bothSides(async (page) => {
+    // 删的是**嵌套**目录（`删除目标文件夹/内层`），不是单段目录：只有路径里带 `/` 时，
+    // 「整段转义」与「逐段转义」才**可分辨**（`%2F` vs `/`）。单段目录下两种写法产生
+    // 完全相同的 URL，oracle 会放过一个真的差异——而这条转义正是本用例要钉的东西
+    // （旧版 `deleteFolder` 用 `encodeURIComponent(folderPath)`、新版 service 同形）。
+    const parent = "删除目标文件夹";
+    const target = `${parent}/内层`;
+    // 展开父目录是**无请求**的前置动作（父目录不展开，子目录那一行根本不在 DOM 里）。
+    for (const side of [sideOf(legacyPage), sideOf(nextPage)]) {
+      await side.expandFolder(parent);
+      await expect(side.folderRow(target), "父目录没有展开，被删的那一行不可见").toBeVisible();
+    }
+    const { legacyTrace, nextTrace } = await bothSides(async (page) => {
       const side = sideOf(page);
-      const row = side.folderRow("删除目标文件夹");
+      const row = side.folderRow(target);
       await row.hover();
-      await row.getByRole("button", { name: "删除文件夹：删除目标文件夹", exact: true }).click();
+      await row.getByRole("button", { name: "删除文件夹：内层", exact: true }).click();
       await side.confirm("删除");
       await waitForNetworkQuiet(page, QUIET);
     }, [], 0);
+    // 「两侧逐位相同」只说两侧**一样**，不说那个 URL 是**哪种**转义——两侧若都写成逐段转义，
+    // 比对照样全绿。所以这里把转义本身钉死在**两侧各自**的 trace 上：
+    // `encodeURIComponent(整段路径)` 与「逐段 encode 再拼 `/`」在带斜杠时是两个不同的字符串，
+    // 这条断言就是本用例对 `%2F` 敏感的原因。
+    const expectedPath = `/api/folders/${encodeURIComponent(target)}`;
+    expect(expectedPath.includes("%2F"), "前置：嵌套路径的整段转义里必须出现 %2F，否则本用例退化成单段目录").toBe(true);
+    for (const [name, trace] of [["legacy", legacyTrace], ["next", nextTrace]]) {
+      const deletions = trace.filter(
+        (entry) => entry.method === "DELETE" && entry.path.startsWith("/api/folders/"),
+      );
+      expect(deletions, `${name} 侧没有发出恰好一条目录 DELETE：${JSON.stringify(trace)}`).toHaveLength(1);
+      expect(
+        deletions[0].path.startsWith(expectedPath),
+        `${name} 侧的目录 DELETE 不是**整段转义**：收到 ${deletions[0].path}，期望以 ${expectedPath} 开头`
+          + "（逐段转义会得到 /api/folders/删除目标文件夹/内层 —— 斜杠留在路径里）",
+      ).toBe(true);
+    }
     for (const side of [sideOf(legacyPage), sideOf(nextPage)]) {
       const list = await (await side.page.request.get(
         `/api/notes?project_id=${side.ownProjectId}`,
       )).json();
-      expect(list.folders).not.toContain("删除目标文件夹");
+      // 子目录被删、父目录**仍在**：这一条同时证明删的是那一行（而不是级联删了父目录）。
+      expect(list.folders).not.toContain(target);
+      expect(list.folders).toContain(parent);
     }
   });
 
