@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import QuickSwitcher from "./QuickSwitcher";
 import globalsCss from "@app/design/globals.css?raw";
@@ -116,6 +116,32 @@ describe("QuickSwitcher", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("浮层**上面**叠着另一层浮层的输入框时，在那个输入框里按 Enter 不打开本浮层的选中项（评审 I2）", () => {
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <>
+        <QuickSwitcher notes={notes} onSelect={onSelect} onClose={onClose} />
+        {/* 模拟叠在上面的命名模态：它的输入框同样是 INPUT，同样在 document 上冒泡。 */}
+        <input id="stacked-modal-input" />
+      </>,
+    );
+    const stacked = document.querySelector("#stacked-modal-input") as HTMLInputElement;
+    stacked.focus();
+    fireEvent.keyDown(stacked, { key: "Enter" });
+    // 旧版把整组键绑在 `#quickSwitcherInput` 自己的 `@keydown` 上（index.html:10560），
+    // 那个事件永远到不了别处的输入框：不能打开笔记（会多一条 GET /api/notes/<path>）、
+    // 也不能把切换器关掉。
+    expect(onSelect, "在别处的输入框里按回车不得打开本浮层选中的条目").not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    // 反证：焦点回到本浮层的输入框时，同一次按键必须照常打开——否则上面两条断言对
+    // 「Enter 完全不工作」的实现也成立。
+    input().focus();
+    fireEvent.keyDown(input(), { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith("第一卷/开篇.md");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("Escape 在输入框之外也能关闭（旧版是 @keydown.escape.window）", () => {
     const onClose = vi.fn();
     render(<QuickSwitcher notes={notes} onSelect={vi.fn()} onClose={onClose} />);
@@ -181,10 +207,20 @@ describe("QuickSwitcher", () => {
     // 内联样式引用了主题里不存在的自定义属性时整条声明在计算值阶段失效，**不报错**：
     // 第一版抄旧版样式表的 `--bg-primary` / `--text-secondary` 正是这么静默失效的。
     // jsdom 不解析变量，因此这里检验**引用本身**在主题源文件里有定义。
-    for (const element of [root, card()]) {
+    //
+    // 评审 I1：这条断言原先只遍历 `[root, card()]`——两层的内联样式分别只有
+    // `background-color` + `z-index`（root）与**根本没有 style 属性**（card），于是正则
+    // 循环体一次都不执行，用例**空转通过**；而组件里**唯一**的内联 `var()` 是选中行上的
+    // `var(--accent-tint)`，从未被检查。现在把选中行纳入遍历，并断言**至少检查到一条引用**。
+    const selectedRow = rows()[0];
+    expect(selectedRow.getAttribute("style"), "选中行必须有内联的高亮底色").toContain("var(--accent-tint)");
+    let checked = 0;
+    for (const element of [root, card(), selectedRow]) {
       for (const match of (element.getAttribute("style") ?? "").matchAll(/var\((--[\w-]+)\)/g)) {
+        checked += 1;
         expect(globalsCss, `内联样式引用了主题里不存在的 token：${match[1]}`).toContain(`${match[1]}:`);
       }
     }
+    expect(checked, "一条内联 var() 都没检查到 = 这条用例在空转").toBeGreaterThan(0);
   });
 });

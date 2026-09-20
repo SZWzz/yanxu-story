@@ -6,7 +6,7 @@ import { useGlobalShortcuts } from "@app/shell/use-global-shortcuts";
 import FilePanel from "@app/features/workspace/FilePanel";
 import WorkspaceMain from "@app/features/workspace/WorkspaceMain";
 import QuickSwitcher from "@app/features/workspace/QuickSwitcher";
-import { useActiveProjectId, useNotesQuery } from "@app/features/workspace/hooks";
+import { useActiveProjectId, useNotesQuery, useProjectReady } from "@app/features/workspace/hooks";
 import type { QuickSwitcherNote } from "@app/domain/quick-switcher";
 import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
@@ -45,13 +45,8 @@ export default function AppShell() {
   const mobileSidebarOpen = useUiStore((state) => state.mobileSidebarOpen);
   const setMobileSidebarOpen = useUiStore((state) => state.setMobileSidebarOpen);
   const quickSwitcherOpen = useUiStore((state) => state.quickSwitcherOpen);
+  const quickSwitcherSession = useUiStore((state) => state.quickSwitcherSession);
   const setQuickSwitcherOpen = useUiStore((state) => state.setQuickSwitcherOpen);
-
-  /**
-   * 全局快捷键注册在**外壳**（Task 9）：整个应用生命周期里外壳只渲染一次，因此
-   * 「`Ctrl/Cmd+S` 只有一处绑定」是结构性的，不靠各个组件自觉。
-   */
-  useGlobalShortcuts();
 
   /**
    * Quick Switcher 的数据来自**文件树那一条**查询（`['notes', projectId]`）。
@@ -67,6 +62,15 @@ export default function AppShell() {
   const { activeId } = useActiveProjectId();
   const notesQuery = useNotesQuery(activeId);
   const notes = useMemo(() => notesQuery.data?.notes ?? EMPTY_NOTES, [notesQuery.data]);
+  const projectReady = useProjectReady();
+
+  /**
+   * 全局快捷键注册在**外壳**（Task 9）：整个应用生命周期里外壳只渲染一次，因此
+   * 「`Ctrl/Cmd+S` 只有一处绑定」是结构性的，不靠各个组件自觉。就绪态在这里注入，
+   * 用的是与 `FilePanel` **同一个**判定（`useProjectReady`）——`Ctrl/Cmd+Alt+N/F`
+   * 在未就绪时只打开项目创建器（旧版 `requireProjectForDocumentAction` 的语义）。
+   */
+  useGlobalShortcuts({ projectReady });
 
   return (
     <div className="relative flex h-screen overflow-hidden bg-page text-ink">
@@ -117,9 +121,14 @@ export default function AppShell() {
 
       {/* Quick Switcher（浮层，portal 到 body、层级 1200）。关着时**不挂载**：
           旧版 `x-show` 保留 DOM，但查询词与选中项是浮层的本地 state，卸载即归零——
-          与旧版 `openQuickSwitcher` 手工重置那两个字段同果。 */}
+          与旧版 `openQuickSwitcher` 手工重置那两个字段同果。
+          `key` 取**打开版本号**（`setQuickSwitcherOpen(true)` 每次自增）：浮层**已经开着**
+          时再按一次快捷键，`true → true` 不会让它重挂，查询词与选中项就留下来了；
+          旧版 `openQuickSwitcher`（`app.js:14433-14444`）每次调用都无条件清空那两个字段。
+          换 key = 重挂 = 归零，且输入框的自动聚焦 effect 也会重跑（旧版同样重新 focus）。 */}
       {quickSwitcherOpen && (
         <QuickSwitcher
+          key={quickSwitcherSession}
           notes={notes}
           onSelect={(path) => {
             // 旧版 `selectQuickSwitcherNote` → `loadNote(note.path)`：只把这篇登记成当前文档，

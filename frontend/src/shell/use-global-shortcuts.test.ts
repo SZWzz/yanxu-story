@@ -54,8 +54,46 @@ describe("useGlobalShortcuts", () => {
     vi.restoreAllMocks();
   });
 
+  it("项目未就绪：Ctrl/Cmd+Alt+N/F 只打开项目创建器，**不**打开命名模态（旧版 requireProjectForDocumentAction）", () => {
+    // 旧版 `createNote`/`createFolder` → `openCreateNameModal` 的第一句
+    // `requireProjectForDocumentAction`（app.js:2839-2843）：未就绪时打开**项目创建器**
+    // 并返回 false ⇒ 命名模态根本不出现，因此那条路径上**一条请求都不会发**。
+    // （旧版同时弹一个 warning toast，属计划 4，登记为延迟项。）
+    const notReady = renderHook(() => useGlobalShortcuts({ projectReady: false }));
+    press({ key: "n", ctrlKey: true, altKey: true });
+    expect(ui().projectCreatorOpen, "必须打开项目创建器").toBe(true);
+    expect(ui().nameModal, "命名模态不得打开——它就摆在提交路径上").toBeNull();
+
+    ui().closeProjectCreator();
+    press({ key: "f", metaKey: true, altKey: true });
+    expect(ui().projectCreatorOpen).toBe(true);
+    expect(ui().nameModal).toBeNull();
+
+    // 反证：就绪时同一次按键会打开命名模态（否则上面两条断言对「永远不打开模态」的实现也成立）。
+    // 先卸载，避免两个监听同时在场（那会让这一次按键被两个分支各处理一遍）。
+    notReady.unmount();
+    ui().closeProjectCreator();
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
+    press({ key: "n", ctrlKey: true, altKey: true });
+    expect(ui().nameModal?.kind).toBe("note");
+    expect(ui().projectCreatorOpen).toBe(false);
+  });
+
+  it("就绪态是**实时**读的（监听只注册一次，闭包里的旧值会让守卫失效）", () => {
+    const view = renderHook(({ ready }: { ready: boolean }) => useGlobalShortcuts({ projectReady: ready }), {
+      initialProps: { ready: false },
+    });
+    press({ key: "n", ctrlKey: true, altKey: true });
+    expect(ui().nameModal).toBeNull();
+    // 项目就绪（真实应用里是 `['projects']` 回来之后）→ 同一次按键必须改走命名模态。
+    view.rerender({ ready: true });
+    ui().closeProjectCreator();
+    press({ key: "n", ctrlKey: true, altKey: true });
+    expect(ui().nameModal?.kind, "就绪态变了之后仍走老分支 = 读的是首次渲染的闭包值").toBe("note");
+  });
+
   it("Ctrl/Cmd + Alt + P 打开 Quick Switcher（不是 Ctrl+K）", () => {
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     const ctrl = press({ key: "p", ctrlKey: true, altKey: true });
     expect(ui().quickSwitcherOpen).toBe(true);
     // 旧版这一支 `preventDefault()` 之后直接 return（`app.js:1156-1160`）。
@@ -73,7 +111,7 @@ describe("useGlobalShortcuts", () => {
   });
 
   it("Ctrl/Cmd + K **不**打开 Quick Switcher（旧版注释与绑定不一致，以 app.js:1156 为准）", () => {
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     // `index.html:10542` 的注释写「Ctrl+K」，而绑定是 Cmd/Ctrl+Alt+P；
     // Ctrl/Cmd+K 是**编辑器内**的插入链接（`app.js:1277`），本切片不在这里接。
     const event = press({ key: "k", metaKey: true });
@@ -87,7 +125,7 @@ describe("useGlobalShortcuts", () => {
   });
 
   it("Ctrl/Cmd + Alt + N / F 打开命名模态，落点由 inferredNewItemTargetFolder 决定", () => {
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     // 没有打开文档时落到首页当前目录（旧版 `this.selectedHomepageFolder || ''`）。
     ui().goToHomepageFolder("第一卷");
     const newNote = press({ key: "n", ctrlKey: true, altKey: true });
@@ -107,7 +145,7 @@ describe("useGlobalShortcuts", () => {
   it("打开中的文档是最强上下文：Ctrl/Cmd + Alt + N 落到**它所在的目录**", async () => {
     await seedOpenDocument("p1", "第二卷/第三幕/开篇.md");
     ui().goToHomepageFolder("别处");
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     press({ key: "n", ctrlKey: true, altKey: true });
     // 少接 `currentNote` 的实现会落回「别处」（红），完全不传落点的实现是空串（也红）。
     expect(ui().nameModal?.targetFolder).toBe("第二卷/第三幕");
@@ -115,7 +153,7 @@ describe("useGlobalShortcuts", () => {
 
   it("Ctrl/Cmd + S 保存一次：不要求 !shiftKey、focus 在哪都一样、且只调用一次 saveNow", () => {
     const saveNow = vi.spyOn(session(), "saveNow").mockImplementation(() => {});
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
 
     const meta = press({ key: "s", metaKey: true });
     expect(meta.defaultPrevented).toBe(true);
@@ -137,7 +175,7 @@ describe("useGlobalShortcuts", () => {
 
   it("一次按键只保存一次（两处绑定并存时这里会是 2）", () => {
     const saveNow = vi.spyOn(session(), "saveNow").mockImplementation(() => {});
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     press({ key: "s", metaKey: true });
     // 与下面那条「焦点在编辑器里」的用例合起来：本切片把绑定收敛到**这一处**，
     // 编辑面不再自己绑（否则同一次按键会走两条路，各发一条 POST）。
@@ -146,7 +184,7 @@ describe("useGlobalShortcuts", () => {
 
   it("更近的处理器已经 preventDefault 的 Ctrl/Cmd+S 不再保存（编辑器的让位守卫）", () => {
     const saveNow = vi.spyOn(session(), "saveNow").mockImplementation(() => {});
-    renderHook(() => useGlobalShortcuts());
+    renderHook(() => useGlobalShortcuts({ projectReady: true }));
     // 模拟「更近的处理器（计划 6 的编辑器）自己处理了这次按键并 preventDefault」。
     const handled = new KeyboardEvent("keydown", {
       key: "s",
@@ -164,7 +202,7 @@ describe("useGlobalShortcuts", () => {
 
   it("卸载后不再响应（StrictMode 的卸载/重挂不会留下第二个监听）", () => {
     const saveNow = vi.spyOn(session(), "saveNow").mockImplementation(() => {});
-    const { unmount } = renderHook(() => useGlobalShortcuts());
+    const { unmount } = renderHook(() => useGlobalShortcuts({ projectReady: true }));
     press({ key: "s", ctrlKey: true });
     expect(saveNow).toHaveBeenCalledTimes(1);
     unmount();

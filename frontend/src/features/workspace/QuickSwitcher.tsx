@@ -81,9 +81,20 @@ export default function QuickSwitcher({ notes, onSelect, onClose }: QuickSwitche
   // Enter / Escape 走浮层的键盘层：Enter 的范围是 `input`（旧版绑在输入框上），
   // 而 ↑/↓ 必须留在输入框自己的 `onKeyDown` 上——两处都处理 Enter 会让一次回车
   // **打开两次**（两条 `GET /api/notes/<path>`）。
+  //
+  // `enterFrom: "input"` 只判 `target.tagName`，对**叠在上面的另一层浮层**不够用
+  // （评审 I2）：切换器开着时 `Ctrl/Cmd+Alt+N` 会在它上面打开命名模态，两层都挂
+  // document 级监听、两层的 `target` 都是 INPUT，于是在**命名模态的输入框**里按回车会
+  // 顺带打开切换器里选中的那条（一条旧版不存在的 `GET /api/notes/<path>`）并把切换器关掉。
+  // 旧版把整组键绑在 `#quickSwitcherInput` 自己的 `@keydown` 上（`index.html:10560`），
+  // 那个事件永远到不了别处的输入框，所以只该有一个效果。因此这里再收一道：
+  // **焦点必须在本浮层自己的输入框里**。
   useOverlayKeyboard(
     {
-      onEnter: () => choose(results[selectedIndex]),
+      onEnter: () => {
+        if (document.activeElement !== inputRef.current) return;
+        choose(results[selectedIndex]);
+      },
       onEscape: onClose,
     },
     { enterFrom: "input" },
