@@ -117,6 +117,27 @@ test.describe("文档会话（浏览器）", () => {
   });
 
   test("编辑面卸载重挂：同一份内容只发一次 POST（组件级定时器会发两次）", async ({ page }) => {
+    // ── 时序确定化 ────────────────────────────────────────────────────────────
+    // 这条用例的两个方向都必须稳定：
+    // - **红**（组件级定时器）：旧实例的定时器 + 新实例的定时器各发一次 ⇒ 2 条 POST；
+    // - **绿**（store 单定时器）：第二次输入重新武装**同一个**定时器 ⇒ 1 条 POST。
+    // 但绿有个前提：两次输入之间那四个 UI 动作（点新建、点 menuitem、等表单、点取消）必须
+    // 短于防抖延时，否则第一个定时器会先触发，**正确的实现**也会发出两条 POST——
+    // 那时的失败信息与「回退实现」的红一模一样，红绿不稳且不可诊断。
+    // 因此这里把延时调大：`/api/config` 的 `autosaveDelayMs` 本来就来自服务端配置
+    // （旧版同源，`app.js:1367-1369`），改它等于改**被测行为自身的输入**，不引入第二套时间源。
+    // 备选方案都不如它局部：Playwright 的 clock API 会替换整页时钟（风险面大），
+    // webServer 的延迟覆盖要动 playwright.config.mjs 且影响所有 next 用例。
+    await page.route("**/api/config", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ autosaveDelayMs: 5_000 }),
+      }),
+    );
+    await page.goto("/app.html");
+    await expect(page.locator("[data-react-app='true']")).toBeVisible();
+    await waitForNetworkQuiet(page, QUIET);
     await clickNote(page);
     await expect(page.locator("[data-note-path] textarea")).toHaveValue(NOTE_CONTENT);
     const textarea = page.locator("[data-note-path] textarea");
@@ -136,8 +157,8 @@ test.describe("文档会话（浏览器）", () => {
       await expect(page.locator("[data-note-path] textarea")).toBeVisible();
       await page.locator("[data-note-path] textarea").click();
       await page.keyboard.type("二");
-      // 等到防抖（1000ms）之后：定时器在 store 里**只有一个**，所以只该有一条 POST。
-      await page.waitForTimeout(1_600);
+      // 等过那个 5 秒的防抖窗口（+ 一点余量）：定时器在 store 里**只有一个**，所以只该有一条。
+      await page.waitForTimeout(5_600);
       await waitForNetworkQuiet(page, QUIET);
     });
     const posts = trace.filter(

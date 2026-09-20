@@ -101,8 +101,8 @@ export default function WorkspaceMain() {
    *
    * 旧版 `openStoryProject` 的第一步之一是 `clearProjectDocumentState()`（`app.js:2691`），
    * 它把 `currentNote` 清空、URL 回到首页（`clearCurrentDocumentForStoryProject({updateUrl: true})`）。
-   * 少了这一条：切到 B 项目后编辑面仍拿着 A 项目的路径，于是它渲染的仍是 A 项目那篇文档的
-   * 标题与 URL（`data-note-path`、深链接、目录展开都按旧路径走），而状态栏里的项目已经换了。
+   * 少了这一条：切到 B 项目后编辑面仍拿着 A 项目的路径——`data-note-path`、写 history 的深链接、
+   * 目录展开都还指着 A 项目的那一篇，而当前项目已经是 B。
    *
    * 写在**第一个** effect 的位置上是有意的：同一次提交里后面的「按 URL 打开」effect
    * 会重新读 `location.pathname`，那时它已经被换回 `/`，于是不会拿旧路径去新项目里开一篇。

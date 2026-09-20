@@ -501,47 +501,95 @@ describe("document-session", () => {
     }
   });
 
-  it("自动保存的回落：活动条目还没有正文时，保存**最近有正文且仍为脏**的那一篇（旧版同序）", async () => {
+  it("自动保存的回落：**两个脏候选**时保存的是「上一个活动文档」，不是 Map 顺序里的最后一个", async () => {
     vi.useFakeTimers();
     try {
-      // A 有正文并被打字（脏）；随后打开 B，而 B 的读取**挂住**（正文还没到）。
+      // A 与 B 都有正文、都脏，而且 B 是**后首次打开**的那篇（Map 的迭代顺序是首次插入顺序）。
       await openDocument("p1", "A.md", "A 的正文");
+      await openDocument("p1", "B.md", "B 的正文");
       const saver = vi.fn().mockResolvedValue({ revisionId: null });
       store().setDocumentSaver(saver);
+      // 再回到 A 编辑（A 成为**上一个活动文档**；它的 Map 位置仍在 B 之前）。
+      store().requestOpen("p1", "A.md");
       store().edit("A 改过");
-      let releaseB!: (value: DocumentReadResult) => void;
-      setDocumentReaderForTests(() => new Promise<DocumentReadResult>((resolve) => {
-        releaseB = resolve;
-      }));
       store().requestOpen("p1", "B.md");
-      expect(store().getActive()?.path).toBe("B.md");
-      expect(selectActive(store())?.document).toBeNull(); // B 还没有正文
-      store().scheduleAutosave(); // 在 A 里打字之后武装（这里直接调，等价于那次 @input）
+      store().edit("B 改过");
+      store().requestOpen("p1", "A.md"); // 上一个活动文档 = A，且 A 脏
+      store().edit("A 又改");
+      // 打开 C，而 C 的读取**挂住**（正文还没到）⇒ 触发时活动条目没有正文，走回落。
+      let releaseC!: (value: DocumentReadResult) => void;
+      setDocumentReaderForTests(() => new Promise<DocumentReadResult>((resolve) => {
+        releaseC = resolve;
+      }));
+      store().requestOpen("p1", "C.md");
+      expect(store().getActive()?.path).toBe("C.md");
+      expect(selectActive(store())?.document).toBeNull();
+      store().scheduleAutosave();
       await vi.advanceTimersByTimeAsync(1200);
-      // 旧版 `loadNote` 是 fetch **返回之后**才改 `currentNote`（app.js:10590-10700），
-      // 因此这个窗口里它 POST 的是 A。少了这条回落，这一次写入会被整条吞掉。
+      // 旧版 `loadNote` 在 `await response.json()` **之后**才改 `currentNote`（app.js:10621），
+      // 所以此刻它保存的是 A。用 `.filter(dirty).pop()`（Map 顺序）会取到 **B**——
+      // 请求序列分歧，而且 A 最后几笔改动没被冲刷、定时器又已被消费。
       expect(saver).toHaveBeenCalledTimes(1);
-      expect(saver).toHaveBeenCalledWith("A 改过");
-      releaseB({ content: "B 的正文" });
+      expect(saver).toHaveBeenCalledWith("A 又改");
+      releaseC({ content: "C 的正文" });
     } finally {
       resetDocumentReaderForTests();
       vi.useRealTimers();
     }
   });
 
-  it("自动保存的回落：候选都不脏 ⇒ no-op（不写无关文档）", async () => {
+  it("自动保存的回落**也不查脏**：上一个活动文档已清脏，仍按旧版写一次", async () => {
     vi.useFakeTimers();
     try {
-      await openDocument("p1", "A.md", "A 的正文"); // 干净
+      await openDocument("p1", "A.md", "A 的正文");
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      store().setDocumentSaver(saver);
+      // 编辑后手工保存（清脏）：旧版 `saveNote()` 没有脏检查（app.js:11878-11883），
+      // 因此这条陈旧的 `saveTimeout` 触发时仍会写一次。
+      store().edit("A 改过");
+      const { request } = store().beginSave()!;
+      store().completeSave(request, { revisionId: null });
+      expect(store().getActive()?.dirty).toBe(false);
+      setDocumentReaderForTests(() => new Promise<DocumentReadResult>(() => {}));
+      store().requestOpen("p1", "B.md"); // 挂住 ⇒ 活动条目没有正文
+      store().scheduleAutosave();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(saver).toHaveBeenCalledTimes(1);
+      expect(saver).toHaveBeenCalledWith("A 改过");
+    } finally {
+      resetDocumentReaderForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it("自动保存的回落：**没有任何有正文的文档** ⇒ no-op（这才是真正的空转）", async () => {
+    vi.useFakeTimers();
+    try {
       const saver = vi.fn().mockResolvedValue({ revisionId: null });
       store().setDocumentSaver(saver);
       setDocumentReaderForTests(() => new Promise<DocumentReadResult>(() => {}));
-      store().requestOpen("p1", "B.md"); // 挂住 ⇒ 活动条目没有正文
+      store().requestOpen("p1", "A.md"); // 从头到尾没有正文
       store().scheduleAutosave();
       await vi.advanceTimersByTimeAsync(1200);
       expect(saver).not.toHaveBeenCalled();
     } finally {
       resetDocumentReaderForTests();
+      vi.useRealTimers();
+    }
+  });
+
+  it("close 之后没有回落候选（旧版清 currentNote ⇒ 那条陈旧定时器不写任何东西）", async () => {
+    vi.useFakeTimers();
+    try {
+      await openDocument("p1", "A.md", "A 的正文");
+      store().edit("A 改过");
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      store().setDocumentSaver(saver);
+      store().close(); // 旧版 clearCurrentDocumentForStoryProject：currentNote = ''
+      store().scheduleAutosave();
+      await vi.advanceTimersByTimeAsync(1200);
+      expect(saver).not.toHaveBeenCalled();
+    } finally {
       vi.useRealTimers();
     }
   });
