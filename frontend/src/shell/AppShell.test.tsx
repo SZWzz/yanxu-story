@@ -202,11 +202,16 @@ describe("Quick Switcher 的挂载（AppShell）", () => {
 
     fireEvent.keyDown(document.body, { key: "n", ctrlKey: true, altKey: true });
 
+    // **本用例真正钉的是这两条**：「命名模态不存在」+「项目创建器打开了」。
+    // 一次按键唯一可能发请求的路径就是命名模态的提交（`createNote.mutate` → POST），
+    // 模态既然不存在，这条键路径上就没有任何请求可言——所以「零请求」是这两条的推论，
+    // 不需要另外断言。
+    //
+    // 曾经这里还有一条 `expect(client.getMutationCache().getAll()).toHaveLength(0)`：它是
+    // **恒真**的（本用例没有任何 submit，mutation 缓存永远是空的），删掉它是因为它把
+    // 「零请求」这句话挂在一条不可能失败的断言上——那比不写更坏。
     expect(document.querySelector("[data-overlay='name']"), "命名模态不得出现").toBeNull();
     expect(document.querySelector("#story-project-setup-id"), "必须打开唯一的项目创建器").toBeTruthy();
-    // 「零请求」的可判定形式：提交路径上唯一会发请求的东西是创建 mutation，
-    // 它一旦跑过就会在 mutation 缓存里留下条目（jsdom 里没有别的办法直接数 fetch）。
-    expect(client.getMutationCache().getAll()).toHaveLength(0);
     // 反证：这条断言对「什么都不做的实现」也成立，所以再确认创建器确实是被这次按键打开的。
     expect(useUiStore.getState().projectCreatorOpen).toBe(true);
   });

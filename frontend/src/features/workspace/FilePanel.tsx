@@ -271,7 +271,19 @@ export default function FilePanel() {
    * （旧版 `toggleNewDropdown` 的 `switch`，`app.js:10996-11004`）。
    */
   const handleNewItemAction = (action: NewItemAction) => {
+    // **就绪守卫**（与快捷键那条路径同一个分歧，评审 I4 的同类）：旧版每个创建路径的第一句
+    // 都是 `requireProjectForDocumentAction(...)`（`app.js:11090` 的 `createNote`、`:11308` 的
+    // `createFolder`、`:7750` 的 `createNoteFromTemplate`、`:11285` 的 `createNewDrawing`）——
+    // 未就绪时它**打开项目创建器**、返回 false，命名模态根本不出现，因此这条路径上
+    // **一条请求都不发**。少了这道守卫，无项目时点「新建文档」会开出一个可提交的命名模态，
+    // 于是发出旧版不存在的 `POST /api/notes/...`（oracle 的「无项目 → 新建 → 输入 → 回车」用例）。
+    // `openStoryProjectCreator` 的第一句就是 `closeDropdown()`（`app.js:2785`），所以这里先关下拉
+    // 与旧版一致。
     setNewDropdownOpen(false);
+    if (!ready) {
+      openProjectCreator();
+      return;
+    }
     switch (action) {
       case "project":
         openProjectCreator();

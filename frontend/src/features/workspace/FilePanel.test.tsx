@@ -126,6 +126,10 @@ describe("FilePanel", () => {
   beforeEach(() => {
     localStorage.clear();
     useUiStore.getState().resetForTests();
+    // 本文件消费 `useDocumentSessionStore`（面板的打开文档出口与重命名改键都走它），
+    // 而它是**模块级单例**：不重置，上一条用例留下的活动条目/挂起保存会渗进下一条
+    // （`AppShell.test.tsx`、`DocumentSurface.test.tsx` 都在 beforeEach 里重置它）。
+    useDocumentSessionStore.getState().resetForTests();
     installSentinelDictionary(KEYS);
     // `selectFolderTree` 是**模块级单条缓存**：不在每个用例前清掉，上一用例的树会串进下一用例。
     resetFolderTreeCacheForTests();
@@ -174,6 +178,36 @@ describe("FilePanel", () => {
    *
    * 面板单独渲染时**不该**出现表单——这正是「面板不再是渲染 owner」的可执行判据。
    */
+  /**
+   * **就绪守卫（评审 I4 的同类分歧）**：旧版每个创建路径的第一句都是
+   * `requireProjectForDocumentAction(...)`——未就绪时它打开**项目创建器**、返回 false，
+   * 命名模态根本不出现，因此这条路径上**一条请求都不发**。
+   * 少了守卫，无项目时点「新建文档」会开出一个可提交的命名模态 → 旧版不存在的
+   * `POST /api/notes/...`（oracle 有这条用例）。
+   *
+   * 下拉**本身**照常打开（旧版 `toggleNewDropdown` 不查就绪），被挡的是**动作**。
+   */
+  it("未就绪时下拉里的新建入口只打开项目创建器：无命名模态、零请求", () => {
+    renderPanel(<FilePanel />);
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    expect(document.querySelector("[role='menu']"), "下拉本身照常打开").toBeTruthy();
+
+    for (const item of ["sidebar.new_note", "sidebar.new_folder", "sidebar.new_from_template"]) {
+      fireEvent.click(screen.getByRole("menuitem", { name: sentinel(item) }));
+      expect(useUiStore.getState().projectCreatorOpen, `${item} → 打开项目创建器`).toBe(true);
+      expect(inOverlay("#create-name-modal-input"), `${item} 不得打开命名模态`).toBeNull();
+      expect(inOverlay("#template-note-name-input"), `${item} 不得打开模板模态`).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    }
+
+    // 「零请求」：这条路径上唯一的请求出口是创建 mutation，它一旦跑过就会调这些服务方法。
+    // 未就绪时目录查询本身都还没落定，因此除它以外不该有任何调用。
+    expect(documents.create, "不得发 POST /api/notes/...").not.toHaveBeenCalled();
+    expect(service.createFolder, "不得发 POST /api/folders").not.toHaveBeenCalled();
+    expect(service.createNoteFromTemplate, "不得发 POST /api/templates/create-note").not.toHaveBeenCalled();
+    expect(service.listTemplates, "连模板列表都不该取").not.toHaveBeenCalled();
+  });
+
   it("未就绪卡片的创建入口只打开 store 里的开关，自己不渲染表单", () => {
     const { container } = renderPanel(<FilePanel />);
     expect(screen.getByRole("button", { name: sentinel("story.create_open_project") })).toBeTruthy();
@@ -236,6 +270,10 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
   beforeEach(() => {
     localStorage.clear();
     useUiStore.getState().resetForTests();
+    // 本文件消费 `useDocumentSessionStore`（面板的打开文档出口与重命名改键都走它），
+    // 而它是**模块级单例**：不重置，上一条用例留下的活动条目/挂起保存会渗进下一条
+    // （`AppShell.test.tsx`、`DocumentSurface.test.tsx` 都在 beforeEach 里重置它）。
+    useDocumentSessionStore.getState().resetForTests();
     installSentinelDictionary(KEYS);
     resetFolderTreeCacheForTests();
     service.listProjects.mockReset().mockReturnValue(new Promise(() => {}));
@@ -520,6 +558,10 @@ describe("项目创建面只有一个", () => {
   beforeEach(() => {
     localStorage.clear();
     useUiStore.getState().resetForTests();
+    // 本文件消费 `useDocumentSessionStore`（面板的打开文档出口与重命名改键都走它），
+    // 而它是**模块级单例**：不重置，上一条用例留下的活动条目/挂起保存会渗进下一条
+    // （`AppShell.test.tsx`、`DocumentSurface.test.tsx` 都在 beforeEach 里重置它）。
+    useDocumentSessionStore.getState().resetForTests();
     installSentinelDictionary(KEYS);
     resetFolderTreeCacheForTests();
     service.listProjects.mockReset().mockReturnValue(new Promise(() => {}));
@@ -580,6 +622,10 @@ describe("确认框只有一个", () => {
   beforeEach(() => {
     localStorage.clear();
     useUiStore.getState().resetForTests();
+    // 本文件消费 `useDocumentSessionStore`（面板的打开文档出口与重命名改键都走它），
+    // 而它是**模块级单例**：不重置，上一条用例留下的活动条目/挂起保存会渗进下一条
+    // （`AppShell.test.tsx`、`DocumentSurface.test.tsx` 都在 beforeEach 里重置它）。
+    useDocumentSessionStore.getState().resetForTests();
     installSentinelDictionary(KEYS);
     resetFolderTreeCacheForTests();
     service.listProjects.mockReset().mockResolvedValue(READY_PROJECTS);
