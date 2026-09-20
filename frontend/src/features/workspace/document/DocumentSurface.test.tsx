@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import DocumentSurface from "./DocumentSurface";
 import surfaceSource from "./DocumentSurface?raw";
+import { useGlobalShortcuts } from "@app/shell/use-global-shortcuts";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { ApiError } from "@app/services/api-client";
 import {
@@ -26,18 +27,34 @@ const KEYS = [
   "common.save", "common.saving", "common.saved", "common.error", "settings.unsaved_changes",
 ];
 
+type SurfaceProps = {
+  projectId: string;
+  path: string;
+  save?: (content: string) => Promise<{ revisionId?: string | null }>;
+};
+
+/**
+ * 生产接线：`DocumentSurface` 永远渲染在装了全局快捷键的外壳里（`AppShell` 调
+ * `useGlobalShortcuts()`），而 **Task 9 起 `Ctrl/Cmd+S` 的唯一绑定就在那里**
+ * （编辑面自己那一处已按收口 ① 移除）。因此渲染壳必须带上它，否则「按一次 Ctrl/Cmd+S」
+ * 在整个文件里不会有任何反应——那正是「绑定只剩一处」的可见后果。
+ *
+ * 用同一个壳渲染所有用例：`Ctrl/Cmd+S` 能否保存是**接线**的性质，不是某条用例的局部性质；
+ * 分成两套壳只会让「一处绑定」这件事在测试里也变成两处。
+ */
+function SurfaceShell(props: SurfaceProps) {
+  useGlobalShortcuts();
+  return <DocumentSurface {...props} />;
+}
+
 /**
  * 渲染壳：QueryClientProvider 是**故意保留**的——本组件不 import react-query（正文不进
  * query cache），有 provider 也要能跑；少了它反而看不出一条「悄悄用了 useQuery」的改动。
  */
-function renderSurface(props: {
-  projectId: string;
-  path: string;
-  save?: (content: string) => Promise<{ revisionId?: string | null }>;
-}) {
+function renderSurface(props: SurfaceProps) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <DocumentSurface {...props} />
+      <SurfaceShell {...props} />
     </QueryClientProvider>,
   );
 }
@@ -94,6 +111,53 @@ describe("DocumentSurface", () => {
     // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍
     expect(save).toHaveBeenCalledWith("正文（改）");
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+  });
+
+  /**
+   * 收口 ① 的**核心断言**：一次按键 = 一次 POST（`save` 就是请求边界，它被调用几次就是
+   * 几条 `POST /api/notes/<path>`）。
+   *
+   * 判别力：把编辑面那一处绑定加回来（两处并存）的实现，这一次 keydown 会走两条路、
+   * 同步调用 `save` **两次**——`toHaveBeenCalledTimes(1)` 立刻红，无需等待。
+   * 反过来，把全局那一处也删掉的实现在这里一次都不调用（红）。
+   *
+   * 刻意**不**断言「等一会儿还是 1 次」：会话里那个约 1 秒后的防抖保存是旧版行为
+   * （「打字 → 立刻 Ctrl+S」两侧都是两次 POST，见下面那条用例），把它算进来会让断言
+   * 依赖测试耗时——那正是「红绿不稳且不可诊断」的来源。
+   */
+  it("焦点在编辑器中按一次 Ctrl/Cmd+S **只发一次 POST**（绑定收敛到全局一处）", async () => {
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    await seedDocument("p1", "开篇.md", "正文");
+    store().edit("正文（改）");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    const textbox = screen.getByRole("textbox");
+    textbox.focus();
+    expect(document.activeElement, "焦点必须在正文里，否则这条用例测的不是编辑器内按键").toBe(textbox);
+    fireEvent.keyDown(textbox, { key: "s", metaKey: true });
+    // 同步的那两次调用（若两处绑定并存）已经发生过了，不需要 waitFor。
+    expect(save).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+    expect(save).toHaveBeenCalledWith("正文（改）");
+  });
+
+  /**
+   * 收口 ① 顺带拿回来的旧版行为：`Ctrl/Cmd+S` 是 **window 级**监听
+   * （`app.js:1141-1145`），焦点不在编辑器里时同样保存——Task 7 的编辑面绑定做不到这一点
+   * （事件源在 textarea 上才触发）。
+   *
+   * 事件源刻意是 `document.body`（代表「焦点在树行/工具栏/页面上」）：只留编辑面那一处
+   * 绑定的实现在这里一次都不会调用 `save`。
+   */
+  it("焦点不在编辑器里（树行/工具栏）按 Ctrl/Cmd+S 也保存", async () => {
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    await seedDocument("p1", "开篇.md", "正文");
+    store().edit("正文（改）");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).not.toBe(screen.getByRole("textbox"));
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save).toHaveBeenCalledWith("正文（改）");
   });
 
   it("保存按钮在未编辑时禁用（脏才可保存）", async () => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
@@ -6,7 +6,11 @@ import AppShell from "./AppShell";
 import MobileTabs from "./MobileTabs";
 import { resolveMobileFilesTabAction } from "./mobile-tabs";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
-import { useDocumentSessionStore } from "@app/state/document-session";
+import {
+  resetDocumentReaderForTests,
+  setDocumentReaderForTests,
+  useDocumentSessionStore,
+} from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 
 // Testing Library 的 cleanup 由 vitest.config.mjs 的 setupFiles（src/test-setup.ts）统一登记，
@@ -51,6 +55,108 @@ describe("AppShell", () => {
     // 「收干净」的视觉效果由 `--sidebar-w: 0px` + `md:invisible` + `overflow-hidden` 共同完成。
     const sidebar = container.querySelector("[data-testid='workspace-sidebar']");
     expect(sidebar?.getAttribute("style")).toContain("--sidebar-w: 0px");
+  });
+});
+
+/**
+ * Quick Switcher 的**挂载点**（Task 9）。这一层只有外壳能测：浮层是跨两种主内容视图
+ * 的全局浮层，数据来自文件树那条共用的 `['notes', projectId]` 查询——而
+ * `QuickSwitcher.test.tsx` 是纯展示组件的用例（自己喂 props），
+ * `use-global-shortcuts.test.ts` 只到「开关被翻开」为止。少了本组，
+ * 「快捷键翻了开关但外壳没有渲染浮层」「浮层渲染了但结果不是那条共用的查询」两种断线
+ * 都不会红：前者让 Ctrl+Alt+P 变成静默 no-op，后者会多打一条 `GET /api/notes`。
+ *
+ * 缓存**预置**而不是打桩 service：`['projects']` 与 `['notes', p1]` 都是
+ * `staleTime: Infinity` 的新鲜数据，因此一次网络请求都不会发（与上面 `shell()`
+ * 禁用查询的用意相同：外壳断言里不混进网络噪声）。
+ */
+describe("Quick Switcher 的挂载（AppShell）", () => {
+  const NOTES_KEY = ["notes", "p1"];
+  const ROWS = [
+    { path: "第一卷/开篇.md", name: "开篇", type: "note", folder: "第一卷" },
+    { path: "第二幕.md", name: "第二幕", type: "note" },
+  ];
+
+  function mountedShell() {
+    localStorage.setItem("storyProjectId", "p1");
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    client.setQueryData(["projects"], {
+      projects: [{ id: "p1", name: "作品" }],
+      unclaimed_projects: [],
+    });
+    client.setQueryData(NOTES_KEY, {
+      project_id: "p1",
+      project_root: { id: "p1", path: "" },
+      notes: ROWS,
+      folders: [],
+    });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <AppShell />
+      </QueryClientProvider>,
+    );
+    return { ...view, client };
+  }
+
+  const switcher = () => document.querySelector("[data-overlay='quick-switcher']");
+  const quickRows = () => Array.from(document.querySelectorAll("[data-quick-switcher-item]"));
+
+  beforeEach(() => {
+    localStorage.clear();
+    useUiStore.getState().resetForTests();
+    useDocumentSessionStore.getState().resetForTests();
+    // 正文读取替身：点结果会走 `requestOpen`（真实实现会去 fetch），这里只要「登记了哪一篇」。
+    setDocumentReaderForTests(async () => ({ content: "正文" }));
+    installSentinelDictionary([
+      "sidebar.files", "sidebar.workspace_navigation",
+      "quick_switcher.placeholder", "quick_switcher.no_results", "quick_switcher.recent_hint",
+      "quick_switcher.navigate", "quick_switcher.open", "quick_switcher.close",
+    ]);
+  });
+
+  afterEach(() => {
+    resetDocumentReaderForTests();
+  });
+
+  it("Ctrl/Cmd+Alt+P 打开浮层，结果来自共用的 notes 查询，选中一条即打开该文档并关闭", async () => {
+    const { client } = mountedShell();
+    expect(switcher(), "初始不挂载").toBeNull();
+
+    fireEvent.keyDown(document.body, { key: "p", metaKey: true, altKey: true });
+    const overlay = switcher();
+    expect(overlay, "快捷键必须真的把浮层渲染出来").toBeTruthy();
+    expect(quickRows().map((row) => row.getAttribute("title"))).toEqual([
+      "第一卷/开篇.md",
+      "第二幕.md",
+    ]);
+
+    fireEvent.click(quickRows()[0]);
+    // 旧版 `selectQuickSwitcherNote`：先 `loadNote(path)` 再 `closeQuickSwitcher()`。
+    await waitFor(() => expect(useDocumentSessionStore.getState().getActive()?.path).toBe("第一卷/开篇.md"));
+    expect(switcher(), "选中之后浮层必须关闭").toBeNull();
+    expect(useUiStore.getState().quickSwitcherOpen).toBe(false);
+    // **只用了那一条共用的查询**：外壳 + 面板 + 首页 + 浮层各自调用 `useNotesQuery`，
+    // 但缓存里始终只有两条 query。浮层自己再开一个 `useQuery`（哪怕 key 只差一点）
+    // 就会是三条——那等于打开浮层时多打一条 `GET /api/notes`，旧版没有这条请求。
+    expect(
+      client
+        .getQueryCache()
+        .getAll()
+        .map((query) => JSON.stringify(query.queryKey))
+        .sort(),
+    ).toEqual([JSON.stringify(["notes", "p1"]), JSON.stringify(["projects"])]);
+  });
+
+  it("Escape 关闭浮层（键盘处理挂在 document 上，焦点不必在输入框里）", () => {
+    mountedShell();
+    // `act` 是必须的：store 的 set 直接触发 React 重渲染，同步断言前得让它落地。
+    act(() => useUiStore.getState().setQuickSwitcherOpen(true));
+    expect(switcher()).toBeTruthy();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(switcher()).toBeNull();
+    expect(useUiStore.getState().quickSwitcherOpen).toBe(false);
   });
 });
 
