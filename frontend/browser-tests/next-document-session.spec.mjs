@@ -130,6 +130,12 @@ test.describe("文档会话（浏览器）", () => {
       await page.getByRole("menuitem", { name: "新建项目" }).click();
       await expect(page.locator("#story-project-setup-id")).toBeVisible();
       await page.getByRole("button", { name: "取消" }).click();
+      // 重挂之后**再敲一个键**：修前的组件只在 @input 武装定时器，若不输入，两种实现都只有
+      // 一个已武装的定时器、都只发一次（这条用例就没有判别力）。输入一次之后，
+      // 组件级 ref 的实现会让「旧实例的定时器 + 新实例的定时器」各发一次。
+      await expect(page.locator("[data-note-path] textarea")).toBeVisible();
+      await page.locator("[data-note-path] textarea").click();
+      await page.keyboard.type("二");
       // 等到防抖（1000ms）之后：定时器在 store 里**只有一个**，所以只该有一条 POST。
       await page.waitForTimeout(1_600);
       await waitForNetworkQuiet(page, QUIET);

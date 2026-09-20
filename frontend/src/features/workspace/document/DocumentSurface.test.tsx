@@ -371,21 +371,26 @@ describe("DocumentSurface", () => {
     expect(save.mock.calls.map((call) => call[0])).toEqual(["正文（改）", "正文（改）"]);
   });
 
-  it("卸载后重挂：同一份内容只发**一次** POST（组件级定时器会留下两个，发两次）", async () => {
+  it("卸载重挂后**再输入一次**：只发一次 POST（组件级定时器会发两次）", async () => {
     vi.useFakeTimers();
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
     await seedDocument("p1", "开篇.md", "正文");
     const first = renderSurface({ projectId: "p1", path: "开篇.md", save });
     typeInto("正文（改）");
     // 编辑面被卸载（例如点「新建项目」把就绪分支换成表单），随后又重挂（取消）。
-    // 定时器在 store 里**只有一个**，因此旧实例的武装不会被新实例重复一份。
     first.unmount();
     renderSurface({ projectId: "p1", path: "开篇.md", save });
+    // ⚠️ 重挂之后**必须再输入一次**，这条断言才有判别力：修前的组件只在 `onChange` 武装
+    // 定时器，若重挂后不再输入，两种实现都只有一个已武装的定时器、都只发一次 POST
+    //（那样这条例用对「组件级 ref」的实现同样会绿——等于白写）。
+    typeInto("正文（改二）");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1200);
     });
+    // 组件级 ref 的实现：旧实例的定时器仍在（卸载不清），新实例又武装了一个
+    // ⇒ 同一份内容被写两次。store 里只有一个定时器：第二个 input 直接重新武装它，只发一次。
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("正文（改）");
+    expect(save).toHaveBeenCalledWith("正文（改二）");
   });
 
   it("打字 → 切换笔记 → 1 秒内：为**当时活动**的那篇发一次（旧版陈旧定时器的同序行为）", async () => {

@@ -101,11 +101,11 @@ export default function WorkspaceMain() {
    *
    * 旧版 `openStoryProject` 的第一步之一是 `clearProjectDocumentState()`（`app.js:2691`），
    * 它把 `currentNote` 清空、URL 回到首页（`clearCurrentDocumentForStoryProject({updateUrl: true})`）。
-   * 少了这一条：切到 B 项目后编辑面仍拿着 A 项目的路径，`DocumentSurface` 会去 B 项目里
-   * 读同一篇笔记——一条旧版不存在的请求，而且读到的内容与作者以为的那篇无关。
+   * 少了这一条：切到 B 项目后编辑面仍拿着 A 项目的路径，于是它渲染的仍是 A 项目那篇文档的
+   * 标题与 URL（`data-note-path`、深链接、目录展开都按旧路径走），而状态栏里的项目已经换了。
    *
    * 写在**第一个** effect 的位置上是有意的：同一次提交里后面的「按 URL 打开」effect
-   * 会重新读 `location.pathname`，那时它已经被换回 `/`，于是不会用新项目去打开旧路径。
+   * 会重新读 `location.pathname`，那时它已经被换回 `/`，于是不会拿旧路径去新项目里开一篇。
    */
   const previousProjectRef = useRef("");
   useEffect(() => {
@@ -275,11 +275,11 @@ export default function WorkspaceMain() {
             <div className="flex min-h-[480px] flex-col">
               {/* `projectId` 取**条目自己**的，而不是当前的 `activeId`：项目切换的那一次提交里，
                   子组件的 effect 会先于本组件的 `close()` 跑（React 的被动效应子先父后），
-                  两边会短暂地看到「新项目 + 旧路径」。读取已经移进会话 store（按文档身份），
-                  所以这不再是取数问题；**剩下的暴露面是写**——保存（手动与自动）用的是
-                  「条目自己的 projectId + path」，编辑面若拿到别的 projectId，
-                  作者的草稿会被写进另一个项目的同名笔记里。取条目自己的身份之后，
-                  「项目 / 路径」永远来自同一份文档身份。 */}
+                  两边会短暂地看到「新项目 + 旧路径」。
+                  读取（会话 store 按文档身份）与保存（`saveNow()` 取条目自己的 projectId/path）
+                  都已经不看这个 prop，所以它不是取数或写入的风险点；剩下受影响的是三件小事：
+                  写 history 的深链接、`expandFolderForNote(path)`、以及 `data-note-path`。
+                  取条目自己的身份，是为了让这三件也永远与「当前是哪篇文档」一致。 */}
               <DocumentSurface projectId={activeDocument.projectId} path={activeDocument.path} />
             </div>
           ) : (
