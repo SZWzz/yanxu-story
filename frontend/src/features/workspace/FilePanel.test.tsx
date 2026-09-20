@@ -26,6 +26,20 @@ function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLE
   return element as HTMLElement;
 }
 
+/**
+ * **真词条，逐字取自 `locales/zh-CN.json`**（`notes.already_exists`，原文含换行）。
+ *
+ * 为什么用真文案而不是转述：转述只验证「插值发生了」，真文案**同时**把「用户看到的这句话」
+ * 钉住——而这两件事的失效方式不同（前者在组件漏传参数时红，后者在词条被改写时红）。
+ *
+ * 一处已知限制：单测跑在 `frontend/` 里，Vite 的模块解析**不允许**读到仓根的 `locales/`
+ * （`import.meta.glob("../../../../locales/*.json")` 返回 0 项、直接 `?raw` 导入报
+ * 「Failed to resolve import」），所以这份文案是**手抄同步**的。词条被改名/改占位符时
+ * 测试仍然会红（渲染结果跟着词条变、这里的期望不变），但「词条本身没被改动」这件事
+ * 只能靠评审看 diff。
+ */
+const REAL_ALREADY_EXISTS = '此位置已存在名为 "{{name}}" 的文档。\n请选择一个不同的名称。';
+
 const KEYS = [
   "sidebar.files", "sidebar.new_button", "sidebar.loading_notes", "sidebar.no_notes_yet",
   "sidebar.create_first", "sidebar.drag_hint", "sidebar.root_folder", "sidebar.expand_all",
@@ -335,7 +349,7 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
    */
   it("新建时命中已存在的文档：不发请求，且提示里带真实路径（不是字面量 {{name}}）", async () => {
     installSentinelDictionary(KEYS, {
-      "notes.already_exists": "已存在名为「{{name}}」的文档。",
+      "notes.already_exists": REAL_ALREADY_EXISTS,
     });
     const { container } = await renderReadyTree();
     fireEvent.click(
@@ -351,8 +365,9 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
 
     await waitFor(() => expect(inOverlay("[role='alert']")).toBeTruthy());
     const alert = inOverlay("[role='alert']")!;
-    expect(alert.textContent, "旧版传的是完整笔记路径").toBe("已存在名为「草稿.md」的文档。");
-    expect(alert.textContent).not.toContain("{{name}}");
+    expect(alert.textContent, "旧版传的是完整笔记路径").toBe(
+      '此位置已存在名为 "草稿.md" 的文档。\n请选择一个不同的名称。',
+    );
     expect(documents.create, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
   });
 

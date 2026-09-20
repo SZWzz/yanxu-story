@@ -23,6 +23,23 @@ function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLE
 const inOverlay = (selector: string) => document.body.querySelector(selector);
 
 
+/**
+ * **真词条，逐字取自 `locales/zh-CN.json`**（`notes.already_exists`，原文含换行）。
+ *
+ * 为什么用真文案而不是转述：转述只验证「插值发生了」，真文案**同时**把「用户看到的这句话」
+ * 钉住——而这两件事的失效方式不同（前者在组件漏传参数时红，后者在词条被改写时红）。
+ *
+ * 一处已知限制：单测跑在 `frontend/` 里，Vite 的模块解析**不允许**读到仓根的 `locales/`
+ * （`import.meta.glob("../../../../locales/*.json")` 返回 0 项、直接 `?raw` 导入报
+ * 「Failed to resolve import」），所以这份文案是**手抄同步**的。词条被改名/改占位符时
+ * 测试仍然会红（渲染结果跟着词条变、这里的期望不变），但「词条本身没被改动」这件事
+ * 只能靠评审看 diff。
+ */
+/** 真词条，逐字取自 `locales/zh-CN.json`（`validation.forbidden_chars`）。 */
+const REAL_FORBIDDEN_CHARS = "名称包含禁止的字符：{{chars}}";
+
+const REAL_ALREADY_EXISTS = '此位置已存在名为 "{{name}}" 的文档。\n请选择一个不同的名称。';
+
 const KEYS = [
   "sidebar.new_note", "sidebar.new_folder", "common.create", "common.cancel",
   "notes.input_placeholder", "folders.input_placeholder", "story.chapter_title",
@@ -172,12 +189,43 @@ describe("NameModal", () => {
   });
 
   /**
+   * **`{{chars}}` 的插值必须有人验证**（与 `{{name}}` 同类，这条缺陷先于本轮存在）。
+   *
+   * 词表里 `validation.forbidden_chars` 是真占位符（`locales/zh-CN.json` =
+   * `名称包含禁止的字符：{{chars}}`，en-US 同），而组件自己补 `chars` 参数
+   * （`FORBIDDEN_CHARS_DISPLAY`）——**把它删掉，用户会看到 `{{chars}}`，而在此之前
+   * 相关断言全是哨兵（哨兵值里没有占位符），单测全绿**，也没有浏览器用例碰这条 key。
+   *
+   * 因此这里用真词条做 override，断言**展开后的整句**（含真实字符表 `\ / : * ? " < > |`）。
+   */
+  it("禁用字符错误把 {{chars}} 展开成字符表（不是把 {{chars}} 原样渲染出来）", () => {
+    installSentinelDictionary(KEYS, {
+      "validation.forbidden_chars": REAL_FORBIDDEN_CHARS,
+    });
+    render(
+      <NameModal
+        kind="note"
+        targetFolder=""
+        value="a:b"
+        error="validation.forbidden_chars"
+        busy={false}
+        onSubmit={vi.fn()}
+        onChange={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(inOverlay("[role='alert']")?.textContent).toBe(
+      '名称包含禁止的字符：\\ / : * ? " < > |',
+    );
+  });
+
+  /**
    * `errorParams` 必须真的插进文案里。哨兵字典里 `notes.already_exists` 没有占位符，
    * 因此**只断言哨兵是看不见这个缺陷的**——这里用一个带 `{{name}}` 的字典断言真实插值，
    * 并显式断言没有把 `{{name}}` 原样渲染出来。
    */
   it("错误文案按 errorParams 插值（不是把 {{name}} 原样渲染出来）", () => {
-    installSentinelDictionary(KEYS, { "notes.already_exists": "已存在名为「{{name}}」的文档。" });
+    installSentinelDictionary(KEYS, { "notes.already_exists": REAL_ALREADY_EXISTS });
     render(
       <NameModal
         kind="note"
@@ -192,8 +240,9 @@ describe("NameModal", () => {
       />,
     );
     const alert = inOverlay("[role='alert']")!;
-    expect(alert.textContent).toBe("已存在名为「第一卷/开篇.md」的文档。");
-    expect(alert.textContent).not.toContain("{{name}}");
+    expect(alert.textContent).toBe(
+      '此位置已存在名为 "第一卷/开篇.md" 的文档。\n请选择一个不同的名称。',
+    );
   });
 
   it("没有错误时不渲染错误槽（合法输入不该看起来像失败）", () => {

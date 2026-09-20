@@ -316,6 +316,11 @@ describe("HomeGrid（样例未覆盖的分支）", () => {
     fireEvent.click(deleteButton);
     expect(handlers.onDeleteFolder).toHaveBeenCalledWith("第一卷", "第一卷");
     expect(handlers.onOpenFolder).not.toHaveBeenCalled();
+    // **计数断言**：`toHaveBeenCalledWith` 容忍额外调用，因此「keydown 里也删一次」这种
+    // **破坏性双删**（真实后果是发两条 `DELETE`）能通过它。这条把「一次键盘激活 + 一次补击
+    // 只产生一次删除」钉住——它同时也是上面那条被删掉的零信息断言想表达的东西，
+    // 但可判别（删掉守卫、或让 keydown 也触发删除，都会红）。
+    expect(handlers.onDeleteFolder, "一次激活只删一次").toHaveBeenCalledTimes(1);
   });
 
   it("在删除按钮上按 Space 同样不会打开目录", () => {
