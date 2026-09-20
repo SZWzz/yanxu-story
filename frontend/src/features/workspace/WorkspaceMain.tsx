@@ -258,7 +258,12 @@ export default function WorkspaceMain() {
             // 占位编辑面需要一个有界高度（textarea 靠 flex-1 撑开）；下一行的高度随
             // 真实编辑器（CM6，计划 6）一起再定。
             <div className="flex min-h-[480px] flex-col">
-              <DocumentSurface projectId={activeId} path={activeDocument.path} />
+              {/* `projectId` 取**条目自己**的，而不是当前的 `activeId`：项目切换的那一次提交里，
+                  子组件的 effect 会先于本组件的 `close()` 跑（React 的被动效应子先父后），
+                  若这里传 `activeId`，编辑面就会拿着**旧路径**去**新项目**里读同一篇笔记——
+                  一条旧版不存在的请求，读到的内容也与作者以为的那篇无关。
+                  取条目自己的 projectId 之后，「项目 / 路径」永远来自同一份文档身份。 */}
+              <DocumentSurface projectId={activeDocument.projectId} path={activeDocument.path} />
             </div>
           ) : (
             <HomeGrid
