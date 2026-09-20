@@ -348,6 +348,15 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 - `_storyGetInFlight` 手写去重 map（→ query key 语义）；
 - `storyWorkflow` 这个装交付态的大对象（→ 各自 query + mutation 局部态）；
 - `resetStoryProjectState` 的逐字段手工重置（→ 按 key 前缀失效 + store `reset`，但**字段集合要照抄**）。
+- **`loadStoryRules` 这条「绕过总取数的单点重取」不搬**（`app.js:2601–2622`，Task 1 评审 lane 点名）：
+  它是 `/api/story/rules` 的**第二个**入口（第一个在 `loadStoryState` 的 `Promise.all` 里），
+  调用点实测 **3 处**且全在本切片外——`:2631`（`refreshStoryAuthorDocuments`，与 `loadNotes({silent:true})`
+  一起 `Promise.allSettled`）、`:2956`（`ensureStoryEntry` 之后）、`:11935`（笔记写入且 `syncStoryRules`）。
+  **`index.html` 对 `loadStoryRules` 零引用** → 本切片的规则面板**没有任何用户可触发的重新加载**，
+  它只在上述三条流程里更新。新版因此不引入「rules 局部 loading」，改为这三条流程落地时
+  对 rules query 做按 key 失效；`storyRuleLoading` 还反向门禁了 `:2908`/`:2919` 两处笔记保存路径（归计划 6）。
+  这条不是本切片的实现项，是**跨计划失效契约**：Task 1 已经把 rules 的 query key 交出去了，
+  后续计划必须从那个 key 失效，而不是再造一条第二条取数通道。
 
 ### 4.3 缺陷处置
 
@@ -658,7 +667,17 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 | 21 | `app.js:6638–6639`：**创建实体后 `storyEntities` 按 `a.name.localeCompare(b.name)` 重排** → G8「测试数据不得用中文当排序键」在这里是硬约束，否则 Task 6/9 的单测与 oracle 互相打脸（Node 与浏览器 ICU 不同形）。调用照搬，数据用 ASCII | Tasks 6–7 分片；读 `:6636–6640` |
 | 22 | `request-trace.mjs` 既**不记 body 也不记状态码**（第 7 条只写了 body）→ oracle 连 400/404 都看不见，**状态码断言一律留在服务层单测**；服务端生成的 `_new_id` 不可由客户端指定（`story_state.py:1859–1860`），所以 §5.2 的用例要走「夹具 + 两侧各自 `toEqual`」，**这不是新增归一化规则的许可证**。环境事实：本机字体载荷 342 个 `.woff2` → `hasFontPayload` 为真；分片两次 `lsof` 确认 oracle 跑完 4173/5174 已释放 | Tasks 8–9 分片；控制器读收集器 |
 
-**给后续 lane 的一句话**：这两批 22 条里有 **8 条是控制器自己写错的**
-（4、6、8、15、17、19、20 与主计划文件的两个路径），其余是分片实测出来的；
+### 2026-09-20（第三批）· Task 1 独立评审的四条（全是测试侧）
+
+| # | 更正 | 复核 |
+| --- | --- | --- |
+| 23 | **G3「映射层不得按状态码分支」立了规则却没立证据**：Task 1 的 30 条测试里**没有任何一条投喂过非 400 的错误码**，评审 lane 实测「往 `storyFailure` 里插 `if (error.status === 409) {…}` → 30 条全绿」。判据写的是「G3 有测试」，实际咬住的只有「400 的 detail 原样进 message」。补法：409 带 `revision conflict` detail 时行为与 400 **逐字同形**（同一个 `Error`、同一个 message），并附「插入 409 分支必须红」的变异证据 | 评审 lane 变异；控制器读 `story-service.test.ts:209–220` 确认唯一用例是 400 |
+| 24 | **`signal` 转发零覆盖，根因是夹具盲区而不是漏写断言**：`recording()`/`gated()` 记录的 `Call` 形状只有 `{method,url,pathname,search,body}`（`frontend/src/services/story-service.test.ts:21`），**结构上就看不见 `init.signal`** → 摘掉 `frontend/src/services/story-service.ts:185` 的 `signal: options.signal` 或 `:374` 的 `({ signal })` 全绿。AGENTS.md 把「取消」列为显式状态，这条必须有测试。补法：扩 `Call` 形状，断言①传给 `fetchImpl` 的是 react-query 传入的**同一个 `AbortSignal` 对象**（身份，不是「非空」）、②fetch 抛 `AbortError` 时上抛 `RequestCanceledError` 而非被 detail 文案吞掉。⚠️ **写引用时的坑**：`frontend/react/`（**冻结层**，§7 第 9 条冻结核对与 oracle 的 beforeAll 排除都覆盖它）里也有 `services/story-service.ts` 与 `api-client.ts`，它的 `:185` 恰好**也是一个 `signal`** → 只写 basename 会把人引到那个同名文件上去，本文之后凡引新层一律带 `frontend/src/` 全路径 | 评审 lane 变异；控制器读夹具与 `src/services/api-client.ts:99–107` |
+| 25 | `story-service.test.ts:111–113` 的 `beforeEach` 注释**说过头了**：写的是「本文件所有文案断言因此都走 `t(...)` 同一来源」，实测全文件走 `t()` 的断言只有 **`story.project_required` 一个键的 3 处**（`:169`/`:170`/`:172`），其余文案断言钉的是后端 detail 字面量与 `Story request failed (NNN)` 常量。注释改准，不改行为 | 控制器 `grep -n 't("story' src/services/story-service.test.ts` |
+| 26 | 评审点名的三条**弱断言**登记备查（本切片不修，避免与 Task 5–8 的改写撞车）：`test:277` 的「去重」实际是 react-query 库行为、`test:383` 后半段钉的是计划 2 的 `createQueryClient`、`test:218` 断言的 `status` 在 `Error` 上从不存在（同 23 一并由新用例补上真判据） | 评审 lane；控制器复核 `:218` 一行 |
+
+**给后续 lane 的一句话**：这三批 26 条里，**控制器自己写错的是 4、6、8、15、17、19、20、23 这 8 条**，
+另有主计划文件的两处路径写错（同属我的锅），其余是分片与评审 lane 实测出来的；
 不是我漏读旧版就是凭印象立的规矩。凡本文与 `app.js`/`main.py` 实测冲突，**以实测为准并在这一节回填**，
-不要默默按代码改而不留痕。
+不要默默按代码改而不留痕。第三批的 23/24 两条特别说明一件事：**规则立了 ≠ 规则有证据**，
+「判据里写着 G3 有测试」这种话必须由**变异**来兑现，否则评审 lane 一插分支就现出原形。
