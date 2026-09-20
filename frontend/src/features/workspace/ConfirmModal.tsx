@@ -1,0 +1,80 @@
+import { t } from "@app/i18n";
+
+type ConfirmModalProps = {
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  danger: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+};
+
+/**
+ * 确认框（旧版 `index.html:10491-10541`）。取代 `window.confirm`，因此它必须比其它
+ * 模态**更高**：`z-index: 1250` 高于下拉的 1000 与命名/模板模态的 1100/1200
+ * ——重命名失败后弹出的确认框若被下层模态盖住，用户会以为界面卡死。
+ *
+ * 逐条对齐：`role="alertdialog"` + `aria-modal="true"` +
+ * `aria-labelledby="confirm-modal-title"` + `aria-describedby="confirm-modal-desc"`
+ * （三个 id 都必须真的有对应元素，否则读屏只读出「对话框」）；
+ * `@click.self` 取消；Escape 取消、Enter 确认（旧版绑在 **window** 上，
+ * 这里绑在遮罩上靠事件冒泡覆盖同一批按键）；危险动作用 `--error` 底色。
+ */
+export default function ConfirmModal({
+  message,
+  confirmLabel,
+  cancelLabel,
+  danger,
+  onConfirm,
+  onCancel,
+}: ConfirmModalProps) {
+  return (
+    <div
+      className="fixed inset-0 flex items-center justify-center p-4"
+      style={{ backgroundColor: "rgba(0, 0, 0, 0.5)", zIndex: 1250 }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onCancel();
+      }}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onCancel();
+        if (event.key === "Enter") onConfirm();
+      }}
+    >
+      <div
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="confirm-modal-title"
+        aria-describedby="confirm-modal-desc"
+        className="mx-auto max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-card border border-line bg-surface p-6"
+      >
+        {/* 标题：旧版 `confirmModalTitle`，调用方不传时回落 `common.confirm_title`
+            （本切片的 6 处 `confirmModalAsk` 全都不传 title）。 */}
+        <h2 id="confirm-modal-title" className="mb-3 text-xl font-bold text-ink">
+          {t("common.confirm_title")}
+        </h2>
+        <p id="confirm-modal-desc" className="mb-6 whitespace-pre-line text-sm leading-relaxed text-ink-2">
+          {message}
+        </p>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="w-full rounded-control border border-line bg-inset px-4 py-2.5 font-medium text-ink sm:w-auto"
+          >
+            {cancelLabel}
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            // 底色必须走内联样式：`--error` / `--accent-primary` 的切换是这里的**全部**语义，
+            // 用类名表达就得写两套类并在测试里读类名（读不到实际生效的那个）。
+            style={{ backgroundColor: danger ? "var(--error)" : "var(--accent-primary)" }}
+            className="w-full rounded-control px-4 py-2.5 font-medium text-white sm:w-auto"
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

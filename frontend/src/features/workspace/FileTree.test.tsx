@@ -39,6 +39,8 @@ function renderTree() {
     onRequestRenameFolder: vi.fn(),
     onRequestDeleteFolder: vi.fn(),
     onRequestDeleteNote: vi.fn(),
+    // Task 6 新增：目录行上的投放出口（移动请求由面板转发给 `useMoveItem`）。
+    onDropItem: vi.fn(),
   };
   const { container } = render(<FileTree tree={tree} handlers={handlers} />);
   return Object.assign({ container }, handlers);

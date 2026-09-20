@@ -23,10 +23,13 @@ export const DRAG_KIND_MIME = "text/storyide-kind";
 export type TreeHandlers = {
   onOpenNote: (path: string) => void;
   onToggleFolder: (path: string) => void;
-  onRequestNewNote: (folderPath: string) => void;
+  /** `anchor` 是触发它的按钮：下拉要贴着它定位（旧版从 `event.target` 取 `getBoundingClientRect`）。 */
+  onRequestNewNote: (folderPath: string, anchor?: HTMLElement) => void;
   onRequestRenameFolder: (folderPath: string, folderName: string) => void;
   onRequestDeleteFolder: (folderPath: string, folderName: string) => void;
   onRequestDeleteNote: (note: NoteSummary) => void;
+  /** 有东西被拖到某个目录行上（`''` 表示项目根，由面板的拖拽区承担）。 */
+  onDropItem: (targetFolder: string) => void;
 };
 
 type TreeRowProps = {
@@ -118,11 +121,13 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
           }}
           onDragLeave={() => setDragOverFolder(null)}
           onDrop={(event) => {
-            // 移动请求本身归 Task 6（`folders.cannot_move_into_self` / `move.failed_note`
-            // 是那里的文案）；本任务只保证拖拽态与既有的 MIME 契约不变。
+            // 移动请求由面板转发给 Task 6 的 `useMoveItem`（守卫与文案在那里）。
+            // `stopPropagation` 不能少：外层还有嵌套的目录行，不拦住会让一次投放
+            // 同时落到祖先目录上（旧版靠每个目录各自 `ondrop` 处理，没有冒泡这回事）。
             event.preventDefault();
             event.stopPropagation();
             setDragOverFolder(null);
+            handlers.onDropItem(folder.path);
           }}
           onClick={() => handlers.onToggleFolder(folder.path)}
           onKeyDown={onKeyDown}
@@ -156,7 +161,7 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
               className="rounded-chip bg-inset px-1.5 py-0.5 text-xs text-ink-2"
               aria-label={t("sidebar.new_note_in_folder", { name: folder.name })}
               title={t("sidebar.new_note")}
-              onClick={() => handlers.onRequestNewNote(folder.path)}
+              onClick={(event) => handlers.onRequestNewNote(folder.path, event.currentTarget)}
             >
               <PagePlus aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
@@ -219,7 +224,9 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
         event.dataTransfer.setData(DRAG_PATH_MIME, note.path);
         event.dataTransfer.setData(DRAG_KIND_MIME, note.type || "note");
         event.dataTransfer.effectAllowed = "move";
-        setDraggedItem({ path: note.path, kind: "note" });
+        // 端点选择靠 `kind`：`note` 之外的类型（image/audio/video/document/drawing）
+        // 一律走 `/api/media/move`（旧版 `isMedia = !isFolder && !isNote`）。
+        setDraggedItem({ path: note.path, kind: note.type === "note" ? "note" : "media" });
       }}
       onDragEnd={() => setDraggedItem(null)}
       onClick={() => handlers.onOpenNote(note.path)}
