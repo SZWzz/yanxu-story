@@ -5,6 +5,13 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { SLICE_MAP, UNASSIGNED_EXPECTED, sliceOfLine } from "./slice-map.mjs";
+
+// `--check` 不写文件，只断言「生成结果与切片表声明一致」。它是这个生成器的回归保护：
+// `index.html` 是冻结的，`npm test` 的计数也被设计钉在 44（见计划 2 的偏差表第 8 条，
+// 所以不能新增 `scripts/*.test.mjs`）——两者相遇，唯一的位置就是脚本自带一个检查模式。
+const checkOnly = process.argv.slice(2).includes("--check");
+
 const frontendRoot = fileURLToPath(new URL("..", import.meta.url));
 const html = readFileSync(resolve(frontendRoot, "index.html"), "utf8");
 const lines = html.split("\n");
@@ -116,6 +123,9 @@ for (const { directive, kind, label } of ALL_PATTERNS) {
       label,
       directive,
       line: index + 1,
+      // 切片归属是**加列**，不参与编号：`BI-` 的分配只由「指令分组顺序 × 行号升序」决定，
+      // 因此既有的 97 条 `BC-` 回指不会因这一列失效。
+      slice: sliceOfLine(index + 1) ?? "—",
       occurrences: matches.length,
       excerpt: excerptAround(text, matches[0]),
     });
@@ -145,6 +155,75 @@ for (const row of rows) {
 }
 const totalOccurrences = Object.values(occurrencesByDirective).reduce((a, b) => a + b, 0);
 
+// 切片归属：同一 slice 的多段（`SLICE_MAP` 里的多项）合并计数；未归属按行序收集 `BI-`。
+// 表按 `SLICE_MAP` 的首次出现顺序输出——那张表本身是有序的，这里的顺序必须与它同源。
+const sliceCounts = new Map();
+const unassignedIds = [];
+for (const row of rows) {
+  if (row.slice === "—") unassignedIds.push(row.id);
+  else sliceCounts.set(row.slice, (sliceCounts.get(row.slice) ?? 0) + 1);
+}
+const expectedBySlice = new Map();
+for (const { slice, expected } of SLICE_MAP) {
+  expectedBySlice.set(slice, (expectedBySlice.get(slice) ?? 0) + expected);
+}
+
+if (checkOnly) {
+  const TOTAL_ROWS = 2187;
+  const TOTAL_OCCURRENCES = 2255;
+  const problems = [];
+  if (rows.length !== TOTAL_ROWS) problems.push(`总条数应为 ${TOTAL_ROWS}，实测 ${rows.length}`);
+  if (totalOccurrences !== TOTAL_OCCURRENCES) {
+    problems.push(`总出现次数应为 ${TOTAL_OCCURRENCES}，实测 ${totalOccurrences}`);
+  }
+  // 逐**区间项**比对（比逐切片更严）：同一 slice 的多段合并后比较会互相抵消
+  // ——一段多 1、另一段少 1，切片合计仍然相等。这里对 SLICE_MAP 的每一项单独计数。
+  const perEntry = SLICE_MAP.map(() => 0);
+  for (const row of rows) {
+    if (row.slice === "—") continue;
+    const index = SLICE_MAP.findIndex((entry) =>
+      entry.ranges.some(([from, to]) => row.line >= from && row.line <= to),
+    );
+    if (index >= 0) perEntry[index] += 1;
+  }
+  SLICE_MAP.forEach((entry, index) => {
+    if (perEntry[index] === entry.expected) return;
+    const ranges = entry.ranges.map(([from, to]) => `${from}-${to}`).join("+");
+    problems.push(
+      `区间「${entry.label}」(${entry.slice}, ${ranges}) 应为 ${entry.expected} 条，实测 ${perEntry[index]} 条`,
+    );
+  });
+  for (const [slice, expected] of expectedBySlice) {
+    const actual = sliceCounts.get(slice) ?? 0;
+    if (actual !== expected) problems.push(`切片 ${slice} 应为 ${expected} 条，实测 ${actual} 条`);
+  }
+  for (const slice of sliceCounts.keys()) {
+    if (!expectedBySlice.has(slice)) problems.push(`出现切片表中没有声明的切片 ${slice}`);
+  }
+  if (unassignedIds.length !== UNASSIGNED_EXPECTED.count) {
+    problems.push(`未归属应为 ${UNASSIGNED_EXPECTED.count} 条，实测 ${unassignedIds.length} 条`);
+  }
+  if (unassignedIds.join("、") !== UNASSIGNED_EXPECTED.ids.join("、")) {
+    problems.push(
+      "未归属的 BI- 列表与 UNASSIGNED_EXPECTED.ids 不一致：\n" +
+        `    实际：${unassignedIds.join("、")}\n` +
+        `    期望：${UNASSIGNED_EXPECTED.ids.join("、")}`,
+    );
+  }
+  if (problems.length > 0) {
+    console.error("切片表自检失败（--check 不写文件）：");
+    for (const problem of problems) console.error(`  - ${problem}`);
+    console.error("若这次不等是**有意**的（区间表或被冻结的 index.html 变了），请先确认那次改动，再更新 slice-map.mjs 的 expected。");
+    process.exit(1);
+  }
+  console.log(
+    `切片表自检通过：${rows.length} 条 / ${totalOccurrences} 次出现；` +
+      `SLICE_MAP 的 ${SLICE_MAP.length} 个区间项与 ${expectedBySlice.size} 个切片合计全部等于 expected；` +
+      `未归属 ${unassignedIds.length} 条且 BI- 列表逐字相同`,
+  );
+  process.exit(0);
+}
+
 const header = [
   "# StoryIDE 行为清单（机械提取部分）",
   "",
@@ -162,7 +241,7 @@ const header = [
   "",
   "在本文件里找不到某个行为，不等于它不存在——不要据此认为验收定义已完整。",
   "",
-  "每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 片段`（6 列；契约与状态不在此文件）",
+  "每条格式：`ID | 类型 | 指令 | 行号 | 出现次数 | 切片 | 片段`（7 列；切片由 slice-map.mjs 决定，契约不在此文件）",
   "",
   "## 提取统计",
   "",
@@ -178,6 +257,27 @@ const header = [
   ),
   "",
   `合计：**${rows.length}** 条 / **${totalOccurrences}** 次出现`,
+  "",
+  "## 切片归属",
+  "",
+  "切片表在 `frontend/scripts/slice-map.mjs`，**数组顺序 = 优先级仲裁顺序，先命中者胜**：",
+  "项目切换的三段物理上嵌套在别的区间里（项目创建器落在 `#story-workspace` 内，",
+  "项目门禁与 `story-context-rail` 项目块落在上下文抽屉内），因此它们排在宿主区间**之前**。",
+  "下表按该顺序输出，同一 `slice` 的多段合并后计数。",
+  "",
+  "| 切片 | 条数 |",
+  "| --- | --- |",
+  // `Set` 保序：首次出现顺序即 `SLICE_MAP` 的顺序，也就是优先级仲裁顺序
+  ...[...new Set(SLICE_MAP.map((entry) => entry.slice))].map(
+    (slice) => `| \`${slice}\` | ${sliceCounts.get(slice) ?? 0} |`,
+  ),
+  `| **未归属** | **${unassignedIds.length}**（${unassignedIds.join("、")}） |`,
+  "",
+  "未归属 = 不属于任何切片区间：`<body x-data>`、Main Container 头部与库加载遮罩的指令。",
+  "它们在 `behavior-coverage.md` 里登记为「由 React 根与事件系统替代，无对应物」。",
+  "",
+  "自检：`node frontend/scripts/extract-alpine-inventory.mjs --check`（不写文件，只断言上表与",
+  "`slice-map.mjs` 的 `expected` 逐项相等、合计仍为 2187 条 / 2255 次出现、未归属仍为 12 条）。",
   "",
   "## `:` 属性绑定汇总（不逐条展开）",
   "",
@@ -197,11 +297,11 @@ const header = [
   "",
   "## 清单",
   "",
-  "| ID | 类型 | 指令 | 行号 | 出现次数 | 片段 |",
-  "| --- | --- | --- | --- | --- | --- |",
+  "| ID | 类型 | 指令 | 行号 | 出现次数 | 切片 | 片段 |",
+  "| --- | --- | --- | --- | --- | --- | --- |",
   ...rows.map(
     (r) =>
-      `| ${r.id} | ${r.kind} | \`${r.directive}\` | ${r.line} | ${r.occurrences} | \`${r.excerpt}\` |`,
+      `| ${r.id} | ${r.kind} | \`${r.directive}\` | ${r.line} | ${r.occurrences} | ${r.slice === "—" ? "—" : `\`${r.slice}\``} | \`${r.excerpt}\` |`,
   ),
   "",
 ];
@@ -217,4 +317,9 @@ console.log(
 );
 console.log(
   `属性绑定汇总：${Object.keys(bindingCounts).length} 种 / ${Object.values(bindingCounts).reduce((a, b) => a + b, 0)} 处`,
+);
+console.log(
+  `切片归属：${[...new Set(SLICE_MAP.map((entry) => entry.slice))]
+    .map((slice) => `${slice}=${sliceCounts.get(slice) ?? 0}`)
+    .join(" ")} 未归属=${unassignedIds.length}`,
 );
