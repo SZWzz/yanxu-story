@@ -143,6 +143,28 @@ test("normalizeProjectId 只替换本侧的项目 id 字面量", () => {
   ]);
 });
 
+test("normalizeProjectId 也归一**路径形态**的项目 id（DELETE /api/story/projects/{id}）", () => {
+  // 项目 id 不只出现在 query 里：删除项目走的是 `DELETE /api/story/projects/{project_id}`
+  // （附录 A），而两侧各建一个种子项目、字面量必然不同。只归一 `project_id=` 形态时，
+  // 这条 DELETE 会在两侧都报成差异（新版多一条 + 旧版少一条），而它恰恰是「删除项目」
+  // 用例要钉住的那一次请求。
+  const trace = [
+    { method: "DELETE", path: "/api/story/projects/alpha" },
+    // 「创建项目」建出来的是 `<本侧种子 id>-new`：与 query 形态同一条规则——
+    // 它归一化后是 `{PROJECT}-new`，两侧因此逐字相同。
+    { method: "DELETE", path: "/api/story/projects/alpha-new" },
+    { method: "POST", path: "/api/story/projects/alpha/claim" },
+    // 同侧别的项目 id 仍然不归一（它必须产生 diff）。
+    { method: "DELETE", path: "/api/story/projects/beta" },
+  ];
+  expect(normalizeProjectId(trace, "alpha")).toEqual([
+    { method: "DELETE", path: "/api/story/projects/{PROJECT}" },
+    { method: "DELETE", path: "/api/story/projects/{PROJECT}-new" },
+    { method: "POST", path: "/api/story/projects/{PROJECT}/claim" },
+    { method: "DELETE", path: "/api/story/projects/beta" },
+  ]);
+});
+
 test("collapseStrictModeDuplicates 只折叠相邻且完全相同的 GET，并报出折叠数量", () => {
   const trace = [
     { method: "GET", path: "/api/notes?project_id=p" },
