@@ -26,3 +26,51 @@ export const projectKeys = {
    */
   note: (projectId: string, path: string) => ["note", projectId, path] as const,
 };
+
+/**
+ * 故事域的资源名，**逐字**取自设计 §2.1 与 G1 的那一串。
+ *
+ * `proposals` 两条按 status 分 key（`proposals-pending` / `proposals-accepted`）：
+ * 旧版 `loadStoryState()` 发的是两条不同查询串的 `GET /api/story/proposals`
+ * （`app.js:2571-2572`），合成一条就会让 oracle 的逐位比对少一条请求。
+ */
+export type StoryResource =
+  | "project"
+  | "chapters"
+  | "entities"
+  | "relation-types"
+  | "relationships"
+  | "proposals-pending"
+  | "proposals-accepted"
+  | "diagnostics"
+  | "commits"
+  | "rules";
+
+/**
+ * 故事域的 query key：一律 `['story', projectId, <resource>]`。
+ *
+ * `projectId` 在**每一位上都必填**（可以是空串，但键的形状不变）。空串的 query 靠
+ * `enabled: Boolean(projectId)` 门控（G4：`GET /api/story/project` 缺 project_id 会**写库**），
+ * 所以「键含 projectId」与「query 被门控」两条必须同时成立才安全。
+ */
+/** 键的统一构造点：具名那十条只是它的别名，同一串字面量不写第二遍。 */
+function storyResourceKey<TResource extends StoryResource>(projectId: string, resource: TResource) {
+  return ["story", projectId, resource] as const;
+}
+
+export const storyKeys = {
+  /** 项目作用域的公共前缀：写后整组失效与切项目时清缓存都用它。 */
+  all: (projectId: string) => ["story", projectId] as const,
+  /** 通用形态，给「按资源名拼 key」的循环用（十条 query 描述符就是它生成的）。 */
+  resource: storyResourceKey,
+  project: (projectId: string) => storyResourceKey(projectId, "project"),
+  chapters: (projectId: string) => storyResourceKey(projectId, "chapters"),
+  entities: (projectId: string) => storyResourceKey(projectId, "entities"),
+  relationTypes: (projectId: string) => storyResourceKey(projectId, "relation-types"),
+  relationships: (projectId: string) => storyResourceKey(projectId, "relationships"),
+  proposalsPending: (projectId: string) => storyResourceKey(projectId, "proposals-pending"),
+  proposalsAccepted: (projectId: string) => storyResourceKey(projectId, "proposals-accepted"),
+  diagnostics: (projectId: string) => storyResourceKey(projectId, "diagnostics"),
+  commits: (projectId: string) => storyResourceKey(projectId, "commits"),
+  rules: (projectId: string) => storyResourceKey(projectId, "rules"),
+};
