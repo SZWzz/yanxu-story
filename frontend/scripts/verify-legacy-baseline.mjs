@@ -189,7 +189,7 @@ export function crossCheckFailures(report, failures) {
  *
  * 1. 失败没被抽出来（`crossCheckFailures`：抽出条数 ≠ 报告自己的 `stats.unexpected`）；
  * 2. 收集到的用例数不等于基线（spec 被改名 / 被 `testIgnore` 吃掉）；
- * 3. **这一轮没有把整套跑满**（`stats.expected !== 74` 或 `stats.skipped > 0`）；
+ * 3. **这一轮没有把整套跑满**（`expected + unexpected + flaky + skipped !== 74` 或 `skipped > 0`）；
  * 4. 用了 retries（不设重试是停止条件）。
  *
  * 第 3 条是本轮补的：一份「0 失败、但 `expected: 73` / `skipped: 1`」的报告会让 `cleanRuns`
@@ -197,6 +197,10 @@ export function crossCheckFailures(report, failures) {
  * 今天不可达（仓库里没有 `test.skip`/`fixme`，也没有 `globalTimeout`/`grep`），但一行就能封死，
  * 而且它**独立于** `crossCheckFailures`：静默丢弃（少跑一个用例）不会被「抽取条数对不对」抓到。
  * 用 `collectTestCount` 也抓不到：跳过/未执行的用例**仍然在报告树里**，条数照样是 74。
+ *
+ * 它同时**不得**在真失败时冒出来：`stats.expected` 只数「按预期通过」的用例，一条真失败就让它 73，
+ * 所以判据必须把 `unexpected`/`flaky` 一并加回去——否则一次普通的负载抖动会被追加报成
+ * 「这一轮没跑满整套」，把人工分诊指向一个不存在的问题（本轮在同一份真实报告上撞到过这个假阳性）。
  */
 export function measurementFailures(report, failures) {
   const synthesized = [];
@@ -216,11 +220,19 @@ export function measurementFailures(report, failures) {
   const stats = report?.stats ?? {};
   const expected = Number(stats.expected ?? 0);
   const skipped = Number(stats.skipped ?? 0);
-  if (expected !== TOTAL_EXPECTED || skipped > 0) {
+  const flaky = Number(stats.flaky ?? 0);
+  const unexpected = Number(stats.unexpected ?? 0);
+  // `stats.expected` 只数**按预期通过**的用例，所以**一条真失败**就会让它变成 73。
+  // 只比 `expected !== 74` 会把「74 个都跑了、其中一个真失败」误报成「这一轮没跑满整套」，
+  // 把分诊者指向一个不存在的问题（本轮实测踩过：一次负载抖动同时带出这条合成失败）。
+  // 要问的是**执行总数**：通过 + 真失败 + 时好时坏 + 跳过 = 74，且没有跳过。
+  const executed = expected + unexpected + flaky + skipped;
+  if (executed !== TOTAL_EXPECTED || skipped > 0) {
     synthesized.push({
       file: "verify-legacy-baseline.mjs",
       title: "本次运行没有跑满整套",
-      error: `报告 stats 里 expected=${expected}、skipped=${skipped}，而基线要求 ${TOTAL_EXPECTED} 个用例**全部实际执行**：`
+      error: `报告 stats 里 expected=${expected}、unexpected=${unexpected}、flaky=${flaky}、skipped=${skipped}`
+        + `（合计 ${executed}），而基线要求 ${TOTAL_EXPECTED} 个用例**全部实际执行**且没有跳过：`
         + "0 失败但少跑了用例（test.skip / test.fixme / grep / globalTimeout 提前收工）会让「74 | 0 | —」这一列"
         + "看起来正常，而那个位置其实什么都没测。跳过与未执行的用例仍然在报告树里，"
         + "因此 `collectTestCount` 数不出这个差异——这里数的是 Playwright 自己的 stats。",
@@ -395,6 +407,28 @@ function runSelfTest() {
   check(
     measurementFailures(fullReport, []).synthesized.length === 0,
     "跑满整套且全绿 → 不产生任何合成失败（这条判据不能凭空报错）",
+  );
+  // 反向夹具：**一条真失败**不是「没跑满整套」。`stats.expected` 只数按预期通过的用例，
+  // 所以这种报告的 expected 天生就是 73——判据若只看 `expected !== 74`，每次真失败都会
+  // 额外合成一条把人工分诊指向不存在问题的可疑项（本轮在真实报告上撞到过）。
+  const oneRealFailure = {
+    stats: { expected: TOTAL_EXPECTED - 1, unexpected: 1, skipped: 0 },
+    suites: [{ specs: Array.from({ length: TOTAL_EXPECTED }, () => ({ ok: true, tests: [{ results: [{ retry: 0 }] }] })) }],
+  };
+  check(
+    measurementFailures(oneRealFailure, []).synthesized
+      .filter((f) => f.title === "本次运行没有跑满整套").length === 0,
+    `真失败（expected=${TOTAL_EXPECTED - 1} / unexpected=1 / 0 跳过）→ 不得追加「没跑满整套」`,
+  );
+  // 而这条判据存在的理由——静默丢弃（少执行一个用例，既没跳过也没失败）——必须仍然抓得住。
+  const silentlyDropped = {
+    stats: { expected: TOTAL_EXPECTED - 1, unexpected: 0, skipped: 0 },
+    suites: [{ specs: Array.from({ length: TOTAL_EXPECTED }, () => ({ ok: true, tests: [{ results: [{ retry: 0 }] }] })) }],
+  };
+  check(
+    measurementFailures(silentlyDropped, collectFailures(silentlyDropped)).synthesized
+      .some((f) => f.title === "本次运行没有跑满整套"),
+    "静默丢弃（expected=73 / 0 失败 / 0 跳过）→ 仍然报「没跑满整套」",
   );
 
   process.exitCode = failed === 0 ? 0 : 1;
