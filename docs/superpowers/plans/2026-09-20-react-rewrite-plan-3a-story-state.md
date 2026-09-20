@@ -130,7 +130,7 @@ frontend/browser-tests/
 
 | ID | 语义 | 来源 |
 | --- | --- | --- |
-| `BC-0123` | 故事域写冲突是 **HTTP 400 + detail 含 `revision conflict`**，实现**不得**依赖 409；冲突后必须重载并给作者可恢复提示 | `app.js:5867–5868`、`main.py:1088–1090` |
+| `BC-0123` | 故事域写冲突是 **HTTP 400 + detail 含 `revision conflict`**，实现**不得**依赖 409（故事域没有 409）；冲突处置**与旧版同形**：设 `storyError` + 条件 toast + **原样上抛**，**不重载故事状态**；PATCH 成功路径是**就地替换那一条**而非重取 | `app.js:5862–5876`（实测 catch/then 全文）、`main.py:1088–1090`。**2026-09-20 更正**：本条原写「冲突后必须重载」，那是旧版没有的行为，照做会多发 10 条 GET 并被 oracle 判成偏离 |
 | `BC-0124` | `GET /api/story/project` 在缺 `project_id` 时有**写副作用**；前端任何故事 query 在无活动项目时**不得发请求** | `main.py:1253`、`story_state.py:577–585`、`app.js:2405–2407` |
 | `BC-0125` | overview 定位的 7 段是固定 id，且 **`story-story-control` 命中时记为 `story-canon-boundary`**（刻意不加第 7 个导航项）；**两个方向都要**：滚动驱动的 `updateStoryWorkspaceActiveSection`(`app.js:1536–1551`) 与点击驱动的 `scrollStoryWorkspaceTo`(`:1487–1497`) 各写了一份这条规则 | 源码注释即理由；只搬一份 = 点导航时高亮错段且无断言会红（设计 §2.7） |
 | `BC-0126` | `#story-settings-section` 承载的是**实体列表**，与「设置」无关；id 是被冻结断言锁住的 DOM 契约 | `index.html:5645`、`app.js:1541` |
@@ -146,8 +146,8 @@ frontend/browser-tests/
 | 2 | domain 搬运 | §4.1 | 1 | 五个新 domain 文件 + 单测；scroll-spy 归并规则有判别性（G8：无中文排序键） |
 | 3 | 工作区外壳与 header | §1.4 三条入口 + **icon rail 的 `story-overview` 入口** + §2.9 挂载与布局 | 1 | 14 条 header `BI-` 逐条对照；三个「渲染但不可达」入口有反馈且进台账；**必须交付 `data-nav-icon="story-overview"` 那个按钮，否则本切片 260 条无路可达、oracle 点不到**（设计 §1.4 给了逐字 DOM 契约）；打开时壳层要复现 `index.html:1917–1943` 那五条规则的效果（侧栏收到 44px rail、文档区让位但**保持挂载**），且不得照抄一个没有规则的类名 |
 | 4 | overview 导航 + hero + summary | §2.7 | 2,3 | `BC-0125` 成立；43 条对照 |
-| 5 | 章节段 | §2.2 §2.3 | 1,2 | 99 条；CAS 两向判别；失效集合 = `app.js:5825` 那组 |
-| 6 | 实体段 | §2.3 §2.8 | 1,2 | 21 条；`expected_updated_at`；删除 `confirm:true` |
+| 5 | 章节段 `index.html:5498–5605` | §2.2 §2.3 | 1,2 | **72 条**（不是 99；设计 §6.1 已把两行改细）。其中**语义面板那 40 条本切片不渲染**，逐条登记未覆盖 + 归属计划 6（设计更正第 18 条）；冲突处置按改后的 `BC-0123`——**不重载状态** |
+| 6 | 实体列表 5645–5679 **+ 实体编辑稿 5606–5644** | §2.3 §2.8 | 1,2 | **48 条**（21 + 27；那 27 条物理在章节段内、语义归本任务）；`expected_updated_at`；删除 `confirm:true` |
 | 7 | 关系段 | §2.4 | 1,2 | 12 条；POST/PATCH/DELETE 与错误码 |
 | 8 | 正典边界 / 确定性检查 / 故事控制 / 历史 | §2.2 | 1,2 | 36 条；diagnostics 现算、commits diff/restore（restore 无 confirm 是既有事实） |
 | 9 | 交付段 + oracle + 台账与收口 | §3 §5.2 | 1–8 | 35 条；`oracle-story.spec.mjs` 14 条用例；gap 缩短**恰好 20**；台账 `plan-3a-story-state` 行 |
@@ -170,6 +170,11 @@ frontend/browser-tests/
 3. 评审发现的 Critical/Important 走同一份 `task-N-report.md` 追加 fix pass，不新开文件。
 4. `.superpowers/sdd/` 永不入库。
 5. **中间提交必须自洽**：不得让测试引用同提交里还不存在的签名（计划 2 的 `29535e0` 就是这么红过一次）。
+6. **实施阶段 Tasks 5–8 串行派发**（Task 1 lane F10 + 设计更正第 13 条）：`src/services/story-service.ts`
+   与 `src/features/story/mutations.ts` 会被这四次改动**共同**触碰，「按文件互斥」在这里不成立。
+   可并行的只有互不重叠的面（例：Task 2 的 `src/domain/*` 与 Task 3 的壳层/IconRail；
+   Task 9 的 `oracle-story.spec.mjs` 与任何组件任务）。
+   并行前控制器必须现取 `git status --porcelain` 复核，而不是看任务标题推断。
 
 ---
 
@@ -178,7 +183,11 @@ frontend/browser-tests/
 **Files**
 - 新建：`src/services/story-service.ts`、`src/services/story-service.test.ts`、
   `src/state/story-store.ts`、`src/state/story-store.test.ts`
-- 修改：`src/services/query-client.ts`（若需要，只加 key 工厂，不改默认项）
+- 修改：`src/app/query-client.ts`（若需要，只加 key 工厂，不改默认项）。
+  **更正（Task 1 lane F1/F5 + Tasks 8–9 分片，控制器复核）**：本节原先写的是
+  `src/services/query-client.ts`，**该文件不存在**；query 默认项在 `src/app/query-client.ts`，
+  而 key 工厂在 **`src/state/query-keys.ts`** —— 后者必须一起提交（Task 1 实际的
+  `git add` 清单原本漏了它，照抄会做出一个不自洽的提交）。
 
 **Interfaces consumed**：计划 2 的 `createProjectService` 的注入形态（`fetchImpl`）、
 `src/state/ui-store.ts` 的 `storyProjectId`、`query-client.ts` 的 `retry: false`。
