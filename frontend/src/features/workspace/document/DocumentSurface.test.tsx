@@ -1,0 +1,218 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import DocumentSurface, { resetDocumentReadsForTests } from "./DocumentSurface";
+import surfaceSource from "./DocumentSurface?raw";
+import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
+import { ApiError } from "@app/services/api-client";
+import { useDocumentSessionStore } from "@app/state/document-session";
+import { useUiStore } from "@app/state/ui-store";
+
+/**
+ * KEYS 逐字取自任务书，另补两个**真实被本组件使用**的 key：
+ * - `editor.placeholder` / `editor.note_editor`：旧版正文的 placeholder 与编辑器的
+ *   可访问名用的就是这两个（`index.html:9813-9814`），而任务书列的
+ *   `notes.input_placeholder`（「文档名称」）是**命名框**的 key，不是正文占位。
+ *   把旧版那两个补进来，才能用哨兵断言「文案来自 t()，不是硬编码中文」。
+ * - `common.loading`：正文到达前的可见文案（loading 态必须有文字）。
+ */
+const KEYS = [
+  "notes.input_placeholder", "editor.placeholder", "editor.note_editor", "common.loading",
+  "common.save", "common.saving", "common.saved", "common.error",
+];
+
+/** 渲染壳：QueryClientProvider 是**故意保留**的——本组件不 import react-query（正文不进
+ *  query cache），有 provider 也要能跑；少了它反而看不出一条「悄悄用了 useQuery」的改动。 */
+function renderSurface(props: {
+  projectId: string;
+  path: string;
+  save?: (content: string) => Promise<{ revisionId?: string | null }>;
+  read?: (projectId: string, path: string) => Promise<{ content: string }>;
+}) {
+  return render(
+    <QueryClientProvider client={new QueryClient()}>
+      <DocumentSurface {...props} />
+    </QueryClientProvider>,
+  );
+}
+
+const store = () => useDocumentSessionStore.getState();
+
+describe("DocumentSurface", () => {
+  beforeEach(() => {
+    store().resetForTests();
+    useUiStore.getState().resetForTests();
+    // 模块级的飞行表也必须清：上一条用例留下的未落地 promise 会被下一条用例复用，
+    // 于是「这次打开读了什么」取决于上一条用例的 mock——断言会变成随机的。
+    resetDocumentReadsForTests();
+    window.history.replaceState(null, "", "/app.html");
+    installSentinelDictionary(KEYS);
+  });
+
+  it("编辑写进会话 store（不进 query cache），并显示脏状态", () => {
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md" });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "正文（改）" } });
+    expect(store().getActive()?.draft).toBe("正文（改）");
+    expect(store().getActive()?.dirty).toBe(true);
+  });
+
+  it("Cmd/Ctrl+S 触发保存，且只保存一次（旧版 saveNote 的快捷键是 Ctrl/Cmd+S）", async () => {
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    store().edit("正文（改）");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍（避免读到半截输入法合成）
+    expect(save).toHaveBeenCalledWith("正文（改）");
+    await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+  });
+
+  it("保存按钮在未编辑时禁用（脏才可保存）", () => {
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md" });
+    expect((screen.getByRole("button", { name: sentinel("common.save") }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  // ── 以下为任务书未列出、但本切片最要紧的规则 ────────────────────────────────
+
+  it("打开时只读一次，并把内容交给会话 store（正文不进 query cache）", async () => {
+    const read = vi.fn().mockResolvedValue({ content: "服务端的正文" });
+    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端的正文"));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith("p1", "开篇.md");
+    // 正文到达前不渲染可编辑的空白正文（否则作者会以为正文丢了/是空的）。
+    expect(store().getActive()?.status).toBe("ready");
+  });
+
+  it("保存成功后**不重新读取**（这就是设计 §8.2 记录的那次丢字：保存 → 重取 → 覆盖缓冲区）", async () => {
+    const read = vi.fn().mockResolvedValue({ content: "服务端的正文" });
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    renderSurface({ projectId: "p1", path: "开篇.md", read, save });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "作者改过的正文" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
+    await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+    expect(save).toHaveBeenCalledWith("作者改过的正文");
+    // 保存前 1 次、保存后仍然 1 次：一次保存不得触发任何重读。
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(store().getActive()?.draft).toBe("作者改过的正文");
+  });
+
+  it("迟到的读取不覆盖更新的草稿（key 相同也不行：草稿永远优先）", async () => {
+    // `release!` 是**确定的赋值**断言：resolve 一定在 Promise executor 里被赋上，
+    // 但 TS 的控制流分析看不进回调，写成可空会让调用点变成 never。
+    let release!: (value: { content: string }) => void;
+    const read = vi.fn().mockReturnValue(new Promise<{ content: string }>((resolve) => {
+      release = resolve;
+    }));
+    store().requestOpen("p1", "开篇.md");
+    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    // 正文还没回来时不可编辑：不给作者一个「看起来是空文档」的表面。
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.getByRole("status")).toBeTruthy();
+    store().open("p1", "开篇.md", "先到的正文");
+    store().edit("作者写的内容");
+    release({ content: "服务端的旧版本" });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+    expect(store().getActive()?.draft).toBe("作者写的内容");
+    expect(store().getActive()?.dirty).toBe(true);
+  });
+
+  it("打开失败：进入 error 并渲染可读文本的 role=alert（不允许无说明的失败）", async () => {
+    const read = vi.fn().mockRejectedValue(new Error("断网"));
+    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    const alert = screen.getByRole("alert");
+    // 必须真的带文案：空 alert 等于「失败了但什么也不说」。
+    expect(alert.textContent?.trim()).toBeTruthy();
+    expect(alert.textContent).toContain("断网");
+    // 打开失败时不给可编辑正文（没有内容可编辑）。
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("保存失败（服务端拒绝）：保留草稿、pill 转红并显示可读原因", async () => {
+    const save = vi.fn().mockRejectedValue(new ApiError(500, "保存失败：磁盘只读", null, null));
+    store().open("p1", "开篇.md", "正文");
+    store().edit("改过的正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    expect(screen.getByRole("alert").textContent).toContain("保存失败：磁盘只读");
+    // 草稿不能因为一次失败就消失，按钮也不能被禁掉（否则作者无法重试）。
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("改过的正文");
+    expect((screen.getByRole("button", { name: sentinel("common.save") }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("保存结果**未知**（请求没走通，不是服务端拒绝）：进 unknown 而不是 error，也不伪造成成功", async () => {
+    // 断网/超时时服务端可能已经落盘，因此不能宣称「失败」——这一档就是 unknown 的来处。
+    // 若把它并进 error，重试语义会被写错（作者会以为内容一定没保存）。
+    const save = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
+    store().open("p1", "开篇.md", "正文");
+    store().edit("改过的正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
+    await waitFor(() => expect(store().getActive()?.status).toBe("unknown"));
+    expect(store().getActive()?.dirty).toBe(true);
+    expect(store().getActive()?.draft).toBe("改过的正文");
+    expect(screen.getByRole("alert").textContent).toContain("Failed to fetch");
+  });
+
+  it("按钮文案随状态切换：脏→保存、飞行中→保存中、干净→已保存", async () => {
+    let release!: (value: { revisionId?: string | null }) => void;
+    const save = vi.fn().mockReturnValue(new Promise<{ revisionId?: string | null }>((resolve) => {
+      release = resolve;
+    }));
+    store().open("p1", "开篇.md", "正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    expect(screen.getByRole("button", { name: sentinel("common.save") })).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改" } });
+    fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", ctrlKey: true });
+    await waitFor(() => expect(screen.getByRole("button", { name: sentinel("common.saving") })).toBeTruthy());
+    release({ revisionId: "rev-2" });
+    await waitFor(() => expect(screen.getByRole("button", { name: sentinel("common.saved") })).toBeTruthy());
+    expect(store().getActive()?.sourceRevision).toBe("rev-2");
+  });
+
+  it("Ctrl+Shift+S 也保存（旧版不要求 !shiftKey），Ctrl+K 不保存（新 slice 里它不是保存键）", async () => {
+    const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
+    store().open("p1", "开篇.md", "正文");
+    store().edit("改过的正文");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
+    const textbox = screen.getByRole("textbox");
+    fireEvent.keyDown(textbox, { key: "k", metaKey: true });
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.keyDown(textbox, { key: "S", metaKey: true, shiftKey: true });
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  });
+
+  it("打开时展开该文档所在的各级目录（旧版 loadNote 的树侧动作）", async () => {
+    const read = vi.fn().mockResolvedValue({ content: "正文" });
+    renderSurface({ projectId: "p1", path: "第一卷/第一幕/开篇.md", read });
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await waitFor(() => expect(useUiStore.getState().expandedFolders.has("第一卷")).toBe(true));
+    expect(useUiStore.getState().expandedFolders.has("第一卷/第一幕")).toBe(true);
+  });
+
+  it("打开时把 URL 写成深链接（逐段编码、去掉 .md）；URL 已经一致时不重复写历史", async () => {
+    window.history.replaceState(null, "", "/app.html");
+    const read = vi.fn().mockResolvedValue({ content: "正文" });
+    renderSurface({ projectId: "p1", path: "第一卷/开篇.md", read });
+    await waitFor(() => expect(window.location.pathname).toBe("/%E7%AC%AC%E4%B8%80%E5%8D%B7/%E5%BC%80%E7%AF%87"));
+    // 已经在这个 URL 上（刷新/前进后退回来）时不得再写一条历史，
+    // 否则每刷新一次浏览器后退就多走一步。
+    const historyLength = window.history.length;
+    renderSurface({ projectId: "p1", path: "第一卷/开篇.md", read });
+    expect(window.history.length).toBe(historyLength);
+    window.history.replaceState(null, "", "/app.html");
+  });
+
+  it("正文不进 query cache：组件源码里没有 useQuery（结构性断言）", () => {
+    // 结构断言而不是行为断言：把 `['note', projectId, path]` 接成 query 就会命中这一条。
+    // 匹配 import 语句而不是包名（注释里会出现包名），见 document-session.test.ts 的说明。
+    expect(surfaceSource).not.toMatch(/from\s+["']@tanstack\/react-query["']/);
+    expect(surfaceSource).not.toContain("useQuery");
+  });
+});

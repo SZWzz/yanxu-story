@@ -4,6 +4,7 @@ import { filenameFromPath, inferredNewItemTargetFolder } from "@app/domain/path-
 import { validateFilename, validatePath, validationErrorMessageKey } from "@app/domain/filename-validator";
 import { SORT_ICONS } from "@app/domain/sort";
 import { t } from "@app/i18n";
+import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import { cn } from "@app/utils/cn";
 import ConfirmModal from "./ConfirmModal";
@@ -285,10 +286,23 @@ export default function FilePanel() {
   };
 
   const handlers: TreeHandlers = {
-    // 打开文档本体归 Task 7 的文档会话；本任务先做旧版 `loadNote` 的树侧动作
-    // （`app.js:10603` 在打开后展开该文档所在的各级目录），否则从树里打开深层文档时
-    // 用户看不到自己点的是哪一条。
-    onOpenNote: (path) => expandFolderForNote(path),
+    /**
+     * 打开文档（旧版 `handleItemClick` → `openItem` → `loadNote(path, true)`）。
+     *
+     * 这里只做**一件事**：把该文档登记成当前文档。正文的读取、目录展开、URL 写入都由
+     * `DocumentSurface` 在打开时完成——只有它知道「正文是什么时候到的」，也只有它持有
+     * 读一次的副作用（正文不进 query cache 的那条规则落在那一边）。
+     */
+    onOpenNote: (path) => {
+      const item = notes.find((entry) => entry.path === path);
+      if (item && item.type !== "note") {
+        // 媒体查看器属后续计划（设计 §6 的任务切分）。本切片保留旧版 `loadNote` 的树侧
+        // 动作，位置感不丢，但**不**按笔记去读一篇媒体文件（那会打出一条必然 404 的请求）。
+        expandFolderForNote(path);
+        return;
+      }
+      useDocumentSessionStore.getState().requestOpen(activeId, path);
+    },
     onToggleFolder: (path) => toggleFolderExpanded(path),
     onRequestNewNote: (folderPath, anchor) => openDropdown(anchor ?? null, folderPath),
     // 路径与展示名都要：`oldPath` 提交时才用得上（见 `submitNameModal`），而描述文案要的是
