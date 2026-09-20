@@ -169,10 +169,18 @@ frontend/
 | 语法高亮蒙层 | `7056–7197` | ~180 | CodeMirror 6 / Lezer（**消失**） |
 | 编辑器 undo / 选区格式化 | `11555–11878` | ~330 | CodeMirror 6 `history()` + 自定义命令 |
 | 白板绘图 | `9286–10224` | ~939 | `features/drawing/` |
-| 关系图 | `15071–15361` | ~530 | `features/story/graph/` |
+| 关系图 | `15071–15359` | 289 | `features/story/graph/` |
 | Mermaid / MathJax | `12157–12278` | ~120 | `services/render/` |
 | 预览内搜索高亮 | `10806–10985` | ~195 | `features/editor/search/` |
 | 任务勾选写回 | `10235–10329` | ~90 | 搬运逻辑；写回仍走 `/api/notes/{path}` |
+
+> **2026-09-20 实测更正（计划 3 开工前）**：① 「关系图」的规模写的是 ~530 行，实际 `initGraph`
+> 是 `app.js:15071–15359` 共 **289 行**（花括号配平测得）。② 更重要：这条「后端没有对应接口」
+> **只对渲染/布局成立，对取数不成立** —— `GET /api/story/graph`（`backend/main.py:2706`，忽略 `view`）与
+> `GET /api/graph?view=&limit=`（`backend/main.py:4504`）两条取数接口都在，而旧版图谱面板今天走的是
+> **后者**（`app.js:5162-5172`，`view=unified&limit=500`）。所以 3B 的 oracle 对齐对象是 `/api/graph`，
+> 不是 `/api/story/graph`。③ 布局引擎是已 vendor 的 **vis-network**（`scripts/vendor_lock.json:64` 有 sha256），
+> 不是自研算法——所有者裁定 3B 继续复用它（不算新增 npm 依赖，但它是新应用的第三个运行时依赖）。
 
 **必须保留的隐性契约**：
 
@@ -503,13 +511,22 @@ Vite dev server 上，即开发模式 React——StrictMode 会双调用 effect�
 | --- | --- | --- |
 | 1 | 骨架、设计系统与行为清单 | **已完成**（2026-09-19） |
 | 2 | [工作区与文件树](../plans/2026-09-19-react-rewrite-plan-2-workspace.md) | 第一个功能垂直切片 —— **已完成**（2026-09-20，见 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)） |
-| 3 | 故事域 | 章节、实体、关系、图谱、交付 |
-| 4 | 设置与全局交互 | 设置表单、弹窗、命令、toast |
+| 3A | 故事状态与审阅底座 | 章节、实体、关系、proposals / diagnostics / commits / rules、交付 —— 260 条 `BI-` |
+| 3B | 故事呈现面 | 上下文抽屉、侧栏六面板、图谱 overlay、任务坞的故事那一半 —— 449 条 `BI-` |
+| 4 | 设置与全局交互 | 设置表单、弹窗、命令、toast，**加**故事工具区（RAG / jobs / 备份 / 数据 / 统一图谱）—— 650 条 `BI-` |
 | 5 | Agent | 协议状态机 + beautiful-ui 原语 |
 | 6 | 编辑器 | CodeMirror 6 spike → 编辑器 + 行为差异清单 |
 | 7 | 切换与收口 | 单运行时切换、删旧、发布验收 |
 
-**为什么改成分层。** 原顺序把 domain 搬运与 services 层各做成一份独立计划，理由是「无 UI、风险最低」。
+> **2026-09-20 修订（计划 3 开工前，所有者裁定）**：原第 3 行「故事域」在 `slice-map.mjs` 里是
+> **863 条**，是刚收口的计划 2（347 条）的 2.5 倍，一份计划吃不下可评审的体量。
+> 拆成 3A / 3B 两份，并把故事工作区里那段 tools 区（154 条）**整块判给计划 4**。
+> 总基线 **2187 / 2255 一字未动**（`index.html` 是冻结的，只是切片之间重新分配），
+> 由 `node frontend/scripts/extract-alpine-inventory.mjs --check` 与逐字段 diff 共同证明
+> （2187 行里恰好 863 行只改了「切片」列）。台账见
+> [`behavior-coverage.md`](../../implementation/behavior-coverage.md) 的「后续切片」一节。
+
+**为什么改成切片。** 原顺序把 domain 搬运与 services 层各做成一份独立计划，理由是「无 UI、风险最低」。
 但本设计 §8 认定的**上次失败根源是状态架构**（双事实源、全量快照轮询、迟到响应覆盖），
 而分层推进要到第四份计划才第一次验证它。改成切片后，**每一份计划都在验证架构**，
 且每份都产出可见、可验收的功能。
