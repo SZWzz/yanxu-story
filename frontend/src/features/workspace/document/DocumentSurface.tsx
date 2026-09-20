@@ -264,7 +264,7 @@ export default function DocumentSurface({ projectId, path, save }: DocumentSurfa
 
       {/* 失败必须有可读文本（打开失败与保存失败都走这里）。 */}
       {errorText ? (
-        <div role="alert" className="rounded-chip border border-error px-2 py-1 text-xs text-error">
+        <div role="alert" className="rounded-chip border border-red px-2 py-1 text-xs text-red">
           {errorText}
         </div>
       ) : null}

@@ -21,7 +21,6 @@ function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLE
 
 /** 浮层内部的查询：浮层与它的内容都在 `document.body` 上，不在 RTL 的 `container` 里。 */
 const inOverlay = (selector: string) => document.body.querySelector(selector);
-const allInOverlay = (selector: string) => document.body.querySelectorAll(selector);
 
 
 describe("ConfirmModal", () => {
@@ -132,21 +131,24 @@ describe("ConfirmModal", () => {
   });
 
   /**
-   * 危险动作的确认按钮用 `--error` 底色（旧版 `:style="confirmModalDanger ? 'background-color: var(--error)'"`）。
-   * 这条断言必须**读到内联样式**：非危险时是 `--accent-primary`，两者在类名上无法区分。
+   * 危险动作的确认按钮用 `--red` 底色（旧版 `:style="confirmModalDanger ? 'background-color: var(--error)'"`
+   * 里的 `--error` 是**旧版样式表**的名字，在新版 `globals.css` 里不存在——第一版把错值抄进了
+   * 期望，于是「按钮其实没有底色」这个缺陷被测试**确认**成了正确行为）。
+   *
+   * 这条断言必须**读到内联样式**：两种底色在类名上无法区分。
    */
-  it("危险动作的确认按钮用 --error 底色，非危险用 --accent", () => {
+  it("危险动作的确认按钮用 --red 底色，非危险用 --accent", () => {
     const danger = render(
       <ConfirmModal message="m" confirmLabel="删除" cancelLabel="取消" danger onConfirm={vi.fn()} onCancel={vi.fn()} />,
     );
     // 按**可访问名**取（DOM 里取消在前、确认在后，与旧版一致），不靠 `querySelector("button")` 的顺序。
-    expect(screen.getByRole("button", { name: "删除" }).style.backgroundColor).toBe("var(--error)");
+    expect(screen.getByRole("button", { name: "删除" }).style.backgroundColor).toBe("var(--red)");
     danger.unmount();
 
     const safe = render(
       <ConfirmModal message="m" confirmLabel="确定" cancelLabel="取消" danger={false} onConfirm={vi.fn()} onCancel={vi.fn()} />,
     );
-    expect(screen.getByRole("button", { name: "确定" }).style.backgroundColor).toBe("var(--accent-primary)");
+    expect(screen.getByRole("button", { name: "确定" }).style.backgroundColor).toBe("var(--accent)");
   });
 
   it("确认/取消的文案逐字来自 props（调用方已翻译），不是组件自己挑的 key", () => {

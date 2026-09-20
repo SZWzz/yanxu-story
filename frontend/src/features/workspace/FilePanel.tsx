@@ -184,20 +184,28 @@ export default function FilePanel() {
   /** 重名检查（旧版 `submitCreateNameModal`：`this.notes.find(...)` / `this.allFolders.includes(...)`，
       命中即拒绝、**不发请求**）。重命名**不做**这条检查——旧版 `submitRenameFolderModal` 里没有，
       加上它会凭空多一条旧版没有的拒绝路径。 */
-  const nameModalErrorKey = (() => {
-    if (!nameModal || !nameModalValidation) return "";
+  const nameModalError = (() => {
+    const none: { key: string; params?: Record<string, string | number> } = { key: "" };
+    if (!nameModal || !nameModalValidation) return none;
     if (!nameModalValidation.valid) {
-      return validationErrorMessageKey(nameModalValidation, nameModal.kind === "folder" ? "folder" : "note");
+      return { key: validationErrorMessageKey(nameModalValidation, nameModal.kind === "folder" ? "folder" : "note") };
     }
-    if (nameModal.kind === "rename-folder" || !nameModal.value.trim()) return "";
+    if (nameModal.kind === "rename-folder" || !nameModal.value.trim()) return none;
     const sanitized = nameModalValidation.sanitized;
+    // `{{name}}` 的参数逐条对齐旧版：目录传**目录名**（`app.js:11223` 的 `validatedName`），
+    // 笔记传**完整路径**（`:11202` 的 `notePath`，含目录与 `.md`）。两者不同不是笔误——
+    // 旧版就是这么写的，而用户看到的文案跟着它走。
     if (nameModal.kind === "folder") {
       const folderPath = nameModalTarget ? `${nameModalTarget}/${sanitized}` : sanitized;
-      return folders.includes(folderPath) ? "folders.already_exists" : "";
+      return folders.includes(folderPath)
+        ? { key: "folders.already_exists", params: { name: sanitized } }
+        : none;
     }
     const fileName = sanitized.toLowerCase().endsWith(".md") ? sanitized : `${sanitized}.md`;
     const notePath = nameModalTarget ? `${nameModalTarget}/${fileName}` : fileName;
-    return notes.some((note) => note.path === notePath) ? "notes.already_exists" : "";
+    return notes.some((note) => note.path === notePath)
+      ? { key: "notes.already_exists", params: { name: notePath } }
+      : none;
   })();
 
   const submitNameModal = () => {
@@ -209,7 +217,7 @@ export default function FilePanel() {
       closeNameModal();
       return;
     }
-    if (nameModalErrorKey) return;
+    if (nameModalError.key) return;
     const sanitized = nameModalValidation && nameModalValidation.valid ? nameModalValidation.sanitized : raw;
     const done = { onSuccess: () => closeNameModal() };
 
@@ -422,7 +430,7 @@ export default function FilePanel() {
                 文案由 mutation 的 `onError` 写进 store（`errors.ts` 的 `serverMessage`，
                 优先服务端 detail）；完整的 toast 体系（`data-react-toast-region`）属计划 4。 */}
             {panelError ? (
-              <div role="alert" className="mb-1 rounded-chip border border-error px-2 py-1 text-xs text-error">
+              <div role="alert" className="mb-1 rounded-chip border border-red px-2 py-1 text-xs text-red">
                 {panelError}
               </div>
             ) : null}
@@ -563,7 +571,8 @@ export default function FilePanel() {
           // 实时内容，拿它当描述会让「为文件夹 X 输入新名称」里的 X 跟着用户打字一起变。
           name={nameModal.kind === "rename-folder" ? filenameFromPath(nameModal.targetFolder) : undefined}
           value={nameModal.value}
-          error={nameModalErrorKey}
+          error={nameModalError.key}
+          errorParams={nameModalError.params}
           busy={createNote.isPending || createFolder.isPending || renameFolder.isPending}
           onSubmit={submitNameModal}
           onChange={(value) => updateNameModalValue(value)}

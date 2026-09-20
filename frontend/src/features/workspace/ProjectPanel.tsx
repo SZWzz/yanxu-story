@@ -80,7 +80,7 @@ export default function ProjectPanel() {
         />
         <button
           type="submit"
-          className="w-full rounded-control bg-accent-light px-3 py-2 text-sm font-medium text-accent"
+          className="w-full rounded-control bg-accent-tint px-3 py-2 text-sm font-medium text-accent"
         >
           {saveProject.isPending ? t("common.saving") : t("story.save_project")}
         </button>
@@ -110,7 +110,7 @@ export default function ProjectPanel() {
               },
             );
           }}
-          className="w-full rounded-control border border-error px-3 py-2 text-sm font-medium text-error"
+          className="w-full rounded-control border border-red px-3 py-2 text-sm font-medium text-red"
         >
           {deleteProject.isPending ? t("common.loading") : t("story.delete_project")}
         </button>

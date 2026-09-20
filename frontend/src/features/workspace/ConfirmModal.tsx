@@ -34,8 +34,9 @@ export default function ConfirmModal({
   onCancel,
 }: ConfirmModalProps) {
   // 键盘挂 `document`（旧版是 `@keydown.escape.window` / `@keydown.enter.window`）；
-  // 浮层 portal 到 `body`（理由见 `overlay.ts`）。
-  useOverlayKeyboard({ onEnter: onConfirm, onEscape: onCancel });
+  // 浮层 portal 到 `body`（理由见 `overlay.ts`）。Enter 的范围是 **`document`**——与旧版
+  // 确认框一致（确认框里没有输入框，Enter 在任何位置都应当确认）。
+  useOverlayKeyboard({ onEnter: onConfirm, onEscape: onCancel }, { enterFrom: "document" });
 
   return createPortal(
     <div
@@ -73,9 +74,11 @@ export default function ConfirmModal({
           <button
             type="button"
             onClick={onConfirm}
-            // 底色必须走内联样式：`--error` / `--accent-primary` 的切换是这里的**全部**语义，
+            // 底色必须走内联样式：危险/非危险两种底色的切换是这里的**全部**语义，
             // 用类名表达就得写两套类并在测试里读类名（读不到实际生效的那个）。
-            style={{ backgroundColor: danger ? "var(--error)" : "var(--accent-primary)" }}
+            // token 名必须是 `globals.css` 里真实存在的 `--red` / `--accent`：引用不存在的
+            // 自定义属性时整条声明在计算值阶段失效（既不报错也不回退），按钮会变成透明底。
+            style={{ backgroundColor: danger ? "var(--red)" : "var(--accent)" }}
             className="w-full rounded-control px-4 py-2.5 font-medium text-white sm:w-auto"
           >
             {confirmLabel}

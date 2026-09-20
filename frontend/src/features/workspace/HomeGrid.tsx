@@ -87,7 +87,7 @@ export default function HomeGrid({
       <div className="flex flex-col items-center justify-center px-6 py-16 text-center">
         <div
           aria-hidden="true"
-          className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-accent-light text-accent"
+          className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-accent-tint text-accent"
         >
           <HomeSimple className="h-8 w-8" />
         </div>
@@ -141,7 +141,9 @@ export default function HomeGrid({
   );
 
   return (
-    <div className="mx-auto max-w-7xl">
+    // 外层留白逐字来自旧版 `index.html:9001` 的 `max-w-7xl mx-auto p-6 md:p-8`
+    // （它包住标题 + 面包屑 + 统计条 + 网格 + 目录空态；`#main-content-area` 的 `p-4` 是另一层）。
+    <div className="mx-auto max-w-7xl p-6 md:p-8">
       <div className="mb-6">
         <p className="text-lg text-ink-2">{t("app.tagline")}</p>
       </div>
@@ -280,6 +282,12 @@ function deleteLabel(note: NoteSummary): string {
  */
 function activateCard(action: () => void) {
   return (event: KeyboardEvent<HTMLDivElement>) => {
+    // **冒泡守卫（Task 8 评审逐字判定）**：删除按钮是卡片的**后代**，在它上面按 Enter/Space
+    // 会冒泡到这里。少了这一行，键盘用户按删除按钮时执行的是**打开目录/打开文档**
+    // （`preventDefault` 还会顺手取消按钮自身的 Enter 激活），删除确认框永远不出现。
+    // 鼠标路径有 `stopPropagation` 与断言，键盘路径原先一条断言都没有——
+    // 这一行是那条路径的等价物。
+    if (event.target !== event.currentTarget) return;
     if (event.key !== "Enter" && event.key !== " ") return;
     event.preventDefault();
     action();

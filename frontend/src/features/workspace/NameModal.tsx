@@ -41,6 +41,13 @@ type NameModalProps = {
   value: string;
   /** i18n **key**（来自 `validationErrorMessageKey`），空串表示没有错误。 */
   error: string;
+  /**
+   * 错误文案的参数。**必须由调用方给**：`validation.forbidden_chars` 的 `{{chars}}` 是静态的
+   * （组件自己补），但 `notes.already_exists` / `folders.already_exists` 的 `{{name}}`
+   * 只有调用方知道（旧版 `app.js:11202` 传完整笔记路径、`:11223` 传目录名、
+   * `:7779` 传校验后的名字）。不给就会在界面上渲染出字面量 `{{name}}`。
+   */
+  errorParams?: Record<string, string | number>;
   busy: boolean;
   onSubmit: () => void;
   onChange: (value: string) => void;
@@ -96,6 +103,7 @@ export default function NameModal({
   name,
   value,
   error,
+  errorParams,
   busy,
   onSubmit,
   onChange,
@@ -117,7 +125,8 @@ export default function NameModal({
   };
 
   // 键盘挂 `document`（旧版是 `@keydown.escape.window`），浮层 portal 到 `body`——理由见 `overlay.ts`。
-  useOverlayKeyboard({ onEnter: submit, onEscape: onCancel });
+  // Enter 的范围是 **`input`**：旧版把提交绑在名称输入框上（`@keydown.enter`），不是 window。
+  useOverlayKeyboard({ onEnter: submit, onEscape: onCancel }, { enterFrom: "input" });
 
   return createPortal(
     <div
@@ -157,9 +166,10 @@ export default function NameModal({
         </div>
 
         {error ? (
-          <div role="alert" className="mb-4 rounded-control border border-error px-3 py-2 text-sm text-error">
-            {/* 禁用字符表由 domain 提供（`app.js:128` 的逐字搬运），不在这里再写一份字面量。 */}
-            {t(error, { chars: FORBIDDEN_CHARS_DISPLAY })}
+          <div role="alert" className="mb-4 rounded-control border border-red px-3 py-2 text-sm text-red">
+            {/* 禁用字符表由 domain 提供（`app.js:128` 的逐字搬运），不在这里再写一份字面量；
+                其余占位符（`{{name}}`）由调用方通过 `errorParams` 给。 */}
+            {t(error, { chars: FORBIDDEN_CHARS_DISPLAY, ...errorParams })}
           </div>
         ) : null}
 

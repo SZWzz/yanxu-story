@@ -139,7 +139,7 @@ export default function ProjectCreator({
 
       {/* 错误槽只在校验失败时出现；`role="alert"` 让它在屏幕上被读出来。 */}
       {error ? (
-        <div role="alert" className="mt-4 rounded-control border border-error px-3 py-2 text-sm text-error">
+        <div role="alert" className="mt-4 rounded-control border border-red px-3 py-2 text-sm text-red">
           {error}
         </div>
       ) : null}
