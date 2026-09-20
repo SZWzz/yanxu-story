@@ -23,9 +23,7 @@ export default function ProjectPanel() {
   const switchProject = useSwitchProject();
   const saveProject = useSaveProject();
   const deleteProject = useDeleteProject();
-  const confirmModal = useUiStore((state) => state.confirmModal);
   const askConfirm = useUiStore((state) => state.askConfirm);
-  const closeConfirm = useUiStore((state) => state.closeConfirm);
 
   const projects = data?.projects ?? [];
   const active = projects.find((project) => project.id === activeId) ?? null;
@@ -93,50 +91,26 @@ export default function ProjectPanel() {
           onClick={() => {
             if (!active) return;
             // 旧版 `deleteStoryProject`（app.js:6313-6320）先弹确认框，确认后才发请求。
-            // 确认框由 store 的 `confirmModal` 驱动；Task 6 会用完整的 ConfirmModal 接管。
-            askConfirm({
-              message: t("story.delete_project_confirm", { name: active.name || active.id, id: active.id }),
-              confirmLabel: t("story.delete_project_confirm_button"),
-              cancelLabel: t("common.cancel"),
-              danger: true,
-            });
+            // 确认框由 store 的 `confirmModal` 驱动，**唯一实例由 `FilePanel` 渲染**
+            // （Task 6 接管了这里原来那个「最小确认框」）：动作必须作为第二个参数交给
+            // `askConfirm`，留在本地是错的——框是全局的，它只会执行交给它的那一个动作。
+            askConfirm(
+              {
+                message: t("story.delete_project_confirm", { name: active.name || active.id, id: active.id }),
+                confirmLabel: t("story.delete_project_confirm_button"),
+                cancelLabel: t("common.cancel"),
+                danger: true,
+              },
+              () => {
+                if (activeId) deleteProject.mutate(activeId);
+              },
+            );
           }}
           className="w-full rounded-control border border-error px-3 py-2 text-sm font-medium text-error"
         >
           {deleteProject.isPending ? t("common.loading") : t("story.delete_project")}
         </button>
       </form>
-
-      {/* 最小确认框：只到「确认后发 DELETE」为止，视觉与交互由 Task 6 的 ConfirmModal 取代。 */}
-      {confirmModal && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("common.confirm_title")}
-          className="mt-3 rounded-control border border-line bg-page p-3"
-        >
-          <div className="text-sm text-ink-2">{confirmModal.message}</div>
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                closeConfirm();
-                if (activeId) deleteProject.mutate(activeId);
-              }}
-              className="rounded-control bg-error px-3 py-2 text-sm font-medium text-white"
-            >
-              {confirmModal.confirmLabel}
-            </button>
-            <button
-              type="button"
-              onClick={closeConfirm}
-              className="rounded-control border border-line px-3 py-2 text-sm text-ink-2"
-            >
-              {confirmModal.cancelLabel}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

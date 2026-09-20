@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import FilePanel from "./FilePanel";
+import WorkspaceMain from "./WorkspaceMain";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { useUiStore } from "@app/state/ui-store";
 import { resetFolderTreeCacheForTests } from "./useFolderTree";
@@ -18,19 +19,57 @@ const KEYS = [
   // 哨兵字典里没有这个 key 时 `t()` 只会回退成字面 key，那条断言**恒不可满足**
   // （与实现无关）。补上它，断言才真的在验「可访问名来自 t()，不是硬编码中文」。
   "sidebar.sort_a-z",
+  // Task 6 的 CRUD 表面用到的文案。
+  "folders.confirm_delete", "notes.confirm_delete", "media.confirm_delete", "common.delete",
+  "common.cancel", "common.create", "common.rename", "folders.rename_modal_title",
+  "folders.rename_modal_description", "folders.rename_modal_label", "notes.prompt_name",
+  "notes.prompt_name_in_folder", "folders.prompt_name_in_folder", "sidebar.new_note",
+  "folders.prompt_name_with_path", "notes.prompt_name_with_path",
+  "sidebar.new_folder", "folders.already_exists", "notes.already_exists",
+  "templates.create_from_template", "templates.select_template", "templates.choose_template",
+  "templates.available_placeholders", "templates.no_templates", "templates.create_note",
+  "story.new_chapter", "story.new_project", "story.new_story_items", "story.new_document_items",
+  "sidebar.new_drawing", "sidebar.new_from_template", "folders.input_placeholder",
+  "notes.input_placeholder", "sidebar.prompt_name", "story.project_root",
+  "story.project_entry_heading", "story.open_project", "story.choose_project",
+  "story.delete_project", "story.delete_project_confirm", "story.delete_project_confirm_button",
+  "story.project_name", "story.project_description", "story.save_project", "common.confirm_title",
 ];
 
-// service 层被替换成记录器：本文件要的是面板的 **DOM 契约**与「就绪 / 未就绪」两种形态，
-// 不是 URL 拼装（那部分由 project-service.test.ts 逐字钉住）。
-const service = vi.hoisted(() => ({ listProjects: vi.fn(), listNotes: vi.fn() }));
+// service 层被替换成记录器：本文件要的是面板的 **DOM 契约**、CRUD 的派发与「就绪 / 未就绪」
+// 两种形态，不是 URL 拼装（那部分由 project-service.test.ts 与 mutations.test.tsx 钉住）。
+const service = vi.hoisted(() => ({
+  listProjects: vi.fn(),
+  listNotes: vi.fn(),
+  createFolder: vi.fn(),
+  renameFolder: vi.fn(),
+  deleteFolder: vi.fn(),
+  moveNote: vi.fn(),
+  moveMedia: vi.fn(),
+  moveFolder: vi.fn(),
+  listTemplates: vi.fn(),
+  createNoteFromTemplate: vi.fn(),
+  deleteProject: vi.fn(),
+}));
+const documents = vi.hoisted(() => ({
+  create: vi.fn(),
+  read: vi.fn(),
+  save: vi.fn(),
+  remove: vi.fn(),
+}));
 vi.mock("@app/services/project-service", () => ({ createProjectService: () => service }));
-vi.mock("@app/services/document-service", () => ({ createDocumentService: () => ({}) }));
+vi.mock("@app/services/document-service", () => ({ createDocumentService: () => documents }));
 
 const READY_PROJECTS = { projects: [{ id: "p1", name: "甲项目" }], unclaimed_projects: [] };
 const READY_NOTES = {
   project_id: "p1",
   project_root: { id: "p1", path: "" },
-  notes: [{ path: "草稿.md", name: "草稿", type: "note" }],
+  notes: [
+    { path: "草稿.md", name: "草稿", type: "note" },
+    // 嵌套目录里再放一篇：拖拽「移动」必须真的改路径（移到原目录是旧版的 no-op 短路，
+    // 只用根目录那篇是测不出请求是否发出的）。
+    { path: "第一卷/第一幕.md", name: "第一幕", type: "note", folder: "第一卷" },
+  ],
   folders: ["第一卷"],
 };
 
@@ -58,6 +97,13 @@ describe("FilePanel", () => {
     // 缺省：目录查询永不落定 → 面板停在「未就绪」。用例自己按需改成已就绪。
     service.listProjects.mockReset().mockReturnValue(new Promise(() => {}));
     service.listNotes.mockReset();
+    for (const method of ["createFolder", "renameFolder", "deleteFolder", "moveNote", "moveMedia", "moveFolder", "listTemplates", "createNoteFromTemplate"] as const) {
+      service[method].mockReset().mockResolvedValue({});
+    }
+    for (const method of ["create", "read", "save", "remove"] as const) {
+      documents[method].mockReset().mockResolvedValue({});
+    }
+    service.listTemplates.mockResolvedValue({ templates: [] });
   });
 
   it("未就绪：只渲染面板自己的状态卡，工具条/拖拽区/项目根/闸门一律不存在", () => {
@@ -83,14 +129,22 @@ describe("FilePanel", () => {
     expect(container.querySelector("#story-project-gate-select")).toBeNull();
   });
 
-  it("未就绪卡片的创建入口通向项目创建表单（不是死按钮）", () => {
+  /**
+   * Task 6 收掉的实测缺陷：创建入口**不再自己渲染表单**。
+   *
+   * 面板的未就绪卡片与主内容区的闸门曾经各自渲染一份 `ProjectCreator`，两处都打开时
+   * DOM 里有 2 个 `#story-project-setup-id`。旧版只有一个创建面
+   * （`openStoryProjectCreator()`，`app.js:2784-2797`）。现在两个入口都只调用
+   * `openProjectCreator()`，表单由 `WorkspaceMain` 渲染一份。
+   *
+   * 面板单独渲染时**不该**出现表单——这正是「面板不再是渲染 owner」的可执行判据。
+   */
+  it("未就绪卡片的创建入口只打开 store 里的开关，自己不渲染表单", () => {
     const { container } = renderPanel(<FilePanel />);
     expect(screen.getByRole("button", { name: sentinel("story.create_open_project") })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: sentinel("story.create_open_project") }));
-    expect(container.querySelector("#story-project-setup-id")).toBeTruthy();
-    // 创建表单接管后，状态卡与项目根块都不再渲染（面板里只有一个渲染 owner）
-    expect(container.querySelector("#sidebar-project-root")).toBeNull();
-    expect(container.querySelector("[role='status']")).toBeNull();
+    expect(useUiStore.getState().projectCreatorOpen).toBe(true);
+    expect(container.querySelector("#story-project-setup-id")).toBeNull();
   });
 
   it("已就绪：面板与头部的 class/id 是既有断言依赖的形态", async () => {
@@ -132,5 +186,308 @@ describe("FilePanel", () => {
     await waitFor(() =>
       expect(container.querySelector("#sidebar-drag-zone")!.textContent).toContain(sentinel("sidebar.root_folder")),
     );
+  });
+});
+
+/**
+ * Task 6 的接线：面板是树行的动作出口与四个模态的**唯一**落点。
+ *
+ * 这些用例补的是「请求序列单测看不到的那一半」——`mutations.test.tsx` 断言的是 hook 被调用
+ * 之后发出什么请求，这里断言的是「用户点那个按钮，真的走到了那个 hook、带对了参数」。
+ * 少了这一层，一个把 `onRequestDeleteFolder` 接错的实现（例如把路径与名字传反）在
+ * 两套测试里都不会红。
+ */
+describe("FilePanel 的 CRUD 与拖拽接线", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useUiStore.getState().resetForTests();
+    installSentinelDictionary(KEYS);
+    resetFolderTreeCacheForTests();
+    service.listProjects.mockReset().mockReturnValue(new Promise(() => {}));
+    service.listNotes.mockReset();
+    for (const method of ["createFolder", "renameFolder", "deleteFolder", "moveNote", "moveMedia", "moveFolder"] as const) {
+      service[method].mockReset().mockResolvedValue({});
+    }
+    service.listTemplates.mockReset().mockResolvedValue({ templates: [] });
+    service.createNoteFromTemplate.mockReset().mockResolvedValue({ path: "开篇.md" });
+    documents.create.mockReset().mockResolvedValue({});
+    documents.read.mockReset().mockResolvedValue({ path: "第一卷/新章.md", content: "" });
+    documents.save.mockReset().mockResolvedValue({});
+    documents.remove.mockReset().mockResolvedValue({});
+  });
+
+  /** 等到**树真的渲染出来**（`renderReadyPanel` 只等到工具条，笔记查询可能还没落定）。 */
+  async function renderReadyTree() {
+    const view = await renderReadyPanel();
+    await waitFor(() => expect(view.container.querySelector(".folder-item[data-path='第一卷']")).toBeTruthy());
+    return view;
+  }
+
+  /** 展开「第一卷」，让它的子笔记出现（折叠态下子行根本不渲染）。 */
+  async function expandFirstFolder(container: HTMLElement) {
+    fireEvent.click(container.querySelector(".folder-item[data-path='第一卷']") as HTMLElement);
+    await waitFor(() => expect(container.querySelector(".note-item[data-path='第一卷/第一幕.md']")).toBeTruthy());
+  }
+
+  /** 行内按钮按 `[data-path]` 作用域取——行名与删除按钮名是子串关系，裸的 role+name 会同时命中。 */
+  function rowButton(container: HTMLElement, selector: string, name: string) {
+    const row = container.querySelector(selector) as HTMLElement;
+    expect(row, `行 ${selector} 不存在`).toBeTruthy();
+    return within(row).getByRole("button", { name });
+  }
+
+  it("删除文件夹：先出确认框（文案含目录名），确认后才发请求；成功不重取整树", async () => {
+    const { container } = await renderReadyTree();
+    // 挂载时的一次取数，也是「有没有重取」的基线。
+    expect(service.listNotes).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.delete_folder_for")));
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog.textContent).toContain(sentinel("folders.confirm_delete"));
+    // 未确认之前一个请求都不发（旧版是 `await this.confirmModalAsk(...)` 之后才动）。
+    expect(service.deleteFolder).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.delete") }));
+    await waitFor(() => expect(service.deleteFolder).toHaveBeenCalledWith("p1", "第一卷"));
+    expect(service.listNotes, "成功路径不重取整树（旧版成功路径也不重拉）").toHaveBeenCalledTimes(1);
+  });
+
+  it("确认框点取消不发请求", async () => {
+    const { container } = await renderReadyTree();
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.delete_folder_for")));
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.cancel") }));
+    expect(service.deleteFolder).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("删除笔记走 DELETE /api/notes/{path}（按行作用域取按钮，确认文案是笔记那条 key）", async () => {
+    const { container } = await renderReadyTree();
+    await expandFirstFolder(container);
+
+    fireEvent.click(rowButton(container, ".note-item[data-path='第一卷/第一幕.md']", sentinel("sidebar.delete_file_for")));
+    expect(screen.getByRole("alertdialog").textContent).toContain(sentinel("notes.confirm_delete"));
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.delete") }));
+    await waitFor(() => expect(documents.remove).toHaveBeenCalledWith("p1", "第一卷/第一幕.md"));
+  });
+
+  it("重命名文件夹：模态标题/描述来自重命名那组 key，提交带 oldPath 与新路径", async () => {
+    const { container } = await renderReadyTree();
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.rename_folder_for")));
+
+    expect(screen.getByText(sentinel("folders.rename_modal_title"))).toBeTruthy();
+    expect(screen.getByText(sentinel("folders.rename_modal_description"))).toBeTruthy();
+    const input = screen.getByLabelText(sentinel("folders.rename_modal_label")) as HTMLInputElement;
+    // 初始输入框里是旧名（旧版 `renameFolderInput = currentName`）。
+    expect(input.value).toBe("第一卷");
+
+    fireEvent.change(input, { target: { value: "第二卷" } });
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.rename") }));
+    await waitFor(() => expect(service.renameFolder).toHaveBeenCalledWith("p1", "第一卷", "第二卷"));
+    // 成功后模态关闭（旧版 `if (ok) this.closeRenameFolderModal()`）。
+    await waitFor(() => expect(screen.queryByLabelText(sentinel("folders.rename_modal_label"))).toBeNull());
+  });
+
+  it("在目录里新建文档：下拉 → 命名模态（提示文案是「在 X 中创建」那条）→ POST 到该目录", async () => {
+    const { container } = await renderReadyTree();
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.new_note_in_folder")));
+
+    expect(container.querySelector("[role='menu']")).toBeTruthy();
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_note") }));
+
+    // 有显式上下文 → 走 `notes.prompt_name_in_folder`，不是 `prompt_name_with_path`。
+    expect(container.textContent).toContain(sentinel("notes.prompt_name_in_folder"));
+    const input = container.querySelector("#create-name-modal-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "新章" } });
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
+
+    await waitFor(() => expect(documents.create).toHaveBeenCalledWith("p1", "第一卷/新章.md"));
+  });
+
+  it("在项目根新建文件夹：走 validatePath（允许斜杠建多级），POST 的 path 是整条路径", async () => {
+    const { container } = await renderReadyTree();
+    // 项目根的 `+` 把上下文设成 ''（显式根），因此新建走 `validatePath`。
+    fireEvent.click(within(container.querySelector("#sidebar-project-root") as HTMLElement).getByRole("button", { name: sentinel("sidebar.new_note") }));
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_folder") }));
+    expect(container.textContent).toContain(sentinel("folders.prompt_name_with_path"));
+
+    const input = container.querySelector("#create-name-modal-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "卷二//第二幕/" } });
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
+    await waitFor(() => expect(service.createFolder).toHaveBeenCalledWith("p1", "卷二/第二幕"));
+  });
+
+  it("新建下拉里的「从模板新建」打开模板模态（不再落到命名模态上）", async () => {
+    const { container } = await renderReadyTree();
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_from_template") }));
+
+    expect(container.textContent).toContain(sentinel("templates.create_from_template"));
+    expect(container.querySelector("#template-note-name-input")).toBeTruthy();
+    // 命名模态**不该**同时出现：两个模态叠在一起会让「确认」落到看不见的那一个上。
+    expect(container.querySelector("#create-name-modal-input")).toBeNull();
+  });
+
+  it("下拉里的「新建项目」打开的是那唯一一个项目创建表单的开关", async () => {
+    await renderReadyTree();
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("story.new_project") }));
+    expect(useUiStore.getState().projectCreatorOpen).toBe(true);
+  });
+
+  it("把根层的笔记拖到根拖拽区是旧版的 no-op（路径没变就不发请求）", async () => {
+    const { container } = await renderReadyTree();
+    act(() => {
+      useUiStore.setState({ draggedItem: { path: "草稿.md", kind: "note" } });
+    });
+    fireEvent.drop(container.querySelector("#sidebar-drag-zone") as HTMLElement);
+    expect(service.moveNote).not.toHaveBeenCalled();
+  });
+
+  it("把嵌套目录里的笔记拖到根拖拽区：发 /api/notes/move 且成功后不重取整树", async () => {
+    const { container } = await renderReadyTree();
+    expect(service.listNotes).toHaveBeenCalledTimes(1);
+    act(() => {
+      useUiStore.setState({ draggedItem: { path: "第一卷/第一幕.md", kind: "note" } });
+    });
+    fireEvent.drop(container.querySelector("#sidebar-drag-zone") as HTMLElement);
+
+    await waitFor(() => expect(service.moveNote).toHaveBeenCalledWith("p1", "第一卷/第一幕.md", "第一幕.md"));
+    expect(service.listNotes, "移动成功不重取整树").toHaveBeenCalledTimes(1);
+  });
+
+  it("把笔记拖到目录行上：目标目录是那一行，不是项目根", async () => {
+    const { container } = await renderReadyTree();
+    act(() => {
+      useUiStore.setState({ draggedItem: { path: "草稿.md", kind: "note" } });
+    });
+    fireEvent.drop(container.querySelector(".folder-item[data-path='第一卷']") as HTMLElement);
+    await waitFor(() => expect(service.moveNote).toHaveBeenCalledWith("p1", "草稿.md", "第一卷/草稿.md"));
+  });
+
+  it("媒体条目拖拽走 /api/media/move（端点由 kind 决定，不是全部当笔记）", async () => {
+    const { container } = await renderReadyTree();
+    act(() => {
+      useUiStore.setState({ draggedItem: { path: "第一卷/图.png", kind: "media" } });
+    });
+    fireEvent.drop(container.querySelector("#sidebar-drag-zone") as HTMLElement);
+    await waitFor(() => expect(service.moveMedia).toHaveBeenCalledWith("p1", "第一卷/图.png", "图.png"));
+    expect(service.moveNote).not.toHaveBeenCalled();
+  });
+
+  it("面板级错误在树上方渲染成 role=alert（每个失败都有文本）", async () => {
+    const { container } = await renderReadyTree();
+    act(() => {
+      useUiStore.setState({ panelError: "Both oldPath and newPath required" });
+    });
+    await waitFor(() =>
+      expect(container.querySelector("[role='alert']")?.textContent).toContain("Both oldPath and newPath required"),
+    );
+  });
+});
+
+/**
+ * Task 5 的实测缺陷（评审要求在**组件测试**里收口）：项目创建器的两个实例。
+ *
+ * 面板的未就绪卡片与主内容区的闸门各自渲染一份 `ProjectCreator` 时，两处都打开会在
+ * DOM 里留下 2 个 `#story-project-setup-id`——严格模式定位器会直接抛错。旧版只有一个
+ * 创建面（`openStoryProjectCreator()`，`app.js:2784-2797`）。
+ */
+describe("项目创建面只有一个", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useUiStore.getState().resetForTests();
+    installSentinelDictionary(KEYS);
+    resetFolderTreeCacheForTests();
+    service.listProjects.mockReset().mockReturnValue(new Promise(() => {}));
+    service.listNotes.mockReset();
+  });
+
+  it("面板卡片与主内容区闸门是两个入口、一个表单实例", () => {
+    renderPanel(
+      <>
+        <FilePanel />
+        <WorkspaceMain />
+      </>,
+    );
+
+    // 两个入口都在（同名按钮各一个：侧栏卡片 + 主内容区闸门）。
+    const entries = screen.getAllByRole("button", { name: sentinel("story.create_open_project") });
+    expect(entries, "两个入口都必须存在，否则「两个入口一个表单」这句话是空的").toHaveLength(2);
+
+    fireEvent.click(entries[0]);
+    fireEvent.click(entries[1]);
+
+    expect(useUiStore.getState().projectCreatorOpen).toBe(true);
+    expect(
+      document.querySelectorAll("#story-project-setup-id").length,
+      "两处入口指向的是同一个表单实例：DOM 里只能有一个 id",
+    ).toBe(1);
+  });
+
+  it("未认领项目的「认领」入口切到认领模式（这条分支在本切片可达，必须接上）", async () => {
+    service.listProjects.mockResolvedValue({
+      projects: [],
+      unclaimed_projects: [{ id: "旧作.v1", has_story_data: true }],
+    });
+    renderPanel(<WorkspaceMain />);
+
+    const claim = await screen.findByRole("button", { name: /旧作\.v1/ });
+    fireEvent.click(claim);
+
+    expect(useUiStore.getState().projectCreatorOpen).toBe(true);
+    expect(useUiStore.getState().projectCreatorClaimId).toBe("旧作.v1");
+    expect(document.querySelectorAll("#story-project-setup-id").length).toBe(1);
+  });
+});
+
+/**
+ * 确认框也只有一个实例——这条是实测出来的**回归**，不是假想。
+ *
+ * Task 3 在 `ProjectPanel` 里留过一个「最小确认框」并注明「Task 6 会用完整的 ConfirmModal
+ * 接管」。Task 6 加上全局 ConfirmModal 之后，点「删除项目」会同时出现**两个**确认面
+ * （浏览器实测：`[role='alertdialog']` 1 个 + `[role='dialog']` 1 个），而覆盖层
+ * （`z-1250`）盖住内联的那个、它自己的按钮又**没有**绑定动作——结果是「点确认什么都不发生」，
+ * 删除项目彻底不可达。
+ *
+ * 处置：确认框只由 `FilePanel` 渲染一份，动作作为 `askConfirm` 的第二个参数交给它；
+ * `ProjectPanel` 里那份内联确认框删除。
+ */
+describe("确认框只有一个", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    useUiStore.getState().resetForTests();
+    installSentinelDictionary(KEYS);
+    resetFolderTreeCacheForTests();
+    service.listProjects.mockReset().mockResolvedValue(READY_PROJECTS);
+    service.listNotes.mockReset().mockResolvedValue(READY_NOTES);
+    service.deleteProject.mockReset().mockResolvedValue({});
+    localStorage.setItem("storyProjectId", "p1");
+  });
+
+  it("删除项目：确认面只有一个，且点确认真的发出 DELETE", async () => {
+    renderPanel(
+      <>
+        <FilePanel />
+        <WorkspaceMain />
+      </>,
+    );
+    const deleteProject = await screen.findByRole("button", { name: sentinel("story.delete_project") });
+    fireEvent.click(deleteProject);
+
+    // 确认面**恰好一个**（旧版 `confirmModalAsk` 也只有一个框）。
+    expect(document.querySelectorAll("[role='alertdialog']")).toHaveLength(1);
+    expect(
+      document.querySelectorAll("[role='dialog']"),
+      "内联的第二份确认框必须已经删掉，否则它在覆盖层之下永远点不到",
+    ).toHaveLength(0);
+    expect(screen.getByRole("alertdialog").textContent).toContain(sentinel("story.delete_project_confirm"));
+
+    fireEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", {
+        name: sentinel("story.delete_project_confirm_button"),
+      }),
+    );
+    // 关键：动作必须真的执行（这正是「覆盖层上的按钮没有动作」时静默失败的那一步）。
+    await waitFor(() => expect(service.deleteProject).toHaveBeenCalledWith("p1"));
   });
 });

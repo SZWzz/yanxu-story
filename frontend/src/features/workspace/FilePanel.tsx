@@ -1,13 +1,31 @@
 import { useState } from "react";
 import { Collapse, Expand, Folder, NavArrowRight } from "@app/design/icons";
+import { filenameFromPath, inferredNewItemTargetFolder } from "@app/domain/path-utils";
+import { validateFilename, validatePath, validationErrorMessageKey } from "@app/domain/filename-validator";
 import { SORT_ICONS } from "@app/domain/sort";
 import { t } from "@app/i18n";
 import { useUiStore } from "@app/state/ui-store";
 import { cn } from "@app/utils/cn";
+import ConfirmModal from "./ConfirmModal";
 import FavoritesSection from "./FavoritesSection";
 import FileTree from "./FileTree";
-import ProjectCreator, { type ProjectDraft } from "./ProjectCreator";
-import { useActiveProjectId, useClaimProject, useCreateProject, useProjectReady, useProjects } from "./hooks";
+import NameModal from "./NameModal";
+import NewItemDropdown, { newDropdownPosition, type NewItemAction } from "./NewItemDropdown";
+import TemplateModal from "./TemplateModal";
+import {
+  useActiveProjectId,
+  useProjectReady,
+  useProjects,
+} from "./hooks";
+import {
+  useCreateFolder,
+  useCreateNote,
+  useDeleteFolder,
+  useDeleteMedia,
+  useDeleteNote,
+  useMoveItem,
+  useRenameFolder,
+} from "./mutations";
 import type { TreeHandlers } from "./TreeRow";
 import { useFolderTree } from "./useFolderTree";
 
@@ -26,7 +44,7 @@ const SKELETON_ROWS = [
 ] as const;
 
 /**
- * 文件面板：外壳 + 项目根 + 收藏区 + 工具条 + 拖拽区 + 文件树。
+ * 文件面板：外壳 + 项目根 + 收藏区 + 工具条 + 拖拽区 + 文件树 + 命名/确认/模板/新建下拉。
  *
  * id/class 逐条来自既有冻结断言（**不要改名**）：
  * - `#sidebar-file-panel` / `.sidebar-file-panel`、`#sidebar-files-header`、
@@ -41,13 +59,16 @@ const SKELETON_ROWS = [
  *
  * 面板**自己取活动项目**（无 props）：与首页网格共用 `['notes', projectId]`
  * （`useFolderTree` 内部复用 `useNotesQuery`），因此这里不会为取数多打一条请求。
+ *
+ * **面板不渲染项目创建表单**（Task 6 收掉的实测缺陷）：未就绪卡片的入口只调用
+ * `openProjectCreator()`，表单由 `WorkspaceMain` 渲染**一份**——旧版也只有一个创建面
+ * （`openStoryProjectCreator()`，`app.js:2784-2797`）。两处各渲染一份时 DOM 里会出现
+ * 两个 `#story-project-setup-id`。
  */
 export default function FilePanel() {
   const ready = useProjectReady();
   const { activeId } = useActiveProjectId();
   const { data } = useProjects();
-  const createProject = useCreateProject();
-  const claimProject = useClaimProject();
 
   const sortMode = useUiStore((state) => state.sortMode);
   const hideUnderscoreFolders = useUiStore((state) => state.hideUnderscoreFolders);
@@ -62,15 +83,36 @@ export default function FilePanel() {
   const draggedItem = useUiStore((state) => state.draggedItem);
   const dragOverFolder = useUiStore((state) => state.dragOverFolder);
   const setDragOverFolder = useUiStore((state) => state.setDragOverFolder);
+  const panelError = useUiStore((state) => state.panelError);
+  const openProjectCreator = useUiStore((state) => state.openProjectCreator);
+  const selectedHomepageFolder = useUiStore((state) => state.selectedHomepageFolder);
+
+  const nameModal = useUiStore((state) => state.nameModal);
+  const openNameModal = useUiStore((state) => state.openNameModal);
+  const updateNameModalValue = useUiStore((state) => state.updateNameModalValue);
+  const closeNameModal = useUiStore((state) => state.closeNameModal);
+  const confirmModal = useUiStore((state) => state.confirmModal);
+  const askConfirm = useUiStore((state) => state.askConfirm);
+  const runConfirm = useUiStore((state) => state.runConfirm);
+  const closeConfirm = useUiStore((state) => state.closeConfirm);
+  const templateModalOpen = useUiStore((state) => state.templateModalOpen);
+  const setTemplateModalOpen = useUiStore((state) => state.setTemplateModalOpen);
+
+  const createNote = useCreateNote(activeId);
+  const createFolder = useCreateFolder(activeId);
+  const renameFolder = useRenameFolder(activeId);
+  const deleteNote = useDeleteNote(activeId);
+  const deleteFolder = useDeleteFolder(activeId);
+  const deleteMedia = useDeleteMedia(activeId);
+  const moveItem = useMoveItem(activeId);
 
   // `projectRootExpanded` 是**面板本地**状态，默认 true（旧版 `app.js:438` 的字段初始化）。
   // 它不属于 ui-store：Task 1 的 store 契约里没有这个字段，而「面板内的一处折叠」不需要
   // 跨组件可见。它**只**决定项目块内容的显示；拖拽态与展开态都在 store 里（硬纪律 2）。
   const [projectRootExpanded, setProjectRootExpanded] = useState(true);
-  // 新建下拉的目标目录（旧版 `dropdownTargetFolder` 的三态：null=无显式上下文、''=项目根）。
-  // 下拉本体与命名模态是 Task 6 的 `NewItemDropdown` / `NameModal`，本任务只把上下文记下来。
+  // 新建下拉的目标目录（旧版 `dropdownTargetFolder` 的三态：null = 无显式上下文、'' = 项目根）。
   const [dropdownTargetFolder, setDropdownTargetFolder] = useState<string | null>(null);
-  const [creator, setCreator] = useState<{ mode: "create" | "claim"; projectId?: string } | null>(null);
+  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0 });
 
   const { notes, folders, tree, projectRoot, isLoading, isError } = useFolderTree(activeId, {
     sortMode,
@@ -83,45 +125,197 @@ export default function FilePanel() {
   // 末尾的 `|| ""` 保证未选项目时渲染的是空串而不是 `undefined` 文案。
   const projectLabel = activeProject?.name || projectRoot?.id || activeId || "";
 
+  /**
+   * 新建落点（旧版 `inferredNewItemTargetFolder`）：`dropdownTargetFolder` 的 `null` 与 `''`
+   * 是**两种不同**的上下文，因此这里必须原样传三态，不能折成 falsy 判定。
+   * `currentNote` 在本切片恒为空串（打开文档归 Task 7 的文档会话），Task 7 接上后
+   * 这个调用点会拿到真实值，不需要改结构。
+   */
+  const inferredTarget = () =>
+    inferredNewItemTargetFolder({
+      dropdownTargetFolder,
+      currentNote: "",
+      selectedHomepageFolder,
+    });
+
+  /** 打开下拉并把锚点位置算好（旧版 `_openNewDropdownChooser`，app.js:11007-11026）。 */
+  const openDropdown = (anchor: HTMLElement | null, targetFolder: string | null) => {
+    setDropdownTargetFolder(targetFolder);
+    if (anchor) {
+      setDropdownPosition(
+        newDropdownPosition(anchor.getBoundingClientRect(), {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+        }),
+      );
+    }
+    setNewDropdownOpen(true, newDropdownAction);
+  };
+
+  /** 危险动作的确认出参（旧版 `confirmModalAsk` 的两个失败分支都是 danger: true）。 */
+  const confirmDelete = (message: string, action: () => void) =>
+    askConfirm(
+      {
+        message,
+        confirmLabel: t("common.delete"),
+        cancelLabel: t("common.cancel"),
+        danger: true,
+      },
+      action,
+    );
+
+  /**
+   * 命名模态的上下文与被校验的名字。
+   *
+   * 校验口径逐条来自旧版 `submitCreateNameModal`（app.js:11176-11228）：
+   * 有显式目标目录时校验**单段文件名**，在项目根新建时校验**整条路径**
+   * （`validatePath` 允许斜杠，于是「文件夹/名称」这种一次建多级仍可用）。
+   */
+  const nameModalTarget = nameModal ? nameModal.targetFolder : "";
+  const nameModalValidation = !nameModal
+    ? null
+    : nameModal.kind === "rename-folder"
+      ? validateFilename(nameModal.value)
+      : nameModalTarget
+        ? validateFilename(nameModal.value)
+        : validatePath(nameModal.value);
+
+  /** 重名检查（旧版 `submitCreateNameModal`：`this.notes.find(...)` / `this.allFolders.includes(...)`，
+      命中即拒绝、**不发请求**）。重命名**不做**这条检查——旧版 `submitRenameFolderModal` 里没有，
+      加上它会凭空多一条旧版没有的拒绝路径。 */
+  const nameModalErrorKey = (() => {
+    if (!nameModal || !nameModalValidation) return "";
+    if (!nameModalValidation.valid) {
+      return validationErrorMessageKey(nameModalValidation, nameModal.kind === "folder" ? "folder" : "note");
+    }
+    if (nameModal.kind === "rename-folder" || !nameModal.value.trim()) return "";
+    const sanitized = nameModalValidation.sanitized;
+    if (nameModal.kind === "folder") {
+      const folderPath = nameModalTarget ? `${nameModalTarget}/${sanitized}` : sanitized;
+      return folders.includes(folderPath) ? "folders.already_exists" : "";
+    }
+    const fileName = sanitized.toLowerCase().endsWith(".md") ? sanitized : `${sanitized}.md`;
+    const notePath = nameModalTarget ? `${nameModalTarget}/${fileName}` : fileName;
+    return notes.some((note) => note.path === notePath) ? "notes.already_exists" : "";
+  })();
+
+  const submitNameModal = () => {
+    if (!nameModal) return;
+    const kind = nameModal.kind;
+    const raw = nameModal.value.trim();
+    // 空名：旧版直接关掉模态（`app.js:11177-11181`），不弹错误。
+    if (!raw) {
+      closeNameModal();
+      return;
+    }
+    if (nameModalErrorKey) return;
+    const sanitized = nameModalValidation && nameModalValidation.valid ? nameModalValidation.sanitized : raw;
+    const done = { onSuccess: () => closeNameModal() };
+
+    if (kind === "rename-folder") {
+      // `targetFolder` 在 rename-folder 这个 kind 下承载的是**旧目录路径**（`oldPath`）。
+      // 旧版 `submitRenameFolderModal`（app.js:11376-11398）：换掉路径的最后一段。
+      const oldPath = nameModalTarget;
+      const parts = oldPath.split("/");
+      parts[parts.length - 1] = sanitized;
+      const newPath = parts.join("/");
+      // 名字没变 → 旧版直接关掉模态，不发请求。
+      if (!oldPath || newPath === oldPath) {
+        closeNameModal();
+        return;
+      }
+      renameFolder.mutate({ oldPath, newPath }, done);
+      return;
+    }
+
+    if (kind === "chapter") {
+      // 章节创建走故事域（`POST /api/story/chapters`）并绑定 revision，属**计划 3**。
+      // 本切片没有任何入口会打开 `kind="chapter"` 的命名模态（新建下拉的「新建章节」
+      // 由计划 3 接上）。这里显式返回而不是落到笔记分支上：落到笔记分支会创建一个
+      // **没有章节绑定**的普通文档——一个静默产生错误数据的路径。
+      return;
+    }
+
+    if (kind === "folder") {
+      const folderPath = nameModalTarget ? `${nameModalTarget}/${sanitized}` : sanitized;
+      createFolder.mutate({ path: folderPath, parentFolder: nameModalTarget }, done);
+      return;
+    }
+
+    const fileName = sanitized.toLowerCase().endsWith(".md") ? sanitized : `${sanitized}.md`;
+    const notePath = nameModalTarget ? `${nameModalTarget}/${fileName}` : fileName;
+    createNote.mutate(notePath, done);
+  };
+
+  /**
+   * 新建下拉的动作派发。下拉**只上报点了哪一项**，落点与后续动作都在这里决定
+   * （旧版 `toggleNewDropdown` 的 `switch`，`app.js:10996-11004`）。
+   */
+  const handleNewItemAction = (action: NewItemAction) => {
+    setNewDropdownOpen(false);
+    switch (action) {
+      case "project":
+        openProjectCreator();
+        return;
+      case "note":
+        openNameModal("note", inferredTarget(), "");
+        return;
+      case "folder":
+        openNameModal("folder", inferredTarget(), "");
+        return;
+      case "template":
+        setTemplateModalOpen(true);
+        return;
+      case "chapter":
+      case "drawing":
+        // 「新建章节」的落点是 `createChapterNote`（故事域，计划 3）、
+        // 「新建画布」的落点是 `createNewDrawing`（画布运行时，计划 6）。
+        // 本切片按 Task 5 对 `onOpenNote` 的同一条处置：**按钮与转发接线已就位、动作留空**，
+        // 不在这里造一半的实现（两条都已在计划里具名，见设计 §6 的任务切分）。
+        return;
+    }
+  };
+
+  /** 拖拽落点：`''` 是项目根（拖拽区），其余是目录行。移动请求归 `useMoveItem`。 */
+  const handleDropItem = (targetFolder: string) => {
+    const dragged = useUiStore.getState().draggedItem;
+    setDragOverFolder(null);
+    if (!dragged) return;
+    moveItem.mutate({ path: dragged.path, kind: dragged.kind, targetFolder });
+  };
+
   const handlers: TreeHandlers = {
     // 打开文档本体归 Task 7 的文档会话；本任务先做旧版 `loadNote` 的树侧动作
     // （`app.js:10603` 在打开后展开该文档所在的各级目录），否则从树里打开深层文档时
     // 用户看不到自己点的是哪一条。
     onOpenNote: (path) => expandFolderForNote(path),
     onToggleFolder: (path) => toggleFolderExpanded(path),
-    onRequestNewNote: (folderPath) => {
-      setDropdownTargetFolder(folderPath);
-      setNewDropdownOpen(true, newDropdownAction);
+    onRequestNewNote: (folderPath, anchor) => openDropdown(anchor ?? null, folderPath),
+    // 路径与展示名都要：`oldPath` 提交时才用得上（见 `submitNameModal`），而描述文案要的是
+    // 目录名本身——把路径当名字显示在嵌套目录上是错的。
+    onRequestRenameFolder: (folderPath, folderName) =>
+      openNameModal("rename-folder", folderPath, folderName),
+    onRequestDeleteFolder: (folderPath, folderName) =>
+      confirmDelete(t("folders.confirm_delete", { name: folderName }), () =>
+        deleteFolder.mutate(folderPath),
+      ),
+    // 旧版 `handleDeleteItemClick`（app.js:8475-8482）：`data-type !== 'note'` 的一律走 deleteMedia，
+    // 确认文案也随之换 key（`notes.confirm_delete` vs `media.confirm_delete`），
+    // 且媒体那条传的是**文件名**而不是笔记名。
+    onRequestDeleteNote: (note) => {
+      const isNote = note.type === "note";
+      const displayName = isNote ? note.name : (note.path.split("/").pop() ?? note.path);
+      confirmDelete(
+        isNote
+          ? t("notes.confirm_delete", { name: displayName })
+          : t("media.confirm_delete", { name: displayName }),
+        () => (isNote ? deleteNote.mutate(note.path) : deleteMedia.mutate(note.path)),
+      );
     },
-    // 重命名 / 删除的模态与请求是 Task 6 的 `NameModal` / `ConfirmModal`，本任务**不预先造**
-    // 一半的实现：三个出口在这里显式空置（`TreeRow` 已经把 `path` 与 `name` 一并递上来，
-    // Task 6 接上时不需要改树）。空置的是**动作**，不是按钮——按钮、可访问名与回调接线
-    // 都已经由 FileTree.test.tsx 的用例钉住。
-    onRequestRenameFolder: () => undefined,
-    onRequestDeleteFolder: () => undefined,
-    onRequestDeleteNote: () => undefined,
+    onDropItem: handleDropItem,
   };
 
   const hasAnyEntry = notes.length > 0 || folders.length > 0;
-
-  // 面板内的项目创建/认领表单。与 WorkspaceMain 用的是同一对 mutation 与同一个
-  // `ProjectCreator`：闸门的创建入口必须是**同一个**（BC-0011「唯一入口」），
-  // 因此这里不做第二套请求路径，只换承载它的位置。
-  const creatorForm = creator ? (
-    <ProjectCreator
-      mode={creator.mode}
-      projectId={creator.projectId}
-      onSubmit={(draft: ProjectDraft) => {
-        const done = { onSuccess: () => setCreator(null) };
-        if (creator.mode === "claim" && creator.projectId) {
-          claimProject.mutate({ ...draft, project_id: creator.projectId }, done);
-          return;
-        }
-        createProject.mutate(draft, done);
-      }}
-      onCancel={() => setCreator(null)}
-    />
-  ) : null;
 
   return (
     <div id="sidebar-file-panel" className="sidebar-file-panel flex h-full flex-col">
@@ -133,10 +327,9 @@ export default function FilePanel() {
           aria-haspopup="menu"
           aria-expanded={newDropdownOpen}
           aria-label={t("sidebar.new_button")}
-          onClick={() => {
+          onClick={(event) => {
             // 旧版头部的 `@click`：先清掉显式上下文（`dropdownTargetFolder = null`）再开下拉。
-            setDropdownTargetFolder(null);
-            setNewDropdownOpen(true, newDropdownAction);
+            openDropdown(event.currentTarget, null);
           }}
           className="sidebar-new-button flex items-center gap-1 rounded-control bg-accent px-2 py-1 text-xs font-medium text-white"
         >
@@ -145,15 +338,15 @@ export default function FilePanel() {
       </div>
 
       <div id="sidebar-project-tree" className="sidebar-project-tree flex-1 overflow-y-auto p-2">
-        {creator && creatorForm}
-
         {/* 未就绪：**只**渲染面板自己的状态卡（旧版 `index.html:7235-7241`，`role="status"`，
             卡片**不带任何 id**）。工具条、拖拽区、项目根块一律不渲染——旧版把整块挂在
             `x-show="storyProjectReady()"` + `x-show="projectRoot"` 之下（BI-0778 / BI-0779）。
             曾经在这里复用 `ProjectGate`：它把自己的 `#story-project-gate`（以及
             `#story-project-gate-select`）也带到侧栏，与主内容区的同一组件**重复 id**，
-            而且等于给一个不存在的项目提供展开/折叠/排序/拖拽。 */}
-        {!creator && !ready && (
+            而且等于给一个不存在的项目提供展开/折叠/排序/拖拽。
+            入口本身**只**调用 `openProjectCreator()`：表单由 `WorkspaceMain` 渲染一份，
+            与主内容区的入口指向同一个实例（旧版语义，`app.js:2784-2797`）。 */}
+        {!ready && (
           <div
             role="status"
             className="mt-1 rounded-card border border-dashed border-line bg-inset p-3"
@@ -162,7 +355,7 @@ export default function FilePanel() {
             <p className="mt-1 text-xs leading-5 text-ink-3">{t("story.project_entry_description")}</p>
             <button
               type="button"
-              onClick={() => setCreator({ mode: "create" })}
+              onClick={() => openProjectCreator()}
               className="mt-3 w-full rounded-control bg-accent px-2 py-1.5 text-xs font-medium text-white"
             >
               {t("story.create_open_project")}
@@ -170,7 +363,7 @@ export default function FilePanel() {
           </div>
         )}
 
-        {!creator && ready && (
+        {ready && (
         <div id="sidebar-project-root" className="sidebar-project-root mb-2 rounded-lg">
           <div className="sidebar-project-root-header flex items-center gap-1 px-2 py-1.5">
             <button
@@ -199,10 +392,7 @@ export default function FilePanel() {
               type="button"
               aria-label={t("sidebar.new_note")}
               title={t("sidebar.new_note")}
-              onClick={() => {
-                setDropdownTargetFolder("");
-                setNewDropdownOpen(true, newDropdownAction);
-              }}
+              onClick={(event) => openDropdown(event.currentTarget, "")}
               className="rounded-chip px-1.5 py-0.5 text-xs text-ink-2"
             >
               +
@@ -213,6 +403,15 @@ export default function FilePanel() {
               与 AppShell 折叠态同一条纪律（卸载会带来状态丢失与跨断点的空容器）。 */}
           <div className={cn("border-t border-line px-1.5 pb-1.5", !projectRootExpanded && "hidden")}>
             <FavoritesSection notes={notes} onOpenNote={handlers.onOpenNote} />
+
+            {/* 面板级错误文本：任何失败都必须有可见说明（设计 §8.5 的「无文本说明的 error 状态」）。
+                文案由 mutation 的 `onError` 写进 store（`errors.ts` 的 `serverMessage`，
+                优先服务端 detail）；完整的 toast 体系（`data-react-toast-region`）属计划 4。 */}
+            {panelError ? (
+              <div role="alert" className="mb-1 rounded-chip border border-error px-2 py-1 text-xs text-error">
+                {panelError}
+              </div>
+            ) : null}
 
             <div id="sidebar-tree-toolbar" className="sidebar-tree-toolbar px-2 py-1 text-xs">
               <div className="sidebar-tree-toolbar-main mb-1 flex items-center justify-between">
@@ -274,9 +473,8 @@ export default function FilePanel() {
                   if (draggedItem) setDragOverFolder(null);
                 }}
                 onDrop={(event) => {
-                  // 移动请求归 Task 6（`move.failed_note` / `folders.cannot_move_into_self`）。
                   event.preventDefault();
-                  if (draggedItem) setDragOverFolder(null);
+                  handleDropItem("");
                 }}
               >
                 <span>{draggedItem ? t("sidebar.root_folder") : t("sidebar.drag_hint")}</span>
@@ -318,14 +516,60 @@ export default function FilePanel() {
         </div>
         )}
 
-        {/* 面板级错误文本：任何失败都必须有可见说明（设计 §8.5 的「无文本说明的 error 状态」）。
-            文案沿用既有词表里的工作区加载失败 key——Task 6 的 errors.ts 会用服务端消息替换它。 */}
-        {!creator && isError && (
+        {/* 目录加载本身失败（`useNotesQuery` 的 error）：与面板级错误分开一格——它没有
+            服务端 detail 可读，只有「加载失败」这一条信息。 */}
+        {ready && isError && (
           <div role="alert" className="px-2 py-2 text-xs text-red">
             {t("settings.workspace_load_error")}
           </div>
         )}
       </div>
+
+      {newDropdownOpen && (
+        <NewItemDropdown
+          position={dropdownPosition}
+          onAction={handleNewItemAction}
+          onClose={() => setNewDropdownOpen(false)}
+        />
+      )}
+
+      {templateModalOpen && (
+        <TemplateModal
+          projectId={activeId}
+          targetFolder={inferredTarget()}
+          onClose={() => setTemplateModalOpen(false)}
+        />
+      )}
+
+      {nameModal && (
+        <NameModal
+          kind={nameModal.kind}
+          targetFolder={nameModal.targetFolder}
+          // 展示名 = 路径的最后一段。**必须**从路径推、不能用 `value`：`value` 是输入框里的
+          // 实时内容，拿它当描述会让「为文件夹 X 输入新名称」里的 X 跟着用户打字一起变。
+          name={nameModal.kind === "rename-folder" ? filenameFromPath(nameModal.targetFolder) : undefined}
+          value={nameModal.value}
+          error={nameModalErrorKey}
+          busy={createNote.isPending || createFolder.isPending || renameFolder.isPending}
+          onSubmit={submitNameModal}
+          onChange={(value) => updateNameModalValue(value)}
+          onCancel={closeNameModal}
+        />
+      )}
+
+      {/* 全应用**唯一的**确认框实例。渲染 owner 放在这里是结构性的：本组件在 AppShell 里
+          **始终挂载**（折叠态只是宽度置 0 + `md:invisible`，DOM 不卸载），因此面板的删除动作
+          与主内容区 `ProjectPanel` 的删除项目都能用到同一个实例。 */}
+      {confirmModal && (
+        <ConfirmModal
+          message={confirmModal.message}
+          confirmLabel={confirmModal.confirmLabel}
+          cancelLabel={confirmModal.cancelLabel}
+          danger={confirmModal.danger}
+          onConfirm={runConfirm}
+          onCancel={closeConfirm}
+        />
+      )}
     </div>
   );
 }
