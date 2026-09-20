@@ -29,9 +29,9 @@
 | 工作区 header | 5379–5417 | 14 | `#story-workspace-header`，含 `#story-workspace-tools`(5405) 入口 |
 | ~~项目设置块~~ | 5418–5444 | —（18 条归 `plan-2-workspace`） | `#legacy-story-project-setup`，计划 2 已交付 |
 | overview 导航 + hero + 两个入口 | 5446–5497 | 43 | `#story-overview-nav`(5449)、`#story-continue-writing`(5457)、`#story-map-agent-entry`(5486)、`#story-map-settings-entry`(5493) |
-| 章节 | 5498–5644 | 99 | `#story-chapters`，含 `#legacy-story-chapter-title`(5498 段内) |
-| 实体列表 | 5645–5679 | 21 | **`#story-settings-section`**（见 §2.8 的命名陷阱） |
-| 关系 | 5680–5708 | 12 | `#story-relationships-section` |
+| 章节段 **+ 实体编辑表单** | 5498–5644 | 99 | `#story-chapters`；**但 5606–5644 那段是实体的编辑表单**（`@submit.prevent="saveStoryEntity()"` 在 `index.html:5614`，字段是 `storyEntityEditorDraft.*`）——物理上嵌在章节块里。所有权见 §6.2 |
+| 实体列表 | 5645–5679 | 21 | **`#story-settings-section`**（见 §2.8 的命名陷阱），含 `insertStoryLink(entity)`(`:5671`) |
+| 关系段（**只有删除**） | 5680–5708 | 12 | `#story-relationships-section`：`deleteStoryRelationship` 与 `focusStoryRelationshipCreator`。**创建/编辑表单不在这里**——`createStoryRelationship()` 的 `<form>` 在 `index.html:6704`，属 3B 的上下文抽屉 |
 | 正典边界 | 5709–5722 | 7 | `#story-canon-boundary` |
 | 确定性检查 | 5723–5740 | 8 | `#story-deterministic-checks` |
 | 故事控制 | 5741–5752 | 6 | `#story-story-control` |
@@ -64,8 +64,23 @@
 3. `#story-map-settings-entry`(5493) → `openSidebarPanel('settings')`，设置面板归计划 4
    （侧栏骨架本身计划 2 已交付，所以这条是「面板存在但内容为空」而不是「入口无效」）。
 
-处置口径与计划 2 §1.4 一致：**渲染入口 + 点击后有明确反馈**（沿用 `ui-store.panelError` + `role="alert"`），
-不渲染死按钮，也不静默吞掉点击。
+**处置口径（2026-09-20 更正，先前写反了）**：这三处一律**不渲染**，逐条登记为未覆盖条目 + 归属，
+沿用计划 2 已裁定的纪律——「只渲染本切片已迁移的入口，**不渲染禁用态占位**，
+**死按钮比缺席更糟**」（计划 2 切片设计 §1.4 与 §7 第 7 条，收口记录 §7 第 7 行）。
+本文早先版本写的是「渲染入口 + 点击后有明确反馈」，与那条裁定**方向相反**，
+由 Task 2–4 分片指出、控制器复核后作废。
+
+配套的三条推论（都是实测）：
+
+1. **入口与内容同时交付**。header 的 `openStoryDelivery()`(`index.html:5401`) 指向的交付内容视图
+   在 §1.1 的 5780–5845 段，而那段归 **Task 9** → 这颗按钮**由 Task 9 一并交付**，
+   不在 Task 3 渲染（Task 3 只交付它那一层壳与非按钮部分）。
+2. **实参照抄**：header 里的工具入口写的是 `openStoryTools('jobs')`(`:5405`)，不是抽象的
+   `'jobs'|'rag'|…`；后者是 §1.4 早先的记号，不能当参数抄进代码。
+3. **不渲染 ≠ 已覆盖**。这三处所在的 `BI-` 行**仍然算在 260 条之内**（它们物理上在本切片区间里），
+   台账必须逐条写「归属本切片 + 刻意不渲染 + 目标表面归计划 4/5」，
+   **不得**因为"没渲染"就把它们从 260 里挪走，也不得在计划 7 机械遍历时被读成"已被验收切片覆盖"
+   ——这正是计划 2 Fix pass 1 为 wordmark 那 6 行纠正过的错误类别。
 
 **反方向的一条更关键（决定本切片的 260 条是否可达）**：打开 `#story-workspace` 的
 `openStoryWorkspace()` 一共 **9 个触发点**，**没有一个落在本切片区间内**：
@@ -163,9 +178,12 @@ gap 清单逐字就是这么写的（`oracle-workspace.spec.mjs:205–207` 的 `
 
 ### 2.4 错误语义（后端实测）
 
-- 故事域「未找到 / 不支持 / 冲突 / 需要 confirm」→ **恒 400**；404 只在 handler 手写处（chapter/entity/
-  relationship/fact/thread/commit 的 GET）。→ 同一资源 GET=404、PATCH=400 是**既有事实**，新 UI 的
-  错误呈现必须按资源+方法分别测，不能只测一条。
+- 故事域「未找到 / 不支持 / 冲突 / 需要 confirm」→ **恒 400**；404 只在 handler 手写处，
+  而且**挂在哪一手上必须逐条实测，不能类推**（本文早先把 relationship 写成「GET=404」，
+  实测 `main.py:2487–2571` 根本没有 GET-by-id 路由，它的 404 挂在 **DELETE**(`:2570`) 上）。
+  实测清单：chapter GET `:2224` 404 / entity GET `:2409` 404 而 **PATCH 400** /
+  relationship **DELETE** `:2570` 404 / fact GET `:2637` 404 / thread GET `:2700` 404 / commit GET `:2776` 404。
+  → 同一资源不同方法码不一样，是本契约的事实；新 UI 的错误呈现必须按资源+方法分别测，不能只测一条。
 - 未知 `project_id` → `main.py:932` 抛 `StoryStateError("project not found: X")` → `story_http_error` → **400**
   （`backend/main.py:1088–1090`）。这与计划 2 记录的 `/api/notes` 未知项目「500 + 泛化文案」**不是同一条路**。
   更麻烦的是**同一个条件在不同路由上码不一样**：semantic 那一族有**四处**把 `project not found` 特判掉
@@ -397,7 +415,21 @@ next project 的 `testMatch` 是 `["**/next-*.spec.mjs", "**/oracle-*.spec.mjs",
 
 1. 打开一个已有故事项目 → 10 条并发取数的**序列**两侧一致；
 2. 新建章节 → `POST chapters` 后旧版重取的那一组，新版失效集合相同；
-3. 改章节状态/标题（**带 `expected_revision_id`**）→ 两侧 body 的 CAS 字段都在；
+3. ~~改章节状态/标题（带 `expected_revision_id`）→ 两侧 body 的 CAS 字段都在~~ —— **本条按事实做不到，已作废**，
+   原因见下面「oracle 看得见什么」。**能做的替代用例**：删除实体（`confirm:true` 在 URL 之外的 body 里，
+   两侧同样看不到 body，但**请求条数与顺序**可比）与实体保存的
+   「一次编辑 → 一条 PATCH + 一组重取」序列。
+
+**oracle 看得见什么（实测，决定了 CAS 的可验证边界）**：
+`browser-tests/helpers/request-trace.mjs:48` 只 `trace.push({method, path})`——
+**不记 body**。所以「两侧都带了 `expected_revision_id`」这类断言**在 oracle 层不可表达**；
+而要让它能表达，就得改 trace 的条目形状，那会波及现存 13 条 oracle 用例与
+`request-trace.test.mjs` 的 16 条自测（那是计划 2 钉住的对照工具）。
+→ 裁定：**不改 trace 形状**。CAS 的正确性由**服务层单测 + mutation 单测**钉
+（Task 1 的 `story-service.test.ts` 已经在断言完整 URL 与方法），
+oracle 只保证「请求序列一致」。这条与 §5.3 的**具名缺口**并列登记：
+**CAS 字段与 `confirm:true` 在 oracle 层零覆盖**，关闭判据 = 计划 7 之后若引入 body 比对的
+独立机制（不能借缩短清单之便）。
 4. 实体改名（带 `expected_updated_at`）；
 5. 删除实体 → `confirm:true`；
 6. 新建关系 / 删除关系；
@@ -550,3 +582,32 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 ## 执行期更正
 
 （实施与评审期间发现的、与本文不一致的事实按时间追加到这里，写明 file:line 与更正是谁做的。）
+
+### 2026-09-20 · Task 1 lane + 三条分片 lane 的发现（控制器逐条复核后采纳）
+
+| # | 更正 | 发现者 / 控制器复核方式 |
+| --- | --- | --- |
+| 1 | §4.1 区间末行 `1552` → **`1551`**；并漏了 **`scrollStoryWorkspaceTo`(`app.js:1487–1497`)**，里面有第二份归并规则 → 已补 §4.1/§2.7，BC-0125 改双向 | Tasks 2–4 分片；`sed` |
+| 2 | §4.1 漏了依赖闭包：`storyRelationStatusLabel:2318`、`storyVisibilityLabel:2323`、`storyConfidenceLabel:2333`、`storyEntityHasEvidence:6386`、`storyEntityDisplayKey:6404`、**`storyDiagnosticSeverityLabel:2361–2365`**（Task 8 的 `index.html:5735` 要它；它自带 `value === key ? severity : value` 的回退口径，正是 G9 的样板） | Tasks 2–4 / 8–9 分片；`grep` |
+| 3 | §4.3 记下一处旧版**死逻辑**（`:6400`/`:6401` 双 `return false`）→ 新立 `BC-0127` | Tasks 2–4 分片；读函数体 |
+| 4 | §1.4 处置口径**写反了**（我写「渲染+反馈」，计划 2 §1.4/§7-7 裁定是「不渲染禁用态占位，死按钮比缺席更糟」）→ 作废并改写，附三条推论 | Tasks 2–4 分片；比对原文 |
+| 5 | §1.1 三段标注错位：**实体编辑表单**在 `index.html:5614`（物理落在章节段内）；**关系创建表单**在 `:6704`（属 3B），3A 关系段只有 DELETE + 聚焦创建器；`insertStoryLink`(`:5671`) 指向编辑器 → 计划 6 | Tasks 6–7 分片；`sed` + `@click` 分布 |
+| 6 | §2.4 把 relationship 的 404 记成 GET → 实测无 GET-by-id，404 在 DELETE(`main.py:2570`)；已列全逐路由位置 | Tasks 6–7 分片；`grep` |
+| 7 | §5.2 的「两侧 body 的 CAS 字段都在」**不可表达**：`request-trace.mjs:48` 只记 `{method, path}`。裁定：**不改 trace 形状**（会波及 13 条 oracle 用例 + 16 条自测），CAS 由服务层/mutation 单测钉，oracle 侧登记**具名缺口** | Tasks 8–9 分片；读收集器 |
+| 8 | §2.3 章节 CAS：旧版**从不 PATCH 标题/状态**，唯一 PATCH 是 `syncCurrentStoryChapter`(`:5853–5861`，body 仅 `content`+`expected_revision_id`，且要求 `currentNote`) → 章节冲突用例前置是编辑器（计划 6），冲突用例改走**实体** | Task 1 lane F8；读函数体 |
+| 9 | 主计划文件两个路径是错的：`src/services/query-client.ts` 不存在（真实 `src/app/query-client.ts`），key 工厂在 `src/state/query-keys.ts`（Task 1 实际提交含它，原 `git add` 清单漏 → 照抄会不自洽） | Task 1 lane F1/F5；`ls` |
+| 10 | `storyProjectId` 不是 ui-store 字段，而是 `src/features/workspace/hooks.ts:19` 的 `STORED_PROJECT_KEY` 常量 → §2.6 措辞收紧（键名逐字保留不变） | Task 1 lane F3；`grep` |
+| 11 | G4 的判别观测**不能只数 fetch 次数**（还有第二道就绪守卫）→ 必须数**服务层方法调用次数**（实测红：`expected 10 to be +0`） | Task 1 lane F7 |
+| 12 | §4.2「消除」与 Task 1 Step 1 第 6 条（搬手写 in-flight map）**自相矛盾** → 以 §4.2 为准，不搬 map，去重在 query 层证（两个订阅者 = 1 条请求） | Task 1 lane F4 |
+| 13 | **`story-service.ts` 横跨 Task 5/6/7/8/9** → 「lane 按文件互斥」对实施阶段不成立：Tasks 5–8 **串行派发**，并行只留给互不重叠的表面 | Task 1 lane F10 |
+| 14 | 基线提交号在 constraints.md(`cbeb2c8`) 与本文件抬头(`8f7d41f`) 不一致 → 派发时一律现取 `git rev-parse --short HEAD`，两份文件的抬头由控制器在合并时刷新 | Tasks 8–9 分片 |
+
+**给 Task 2–9 实现者的共同要求**：以上每一条都改了判据或可达性。brief 必须带上对应条目；
+若你的任务里还引用了被划掉的说法（例如「两侧 body 的 CAS 字段」），**先按本节改再开工**，不要将错就错。
+
+### 覆盖认领的规则（因第 5 条而补）
+
+**所有权 ≠ 物理区间**。§6.1 的区间表只是**分母与上界**：实体编辑表单的行落在章节段里、
+关系创建表单落在 3B 里。所以每个 Task 的认领以 **`BI-` id 清单**为准 —— brief 点名它拥有哪些 id，
+收口时脚本校验三条：**① 七个 Task 的并集 = 本切片 260 条；② 两两不相交；
+③ 每条要么已实现、要么在台账里有一条带归属的未覆盖登记**。Task 9 必须真跑一次并把结果抄进收口记录。
