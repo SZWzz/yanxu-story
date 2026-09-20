@@ -1,6 +1,10 @@
+import { createPortal } from "react-dom";
 import { t } from "@app/i18n";
+import { useOverlayKeyboard } from "./overlay";
 
 type ConfirmModalProps = {
+  /** 空串表示用默认标题（旧版 `title || t('common.confirm_title')`）。 */
+  title?: string;
   message: string;
   confirmLabel: string;
   cancelLabel: string;
@@ -21,6 +25,7 @@ type ConfirmModalProps = {
  * 这里绑在遮罩上靠事件冒泡覆盖同一批按键）；危险动作用 `--error` 底色。
  */
 export default function ConfirmModal({
+  title = "",
   message,
   confirmLabel,
   cancelLabel,
@@ -28,16 +33,17 @@ export default function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
-  return (
+  // 键盘挂 `document`（旧版是 `@keydown.escape.window` / `@keydown.enter.window`）；
+  // 浮层 portal 到 `body`（理由见 `overlay.ts`）。
+  useOverlayKeyboard({ onEnter: onConfirm, onEscape: onCancel });
+
+  return createPortal(
     <div
+      data-overlay="confirm"
       className="fixed inset-0 flex items-center justify-center p-4"
       style={{ backgroundColor: "rgba(0, 0, 0, 0.5)", zIndex: 1250 }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onCancel();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onCancel();
-        if (event.key === "Enter") onConfirm();
       }}
     >
       <div
@@ -47,10 +53,11 @@ export default function ConfirmModal({
         aria-describedby="confirm-modal-desc"
         className="mx-auto max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-card border border-line bg-surface p-6"
       >
-        {/* 标题：旧版 `confirmModalTitle`，调用方不传时回落 `common.confirm_title`
-            （本切片的 6 处 `confirmModalAsk` 全都不传 title）。 */}
+        {/* 标题：旧版 `confirmModalTitle = title || t('common.confirm_title')`
+            （`app.js:11348`）。删除项目传的是 `story.delete_project_title`（`app.js:6317`），
+            空串时才是默认标题。 */}
         <h2 id="confirm-modal-title" className="mb-3 text-xl font-bold text-ink">
-          {t("common.confirm_title")}
+          {title || t("common.confirm_title")}
         </h2>
         <p id="confirm-modal-desc" className="mb-6 whitespace-pre-line text-sm leading-relaxed text-ink-2">
           {message}
@@ -75,6 +82,7 @@ export default function ConfirmModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

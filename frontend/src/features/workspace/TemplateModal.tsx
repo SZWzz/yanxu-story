@@ -1,11 +1,13 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
 import { projectKeys } from "@app/state/query-keys";
 import { t } from "@app/i18n";
 import { validateFilename, validationErrorMessageKey } from "@app/domain/filename-validator";
-import { projectService } from "./hooks";
+import { projectService, useNotesQuery } from "./hooks";
 import { serverMessage } from "./errors";
 import { useCreateNoteFromTemplate, type OpenDocument } from "./mutations";
+import { useOverlayKeyboard } from "./overlay";
 
 /** 旧版 `index.html:10355-10362` 逐字列出的八个占位符，顺序也一致。 */
 const PLACEHOLDERS = ["date", "time", "datetime", "year", "month", "day", "title", "folder"];
@@ -43,6 +45,9 @@ export default function TemplateModal({
     enabled: Boolean(projectId),
   });
   const templates = templatesQuery.data?.templates ?? [];
+  // 复用面板已经在用的同一个 query（`['notes', projectId]`），**不会多打请求**；只用来做
+  // 旧版那条「已存在就不发请求」的守卫（`app.js:7783-7787`）。
+  const notes = useNotesQuery(projectId).data?.notes ?? [];
 
   // 上次用过的模板：`lastUsedTemplate` 是 Global Constraints 逐字保留的键。
   // **只有它仍在列表里**才预选（旧版 `app.js:11032-11034`）：预选一个已删除的模板名，
@@ -74,11 +79,19 @@ export default function TemplateModal({
       setLocalError(validationErrorMessageKey(validation, "note"));
       return;
     }
-    setLocalError("");
     const fileName = validation.sanitized.toLowerCase().endsWith(".md")
       ? validation.sanitized
       : `${validation.sanitized}.md`;
     const notePath = targetFolder ? `${targetFolder}/${fileName}` : fileName;
+    // 旧版 `app.js:7783-7787`：先 `this.notes.find(note => note.path === notePath)`，
+    // 命中就提示并返回——**一个请求都不发**。少了这条，`POST /api/templates/create-note`
+    // 会打到一个已存在的路径上（服务端可能覆盖内容），而且是 oracle 能抓到的
+    // onlyInNext（旧版那一刻一个请求都没有）。
+    if (notes.some((note) => note.path === notePath)) {
+      setLocalError("notes.already_exists");
+      return;
+    }
+    setLocalError("");
     create.mutate(
       { templateName: selectedTemplate, notePath },
       { onSuccess: () => onClose() },
@@ -92,16 +105,17 @@ export default function TemplateModal({
   const errorKey = localError;
   const errorMessage = create.error ? serverMessage(create.error) : "";
 
-  return (
+  // 键盘挂 `document`（旧版是 `@keydown.enter` 在输入框、`@keydown.escape.window`），
+  // 浮层 portal 到 `body`——理由见 `overlay.ts`。
+  useOverlayKeyboard({ onEnter: submit, onEscape: onClose });
+
+  return createPortal(
     <div
+      data-overlay="template"
       className="fixed inset-0 z-[1100] flex items-center justify-center"
       style={{ backgroundColor: "rgba(0, 0, 0, 0.5)" }}
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
-        if (event.key === "Enter") submit();
       }}
     >
       <div className="mx-4 w-full max-w-md rounded-card border border-line bg-surface p-6">
@@ -186,6 +200,7 @@ export default function TemplateModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

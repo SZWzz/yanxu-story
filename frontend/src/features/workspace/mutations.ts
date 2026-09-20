@@ -2,11 +2,12 @@ import { useMutation, useQueryClient, type QueryClient, type QueryKey } from "@t
 import { useUiStore } from "@app/state/ui-store";
 import { projectKeys } from "@app/state/query-keys";
 import { t } from "@app/i18n";
+import { ApiError } from "@app/services/api-client";
 import { folderFromPath, filenameFromPath } from "@app/domain/path-utils";
 import type { NotesResponse, NoteSummary } from "@app/services/project-service";
-import { serverMessage } from "./errors";
+import { serverDetail, serverMessage } from "./errors";
 import { documentService, projectService } from "./hooks";
-import { dropPathPrefix, rewritePathList, rewritePathPrefix } from "./graph";
+import { dropPathPrefix, parentFolderOf, rewriteFolderPath, rewriteNotePath } from "./graph";
 
 /**
  * 乐观更新 + **精确失效**。
@@ -81,6 +82,52 @@ function replaceExact(list: string[], from: string, to: string): string[] {
   return list.map((item) => (item === from ? to : item));
 }
 
+/** 新建笔记时只展开**直接父目录**（旧版 `_finalizeCreateNote` 只 `add(folderPart)`，`app.js:11234-11235`）。 */
+function expandDirectParent(notePath: string): void {
+  const parent = parentFolderOf(notePath);
+  if (!parent) return;
+  updateExpandedFolders((current) => Array.from(new Set(current).add(parent)));
+}
+
+/**
+ * 目录改名/移动的本地改写：**目录数组、笔记数组、展开键、收藏，四处一次改完**。
+ *
+ * 抽出来的理由是 C1：`useRenameFolder` 与 `useMoveItem` 的文件夹分支本来是同一件事，
+ * 第一版在两处各写了一遍**裸前缀**改写，于是同时踩中「兄弟被误伤」与「自我延伸」。
+ * 现在两处都只调用这一个函数，规则只存在 `graph.ts` 里一份。
+ */
+function applyFolderPathRewrite(
+  queryClient: QueryClient,
+  key: QueryKey,
+  oldPath: string,
+  newPath: string,
+): void {
+  patchList(queryClient, key, (data) =>
+    withNotes(
+      { ...data, folders: data.folders.map((folder) => rewriteFolderPath(folder, oldPath, newPath)) },
+      data.notes.map((note) => {
+        const rewritten = rewriteNotePath(note.path, oldPath, newPath);
+        return rewritten === null ? note : { ...note, path: rewritten, folder: folderFromPath(rewritten) };
+      }),
+    ),
+  );
+  // 展开键只改**该目录自身**（旧版 `wasExpanded` 分支，`app.js:11409-11412` / `:10516-10519`）。
+  // 级联后代是旧版既有缺陷，修它会改变展开态，属计划外的行为变化。
+  updateExpandedFolders((current) => {
+    if (!current.has(oldPath)) return Array.from(current);
+    const next = new Set(current);
+    next.delete(oldPath);
+    next.add(newPath);
+    return Array.from(next);
+  });
+  const favorites = useUiStore.getState().favorites;
+  const rewritten = favorites.map((path) => rewriteNotePath(path, oldPath, newPath) ?? path);
+  // 只在真的改了才写回：`setFavorites` 会写 localStorage，无谓写入会留下多余的持久化。
+  if (rewritten.some((item, index) => item !== favorites[index])) {
+    useUiStore.getState().setFavorites(rewritten);
+  }
+}
+
 /**
  * 「打开文档」的注入点。
  *
@@ -115,7 +162,6 @@ function revisionIdOf(document: { metadata?: Record<string, unknown> }): string 
 export function useCreateNote(projectId: string, openDocument: OpenDocument = noopOpenDocument) {
   const { queryClient, key, cancelAndSnapshot } = useNoteListCache(projectId);
   const setPanelError = useUiStore((state) => state.setPanelError);
-  const expandFolderForNote = useUiStore((state) => state.expandFolderForNote);
   return useMutation({
     mutationFn: async (notePath: string) => {
       await documentService.create(projectId, notePath);
@@ -128,8 +174,7 @@ export function useCreateNote(projectId: string, openDocument: OpenDocument = no
           ? data
           : withNotes(data, [...data.notes, optimisticNote(notePath)]),
       );
-      // 旧版 `_finalizeCreateNote`（app.js:11234-11235）把新笔记所在的目录展开。
-      expandFolderForNote(notePath);
+      expandDirectParent(notePath);
       return { previous };
     },
     onSuccess: (document, notePath) => {
@@ -188,7 +233,6 @@ export function useCreateFolder(projectId: string) {
 export function useCreateNoteFromTemplate(projectId: string, openDocument: OpenDocument = noopOpenDocument) {
   const { queryClient, key, cancelAndSnapshot } = useNoteListCache(projectId);
   const setPanelError = useUiStore((state) => state.setPanelError);
-  const expandFolderForNote = useUiStore((state) => state.expandFolderForNote);
   return useMutation({
     mutationFn: async (input: { templateName: string; notePath: string }) => {
       const created = await projectService.createNoteFromTemplate(projectId, input);
@@ -202,7 +246,8 @@ export function useCreateNoteFromTemplate(projectId: string, openDocument: OpenD
           ? data
           : withNotes(data, [...data.notes, optimisticNote(input.notePath)]),
       );
-      expandFolderForNote(input.notePath);
+      // 旧版 `createNoteFromTemplate`（app.js:7787-7788）同样只展开直接父目录。
+      expandDirectParent(input.notePath);
       return { previous };
     },
     onSuccess: (result, input) => {
@@ -234,7 +279,13 @@ export function useRenameNote(projectId: string) {
   return useMutation({
     mutationFn: async (input: { oldPath: string; newPath: string; content: string }) => {
       await documentService.save(projectId, input.newPath, input.content);
-      await documentService.remove(projectId, input.oldPath);
+      // 旧版 `renameNote`（`app.js:12023`）**不看** DELETE 的结果：`await fetch(oldPath, {method:'DELETE'})`
+      // 之后直接离开 try 块，连 `response.ok` 都不判。把它当错误会让「POST 已经成功」的一次改名
+      // 被回滚并多打一条 `GET /api/notes`——正好是 oracle 的 onlyInNext。
+      // 只吞掉「服务端回了非 2xx」这一类（`ApiError`）；网络层失败仍然按失败处理（旧版也会 catch 到）。
+      await documentService.remove(projectId, input.oldPath).catch((error: unknown) => {
+        if (!(error instanceof ApiError)) throw error;
+      });
       return input;
     },
     onMutate: async (input) => {
@@ -273,39 +324,8 @@ export function useRenameFolder(projectId: string) {
       projectService.renameFolder(projectId, input.oldPath, input.newPath),
     onMutate: async (input) => {
       const previous = await cancelAndSnapshot();
-      const oldPrefix = `${input.oldPath}/`;
-      const newPrefix = `${input.newPath}/`;
       // 旧版 `_optimisticRenameFolderTree`（app.js:8400-8415）：目录自身与后代一起改，笔记路径同步改。
-      patchList(queryClient, key, (data) =>
-        withNotes(
-          {
-            ...data,
-            folders: rewritePathList(data.folders, oldPrefix, newPrefix).map((folder) =>
-              rewritePathPrefix(folder, input.oldPath, input.newPath),
-            ),
-          },
-          data.notes.map((note) =>
-            note.path.startsWith(oldPrefix)
-              ? { ...note, path: rewritePathPrefix(note.path, oldPrefix, newPrefix), folder: folderFromPath(rewritePathPrefix(note.path, oldPrefix, newPrefix)) }
-              : note,
-          ),
-        ),
-      );
-      // 旧版只改**该目录自身**的展开键，不级联后代（app.js:11409-11412）。级联会改变展开态，
-      // 属计划外的行为变化，需要单独出决策。
-      updateExpandedFolders((current) => {
-        if (!current.has(input.oldPath)) return Array.from(current);
-        const next = new Set(current);
-        next.delete(input.oldPath);
-        next.add(input.newPath);
-        return Array.from(next);
-      });
-      const favorites = useUiStore.getState().favorites;
-      const rewritten = rewritePathList(favorites, oldPrefix, newPrefix);
-      // 只在真的改了才写回：`setFavorites` 会写 localStorage，无谓写入会留下多余的持久化。
-      if (rewritten.some((item, index) => item !== favorites[index])) {
-        useUiStore.getState().setFavorites(rewritten);
-      }
+      applyFolderPathRewrite(queryClient, key, input.oldPath, input.newPath);
       return { previous };
     },
     onSuccess: () => setPanelError(""),
@@ -424,6 +444,13 @@ function isMoveIntoOwnSubtree(path: string, targetFolder: string): boolean {
 
 const MOVE_INTO_SELF = "folders.cannot_move_into_self";
 
+/** 移动失败时**按条目类型**的回落文案（旧版 `app.js:10533`、`:10577-10578` 的三个 key）。 */
+const MOVE_FAILURE_KEY: Record<MoveInput["kind"], string> = {
+  note: "move.failed_note",
+  folder: "move.failed_folder",
+  media: "move.failed_media",
+};
+
 /**
  * 拖拽移动。三个端点按条目类型分流（`/api/notes/move`、`/api/media/move`、`/api/folders/move`）。
  *
@@ -462,37 +489,8 @@ export function useMoveItem(projectId: string) {
       if (input.kind === "folder" && isMoveIntoOwnSubtree(input.path, input.targetFolder)) return {};
       const previous = await cancelAndSnapshot();
       if (input.kind === "folder") {
-        const oldPrefix = `${input.path}/`;
-        const newPrefix = `${destination}/`;
-        patchList(queryClient, key, (data) =>
-          withNotes(
-            {
-              ...data,
-              folders: rewritePathList(data.folders, oldPrefix, newPrefix).map((folder) =>
-                rewritePathPrefix(folder, input.path, destination),
-              ),
-            },
-            data.notes.map((note) =>
-              note.path.startsWith(oldPrefix)
-                ? { ...note, path: rewritePathPrefix(note.path, oldPrefix, newPrefix), folder: folderFromPath(rewritePathPrefix(note.path, oldPrefix, newPrefix)) }
-                : note,
-            ),
-          ),
-        );
-        // 只改该目录自身的展开键（app.js:10516-10519 的 `wasExpanded` 分支；`saveExpandedFolders`
-        // 那个死调用不搬，见上面的 D1 说明）。
-        updateExpandedFolders((current) => {
-          if (!current.has(input.path)) return Array.from(current);
-          const next = new Set(current);
-          next.delete(input.path);
-          next.add(destination);
-          return Array.from(next);
-        });
-        const favorites = useUiStore.getState().favorites;
-        const rewritten = rewritePathList(favorites, oldPrefix, newPrefix);
-        if (rewritten.some((item, index) => item !== favorites[index])) {
-          useUiStore.getState().setFavorites(rewritten);
-        }
+        // 与重命名文件夹共用同一条改写（`saveExpandedFolders` 那个死调用不搬，见 D1 说明）。
+        applyFolderPathRewrite(queryClient, key, input.path, destination);
       } else {
         patchList(queryClient, key, (data) =>
           withNotes(
@@ -520,10 +518,13 @@ export function useMoveItem(projectId: string) {
         setPanelError(t(MOVE_INTO_SELF));
         return;
       }
-      void input;
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
-      setPanelError(serverMessage(error));
+      // 文案按旧版分档：服务端 `detail` 优先，否则回落**按条目类型**的固定文案
+      // （`app.js:10533`/`:10577-10578`）。这里**不能**用 `serverMessage`：它拿不到 detail 时
+      // 会回落到 api-client 的泛化 message（「StoryIDE API request failed (400)」），
+      // 那既不是旧版文案、也不是服务端给的原因。
+      setPanelError(serverDetail(error) || t(MOVE_FAILURE_KEY[input.kind]));
     },
   });
 }

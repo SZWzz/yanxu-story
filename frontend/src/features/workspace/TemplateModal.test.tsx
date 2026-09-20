@@ -4,7 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import TemplateModal from "./TemplateModal";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 
-const service = vi.hoisted(() => ({ listTemplates: vi.fn(), createNoteFromTemplate: vi.fn() }));
+const service = vi.hoisted(() => ({
+  listTemplates: vi.fn(),
+  createNoteFromTemplate: vi.fn(),
+  // 「已存在就不发请求」的守卫要读 `['notes', projectId]`（与面板共用同一个 query）。
+  listNotes: vi.fn(),
+}));
 const documents = vi.hoisted(() => ({ read: vi.fn(), create: vi.fn(), save: vi.fn(), remove: vi.fn() }));
 
 vi.mock("@app/services/project-service", () => ({ createProjectService: () => service }));
@@ -15,16 +20,20 @@ const KEYS = [
   "templates.available_placeholders", "templates.no_templates", "templates.create_note",
   "templates.create_failed", "notes.prompt_name", "notes.input_placeholder", "common.cancel",
   "notes.empty_name", "sidebar.new_from_template", "validation.forbidden_chars",
+  // 已存在守卫的提示（旧版 `notes.already_exists`）。
+  "notes.already_exists",
 ];
 
 function renderModal(props: Partial<React.ComponentProps<typeof TemplateModal>> = {}) {
   const onClose = vi.fn();
-  const view = render(
+  render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <TemplateModal projectId="p1" targetFolder="" onClose={onClose} {...props} />
     </QueryClientProvider>,
   );
-  return { onClose, container: view.container };
+  // 浮层 **portal 到 `document.body`**（评审 C2），因此查询与断言的根是 `document.body`
+  // 而不是 RTL 的 `container`（后者是 React 的挂载点，浮层不在里面）。
+  return { onClose, container: document.body };
 }
 
 async function ready(container: HTMLElement): Promise<HTMLSelectElement> {
@@ -56,6 +65,7 @@ describe("TemplateModal", () => {
     installSentinelDictionary(KEYS);
     service.listTemplates.mockReset().mockResolvedValue({ templates: [{ name: "章节" }, { name: "角色" }] });
     service.createNoteFromTemplate.mockReset().mockResolvedValue({ path: "开篇.md" });
+    service.listNotes.mockReset().mockResolvedValue({ notes: [], folders: [] });
     documents.read.mockReset().mockResolvedValue({ path: "开篇.md", content: "# 开篇" });
   });
 
@@ -136,6 +146,42 @@ describe("TemplateModal", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
+  /**
+   * **I2**：旧版 `app.js:7783-7787` 先 `this.notes.find(note => note.path === notePath)`，
+   * 命中就提示并返回——**一个请求都不发**。少了这条，`POST /api/templates/create-note`
+   * 会打到已存在的路径上（服务端可能覆盖内容），而且那一刻旧版一个请求都没有，
+   * oracle 会把它报成 onlyInNext。
+   */
+  it("目标文档已存在时不发请求，并给出 already_exists 提示", async () => {
+    service.listNotes.mockResolvedValue({
+      notes: [{ path: "第一卷/开篇.md", name: "开篇", type: "note" }],
+      folders: ["第一卷"],
+    });
+    const { container } = renderModal({ targetFolder: "第一卷" });
+    const select = await readyWithTemplates(container);
+    fireEvent.change(select, { target: { value: "章节" } });
+    fireEvent.change(nameInput(container), { target: { value: "开篇" } });
+    fireEvent.click(createButton());
+
+    await waitFor(() => expect(container.querySelector("[role='alert']")).toBeTruthy());
+    expect(container.querySelector("[role='alert']")?.textContent).toBe(sentinel("notes.already_exists"));
+    expect(service.createNoteFromTemplate, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
+  });
+
+  it("同样的名字但落在别的目录时照样发请求（守卫按完整路径判定，不是按名字）", async () => {
+    service.listNotes.mockResolvedValue({
+      notes: [{ path: "别处/开篇.md", name: "开篇", type: "note" }],
+      folders: ["别处"],
+    });
+    const { container } = renderModal({ targetFolder: "第一卷" });
+    const select = await readyWithTemplates(container);
+    fireEvent.change(select, { target: { value: "章节" } });
+    fireEvent.change(nameInput(container), { target: { value: "开篇" } });
+    fireEvent.click(createButton());
+
+    await waitFor(() => expect(service.createNoteFromTemplate).toHaveBeenCalled());
+  });
+
   it("名称非法时不发请求，并把错误显示在 role=alert 里", async () => {
     const { container } = renderModal();
     const select = await readyWithTemplates(container);
@@ -153,14 +199,28 @@ describe("TemplateModal", () => {
     const { container } = renderModal();
     const select = await readyWithTemplates(container);
     await waitFor(() => expect(select.value).toBe("角色"));
+    // `select.value` 单独看是弱的（不匹配时也读回 ""），配一条行为断言才可分辨：
+    // 只填名字就能提交，说明预选出来的 `selectedTemplate` 是**真**的。
+    fireEvent.change(nameInput(container), { target: { value: "开篇" } });
+    expect(createButton().disabled).toBe(false);
   });
 
-  it("上次用过的模板已不存在时保持未选（不能预选一个列表里没有的值）", async () => {
+  /**
+   * **I3**：这条原来断言 `select.value === ""`——那是**恒真**的：
+   * `<select>` 的 value 与任何 option 都不匹配时，读回来本来就是 `""`。
+   * 也就是说，一个「把已删除的模板名照样预选上」的实现同样能通过。
+   * 换成两个真正可分辨的观察点：创建按钮**仍然禁用**、点它**不发请求**
+   * （预选上了一个不在选项里的值会让 `selectedTemplate` 为真、按钮变可用）。
+   */
+  it("上次用过的模板已不存在时保持未选：按钮仍禁用且提交不发请求", async () => {
     localStorage.setItem("lastUsedTemplate", "已删除的模板");
     const { container } = renderModal();
-    const select = await readyWithTemplates(container);
-    await waitFor(() => expect(Array.from(select.options).map((option) => option.textContent)).toContain("章节"));
-    expect(select.value).toBe("");
+    await readyWithTemplates(container);
+    fireEvent.change(nameInput(container), { target: { value: "开篇" } });
+
+    expect(createButton().disabled, "没有真实选中任何模板，按钮必须仍然禁用").toBe(true);
+    fireEvent.click(createButton());
+    expect(service.createNoteFromTemplate).not.toHaveBeenCalled();
   });
 
   it("创建失败时把服务端 detail 显示在 role=alert 里（不留无说明的失败）", async () => {

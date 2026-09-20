@@ -3,6 +3,27 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import NameModal from "./NameModal";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 
+/**
+ * 浮层根节点。**必须是 `document.body` 的直接子节点**——这是评审 C2 的结构要求，不是查询技巧：
+ * 浮层渲染在 `#sidebar-file-panel` 内部时，侧栏的 `translate` 属性会把它变成 `fixed` 的包含块
+ * （`fixed inset-0` 量到的是侧栏那一列），`overflow-hidden` 会裁掉它，折叠时 `md:invisible`
+ * 还会让整个浮层看不见也点不动。jsdom 不做布局，所以只能靠这条**结构断言**守住。
+ */
+function overlayRoot(which: "dropdown" | "template" | "name" | "confirm"): HTMLElement {
+  const element = document.querySelector(`[data-overlay='${which}']`);
+  expect(element, `浮层 ${which} 不存在`).toBeTruthy();
+  expect(
+    (element as HTMLElement).parentElement,
+    `浮层 ${which} 必须 portal 到 document.body（评审 C2）`,
+  ).toBe(document.body);
+  return element as HTMLElement;
+}
+
+/** 浮层内部的查询：浮层与它的内容都在 `document.body` 上，不在 RTL 的 `container` 里。 */
+const inOverlay = (selector: string) => document.body.querySelector(selector);
+const allInOverlay = (selector: string) => document.body.querySelectorAll(selector);
+
+
 const KEYS = [
   "sidebar.new_note", "sidebar.new_folder", "common.create", "common.cancel",
   "notes.input_placeholder", "folders.input_placeholder", "story.chapter_title",
@@ -18,13 +39,13 @@ describe("NameModal", () => {
   beforeEach(() => installSentinelDictionary(KEYS));
 
   it("标题/标签/按钮文案按 kind 取不同 key，输入框有 label 关联", () => {
-    const { container } = render(
+    render(
       <NameModal kind="note" targetFolder="" value="" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={vi.fn()} />,
     );
-    expect(container.querySelector("label[for='create-name-modal-input']")).toBeTruthy();
+    expect(inOverlay("label[for='create-name-modal-input']")).toBeTruthy();
     expect(screen.getByRole("button", { name: sentinel("common.create") })).toBeTruthy();
     expect(screen.getByRole("button", { name: sentinel("common.cancel") })).toBeTruthy();
-    expect(container.querySelector("#create-name-modal-input")?.getAttribute("aria-label")).toBeTruthy();
+    expect(inOverlay("#create-name-modal-input")?.getAttribute("aria-label")).toBeTruthy();
   });
 
   it("重命名文件夹用另一组 key", () => {
@@ -38,15 +59,15 @@ describe("NameModal", () => {
   it("Enter 提交、Escape 取消、有错误时渲染 role=alert", () => {
     const onSubmit = vi.fn();
     const onCancel = vi.fn();
-    const { container } = render(
+    render(
       <NameModal kind="folder" targetFolder="第一卷" value="a:b" error="validation.forbidden_chars" busy={false} onSubmit={onSubmit} onChange={vi.fn()} onCancel={onCancel} />,
     );
-    const input = container.querySelector("#create-name-modal-input")!;
+    const input = inOverlay("#create-name-modal-input")!;
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSubmit).toHaveBeenCalled();
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onCancel).toHaveBeenCalled();
-    expect(container.querySelector("[role='alert']")?.textContent).toBeTruthy();
+    expect(inOverlay("[role='alert']")?.textContent).toBeTruthy();
   });
 
   it("忙碌时禁止重复提交", () => {
@@ -59,6 +80,29 @@ describe("NameModal", () => {
   });
 
   /**
+   * **I1**：旧版把 Escape 绑在 `window` 上（`@keydown.escape.window`），因为浮层打开时焦点
+   * 通常还在触发它的按钮上（浮层的**兄弟**）——处理函数挂在浮层自身时，真实浏览器里
+   * Escape 完全不生效，而把 keyDown 派发在浮层节点上的测试永远看不见。
+   */
+  it("Escape 在事件目标位于浮层之外时也取消", () => {
+    const onCancel = vi.fn();
+    render(
+      <NameModal kind="note" targetFolder="" value="" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={onCancel} />,
+    );
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("Enter 在输入框里提交（旧版 Enter 绑在输入框上）", () => {
+    const onSubmit = vi.fn();
+    render(
+      <NameModal kind="note" targetFolder="" value="开篇" error="" busy={false} onSubmit={onSubmit} onChange={vi.fn()} onCancel={vi.fn()} />,
+    );
+    fireEvent.keyDown(inOverlay("#create-name-modal-input")!, { key: "Enter" });
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  /**
    * 补：错误槽的文案必须来自 `t()`，不是把 key 原样回显。
    *
    * 任务书的那条断言只要求 `[role='alert']` 的 textContent **truthy**——一个把 `error`
@@ -66,7 +110,7 @@ describe("NameModal", () => {
    * `t(key)` 是 `«key»`，与 key 字面量不同，因此这里能分辨两种实现。
    */
   it("错误槽渲染的是 t(key) 的结果，不是 key 字面量", () => {
-    const { container } = render(
+    render(
       <NameModal
         kind="note"
         targetFolder=""
@@ -78,16 +122,16 @@ describe("NameModal", () => {
         onCancel={vi.fn()}
       />,
     );
-    const alert = container.querySelector("[role='alert']");
+    const alert = inOverlay("[role='alert']");
     expect(alert?.textContent).toBe(sentinel("validation.forbidden_chars"));
     expect(alert?.textContent).not.toBe("validation.forbidden_chars");
   });
 
   it("没有错误时不渲染错误槽（合法输入不该看起来像失败）", () => {
-    const { container } = render(
+    render(
       <NameModal kind="note" targetFolder="" value="开篇" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={vi.fn()} />,
     );
-    expect(container.querySelector("[role='alert']")).toBeNull();
+    expect(inOverlay("[role='alert']")).toBeNull();
   });
 
   /**
@@ -98,7 +142,7 @@ describe("NameModal", () => {
   it("四种 kind 的标题彼此不同（旧版是四个不同的模态标题）", () => {
     const titles: Record<string, string> = {};
     for (const kind of ["note", "folder", "chapter", "rename-folder"] as const) {
-      const { container, unmount } = render(
+      const { unmount } = render(
         <NameModal
           kind={kind}
           targetFolder="第一卷"
@@ -110,7 +154,7 @@ describe("NameModal", () => {
           onCancel={vi.fn()}
         />,
       );
-      titles[kind] = container.querySelector("h2")?.textContent ?? "";
+      titles[kind] = inOverlay("h2")?.textContent ?? "";
       unmount();
     }
     expect(titles.note).toBe(sentinel("sidebar.new_note"));
@@ -129,13 +173,13 @@ describe("NameModal", () => {
     const withFolder = render(
       <NameModal kind="note" targetFolder="第一卷" value="" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={vi.fn()} />,
     );
-    expect(withFolder.container.textContent).toContain(sentinel("notes.prompt_name_in_folder"));
+    expect(document.body.textContent).toContain(sentinel("notes.prompt_name_in_folder"));
     withFolder.unmount();
 
     const atRoot = render(
       <NameModal kind="note" targetFolder="" value="" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={vi.fn()} />,
     );
-    expect(atRoot.container.textContent).toContain(sentinel("notes.prompt_name_with_path"));
-    expect(atRoot.container.textContent).not.toContain(sentinel("notes.prompt_name_in_folder"));
+    expect(document.body.textContent).toContain(sentinel("notes.prompt_name_with_path"));
+    expect(document.body.textContent).not.toContain(sentinel("notes.prompt_name_in_folder"));
   });
 });

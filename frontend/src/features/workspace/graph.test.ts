@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { dropPathPrefix, parentFolderOf, rewritePathList, rewritePathPrefix } from "./graph";
+import { dropPathPrefix, parentFolderOf, rewriteFolderPath, rewriteNotePath } from "./graph";
 
 describe("graph 路径改写", () => {
-  it("父目录与路径前缀改写", () => {
+  it("父目录", () => {
     expect(parentFolderOf("a/b/c.md")).toBe("a/b");
     expect(parentFolderOf("c.md")).toBe("");
-    expect(rewritePathPrefix("a/b/c.md", "a/", "x/")).toBe("x/b/c.md");
-    expect(rewritePathPrefix("a/b/c.md", "z/", "x/")).toBe("a/b/c.md");
   });
 
-  it("列表改写用于收藏：只动前缀命中的项", () => {
-    expect(rewritePathList(["a/1.md", "b/2.md"], "a/", "x/")).toEqual(["x/1.md", "b/2.md"]);
+  it("目录自身按等值改写、后代按边界前缀改写", () => {
+    expect(rewriteFolderPath("a", "a", "x")).toBe("x");
+    expect(rewriteFolderPath("a/b", "a", "x")).toBe("x/b");
+    expect(rewriteFolderPath("a/b/c", "a", "x")).toBe("x/b/c");
+    expect(rewriteFolderPath("z", "a", "x")).toBe("z");
+  });
+
+  it("笔记只判边界前缀，未命中返回 null", () => {
+    expect(rewriteNotePath("a/c.md", "a", "x")).toBe("x/c.md");
+    expect(rewriteNotePath("a/b/c.md", "a", "x")).toBe("x/b/c.md");
+    expect(rewriteNotePath("z/c.md", "a", "x")).toBeNull();
   });
 
   it("按前缀删除用于目录删除时的收藏清理", () => {
@@ -18,27 +25,47 @@ describe("graph 路径改写", () => {
   });
 });
 
-// 补：三条「边界语义」用例。上面三条的期望值都与输入同形（`rewritePathList` 的
-// 输入顺序等于输出顺序、`dropPathPrefix` 里 `a.md` 本来就不含 `a/`），一个
-// **恒等实现**（`list => list`）能同时通过全部三条。下面把三种边界各自的
-// 不同结果钉住：命中与否必须由 `path + '/'` 前缀决定，而不是「包含子串」。
-describe("graph 边界语义", () => {
-  it("前缀判定必须带斜杠：`a.md` 不是 `a/` 的子项", () => {
-    // 少了 `+ '/'` 的实现（用 `startsWith("a")`）会把 `a.md` 也改写掉。
-    expect(rewritePathList(["a.md", "a/1.md"], "a/", "x/")).toEqual(["a.md", "x/1.md"]);
-    expect(dropPathPrefix(["a.md", "a/1.md"], "a/")).toEqual(["a.md"]);
+// 下面四组是评审 C1 要求补的用例。第一版实现用的是**裸 `startsWith(oldPath)`**（两个分支各自
+// 缺一条规则），这四组全部会红——它们就是钉死那个缺陷的断言。
+describe("graph 边界语义（评审 C1）", () => {
+  it("兄弟目录不被误伤：改 `稿` 不动 `稿纸`", () => {
+    expect(rewriteFolderPath("稿纸", "稿", "第一卷")).toBe("稿纸");
+    expect(rewriteFolderPath("稿纸/一", "稿", "第一卷")).toBe("稿纸/一");
+    expect(rewriteNotePath("稿纸/一.md", "稿", "第一卷")).toBeNull();
+    // 命中边界的那一条仍然要改。
+    expect(rewriteFolderPath("稿/一", "稿", "第一卷")).toBe("第一卷/一");
+    expect(rewriteNotePath("稿/一.md", "稿", "第一卷")).toBe("第一卷/一.md");
   });
 
-  it("改写发生在路径中段也要保持后缀", () => {
-    expect(rewritePathPrefix("a/b/c/d.md", "a/b/", "x/")).toBe("x/c/d.md");
-    // 目录自身（不带尾斜杠）**不被**前缀改写命中——它与 `parentFolderOf` 的输出同形，
-    // 调用方需要两者时分别处理（旧版就是两处分开写的，见 app.js:11409-11419）。
-    expect(rewritePathPrefix("a/b", "a/b/", "x/")).toBe("a/b");
+  it("自我延伸只发生一次：`第一卷` → `第一卷修订` 不会变成 `第一卷修订修订`", () => {
+    expect(rewriteFolderPath("第一卷", "第一卷", "第一卷修订")).toBe("第一卷修订");
+    expect(rewriteFolderPath("第一卷/第一幕", "第一卷", "第一卷修订")).toBe("第一卷修订/第一幕");
+    expect(rewriteNotePath("第一卷/开篇.md", "第一卷", "第一卷修订")).toBe("第一卷修订/开篇.md");
   });
 
-  it("没有命中时不改引用（值相等），命中的项换了新对象也没关系", () => {
-    const input = ["a/1.md", "b/2.md"];
-    const output = rewritePathList(input, "z/", "x/");
-    expect(output).toEqual(input);
+  it("改写是幂等的：同一批参数作用第二遍不再改任何东西", () => {
+    // 这条直接把「自我延伸」钉死：第一版实现第二遍会把结果再改一次
+    // （`第一卷修订/第一幕` → `第一卷修订修订/第一幕`，因为它对**已产出的新路径**
+    // 又做了一次裸前缀匹配）。
+    const folders = ["第一卷", "第一卷/第一幕", "第一卷/第一幕/更深", "卷一", "第一卷修订"];
+    const notes = ["第一卷/开篇.md", "第一卷/第一幕/二.md", "卷一/别的.md"];
+    for (const folder of folders) {
+      const once = rewriteFolderPath(folder, "第一卷", "第一卷修订");
+      expect(rewriteFolderPath(once, "第一卷", "第一卷修订")).toBe(once);
+    }
+    for (const note of notes) {
+      const once = rewriteNotePath(note, "第一卷", "第一卷修订");
+      if (once === null) continue;
+      // 笔记的「幂等」形态与目录不同：`rewriteNotePath` 对未命中的路径返回 `null`。
+      // 改写后的路径已经不是**旧路径**的后代，因此第二遍必须返回 `null`——
+      // 一个裸前缀实现会在这里返回 `第一卷修订修订/…`（第二遍仍然「命中」）。
+      expect(rewriteNotePath(once, "第一卷", "第一卷修订")).toBeNull();
+    }
+  });
+
+  it("同名前缀的文件不算后代：`第一卷修订` / `第一卷修订.md` 都不受 `第一卷` 影响", () => {
+    expect(rewriteFolderPath("第一卷修订", "第一卷", "第二卷")).toBe("第一卷修订");
+    expect(rewriteNotePath("第一卷修订.md", "第一卷", "第二卷")).toBeNull();
+    expect(rewriteNotePath("第一卷修订/一.md", "第一卷", "第二卷")).toBeNull();
   });
 });
