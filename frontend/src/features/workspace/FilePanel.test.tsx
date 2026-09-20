@@ -266,10 +266,9 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     expect(dialog.textContent).toContain(sentinel("folders.confirm_delete"));
     // 标题：面板这三处删除（目录/笔记/媒体）旧版都**不传** title，因此回落到
     // `common.confirm_title`（`app.js:11348` 的 `title || t('common.confirm_title')`）。
-    // 把「回落值非空」钉住——评审怀疑标题是空的；空标题只会在「既没传 title、
-    // `common.confirm_title` 也不存在」时出现，而那条 key 在两个词表里都有。
+    // 精确相等这一条已经蕴含「非空」（`sentinel("common.confirm_title")` 永远不是空串），
+    // 因此这里**刻意不写** `.not.toBe("")`——它是被蕴含的，加进来只是看起来更严的假覆盖。
     expect(inOverlay("#confirm-modal-title")?.textContent).toBe(sentinel("common.confirm_title"));
-    expect(inOverlay("#confirm-modal-title")?.textContent).not.toBe("");
     // 未确认之前一个请求都不发（旧版是 `await this.confirmModalAsk(...)` 之后才动）。
     expect(service.deleteFolder).not.toHaveBeenCalled();
 

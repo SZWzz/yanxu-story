@@ -56,9 +56,12 @@ export function homepageNotes(tree: FolderTree, folderPath: string): NoteSummary
  * （domain 侧与旧版逐字同源），用它而不是再手写一个闭包。
  */
 export function homepageFolders(tree: FolderTree, folderPath: string): HomepageFolderCard[] {
+  // 非对象守卫在**函数入口**（旧版 `app.js:820-822` 就是在这里判的），不是只判根分支：
+  // 目录内那条分支会走到 `getFolderNode`，树未就绪（`undefined`）时它在**渲染期**抛异常，
+  // 整块主内容区白屏。`homepageNotes` 的守卫同源（`:801-803`）。
+  if (!tree || typeof tree !== "object") return [];
   let children: FolderTree[keyof FolderTree][];
   if (!folderPath) {
-    if (!tree || typeof tree !== "object") return [];
     children = Object.entries(tree)
       .filter(([key]) => key !== ROOT_KEY)
       .map(([, folder]) => folder);

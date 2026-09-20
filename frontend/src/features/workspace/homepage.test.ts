@@ -76,6 +76,26 @@ describe("homepage 选择器（口径补充）", () => {
     expect(homepageFolders(tree, "查无此目录")).toEqual([]);
   });
 
+  /**
+   * 非对象守卫（旧版 `app.js:801-803` 的 `homepageNotes` 与 `:820-822` 的 `homepageFolders`，
+   * 两处都在函数入口）。输入来自 query 的可选字段，树未就绪时是 `undefined`——
+   * 少了守卫会在 `getFolderNode` 里**在渲染期**抛异常（整块主内容区白屏），
+   * 比「一个空网格」坏得多。
+   *
+   * 两条都必须**带 folderPath** 验一遍：目录内那条分支才会走到 `getFolderNode`，
+   * 而只守卫根分支的实现（本文件上一版的形态）在带路径时照样抛。
+   */
+  it("树不是对象时两个选择器都返回空，不抛异常（旧版的两处入口守卫）", () => {
+    // 输入形态用 `as never` 就是为了表达「运行期可能不是 FolderTree」——类型系统里这不可达，
+    // 而它正是守卫要防的那一类（`data?.notes` 这类可选字段的来源）。
+    for (const broken of [undefined as never, null as never, "不是树" as never, 42 as never]) {
+      expect(homepageNotes(broken, "")).toEqual([]);
+      expect(homepageNotes(broken, "第一卷")).toEqual([]);
+      expect(homepageFolders(broken, "")).toEqual([]);
+      expect(homepageFolders(broken, "第一卷")).toEqual([]);
+    }
+  });
+
   it("输入不是数组时按空处理（旧版的 Array.isArray 守卫）", () => {
     expect(isAppEmpty(undefined as never, undefined as never)).toBe(true);
     expect(isAppEmpty(undefined as never, folders)).toBe(false);

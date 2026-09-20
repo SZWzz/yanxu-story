@@ -169,8 +169,11 @@ describe("TemplateModal", () => {
     fireEvent.click(createButton());
 
     await waitFor(() => expect(container.querySelector("[role='alert']")).toBeTruthy());
-    const alert = container.querySelector("[role='alert']")!;
-    // 旧版 `app.js:7779` 传的是 `{ name: validation.sanitized }`——名字必须真的出现在文案里。
+    // 旧版 `app.js:7779` 传的是 `{ name: validation.sanitized }`——名字必须**真的出现在文案里**。
+    // 只断言「有 alert」或「文案是哨兵」都测不到这一点（哨兵值里没有占位符，漏填 `{{name}}`
+    // 也照样「包含哨兵」），所以这里断言整条渲染结果。
+    expect(container.querySelector("[role='alert']")?.textContent).toBe("已存在名为「开篇」的文档。");
+    expect(container.querySelector("[role='alert']")?.textContent).not.toContain("{{name}}");
     expect(service.createNoteFromTemplate, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
   });
 
