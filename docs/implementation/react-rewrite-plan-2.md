@@ -2,7 +2,8 @@
 
 日期：2026-09-20
 设计：[`../superpowers/specs/2026-09-19-react-rewrite-design.md`](../superpowers/specs/2026-09-19-react-rewrite-design.md)
-切片设计：`docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md`（**已删除**，见 §8）
+切片设计：[`../superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md`](../superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md)
+（实施期间它以「已删除未暂存」的状态挂了整天，收口第二轮才恢复——见 §8）
 计划：[`../superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md`](../superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md)
 分支：`rewrite/react-frontend`　起始提交：`1ad9486`
 状态：**完成**
@@ -23,7 +24,7 @@
   overlay / graph / project-state / homepage / useFolderTree、`document/DocumentSurface.tsx`）、
   domain 搬运（`folder-tree`/`sort`/`note-lookup`/`path-utils`/`system-notes`/
   `filename-validator`/`quick-switcher`/`editor-document`）、services（`api-client` 逐字搬运、
-  `project-service`、`document-service`）、state（`ui-store`、`document-session`）。共 41 个测试文件 / 389 条单测。
+  `project-service`、`document-service`）、state（`ui-store`、`document-session`）。共 41 个测试文件 / 391 条单测。
 - **行为清单的覆盖机制**：`frontend/scripts/slice-map.mjs`（有序切片表：数组顺序 = 优先级仲裁顺序）、
   `extract-alpine-inventory.mjs` 的「切片」列 + 「切片归属」一节 + `--check` 自检模式
   （npm script `check:slice-map`，**接在 `gate:app:fonts-free` 里**——它不写文件、不需要构建，
@@ -39,22 +40,24 @@
 
 ## 2. 实测数据
 
-全部在 2026-09-20 的收口树上实测（`HEAD` = 本计划的最后一个提交）。
+全部由控制器在 2026-09-20 的 **`HEAD` = `944bafc`** 上**顺序**实跑（脚本
+`.superpowers/sdd/verify-head-2026-09-20.sh`、原始输出同目录 `.log`；该目录不进版本库）。
+顺序而非并行：浏览器套件争 `dist-app/` 与 4173/5174 端口，并行会让数字失去意义。
 
 | 项 | 值 | 测法 |
 | --- | --- | --- |
 | 行为清单条数 | **2187 条 / 2255 次出现**（`index.html` 的 Alpine 指令） | `node frontend/scripts/extract-alpine-inventory.mjs` 输出 |
 | 切片归属 | `plan-2-workspace` **347**、`plan-3-story` 863、`plan-5-agent` 171、`plan-4-settings` 496、`plan-6-editor` 298、**未归属 12** | 同上（`--check` 逐项断言） |
 | 行为契约条数 | `BC-*` **122 条**（另有 §6 的 306 个 `app.js` 方法） | `behavior-contracts.md`，人工维护 |
-| **新版首屏 bundle**（生产构建） | `app.html` **2.09 kB**（gzip **1.08**）／`app-BG1_HoC0.css` **121.26 kB**（gzip **15.17**）／`app-BeB16d0h.js` **361.90 kB**（gzip **107.78**）→ 合计 **485.25 kB / gzip 124.03 kB** | `npm --prefix frontend run build:app`（`gate:app` 的最后一步） |
-| **bundle 增量** | 计划 1 的空壳基线 **75.17 kB gzip** → 本切片 **124.03 kB gzip**，净增 **≈ +48.9 kB gzip** | 两次 `build:app` 的三个 gzip 数字之和相减 |
+| **新版首屏 bundle**（生产构建） | `app.html` **2.09 kB**（gzip **1.08**）／`app-BG1_HoC0.css` **121.26 kB**（gzip **15.17**）／`app-CztbK6FL.js` **362.33 kB**（gzip **107.90**）→ 合计 **485.68 kB / gzip 124.15 kB** | `npm --prefix frontend run build:app`（`gate:app` 的最后一步） |
+| **bundle 增量** | 计划 1 的空壳基线 **75.17 kB gzip** → 本切片 **124.15 kB gzip**，净增 **≈ +49.0 kB gzip** | 两次 `build:app` 的三个 gzip 数字之和相减 |
 | 新版构建模块数 | **1805 modules transformed**（计划 1 空壳为 31） | 同上 |
 | 思源黑体分片数 / 载荷体积 | **342 片 / 33,061,284 B = 31.53 MiB**（**本切片未变**，逐字节相同） | `public/fonts/*.woff2` 逐片 `statSync` 求和 |
 | 冷启动字体分片请求数 | **57 片**（无项目空库）→ **76 片**（库里有项目、首页渲染出网格/欢迎态） | Task 8 实测（两次 57 一致），判据注释留在 `next-design.spec.mjs:58-62`，上限按最坏值 76 取 **128** |
-| 新版单测 | **389 passed / 0 failed**（41 个文件） | `npm run test:unit:app`（`gate:app` 内） |
+| 新版单测 | **391 passed / 0 failed**（41 个文件） | `npm run test:unit:app`（`gate:app` 内）；另在四档 locale 下各跑一次，全部 391（§4.4 第 16 条） |
 | 旧版单测 | **44 passed / 0 failed**，构成 6 + 16 + 22 | `npm --prefix frontend test`（构成逐条单跑复核，见 §3） |
-| next 浏览器 | **41 passed / 0 failed**（1.7 分钟） | `npm --prefix frontend run test:browser:app -- --project=next` |
-| legacy 浏览器 | **74 / 74 / 74（3 次全干净）→ 判定通过** | `npm --prefix frontend run verify:legacy-baseline`（§6） |
+| next 浏览器 | **42 passed / 0 failed**（1.7 分钟） | `npm --prefix frontend run test:browser:app -- --project=next` |
+| legacy 浏览器 | **判定通过**（第 4 个 attempt 三次全干净 74/0）；前 3 个 attempt 各撞到一次抖动、判定均为失败，逐条分诊见 §6 | `npm --prefix frontend run verify:legacy-baseline`（§6） |
 | 后端回归 | **354 passed**（后端零改动，跑一次确认） | `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` |
 
 说明：
@@ -70,32 +73,35 @@
 - 「行为清单条数」的口径是**可逐条执行的清单行数**；「出现次数」是设计 §9.1 的口径。
   生成物只覆盖 `index.html` 的 Alpine 指令，`tests/test_story_ui.py` 的 301 条断言与
   `app.js` 的 306 个方法在 `behavior-contracts.md` 里。**在生成物里找不到某个行为，不等于它不存在。**
-- 控制器在 `e3e3dd9` 上另测过一组 bundle 数字（JS 361.72 kB / gzip 107.72，合计 gzip ≈124.0）：
-  与本表的差异（+0.18 kB）在构建产物哈希与压缩抖动范围内，**不是代码差异**——
+- bundle 数字在本计划里被测过三次，只差在 0.6 kB 原始体积内，但**不全是抖动**，逐段写清：
+  `e3e3dd9` JS 361.72 kB / gzip 107.72 → 收口树 JS 361.90 / gzip 107.78（这两次之间**无代码差异**，
+  +0.18 kB 属产物哈希与压缩抖动）→ 本表 `944bafc` JS 362.33 / gzip 107.90（**+0.43 kB 原始 / +0.12 kB gzip**
+  是 Bundle B 的生产行：`ui-store` 的锚点 + `FilePanel`/`WorkspaceMain` 两处读写，见 §4.2 第 3 条）。
   收口记录以本表（HEAD 上的实测）为准。
 
 ---
 
 ## 3. 门禁结果
 
-全部在 2026-09-20 的 HEAD 上实测，命令与输出如下（`--project=legacy` 相关行见 §6）。
+全部由控制器在 2026-09-20 的 **`HEAD` = `944bafc`** 上实测（`--self-test` 与 §6 的基线 attempt 3–4
+跑在同一棵树的内容上；attempt 1–2 在 §4.4 第 17 那条修复之前，逐次注明）。命令与输出如下。
 
 | Gate | 命令 | 结果 |
 | --- | --- | --- |
 | 新版聚合 | `npm --prefix frontend run gate:app` | **退出码 0** |
 | ├ 类型检查 | `npm run typecheck:app` | 退出码 0（无输出） |
-| ├ 新版单元 | `npm run test:unit:app` | `Test Files 41 passed (41)` / `Tests 389 passed (389)` |
+| ├ 新版单元 | `npm run test:unit:app` | `Test Files 41 passed (41)` / `Tests 391 passed (391)`；另在四档 locale 下各跑一次全部 391（§4.4 第 16 条的表） |
 | ├ 脚本单元 | `npm run test:scripts` | `# pass 22` / `# fail 0` |
 | ├ 纪律门禁 | `npm run check:discipline` | `三条硬纪律检查通过（已扫描 96 个文件）` |
-| ├ 切片表自检 | `npm run check:slice-map` | **退出码 0**（Fix pass 1 新接入，见 §4.2 第 10 条） |
-| └ 新版构建 | `npm run build:app` | `✓ 1805 modules transformed` / `✓ built in 1.75s`（bundle 见 §2） |
+| ├ 切片表自检 | `npm run check:slice-map` | **退出码 0**（Fix pass 1 新接入，见 §4.3 第 10 条） |
+| └ 新版构建 | `npm run build:app` | `✓ 1805 modules transformed` / `✓ built in 1.72s`（bundle 见 §2） |
 | 无字体子集 | `npm --prefix frontend run gate:app:fonts-free` | **退出码 0**（同上五项，不含 build） |
 | 旧版单元 | `npm --prefix frontend test` | **44 passed / 0 failed**（`# tests 44 / # pass 44 / # fail 0`），构成 **6 + 16 + 22** |
 | 旧版类型检查 | `npm --prefix frontend run typecheck` | 退出码 0（`tsconfig.react.json` 不受影响，输出为空） |
-| next 浏览器 | `npm --prefix frontend run test:browser:app -- --project=next` | **41 passed**（1.7 分钟；16 helper + 13 oracle + 7 shell + 3 document-session + 2 design） |
-| legacy 浏览器 | `npm --prefix frontend run verify:legacy-baseline` | **通过**（干净 3/3 次，环境性 0，可疑 0；§6 有表格） |
+| next 浏览器 | `npm --prefix frontend run test:browser:app -- --project=next` | **42 passed**（1.7 分钟；16 helper + 13 oracle + 8 shell + 3 document-session + 2 design，逐文件条数已核） |
+| legacy 浏览器 | `npm --prefix frontend run verify:legacy-baseline` | **通过**（attempt 4：干净 3/3 次，环境性 0，可疑 0）；attempt 1–3 各判定失败，六列明细与逐条人工分诊在 §6 |
 | 切片表自检 | `npm --prefix frontend run check:slice-map`（= `node frontend/scripts/extract-alpine-inventory.mjs --check`） | **退出码 0**：`2187 条 / 2255 次出现；SLICE_MAP 的 22 个区间项与 5 个切片合计全部等于 expected；未归属 12 条且 BI- 列表逐字相同`（同一件事也在 `gate:app:fonts-free` 里跑一遍） |
-| 会话自检 | `node frontend/scripts/verify-legacy-baseline.mjs --self-test` | **退出码 0**：14 条夹具全 `ok`（分类器 / 判定 / 收集计数 / 重试检测 / 交叉检查） |
+| 会话自检 | `node frontend/scripts/verify-legacy-baseline.mjs --self-test` | **退出码 0**：18 条夹具全 `ok`（分类器 / 判定 / 收集计数 / 重试检测 / 交叉检查 / 「跑满整套」三向，§4.4 第 17 条） |
 | 冻结核对 | 见 §8 | **空输出** |
 | Python 回归 | `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` | **354 passed**（后端零改动） |
 
@@ -151,12 +157,18 @@
    实测 `.github/workflows/quality.yml` 缓存字体载荷后跑 `gate:app` + **不加 project 过滤**的
    `test:browser` → **oracle 在 CI 里会跑，「CI 绿」包含它**。Task 10 评审实测更正，
    计划的 Global Constraints 与 Task 10 Step 4 两处已改。教训：**跨计划的事实必须实测后引用**。
-2. **两条工作区前置项到收口时仍未处置**（`docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md`
-   的「已删除未暂存」与 `frontend/.bin` 悬空链接）→ 见 §8。计划把它们记为「由所有者处置，不在任何 Task 内」，
-   但它们直接决定 §8 的 `git status --short` 判据能否为空。
-3. **收尾打磨轮的 Bundle B 没有执行**：`StatsBar` 的「新建」把下拉开在默认位置而不是按钮下方
-   （下拉锚点是 `FilePanel` 局部状态，`WorkspaceMain.onNewItem` 只开开关、不带锚点）。
-   已作为**未覆盖条目 7** 登记进覆盖台账，归属「计划 2 收尾打磨轮（Bundle B），不晚于计划 4」。
+2. **两条工作区前置项在计划期间一直未处置**（切片设计文档的「已删除未暂存」与 `frontend/.bin` 悬空链接）：
+   计划把它们记为「由所有者处置，不在任何 Task 内」，而它们直接决定 §8 的 `git status --short` 判据能否为空——
+   整个实施期间那条判据都是不成立的。**收口第二轮由所有者逐条裁定并处置完毕**（恢复 / 入库 / 验证后删除），
+   三条脏项与判据见 §8。教训：**「不在任何 Task 内」的东西不会自己消失**，它会把一条判据悄悄变成假的。
+3. **收尾打磨轮的 Bundle B：`StatsBar` 的「新建」把下拉开在默认位置而不是按钮下方** —— 计划阶段它
+   「没有执行」，登记为未覆盖条目 7；**现已在 `62dc16f` 落地并把该条关闭**（台账里编号 7 保留不复用）。
+   形态：锚点从 `FilePanel` 的局部 state 提升进 `ui-store`（`newItemAnchor` 存按钮的**矩形快照**而非 DOM
+   元素，避免跨渲染失效；`FilePanel.tsx:106`/`:595` 读，`WorkspaceMain.tsx:247-249` 让首页统计条与空态
+   两条路径都写），`NewItemDropdown` 的定位签名与上翻逻辑（`DROP_DOWN_ESTIMATED_HEIGHT = 330`）一字未动。
+   覆盖：`FilePanel.test.tsx:199`/`:243` 2 条 + `next-shell.spec.mjs` 1 条真实几何（单测必须按元素桩
+   **两个不同**的矩形——jsdom 的 `getBoundingClientRect()` 恒为全 0，不桩则断言恒真）。
+   证伪：去掉首页那一侧写锚点 → `expected '0px' to be '340px'`；接回 → 28 passed。
 4. **计划 Step 3 模板误把 BC-0093 / BC-0096 列为本切片覆盖**：这两条是**编辑器**上的拖放目标
    （`link-drop-target` / `onEditorDrop`），属计划 6。全仓 `grep -rn 'link-drop-target' frontend/src/` 无命中。
    覆盖台账已把它们移入「未覆盖条目」并指定归属，**没有照抄模板**。
@@ -198,6 +210,49 @@
 15. **「347 条」加了限定词**（评审 Minor 5）：它容易被读成「347 条全部实现」，
     而同一节的未覆盖条目 1–4/6/8 正好落在这些区间里 → 改为明写
     「这是**归属**本切片的条数，不是**已实现**的条数」。
+
+---
+
+### 4.4 收口第二轮复核新发现并修掉的两条（都带反向验证）
+
+收口记录写完之后，控制器在 HEAD 上**自己顺序重跑了一遍全部判据**（前一节的数字部分取自更早的树、
+部分来自并行任务的混合工作树）。两条只有在这一次才暴露：
+
+16. **`gate:app` 只在中文 locale 的机器上绿**（HEAD `62dc16f` 实测**退出码 1**，4 条失败）：
+    `homepage.test.ts` 的三处与 `hooks.test.tsx` 的一处把**中文名当排序键**，而实现是不带 `locale`
+    参数的 `localeCompare`（逐字对齐 `app.js:845-847`/`:2726`）。本机 `LANG` 未设时 Node 按 en-US
+    根排序规则走，CJK 顺序与中文拼音序**整体相反** → 三条目录/笔记顺序断言全反，第四条同理
+    （`默认`/`小说` 的项目名排序）。这不是「本机环境问题」：`.github/workflows/quality.yml:63` 跑的
+    就是 `gate:app`，runner 是 ubuntu-latest（默认 locale `C.UTF-8`），workflow 全文没有设任何 locale——
+    而 `C.UTF-8` 那一档是**实测**的，不是推断 → **CI 会红**。
+    修法沿用 Task 4 评审对同一类缺陷的既定裁定：**只改测试数据为 locale 中性的 ASCII**，
+    不给 `localeCompare` 传 `locale`（那是一处未授权的行为改变；生产行为仍如台账第 20 条所记）。
+    副带修好一条**本来就弱**的断言：创建项目那条的期望值与 append 顺序相同，任何实现都能通过；
+    换名之后期望值变成 append 顺序的反序，才真的咬住「按名称排序」。
+    验证是**四档 locale × 修前修后**各跑一次全量单测（`git restore --source` 换测试文件，其余同树）：
+
+    | 运行环境（`LANG`/`LC_ALL`） | 修前 `4 failed / 387` 还是 `391` | 修后 |
+    | --- | --- | --- |
+    | 不设（本机默认，Node 解析成 en-US） | **exit 1，4 failed** | exit 0，391 |
+    | `C.UTF-8`（GitHub ubuntu-latest 的默认值） | **exit 1，4 failed** | exit 0，391 |
+    | `C` | **exit 1，4 failed** | exit 0，391 |
+    | `zh_CN.UTF-8` | exit 0，391 | exit 0，391 |
+
+    「CI 会红」这一条不是推断：`C.UTF-8` 那一档就是按 runner 的默认 locale 实测的，
+    且 `.github/workflows/quality.yml` 全文没有任何 locale 设置（`grep` 无 `LANG`/`LC_ALL`），
+    它第 63 行跑的正是 `gate:app`。修后四档全绿 = 这套断言从此与运行环境无关。
+    同一类缺陷在**浏览器侧不存在**，两条都查过：`playwright.config.mjs:73` 把 `locale` 钉成 `zh-CN`
+    （runner 与本机同形），且 `browser-tests/*.mjs` 里 `toEqual([` 中不含 CJK 字面（`grep` 无命中）。
+    四档 locale 跑的是**全量** 391 条，所以「还有没有别的 locale 依赖断言」这个问题由这次扫描一并回答：没有。
+17. **`verify-legacy-baseline` 的「本次运行没有跑满整套」在真失败时假阳性**（`62dc16f` 新加的那条判据）：
+    `stats.expected` 只数「按预期通过」的用例，所以**任何一条真失败**都会让它变成 73，
+    于是那次失败除了自己的分类之外，还会被**追加**合成一条「这一轮没跑满整套」的可疑项——
+    把人工分诊指向一个并不存在的问题（6 次全量运行里有 2 次各撞到一条负载抖动，两次都被这样追加报告）。
+    修法：判据改数**执行总数** `expected + unexpected + flaky + skipped === 74` 且 `skipped === 0`。
+    夹具（`--self-test` 由 14 条增至 **18 条**，退出码 0）：真失败（73/1/0 跳过）→ **不得**追加该条；
+    静默丢弃（73/0/0）→ **仍然**报；跳过（73/0/1）→ 仍然报（原有夹具）。
+    证伪：把判据退回 `expected !== 74` → 只有新增的那条 FAIL、退出码 1；改回 → 18 条全 ok。
+    **注意这条修的是报告的准确性，不是判定口径**：出现任何「可疑」即失败的规则一字未动。
 
 ---
 
@@ -270,15 +325,41 @@
 ## 6. legacy 基线机制的 3 次实测表
 
 `npm --prefix frontend run verify:legacy-baseline`（每次运行前 `rm -rf .playwright-data`，
-每轮都重新探测 4173/5174 是否被孤儿占用）在 2026-09-20 的 HEAD 上实测：
+每轮都重新探测 4173/5174 是否被孤儿占用）在 2026-09-20 的 HEAD 上实测。
+**跑了 4 个 attempt（12 次运行）才拿到绿色判定，全部如实登记**——只抄最后那次会把这套机制的价值抄没了。
+attempt 1–2 跑在 §4.4 第 17 条修好**之前**（所以每次真失败都伴随一条冒报的「没跑满整套」），
+attempt 3–4 跑在修好**之后**（同样的一次真失败只报一条）：
 
-| 次 | passed | failed | 失败分类 |
-| --- | --- | --- | --- |
-| 1 | 74 | 0 | — |
-| 2 | 74 | 0 | — |
-| 3 | 74 | 0 | — |
+| attempt | 次 | passed | failed | 失败分类 |
+| --- | --- | --- | --- | --- |
+| 1 | 1 | 73 | 2 | environmental、suspicious |
+| 1 | 2 | 74 | 0 | — |
+| 1 | 3 | 74 | 0 | — |
+| 2 | 1 | 74 | 0 | — |
+| 2 | 2 | 74 | 0 | — |
+| 2 | 3 | 73 | 2 | suspicious、suspicious |
+| 3 | 1 | 74 | 0 | — |
+| 3 | 2 | 74 | 0 | — |
+| 3 | 3 | 73 | 1 | suspicious |
+| 4 | 1–3 | 74 | 0 | —（三次全干净） |
 
-判定：**通过**（干净 3/3 次，环境性 0，可疑 0；共 74 个用例）。退出码 0。
+**判定：通过**（attempt 4：干净 3/3 次，环境性 0，可疑 0；退出码 0）。
+前三个 attempt 的判定都是**失败**，机制按规则要求人工分诊；分诊结果逐条：
+
+- **attempt 1 / run 1**：`Agent 面板…上下文入口` 的 `expect.poll` 用满超时，落在
+  `agent-harness-rebuild.spec.mjs` → **命中第二条已知签名，记环境性**。同一次那条 `suspicious`
+  是「本次运行没有跑满整套」——那是 §4.4 第 17 条那个假阳性，当时会被读成「有个用例没执行」，
+  而它只是上一条真失败的副作用。
+- **attempt 2 / run 3**：`agent-harness-rebuild.spec.mjs:1043` `unknown canonical chapter write`
+  → 未命中签名，按规则可疑。人工分诊：单独重跑该用例 **3 次全通过**。合成项同样来自第 17 条。
+- **attempt 3 / run 3**：`ui-repair.spec.mjs:481` `设置与故事地图导航标记当前位置` → 可疑（此时判据
+  已修好，只报一条，不再冒「没跑满」）。人工分诊：单独重跑 **6 次，5 通过 / 1 失败**
+  （失败的是 `#story-overview-nav` 第 5 项没拿到 `is-active` 的滚动定位竞态）——
+  所以这条**不是纯负载抖动，它单独跑也会抖**。该文件在本计划期间零改动
+  （`git log --oneline 1ad9486..HEAD -- frontend/browser-tests/ui-repair.spec.mjs` 空输出），
+  处置与「不要靠拓宽签名表变绿」的理由见 §9 第 7 条。
+
+三个坏 attempt 撞到的是**三个互不相同**的用例，且都不在本计划改动的路径上。
 
 机制要点（设计 §5.3）：
 
@@ -288,8 +369,9 @@
   `expect.poll` 用满超时且落在 `agent-harness-rebuild.spec.mjs` → 环境性（负载竞态）。
   其余一律「可疑」。
 - **不设 `retries`**（`playwright.config.mjs` 已写明理由：重试会把真实 oracle 差异一起吞掉）。
-- 自检：`node frontend/scripts/verify-legacy-baseline.mjs --self-test` → 14 条夹具全 `ok`、退出码 0。
-  夹具覆盖分类器、判定（通过与失败两个方向）、收集计数、重试检测、**失败条数与 `stats.unexpected` 的交叉检查**。
+- 自检：`node frontend/scripts/verify-legacy-baseline.mjs --self-test` → 18 条夹具全 `ok`、退出码 0。
+  夹具覆盖分类器、判定（通过与失败两个方向）、收集计数、重试检测、**失败条数与 `stats.unexpected` 的交叉检查**，
+  以及「跑满整套」这条判据的**三个方向**（真失败不得冒报 / 静默丢弃必须报 / 跳过必须报，§4.4 第 17 条）。
 
 ---
 
@@ -333,25 +415,17 @@ $ git log --oneline 1ad9486..HEAD -- frontend/app.js frontend/index.html fronten
 （空输出 —— 冻结路径在本计划期间零提交）
 ```
 
-`git status --short` **非空，且只有开工前就存在的三条**（**未处置，如实报告**）：
+`git status --short` 在开工时有**三条与本计划无关的前置脏项**，收口时**三条全部处置完毕**
+（计划把处置权写给所有者、不放进任何 Task；所有者 2026-09-20 收口第二轮逐条裁定）：
 
-```bash
-$ git status --short
- D docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md
-?? docs/superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md
-?? frontend/.bin
-```
+| 脏项 | 开工时的状态 | 处置 | 判据 |
+| --- | --- | --- | --- |
+| `docs/superpowers/specs/2026-09-19-react-rewrite-plan-2-workspace-design.md` | **已删除未暂存**（该文件在 `1ad9486` 里存在，计划全篇按 `§x.y` 引用它） | **恢复**（`git restore`），删除不入库 | 恢复后 345 行、与 `1ad9486` 的同文件一致；计划第 11 行的「上游设计」链接与 `§x.y` 指代重新有对象 |
+| `docs/superpowers/plans/2026-09-19-react-rewrite-plan-2-workspace.md` | 未跟踪（5733 行） | **提交进版本库** | 与计划 1 的同款文件（`…plan-1-foundation.md`，已跟踪）一致 |
+| `frontend/.bin` | 指向 `/tmp/zustest/node_modules/.bin` 的**悬空符号链接**（未跟踪） | **先验证再删**：`test -e` 判空（`/tmp/zustest/node_modules` 在、`.bin` 不在）＋全仓 `grep` 无任何配置/脚本/CI 引用 → 确认是 9-19 那次 zustand 实验的残留，`rm` 掉这一条链接（不是目录、不在 git 里） | 删除后 `git status --short` 不再出现它 |
 
-- 第一条：切片设计文档的「已删除未暂存」——该文件在 `1ad9486` 提交里存在，本计划引用它。
-  其内容已按 §4.1 / §7 抄进本记录与 `behavior-coverage.md`，**但它仍是一处未提交的删除**。
-- 第二条：计划文件未跟踪（`.superpowers/sdd/` 被 gitignore，计划文件本身不在其下）。
-- 第三条：`frontend/.bin` 是指向 `/tmp/zustest/node_modules/.bin` 的**悬空符号链接**（未跟踪）。
-
-三条都由所有者处置（计划的「开工前的两条工作区前置项」），**不在任何 Task 内**。
-本收口**未触碰**它们（未 `git add`、未删除、未恢复）。因此设计文档里
-「`git status --short` 空输出」这一判据**在本工作区不成立**——
-成立的是「与开工时相比没有新增脏项」，这一点由上面的逐条比对保证。
-
+处置后的收口提交上 `git status --short` 为**空输出**，因此设计文档里那条
+「`git status --short` 空输出」判据**在收口时成立**（此前它一直不成立，§4.2 第 2 条记的就是这件事）。
 未进版本库的构建产物（`frontend/agent-react.js`、`frontend/dist/`、`frontend/dist-app/`、
 `frontend/public/fonts/`、`.playwright-data/`）在跑门禁时会被重新生成，属预期行为，不构成对冻结基线的修改。
 
@@ -375,6 +449,12 @@ $ git status --short
    （台账第 33 条）：两条都在项目列表这个共用面上，越晚处理越贵。
 6. **待最终评审分诊的累计 Minor**：见 §10。它记录在本文件里而不是只留在 SDD 台账里，
    因为 `.superpowers/sdd/` 不进版本库。
+7. **`--project=legacy` 那 74 个用例在全量运行下会抖，且抖动点每次不同**（收口实测 4 个 attempt
+   ×3 运行 = 12 次，其中 3 次各撞到**一个不同的**用例，明细与逐条分诊在 §6）。前两条单独重跑都通过
+   （3/3）；第三条 `ui-repair.spec.mjs:481` **单独跑 6 次也会失败 1 次**，所以它不是负载抖动，
+   是一条真实的滚动定位竞态（该文件本计划期间零改动）。**不要**为了拿到绿色判定去拓宽「已知签名」表——
+   那正是这套机制要防的放水方向。要做的是把抖动根源查掉（串行化？把那几条的等待换成显式等待？），
+   或者接受「判定=失败 + 逐条人工分诊」这个成本，并把口径写进计划 3 的门禁说明。
 
 ---
 
@@ -435,3 +515,11 @@ $ git status --short
 
 **收口自身（Task 11）**：`--check` 的总条数 2187 / 2255 是硬编码常量（刻意的，见 §4.2 第 6 条）；
 生成物的「切片」列让整份清单每行都变（读取 diff 时须按 §3 的机器核对方式读）。
+
+**收口第二轮（§4.4）留给最终全分支评审的两件事**：
+① 「中文名当排序键 + 不带 locale 的 `localeCompare`」这一类缺陷**已经出现过两次**——Task 4 评审抓到
+`domain/sort.test.ts` 一次并改了那一处，本收口又在 `homepage.test.ts` / `hooks.test.tsx` 里撞到第二次。
+后续计划的每个切片都会写新断言，所以这一类要**全仓机械扫**（找 `toEqual` 数组里出现 CJK 字面、
+且被测代码走 `localeCompare`）而不是等下一次门禁红；
+② §9 第 7 条的 legacy 抖动清单，请在计划 3 之前给出一个处置（修根源 / 接受人工分诊成本），
+不要靠拓宽已知签名表让它看起来不存在。
