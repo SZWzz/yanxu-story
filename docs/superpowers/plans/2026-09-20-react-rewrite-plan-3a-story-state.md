@@ -132,8 +132,9 @@ frontend/browser-tests/
 | --- | --- | --- |
 | `BC-0123` | 故事域写冲突是 **HTTP 400 + detail 含 `revision conflict`**，实现**不得**依赖 409；冲突后必须重载并给作者可恢复提示 | `app.js:5867–5868`、`main.py:1088–1090` |
 | `BC-0124` | `GET /api/story/project` 在缺 `project_id` 时有**写副作用**；前端任何故事 query 在无活动项目时**不得发请求** | `main.py:1253`、`story_state.py:577–585`、`app.js:2405–2407` |
-| `BC-0125` | overview 滚动定位的 7 段是固定 id，且 **`story-story-control` 命中时记为 `story-canon-boundary`**（刻意不加第 7 个导航项） | `app.js:1536–1552`（源码注释即理由） |
+| `BC-0125` | overview 定位的 7 段是固定 id，且 **`story-story-control` 命中时记为 `story-canon-boundary`**（刻意不加第 7 个导航项）；**两个方向都要**：滚动驱动的 `updateStoryWorkspaceActiveSection`(`app.js:1536–1551`) 与点击驱动的 `scrollStoryWorkspaceTo`(`:1487–1497`) 各写了一份这条规则 | 源码注释即理由；只搬一份 = 点导航时高亮错段且无断言会红（设计 §2.7） |
 | `BC-0126` | `#story-settings-section` 承载的是**实体列表**，与「设置」无关；id 是被冻结断言锁住的 DOM 契约 | `index.html:5645`、`app.js:1541` |
+| `BC-0127` | **否定契约**：实体的证据字段（summary / aliases / `metadata.story_rule_source`）**不得影响**导入噪音判定——旧版这条是死逻辑（`app.js:6400` 与 `:6401` 返回值相同，`storyEntityHasEvidence` 全仓只有一个调用点），照搬并登记，要改须所有者显式授权 | `app.js:6386–6402`（设计 §4.3） |
 
 ---
 

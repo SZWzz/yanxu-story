@@ -204,6 +204,16 @@ gap 清单逐字就是这么写的（`oracle-workspace.spec.mjs:205–207` 的 `
 scroll 事件不属本切片（那是行为改变）。计划 2 收口 §9 记过这条用例在全量运行里会抖
 （单独 6 次挂 1 次），本切片交付后必须复测它是否仍是那 1/6，并把结论写进收口记录。
 
+**归并规则其实有两份**（Task 2 分片实测发现，控制器复核确认，`app.js:1493–1495`）：
+除了上面这个由 **滚动事件**驱动的 `updateStoryWorkspaceActiveSection`，
+**点击导航项**走的 `scrollStoryWorkspaceTo`(`:1487–1497`) 里也各自写了一份
+同样的 `sectionId === 'story-story-control' ? 'story-canon-boundary' : sectionId`，
+并且带自己的注释（"keep the parent navigation item active while the disclosure is opened"）。
+两个方向是两条独立代码路径：**只搬一份，BC-0125 就只覆盖一半**
+（滚动时高亮对、点导航时高亮错，而且没有任何断言会红）。
+所以 `story-scroll-spy.ts` 必须同时搬这两个函数，测试必须**双向各一条**。
+本条同时是 §4.1 搬运清单的一处遗漏，已就地补上。
+
 ### 2.8 命名陷阱
 
 `#story-settings-section`（5645）里装的是**实体列表**，与「设置」无关。它是被冻结断言锁住的 DOM 契约，
@@ -271,7 +281,7 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 | `BI-` | `plan-3a-story-state` 260 条 = §1.1 的 10 段（`slice-map.mjs` 第 13 项，区间 `[5379,5845]`） |
 | oracle | 新增 `frontend/browser-tests/oracle-story.spec.mjs`（`next` project only），用例集合见 §5.2；每条两侧 `trace.length > 0` |
 | 未迁移清单 | 缩短：`STORY_DOMAIN` 10 条 × 2 token = **20 条**由本切片关闭（§5.2） |
-| 契约 | `behavior-contracts.md` 只增：至少覆盖 CAS 冲突、`GET /story/project` 的写副作用、scroll-spy 归并规则、`#story-settings-section` 的真实语义四条 |
+| 契约 | `behavior-contracts.md` 只增：从 `BC-0123` 起，至少五条 —— CAS 冲突、`GET /story/project` 的写副作用、scroll-spy 归并规则（**两个方向**）、`#story-settings-section` 的真实语义、实体证据字段不影响噪音判定（§4.3 的死逻辑） |
 | 台账 | `behavior-coverage.md` 追加 `plan-3a-story-state` 一行（状态在收口时置「已验收」） |
 
 ---
@@ -288,8 +298,19 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 | `mergeStoryProposals` | `:2545–2555` | `domain/story-proposals.ts` |
 | `storyCommitDiffSummary` | `:6271` | `domain/story-commits.ts` |
 | `storyEntityIsImportNoise` / `…DisplayScore` / `…DisplayStats` | `:6394` / `:6408` / `:6417` | `domain/story-entities.ts` |
-| `updateStoryWorkspaceActiveSection` + `workspaceSectionAtScroll` | `:1536–1552` / `:1499` | `domain/story-scroll-spy.ts` |
-| `storyProjectReady` | `:1559` | 归 store 选择器，不是 domain |
+| `workspaceSectionAtScroll` | `:1499–1521` | `domain/story-scroll-spy.ts` |
+| `updateStoryWorkspaceActiveSection` | `:1536–1551`（原写 1552，实测末行是 `},`、1552 为空行） | 同上 |
+| `scrollStoryWorkspaceTo` | `:1487–1497` | 同上。**本表原先漏了它**：它带第二份归并规则，见 §2.7 |
+| `storyRelationStatusLabel` / `storyVisibilityLabel` / `storyConfidenceLabel` | `:2318–2321` / `:2323–2326` / `:2333–2336` | `story-labels.ts`。`storyRelationshipMeta` 的**依赖闭包**，不一起搬就取不到标签。注意 `storyVisibilityLabel` 用 `replace('-','_')`（只换第一个）而近邻的 `storySourceLabel`(`:2328–2331`) 用 `replaceAll` —— **照抄，不许顺手统一** |
+| `storyEntityHasEvidence` / `storyEntityDisplayKey` | `:6386–6392` / `:6404–6406` | `story-entities.ts`（同样是依赖闭包；前者见 §4.3 的缺陷条） |
+| `storyLabel` | `:1555–1557` | **不搬**：就是 `t('story.'+key)`，由调用方注入翻译 |
+| `storyProjectReady` | `:1559–1566` | 归 store 选择器，不是 domain |
+
+**domain 层的一条既有约定，本切片必须保持**（实测：`grep -rn 'from "@app/i18n"' src/domain/` 零命中，
+`src/domain/*.ts` 的非测试文件只 import domain 内部）：**domain 不 import i18n、不 import store、
+不 import service**。因此 `story-labels.ts` 的形态是**注入**
+`translate(key, params?)`，由组件侧传真实的 `t`。这不是洁癖——它同时让「缺 key 的回退形态」
+在单测里可控（§4.3 第 2 条），否则 domain 单测会被迫加载词表。
 
 `*Label` 那批（总设计 §6.1 说约 60 个）本切片**只搬故事域实际用到的**，其余留给各自切片；
 搬运时连 `t('story.' + key)` 的回退口径一起搬。
@@ -323,7 +344,26 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 2. 冲突提示的测试必须**钉住回退形态本身**（缺 key 时呈现什么就断言什么），
    不能断言一句手抄的英文句子——计划 2 §5.1 记过这个坑（单测读不到仓根 `locales/`，
    词条是手抄同步的，挡得住占位符名被改，挡不住文案被默默改写）。
+   **回退是三档，不是一档**（实测 `src/i18n/index.ts:27–33`）：
+   当前 locale 查不到 → 回落 **en-US** → 还查不到才返回 **key 本身**。
+   所以「回退形态」要按 key 落在哪一档分别断言：上面那 6 个故事键在 en-US 也缺，
+   对任何 locale 都会露出字面 key；而 de/ja 等 960 个键只是**露英文**，
+   断言成字面 key 就是错的。写测试前先确定这个 key 到底缺在哪一层。
 3. 这 6 个键逐条进覆盖台账的「未覆盖条目」，归属写清「旧版同样缺 key，非本切片回归」。
+
+**另：实测到一处旧版死逻辑（Task 2 分片发现，控制器复核），按 §4.3 的纪律「与旧版同形并登记」**
+
+`app.js:6394–6402` 的 `storyEntityIsImportNoise` 里，`if (this.storyEntityHasEvidence(entity)) return false;`
+(`:6400`) 与它的 fallthrough `return false;`(`:6401`) **返回值相同**；而 `storyEntityHasEvidence`
+(`:6386–6392`) 全仓**只有这一个调用点**。所以它对结果**没有任何影响**：
+一篇名叫 `ab` 的实体哪怕带着完整 summary、别名、规则来源，仍然被判成导入噪音
+（`isLowerAsciiToken` 的 `return true` 在 `:6399` 就先发生了）。
+
+处置：**照搬，不悄悄修**。要有判别性测试钉住这个形态 ——
+`isImportNoise({name:'ab', summary:'有证据'}) === true`，
+把它「修好」（改成 `return !hasEvidence` 之类）时这条必须红。
+列为新契约候选（`BC-0123` 起的编号段里给一条否定契约：不得让证据字段影响噪音判定，
+除非所有者显式授权改变这个行为）。**§4.1 与计划 2 都没有预见到这一条。**
 
 ---
 
