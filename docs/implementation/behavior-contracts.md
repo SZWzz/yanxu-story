@@ -403,3 +403,19 @@ grep -oE '"[a-zA-Z][a-zA-Z0-9]*\(' frontend/index.html | tr -d '("' | sort -u
 | `x-text="storyProject?.name \|\| projectRoot?.id \|\| storyProjectId"` | `tests/test_story_ui.py:427` | BC-0076 |
 
 最后一条在生成物里写作片段时，`|` 会转义为 `\|`，所以检索原文前需要先还原转义。
+
+---
+
+## 九、计划 2 新立的语义契约（Task 11 补）
+
+编号续在既有条目之后（`BC-0119`–`BC-0122`），**不改动任何既有编号与既有条目**。
+这四条都是本切片实施中从**冻结源码**里读出来、而此前没有任何条目覆盖的语义。
+每条的行号都在写进本文件时重新核对过一次（`frontend/app.js` 与 `frontend/index.html` 全程冻结）。
+
+| 契约 ID | 来源线索 | 关联 | 语义契约与验收要点 |
+| --- | --- | --- | --- |
+| BC-0119 | `app.js:10519` | BI-1970（`@drop="if(draggedItem) onFolderDrop('')"`，拖拽区）、BI-1968/BI-1964/BI-1966、BC-0113 | **否定契约**：新实现中**不得存在**对未定义方法 `saveExpandedFolders()` 的调用，拖拽一个**已展开**的文件夹必须真的移动。旧版在 `wasExpanded` 分支里先改 `expandedFolders` 再调这个全仓无定义的方法 → 抛 `TypeError`，`POST /api/folders/move` **根本不发出**，UI 静默失败、刷新后回滚。验收：拖拽已展开的目录后必须发出 `POST /api/folders/move`（对应 oracle 的 D1 例外用例，两侧行为**有意不对称**：旧版不发、新版发）；`frontend/src/` 里 `saveExpandedFolders` 只允许出现在**说明性注释**里（`mutations.ts:522`/`:550`、`mutations.test.tsx:503`/`:507`），**不得有可执行的调用**——新增调用会让 `mutations.test.tsx` 那条「真的移动了」的用例变红。 |
+| BC-0120 | `index.html:10542` 的注释 vs `app.js:1155-1160`、`app.js:1276-1280` | BI-0883（浮层 `x-show="showQuickSwitcher"`）、BI-0322/BI-0323（浮层与输入框的 `@keydown`）。全局绑定本身在 `app.js` 里，不在生成物的提取范围内 | Quick Switcher 的键盘绑定是 **`Cmd/Ctrl + Alt + P`**（旧版注释写 `(Ctrl+K)`，**错**）。`Cmd/Ctrl + K` 是**编辑器内**的插入链接（`insertLink()`）。两者都以**代码**为准，不以注释为准。验收：`Ctrl/Cmd+Alt+P` 打开 Quick Switcher 且 `preventDefault`；`Ctrl/Cmd+K` 不得打开 Quick Switcher（编辑器未迁移期间它无从生效，计划 6 接上）。 |
+| BC-0121 | `app.js:8646-8653` | BC-0113、BC-0114（`renderRootItems`）、`src/domain/system-notes.ts` | 「故事资料」四篇的判定是**三条件**：`note.type === 'note'`、路径**不含 `/`**、名称在 `Set(['人物.md','世界.md','关系.md','故事线.md'])` 内。上一轮迁移层 `react/app/WorkspaceFilePanel.tsx:26`/`:574`/`:577` 只按 `SYSTEM_NOTE_PATHS.has(path)` 过滤（**单条件**，漏掉「无层级」这一条）→ 子目录里的同名文件会被误分到「故事资料」组。**那是偏离，不是规格。** 验收：`第一卷/人物.md` 必须落在**用户文件**组；system 组必须**排除**用户笔记（`ui-repair.spec.mjs` 的 `[data-story-files-group]` 断言）。 |
+| BC-0122 | `app.js:14453-14467` | BI-2105（`x-effect` → `filterQuickSwitcher(quickSwitcherQuery)`）、BI-0481、BI-0673、`locales/*.json` 的 `quick_switcher.recent_hint` | Quick Switcher 的**空查询**返回 `notes` 的**前 10 条**（`(this.notes || []).filter(n => n.type === 'note').slice(0, 10)`），**不是**按修改时间排序的「最近」。文案键 `quick_switcher.recent_hint`（两个 locale 都写「显示最近文档」）与实现不一致，属**已知偏离**：改成真「最近」是新行为，不在搬运范围内。另记：`app.js:14438` 初始结果那行用的是 `this.allNotes`，而该字段全仓无定义（`app.js:14438` 是唯一出现处）→ 初始结果**恒为空**。验收：空查询时结果条数为 `min(notes.length, 10)` 且顺序等于 `notes` 的顺序。 |
+
