@@ -15,6 +15,20 @@ const documents = vi.hoisted(() => ({ read: vi.fn(), create: vi.fn(), save: vi.f
 vi.mock("@app/services/project-service", () => ({ createProjectService: () => service }));
 vi.mock("@app/services/document-service", () => ({ createDocumentService: () => documents }));
 
+/**
+ * **真词条，逐字取自 `locales/zh-CN.json`**（`notes.already_exists`，原文含换行）。
+ *
+ * 为什么用真文案而不是转述：转述只验证「插值发生了」，真文案**同时**把「用户看到的这句话」
+ * 钉住——而这两件事的失效方式不同（前者在组件漏传参数时红，后者在词条被改写时红）。
+ *
+ * 一处已知限制：单测跑在 `frontend/` 里，Vite 的模块解析**不允许**读到仓根的 `locales/`
+ * （`import.meta.glob("../../../../locales/*.json")` 返回 0 项、直接 `?raw` 导入报
+ * 「Failed to resolve import」），所以这份文案是**手抄同步**的。词条被改名/改占位符时
+ * 测试仍然会红（渲染结果跟着词条变、这里的期望不变），但「词条本身没被改动」这件事
+ * 只能靠评审看 diff。
+ */
+const REAL_ALREADY_EXISTS = '此位置已存在名为 "{{name}}" 的文档。\n请选择一个不同的名称。';
+
 const KEYS = [
   "templates.create_from_template", "templates.select_template", "templates.choose_template",
   "templates.available_placeholders", "templates.no_templates", "templates.create_note",
@@ -155,9 +169,7 @@ describe("TemplateModal", () => {
   it("目标文档已存在时不发请求，并给出带真实名字的提示", async () => {
     // 哨兵字典里 `notes.already_exists` 是没有占位符的整串哨兵，**测不到「参数插进去了没有」**：
     // 把 `{{name}}` 漏掉也照样「包含哨兵」。因此这一条用 overrides 换成带占位符的真实词条。
-    installSentinelDictionary(KEYS, {
-      "notes.already_exists": "已存在名为「{{name}}」的文档。",
-    });
+    installSentinelDictionary(KEYS, { "notes.already_exists": REAL_ALREADY_EXISTS });
     service.listNotes.mockResolvedValue({
       notes: [{ path: "第一卷/开篇.md", name: "开篇", type: "note" }],
       folders: ["第一卷"],
@@ -172,8 +184,9 @@ describe("TemplateModal", () => {
     // 旧版 `app.js:7779` 传的是 `{ name: validation.sanitized }`——名字必须**真的出现在文案里**。
     // 只断言「有 alert」或「文案是哨兵」都测不到这一点（哨兵值里没有占位符，漏填 `{{name}}`
     // 也照样「包含哨兵」），所以这里断言整条渲染结果。
-    expect(container.querySelector("[role='alert']")?.textContent).toBe("已存在名为「开篇」的文档。");
-    expect(container.querySelector("[role='alert']")?.textContent).not.toContain("{{name}}");
+    expect(container.querySelector("[role='alert']")?.textContent).toBe(
+      '此位置已存在名为 "开篇" 的文档。\n请选择一个不同的名称。',
+    );
     expect(service.createNoteFromTemplate, "已存在时必须一个请求都不发").not.toHaveBeenCalled();
   });
 
