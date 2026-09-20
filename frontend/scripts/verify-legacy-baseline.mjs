@@ -102,7 +102,14 @@ export function maxRetry(report) {
   return seen;
 }
 
-/** 汇总判定：≥2 次干净且无「可疑」→ 通过。 */
+/**
+ * 汇总判定：**≥2 次干净、至多 1 个环境性失败、零可疑** → 通过。
+ *
+ * 三条一起才是所有者给的口径「74 个用例，允许至多 1 个**需人工确认的环境性失败**」。
+ * 只查「干净 ≥2 且可疑 =0」会在 `--runs 6` 这类加跑里**变松**：4 次环境性 + 2 次干净
+ * 也算过，而那已经超出「至多 1 个」的口径。环境性失败本身要人工确认，
+ * 它的条数因此必须与干净次数一样被断言（评审 Minor #5）。
+ */
 export function summarize(runs) {
   const cleanRuns = runs.filter((run) => run.failures.length === 0).length;
   const suspicious = runs.flatMap((run, index) =>
@@ -115,7 +122,7 @@ export function summarize(runs) {
       .map((failure) => ({ run: index + 1, ...classifyFailure(failure), failure }))
       .filter((entry) => entry.kind === "environmental"),
   );
-  const pass = cleanRuns >= 2 && suspicious.length === 0;
+  const pass = cleanRuns >= 2 && suspicious.length === 0 && environmental.length <= 1;
   return { pass, cleanRuns, environmental, suspicious };
 }
 
@@ -151,6 +158,29 @@ export function collectTestCount(report) {
   };
   for (const suite of report.suites ?? []) walk(suite);
   return seen;
+}
+
+/**
+ * `collectFailures` 与报告自带汇总（`stats.unexpected`）的**交叉检查**。
+ *
+ * 为什么必须有：`collectFailures` 是整条判定链的输入，它**静默失效的方向是「一切正常」**
+ * ——把 `spec.ok` 读反、把 `results[].errors` 取错，都会让一整轮真失败的报告被抽成
+ * `failures: []`，于是脚本照样打印「74 | 0 | —」并判「通过」。
+ * `collectTestCount`（74）**抓不住**这一类：树遍历没错、用例数没少，只是失败没被认出来。
+ *
+ * 判据：报告对象里 `stats.unexpected` 是 Playwright 自己数的「非预期结果」条数，
+ * 与抽出来的失败条数**必须相等**；不等即说明抽取逻辑与报告结构脱节，一律按可疑处理
+ * （宁可人工分诊，也不放过一整轮的失败）。返回一条合成失败或 `null`。
+ */
+export function crossCheckFailures(report, failures) {
+  const unexpected = Number(report?.stats?.unexpected ?? 0);
+  if (failures.length === unexpected) return null;
+  return {
+    file: "verify-legacy-baseline.mjs",
+    title: "失败条数与报告汇总不符",
+    error: `从报告里抽出 ${failures.length} 条失败，而报告自己的 stats.unexpected 是 ${unexpected} 条：`
+      + "抽取逻辑（spec.ok / results[].errors）与报告结构脱节了，这次的「干净」不可信。",
+  };
 }
 
 function runSelfTest() {
@@ -194,6 +224,26 @@ function runSelfTest() {
     "summarize 判定：只有 1 次干净 → 失败（环境性失败也算）",
   );
 
+  // 「至多 1 个环境性失败」这条新判据（评审 Minor #5）也要有夹具，而且夹具必须是
+  // **旧判据会放过**的那一组：2 次干净 + 2 个环境性（`--runs 4` 时的真实形态）。
+  // 只测「3 个环境性 + 0 干净」是没人验证的：那种情况靠「干净次数不足」就已经红了。
+  const tooManyEnvironmental = summarize([
+    { failures: [] },
+    { failures: [] },
+    {
+      failures: [
+        { ...SELF_TEST_CASES[0].failure },
+        { ...SELF_TEST_CASES[1].failure },
+      ],
+    },
+  ]);
+  check(
+    tooManyEnvironmental.pass === false
+      && tooManyEnvironmental.cleanRuns === 2
+      && tooManyEnvironmental.environmental.length === 2,
+    "summarize 判定：2 次干净但环境性失败有 2 个 → 失败（超出「至多 1 个」口径）",
+  );
+
   // 收集完好性的判据本身也要有夹具：报告里少一个用例不能被读成「干净」。
   const shortReport = { suites: [{ specs: [{ ok: true, tests: [{ results: [{ retry: 0 }] }] }] }] };
   const fullReport = {
@@ -207,6 +257,62 @@ function runSelfTest() {
   check(
     maxRetry(retriedReport) === 1 && maxRetry(fullReport) === 0,
     "重试检测：出现过 retry>0 就要被认出来（1 / 0）",
+  );
+
+  // `collectFailures` 本身必须有夹具（评审 Important #2）：它的静默失效方向是「一切正常」
+  // ——读错 `spec.ok` / `results[].errors` 会让一整轮真失败被抽成空数组，
+  // 而 `collectTestCount` 抓不住（用例数没少，只是失败没被认出来）。
+  // 夹具里刻意放**嵌套** suites 与**多条** errors，这两处正是抽取逻辑最容易脱节的地方。
+  const failingReport = {
+    stats: { expected: 2, unexpected: 1 },
+    suites: [
+      {
+        specs: [{ ok: true, file: "a.spec.mjs", title: "绿的一例", tests: [{ results: [{ retry: 0, errors: [] }] }] }],
+        suites: [
+          {
+            specs: [{
+              ok: false,
+              file: "storyide-rebuild.spec.mjs",
+              title: "打开章节",
+              tests: [{
+                results: [{
+                  retry: 0,
+                  errors: [
+                    { message: "strict mode violation: locator('#note-editor') resolved to 2 elements" },
+                    { message: "第二段错误文案也要被带上" },
+                  ],
+                }],
+              }],
+            }],
+          },
+        ],
+      },
+    ],
+  };
+  const extracted = collectFailures(failingReport);
+  check(
+    extracted.length === 1
+      && extracted[0].file === "storyide-rebuild.spec.mjs"
+      && extracted[0].title === "打开章节"
+      && /strict mode violation/.test(extracted[0].error)
+      && /第二段错误文案/.test(extracted[0].error)
+      && classifyFailure(extracted[0]).kind === "environmental",
+    "collectFailures：嵌套 suites 里的失败 spec 被抽出，且错误文案（多段）完整带回",
+  );
+  check(
+    collectFailures(fullReport).length === 0,
+    "collectFailures：全绿报告抽出 0 条（抽取不能凭空造失败）",
+  );
+  // 交叉检查：抽出的条数必须与报告自己的 stats.unexpected 相等，否则按可疑处理。
+  check(
+    crossCheckFailures(failingReport, extracted) === null
+      && crossCheckFailures(fullReport, []) === null,
+    "交叉检查：失败条数与 stats.unexpected 一致时不报异常",
+  );
+  check(
+    crossCheckFailures(failingReport, []).title === "失败条数与报告汇总不符"
+      && classifyFailure(crossCheckFailures(failingReport, [])).kind === "suspicious",
+    "交叉检查：抽取漏了失败（0 条 vs unexpected=1）→ 合成一条可疑失败",
   );
 
   process.exitCode = failed === 0 ? 0 : 1;
@@ -259,8 +365,10 @@ function runOnce(runIndex) {
   const failures = collectFailures(report);
   const collected = collectTestCount(report);
   const retry = maxRetry(report);
-  // 两条**测量本身**的判据，做成合成失败项：它们的 kind 必然是 suspicious，
-  // 因此不会把「收集少了」或「用了重试」偷偷算进「干净」的次数里。
+  // 三条**测量本身**的判据，做成合成失败项：它们的 kind 必然是 suspicious，
+  // 因此不会把「失败没被抽出来」「收集少了」或「用了重试」偷偷算进「干净」的次数里。
+  const crossCheck = crossCheckFailures(report, failures);
+  if (crossCheck) failures.push(crossCheck);
   if (collected !== TOTAL_EXPECTED) {
     failures.push({
       file: "verify-legacy-baseline.mjs",
@@ -302,8 +410,33 @@ async function main() {
   execFileSync("npm", ["run", "build"], { cwd: frontendRoot, stdio: "inherit" });
 
   const results = [];
-  for (let index = 1; index <= runs; index += 1) results.push(runOnce(index));
+  for (let index = 1; index <= runs; index += 1) {
+    // ⚠️ 探测放在**每轮循环里**，不只是开头跑一次（评审 Minor #4）：
+    // 第 1 轮若因端口冲突/崩溃留下一个孤儿进程，第 2 轮起会被
+    // `reuseExistingServer` **静默复用**——而那时 `.playwright-data` 刚被删掉，
+    // 复用的进程指向一个已经被删空的目录，测出来的东西与「刚构建的那份代码」不是一回事。
+    // 每轮都探测，才能让「第 N 轮测到的是不是这份代码」始终成立。
+    try {
+      await assertLegacyPortFree();
+    } catch (error) {
+      console.error(`\n第 ${index} 轮开跑前：${error.message}\n`);
+      process.exitCode = 1;
+      // 已经跑完的轮次照常输出：一张不完整的表也是证据，比一行错误更有用。
+      // `incomplete`：这张表**测完了才叫通过**——少跑的那几轮不能因为「干净 2 次」就判通过。
+      printTable(results, runs, { incomplete: true, abortReason: `第 ${index} 轮开跑前检测到 4173 被占用` });
+      return;
+    }
+    results.push(runOnce(index));
+  }
 
+  printTable(results, runs, { incomplete: false });
+}
+
+/**
+ * 打印结果表 + 判定。`incomplete` 为真时（测量被中断）**一律判失败**：
+ * 「干净 ≥2」是建立在「跑了 N 轮」之上的判据，少跑的那几轮不能被当成通过。
+ */
+function printTable(results, requestedRuns, { incomplete, abortReason = "" }) {
   console.log("\n| 次 | passed | failed | 失败分类 |");
   console.log("| --- | --- | --- | --- |");
   results.forEach((run) => {
@@ -317,10 +450,16 @@ async function main() {
   for (const entry of [...verdict.environmental, ...verdict.suspicious]) {
     console.log(`- run ${entry.run}：${entry.kind} —— ${entry.reason}（${entry.failure.title}）`);
   }
+  const pass = verdict.pass && !incomplete;
   console.log(
-    `\n判定：${verdict.pass ? "通过" : "失败"}（干净 ${verdict.cleanRuns}/${results.length} 次，`
+    `\n判定：${pass ? "通过" : "失败"}（干净 ${verdict.cleanRuns}/${requestedRuns} 次，`
       + `环境性 ${verdict.environmental.length}，可疑 ${verdict.suspicious.length}；共 ${TOTAL_EXPECTED} 个用例）`,
   );
+  if (incomplete) {
+    console.log(`测量未完成（${abortReason}）：${results.length}/${requestedRuns} 轮跑完，判定一律为失败。`);
+    process.exitCode = 1;
+    return;
+  }
   if (!verdict.pass) {
     console.log("出现「可疑」时必须人工分诊：先单独重跑该用例，再判断是环境抖动还是真实差异。");
     process.exitCode = 1;
