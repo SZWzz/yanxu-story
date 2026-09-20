@@ -19,7 +19,7 @@
 | 覆盖的 `BI-` 区间与条数 | **347 条 —— 这是「归属本切片」的条数，不是「已实现」的条数**：区间内仍有刻意的延迟项（未覆盖条目 1/2/3/4/6/8 就落在这些区间里，见下表）。区间：5418–5444(18)、6530–6558(20)、6616–6632(12)、6899–7205(47)、7207–7430(62)、8723–8731(4)、8953–9168(50)、10228–10318(23)、10319–10404(21)、10406–10541(44)、10542–10608(22)、10794–10889(24)。12 个区间，见 `frontend/scripts/slice-map.mjs` 的前 12 项；`--check` 逐项断言 |
 | 覆盖的 `BC-` ID | BC-0011、BC-0012、BC-0065、BC-0076、BC-0098、BC-0113、BC-0114、BC-0115、BC-0117；本切片新立的 BC-0119、BC-0120、BC-0121、BC-0122 |
 | oracle spec | `frontend/browser-tests/oracle-workspace.spec.mjs`（**13 条用例**，只在 `next` project 下跑；每条用例两侧 `trace.length > 0`）：项目切换、打开一条笔记（两篇不同）、编辑并保存（两侧各恰好 2 次 POST）、新建笔记、删除笔记、新建文件夹、重命名文件夹、删除文件夹（嵌套目录、整段转义）、拖拽移动笔记、首页网格删除笔记、创建项目、删除项目、D1 例外（拖拽已展开的目录——旧版静默失败，新版真的移动） |
-| 其它覆盖来源 | vitest 单测**共 41 个文件 / 389 条**，其中：domain 搬运（`folder-tree`/`sort`/`note-lookup`/`path-utils`/`system-notes`/`quick-switcher`/`filename-validator`/`editor-document`）、services（`api-client`/`project-service`/`document-service`）、state（`ui-store`/`document-session`）、workspace 组件（`FilePanel`/`FileTree`/`FavoritesSection`/`HomeGrid`/`QuickSwitcher`/`NameModal`/`ConfirmModal`/`TemplateModal`/`NewItemDropdown`/`ProjectCreator`/`ProjectGate`/`DocumentSurface`/`mutations`/`hooks`/`graph`/`homepage`/`project-state`/`errors`/`useFolderTree`）、shell（`AppShell`/`IconRail`/`SidebarResizer`/`use-global-shortcuts`）；浏览器侧另有 `next-shell.spec.mjs`（7 条，含 4 条侧栏几何哨兵）、`next-design.spec.mjs`（2 条，含字体分片上限）、`next-document-session.spec.mjs`（3 条）、`helpers/request-trace.test.mjs`（16 条，对照工具自测） |
+| 其它覆盖来源 | vitest 单测**共 41 个文件 / 391 条**，其中：domain 搬运（`folder-tree`/`sort`/`note-lookup`/`path-utils`/`system-notes`/`quick-switcher`/`filename-validator`/`editor-document`）、services（`api-client`/`project-service`/`document-service`）、state（`ui-store`/`document-session`）、workspace 组件（`FilePanel`/`FileTree`/`FavoritesSection`/`HomeGrid`/`QuickSwitcher`/`NameModal`/`ConfirmModal`/`TemplateModal`/`NewItemDropdown`/`ProjectCreator`/`ProjectGate`/`DocumentSurface`/`mutations`/`hooks`/`graph`/`homepage`/`project-state`/`errors`/`useFolderTree`）、shell（`AppShell`/`IconRail`/`SidebarResizer`/`use-global-shortcuts`）；浏览器侧另有 `next-shell.spec.mjs`（8 条，含 4 条侧栏几何哨兵与 1 条统计条下拉的真实几何）、`next-design.spec.mjs`（2 条，含字体分片上限）、`next-document-session.spec.mjs`（3 条）、`helpers/request-trace.test.mjs`（16 条，对照工具自测） |
 | 不来自 `index.html` 的行为 | 快捷键 `Ctrl/Cmd+S`、`Ctrl/Cmd+Alt+P`（Quick Switcher）、`Ctrl/Cmd+Alt+N`、`Ctrl/Cmd+Alt+F`；拖拽 MIME `text/storyide-path` / `text/storyide-kind`；`editor-document.js` 搬运出的 6 个 reducer（+3 个工厂）；`data-react-app` / `data-cjk-sample` / `data-token-probe` 锚点；`app.js:10590` `loadNote` / `11878` `saveNote` 的读写路径与 1 秒防抖自动保存；`app.js:8490/8596/8657` 三个 HTML 字符串渲染器承载的行级交互（点击、hover 按钮、`ondragstart`/`ondragover`/`ondrop`）；`window.$root.*` 转发层（新版无对应物，直接消失） |
 | 状态 | **已验收**（本计划收口时，2026-09-20） |
 
@@ -37,8 +37,8 @@
 | 编辑器的 `#editor-stats-bar` | `index.html:10077+` | `plan-6-editor`（落在 9170–10227 内） | 否，它依赖 `calculateStats`（设计 §10 的挂起项） |
 
 不写清这一条，计划 6 会被记上一批本切片已经交付的行为（首页统计条），
-或者反过来把首页统计条的缺口算到计划 6 头上——下表第 7 条的缺口是**首页统计条**的，
-所以它归本切片。
+或者反过来把首页统计条的缺口算到计划 6 头上——**已关闭的原第 7 条**（下拉定位）就是
+首页统计条的缺口，所以它归本切片。
 
 ### 未覆盖条目与原因（逐条）
 
@@ -52,7 +52,6 @@
 | 4 | 媒体查看器（点击图片/音频/视频/PDF 卡片） | 媒体渲染属编辑器计划（设计 §1.4、偏差表第 13 行） | 计划 6 |
 | 5 | 媒体卡的日期/大小等元信息 | 同 4：新版不渲染媒体卡，元信息无处附着 | 计划 6 |
 | 6 | `wordmark` 品牌图 / `appName` 标题 / demo 演示横幅（`BI-0837`、`BI-0838`、`BI-1696`、`BI-1697`、`BI-1698`、`BI-1937`，`index.html:9004-9015`） | **本切片刻意不渲染**（实现在 `HomeGrid.tsx:65-67`）：它们要一份应用配置（`app.js:1362` 的 `config.name`）与新版的静态资源，本切片都没有；而 `/static/wordmark.svg` 在新版 dev server 下不存在，挂上去就是一条 **404 请求**。**注意这 6 行已经在上面声明的 347 条之内**——`index.html:9004-9015` 落在首页网格区间 **8953–9168**，生成物给它们标的切片就是 `plan-2-workspace`（**不是**区间外条目，也不在计划 4 的 8036–8719 里） | 计划 2 收尾打磨轮 / 计划 4（渲染前提：先解决 `/static/wordmark.svg` 与 `-reversed.svg` 的 404，并接上 `config.name`、`demoMode` 两个配置源） |
-| 7 | **首页统计条与首页空态**的「新建」**下拉定位**（真实缺口） | 锚点位置是 `FilePanel` 的局部 state：`HomeGrid` 把 `event.currentTarget` 交给 `handlers.onNewItem`，而 `WorkspaceMain.tsx:240` 的 `onNewItem` 只调 `setNewDropdownOpen(true, action)`、**不带锚点** → 从首页打开的下拉停在默认位置而非按钮下方（旧版 `index.html:9053` 统计条按钮与 `:9071` 空态按钮都走 `toggleNewDropdown($event)`，用 `event.target` 的矩形定位）。**收尾遗留轮的 Bundle B 未执行**，故仍然打开。**状态说明**：分支上正在并行收尾的 Bundle B 把锚点搬进 `ui-store`（`newItemAnchor` + `setNewItemAnchor`），`WorkspaceMain.onNewItem` 与 `FilePanel` 都写它；本台账只登记**已提交**的事实，所以本条此刻仍记为「未关闭」——Bundle B 的提交落地后应把本条**移入上面的「已关闭」一节**。判据：`ui-store` 里存在 `newItemAnchor`，且从首页统计条打开的下拉贴在按钮下方 | 计划 2 收尾打磨轮（Bundle B），不晚于计划 4 |
 | 8 | `currentMedia`（媒体当前项状态） | 同 4 | 计划 6 |
 | 9 | 「重复的三行导航」（`IconRail` 与 `MobileTabs` 两个导航地标共用同一 `aria-label`：`t('sidebar.workspace_navigation')`） | **旧版同样如此**（`index.html:10795` 的 `<nav role="navigation" :aria-label=…>`）；测试里必须用 `within(...)` 限定。不是缺陷，但**未登记为 DOM 契约** | 计划 7（切换收口时统一处理 a11y 面） |
 | 10 | 语法高亮、语义高亮、markdown 预览 | 不在本切片 | 计划 6 |
@@ -83,6 +82,14 @@
 
 **已关闭、不再列入的条目（留痕，避免后来者重新登记）**：
 
+- **原第 7 条：首页统计条与首页空态的「新建」下拉定位** —— 收尾打磨轮 Bundle B 已在 `62dc16f` 落地，
+  本条自设的两项判据都已满足：① `ui-store.ts:99` 有 `newItemAnchor`（存的是按钮的**矩形快照**，不是 DOM
+  元素——跨渲染会失效）、`:411` 有 `setNewItemAnchor`、`resetForTests` 一并清；② 从首页统计条打开的下拉
+  贴在按钮下方——`FilePanel.tsx:106`/`:595` 读同一个锚点定位，`WorkspaceMain.tsx:247-249` 让首页统计条与空态
+  两条路径都写它（原先只 `setNewDropdownOpen`）。覆盖：`FilePanel.test.tsx:199`/`:243` 2 条（jsdom 里按元素桩**两个不同**
+  矩形，否则 `getBoundingClientRect()` 恒为全 0、断言会恒真）+ `next-shell.spec.mjs` 1 条真实几何
+  （下拉 `y` = 锚点底部 + 4px、`x > 0`、与锚点水平重叠）。上翻逻辑（`DROP_DOWN_ESTIMATED_HEIGHT = 330`）原样保留。
+  **编号 7 保留、不复用**（本文件与 `react-rewrite-plan-2.md` 有多处按编号回指，删行后序号出现空洞即此因）。
 - 收藏行的「降级为普通 div」——`FavoritesSection.test.tsx:50-52` 现在有会咬人的断言（加回 `role="button"` 即红）。
 - `rekeyPaths` 撞名守卫、被改键条目的重武装读取、`FilePanel.test.tsx` 的 `resetForTests`、两条不可能失败的断言 —— 收尾打磨轮的 6 项已在 `3feca37`/`36fd187` 等提交落地。
 - 折叠态与旧版 `.sidebar-panel-collapsed` 的差异 —— Task 2 第三轮修复轮改为「始终挂载面板」（旧版折叠同样保留 DOM），已不是差异。
