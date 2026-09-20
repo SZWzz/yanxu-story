@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.react.json && node --check build.mjs && node --check vite.config.mjs && node --check playwright.config.mjs && node --check app.js && node --check editor-markdown-continue.js && node --check story-entity-picker.js && node --check host-adapter.js && node --check story-language-runtime.js && node --check story-language-service.js && node --check editor-document.js",
     "test": "node --experimental-strip-types --test \"*.test.js\" \"react/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
     "check:discipline": "node scripts/check-discipline.mjs",
+    "check:slice-map": "node scripts/extract-alpine-inventory.mjs --check",
     "test:scripts": "node --test scripts/*.test.mjs",
     "test:browser": "npm run build && playwright test",
     "test:browser:app": "playwright test --config playwright.config.mjs",
@@ -19,7 +20,7 @@
     "fonts:setup": "../.venv/bin/python scripts/fetch-cjk-font.py",
     "typecheck:app": "tsc --noEmit -p tsconfig.app.json",
     "test:unit:app": "vitest run --config vitest.config.mjs",
-    "gate:app:fonts-free": "npm run typecheck:app && npm run test:unit:app && npm run test:scripts && npm run check:discipline",
+    "gate:app:fonts-free": "npm run typecheck:app && npm run test:unit:app && npm run test:scripts && npm run check:discipline && npm run check:slice-map",
     "gate:app": "npm run gate:app:fonts-free && npm run build:app"
   },
   "devDependencies": {
