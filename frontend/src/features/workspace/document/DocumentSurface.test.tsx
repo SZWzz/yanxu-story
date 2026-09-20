@@ -30,7 +30,7 @@ const KEYS = [
 type SurfaceProps = {
   projectId: string;
   path: string;
-  save?: (content: string) => Promise<{ revisionId?: string | null }>;
+  save?: (target: { projectId: string; path: string }, content: string) => Promise<{ revisionId?: string | null }>;
 };
 
 /**
@@ -43,7 +43,9 @@ type SurfaceProps = {
  * 分成两套壳只会让「一处绑定」这件事在测试里也变成两处。
  */
 function SurfaceShell(props: SurfaceProps) {
-  useGlobalShortcuts();
+  // `projectReady: true`：本文件的场景里文档是打开着的（有正文就说明项目已就绪），
+  // 而 `Ctrl/Cmd+S` 本身不受就绪守卫影响（只有新建的两条受）。
+  useGlobalShortcuts({ projectReady: true });
   return <DocumentSurface {...props} />;
 }
 
@@ -108,8 +110,9 @@ describe("DocumentSurface", () => {
     renderSurface({ projectId: "p1", path: "开篇.md", save });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍
-    expect(save).toHaveBeenCalledWith("正文（改）");
+    // 保存内容取自会话 draft，不是 DOM 里当下的值再读一遍；目标身份随载荷一起给
+    // （自动保存的回落会保存「不是当前文档」的那一篇，只给正文会写错路径）。
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文（改）");
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
   });
 
@@ -117,9 +120,12 @@ describe("DocumentSurface", () => {
    * 收口 ① 的**核心断言**：一次按键 = 一次 POST（`save` 就是请求边界，它被调用几次就是
    * 几条 `POST /api/notes/<path>`）。
    *
-   * 判别力：把编辑面那一处绑定加回来（两处并存）的实现，这一次 keydown 会走两条路、
-   * 同步调用 `save` **两次**——`toHaveBeenCalledTimes(1)` 立刻红，无需等待。
-   * 反过来，把全局那一处也删掉的实现在这里一次都不调用（红）。
+   * 判别力（评审 Minor 校正）：真正会被这条断言红掉的是**绑定被整个移除**（0 次调用）
+   * 或**再绑一处且那处不 preventDefault**（2 次调用）。**逐字恢复**旧那一段处理函数
+   * 不会红——它自己调用了 `event.stopPropagation()`，原生事件在 React 根容器就被止住，
+   * window 上的全局监听收不到；而且它先 `preventDefault()`，全局那一处的让位守卫
+   * （`event.defaultPrevented`）也会跳过。所以这条用例守的是「有且只有一条生效的绑定」，
+   * 而不是「DOM 里不存在第二处 handler」。
    *
    * 刻意**不**断言「等一会儿还是 1 次」：会话里那个约 1 秒后的防抖保存是旧版行为
    * （「打字 → 立刻 Ctrl+S」两侧都是两次 POST，见下面那条用例），把它算进来会让断言
@@ -137,7 +143,7 @@ describe("DocumentSurface", () => {
     // 同步的那两次调用（若两处绑定并存）已经发生过了，不需要 waitFor。
     expect(save).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
-    expect(save).toHaveBeenCalledWith("正文（改）");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文（改）");
   });
 
   /**
@@ -157,7 +163,7 @@ describe("DocumentSurface", () => {
     expect(document.activeElement).not.toBe(screen.getByRole("textbox"));
     fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
-    expect(save).toHaveBeenCalledWith("正文（改）");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文（改）");
   });
 
   it("保存按钮在未编辑时禁用（脏才可保存）", async () => {
@@ -213,7 +219,7 @@ describe("DocumentSurface", () => {
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "作者改过的正文" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
-    expect(save).toHaveBeenCalledWith("作者改过的正文");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "作者改过的正文");
     // 保存前 1 次、保存后仍然 1 次：一次保存不得触发任何重读。
     expect(read).toHaveBeenCalledTimes(1);
     expect(store().getActive()?.draft).toBe("作者改过的正文");
@@ -384,7 +390,7 @@ describe("DocumentSurface", () => {
       await vi.advanceTimersByTimeAsync(1000);
     });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("正文（改）");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文（改）");
     expect(store().getActive()?.status).toBe("saved");
     // 保存成功后不得再排一次：再等两倍延时，仍然只有那一次 POST。
     await act(async () => {
@@ -411,7 +417,7 @@ describe("DocumentSurface", () => {
       await vi.advanceTimersByTimeAsync(500);
     });
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("一二");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "一二");
   });
 
   it("Ctrl/Cmd+S **不取消**已排队的防抖定时器：手动一次 + 约 1 秒后防抖一次 = 两次 POST", async () => {
@@ -432,7 +438,12 @@ describe("DocumentSurface", () => {
     // 防抖那一次**照样发**（旧版 app.js:1141-1153 的 Ctrl+S 也不清 saveTimeout）。
     // 「顺手取消防抖」会让这条断言变成 1 —— Task 10 的编辑保存用例要按两次比对。
     expect(save).toHaveBeenCalledTimes(2);
-    expect(save.mock.calls.map((call) => call[0])).toEqual(["正文（改）", "正文（改）"]);
+    expect(save.mock.calls.map((call) => call[1])).toEqual(["正文（改）", "正文（改）"]);
+    // 两次的目标都是这一篇（身份随载荷走）。
+    expect(save.mock.calls.map((call) => call[0])).toEqual([
+      { projectId: "p1", path: "开篇.md" },
+      { projectId: "p1", path: "开篇.md" },
+    ]);
   });
 
   it("卸载重挂后**再输入一次**：只发一次 POST（组件级定时器会发两次）", async () => {
@@ -454,7 +465,7 @@ describe("DocumentSurface", () => {
     // 组件级 ref 的实现：旧实例的定时器仍在（卸载不清），新实例又武装了一个
     // ⇒ 同一份内容被写两次。store 里只有一个定时器：第二个 input 直接重新武装它，只发一次。
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("正文（改二）");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文（改二）");
   });
 
   it("打字 → 切换笔记 → 1 秒内：为**当时活动**的那篇发一次（旧版陈旧定时器的同序行为）", async () => {
@@ -479,7 +490,7 @@ describe("DocumentSurface", () => {
     // 旧版那条陈旧的 `saveTimeout` 触发时保存的是 `this.currentNote`——**当时**活动的那篇。
     // 因此这一次保存落在第二幕上（载荷是第二幕的草稿），而不是被取消、也不是写回开篇。
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("第二幕正文");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "第二幕.md" }, "第二幕正文");
   });
 
   it("排程不查脏：把内容改回与已保存版本一致**也照样**武装一次（旧版 autoSave 不查脏）", async () => {
@@ -496,7 +507,7 @@ describe("DocumentSurface", () => {
     // 旧版 `@input` → `autoSave()` 是无条件武装的，因此这里会发一次（内容与已保存版本相同）。
     // 上一版实现加了「脏才排程」的收紧，二审已裁定照抄旧版。
     expect(save).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledWith("正文");
+    expect(save).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "正文");
   });
 
   it("防抖延时取自 /api/config（不是写死的 1000ms）", async () => {

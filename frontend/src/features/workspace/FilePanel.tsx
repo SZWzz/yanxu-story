@@ -26,6 +26,7 @@ import {
   useDeleteNote,
   useMoveItem,
   useRenameFolder,
+  type OpenDocument,
 } from "./mutations";
 import type { TreeHandlers } from "./TreeRow";
 import { useFolderTree } from "./useFolderTree";
@@ -99,7 +100,16 @@ export default function FilePanel() {
   const templateModalOpen = useUiStore((state) => state.templateModalOpen);
   const setTemplateModalOpen = useUiStore((state) => state.setTemplateModalOpen);
 
-  const createNote = useCreateNote(activeId);
+  /**
+   * 新建/从模板新建成功之后**打开这篇文档**（旧版 `_finalizeCreateNote` → `loadNote`）。
+   *
+   * 正文已经在 mutation 的返回值里（`POST` 之后那次 `GET` 的结果），因此这里走
+   * `openWithContent`：**不再多发一条 `GET /api/notes/<path>`**（多一条就是 oracle 的 onlyInNext）。
+   */
+  const openDocumentFromMutation: OpenDocument = (projectId, path, content, revisionId) =>
+    useDocumentSessionStore.getState().openWithContent(projectId, path, content, revisionId);
+
+  const createNote = useCreateNote(activeId, openDocumentFromMutation);
   const createFolder = useCreateFolder(activeId);
   const renameFolder = useRenameFolder(activeId);
   const deleteNote = useDeleteNote(activeId);
@@ -558,6 +568,9 @@ export default function FilePanel() {
       {templateModalOpen && (
         <TemplateModal
           projectId={activeId}
+          // 模板建出来的笔记同样要**打开**（旧版 `_finalizeCreateNote` → `loadNote`）：
+          // 正文来自 mutation 的返回值，因此不会再补一条 GET。
+          openDocument={openDocumentFromMutation}
           targetFolder={inferredTarget()}
           onClose={() => setTemplateModalOpen(false)}
         />

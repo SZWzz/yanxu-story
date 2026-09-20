@@ -128,11 +128,30 @@ export type DocumentSessionState = {
     path: string,
     options?: { dedupeInFlight?: boolean },
   ) => void;
+  /**
+   * **带已知正文打开**（新建 / 从模板新建的落点）。
+   *
+   * 与 `requestOpen` 的唯一区别：正文已经在手上（mutation 的返回值），因此**不发起读取**
+   * —— 这正是「新建笔记的请求序列是 `POST` → `GET` 各一次」能成立的原因（多一条 GET 就是
+   * oracle 的 onlyInNext）。已有正文的条目不会被覆盖（与 `requestOpen` 同一条草稿优先规则）。
+   */
+  openWithContent: (
+    projectId: string,
+    path: string,
+    content: string,
+    revisionId?: string | null,
+  ) => void;
   edit: (content: string) => void;
   /** 捕获当前草稿并返回 CAS 凭据；调用方拿它去 `documentService.save`。无文档时返回 null。 */
   beginSave: () => { request: EditorDocumentRequest } | null;
   /** 捕获**指定条目**的草稿并返回 CAS 凭据（自动保存的回落路径用）。 */
   beginSaveFor: (key: string) => { request: EditorDocumentRequest } | null;
+  /**
+   * 改名/移动之后**就地改写会话的键**：`mapper` 把每个条目的路径映射成新路径（返回原值
+   * 表示不受影响）。由调用方传入（`graph.ts` 的 `rewriteNotePath` / `rewriteFolderPath`）——
+   * 路径改写的**规则只有一份**，store 不复制它。草稿、脏标记、`savedContent` 全部原样保留。
+   */
+  rekeyPaths: (mapper: (path: string) => string) => void;
   completeSave: (
     request: EditorDocumentRequest,
     result: { revisionId?: string | null } | null | undefined,
@@ -176,13 +195,20 @@ export type DocumentSessionState = {
   resetForTests: () => void;
 };
 
+/** 保存的目标身份。**必须随载荷一起传**（见下面 `DocumentSaver` 的说明）。 */
+export type DocumentSaveTarget = { projectId: string; path: string };
+
 /**
- * 保存实现：**只吃正文**（与组件那个 `save` prop 的签名一致）。
+ * 保存实现：**目标身份 + 正文**。
  *
- * 项目与路径由 store 从**条目自己**取（见 `saveNow`），因此注入点不需要知道它们——
- * 这也是「自动保存与手动保存走同一条路」的前提。
+ * 为什么强制带上身份（而不是只吃正文）：注入点若只拿得到正文，自动保存的**回落**
+ * （保存的不是当前文档）就会把候选的正文打到**活动文档**的路径上——一次静默错写。
+ * 身份随载荷走之后，注入点与默认实现都只能写到「这份草稿真正属于的那篇文档」。
  */
-export type DocumentSaver = (content: string) => Promise<{ revisionId?: string | null }>;
+export type DocumentSaver = (
+  target: DocumentSaveTarget,
+  content: string,
+) => Promise<{ revisionId?: string | null }>;
 
 /** 项目作用域隔离的**唯一**来源：key 里必须含 projectId。 */
 export function documentKey(projectId: string, path: string): string {
@@ -362,8 +388,8 @@ export function resetDocumentReaderForTests(): void {
 let documentSaver: DocumentSaver | null = null;
 
 /** 默认保存：`POST /api/notes/{path}`（last-write-wins，后端不返回 409）。 */
-async function defaultSave(projectId: string, path: string, content: string): Promise<{ revisionId?: string | null }> {
-  const payload = (await documentService.save(projectId, path, content)) as
+async function defaultSave(target: DocumentSaveTarget, content: string): Promise<{ revisionId?: string | null }> {
+  const payload = (await documentService.save(target.projectId, target.path, content)) as
     | { revisionId?: string | null }
     | null
     | undefined;
@@ -471,9 +497,13 @@ function applyReadResult(
   if (!entry || entry.document) return; // 已有正文 ⇒ 丢弃（草稿优先）
   const entries = entriesWithDocument(state, projectId, path, result.content, result.revisionId ?? null);
   if (!entries) return;
-  // 旧版在这里（`await response.json()` 之后）赋值 `currentNote`：正文到达的那篇就是
-  // 「当前文档」，即使它此刻不是 `activeKey`（作者又开了别篇），保存目标也仍按旧版口径走。
-  useDocumentSessionStore.setState({ entries, lastActiveWithDocument: key });
+  // 旧版在这里（`await response.json()` 之后）赋值 `currentNote`。**但只在这篇还是当前文档时**：
+  // `close()`（项目切换/删除）已经把候选清空了，一个迟到的响应不该把它重新填回来——
+  // 否则那条陈旧的定时器会去写一篇已经关掉的文档（旧版这里 `currentNote` 是 ''）。
+  const stillActive = state.activeKey === key;
+  useDocumentSessionStore.setState(
+    stillActive ? { entries, lastActiveWithDocument: key } : { entries },
+  );
 }
 
 /** 读取失败落地：同样不切当前文档（失败的读取不得把别处的文档变成错误态）。 */
@@ -481,12 +511,20 @@ function applyOpenFailure(key: string, projectId: string, path: string, error: u
   const state = useDocumentSessionStore.getState();
   const entry = state.entries.get(key) ?? blankEntry(projectId, path);
   if (entry.document) return;
+  // **404 是「这篇不存在」**：旧版在 `app.js:10610` 把 `currentNote` 置空（静默回首页），
+  // 于是那条陈旧的 `saveTimeout` 触发时 `saveNote()` 因没有当前笔记而早退。新版镜像它——
+  // 否则「A 脏 → 点开一篇 404 的笔记 → 1 秒后」会 POST 一次 A，而旧版不会。
+  // **只有 404 清**：500/断网只是「这次没读到」，当前文档仍然是它（错误也保持可见）。
+  const notFound = error instanceof ApiError && error.status === 404;
+  const clearActive = notFound && state.activeKey === key;
   useDocumentSessionStore.setState({
     entries: withEntry(state.entries, key, {
       ...entry,
       openError: error ?? new Error("打开文档失败"),
       saveStatus: null,
     }),
+    // 清掉「当前文档」与回落候选（旧版两处都是 `currentNote = ''`）。
+    ...(clearActive ? { activeKey: "", lastActiveWithDocument: "" } : null),
   });
 }
 
@@ -609,15 +647,70 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     get().saveNowFor(active.key);
   },
 
+  openWithContent: (
+    projectId: string,
+    path: string,
+    content: string,
+    revisionId: string | null = null,
+  ) => {
+    if (!projectId || !path) return;
+    const key = documentKey(projectId, path);
+    const current = get();
+    const entries = entriesWithDocument(current, projectId, path, content, revisionId ?? null);
+    if (!entries) {
+      // 已有正文：只切当前文档，**绝不覆盖**（与 `requestOpen` 的规则一致）。
+      set({
+        activeKey: key,
+        lastActiveWithDocument: key,
+        pending: current.activeKey === key ? current.pending : null,
+      });
+      return;
+    }
+    set({ entries, activeKey: key, lastActiveWithDocument: key, pending: null });
+  },
+
+  rekeyPaths: (mapper) => {
+    const current = get();
+    let entries = current.entries;
+    let activeKey = current.activeKey;
+    let lastActiveWithDocument = current.lastActiveWithDocument;
+    let changed = false;
+    for (const entry of current.entries.values()) {
+      const nextPath = mapper(entry.path);
+      if (nextPath === entry.path) continue;
+      const nextKey = documentKey(entry.projectId, nextPath);
+      const next = new Map(entries);
+      next.delete(entry.key);
+      next.set(nextKey, {
+        ...entry,
+        key: nextKey,
+        path: nextPath,
+        // 正文状态机里的 `documentRefId` 就是条目键（CAS 的凭据）：不改它，之后所有
+        // `beginSave` 拿到的凭据都指向旧键，`completeSave`/`failSave` 的归属判定会找不到条目。
+        document: entry.document
+          ? { ...entry.document, documentRefId: nextKey, chapterId: nextPath }
+          : entry.document,
+      });
+      entries = next;
+      changed = true;
+      if (activeKey === entry.key) activeKey = nextKey;
+      if (lastActiveWithDocument === entry.key) lastActiveWithDocument = nextKey;
+    }
+    if (!changed) return;
+    // 在飞的那次保存打的是**旧路径**（文件已经改名/移动，那条请求会 404）：丢掉挂起态，
+    // 草稿照旧留在条目上（`dirty` 仍为 true），作者下一次保存会打到新路径。
+    set({ entries, activeKey, lastActiveWithDocument, pending: null });
+  },
+
   saveNowFor: (key) => {
     const started = get().beginSaveFor(key);
     if (!started) return;
     const { request } = started;
     const entry = useDocumentSessionStore.getState().entries.get(key);
     if (!entry?.document) return;
-    // 默认实现现取条目的 projectId/path：注入点只吃正文，目标文档由 store 决定。
-    const saver = documentSaver ?? ((content: string) => defaultSave(entry.projectId, entry.path, content));
-    saver(String(request.snapshot.body ?? "")).then(
+    const target: DocumentSaveTarget = { projectId: entry.projectId, path: entry.path };
+    const saver = documentSaver ?? defaultSave;
+    saver(target, String(request.snapshot.body ?? "")).then(
       (result) => get().completeSave(request, result),
       (error: unknown) => {
         // 服务端明确拒绝（4xx/5xx）→ 保存失败；请求根本没走通（断网、超时）→ **结果未知**，
@@ -678,7 +771,7 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
   close: () =>
     set({
       activeKey: "",
-      // 旧版 `clearCurrentDocumentForStoryProject` 把 `currentNote` 清空（`app.js:1660`），
+      // 旧版 `clearCurrentDocumentForStoryProject` 把 `currentNote` 清空（`app.js:1681`），
       // 于是那条陈旧的 `saveTimeout` 触发时 `saveNote()` 直接早退（没有 currentNote）——
       // 这里的回落候选必须一起清掉，否则会多发一条旧版不会发的 POST。
       lastActiveWithDocument: "",

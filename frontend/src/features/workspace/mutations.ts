@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
+import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import { projectKeys } from "@app/state/query-keys";
 import { t } from "@app/i18n";
@@ -149,6 +150,48 @@ export type OpenDocument = (
 ) => void;
 
 const noopOpenDocument: OpenDocument = () => {};
+
+/* ── 会话侧的镜像（旧版对 `currentNote` 的三类改写） ───────────────────────── */
+
+/**
+ * 删掉的那篇/那个目录**就是当前文档**时关掉会话。
+ *
+ * 旧版 `app.js:12059`（删除打开的那篇）与 `app.js:11461`（删除包含它的目录）都把
+ * `currentNote` 置空。少了这一步：**挂起的自动保存定时器会 POST 到一个刚被删掉的路径**
+ * ——把文件写回来（比请求序列差异严重得多）。
+ */
+function closeSessionIfPathRemoved(path: string): void {
+  const session = useDocumentSessionStore.getState();
+  if (session.getActive()?.path !== path) return;
+  session.close();
+}
+
+/** 删除目录时，当前文档在它里面也要关掉（旧版 `app.js:11461` 的 `startsWith(prefix)`）。 */
+function closeSessionIfFolderRemoved(folderPath: string): void {
+  const session = useDocumentSessionStore.getState();
+  const active = session.getActive()?.path;
+  if (!active) return;
+  if (active !== folderPath && !active.startsWith(`${folderPath}/`)) return;
+  session.close();
+}
+
+/**
+ * 改名/移动成功后就地改写会话的键（旧版 `app.js:12014`/`:10522`/`:10565`/`:11422` 改的是
+ * `currentNote` 的**值**）。少了这一步，草稿会挂在旧路径上，后续保存打到**已经不存在的路径**。
+ *
+ * 路径改写规则**只有一份**：`graph.ts` 的 `rewriteNotePath` / `rewriteFolderPath`
+ * （后者是「等值 + `oldPath + '/'` 边界」的判据，Task 6 的 C1 就是这条规则写错造成的）。
+ */
+function rekeySessionNote(oldPath: string, newPath: string): void {
+  // **精确相等**，不是 `graph.ts` 的 `rewriteNotePath`：后者判的是「路径在某个**目录**之下」
+  // （前缀 + 尾斜杠），拿它改单篇会被自己挡掉（`"草稿.md".startsWith("草稿.md/")` 为假）。
+  // 目录级的改写走 `rekeySessionFolder`（那一处用 `rewriteFolderPath` 是对的）。
+  useDocumentSessionStore.getState().rekeyPaths((path) => (path === oldPath ? newPath : path));
+}
+
+function rekeySessionFolder(oldPath: string, newPath: string): void {
+  useDocumentSessionStore.getState().rekeyPaths((path) => rewriteFolderPath(path, oldPath, newPath));
+}
 
 function revisionIdOf(document: { metadata?: Record<string, unknown> }): string | null {
   const value = document.metadata?.revision_id;
@@ -306,7 +349,10 @@ export function useRenameNote(projectId: string) {
       }
       return { previous };
     },
-    onSuccess: () => setPanelError(""),
+    onSuccess: (_result, input) => {
+      setPanelError("");
+      rekeySessionNote(input.oldPath, input.newPath);
+    },
     onError: (error, _input, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
@@ -328,7 +374,10 @@ export function useRenameFolder(projectId: string) {
       applyFolderPathRewrite(queryClient, key, input.oldPath, input.newPath);
       return { previous };
     },
-    onSuccess: () => setPanelError(""),
+    onSuccess: (_result, input) => {
+      setPanelError("");
+      rekeySessionFolder(input.oldPath, input.newPath);
+    },
     onError: (error, _input, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
@@ -354,7 +403,10 @@ export function useDeleteNote(projectId: string) {
       }
       return { previous };
     },
-    onSuccess: () => setPanelError(""),
+    onSuccess: (_result, notePath) => {
+      setPanelError("");
+      closeSessionIfPathRemoved(notePath);
+    },
     onError: (error, _notePath, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
@@ -390,7 +442,10 @@ export function useDeleteFolder(projectId: string) {
       if (remaining.length !== favorites.length) useUiStore.getState().setFavorites(remaining);
       return { previous };
     },
-    onSuccess: () => setPanelError(""),
+    onSuccess: (_result, folderPath) => {
+      setPanelError("");
+      closeSessionIfFolderRemoved(folderPath);
+    },
     onError: (error, _folderPath, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
@@ -420,7 +475,10 @@ export function useDeleteMedia(projectId: string) {
       );
       return { previous };
     },
-    onSuccess: () => setPanelError(""),
+    onSuccess: (_result, mediaPath) => {
+      setPanelError("");
+      closeSessionIfPathRemoved(mediaPath);
+    },
     onError: (error, _mediaPath, context) => {
       if (context?.previous) queryClient.setQueryData(key, context.previous);
       void queryClient.invalidateQueries({ queryKey: key });
@@ -509,8 +567,12 @@ export function useMoveItem(projectId: string) {
       }
       return { previous };
     },
-    onSuccess: (result) => {
-      if (result.moved) setPanelError("");
+    onSuccess: (result, input) => {
+      if (!result.moved) return;
+      setPanelError("");
+      // 移动与改名改的是同一件事（`currentNote` 的**值**）：目录走级联改写，笔记/媒体走精确改写。
+      if (input.kind === "folder") rekeySessionFolder(input.path, result.destination);
+      else rekeySessionNote(input.path, result.destination);
     },
     onError: (error, input, context) => {
       // 本地守卫：没有本地改动要回滚，也**不重取**（旧版这条路径一个请求都不发）。

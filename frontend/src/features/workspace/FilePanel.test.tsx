@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import FilePanel from "./FilePanel";
 import WorkspaceMain from "./WorkspaceMain";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
+import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import { resetFolderTreeCacheForTests } from "./useFolderTree";
 
@@ -324,6 +325,28 @@ describe("FilePanel 的 CRUD 与拖拽接线", () => {
     await waitFor(() => expect(service.renameFolder).toHaveBeenCalledWith("p1", "第一卷", "第二卷"));
     // 成功后模态关闭（旧版 `if (ok) this.closeRenameFolderModal()`）。
     await waitFor(() => expect(screen.queryByLabelText(sentinel("folders.rename_modal_label"))).toBeNull());
+  });
+
+  it("新建文档后**打开它**：编辑会话拿到 mutation 的正文，且不为它多发一次 GET", async () => {
+    // 旧版 `_finalizeCreateNote` → `loadNote` 会打开新建的文档。正文来自 mutation 里那次
+    // `POST` 之后的 `GET`（`documents.read` 的返回值），因此会话这边**不得**再读一次。
+    documents.read.mockResolvedValue({ path: "第一卷/新章.md", content: "# 新章", metadata: { revision_id: "rev-7" } });
+    const { container } = await renderReadyTree();
+    fireEvent.click(rowButton(container, ".folder-item[data-path='第一卷']", sentinel("sidebar.new_note_in_folder")));
+    fireEvent.click(screen.getByRole("menuitem", { name: sentinel("sidebar.new_note") }));
+    fireEvent.change(inOverlay("#create-name-modal-input") as HTMLInputElement, { target: { value: "新章" } });
+    fireEvent.click(screen.getByRole("button", { name: sentinel("common.create") }));
+
+    await waitFor(() => expect(useDocumentSessionStore.getState().getActive()?.path).toBe("第一卷/新章.md"));
+    const active = useDocumentSessionStore.getState().getActive();
+    // 编辑面渲染的就是这一篇，内容是 mutation 返回的那份。
+    expect(active?.draft).toBe("# 新章");
+    expect(active?.sourceRevision).toBe("rev-7");
+    expect(active?.dirty).toBe(false);
+    // **只有一次** `GET /api/notes/第一卷/新章.md`（mutation 那次）；会话不再补一次。
+    const readsForNew = () =>
+      documents.read.mock.calls.filter(([, path]) => path === "第一卷/新章.md").length;
+    expect(readsForNew()).toBe(1);
   });
 
   it("在目录里新建文档：下拉 → 命名模态（提示文案是「在 X 中创建」那条）→ POST 到该目录", async () => {

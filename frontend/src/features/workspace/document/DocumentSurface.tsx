@@ -6,6 +6,7 @@ import {
   selectActive,
   selectActiveStatus,
   useDocumentSessionStore,
+  type DocumentSaveTarget,
   type DocumentStatus,
 } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
@@ -99,10 +100,13 @@ type DocumentSurfaceProps = {
   projectId: string;
   path: string;
   /**
-   * 保存的注入点（测试用）。默认走 `documentService.save(projectId, path, content)`——
-   * 组件里不写死 fetch，也不写死路径。
+   * 保存的注入点（测试用）。默认走 `documentService.save(target.projectId, target.path, content)`
+   * ——组件里不写死 fetch，也不写死路径。
+   *
+   * **目标身份随载荷一起传**：自动保存的回落会保存「不是当前文档」的那一篇，若注入点只拿得到
+   * 正文，它就会把候选的正文打到活动文档的路径上（一次静默错写）。
    */
-  save?: (content: string) => Promise<{ revisionId?: string | null }>;
+  save?: (target: DocumentSaveTarget, content: string) => Promise<{ revisionId?: string | null }>;
 };
 
 export default function DocumentSurface({ projectId, path, save }: DocumentSurfaceProps) {
