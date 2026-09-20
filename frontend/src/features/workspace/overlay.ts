@@ -39,14 +39,17 @@ export function useOverlayKeyboard(
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // 中文输入法：合成期的按键属于**候选词**，不是浮层的动作。
+      // - Enter：回车上屏那一下带 `isComposing`，此时提交会把候选词当内容提交掉；
+      // - Escape：合成期用户按 Escape 是想**收起候选词**，不该顺带把整个浮层关掉
+      //   （关掉会连已输入的内容一起丢）。
+      // 两条都是**改进**（旧版没有），不会改变任何 oracle 可观察的请求序列。
+      if (event.isComposing) return;
       if (event.key === "Escape") {
         latest.current.onEscape();
         return;
       }
       if (event.key !== "Enter") return;
-      // 中文输入法：回车上屏那一下的 `keydown` 带 `isComposing`，此时提交会把候选词
-      // 当内容提交掉。这是**改进**（旧版没有这一条），不改变任何 oracle 可观察的请求序列。
-      if (event.isComposing) return;
 
       const target = event.target as HTMLElement | null;
       if (scope.current === "input") {

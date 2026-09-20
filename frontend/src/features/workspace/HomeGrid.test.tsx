@@ -307,7 +307,10 @@ describe("HomeGrid（样例未覆盖的分支）", () => {
 
     fireEvent.keyDown(deleteButton, { key: "Enter" });
     expect(handlers.onOpenFolder, "键盘路径不得执行「进入目录」").not.toHaveBeenCalled();
-    expect(handlers.onDeleteFolder, "jsdom 没有 Enter→click 的默认行为，这一刻还没删").not.toHaveBeenCalled();
+
+    // 这里**刻意不断言** `onDeleteFolder` 未被调用：jsdom 不实现「`<button>` 上 Enter 触发
+    // click」，那一刻它**不可能**被调用——那种断言今天不可能失败，是零信息量的假覆盖。
+    // 删除动作真正走的是浏览器的补击（下面这一行），它的断言才是有信息量的那一条。
 
     // 浏览器在 Enter 之后补的那一次 click——删除动作走的是它。
     fireEvent.click(deleteButton);

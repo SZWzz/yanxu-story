@@ -119,6 +119,21 @@ describe("NameModal", () => {
    * 中文输入法：回车上屏那一下的 `keydown` 带 `isComposing`，此时提交会把**候选词**
    * 当成名字提交掉。这条是改进（旧版没有），不改变任何 oracle 可观察的请求序列。
    */
+  /**
+   * 合成期的 **Escape** 也不能关浮层：中文用户按 Escape 是想**收起候选词**，
+   * 顺带把对话框关掉会连已经输入的内容一起丢。
+   */
+  it("输入法组合中的 Escape 不关闭浮层，组合结束后照常关闭", () => {
+    const onCancel = vi.fn();
+    render(
+      <NameModal kind="note" targetFolder="" value="开" error="" busy={false} onSubmit={vi.fn()} onChange={vi.fn()} onCancel={onCancel} />,
+    );
+    fireEvent.keyDown(inOverlay("#create-name-modal-input")!, { key: "Escape", isComposing: true });
+    expect(onCancel, "合成期按 Escape 是收候选词，不是关浮层").not.toHaveBeenCalled();
+    fireEvent.keyDown(inOverlay("#create-name-modal-input")!, { key: "Escape", isComposing: false });
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it("输入法组合中的 Enter 不提交（isComposing）", () => {
     const onSubmit = vi.fn();
     render(
