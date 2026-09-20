@@ -210,7 +210,45 @@ scroll 事件不属本切片（那是行为改变）。计划 2 收口 §9 记�
 必须照抄 id；组件文件名却要用真实语义（`StoryEntitiesSection.tsx`）。这一处混淆正好是
 总设计 §5.1 判定 `react/` 归档删除时所担心的那种。
 
-### 2.9 `react/` 岛的所有权冲突（不解决，登记）
+### 2.9 挂载与布局（Task 3 的前提，实测）
+
+`#story-workspace`(5379) 的 DOM 位置是 `<main id="app-main">`(5375) 的**直接子元素**，
+class 为 `story-workspace-shell absolute inset-0 z-40 …`，开关是 `storyWorkspaceOpen`
+（`app.js:547` 定义、`:3151` 打开、`:4655` 关闭）。但它**不只是一个盖在内容上的浮层**：
+打开时 `#app-main` 会同时挂上 `story-workspace-layout`，而 `index.html:1917–1943` 有 **5 条规则**
+改变整个壳层：
+
+| 规则 | 效果 |
+| --- | --- |
+| `> .mobile-sidebar` | `flex/width/min/max` 全部钉到 `var(--layout-icon-rail, 44px)`，`order: 1` |
+| `> .mobile-sidebar > .sidebar-panel` | 宽度归 0、`opacity: 0`、`pointer-events: none`、去右边框 |
+| `> .resize-handle` | `display: none` |
+| `> #main-content-area` | **`display: none`**（文档区/首页网格被让位，不是被盖住） |
+| `> #story-workspace` | 工作区自身的定位规则 |
+
+对本切片的三个结论：
+
+1. **新版今天完全没有这套行为**（`grep -rn "story-workspace-layout" src/` 与
+   `browser-tests/*.mjs` 均 0 命中——它**不是**被冻结断言锁住的契约）。
+   所以 Task 3 不能只渲染一个 `absolute` 浮层就交差：壳层必须**真的**把侧栏收到 rail 宽、
+   把文档区让位，否则「打开故事工作台」在新版是盖半张屏幕、在旧版是换一种布局，人眼与截图都会分叉。
+2. **实现方式受计划 2 §4.1 第 11 条约束**（不新增 CSS 文件、样式走 Tailwind utility）→
+   用 `storyWorkspaceOpen` 驱动的**条件类名/条件结构**实现这五条规则的效果，
+   **不要**把 `story-workspace-layout` 这个类名照抄进新版却不写任何对应规则——
+   一个没有规则的类是假契约，比不带它更容易误导计划 7。
+3. **`display: none` 是「保留 DOM 的隐藏」，不是卸载**：被让位的首页网格/文档区的组件仍然挂载着，
+   因此它们的滚动位置、query 订阅、文档会话草稿都还在。新版若改成卸载重挂，就会与
+   台账第 25 条同一族（该条已经为「未就绪分支卸载 vs 旧版 `x-show`」记过一次偏离）。
+   本切片规定：**保持挂载 + 隐藏**；确有理由要改成卸载的，必须在 §8 偏离清单里具名登记，
+   并说明「草稿、滚动位置、query 订阅」三件事各自怎么补。
+
+相关状态字段与旧版逐字对齐：`storyWorkspaceOpen`(:547)、`storyWorkspaceView`
+（`project-setup` / overview / `delivery` / `tools` 四态，见 §1.1 的 `x-show` 条件）、
+`storyWorkspaceActiveSection`(§2.7)、`storyHistoryOpen`(:5753 的 `<details :open>`)。
+
+
+
+### 2.10 `react/` 岛的所有权冲突（不解决，登记）
 
 冻结的 `frontend/react/ownership-contract.mjs` 的 `VISIBLE_SURFACES` 里，**与本切片重叠的四个表面
 全部声明为 `owner: "react"`**：`story-workspace-chrome`(:64)、`story-project-setup`(:72)、
@@ -380,7 +418,7 @@ Task 5–8 各自带「写后失效集合逐点照抄」的证据要求（§2.2�
 | 2 | 不聚合 10 条 query | 同 1 的理由 + 不重新制造单一事实对象 |
 | 3 | 保留 `#story-settings-section` 这个误导性 id | DOM 契约已被冻结断言锁住；改名的代价在计划 7 |
 | 4 | 不实现 confirm 之外的写保护（restore commit 无 confirm） | 后端事实，前端不凭空加确认门（计划 2 的「不造 CAS」同族） |
-| 5 | 与 `react/` 岛同时存在两套故事表面 | 岛按计划 7 才删；本切片不碰它，但每次人工检查必须注明看的哪个运行时（§2.9） |
+| 5 | 与 `react/` 岛同时存在两套故事表面 | 岛按计划 7 才删；本切片不碰它，但每次人工检查必须注明看的哪个运行时（§2.10） |
 | 6 | 中文文案排序不参与本切片任何断言 | 计划 2 §4.4 第 16 条 |
 
 ---
@@ -404,7 +442,7 @@ Task 5–8 各自带「写后失效集合逐点照抄」的证据要求（§2.2�
 1. **Task 5 体量**（章节段 99 条，本切片最大单体，且带 CAS）：实现者最容易在这里把「失效集合」写成随手 invalidate。
    约束：该 Task 的 brief 必须内嵌 §2.2 的调用点清单，报告必须逐点给 file:line。
 2. **滚动定位与一条已知会抖的冻结用例同源**（§2.7）。若本切片让它从 1/6 变 2/6，就是回归，不能用「环境性」吸收。
-3. **`react/` 岛**仍在旧版页面里跑，任何"人眼看新版"的检查都可能看错运行时（§2.9）。
+3. **`react/` 岛**仍在旧版页面里跑，任何"人眼看新版"的检查都可能看错运行时（§2.10）。
 4. **交付段（35 条）的后端路由有 5 条、旧版只用 3 条**（`main.py:2106/2114/2122/2134/2142` vs
    `app.js:4621`、`:4630`、`:4642`）。oracle 会把「新版多发」判成偏离 → 只搬运旧版真正用到的三条。
 5. **`project not found` 是 400 不是 404**：就绪/错误分支若按 404 写就会漏判。
