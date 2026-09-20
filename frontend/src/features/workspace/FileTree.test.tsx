@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import FileTree from "./FileTree";
 import { buildFolderTree } from "@app/domain/folder-tree";
@@ -116,6 +116,51 @@ describe("FileTree", () => {
     expect(handlers.onOpenNote).toHaveBeenCalledWith("草稿.md");
     fireEvent.click(screen.getByRole("button", { name: "展开文件夹 第一卷" }));
     expect(handlers.onToggleFolder).toHaveBeenCalledWith("第一卷");
+  });
+
+  /**
+   * **键盘冒泡（Task 5/8 评审的同一形态）**：行内的三个 hover 按钮是行的**后代**，
+   * 行上的 `onKeyDown` 会收到它们的键盘事件——在删除/重命名按钮上按 Enter/Space 执行的是
+   * 「展开文件夹 / 打开文档」（`preventDefault` 还会取消按钮自身的 Enter 激活）。
+   * 鼠标路径靠 `stopRowClick` 守住，键盘路径原先一条断言都没有。
+   *
+   * jsdom 缺口照旧：它不实现「`<button>` 上 Enter 触发 click」，因此「删除回调被调用」那一半
+   * 按浏览器的真实序列验（`keydown` 之后浏览器补一次 `click`）。
+   */
+  it("在文件夹行的删除按钮上按 Enter 不会展开该目录；浏览器的补击仍然删除", () => {
+    const handlers = renderTree();
+    const deleteButton = within(
+      screen.getByRole("button", { name: "展开文件夹 第一卷" }),
+    ).getByLabelText(sentinel("sidebar.delete_folder_for"));
+
+    fireEvent.keyDown(deleteButton, { key: "Enter" });
+    expect(handlers.onToggleFolder, "键盘路径不得执行「展开文件夹」").not.toHaveBeenCalled();
+
+    fireEvent.click(deleteButton);
+    expect(handlers.onRequestDeleteFolder).toHaveBeenCalledWith("第一卷", "第一卷");
+    expect(handlers.onToggleFolder).not.toHaveBeenCalled();
+  });
+
+  it("在笔记行的删除按钮上按 Enter 不会打开该笔记", () => {
+    const handlers = renderTree();
+    const deleteButton = within(screen.getByRole("button", { name: "草稿" })).getByLabelText(
+      sentinel("sidebar.delete_file_for"),
+    );
+
+    fireEvent.keyDown(deleteButton, { key: " " });
+    expect(handlers.onOpenNote, "键盘路径不得打开文档").not.toHaveBeenCalled();
+
+    fireEvent.click(deleteButton);
+    expect(handlers.onRequestDeleteNote).toHaveBeenCalled();
+    expect(handlers.onOpenNote).not.toHaveBeenCalled();
+  });
+
+  it("在行**本体**上按 Enter 仍然展开/打开（守卫不能把正常键盘激活一起挡掉）", () => {
+    const handlers = renderTree();
+    fireEvent.keyDown(screen.getByRole("button", { name: "展开文件夹 第一卷" }), { key: "Enter" });
+    expect(handlers.onToggleFolder).toHaveBeenCalledWith("第一卷");
+    fireEvent.keyDown(screen.getByRole("button", { name: "草稿" }), { key: "Enter" });
+    expect(handlers.onOpenNote).toHaveBeenCalledWith("草稿.md");
   });
 
   it("根目录按故事资料/用户文件分组，分组属性是 data-story-files-group", () => {

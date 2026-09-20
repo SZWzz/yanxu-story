@@ -69,7 +69,7 @@ function renderGrid(overrides: Partial<Parameters<typeof HomeGrid>[0]> = {}) {
     onNewItem: vi.fn(),
     ...overrides.handlers,
   };
-  render(
+  const view = render(
     <HomeGrid
       projectReady
       tree={tree}
@@ -81,7 +81,7 @@ function renderGrid(overrides: Partial<Parameters<typeof HomeGrid>[0]> = {}) {
       handlers={handlers}
     />,
   );
-  return handlers;
+  return Object.assign(handlers, { container: view.container });
 }
 
 describe("HomeGrid", () => {
@@ -123,9 +123,32 @@ describe("HomeGrid", () => {
     expect(inFolder.onDeleteNote).toHaveBeenCalledWith("第一卷/开篇.md", "开篇");
   });
 
-  it("统计条用单复数 key 显示笔记与目录数", () => {
-    renderGrid();
-    expect(screen.getByText(new RegExp(sentinel("homepage.note_singular")))).toBeTruthy();
+  /**
+   * 统计条：**两段真值**，而且必须与目录卡上的那一份计数可分辨。
+   *
+   * 这条原来写的是 `getByText(new RegExp(sentinel("homepage.note_singular")))`——它命中的是
+   * **目录卡**上的 `1 «homepage.note_singular»`（卡片也按单复数 key 显示自己的笔记数），
+   * 于是把 `StatsBar` 整个删掉它照样绿。现在按统计条真正的两段文案断言：
+   * 根层是「0 篇笔记」（笔记都在 `第一卷` 里）+「1 个目录」。
+   * 卡片上那份是 `1 «homepage.note_singular»`（单数、且没有目录段），两者不可能互相冒充。
+   */
+  it("统计条用单复数 key 显示当前目录的笔记数与目录数", () => {
+    const { container } = renderGrid();
+    const text = container.textContent ?? "";
+    expect(text, "根层 0 篇笔记（复数）").toContain(`0 ${sentinel("homepage.note_plural")}`);
+    expect(text, "根层 1 个目录（单数）").toContain(`1 ${sentinel("homepage.folder_singular")}`);
+    // 卡片上那一份是**单数**的笔记计数——它冒充不了上面那两段。
+    expect(text, "卡片上的计数是单数笔记").toContain(`1 ${sentinel("homepage.note_singular")}`);
+    expect(text).not.toContain(`1 ${sentinel("homepage.note_plural")}`);
+  });
+
+  it("统计条的目录段只在有子目录时渲染，笔记数为复数时用复数 key", () => {
+    // 第一卷 里有两篇（一图一文）→ 笔记数是复数；该目录没有子目录 → 目录段整段不渲染。
+    const { container } = renderGrid({ tree: mediaTree, selectedFolder: "第一卷" });
+    const text = container.textContent ?? "";
+    expect(text).toContain(`2 ${sentinel("homepage.note_plural")}`);
+    expect(text, "没有子目录时不该出现目录计数").not.toContain(sentinel("homepage.folder_singular"));
+    expect(text).not.toContain(sentinel("homepage.folder_plural"));
   });
 });
 
@@ -266,6 +289,42 @@ describe("HomeGrid（样例未覆盖的分支）", () => {
         expect(globalsCss, `内联样式引用了主题里不存在的 token：${match[1]}`).toContain(`${match[1]}:`);
       }
     }
+  });
+
+  /**
+   * **键盘冒泡（Task 8 评审逐字判定）**：删除按钮是卡片的**后代**，卡片上的 `onKeyDown`
+   * 会收到它的键盘事件——在删除按钮上按 Enter/Space 于是执行了**打开目录**（`preventDefault`
+   * 还会取消按钮自身的 Enter 激活），删除确认框永远不出现。鼠标路径有 `stopPropagation` 与断言，
+   * 键盘路径原先一条断言都没有。
+   *
+   * jsdom 的一个已知缺口：它**不实现**「`<button>` 上的 Enter 触发 click」这条浏览器行为，
+   * 所以「删除回调被调用」这一半只能按浏览器的真实序列验（`keydown` 之后浏览器补一个 `click`）。
+   * 只断言 `keydown` 那一半会把一个 jsdom 缺失的行为当成断言对象。
+   */
+  it("在删除按钮上按 Enter 不会打开目录（冒泡守卫），浏览器的补击仍然删除", () => {
+    const handlers = renderGrid();
+    const deleteButton = screen.getByLabelText(sentinel("common.delete"));
+
+    fireEvent.keyDown(deleteButton, { key: "Enter" });
+    expect(handlers.onOpenFolder, "键盘路径不得执行「进入目录」").not.toHaveBeenCalled();
+    expect(handlers.onDeleteFolder, "jsdom 没有 Enter→click 的默认行为，这一刻还没删").not.toHaveBeenCalled();
+
+    // 浏览器在 Enter 之后补的那一次 click——删除动作走的是它。
+    fireEvent.click(deleteButton);
+    expect(handlers.onDeleteFolder).toHaveBeenCalledWith("第一卷", "第一卷");
+    expect(handlers.onOpenFolder).not.toHaveBeenCalled();
+  });
+
+  it("在删除按钮上按 Space 同样不会打开目录", () => {
+    const handlers = renderGrid();
+    fireEvent.keyDown(screen.getByLabelText(sentinel("common.delete")), { key: " " });
+    expect(handlers.onOpenFolder).not.toHaveBeenCalled();
+  });
+
+  it("在卡片**本体**上按 Enter 仍然打开（守卫不能把正常键盘激活一起挡掉）", () => {
+    const handlers = renderGrid();
+    fireEvent.keyDown(screen.getByRole("button", { name: "第一卷" }), { key: "Enter" });
+    expect(handlers.onOpenFolder).toHaveBeenCalledWith("第一卷");
   });
 
   it("点删除按钮不会顺带进入目录/打开笔记（stopPropagation）", () => {

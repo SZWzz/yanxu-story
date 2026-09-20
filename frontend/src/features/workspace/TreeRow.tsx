@@ -90,6 +90,11 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
     };
     const stopRowClick = (event: MouseEvent<HTMLDivElement>) => event.stopPropagation();
     const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+      // **冒泡守卫**（与 `HomeGrid.activateCard` 同一形态、同一缺陷）：行内的三个 hover 按钮
+      // （新建/重命名/删除）都是这一行的**后代**，在它们上面按 Enter/Space 会冒泡到这里——
+      // 执行的是「展开/折叠目录」而不是那个按钮，`preventDefault` 还会取消按钮自身的 Enter 激活。
+      // 鼠标路径靠 `stopRowClick` 与断言守住，键盘路径原先一条断言都没有。
+      if (event.target !== event.currentTarget) return;
       if (event.key !== "Enter" && event.key !== " ") return;
       event.preventDefault();
       handlers.onToggleFolder(folder.path);
@@ -231,6 +236,8 @@ export default function TreeRow({ handlers, folder, note }: TreeRowProps) {
       onDragEnd={() => setDraggedItem(null)}
       onClick={() => handlers.onOpenNote(note.path)}
       onKeyDown={(event) => {
+        // 同上：行内的删除按钮是这一行的后代，键盘事件会冒泡上来。
+        if (event.target !== event.currentTarget) return;
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
         handlers.onOpenNote(note.path);
