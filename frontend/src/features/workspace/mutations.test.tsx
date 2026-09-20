@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
+import { useDocumentSessionStore } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import { projectKeys } from "@app/state/query-keys";
 import { ApiError } from "@app/services/api-client";
@@ -694,5 +695,83 @@ describe("workspace mutations 的请求序列", () => {
     });
 
     expect(useUiStore.getState().panelError).toBe("StoryIDE API request failed (500)");
+  });
+
+  // ── fix pass 5：会话侧镜像旧版对 currentNote 的改写 ──────────────────────────
+
+  /** 走生产路径打开一篇（注入 reader），并注入一个 saver 以便观察保存目标。 */
+  async function openInSession(path: string, content: string) {
+    const { setDocumentReaderForTests, resetDocumentReaderForTests } = await import("@app/state/document-session");
+    setDocumentReaderForTests(async () => ({ content }));
+    useDocumentSessionStore.getState().requestOpen(PROJECT, path);
+    for (let i = 0; i < 20 && useDocumentSessionStore.getState().getActive()?.path !== path; i += 1) {
+      await Promise.resolve();
+    }
+    resetDocumentReaderForTests();
+    expect(useDocumentSessionStore.getState().getActive()?.path).toBe(path);
+  }
+
+  it("删除当前打开的笔记：会话关闭，挂起的自动保存不会再往已删除的路径发 POST", async () => {
+    const view = await mount(); // 先挂载（`mount` 内部用 waitFor，必须在真实定时器下跑）
+    vi.useFakeTimers();
+    try {
+      await openInSession("草稿.md", "草稿正文");
+      useDocumentSessionStore.getState().edit("改过");
+      const saver = vi.fn().mockResolvedValue({ revisionId: null });
+      useDocumentSessionStore.getState().setDocumentSaver(saver);
+      useDocumentSessionStore.getState().scheduleAutosave(); // 1 秒后本来要写一次
+
+      await act(async () => {
+        await view.current.deleteNote.mutateAsync("草稿.md");
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_200);
+      });
+      // **最重要的一条**：那条挂起的定时器不得往已删除的路径发 POST（等于把刚删掉的文件写回来）。
+      // 去掉「删除即关闭会话」这一步，这里就会红在这条断言上。
+      expect(saver).not.toHaveBeenCalled();
+      // 以及它的直接原因：旧版 `app.js:12059` 删除打开的那篇会把 `currentNote` 置空。
+      expect(useDocumentSessionStore.getState().getActive()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("删除包含当前文档的目录：同样关闭会话（旧版 app.js:11461 按前缀判）", async () => {
+    const view = await mount();
+    await openInSession("第一卷/第一幕/开篇.md", "开篇正文");
+    await act(async () => {
+      await view.current.deleteFolder.mutateAsync("第一卷");
+    });
+    expect(useDocumentSessionStore.getState().getActive()).toBeNull();
+  });
+
+  it("改名打开中的笔记：会话就地改键，草稿仍在、保存打到新路径", async () => {
+    const view = await mount();
+    await openInSession("草稿.md", "原稿");
+    useDocumentSessionStore.getState().edit("作者的修改");
+    await act(async () => {
+      await view.current.renameNote.mutateAsync({ oldPath: "草稿.md", newPath: "序章.md", content: "作者的修改" });
+    });
+    const active = useDocumentSessionStore.getState().getActive();
+    expect(active?.path).toBe("序章.md");
+    expect(active?.draft).toBe("作者的修改");
+    expect(active?.dirty).toBe(true);
+    // 保存打到**新**路径（旧实现会打到已经不存在的 `草稿.md`）。
+    const saver = vi.fn().mockResolvedValue({ revisionId: null });
+    useDocumentSessionStore.getState().setDocumentSaver(saver);
+    useDocumentSessionStore.getState().saveNow();
+    expect(saver).toHaveBeenCalledWith({ projectId: PROJECT, path: "序章.md" }, "作者的修改");
+  });
+
+  it("移动包含当前文档的目录：会话路径级联改写（兄弟目录不动）", async () => {
+    const view = await mount();
+    await openInSession("第一卷/第一幕/开篇.md", "开篇正文");
+    await act(async () => {
+      await view.current.moveItem.mutateAsync({ path: "第一卷", kind: "folder", targetFolder: "第二卷" });
+    });
+    const active = useDocumentSessionStore.getState().getActive();
+    expect(active?.path).toBe("第二卷/第一卷/第一幕/开篇.md");
+    expect(active?.draft).toBe("开篇正文");
   });
 });

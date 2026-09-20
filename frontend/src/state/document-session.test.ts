@@ -420,6 +420,98 @@ describe("document-session", () => {
     expect(store().getActive()?.draft).toBe("开篇的服务端正文");
   });
 
+  // ── fix pass 5：带正文打开 / 404 清空 / 改名改键 ─────────────────────────────
+
+  it("openWithContent：正文已在手上就不再读一次（新建笔记那条 POST→GET 各一次的依据）", async () => {
+    const read = vi.fn().mockResolvedValue({ content: "不该被读到" });
+    setDocumentReaderForTests(read);
+    store().openWithContent("p1", "新章.md", "# 新章", "rev-7");
+    expect(store().getActive()?.path).toBe("新章.md");
+    expect(store().getActive()?.draft).toBe("# 新章");
+    expect(store().getActive()?.sourceRevision).toBe("rev-7");
+    expect(store().getActive()?.dirty).toBe(false);
+    // **关键**：一次读取都不发（mutation 的 `POST` 之后那条 `GET` 已经把正文带回来了）。
+    expect(read).not.toHaveBeenCalled();
+    // 回落候选也要跟着设：之后若打开别篇而它还没读到，定时器要能写回这一篇。
+    expect(useDocumentSessionStore.getState().lastActiveWithDocument).toBe("p1::新章.md");
+  });
+
+  it("openWithContent：已有草稿的条目不会被覆盖（与 requestOpen 同一条规则）", async () => {
+    await openDocument("p1", "新章.md", "原稿");
+    store().edit("作者的修改");
+    store().openWithContent("p1", "新章.md", "服务端版本");
+    expect(store().getActive()?.draft).toBe("作者的修改");
+    expect(store().getActive()?.dirty).toBe(true);
+  });
+
+  it("404 打开：清掉当前文档与回落候选（旧版 app.js:10610 把 currentNote 置空）", async () => {
+    const { ApiError } = await import("@app/services/api-client");
+    await openDocument("p1", "A.md", "A 的正文");
+    store().edit("A 改过");
+    expect(useDocumentSessionStore.getState().lastActiveWithDocument).toBe("p1::A.md");
+    setDocumentReaderForTests(async () => {
+      throw new ApiError(404, "not found", null, { detail: "not found" });
+    });
+    store().requestOpen("p1", "缺失.md");
+    await waitFor(() => expect(store().getActive()).toBeNull());
+    // 两处都清空（旧版清的是 `currentNote`）⇒ 那条挂起的定时器触发时无事可做。
+    expect(useDocumentSessionStore.getState().activeKey).toBe("");
+    expect(useDocumentSessionStore.getState().lastActiveWithDocument).toBe("");
+    resetDocumentReaderForTests();
+  });
+
+  it("500 打开**不清**当前文档（只有 404 才是「这篇不存在」）", async () => {
+    const { ApiError } = await import("@app/services/api-client");
+    await openDocument("p1", "A.md", "A 的正文");
+    setDocumentReaderForTests(async () => {
+      throw new ApiError(500, "boom", null, { detail: "boom" });
+    });
+    store().requestOpen("p1", "B.md");
+    await waitFor(() => expect(store().getActive()?.status).toBe("error"));
+    // 失败的是 B，但它仍是「当前文档」：错误可见、可重试（旧版只有 404 才早退回首页）。
+    expect(store().getActive()?.path).toBe("B.md");
+    expect(useDocumentSessionStore.getState().lastActiveWithDocument).toBe("p1::A.md");
+    resetDocumentReaderForTests();
+  });
+
+  it("rekeyPaths：改名后就地换键，草稿保留、后续保存打到**新**路径", async () => {
+    await openDocument("p1", "草稿.md", "原稿");
+    store().edit("作者的修改");
+    await openDocument("p1", "别篇.md", "别篇正文"); // 会话里放第二篇，确认它不被动
+    store().requestOpen("p1", "草稿.md");
+    expect(store().getActive()?.path).toBe("草稿.md");
+    // 与 graph.ts 的两条规则同源的 mapper（store 不复制规则）。
+    store().rekeyPaths((path) => (path === "草稿.md" ? "序章.md" : path));
+    expect(store().getActive()?.path).toBe("序章.md");
+    expect(store().getActive()?.draft).toBe("作者的修改"); // 草稿没丢
+    expect(store().getActive()?.dirty).toBe(true);
+    expect(useDocumentSessionStore.getState().lastActiveWithDocument).toBe("p1::序章.md");
+    // 保存打到新路径（CAS 凭据也换成新键——否则 completeSave 找不到拥有者条目）。
+    const saver = vi.fn().mockResolvedValue({ revisionId: "rev-9" });
+    store().setDocumentSaver(saver);
+    store().saveNow();
+    expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "序章.md" }, "作者的修改");
+    await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
+    // 另一篇不受影响。
+    store().requestOpen("p1", "别篇.md");
+    expect(store().getActive()?.draft).toBe("别篇正文");
+    // 旧键已经不在了。
+    expect(useDocumentSessionStore.getState().entries.has("p1::草稿.md")).toBe(false);
+  });
+
+  it("rekeyPaths：mapper 返回原值表示不受影响（兄弟目录/未命中都不动）", async () => {
+    await openDocument("p1", "第一卷/开篇.md", "第一卷正文");
+    await openDocument("p1", "第二卷/开篇.md", "第二卷正文");
+    // 移动「第一卷」→「幕一」：只有前缀命中的那条被改写（与 graph.ts 的边界规则同源）。
+    store().rekeyPaths((path) =>
+      path === "第一卷/开篇.md" ? "幕一/开篇.md" : path,
+    );
+    const entries = useDocumentSessionStore.getState().entries;
+    expect(entries.has("p1::幕一/开篇.md")).toBe(true);
+    expect(entries.has("p1::第二卷/开篇.md")).toBe(true);
+    expect(entries.has("p1::第一卷/开篇.md")).toBe(false);
+  });
+
   // ── 二审 B/C：保存与自动保存各只有一条路径 ──────────────────────────────────
 
   it("saveNow 走登记的 saver，并把结果按 CAS 落地（手动与自动保存共用这条路）", async () => {
@@ -430,7 +522,7 @@ describe("document-session", () => {
     store().saveNow();
     await waitFor(() => expect(store().getActive()?.status).toBe("saved"));
     // 载荷 = beginSave 捕获的那份草稿（注入点只吃正文；项目与路径由 store 从条目取）。
-    expect(saver).toHaveBeenCalledWith("改过的正文");
+    expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "改过的正文");
     expect(store().getActive()?.sourceRevision).toBe("rev-7");
   });
 
@@ -461,7 +553,7 @@ describe("document-session", () => {
       expect(saver).not.toHaveBeenCalled(); // 累计 1.2s，但每次都被重新武装
       await vi.advanceTimersByTimeAsync(500);
       expect(saver).toHaveBeenCalledTimes(1); // 只有一个定时器 ⇒ 只有一次保存
-      expect(saver).toHaveBeenCalledWith("开篇改过");
+      expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "开篇改过");
     } finally {
       vi.useRealTimers();
     }
@@ -495,7 +587,7 @@ describe("document-session", () => {
       // 旧版那条陈旧的 saveTimeout 触发时保存的是 `this.currentNote`，即**当时**活动的那篇：
       // 于是这次保存落在开篇上（载荷是开篇的草稿）。
       expect(saver).toHaveBeenCalledTimes(1);
-      expect(saver).toHaveBeenCalledWith("开篇正文");
+      expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "开篇.md" }, "开篇正文");
     } finally {
       vi.useRealTimers();
     }
@@ -530,7 +622,8 @@ describe("document-session", () => {
       // 所以此刻它保存的是 A。用 `.filter(dirty).pop()`（Map 顺序）会取到 **B**——
       // 请求序列分歧，而且 A 最后几笔改动没被冲刷、定时器又已被消费。
       expect(saver).toHaveBeenCalledTimes(1);
-      expect(saver).toHaveBeenCalledWith("A 又改");
+      // 目标路径也要钉住：只断言正文的话，把候选内容打到活动文档路径上（错写）仍然会绿。
+      expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "A.md" }, "A 又改");
       releaseC({ content: "C 的正文" });
     } finally {
       resetDocumentReaderForTests();
@@ -555,7 +648,7 @@ describe("document-session", () => {
       store().scheduleAutosave();
       await vi.advanceTimersByTimeAsync(1200);
       expect(saver).toHaveBeenCalledTimes(1);
-      expect(saver).toHaveBeenCalledWith("A 改过");
+      expect(saver).toHaveBeenCalledWith({ projectId: "p1", path: "A.md" }, "A 改过");
     } finally {
       resetDocumentReaderForTests();
       vi.useRealTimers();
