@@ -330,6 +330,7 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 | `updateStoryWorkspaceActiveSection` | `:1536–1551`（原写 1552，实测末行是 `},`、1552 为空行） | 同上 |
 | `scrollStoryWorkspaceTo` | `:1487–1497` | 同上。**本表原先漏了它**：它带第二份归并规则，见 §2.7 |
 | `storyRelationStatusLabel` / `storyVisibilityLabel` / `storyConfidenceLabel` | `:2318–2321` / `:2323–2326` / `:2333–2336` | `story-labels.ts`。`storyRelationshipMeta` 的**依赖闭包**，不一起搬就取不到标签。注意 `storyVisibilityLabel` 用 `replace('-','_')`（只换第一个）而近邻的 `storySourceLabel`(`:2328–2331`) 用 `replaceAll` —— **照抄，不许顺手统一** |
+| `storyDiagnosticSeverityLabel` | `:2361–2365` | `story-labels.ts`。**本表原先漏了它，且它不在任何依赖闭包里**：它被 `index.html:5735`（Task 8 的 diagnostics 区间内）直接 `x-text` 调用 → 闭包推不出来，只有拿区间去 grep 才看得见（更正第 27 条）。同口径实测确认 `storyDiagnosticMessage`(`:2367–2372`) 与 `storySourceLabel` 在本切片区间内 **0 次引用** → 不搬 |
 | `storyEntityHasEvidence` / `storyEntityDisplayKey` | `:6386–6392` / `:6404–6406` | `story-entities.ts`（同样是依赖闭包；前者见 §4.3 的缺陷条） |
 | `storyLabel` | `:1555–1557` | **不搬**：就是 `t('story.'+key)`，由调用方注入翻译 |
 | `storyProjectReady` | `:1559–1566` | 归 store 选择器，不是 domain |
@@ -341,7 +342,10 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 在单测里可控（§4.3 第 2 条），否则 domain 单测会被迫加载词表。
 
 `*Label` 那批（总设计 §6.1 说约 60 个）本切片**只搬故事域实际用到的**，其余留给各自切片；
-搬运时连 `t('story.' + key)` 的回退口径一起搬。
+「实际用到」的**机械判据**按更正第 27 条定死，不靠读调用图：
+`awk 'NR>=5379 && NR<=5845 && index($0,"<符号>"){c++} END{print c+0}' frontend/index.html` 非零 ⇒ 必搬；
+再加上「被搬进符号的调用闭包」这一档（两档取并集）。搬运时连 `t('story.' + key)` 的回退口径一起搬
+（`src/i18n/index.ts` 的 `t()` 实测是**三档**：当前 locale → `en-US` fallback → 才露 key）。
 
 ### 4.2 消除（架构层面失效，不搬）
 
@@ -676,7 +680,9 @@ Task 1、2 是基础设施（服务层 / domain 搬运），**不认领 `BI-` �
 | 25 | `story-service.test.ts:111–113` 的 `beforeEach` 注释**说过头了**：写的是「本文件所有文案断言因此都走 `t(...)` 同一来源」，实测全文件走 `t()` 的断言只有 **`story.project_required` 一个键的 3 处**（`:169`/`:170`/`:172`），其余文案断言钉的是后端 detail 字面量与 `Story request failed (NNN)` 常量。注释改准，不改行为 | 控制器 `grep -n 't("story' src/services/story-service.test.ts` |
 | 26 | 评审点名的三条**弱断言**登记备查（本切片不修，避免与 Task 5–8 的改写撞车）。控制器在 `62aec4b` 上逐条复核过，三条都成立：`test:277`（「⑥ 同一 query key 的两个订阅者只发一条」）钉的是 react-query 自带的同 key 去重，**删掉本层任何代码它都不会红**；`test:383`（`retry` 那条的第二行 `expect(createQueryClient().getDefaultOptions()…retry).toBe(false)`）钉的是计划 2 的 `src/app/query-client.ts`；`test:218` 断言的 `status` 在 `Error` 上从不存在（真判据由 23 的新用例补上） | 评审 lane 点名；控制器自己读三处原文 |
 
-**给后续 lane 的一句话**：这三批 26 条里，**控制器自己写错的是 4、6、8、15、17、19、20、23 这 8 条**，
+| 27 | **§4.1 的「依赖闭包」漏了一类：不是被别的标签函数调用、而是被 3A 区间直接引用的标签**。`storyDiagnosticSeverityLabel`（`app.js:2361–2365`）既不在原表 10 个符号里、也不在闭包 7 个里，但它被 `index.html:5735`（Task 8 的 diagnostics 区间内）直接 `x-text` 调用 → 不搬它那一行就没有落点。Task 2 的 lane 按「区间内实际引用」补齐了它，是对的。同时按这条口径实测并**确认不搬**两个近邻：`storyDiagnosticMessage` 与 `storySourceLabel` 在 `5379–5845` 内**各 0 次引用**（前者只出现在 3B 的 `:6804–6807`）。教训：这类缺口只有拿区间去 grep 才看得见，读调用图看不见 | Task 2 lane 上报；控制器按区间逐符号点数 |
+
+**给后续 lane 的一句话**：这三批 27 条里，**控制器自己写错的是 4、6、8、15、17、19、20、23 这 8 条**，
 另有主计划文件的两处路径写错（同属我的锅），其余是分片与评审 lane 实测出来的；
 不是我漏读旧版就是凭印象立的规矩。凡本文与 `app.js`/`main.py` 实测冲突，**以实测为准并在这一节回填**，
 不要默默按代码改而不留痕。第三批的 23/24 两条特别说明一件事：**规则立了 ≠ 规则有证据**，
