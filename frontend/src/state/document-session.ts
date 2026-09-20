@@ -17,11 +17,11 @@ import { createDocumentService } from "@app/services/document-service";
  * 硬规则（设计 §8.2，本模块存在的理由）：
  *
  * 1. **当前文档绝不进 query cache。** 本模块**不 import `@tanstack/react-query`**
- *    （`document-session.test.ts` 里有一条读源码的结构断言钉住这一点）。
- *    `projectKeys.note(projectId, path)` 那把键是**保留位**：本切片用不到它，因为正文
- *    根本不经过 React Query——`DocumentSurface` 在打开时调一次 `documentService.read`
- *    并把结果交给本 store。若这里改成「用 query 拿正文」，就精确重现了设计记录在案的
- *    丢字路径：保存 → revision 变化 → 重新拉取 → 覆盖作者的缓冲区。
+ *    （`document-session.test.ts` 里有一条读源码的结构断言钉住这一点），正文的读取是
+ *    一次性的 service 调用（`requestOpen` 里发起，见 `startRead`），结果只进本 store。
+ *    `projectKeys.note(projectId, path)` 那把键是**保留位**：本切片用不到它，而且
+ *    「不得有调用方」由一条扫描全部源码的断言钉住。若改成「用 query 拿正文」，就精确
+ *    重现了设计记录在案的丢字路径：保存 → revision 变化 → 重新拉取 → 覆盖作者的缓冲区。
  * 2. **状态机只有一份**：`domain/editor-document.ts` 的搬运 reducer。本 store 不实现
  *    自己的（更弱的）迟到响应判定——CAS 由 `completeEditorDocumentSave` 的
  *    `documentRefId` + `editVersion` 守卫承担，本模块只是把「被拒绝」翻译成
@@ -217,9 +217,20 @@ export function getAutosaveDelayMs(): number {
   return autosaveDelayMs;
 }
 
-/** 仅供测试：把防抖延时恢复成默认值。 */
+/**
+ * 默认加载器是否已经跑过。
+ *
+ * 存在的理由：`app.html` 的挂载点是 StrictMode，挂载副作用会跑两遍，而旧版 `loadConfig()`
+ * 在 boot 里**只调一次**（`app.js:1015`）。少了这道去重，启动时会打出**两条**
+ * `GET /api/config`——一条旧版没有的重复请求。传入自定义 `load` 的调用方（测试）
+ * 不受这道闸门影响，它们每次都要真的执行。
+ */
+let hydratedFromConfig = false;
+
+/** 仅供测试：把防抖延时恢复成默认值，并允许下一次重新取配置。 */
 export function resetAutosaveDelayForTests(): void {
   autosaveDelayMs = DEFAULT_AUTOSAVE_DELAY_MS;
+  hydratedFromConfig = false;
 }
 
 const api = createApiClient();
@@ -241,6 +252,11 @@ function loadBackendConfig(): Promise<{ autosaveDelayMs?: unknown }> {
 export async function hydrateAutosaveDelay(
   load: () => Promise<{ autosaveDelayMs?: unknown }> = loadBackendConfig,
 ): Promise<void> {
+  const usesDefaultLoader = load === loadBackendConfig;
+  if (usesDefaultLoader) {
+    if (hydratedFromConfig) return;
+    hydratedFromConfig = true;
+  }
   try {
     const config = await load();
     const value = config?.autosaveDelayMs;
@@ -248,7 +264,8 @@ export async function hydrateAutosaveDelay(
       autosaveDelayMs = value;
     }
   } catch {
-    // 保留默认值。
+    // 保留默认值。读不到配置不该让自动保存消失（旧版同样是失败即回落）。
+    if (usesDefaultLoader) hydratedFromConfig = false; // 下次挂载再试一次
   }
 }
 
