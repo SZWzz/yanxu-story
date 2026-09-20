@@ -3,8 +3,13 @@ import { createElement, type ReactNode } from "react";
 import { QueryClientProvider, useQueries, useQuery } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { applyTranslations, t } from "@app/i18n";
-import { createApiClient, type FetchLike } from "@app/services/api-client";
-import { createStoryService, storyQueries, type StoryService } from "@app/services/story-service";
+import { ApiError, createApiClient, RequestCanceledError, type FetchLike } from "@app/services/api-client";
+import {
+  createStoryService,
+  storyQueries,
+  type StoryQueryDescriptor,
+  type StoryService,
+} from "@app/services/story-service";
 import { createQueryClient } from "@app/app/query-client";
 
 /**
@@ -13,11 +18,32 @@ import { createQueryClient } from "@app/app/query-client";
  * 被测对象是旧版 `storyRequest`（`app.js:2402-2437`）的**六条语义**，加上设计 §2.1 的
  * 「十条独立 query、key 含 projectId、无活动项目不发请求」。每条测试都注明它钉的是旧版哪一行，
  * 因为这一层是与旧版逐字对照的基准（oracle 比的是请求序列）。
+ *
+ * 两块评审补的覆盖，形状特殊，值得单点名：
+ * - **G3 的门禁**（⑤-G3 那三条）：冲突是 400 的 detail 子串，故事域**没有 409**，
+ *   所以映射层不得按状态码分支。能被断言的只有「同一个 detail 换码结果不变」，
+ *   因此这里刻意出现 `409` 这个数字**作为输入**（生产文件里没有它，也不该有）。
+ * - **取消信号的穿透**（最后那个 describe）：`AbortController` 的 signal 必须一路到
+ *   `fetchImpl`，且取消上抛的是 `RequestCanceledError` 而不是被改写成一句 detail 文案
+ *   （AGENTS.md：取消是显式状态，不得变成静默成功）。
  */
 
 const BASE_URL = "http://127.0.0.1:5174";
 
-type Call = { method: string; url: string; pathname: string; search: string; body: unknown };
+/**
+ * 一次 fetch 调用的可观察面。
+ *
+ * `signal` 是评审 I2 补上的：取消信号必须**穿透到 fetch**，而记录型 fetch 原先只留
+ * method/url/body，等于对 signal 是瞎的——`story-service.ts:185` 那一行删掉也照样全绿。
+ */
+type Call = {
+  method: string;
+  url: string;
+  pathname: string;
+  search: string;
+  body: unknown;
+  signal: AbortSignal | null | undefined;
+};
 
 function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), {
@@ -37,6 +63,7 @@ function recording(payload: unknown = {}) {
       pathname: new URL(url).pathname,
       search: new URL(url).search,
       body: typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined,
+      signal: init?.signal,
     });
     return jsonResponse(payload);
   };
@@ -57,6 +84,7 @@ function gated(payload: unknown = {}) {
       pathname: new URL(String(input)).pathname,
       search: new URL(String(input)).search,
       body: undefined,
+      signal: init?.signal,
     });
     await gate;
     return jsonResponse(payload);
@@ -66,6 +94,26 @@ function gated(payload: unknown = {}) {
 
 function serviceWith(fetchImpl: FetchLike) {
   return createStoryService(createApiClient({ fetchImpl, baseUrl: BASE_URL }));
+}
+
+/**
+ * 把**状态码**单独拎成变量、其余一切保持不变，返回上抛的那个错误对象。
+ *
+ * 为什么要这个形状：G3 说的是「映射层不按状态码分支」，那么可测形式就只有
+ * 「同一个 detail 在不同码下产出**同一个结果**」。只测 400 的话，往
+ * `storyFailure()` 里塞一条 409 特判是测不出来的（评审 I1 的成因）。
+ */
+async function failureAt(
+  status: number,
+  payload: unknown,
+  run: (service: StoryService) => Promise<unknown>,
+): Promise<unknown> {
+  return run(serviceWith(async () => jsonResponse(payload, status))).then(
+    () => {
+      throw new Error(`状态码 ${status} 下本应失败，服务层却成功了`);
+    },
+    (thrown: unknown) => thrown,
+  );
 }
 
 /**
@@ -108,8 +156,11 @@ function mountAll(projectId: string, service: StoryService) {
 }
 
 beforeEach(() => {
-  // 词表留空 = 缺 key 的回退形态（`t()` 原样吐出 key）。设计 §4.3 要求测试钉住回退形态本身，
-  // 而不是钉一句手抄的中文/英文文案；本文件所有文案断言因此都走 `t(...)` 同一来源。
+  // 词表留空 = 缺 key 的回退形态（`t()` 原样吐出 key）。设计 §4.3 第 2 条要求钉的是回退形态
+  // 本身，而不是手抄一句中文/英文文案。
+  // 口径范围要说老实：本文件里**只有** `story.project_required` 这一处文案走 `t()`
+  // （③ 那两条断言），它确实钉的是回退形态；其余 `Error.message` 断言比的是测试自己
+  // 塞给 `fetchImpl` 的假 `detail` 载荷，与词表无关。故此处并非、也不声称钉住「所有文案」。
   applyTranslations({ locale: {}, fallback: {} });
 });
 
@@ -216,6 +267,11 @@ describe("story-service：storyRequest 的六条语义", () => {
     expect((error as Error).message).toContain("revision conflict");
     // 故事域一律 400，映射层不做任何按状态码的分支（后端 `main.py:1088-1090`）。
     expect((error as { status?: unknown }).status).toBeUndefined();
+    // 补两条**真有判别性**的（上一条单独存在时挡不住任何东西：普通 `Error` 天生没有 `status`，
+    // 换任何实现它都是 undefined）：ApiError 的 status/code/details 都是**自有**可枚举属性，
+    // 所以只要它漏出这一层就会红。400/409 配对的完整门禁在下面「⑤-G3 门禁」那三条。
+    expect(Object.keys(error as object)).toEqual([]);
+    expect((error as Error).constructor).toBe(Error);
   });
 
   it("⑤ detail 是对象时取 message、再取 code（app.js:2424 的对象分支）", async () => {
@@ -255,6 +311,95 @@ describe("story-service：storyRequest 的六条语义", () => {
     );
   });
 
+  it("⑤-G3 门禁：detail 是字符串时，409 与 400 的结果必须逐字相同（映射层不得有 409 分支）", async () => {
+    // 这一条是评审 I1 补的门禁。规则出处：故事域的冲突是 **400 + detail 子串**
+    // （`app.js:5860` 发请求、`app.js:5867-5868` 用 `includes('revision conflict')` 判冲突并弹文案），
+    // 而 `backend/main.py:1088-1090` 全故事域**从不发 409**。所以 `storyFailure()` 里
+    // 不该有任何按状态码的分支。判别性来自「同一段 detail 分别按 400 与 409 走一遍，
+    // 再逐条比形状、比 message」：任何 `if (error.status === 409) { … }` 特判——改文案、
+    // 直接上抛 ApiError、或顺手挂个 status——都会红在下面某一行（实测三条 ⑤-G3 全红）。
+    const detail = "revision conflict: chapter c1 revision r0 is stale";
+    const write = (service: StoryService) =>
+      service.updateChapter("p1", "c1", { content: "正文", expected_revision_id: "r0" });
+    const before = (await failureAt(400, { detail }, write)) as Error;
+    const suspect = (await failureAt(409, { detail }, write)) as Error;
+
+    for (const error of [before, suspect]) {
+      // 出口只有「普通 Error + detail 原文」这一种形态：不是 ApiError、不带 status、
+      // 也没有任何自有可枚举属性（ApiError 的 status/code/details 都是自有属性，
+      // 所以泄漏一条就会红在这里）。
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ApiError);
+      expect(error.name).toBe("Error");
+      expect(Object.keys(error)).toEqual([]);
+      // 承重的子串：UI 侧就靠它判冲突（G3）。
+      expect(error.message).toContain("revision conflict");
+    }
+    expect(suspect.message).toBe(detail);
+    // ↓ 判别性核心：状态码不是映射层的输入。
+    expect(suspect.message).toBe(before.message);
+  });
+
+  it("⑤-G3 门禁：detail 是对象时也不分支（message/code 那两档在 409 下取的是同一个值）", async () => {
+    const read = (service: StoryService) => service.listChapters("p1");
+    const staleDetail = { message: "revision conflict: stale revision", code: "chapter_stale" };
+    const before = (await failureAt(400, { detail: staleDetail }, read)) as Error;
+    const suspect = (await failureAt(409, { detail: staleDetail }, read)) as Error;
+    expect(before.message).toBe("revision conflict: stale revision");
+    // ↓ 判别性：对象分支同样与状态码无关。
+    expect(suspect.message).toBe(before.message);
+    expect(suspect).not.toBeInstanceOf(ApiError);
+    expect(Object.keys(suspect)).toEqual([]);
+
+    // 取不到 message 时退到 `code`：这一档也与码无关。
+    const four = (await failureAt(400, { detail: { code: "chapter_stale" } }, read)) as Error;
+    const nine = (await failureAt(409, { detail: { code: "chapter_stale" } }, read)) as Error;
+    expect(nine.message).toBe("chapter_stale");
+    expect(nine.message).toBe(four.message);
+  });
+
+  it("⑤-G3 门禁：无 detail 的兜底文案只把状态码当**文本**插入，不据它分支", async () => {
+    const read = (service: StoryService) => service.listChapters("p1");
+    const errors = await Promise.all([400, 409, 500].map((status) => failureAt(status, { error: "boom" }, read)));
+    expect(errors.map((error) => (error as Error).message)).toEqual([
+      "Story request failed (400)",
+      "Story request failed (409)",
+      "Story request failed (500)",
+    ]);
+    for (const error of errors) {
+      // 三条形态一致：码只进文案，不作为字段、也不改变错误类型。
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ApiError);
+      expect(Object.keys(error as object)).toEqual([]);
+    }
+  });
+
+  it("⑤ detail 显式为 null：走状态码兜底，且 `detail !== null` 那道守卫挡的是 TypeError", async () => {
+    // 实测行为（不是设想）：`{detail: null}` 上抛的是 `Error("Story request failed (400)")`。
+    // `null` 的 typeof 恰是 "object"，所以 `storyFailure()` 里 `detail !== null` 这半条守卫是**承重**的：
+    // 摘掉它 → `record.message` 在 null 上取值 → `TypeError: Cannot read properties of null`
+    // 顶掉本该带状态码的那句话（这条断言因此对那个变异是红的，见 fix 报告的变异 4）。
+    const error = (await failureAt(400, { detail: null }, (service) => service.listChapters("p1"))) as Error;
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ApiError);
+    expect(error.name).toBe("Error");
+    expect(error.message).toBe("Story request failed (400)");
+    // 空串 detail 同档：falsy → 仍是带码兜底，而不是「原样吐空串」。
+    const empty = (await failureAt(400, { detail: "" }, (service) => service.listChapters("p1"))) as Error;
+    expect(empty.message).toBe("Story request failed (400)");
+  });
+
+  it("⑤ 整个响应体是 null 时不炸，仍是带码兜底（`details` 本身为 null 的那一层可选链）", async () => {
+    // 与上一条分开的原因：这里为 null 的是 **`ApiError.details` 整体**，
+    // 走的是 `(error.details as …)?.detail` 的可选链；上一条为 null 的是 `detail` 字段。
+    const nullBody: FetchLike = async () =>
+      new Response("null", { status: 422, headers: { "content-type": "application/json" } });
+    const error = await serviceWith(nullBody).listChapters("p1").catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ApiError);
+    expect((error as Error).message).toBe("Story request failed (422)");
+  });
+
   it("⑥ 非 GET 一律不去重；GET 的并发去重由 query key 承担（设计 §2.1）", async () => {
     const { calls, fetchImpl, release } = gated({});
     const service = serviceWith(fetchImpl);
@@ -289,6 +434,163 @@ describe("story-service：storyRequest 的六条语义", () => {
     release();
     await waitFor(() => expect(first.result.current.isSuccess).toBe(true));
     expect(second.result.current.isSuccess).toBe(true);
+  });
+});
+
+describe("story-service：取消信号的穿透（评审 I2；AGENTS.md 要求取消是显式状态）", () => {
+  /**
+   * 生产路径是这四跳：`descriptor.queryFn` 收到 react-query 的上下文 →
+   * `service.xxx(projectId, { signal })` → `api.json(…, { signal })`（`story-service.ts:185`）→
+   * `fetchImpl`（`api-client.ts:99-105` 把 options 摊进 fetch）。
+   * react-query 每次取数新建一个 `AbortController`，signal 挂在 queryFn 上下文上，
+   * 因此「传了」与「传对了」只能靠**对象引用**区分：任何一环写成 `{}` 或漏掉 `signal`，
+   * truthy 断言都可能绿，取消却依旧没接上——界面切走了、请求还在跑（旧版 `abortStoryRequests`
+   * 的语义就此丢失，而且失败是静默的）。
+   */
+  const PROJECT_ID = "p1";
+
+  const RESOURCE_ORDER = [
+    "project",
+    "chapters",
+    "entities",
+    "relation-types",
+    "relationships",
+    "proposals-pending",
+    "proposals-accepted",
+    "diagnostics",
+    "commits",
+    "rules",
+  ];
+
+  function providerWrapper(client: ReturnType<typeof createQueryClient>) {
+    return ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+  }
+
+  it("十条 query 的 signal 逐条穿透到 fetchImpl：与 react-query 交给 queryFn 的是同一个对象", async () => {
+    const { calls, fetchImpl } = recording({});
+    const service = serviceWith(fetchImpl);
+    const descriptors: Array<StoryQueryDescriptor<unknown>> = Object.values(storyQueries(PROJECT_ID, service));
+    // 在 queryFn 这一层记账：拿到的是 react-query **自己**造的 signal，不是我们伪造的。
+    const driven: Array<{ resource: string; signal: AbortSignal | undefined }> = [];
+    const queries = descriptors.map((descriptor) => ({
+      ...descriptor,
+      queryFn: (context: { signal: AbortSignal }) => {
+        driven.push({ resource: String(descriptor.queryKey[2]), signal: context.signal });
+        return descriptor.queryFn(context);
+      },
+    }));
+    const client = createQueryClient();
+    renderHook(() => useQueries({ queries }), { wrapper: providerWrapper(client) });
+    await waitFor(() => expect(calls).toHaveLength(10));
+
+    // 十条各驱动一次，顺序 = 声明顺序（G1）。
+    expect(driven.map((entry) => entry.resource)).toEqual(RESOURCE_ORDER);
+    const fromQueryFn = driven.map((entry) => entry.signal);
+    for (const call of calls) {
+      expect(call.signal).toBeInstanceOf(AbortSignal);
+      // 引用相等，而不是「又一个 AbortSignal」。
+      expect(fromQueryFn.some((signal) => signal === call.signal)).toBe(true);
+    }
+    // 两侧都是 10 个互不相同的对象 ⇒ 一一对应；共用一个 signal 会让十条 query 互相取消。
+    expect(new Set(fromQueryFn).size).toBe(10);
+    expect(new Set(calls.map((call) => call.signal)).size).toBe(10);
+  });
+
+  it("signal 是活的：取消 query 会让 fetchImpl 收到的那个 signal 进入 aborted，且不会伪成成功", async () => {
+    const { calls, fetchImpl, release } = gated({ chapters: [] });
+    const descriptor = storyQueries(PROJECT_ID, serviceWith(fetchImpl)).chapters;
+    let fromQueryFn: AbortSignal | undefined;
+    const observed = {
+      ...descriptor,
+      queryFn: (context: { signal: AbortSignal }) => {
+        fromQueryFn = context.signal;
+        return descriptor.queryFn(context);
+      },
+    };
+    const client = createQueryClient();
+    const { result } = renderHook(() => useQuery(observed), { wrapper: providerWrapper(client) });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(fromQueryFn).toBeInstanceOf(AbortSignal);
+    expect(calls[0].signal).toBe(fromQueryFn);
+    expect(fromQueryFn?.aborted).toBe(false);
+
+    await client.cancelQueries({ queryKey: descriptor.queryKey });
+    // ↓ 取消确实打到了那一跳：fetch 侧看到的就是同一个已 aborted 的信号。
+    expect(fromQueryFn?.aborted).toBe(true);
+    expect(calls[0].signal?.aborted).toBe(true);
+
+    release();
+    await waitFor(() => expect(result.current.isFetching).toBe(false));
+    // 取消**不是**成功：既没有数据，也不进 success 态（显式状态，不静默）。
+    expect(result.current.isSuccess).toBe(false);
+    expect(result.current.data).toBeUndefined();
+  });
+
+  it("调用方自带的 signal 同样直达 fetchImpl；不带 signal 时是 undefined 而不是伪造的假信号", async () => {
+    const controller = new AbortController();
+    const { calls, fetchImpl } = recording({ id: "c1" });
+    await serviceWith(fetchImpl).updateChapter(
+      "p1",
+      "c1",
+      { content: "正文", expected_revision_id: "r7" },
+      { signal: controller.signal },
+    );
+    // 写请求也带（Task 5 的保存/取消草稿全靠它），且是**同一个** controller 的 signal。
+    expect(calls[0].signal).toBe(controller.signal);
+
+    // 缺省形态钉在这里：`signal: undefined` 原样交给 fetch = 「不取消」。
+    // 若有人改成 `signal: options.signal ?? new AbortController().signal`，这条会红——
+    // 那种写法看着无害，实际让每次请求都持有一个永不 aborted 的信号，取消照样接不上。
+    const plain = recording({ chapters: [] });
+    await serviceWith(plain.fetchImpl).listChapters(PROJECT_ID);
+    expect(plain.calls[0].signal).toBeUndefined();
+  });
+
+  it("fetch 因 abort 拒绝时上抛 RequestCanceledError，不改写成 detail 文案", async () => {
+    const controller = new AbortController();
+    const abortingFetch: FetchLike = (_input, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          reject(new Error("测试前提被破坏：signal 没有穿透到 fetchImpl，取消接不上"));
+          return;
+        }
+        const onAbort = () => {
+          // 浏览器中断 fetch 时抛的就是 name 为 AbortError 的 Error（`api-client.ts:47-49` 认这个名字）。
+          const aborted = new Error("This operation was aborted");
+          aborted.name = "AbortError";
+          reject(aborted);
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+
+    const pending = serviceWith(abortingFetch).listChapters(PROJECT_ID, { signal: controller.signal });
+    controller.abort();
+    const error = await pending.catch((thrown: unknown) => thrown);
+
+    expect(error).toBeInstanceOf(RequestCanceledError);
+    expect((error as Error).name).toBe("RequestCanceledError");
+    // 关键：没有被改写成 detail 那一族文案，也不是 ApiError——「取消」不是一条后端错误。
+    expect(error).not.toBeInstanceOf(ApiError);
+    expect((error as Error).message).not.toContain("Story request failed");
+    // 状态码/详情这类字段一个都不该带出来（ApiError 的三个字段都是自有可枚举属性）。
+    expect((error as { status?: unknown }).status).toBeUndefined();
+    expect((error as { details?: unknown }).details).toBeUndefined();
+  });
+
+  it("非 ApiError 的其它失败（网络层 TypeError）同样原样上抛，映射层不吞、不包装", async () => {
+    // 同一条 `throw error` 分支的另一半：离线/连接被拒时 fetch 直接 reject 一个 TypeError，
+    // 它必须**逐字**到达调用方，否则「未知结果」会被说成「后端返回了这句话」。
+    const network = new TypeError("Failed to fetch");
+    const downFetch: FetchLike = async () => {
+      throw network;
+    };
+    const error = await serviceWith(downFetch).getProject(PROJECT_ID).catch((thrown: unknown) => thrown);
+    expect(error).toBe(network);
+    expect(error).not.toBeInstanceOf(ApiError);
+    expect(error).not.toBeInstanceOf(RequestCanceledError);
   });
 });
 
