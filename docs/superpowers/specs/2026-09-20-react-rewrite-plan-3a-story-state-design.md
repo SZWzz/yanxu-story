@@ -220,6 +220,26 @@ oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一
 实施中发现的旧版缺陷**一律不悄悄修**：要么与旧版同形并登记，要么显式偏离 + oracle 例外用例
 （计划 2 的 D1 是模板）。发现的每一条进「执行期更正」。
 
+**开工前已实测到的一条（会直接咬到本切片的验收）**：词条在 12 个 locale 之间**并不齐平**。
+按 `zh-CN.json` 的键集为基准逐文件对比：
+
+| 事实 | 数字 |
+| --- | --- |
+| `zh-CN` 有、**`en-US` 没有**的键 | **6 个**，且**全部是故事域的**：`story.chapters_count`、`story.chapter_path_required`、`story.chapter_bound`、`story.error_bind_chapter`、`story.error_sync_chapter`、**`story.chapter_revision_conflict`** |
+| `en-US` 有、`zh-CN` 没有的键 | 0 |
+| 其余 10 个 locale（de/en-GB/es/fr/hu/it/ja/pl/ru/sl）相对 `zh-CN` | 各缺 **960** 个键（基本是未翻译的骨架） |
+
+最后一条 `story.chapter_revision_conflict` 正是 §2.3 的 CAS 冲突 toast 用的键
+（`app.js:5868`）。也就是说**英文界面下这条冲突提示今天就渲染成缺 key 的回退形态**。
+本切片的规定：
+
+1. **不得为了「英文看起来正常」而新增 locale key**——那是一处行为改变，且要动 12 个文件；
+   旧版怎么回退，新版就怎么回退（与计划 2 台账第 32 条「两个 key 在两个 locale 都不存在」同一口径）。
+2. 冲突提示的测试必须**钉住回退形态本身**（缺 key 时呈现什么就断言什么），
+   不能断言一句手抄的英文句子——计划 2 §5.1 记过这个坑（单测读不到仓根 `locales/`，
+   词条是手抄同步的，挡得住占位符名被改，挡不住文案被默默改写）。
+3. 这 6 个键逐条进覆盖台账的「未覆盖条目」，归属写清「旧版同样缺 key，非本切片回归」。
+
 ---
 
 ## 5. 三项硬要求在本切片的落点
