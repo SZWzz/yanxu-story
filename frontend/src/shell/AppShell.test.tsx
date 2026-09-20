@@ -115,13 +115,18 @@ describe("MobileTabs（底部 Files 标签）", () => {
     // 行为），这个值不会变，断言立刻红。
     useUiStore.getState().goToHomepageFolder("别处");
     useDocumentSessionStore.getState().requestOpen("p1", "第一卷/第一幕/开篇.md");
+    // **抽屉先置 true**：这条原来断言 `mobileSidebarOpen === false`，而 store 的初值就是
+    // `false`——恒真，删掉这一支的 `setMobileSidebarOpen(false)` 也照样绿。
+    // 旧版 `mobileFilesTabClick` 的这一支确实关抽屉（`app.js:15060` 的
+    // `this.mobileSidebarOpen = false;`），说明文字因此也一并改正（原文写的是「这一支不动抽屉」）。
+    useUiStore.getState().setMobileSidebarOpen(true);
 
     render(<MobileTabs />);
     fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.files") }));
 
     expect(useUiStore.getState().selectedHomepageFolder).toBe("第一卷/第一幕");
     expect(useDocumentSessionStore.getState().activeKey, "必须关掉当前文档").toBe("");
-    expect(useUiStore.getState().mobileSidebarOpen, "这一支不动抽屉").toBe(false);
+    expect(useUiStore.getState().mobileSidebarOpen, "旧版这一支会关掉抽屉（app.js:15060）").toBe(false);
     expect(pushState).toHaveBeenCalledWith({ homepageFolder: "第一卷/第一幕" }, "", "/");
   });
 

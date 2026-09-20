@@ -34,6 +34,10 @@ export type HomepageFolderCard = {
  * 根层取 `getFolderNode(tree, '')`——它返回的是 `__root__` 哨兵节点，根笔记就挂在它上面。
  */
 export function homepageNotes(tree: FolderTree, folderPath: string): NoteSummary[] {
+  // 非对象守卫与旧版同形（`app.js:801-803` 的 `if (!this.folderTree || typeof this.folderTree !== 'object') return []`）：
+  // 少了它，树还没就绪（`undefined`）时 `getFolderNode` 会在**渲染期**抛异常——整块主内容区白屏，
+  // 比「一个空网格」坏得多。`homepageFolders` 的根层分支本来就有这条守卫，这里补齐同一条。
+  if (!tree || typeof tree !== "object") return [];
   const node = getFolderNode(tree, folderPath || "");
   return node && Array.isArray(node.notes) ? node.notes : [];
 }

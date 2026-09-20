@@ -16,10 +16,26 @@ import { useEffect, useRef } from "react";
  * 单测永远发现不了：jsdom 不做布局、不做媒体查询，`position: fixed` 在它眼里就是视口。
  * 因此这条只能靠「portal 到 body」这个结构性做法来保证，而不是靠样式微调。
  */
-export function useOverlayKeyboard(handlers: { onEnter: () => void; onEscape: () => void }): void {
+/** Enter 的生效范围。`document` = 浮层打开期间任意位置（旧版确认框的 `@keydown.enter.window`）； */
+/** `input` = 只有焦点在输入框里（旧版把命名框与模板框的 Enter 绑在名称输入框上）。 */
+export type EnterScope = "document" | "input";
+
+export function useOverlayKeyboard(
+  handlers: { onEnter: () => void; onEscape: () => void },
+  options: { enterFrom?: EnterScope } = {},
+): void {
+  const { enterFrom = "document" } = options;
   // 用 ref 保存回调、只订阅一次：否则每次渲染都要重挂监听（订阅/摘除的时序本身会变成噪声）。
+  // **赋值在 `useEffect` 里**而不是渲染期：渲染期写 ref 是 React 明确不建议的形态
+  // （并发渲染下被丢弃的那一次渲染会覆盖掉正在挂载的那一份）。
   const latest = useRef(handlers);
-  latest.current = handlers;
+  useEffect(() => {
+    latest.current = handlers;
+  });
+  const scope = useRef(enterFrom);
+  useEffect(() => {
+    scope.current = enterFrom;
+  });
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -28,12 +44,22 @@ export function useOverlayKeyboard(handlers: { onEnter: () => void; onEscape: ()
         return;
       }
       if (event.key !== "Enter") return;
-      // 焦点停在本浮层自己的按钮上时**不抢**：那时用户是在激活那个按钮
-      // （Enter 在「取消」上应当取消）。抢过来会出现「按 Enter 本意是取消、结果提交了」
-      // 这种反向结果。旧版把 Enter 绑在输入框上、确认框绑在 window 上，这里用一条规则
-      // 同时覆盖两者：输入框里的 Enter 提交，按钮上的 Enter 归按钮。
+      // 中文输入法：回车上屏那一下的 `keydown` 带 `isComposing`，此时提交会把候选词
+      // 当内容提交掉。这是**改进**（旧版没有这一条），不改变任何 oracle 可观察的请求序列。
+      if (event.isComposing) return;
+
       const target = event.target as HTMLElement | null;
-      if (target && target.tagName === "BUTTON") return;
+      if (scope.current === "input") {
+        // 旧版命名/模板框的 Enter 只绑在名称输入框上：焦点不在输入框里时不提交，
+        // 让那个控件自己处理 Enter（用户是按在按钮上就激活按钮）。
+        const tag = target?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA") return;
+      } else if (target && target.tagName === "BUTTON") {
+        // 确认框是 window 级 Enter；但焦点停在本浮层自己的按钮上时**不抢**——那时用户是在
+        // 激活那个按钮（Enter 在「取消」上应当取消）。抢过来会出现「按 Enter 本意是取消、
+        // 结果确认了」这种反向结果。
+        return;
+      }
       event.preventDefault();
       latest.current.onEnter();
     };
