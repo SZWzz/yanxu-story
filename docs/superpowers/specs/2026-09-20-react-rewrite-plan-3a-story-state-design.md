@@ -67,6 +67,39 @@
 处置口径与计划 2 §1.4 一致：**渲染入口 + 点击后有明确反馈**（沿用 `ui-store.panelError` + `role="alert"`），
 不渲染死按钮，也不静默吞掉点击。
 
+**反方向的一条更关键（决定本切片的 260 条是否可达）**：打开 `#story-workspace` 的
+`openStoryWorkspace()` 一共 **9 个触发点**，**没有一个落在本切片区间内**：
+
+| 行号 | 所在切片 | 表面 |
+| --- | --- | --- |
+| 7044 | `plan-2-workspace` | **icon rail 的 `story-overview` 按钮** |
+| 10851 | `plan-2-workspace` | 移动端底部标签栏 |
+| 6512 / 8821 / 8829 | `plan-3b-story-panels` | 上下文抽屉、任务坞 |
+| 8083 | `plan-4-settings` | 设置面板里的「打开故事工作台」 |
+| 9623 / 9709 / 9777 | `plan-6-editor` | 编辑器区三个入口 |
+
+计划 2 交付 icon rail 时按「只渲染已迁移入口」的纪律（计划 2 §7 第 7 条）**没有渲染故事分组**，
+并把它们登记成未覆盖条目 2、归属「计划 3/4/5」。所以**本切片就是那条归属方**：
+Task 3 必须交付 icon rail 的故事入口，否则 260 条在新版里**无路可达**，
+Task 9 的 oracle 也**没有可点的对照路径**（两侧点不到同一个东西，只能各自看一条空 trace——
+那正是 oracle 最坏的失败模式被构造出来的样子）。
+
+复用 `index.html:7037–7046` 的 DOM 契约，逐字：分组
+`.icon-rail-group[data-nav-group="story"][data-surface="story-navigation"][role="group"]`
+（`aria-label` 取 `t('sidebar.nav_story_group')`）；按钮
+`data-nav-icon="story-overview"` + `data-icon-role="project-dashboard"` + `class="icon-rail-btn"`、
+`title`/`aria-label` 取 `t('story.project_overview')`、active 态由 `storyWorkspaceOpen` 驱动。
+理由不只是整齐：冻结的 `ui-repair.spec.mjs` 有 **约 10 处**用
+`button[data-nav-icon="story-overview"]` 作为**唯一定位符**（:33、:94、:234、:250、:288、:451、:467、:504 …），
+并在 :203/:214 断言该组的存在与 `data-surface`；计划 7 把这套 spec 指向新版时，
+复用同一批锚点能少改一批断言（计划 2 §4.1 第 6 条的原则）。
+
+**但本切片只补 `story-overview` 这一个按钮**：同组内的 `story-rag`、`story-graph` 等六个
+是侧栏面板入口，属 3B（`ui-repair.spec.mjs:201–202` 断言它们可见，那是 legacy 侧的门禁，
+不影响本切片，但要进 §10 交给 3B，避免计划 7 时才发现新版缺一整组）。
+
+
+
 ### 1.5 无对应物
 
 本切片**不新增**未归属条目。全局 12 条（`UNASSIGNED_EXPECTED`）保持逐字不变，`--check` 断言这一点。
@@ -377,6 +410,14 @@ Task 5–8 各自带「写后失效集合逐点照抄」的证据要求（§2.2�
 5. **`project not found` 是 400 不是 404**：就绪/错误分支若按 404 写就会漏判。
 6. 10 条并发 × 9 个重取点，若照抄不仔细最容易造成**请求放大**（每次写 10 条），
    这也是计划 7 之后要还的债——本切片如实记账，不提前还。
+7. **可达性与入口归属**（开工前实测，见 §1.4）：打开故事工作区的 9 个触发点**全在本切片之外**，
+   本切片只能借计划 2 已交付的 icon rail 补 `story-overview` 那一个按钮。
+   两件事要如实记账：**①** 台账未覆盖条目 2（「icon rail 的故事/设置/Agent 入口」）里
+   **只有 `story-overview` 由本切片关闭**，同组的六个侧栏面板入口仍归 3B、设置/Agent 入口仍归 4/5 →
+   Task 9 更新台账时必须**逐条拆开写**，不能把整条 2 划成已关闭（那正是计划 2 Fix pass 1
+   为 wordmark 那 6 行纠正过的同类错误：把「归属」当成「已覆盖」）；
+   **②** `ui-repair.spec.mjs:201–202` 断言 `story-rag`/`story-graph` 可见，那是 legacy 侧门禁，
+   本切片不影响，但计划 7 把它们指向新版时会红在 3B 的缺口上 → 现在就把话传给 3B。
 
 ---
 

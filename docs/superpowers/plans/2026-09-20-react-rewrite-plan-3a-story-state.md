@@ -143,7 +143,7 @@ frontend/browser-tests/
 | --- | --- | --- | --- | --- |
 | 1 | 取数形状与服务层 | §2.1 §2.4 §2.5 | — | 10 个 query 的 key/enabled/错误映射单测；G4 判别测试；`--check` 不变 |
 | 2 | domain 搬运 | §4.1 | 1 | 五个新 domain 文件 + 单测；scroll-spy 归并规则有判别性（G8：无中文排序键） |
-| 3 | 工作区外壳与 header | §1.4 三条入口 | 1 | 14 条 header `BI-` 逐条对照；三个「渲染但不可达」入口有反馈且进台账 |
+| 3 | 工作区外壳与 header | §1.4 三条入口 + **icon rail 的 `story-overview` 入口** | 1 | 14 条 header `BI-` 逐条对照；三个「渲染但不可达」入口有反馈且进台账；**必须交付 `data-nav-icon="story-overview"` 那个按钮，否则本切片 260 条无路可达、oracle 点不到**（设计 §1.4 给了逐字 DOM 契约） |
 | 4 | overview 导航 + hero + summary | §2.7 | 2,3 | `BC-0125` 成立；43 条对照 |
 | 5 | 章节段 | §2.2 §2.3 | 1,2 | 99 条；CAS 两向判别；失效集合 = `app.js:5825` 那组 |
 | 6 | 实体段 | §2.3 §2.8 | 1,2 | 21 条；`expected_updated_at`；删除 `confirm:true` |
