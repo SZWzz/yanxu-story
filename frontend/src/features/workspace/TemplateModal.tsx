@@ -54,7 +54,9 @@ export default function TemplateModal({
   // 提交时服务端会报错，而用户看不出哪里不对。
   const [selectedTemplate, setSelectedTemplate] = useState("");
   const [name, setName] = useState("");
-  const [localError, setLocalError] = useState("");
+  // 错误是「key + 参数」：`notes.already_exists` 的 `{{name}}` 只有这里知道
+  // （旧版 `app.js:7779` 传 `validation.sanitized`）。只存 key 会渲染出字面量 `{{name}}`。
+  const [localError, setLocalError] = useState<{ key: string; params?: Record<string, string | number> } | null>(null);
   const [prefilled, setPrefilled] = useState(false);
 
   if (!prefilled && templates.length > 0) {
@@ -76,7 +78,7 @@ export default function TemplateModal({
     const validation = validateFilename(trimmed);
     if (!validation.valid) {
       // 本地拒绝：**不发请求**（旧版 `app.js:7757-7761` 同样先校验再建）。
-      setLocalError(validationErrorMessageKey(validation, "note"));
+      setLocalError({ key: validationErrorMessageKey(validation, "note") });
       return;
     }
     const fileName = validation.sanitized.toLowerCase().endsWith(".md")
@@ -88,10 +90,10 @@ export default function TemplateModal({
     // 会打到一个已存在的路径上（服务端可能覆盖内容），而且是 oracle 能抓到的
     // onlyInNext（旧版那一刻一个请求都没有）。
     if (notes.some((note) => note.path === notePath)) {
-      setLocalError("notes.already_exists");
+      setLocalError({ key: "notes.already_exists", params: { name: validation.sanitized } });
       return;
     }
-    setLocalError("");
+    setLocalError(null);
     create.mutate(
       { templateName: selectedTemplate, notePath },
       { onSuccess: () => onClose() },
@@ -102,12 +104,13 @@ export default function TemplateModal({
   // `panelError` 也会被 mutation 写上（面板那一行的「每个失败都有文本」），
   // 这里再显示一次是因为模态盖着面板——只写 panelError 的话，用户盯着一个不动的模态
   // 什么也看不到（设计 §8.5 的「无文本说明的 error 状态」）。
-  const errorKey = localError;
+  const errorKey = localError?.key ?? "";
+  const errorParams = localError?.params;
   const errorMessage = create.error ? serverMessage(create.error) : "";
 
   // 键盘挂 `document`（旧版是 `@keydown.enter` 在输入框、`@keydown.escape.window`），
-  // 浮层 portal 到 `body`——理由见 `overlay.ts`。
-  useOverlayKeyboard({ onEnter: submit, onEscape: onClose });
+  // 浮层 portal 到 `body`——理由见 `overlay.ts`。Enter 的范围与旧版一致：**只在输入框里**。
+  useOverlayKeyboard({ onEnter: submit, onEscape: onClose }, { enterFrom: "input" });
 
   return createPortal(
     <div
@@ -175,8 +178,8 @@ export default function TemplateModal({
         )}
 
         {errorKey || errorMessage ? (
-          <div role="alert" className="mb-4 rounded-control border border-error px-3 py-2 text-sm text-error">
-            {errorKey ? t(errorKey) : errorMessage}
+          <div role="alert" className="mb-4 rounded-control border border-red px-3 py-2 text-sm text-red">
+            {errorKey ? t(errorKey, errorParams) : errorMessage}
           </div>
         ) : null}
 
