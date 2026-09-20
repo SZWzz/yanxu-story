@@ -24,6 +24,12 @@ import {
   useSwitchProject,
 } from "./hooks";
 
+/** 取一个按钮的锚点矩形（与 `FilePanel` 的 `rectOf` 同一个口径：只留四个边）。 */
+function rectOf(element: HTMLElement) {
+  const rect = element.getBoundingClientRect();
+  return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+}
+
 /**
  * 主内容区的派发点。**也是项目创建/认领表单的唯一渲染 owner。**
  *
@@ -66,6 +72,7 @@ export default function WorkspaceMain() {
   const selectedHomepageFolder = useUiStore((state) => state.selectedHomepageFolder);
   const goToHomepageFolder = useUiStore((state) => state.goToHomepageFolder);
   const setNewDropdownOpen = useUiStore((state) => state.setNewDropdownOpen);
+  const setNewItemAnchor = useUiStore((state) => state.setNewItemAnchor);
   const newDropdownAction = useUiStore((state) => state.newDropdownAction);
   const askConfirm = useUiStore((state) => state.askConfirm);
 
@@ -232,12 +239,15 @@ export default function WorkspaceMain() {
      * 开关，`FilePanel` 会照着渲染。落点由 `FilePanel` 的 `inferredNewItemTargetFolder`
      * 算出（`dropdownTargetFolder` 为空 → `selectedHomepageFolder`），与旧版这条路径同果。
      *
-     * **已知的形态缺口（已登记）**：下拉的位置是 `FilePanel` 的**本地** state，
-     * 主内容区这一侧够不到它，于是首次从首页打开时落点是 `{top: 0, left: 0}` 而不是贴着按钮。
-     * 修法是把位置也收进 store（`FilePanel` 与 `ui-store` 都不在本任务的改动范围内）。
-     * 锚点参数已经传下去了，那个修复不需要再改本文件以外的调用方。
+     * **锚点也由这里写进 store**（原先是登记在案的 Bundle B 缺口：位置是 `FilePanel` 的本地
+     * state，主内容区够不到，于是首次从首页打开时下拉落在 `{0, 0}`）。现在两边都写
+     * `newItemAnchor`，`FilePanel` 统一按它定位——与旧版读被点按钮的
+     * `getBoundingClientRect()`（`app.js:11011`）同形。
      */
-    onNewItem: () => setNewDropdownOpen(true, newDropdownAction),
+    onNewItem: (anchor) => {
+      setNewItemAnchor(anchor ? rectOf(anchor) : null);
+      setNewDropdownOpen(true, newDropdownAction);
+    },
   };
 
   const projects = data?.projects ?? [];

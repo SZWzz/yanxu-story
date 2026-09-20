@@ -1,6 +1,15 @@
 import { create } from "zustand";
 import { clampSidebarWidth } from "@app/shell/sidebar-width";
 
+/**
+ * 新建下拉的锚点矩形（**快照**，不是 DOM 元素）。
+ *
+ * 存快照而不是元素：元素会跨渲染失效（换面板、重挂之后引用指向一个已经不在树上的节点），
+ * 而矩形在点击的那一刻就是最终值——旧版也是在那时读一次 `getBoundingClientRect()`
+ * （`app.js:11011`）。
+ */
+export type NewItemAnchor = { top: number; bottom: number; left: number; right: number };
+
 export type PanelName = "files" | "settings";
 export type SortMode = "a-z" | "z-a" | "newest" | "oldest" | "largest" | "smallest";
 /**
@@ -80,6 +89,14 @@ type UiState = {
   selectedHomepageFolder: string;
   newDropdownOpen: boolean;
   newDropdownAction: string;
+  /**
+   * 打开下拉时那个按钮的矩形（`null` = 没有锚点）。
+   *
+   * **放在 store 而不是 `FilePanel` 的本地 state**：下拉是**共享**的（首页统计条的
+   * 「新建」也开它），锚点留在面板的局部 state 里时，从首页打开就拿不到锚点、
+   * 下拉落在 `{0, 0}`（覆盖层左上角，视觉上"飘"到屏幕外）。
+   */
+  newItemAnchor: NewItemAnchor | null;
   templateModalOpen: boolean;
   nameModal: { kind: NameModalKind; targetFolder: string; value: string } | null;
   /**
@@ -167,6 +184,8 @@ type UiState = {
   closeConfirm: () => void;
   setQuickSwitcherOpen: (open: boolean) => void;
   setNewDropdownOpen: (open: boolean, action?: string) => void;
+  /** 记下打开下拉的那个按钮的矩形（见 `newItemAnchor` 的说明）。 */
+  setNewItemAnchor: (anchor: NewItemAnchor | null) => void;
   setTemplateModalOpen: (open: boolean) => void;
   setProjectGateError: (message: string) => void;
   setPanelError: (message: string) => void;
@@ -199,6 +218,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   selectedHomepageFolder: "",
   newDropdownOpen: false,
   newDropdownAction: readString("newButtonAction", "chooser"),
+  newItemAnchor: null,
   templateModalOpen: false,
   nameModal: null,
   confirmModal: null,
@@ -238,6 +258,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       dragOverFolder: null,
       selectedHomepageFolder: "",
       newDropdownOpen: false,
+      newItemAnchor: null,
       templateModalOpen: false,
       nameModal: null,
       confirmModal: null,
@@ -387,6 +408,7 @@ export const useUiStore = create<UiState>((set, get) => ({
       : set({ quickSwitcherOpen: false }),
   setNewDropdownOpen: (newDropdownOpen, action) =>
     set(action ? { newDropdownOpen, newDropdownAction: action } : { newDropdownOpen }),
+  setNewItemAnchor: (newItemAnchor) => set({ newItemAnchor }),
   setTemplateModalOpen: (templateModalOpen) => set({ templateModalOpen }),
   setProjectGateError: (projectGateError) => set({ projectGateError }),
   setPanelError: (panelError) => set({ panelError }),

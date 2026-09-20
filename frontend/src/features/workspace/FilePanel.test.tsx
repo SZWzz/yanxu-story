@@ -187,6 +187,82 @@ describe("FilePanel", () => {
    *
    * 下拉**本身**照常打开（旧版 `toggleNewDropdown` 不查就绪），被挡的是**动作**。
    */
+  /**
+   * **Bundle B**：下拉的定位锚点原先存在 `FilePanel` 的本地 state 里，而首页统计条的
+   * 「新建」也开**同一个**下拉 → 从首页打开时没有锚点，落在 `{0, 0}`（覆盖层左上角）。
+   * 现在锚点由打开方写进 store（`newItemAnchor`），两条路径都带锚点。
+   *
+   * **为什么必须把矩形桩掉**：jsdom 不做布局，`getBoundingClientRect()` 恒为全 0——
+   * 不桩的话「从首页打开」与「有锚点」在断言里长得一样，这条用例就退化成恒真。
+   * 桩按元素所在区域给**两个不同**的矩形，因此「用了谁的锚点」是可分辨的。
+   */
+  it("首页统计条打开下拉：按统计条按钮的锚点定位（不是 {0,0}）", async () => {
+    const sidebarRect = { top: 40, bottom: 68, left: 12, right: 140 };
+    const statsRect = { top: 300, bottom: 336, left: 640, right: 760 };
+    const asDomRect = (rect: { top: number; bottom: number; left: number; right: number }) => ({
+      ...rect,
+      x: rect.left,
+      y: rect.top,
+      width: rect.right - rect.left,
+      height: rect.bottom - rect.top,
+      toJSON: () => rect,
+    }) as DOMRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      return asDomRect(this.closest("#sidebar-file-panel") ? sidebarRect : statsRect);
+    });
+
+    // 这个 describe 的缺省是「目录查询永不落定」（面板停在未就绪），这条用例要的是
+    // **已就绪 + 当前目录有内容**（统计条只在有内容时渲染），因此自己把夹具备好。
+    service.listProjects.mockReset().mockResolvedValue(READY_PROJECTS);
+    service.listNotes.mockReset().mockResolvedValue(READY_NOTES);
+    localStorage.setItem("storyProjectId", "p1");
+
+    const { container } = renderPanel(<><FilePanel /><WorkspaceMain /></>);
+    await screen.findByRole("button", { name: sentinel("sidebar.expand_all") });
+    // 统计条只在当前目录有内容时渲染（根层那篇「草稿.md」）。
+    const statsBarButton = await waitFor(() => {
+      const button = within(container.querySelector("#main-content-area") as HTMLElement).getByRole(
+        "button",
+        { name: sentinel("sidebar.new_button") },
+      );
+      expect(button).toBeTruthy();
+      return button;
+    });
+
+    fireEvent.click(statsBarButton);
+    const menu = overlayRoot("dropdown");
+    // 旧版口径：锚点下方 4px、左对齐（`app.js:11012-11013`），视口足够大时不翻。
+    expect(menu.style.top).toBe(`${statsRect.bottom + 4}px`);
+    expect(menu.style.left).toBe(`${statsRect.left}px`);
+    expect(menu.style.left, "不得落在 0（Bundle B 的形态）").not.toBe("0px");
+    expect(menu.style.top).not.toBe("0px");
+
+    vi.restoreAllMocks();
+  });
+
+  it("侧栏头部打开下拉：仍按头部按钮的锚点定位（行为不变）", async () => {
+    const sidebarRect = { top: 40, bottom: 68, left: 12, right: 140 };
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: HTMLElement) {
+        return {
+          ...sidebarRect,
+          x: sidebarRect.left,
+          y: sidebarRect.top,
+          width: sidebarRect.right - sidebarRect.left,
+          height: sidebarRect.bottom - sidebarRect.top,
+          toJSON: () => sidebarRect,
+        } as DOMRect;
+      },
+    );
+
+    renderPanel(<FilePanel />);
+    fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
+    const menu = overlayRoot("dropdown");
+    expect(menu.style.top).toBe(`${sidebarRect.bottom + 4}px`);
+    expect(menu.style.left).toBe(`${sidebarRect.left}px`);
+    vi.restoreAllMocks();
+  });
+
   it("未就绪时下拉里的新建入口只打开项目创建器：无命名模态、零请求", () => {
     renderPanel(<FilePanel />);
     fireEvent.click(screen.getByRole("button", { name: sentinel("sidebar.new_button") }));
