@@ -1,0 +1,361 @@
+# 计划 3A 切片设计：故事状态与审阅底座
+
+日期：2026-09-20　分支：`rewrite/react-frontend`　基线提交：`8f7d41f`
+上游设计：[`2026-09-19-react-rewrite-design.md`](2026-09-19-react-rewrite-design.md) §8（状态架构）、§9（验收三件套）、§10（推进顺序，2026-09-20 已把原「计划 3」拆成 3A/3B）
+前一切片：[`…plan-2-workspace-design.md`](2026-09-19-react-rewrite-plan-2-workspace-design.md) 与收口记录 [`react-rewrite-plan-2.md`](../../implementation/react-rewrite-plan-2.md)
+状态：**待评审**
+
+本文中的 `§x.y` 指**本文件**；指向总设计时写「总设计 §x.y」，指向计划 2 切片设计时写「计划 2 §x.y」。
+
+---
+
+## 0. 这份文件解决什么
+
+和计划 2 那份同构：把 **260 条 `BI-` 行为的物理边界**、**本切片对状态架构的验证点**、
+**三项硬要求（覆盖台账 / oracle 逐位对照 / 基线可复现）在本切片的落点**、
+以及**必须逐条登记的有意偏离**在开工前钉死。实施期间的更正追加到文末「执行期更正」一节，不另起文件。
+
+计划 2 的收口记录 §9 有 7 件事直接交给本切片（不是 6 件——第 7 条是收口第二轮补的），
+逐条落点在 §9「本切片对计划 2 移交项的处置」。
+
+---
+
+## 1. 范围
+
+### 1.1 纳入（`index.html:5379–5845`，实测 260 条）
+
+| 段 | 行区间 | 条数 | 内容（实测 id） |
+| --- | --- | --- | --- |
+| 工作区 header | 5379–5417 | 14 | `#story-workspace-header`，含 `#story-workspace-tools`(5405) 入口 |
+| ~~项目设置块~~ | 5418–5444 | —（18 条归 `plan-2-workspace`） | `#legacy-story-project-setup`，计划 2 已交付 |
+| overview 导航 + hero + 两个入口 | 5446–5497 | 43 | `#story-overview-nav`(5449)、`#story-continue-writing`(5457)、`#story-map-agent-entry`(5486)、`#story-map-settings-entry`(5493) |
+| 章节 | 5498–5644 | 99 | `#story-chapters`，含 `#legacy-story-chapter-title`(5498 段内) |
+| 实体列表 | 5645–5679 | 21 | **`#story-settings-section`**（见 §2.8 的命名陷阱） |
+| 关系 | 5680–5708 | 12 | `#story-relationships-section` |
+| 正典边界 | 5709–5722 | 7 | `#story-canon-boundary` |
+| 确定性检查 | 5723–5740 | 8 | `#story-deterministic-checks` |
+| 故事控制 | 5741–5752 | 6 | `#story-story-control` |
+| 历史（commits） | 5753–5779 | 15 | `<details id="story-history-disclosure">` |
+| 交付 | 5780–5845 | 35 | `#story-delivery` |
+
+**合计 260 = 14+43+99+21+12+7+8+6+15+35**，与 `slice-map.mjs` 的 `plan-3a-story-state.expected` 同源，
+由 `node frontend/scripts/extract-alpine-inventory.mjs --check` 逐区间断言（2026-09-20 重切后实测）。
+
+### 1.2 优先级仲裁
+
+`#legacy-story-project-setup`(5418–5444) 与计划 2 的三个嵌套块一样，排在宿主区间之前。
+本切片**没有新增嵌套**：`#story-workspace` 的其余内容全部完整落在 5379–5845 之内。
+
+### 1.3 不纳入
+
+| 归属 | 条数 | 内容 |
+| --- | --- | --- |
+| `plan-4-settings` | 154 | 故事工具区 5846–6021（RAG 48 / jobs 37 / 统一图谱入口 18 / 备份 12 / 数据 16） |
+| `plan-3b-story-panels` | 449 | 上下文抽屉 173、侧栏六面板 171、主内容容器+任务坞+图谱 105 |
+| `plan-5-agent` | 171 | Agent 抽屉 6023–6483 |
+| `plan-2-workspace` | 已交付 | 项目设置块 18 |
+
+### 1.4 部分覆盖（显式登记，不静默丢弃）
+
+三处**入口在本切片物理区间内、目标面板不在**，必须按「渲染但不可达」逐条进台账：
+
+1. `#story-workspace-tools`(5405) → `openStoryTools('jobs'|'rag'|…)`：面板归计划 4。
+2. `#story-map-agent-entry`(5486–5492) → Agent 抽屉，归计划 5。
+3. `#story-map-settings-entry`(5493) → `openSidebarPanel('settings')`，设置面板归计划 4
+   （侧栏骨架本身计划 2 已交付，所以这条是「面板存在但内容为空」而不是「入口无效」）。
+
+处置口径与计划 2 §1.4 一致：**渲染入口 + 点击后有明确反馈**（沿用 `ui-store.panelError` + `role="alert"`），
+不渲染死按钮，也不静默吞掉点击。
+
+### 1.5 无对应物
+
+本切片**不新增**未归属条目。全局 12 条（`UNASSIGNED_EXPECTED`）保持逐字不变，`--check` 断言这一点。
+
+---
+
+## 2. 切片内架构
+
+本切片是整套重写里**第一次出现「一个动作触发 N 条并发请求」**，因此它验证的是总设计 §8 认定的
+上次失败根源的另一面：不是轮询，而是**取数形状与写后失效的口径**。
+
+### 2.1 十条 query，不聚合
+
+旧版 `loadStoryState()`（`app.js:2557–2600`）用 `Promise.all` 一次拉 10 条（实测逐条为
+`project`/`chapters`/`entities`/`relation-types`/`relationships`/`proposals?status=pending`/
+`proposals?status=accepted`/`diagnostics`/`commits`/`rules`）。
+
+新版建 **10 个独立 query**，key 一律含 `projectId`：`['story', projectId, <resource>]`，
+其中 proposals 两条按 status 分 key。**不得聚合成一个 `storyState` query**，理由不是优雅与否：
+
+- oracle 比的是**请求序列**（总设计 §9.2）。聚合后新版只发 1 条、旧版发 10 条 → 逐位比对必红；
+- 聚合等于在 `src/` 里重新引入「一个对象装所有故事事实」，正是总设计 §8 判定的双事实源形态。
+
+`GET` 的并发去重由 react-query 的 key 语义天然承担；旧版另有一个手写 in-flight map
+（`app.js:2430–2436`，键为 `${projectId}|${resource}?${query}`），**搬运其语义、不搬运其实现**。
+
+### 2.2 写后重取：与旧版同形，不做精确失效
+
+`loadStoryState()` 的调用点实测 **9 处**：`app.js:1019`、`:2734`、`:5628`、`:5825`、`:6263`、`:6345`、
+`:6548`、`:6759`、`:11929`。每个点重取的都是**那一组 10 条**。
+
+本切片规定：每个写动作的失效集合 = 它对应旧版调用点实际重取的集合，逐点在任务报告里写 file:line，
+**不得凭直觉改成「只失效受影响的那一条」**。理由与偏离登记见 §8 第 1 条。
+
+### 2.3 CAS 是承重的，且冲突信号是字符串
+
+| 资源 | 字段 | 来源 | file:line |
+| --- |---|---|---|
+| 章节 | `expected_revision_id` | `chapter.current_revision_id` | `app.js:5860`、`:6191` |
+| 实体 | `expected_updated_at` | 编辑稿或 `entity.updated_at` | `app.js:6463`、`:6506`、`:6516` |
+| 关系 / facts / threads | `expected_revision_id` | 后端接收 | `backend/main.py:2540`、`:2643` |
+
+冲突判定实测是**错误文案子串匹配**：`(error.message || '').includes('revision conflict')`（`app.js:5867`）
+→ `toast(t('story.chapter_revision_conflict'), {type:'warning'})`（`:5868`）。之所以能匹配上，是因为
+`storyRequest` 把后端 `detail` 原样变成 `Error.message`（`:2422–2425`），而故事域的 `StoryStateError`
+**一律 400 + detail 原文**（`backend/main.py:1088–1090`）。
+
+因此本切片的契约是：service 层抛 `Error(detail)`；UI 层判定 `revision conflict` 后**必须**给出
+可恢复的显式状态（重载 + 提示），而不是静默覆盖。**后端故事域没有 409**，
+不得写 `status === 409` 的分支（与计划 2 的 notes 域同理，但原因相反：notes 域根本没有 CAS）。
+
+### 2.4 错误语义（后端实测）
+
+- 故事域「未找到 / 不支持 / 冲突 / 需要 confirm」→ **恒 400**；404 只在 handler 手写处（chapter/entity/
+  relationship/fact/thread/commit 的 GET）。→ 同一资源 GET=404、PATCH=400 是**既有事实**，新 UI 的
+  错误呈现必须按资源+方法分别测，不能只测一条。
+- 未知 `project_id` → `main.py:932` 抛 `StoryStateError("project not found: X")` → `story_http_error` → **400**
+  （`backend/main.py:1088–1090`）。这与计划 2 记录的 `/api/notes` 未知项目「500 + 泛化文案」**不是同一条路**。
+  更麻烦的是**同一个条件在不同路由上码不一样**：semantic 那一族有**四处**把 `project not found` 特判掉
+  （`main.py:2297`、`:2322`、`:2346`、`:2369`），其中三处抛 **404**（`:2298`、`:2323`、`:2370`），
+  `:2346` 那处还把 `chapter not found` 并进来。就绪/错误分支必须按路由分别测，不许写一条通用判定。
+- 缺 `project_id` 且前端没有活动项目 → 旧版在**发请求之前**本地抛 `storyLabel('project_required')`
+  （`app.js:2405–2407`）。新版必须保持「不发请求」这个性质——它是就绪守卫的可测形式。
+
+### 2.5 有一个 GET 会写库
+
+`GET /api/story/project` 在**省略 `project_id`** 时会 INSERT 一行隐式项目
+（`backend/main.py:1253` → `backend/story_state.py:577–585`）。
+所有 query 都必须先有 `projectId` 才启用（`enabled`），否则本切片会把「读一个项目」变成
+「创建一个项目」。这条写进 §7 验收，并要有判别性测试。
+
+### 2.6 generation 令牌与项目切换
+
+切项目 = 10 条 query 的 key 整体换 `projectId`，旧 key 的结果不得再落地（总设计 §8.5 硬纪律 3）。
+沿用计划 2 的 `ProjectGate` / `storyProjectId`（`localStorage` 键名逐字保留）与 `resetStoryProjectState`
+（`app.js:1568`）的对应物：**重置集合要逐字段抄**，因为它同时清 agent 会话与文档状态。
+
+### 2.7 滚动定位（本切片最难的一条）
+
+`updateStoryWorkspaceActiveSection(container)`（`app.js:1536–1552`）按容器滚动位置决定
+`#story-overview-nav` 哪个 item 高亮，被测段是**固定的 7 个 id**，且有一条刻意规则：
+**`story-story-control` 命中时记为 `story-canon-boundary`**（源码注释写明：Story Commit 通过正典边界动作
+到达，不加第 7 个导航项）。它依赖 `workspaceSectionAtScroll` 的 DOM 测量。
+
+本切片要求：① 7 个 id 与顺序逐字搬运（DOM 契约，计划 7 的断言与冻结的
+`ui-repair.spec.mjs:481` 都在读它）；② 归并规则单独一条测试，**且必须是有判别力的**——
+把 `story-canon-boundary` 换成 `story-story-control` 时要红；③ 用 `IntersectionObserver` 替代
+scroll 事件不属本切片（那是行为改变）。计划 2 收口 §9 记过这条用例在全量运行里会抖
+（单独 6 次挂 1 次），本切片交付后必须复测它是否仍是那 1/6，并把结论写进收口记录。
+
+### 2.8 命名陷阱
+
+`#story-settings-section`（5645）里装的是**实体列表**，与「设置」无关。它是被冻结断言锁住的 DOM 契约，
+必须照抄 id；组件文件名却要用真实语义（`StoryEntitiesSection.tsx`）。这一处混淆正好是
+总设计 §5.1 判定 `react/` 归档删除时所担心的那种。
+
+### 2.9 `react/` 岛的所有权冲突（不解决，登记）
+
+冻结的 `frontend/react/ownership-contract.mjs` 的 `VISIBLE_SURFACES` 里，**与本切片重叠的四个表面
+全部声明为 `owner: "react"`**：`story-workspace-chrome`(:64)、`story-project-setup`(:72)、
+`story-chapters`(:88)、`story-content`(:124)（`task-dock`:56 也是 react，但它归 3B；
+`story-context-rail`:132 与 `workspace-shell`:96 反而是 `legacy`）。
+`react/services/story-service.ts`（308 行）覆盖大部分故事端点，但**全文件 `grep proposals` 0 命中**——
+审阅面它没做。
+
+本切片**不进岛、不改岛**（总设计 §5.1 判它归档删除，计划 7 执行），沿用计划 2 §4.1 第 14 条的裁定：
+oracle 的旧版一侧 abort `agent-react.js` 跑纯 Alpine。但必须写清一件事：
+**岛与本切片同时渲染同一片故事表面**，因此计划 7 之前任何「新旧并存」的人工检查都必须说明看的是哪个运行时；
+这条进 §8 偏离清单第 5 条。
+
+---
+
+## 3. `BI-` 覆盖声明（本切片）
+
+| 覆盖层 | 内容 |
+| --- | --- |
+| `BI-` | `plan-3a-story-state` 260 条 = §1.1 的 10 段（`slice-map.mjs` 第 13 项，区间 `[5379,5845]`） |
+| oracle | 新增 `frontend/browser-tests/oracle-story.spec.mjs`（`next` project only），用例集合见 §5.2；每条两侧 `trace.length > 0` |
+| 未迁移清单 | 缩短：`STORY_DOMAIN` 10 条 × 2 token = **20 条**由本切片关闭（§5.2） |
+| 契约 | `behavior-contracts.md` 只增：至少覆盖 CAS 冲突、`GET /story/project` 的写副作用、scroll-spy 归并规则、`#story-settings-section` 的真实语义四条 |
+| 台账 | `behavior-coverage.md` 追加 `plan-3a-story-state` 一行（状态在收口时置「已验收」） |
+
+---
+
+## 4. 领域搬运与缺陷处置
+
+### 4.1 搬运清单（`app.js` → `src/domain/`，只搬运不重构）
+
+| 符号 | file:line | 去向 |
+| --- | --- | --- |
+| `storyKindLabel` | `app.js:1701` | `domain/story-labels.ts` |
+| `storyDiagnosticLabel` | `:2356` | 同上 |
+| `storyRelationshipMeta` | `:2374` | 同上 |
+| `mergeStoryProposals` | `:2545–2555` | `domain/story-proposals.ts` |
+| `storyCommitDiffSummary` | `:6271` | `domain/story-commits.ts` |
+| `storyEntityIsImportNoise` / `…DisplayScore` / `…DisplayStats` | `:6394` / `:6408` / `:6417` | `domain/story-entities.ts` |
+| `updateStoryWorkspaceActiveSection` + `workspaceSectionAtScroll` | `:1536–1552` / `:1499` | `domain/story-scroll-spy.ts` |
+| `storyProjectReady` | `:1559` | 归 store 选择器，不是 domain |
+
+`*Label` 那批（总设计 §6.1 说约 60 个）本切片**只搬故事域实际用到的**，其余留给各自切片；
+搬运时连 `t('story.' + key)` 的回退口径一起搬。
+
+### 4.2 消除（架构层面失效，不搬）
+
+- `_storyGetInFlight` 手写去重 map（→ query key 语义）；
+- `storyWorkflow` 这个装交付态的大对象（→ 各自 query + mutation 局部态）；
+- `resetStoryProjectState` 的逐字段手工重置（→ 按 key 前缀失效 + store `reset`，但**字段集合要照抄**）。
+
+### 4.3 缺陷处置
+
+实施中发现的旧版缺陷**一律不悄悄修**：要么与旧版同形并登记，要么显式偏离 + oracle 例外用例
+（计划 2 的 D1 是模板）。发现的每一条进「执行期更正」。
+
+---
+
+## 5. 三项硬要求在本切片的落点
+
+### 5.1 覆盖机制
+
+机制已由计划 2 建成（`slice-map.mjs` + 生成器「切片」列 + `--check`，且 `check:slice-map`
+接在 `gate:app:fonts-free` 里自我强制）。本切片只做两件事：把 `plan-3a-story-state` 的台账行写全；
+**不得**为了让 `--check` 绿而调整 `expected`——区间是 2026-09-20 重切时定稿的，动了就是改基线。
+
+### 5.2 oracle 汇合机制
+
+新增 `oracle-story.spec.mjs`，沿用计划 2 的同一 spec 内双 `browser.newContext` 汇合、
+`diffTracesOrdered` 逐位比对、比对含查询串。**归一化规则不得新增**（第 3 条即停止条件）。
+
+用例集合（每条都要具名，且必须真的两侧汇合）：
+
+1. 打开一个已有故事项目 → 10 条并发取数的**序列**两侧一致；
+2. 新建章节 → `POST chapters` 后旧版重取的那一组，新版失效集合相同；
+3. 改章节状态/标题（**带 `expected_revision_id`**）→ 两侧 body 的 CAS 字段都在；
+4. 实体改名（带 `expected_updated_at`）；
+5. 删除实体 → `confirm:true`；
+6. 新建关系 / 删除关系；
+7. 接受一条 proposal（`PATCH proposals/{id}`，只有 `direct_*` kind 才落 canon，`main.py:2828–2840`）；
+8. 驳回一条 proposal（不落 canon）；
+9. 生成 commit（`POST commits`）；
+10. 查看 diff（`GET commits/{id}/diff`）；
+11. 恢复 commit（`POST commits/{id}/restore`——**后端不要求 confirm**，是既有事实，登记不改）；
+12. 刷新诊断（`GET diagnostics`，现算无持久化）；
+13. 预览交付（`GET deliveries/preview?format=`）与创建交付（`POST deliveries`）；
+14. **冲突用例**：制造 revision conflict（两个上下文对同一章节先后写）→ 两侧都必须是 400 + 同一 detail，
+    且新版不得把它读成 409 或静默重试。
+
+**gap 清单缩短 20 条**：`STORY_DOMAIN` 的 10 个模式 × `{PROJECT}` 与切换目标 id 两个 token
+（`oracle-workspace.spec.mjs:221–282`）。缩短是「只允许缩短」的正常路径，但**逐条**要有关闭判据已被满足的证据；
+`GET /api/templates`、`/api/tags`、`/api/shared-notes`、entityPicker 那 8 条**不属于本切片**，留原样。
+
+### 5.3 基线可复现机制
+
+沿用 `verify:legacy-baseline`。三条本切片专属纪律：
+
+1. 判定口径不得放宽（计划 2 §9 第 7 条已把「不要去拓宽已知签名表」交下来，`ui-repair.spec.mjs:481`
+   单独跑 6 次挂 1 次那条竞态就是它的对象；本切片若让 §2.7 的表面发生变化，必须复测该用例并如实报数）；
+2. 基线必须在**四档 locale**（不设 / `C.UTF-8` / `C` / `zh_CN.UTF-8`）下各跑一次全量单测——
+   这是计划 2 收口第二轮学到的教训（`gate:app` 曾只在中文 locale 下绿）；
+3. 任何新增断言不得使用中文排序键（台账第 20 条 + 计划 2 §4.4 第 16 条）。
+
+---
+
+## 6. 任务切分（9 个 Task）
+
+| # | 任务 | 主要产出 | 依赖 |
+| --- | --- | --- | --- |
+| 1 | 故事域的取数形状与 store 骨架 | `services/story-service.ts`（10 条 + `storyRequest` 语义搬运）、`query keys`、`story-store`、就绪守卫与「不发请求」测试 | — |
+| 2 | domain 搬运 | §4.1 全部符号 + 单测（含 scroll-spy 归并规则的判别测试） | 1 |
+| 3 | 工作区外壳与 header | `#story-workspace` 容器、header、三个入口的「渲染但不可达」处置 | 1 |
+| 4 | overview 导航 + hero + summary | `StoryOverviewNav`、滚动定位接线、i18n | 2,3 |
+| 5 | 章节段（99 条，本切片最大单体） | 列表/创建/编辑/CAS 冲突呈现/写后失效集合 | 1,2 |
+| 6 | 实体段（21 条） | 列表、编辑稿、`expected_updated_at`、删除 confirm | 1,2 |
+| 7 | 关系段（12 条） | 列表、创建、删除 | 1,2 |
+| 8 | 正典边界 / 确定性检查 / 故事控制 / 历史（36 条） | diagnostics、canon-boundary、commits 的 diff 与 restore | 1,2 |
+| 9 | 交付段（35 条）+ oracle spec + 台账与收口 | `oracle-story.spec.mjs`、gap 缩短 20 条、覆盖台账行 | 1–8 |
+
+Task 5–8 各自带「写后失效集合逐点照抄」的证据要求（§2.2）。每个 Task 一步提交，
+最后一步是提交；`.superpowers/sdd/` 永不入库。
+
+---
+
+## 7. 验收
+
+1. `gate:app` 与 `gate:app:fonts-free` 退出码 0，且**四档 locale 各一次**同为 0；
+2. `npm --prefix frontend test` 仍 **44 / 0**，构成 6+16+22 不变（本切片不得新增 `scripts/*.test.mjs`）；
+3. `check:slice-map`：`plan-3a-story-state` 恰好 260、总条数仍 2187 / 2255、未归属仍 12 且逐字相同；
+4. `oracle-story.spec.mjs` 全绿，每条两侧 `trace.length > 0`，14 条用例覆盖 §5.2；
+5. gap 清单**恰好缩短 20 条**且没有一条是被改宽判定缩掉的；
+6. `verify:legacy-baseline` 判定通过，收口记录抄**全部 attempt**（含失败的），不只抄绿的那次；
+7. `GET /story/project` 的写副作用有判别性测试（去掉 `enabled` 守卫时必须红）；
+8. CAS 冲突在两侧都是 400 + 同一 detail，新版的恢复路径有测试，且**没有** 409 分支；
+9. 冻结核对：`git log 8f7d41f..HEAD -- frontend/app.js frontend/index.html frontend/react/ frontend/editor-document.js frontend/story-language-service.js` 空输出；
+   `git status --short` 空输出；
+10. `PYDANTIC_AI_NO_BANNER=1 .venv/bin/python -m pytest -q` 与计划 2 基线一致（**354 passed**；
+    若不等，必须先解释是哪条后端测试受影响，而后端本切片零改动）。
+
+---
+
+## 8. 有意偏离清单（候选，实施中只增不减）
+
+| # | 偏离 | 理由 |
+| --- | --- | --- |
+| 1 | 写后**整组重取**而非精确失效 | 计划 2 偏离 4 的方向相反。这里 oracle 逐位比对的是请求序列，精确失效会让新版少发 N−1 条 → 必红。计划 7 切换、oracle 退役后再优化 |
+| 2 | 不聚合 10 条 query | 同 1 的理由 + 不重新制造单一事实对象 |
+| 3 | 保留 `#story-settings-section` 这个误导性 id | DOM 契约已被冻结断言锁住；改名的代价在计划 7 |
+| 4 | 不实现 confirm 之外的写保护（restore commit 无 confirm） | 后端事实，前端不凭空加确认门（计划 2 的「不造 CAS」同族） |
+| 5 | 与 `react/` 岛同时存在两套故事表面 | 岛按计划 7 才删；本切片不碰它，但每次人工检查必须注明看的哪个运行时（§2.9） |
+| 6 | 中文文案排序不参与本切片任何断言 | 计划 2 §4.4 第 16 条 |
+
+---
+
+## 9. 本切片对计划 2 移交项的处置
+
+| 计划 2 §9/§10 | 处置 |
+| --- | --- |
+| §9.1 未迁移清单 26 条 | 本切片关闭其中 20 条（§5.2）；`templates` 2 条已属计划 2，`tags`/`shared-notes` 4 条归计划 4 |
+| §9.3 `document.title` | 仍不处理，归计划 7（本切片新增导航路径不多，不扩大缺口） |
+| §9.4 台账第 30 条（`startsWith("/api/notes")` 诊断指向） | **先修这条再动清单**——计划 2 明写「建议先改再动清单」，本切片正是「动清单」的那一次 |
+| §9.5 台账 31/33（删除项目就地移除、`patchProjectsCache` 窗口） | 本切片打开故事项目会读 `storyProjects`，与项目列表共用面 → 一并处理 |
+| §9.6 / §10 累计 Minor | 最终全分支评审的输入，见 `.superpowers/sdd/plan-2-minor-rollup.md` |
+| §9.7 legacy 抖动清单 | 处置见 §5.3 第 1 条；不得拓宽签名表 |
+| 计划 2 §4.1 第 5 条把一条旁路请求写成 `/api/story/state` | **该路由不存在**（`grep backend/*.py` 0 命中；旧版是 10 条拼出来的，`app.js:2557–2600`）。已随本设计一并更正那一行，并注明更正日期 |
+
+---
+
+## 10. 风险
+
+1. **Task 5 体量**（章节段 99 条，本切片最大单体，且带 CAS）：实现者最容易在这里把「失效集合」写成随手 invalidate。
+   约束：该 Task 的 brief 必须内嵌 §2.2 的调用点清单，报告必须逐点给 file:line。
+2. **滚动定位与一条已知会抖的冻结用例同源**（§2.7）。若本切片让它从 1/6 变 2/6，就是回归，不能用「环境性」吸收。
+3. **`react/` 岛**仍在旧版页面里跑，任何"人眼看新版"的检查都可能看错运行时（§2.9）。
+4. **交付段（35 条）的后端路由有 5 条、旧版只用 3 条**（`main.py:2106/2114/2122/2134/2142` vs
+   `app.js:4621`、`:4630`、`:4642`）。oracle 会把「新版多发」判成偏离 → 只搬运旧版真正用到的三条。
+5. **`project not found` 是 400 不是 404**：就绪/错误分支若按 404 写就会漏判。
+6. 10 条并发 × 9 个重取点，若照抄不仔细最容易造成**请求放大**（每次写 10 条），
+   这也是计划 7 之后要还的债——本切片如实记账，不提前还。
+
+---
+
+## 11. 挂起（不在本切片决策）
+
+- 图谱与 vis-network 复用 → 计划 3B（所有者 2026-09-20 裁定：进 3B，复用 vendored，`vendor_lock.json:64`）。
+- jobs / RAG / 备份 / 数据 / 统一图谱入口 → 计划 4（`BI-` 154 条已随重切过户）。
+- Agent 抽屉与 proposals 上的 agent 动作标签（`agentProposalIsCanonMutation` 等，`app.js:3454/3463`）→ 计划 5。
+- 语义分析（`refreshStorySemantics` 依赖 `noteContent` 与 `#note-editor`，`app.js:6100/6144`）→ 计划 6。
+- `/api/story/graph` 与 `/api/graph` 两条取数口径的分歧（旧版走后者，`app.js:5162–5172`）→ 计划 3B 决。
+
+---
+
+## 执行期更正
+
+（实施与评审期间发现的、与本文不一致的事实按时间追加到这里，写明 file:line 与更正是谁做的。）
