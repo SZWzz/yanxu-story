@@ -183,6 +183,63 @@ export function crossCheckFailures(report, failures) {
   };
 }
 
+/**
+ * **测量本身**的判据（不是用例的失败）。全部做成合成失败项：`classifyFailure` 对它们一律
+ * 给 `suspicious`，因此不会把下列任何一种情况偷偷算进「干净」的次数里——
+ *
+ * 1. 失败没被抽出来（`crossCheckFailures`：抽出条数 ≠ 报告自己的 `stats.unexpected`）；
+ * 2. 收集到的用例数不等于基线（spec 被改名 / 被 `testIgnore` 吃掉）；
+ * 3. **这一轮没有把整套跑满**（`stats.expected !== 74` 或 `stats.skipped > 0`）；
+ * 4. 用了 retries（不设重试是停止条件）。
+ *
+ * 第 3 条是本轮补的：一份「0 失败、但 `expected: 73` / `skipped: 1`」的报告会让 `cleanRuns`
+ * 加一、打印出正常的「74 | 0 | —」，**判通过**——而实际上有一个用例根本没执行。
+ * 今天不可达（仓库里没有 `test.skip`/`fixme`，也没有 `globalTimeout`/`grep`），但一行就能封死，
+ * 而且它**独立于** `crossCheckFailures`：静默丢弃（少跑一个用例）不会被「抽取条数对不对」抓到。
+ * 用 `collectTestCount` 也抓不到：跳过/未执行的用例**仍然在报告树里**，条数照样是 74。
+ */
+export function measurementFailures(report, failures) {
+  const synthesized = [];
+  const crossCheck = crossCheckFailures(report, failures);
+  if (crossCheck) synthesized.push(crossCheck);
+
+  const collected = collectTestCount(report);
+  if (collected !== TOTAL_EXPECTED) {
+    synthesized.push({
+      file: "verify-legacy-baseline.mjs",
+      title: "用例总数不符",
+      error: `本次运行收集到 ${collected} 个用例，期望 ${TOTAL_EXPECTED} 个：某个 spec 文件可能被改名或被 testIgnore 吃掉了，`
+        + "此时的失败数不能与「74 个里有 N 个失败」相比。",
+    });
+  }
+
+  const stats = report?.stats ?? {};
+  const expected = Number(stats.expected ?? 0);
+  const skipped = Number(stats.skipped ?? 0);
+  if (expected !== TOTAL_EXPECTED || skipped > 0) {
+    synthesized.push({
+      file: "verify-legacy-baseline.mjs",
+      title: "本次运行没有跑满整套",
+      error: `报告 stats 里 expected=${expected}、skipped=${skipped}，而基线要求 ${TOTAL_EXPECTED} 个用例**全部实际执行**：`
+        + "0 失败但少跑了用例（test.skip / test.fixme / grep / globalTimeout 提前收工）会让「74 | 0 | —」这一列"
+        + "看起来正常，而那个位置其实什么都没测。跳过与未执行的用例仍然在报告树里，"
+        + "因此 `collectTestCount` 数不出这个差异——这里数的是 Playwright 自己的 stats。",
+    });
+  }
+
+  const retry = maxRetry(report);
+  if (retry > 0) {
+    synthesized.push({
+      file: "verify-legacy-baseline.mjs",
+      title: "本次运行使用了 retries",
+      error: `报告里出现了 retry=${retry} 的结果。不设 retries 是停止条件（重试会把真实 oracle 差异一起吞掉），`
+        + "这次测量不可用。",
+    });
+  }
+
+  return { synthesized, collected, retry, stats };
+}
+
 function runSelfTest() {
   let failed = 0;
   const check = (ok, label) => {
@@ -247,6 +304,9 @@ function runSelfTest() {
   // 收集完好性的判据本身也要有夹具：报告里少一个用例不能被读成「干净」。
   const shortReport = { suites: [{ specs: [{ ok: true, tests: [{ results: [{ retry: 0 }] }] }] }] };
   const fullReport = {
+    // 真实的全绿报告：74 个用例**全部实际执行**、零跳过、零非预期（`measurementFailures`
+    // 会读这两项，因此夹具必须带上它们，否则夹具本身会触发「没跑满整套」）。
+    stats: { expected: TOTAL_EXPECTED, unexpected: 0, skipped: 0 },
     suites: [{ specs: Array.from({ length: TOTAL_EXPECTED }, () => ({ ok: true, tests: [{ results: [{ retry: 0 }] }] })) }],
   };
   check(
@@ -264,7 +324,9 @@ function runSelfTest() {
   // 而 `collectTestCount` 抓不住（用例数没少，只是失败没被认出来）。
   // 夹具里刻意放**嵌套** suites 与**多条** errors，这两处正是抽取逻辑最容易脱节的地方。
   const failingReport = {
-    stats: { expected: 2, unexpected: 1 },
+    // 一个绿 + 一个失败 ⇒ Playwright 的 `expected` 只数**期待通过**的那一个（真实报告就是这个形状；
+    // 原先写 2 与语义不符，只读 `unexpected` 所以无行为影响，但会误导读者）。
+    stats: { expected: 1, unexpected: 1 },
     suites: [
       {
         specs: [{ ok: true, file: "a.spec.mjs", title: "绿的一例", tests: [{ results: [{ retry: 0, errors: [] }] }] }],
@@ -315,6 +377,26 @@ function runSelfTest() {
     "交叉检查：抽取漏了失败（0 条 vs unexpected=1）→ 合成一条可疑失败",
   );
 
+  // 「没跑满整套」这一条也要有夹具：0 失败 + `expected: 73` + `skipped: 1` 的报告
+  // 曾会被判**干净**（`cleanRuns` 加一、打印出正常的「74 | 0 | —」），而实际上有一个用例
+  // 根本没执行。夹具刻意让 `collected === 74`（跳过的用例仍在报告树里），
+  // 这样它验证的正是「`collectTestCount` 抓不住、必须看 Playwright 自己的 stats」这件事。
+  const notFullyRun = {
+    stats: { expected: TOTAL_EXPECTED - 1, unexpected: 0, skipped: 1 },
+    suites: [{ specs: Array.from({ length: TOTAL_EXPECTED }, () => ({ ok: true, tests: [{ results: [{ retry: 0 }] }] })) }],
+  };
+  const notFullyRunCheck = measurementFailures(notFullyRun, collectFailures(notFullyRun));
+  check(
+    notFullyRunCheck.synthesized.length === 1
+      && notFullyRunCheck.synthesized[0].title === "本次运行没有跑满整套"
+      && classifyFailure(notFullyRunCheck.synthesized[0]).kind === "suspicious",
+    `未跑满整套（expected=${TOTAL_EXPECTED - 1} / skipped=1、0 失败）→ 一条可疑失败，不得判干净`,
+  );
+  check(
+    measurementFailures(fullReport, []).synthesized.length === 0,
+    "跑满整套且全绿 → 不产生任何合成失败（这条判据不能凭空报错）",
+  );
+
   process.exitCode = failed === 0 ? 0 : 1;
 }
 
@@ -363,29 +445,10 @@ function runOnce(runIndex) {
     rmSync(outputDir, { recursive: true, force: true });
   }
   const failures = collectFailures(report);
-  const collected = collectTestCount(report);
-  const retry = maxRetry(report);
-  // 三条**测量本身**的判据，做成合成失败项：它们的 kind 必然是 suspicious，
-  // 因此不会把「失败没被抽出来」「收集少了」或「用了重试」偷偷算进「干净」的次数里。
-  const crossCheck = crossCheckFailures(report, failures);
-  if (crossCheck) failures.push(crossCheck);
-  if (collected !== TOTAL_EXPECTED) {
-    failures.push({
-      file: "verify-legacy-baseline.mjs",
-      title: "用例总数不符",
-      error: `本次运行收集到 ${collected} 个用例，期望 ${TOTAL_EXPECTED} 个：某个 spec 文件可能被改名或被 testIgnore 吃掉了，`
-        + "此时的失败数不能与「74 个里有 N 个失败」相比。",
-    });
-  }
-  if (retry > 0) {
-    failures.push({
-      file: "verify-legacy-baseline.mjs",
-      title: "本次运行使用了 retries",
-      error: `报告里出现了 retry=${retry} 的结果。不设 retries 是停止条件（重试会把真实 oracle 差异一起吞掉），`
-        + "这次测量不可用。",
-    });
-  }
-  return { index: runIndex, failures, stats: report.stats ?? {}, collected, retry };
+  // **测量本身**的判据（见 `measurementFailures` 的说明）：它们的 kind 必然是 suspicious。
+  const measured = measurementFailures(report, failures);
+  failures.push(...measured.synthesized);
+  return { index: runIndex, failures, stats: measured.stats, collected: measured.collected, retry: measured.retry };
 }
 
 async function main() {

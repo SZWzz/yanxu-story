@@ -31,6 +31,27 @@ import {
 import type { TreeHandlers } from "./TreeRow";
 import { useFolderTree } from "./useFolderTree";
 
+/** 取一个按钮的锚点矩形（旧版 `event.target.getBoundingClientRect()`，`app.js:11011`）。 */
+function rectOf(element: HTMLElement) {
+  const rect = element.getBoundingClientRect();
+  return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right };
+}
+
+/**
+ * 由锚点矩形算出下拉的落点（含超出视口时的上翻）。
+ *
+ * **没有锚点时给 `{0, 0}` 之前是 Bundle B 的缺口**：首页统计条那条路径没有锚点，
+ * 下拉就落在覆盖层左上角。现在锚点由打开方（面板或首页）写进 store，两条路径都带锚点；
+ * `null` 只可能是"下拉不是由某次点击打开的"这种非用户路径，保持 0 不会掩盖真正的缺口。
+ */
+function dropdownPosition(anchor: { top: number; bottom: number; left: number; right: number } | null) {
+  if (!anchor) return { top: 0, left: 0 };
+  return newDropdownPosition(anchor, {
+    innerWidth: typeof window === "undefined" ? 0 : window.innerWidth,
+    innerHeight: typeof window === "undefined" ? 0 : window.innerHeight,
+  });
+}
+
 /**
  * 骨架行的形状（与旧版 `index.html:7370-7430` 的 8 行静态骨架同一形态：
  * 目录行整宽 + 方图标、笔记行缩进 + 小图标，宽度错开）。宽度写成**类名**而不是内联样式。
@@ -82,6 +103,8 @@ export default function FilePanel() {
   const newDropdownOpen = useUiStore((state) => state.newDropdownOpen);
   const newDropdownAction = useUiStore((state) => state.newDropdownAction);
   const setNewDropdownOpen = useUiStore((state) => state.setNewDropdownOpen);
+  const newItemAnchor = useUiStore((state) => state.newItemAnchor);
+  const setNewItemAnchor = useUiStore((state) => state.setNewItemAnchor);
   const draggedItem = useUiStore((state) => state.draggedItem);
   const dragOverFolder = useUiStore((state) => state.dragOverFolder);
   const setDragOverFolder = useUiStore((state) => state.setDragOverFolder);
@@ -123,7 +146,6 @@ export default function FilePanel() {
   const [projectRootExpanded, setProjectRootExpanded] = useState(true);
   // 新建下拉的目标目录（旧版 `dropdownTargetFolder` 的三态：null = 无显式上下文、'' = 项目根）。
   const [dropdownTargetFolder, setDropdownTargetFolder] = useState<string | null>(null);
-  const [dropdownPosition, setDropdownPosition] = useState({ top: 0, left: 0 });
 
   const { notes, folders, tree, projectRoot, isLoading, isError } = useFolderTree(activeId, {
     sortMode,
@@ -149,17 +171,16 @@ export default function FilePanel() {
       selectedHomepageFolder,
     });
 
-  /** 打开下拉并把锚点位置算好（旧版 `_openNewDropdownChooser`，app.js:11007-11026）。 */
+  /**
+   * 打开下拉，并把**锚点矩形**记进 store（旧版 `_openNewDropdownChooser`，`app.js:11007-11026`）。
+   *
+   * 锚点存的是**矩形快照**而不是元素、也不是算好的坐标：下拉是共享的（首页统计条也开它），
+   * 而定位发生在 `FilePanel` 的渲染里——快照让"谁打开的"与"谁来渲染"解耦。
+   * 计算（含超出视口时的上翻）仍在渲染处做一次，用与旧版同值的 `newDropdownPosition`。
+   */
   const openDropdown = (anchor: HTMLElement | null, targetFolder: string | null) => {
     setDropdownTargetFolder(targetFolder);
-    if (anchor) {
-      setDropdownPosition(
-        newDropdownPosition(anchor.getBoundingClientRect(), {
-          innerWidth: window.innerWidth,
-          innerHeight: window.innerHeight,
-        }),
-      );
-    }
+    setNewItemAnchor(anchor ? rectOf(anchor) : null);
     setNewDropdownOpen(true, newDropdownAction);
   };
 
@@ -571,7 +592,7 @@ export default function FilePanel() {
 
       {newDropdownOpen && (
         <NewItemDropdown
-          position={dropdownPosition}
+          position={dropdownPosition(newItemAnchor)}
           onAction={handleNewItemAction}
           onClose={() => setNewDropdownOpen(false)}
         />

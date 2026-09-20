@@ -186,7 +186,8 @@ const DRAIN = { idleMs: 2_200 };
  * ⚠️ `autosaveDelayMs` 是**运行期配置**（`backend/main.py:449` 读 `ui.autosave_delay_ms`，
  * 默认 1000），别人的环境里可能是别的值。写死 1600 就会在那种环境里得到一个
  * 「新版只发了一次」的**假差异**。因此窗口由 `autosaveDelayMs` **推导**，
- * 并且在 beforeAll 里**断言**它落在本实现能承载的区间内（见 `autosaveCheck`）。
+ * 并且在 **`beforeAll` 的窗口前置断言**里（读 `/api/config` 之后的两条 `expect`）校验它落在
+ * 本实现能承载的区间内——不是某个叫 `autosaveCheck` 的符号（那名字从来不存在）。
  */
 const AUTOSAVE_MARGIN_MS = 600;
 /** 本实现能承载的防抖上限：超过它，窗口就会越过旧版的 2 秒 `loadTagsDebounced`（见 DRAIN）。 */
@@ -936,6 +937,14 @@ test.describe.serial("oracle：工作区与文件树", () => {
     // （旧版 `deleteFolder` 用 `encodeURIComponent(folderPath)`、新版 service 同形）。
     const parent = "删除目标文件夹";
     const target = `${parent}/内层`;
+    // **前置（夹具守卫）**：本用例对 `%2F` 敏感的前提是路径里**带斜杠**——只有那时
+    // 「整段 `encodeURIComponent`」与「逐段编码再拼 `/`」才是两个不同的 URL；单段目录下
+    // 两种写法产生完全相同的字符串，这条用例会静默退化成「只比两侧一样」，放过一个真差异。
+    // 它跑在**测量之前**（曾经写在 `bothSides` 之后：那时它既不是前置，也不可能失败，
+    // 属于本项目反复清理的「看起来更严的假覆盖」）。`expectedPath` 只由夹具的 `target`
+    // 推出、与 trace 无关，因此上移不改变任何被测行为。
+    const expectedPath = `/api/folders/${encodeURIComponent(target)}`;
+    expect(expectedPath.includes("%2F"), "前置：嵌套路径的整段转义里必须出现 %2F，否则本用例退化成单段目录").toBe(true);
     // 展开父目录是**无请求**的前置动作（父目录不展开，子目录那一行根本不在 DOM 里）。
     for (const side of [sideOf(legacyPage), sideOf(nextPage)]) {
       await side.expandFolder(parent);
@@ -953,8 +962,6 @@ test.describe.serial("oracle：工作区与文件树", () => {
     // 比对照样全绿。所以这里把转义本身钉死在**两侧各自**的 trace 上：
     // `encodeURIComponent(整段路径)` 与「逐段 encode 再拼 `/`」在带斜杠时是两个不同的字符串，
     // 这条断言就是本用例对 `%2F` 敏感的原因。
-    const expectedPath = `/api/folders/${encodeURIComponent(target)}`;
-    expect(expectedPath.includes("%2F"), "前置：嵌套路径的整段转义里必须出现 %2F，否则本用例退化成单段目录").toBe(true);
     for (const [name, trace] of [["legacy", legacyTrace], ["next", nextTrace]]) {
       const deletions = trace.filter(
         (entry) => entry.method === "DELETE" && entry.path.startsWith("/api/folders/"),
