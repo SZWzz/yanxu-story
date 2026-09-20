@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { t } from "@app/i18n";
+import { filenameFromPath } from "@app/domain/path-utils";
 import {
   notePathFromLocation,
   selectActive,
@@ -7,14 +8,16 @@ import {
 } from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 import DocumentSurface from "./document/DocumentSurface";
+import HomeGrid, { type HomepageHandlers } from "./HomeGrid";
 import ProjectGate from "./ProjectGate";
 import ProjectCreator, { type ProjectDraft } from "./ProjectCreator";
 import ProjectPanel from "./ProjectPanel";
+import { useDeleteFolder, useDeleteMedia, useDeleteNote } from "./mutations";
+import { useFolderTree } from "./useFolderTree";
 import {
   useActiveProjectId,
   useClaimProject,
   useCreateProject,
-  useNotesQuery,
   useProjectReady,
   useProjects,
   useSwitchProject,
@@ -23,8 +26,8 @@ import {
 /**
  * 主内容区的派发点。**也是项目创建/认领表单的唯一渲染 owner。**
  *
- * 未就绪 → 项目闸门；就绪 → 首页占位（Task 8 的网格）+ 项目块。
- * 文档编辑面在 Task 7 接进来。
+ * 未就绪 → 项目闸门；就绪且没有打开文档 → 首页网格（`HomeGrid`）；有打开文档 →
+ * 文档编辑面（`DocumentSurface`）。项目块两种情况都在。
  *
  * **为什么表单在这里只有一份**：Task 5 实测到「面板的未就绪卡片」与「主内容区的闸门」
  * 各自渲染一份 `ProjectCreator`，两处都打开时 DOM 里有 **2 个** `#story-project-setup-id`
@@ -48,7 +51,6 @@ export default function WorkspaceMain() {
   const { data } = useProjects();
   const { activeId } = useActiveProjectId();
   const ready = useProjectReady();
-  const notes = useNotesQuery(activeId);
   const switchProject = useSwitchProject();
   const createProject = useCreateProject();
   const claimProject = useClaimProject();
@@ -57,6 +59,28 @@ export default function WorkspaceMain() {
   const creatorClaimId = useUiStore((state) => state.projectCreatorClaimId);
   const openProjectCreator = useUiStore((state) => state.openProjectCreator);
   const closeProjectCreator = useUiStore((state) => state.closeProjectCreator);
+
+  const sortMode = useUiStore((state) => state.sortMode);
+  const hideUnderscoreFolders = useUiStore((state) => state.hideUnderscoreFolders);
+  const selectedHomepageFolder = useUiStore((state) => state.selectedHomepageFolder);
+  const goToHomepageFolder = useUiStore((state) => state.goToHomepageFolder);
+  const setNewDropdownOpen = useUiStore((state) => state.setNewDropdownOpen);
+  const newDropdownAction = useUiStore((state) => state.newDropdownAction);
+  const askConfirm = useUiStore((state) => state.askConfirm);
+
+  /**
+   * 首页网格与文件树**共用同一棵派生树**（`useFolderTree` 内部的 `useNotesQuery` 与
+   * `selectFolderTree` 缓存），因此把占位换成真实网格不会多打任何请求——
+   * 旧版首页与侧栏也是同一份 `this.notes` / `this.folderTree`。
+   */
+  const { notes, folders, tree, isLoading } = useFolderTree(activeId, {
+    sortMode,
+    hideUnderscoreFolders,
+  });
+
+  const deleteNote = useDeleteNote(activeId);
+  const deleteFolder = useDeleteFolder(activeId);
+  const deleteMedia = useDeleteMedia(activeId);
 
   const activeDocument = useDocumentSessionStore(selectActive);
 
@@ -103,22 +127,103 @@ export default function WorkspaceMain() {
    * 位置读数**只**取自 `location.pathname`：旧版 `popstate` 读的是 `event.state.notePath`，
    * 但那份 state 是旧版自己写进去的；新版写 `{ notePath }` 只是为了与旧版的历史条目形态
    * 保持一致，读取口径以 URL 为准则不依赖它（state 在跨版本的历史条目里并不可靠）。
+   *
+   * **首页目录是这条规则的例外，它有明确的旧版依据**（`app.js:1063-1070`）：回到首页那一支
+   * 会读 `event.state.homepageFolder` 恢复目录，state 里没有这个字段才回根。
+   * 少了它，「进目录」写下的那条历史条目在后退时**读不回来**——于是 `goToHomepageFolder`
+   * 的 `pushState` 变成一次只增加历史长度、不产生任何可观察效果的写入，
+   * 而后退从一篇笔记回到首页会把用户丢到项目根（丢位置）。
    */
   useEffect(() => {
     if (!activeId) return;
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
       const path = notePathFromLocation(window.location.pathname);
       const session = useDocumentSessionStore.getState();
-      // 回到首页：旧版 popstate 的 else 分支（`currentNote = ''`）——关闭当前文档。
-      if (!path) {
-        session.close();
+      if (path) {
+        session.requestOpen(activeId, path);
         return;
       }
-      session.requestOpen(activeId, path);
+      // 回到首页：旧版 popstate 的 else 分支（`currentNote = ''`）——关闭当前文档。
+      session.close();
+      const state = event.state as { homepageFolder?: unknown } | null;
+      // 只有真的是字符串才用它：`homepageFolder: undefined` 与「state 里没有这个字段」
+      // 在旧版是同一支（回根），把 `undefined` 当目录会让所选目录变成 `"undefined"`。
+      goToHomepageFolder(state && typeof state.homepageFolder === "string" ? state.homepageFolder : "");
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [activeId]);
+  }, [activeId, goToHomepageFolder]);
+
+  /**
+   * 首页导航（旧版 `goToHomepageFolder`，`app.js:14993-15016`）。
+   *
+   * 三件事，逐条对齐：关掉当前文档（`currentNote = ''` + `noteContent = ''` 在本切片就是
+   * 关闭文档会话）、换当前目录、`pushState({ homepageFolder }, '', '/')`。
+   *
+   * 面包屑的根那节与目录卡走的是**同一个**入口（旧版也是同一个方法，`index.html:9040`），
+   * 只是路径分别是 `''` 与目录路径——因此「回首页」不需要第二个 handler，
+   * `goHome`（`app.js:15019-15046`）多出来的只是清撤销栈，那是计划 6 的编辑器状态。
+   */
+  const openHomepageFolder = (path: string) => {
+    useDocumentSessionStore.getState().close();
+    goToHomepageFolder(path || "");
+    window.history.pushState({ homepageFolder: path || "" }, "", "/");
+  };
+
+  /** 危险动作的确认出参（与 `FilePanel` 的 `confirmDelete` 同形：确认框是全局唯一的那一个）。 */
+  const confirmDelete = (message: string, action: () => void) =>
+    askConfirm(
+      {
+        message,
+        confirmLabel: t("common.delete"),
+        cancelLabel: t("common.cancel"),
+        danger: true,
+      },
+      action,
+    );
+
+  /**
+   * 首页网格的动作出口。确认文案逐条对齐旧版的三个调用点：
+   * `deleteFolder`（`app.js:11446` 用**目录名**）、`deleteNote`（`:12042` 用**笔记名**）、
+   * `deleteMedia`（`:9259-9261` 用**文件名**——不是笔记名，媒体条目的 `name` 是别名）。
+   */
+  const handlers: HomepageHandlers = {
+    onOpenFolder: openHomepageFolder,
+    /**
+     * 打开一张卡。
+     *
+     * **媒体条目的「打开」在本切片不实现**（媒体查看器属计划 6），这一行就是那条守卫：
+     * 少了它，点一张图片会走 `requestOpen` → `DocumentSurface` 去 `GET /api/notes/<图片>.png`
+     * ——一条旧版不存在的请求（旧版走 `viewMedia`，读的是同一个 URL 但语义是图片的二进制，
+     * 而这个切片没有承载它的表面）。删除那一侧不受影响：`HomeGrid` 已经按类型分流到
+     * `onDeleteMedia` 了。
+     */
+    onOpenItem: (path, type) => {
+      if (type !== "note") return;
+      useDocumentSessionStore.getState().requestOpen(activeId, path);
+    },
+    onDeleteFolder: (path, name) =>
+      confirmDelete(t("folders.confirm_delete", { name }), () => deleteFolder.mutate(path)),
+    onDeleteNote: (path, name) =>
+      confirmDelete(t("notes.confirm_delete", { name }), () => deleteNote.mutate(path)),
+    onDeleteMedia: (path) =>
+      confirmDelete(
+        t("media.confirm_delete", { name: filenameFromPath(path) }),
+        () => deleteMedia.mutate(path),
+      ),
+    /**
+     * 统计条/欢迎态的「新建」（旧版 `dropdownTargetFolder = selectedHomepageFolder;
+     * toggleNewDropdown($event)`）：走的**就是**侧栏那一个下拉实例，因此这里只写 store 的
+     * 开关，`FilePanel` 会照着渲染。落点由 `FilePanel` 的 `inferredNewItemTargetFolder`
+     * 算出（`dropdownTargetFolder` 为空 → `selectedHomepageFolder`），与旧版这条路径同果。
+     *
+     * **已知的形态缺口（已登记）**：下拉的位置是 `FilePanel` 的**本地** state，
+     * 主内容区这一侧够不到它，于是首次从首页打开时落点是 `{top: 0, left: 0}` 而不是贴着按钮。
+     * 修法是把位置也收进 store（`FilePanel` 与 `ui-store` 都不在本任务的改动范围内）。
+     * 锚点参数已经传下去了，那个修复不需要再改本文件以外的调用方。
+     */
+    onNewItem: () => setNewDropdownOpen(true, newDropdownAction),
+  };
 
   const projects = data?.projects ?? [];
   const unclaimed = data?.unclaimed_projects ?? [];
@@ -143,8 +248,11 @@ export default function WorkspaceMain() {
         />
       ) : ready ? (
         <div className="space-y-4">
-          {/* 有打开文档 → 文档编辑面；否则首页网格占位（Task 8 会用真实网格替换）。
-              `ProjectPanel` **两种情况下都渲染**：它是项目切换的唯一入口，把它挪进占位分支
+          {/* 有打开文档 → 文档编辑面；否则首页网格（旧版 `index.html:8953` 那一段的
+              `x-if="!currentNote && !currentMedia"`）。
+              两态互斥由**文档会话**决定，而不是首页自己的开关：文档会话是「当前文档」的
+              唯一事实源（Task 7），再放一个 `homepageVisible` 就是第二个事实源。
+              `ProjectPanel` **两种情况下都渲染**：它是项目切换的唯一入口，把它挪进其中一个分支
               会让「打开文档后切不了项目」——而项目切换在旧版永远可达。 */}
           {activeDocument ? (
             // 占位编辑面需要一个有界高度（textarea 靠 flex-1 撑开）；下一行的高度随
@@ -153,12 +261,15 @@ export default function WorkspaceMain() {
               <DocumentSurface projectId={activeId} path={activeDocument.path} />
             </div>
           ) : (
-            <div className="rounded-card border border-line bg-surface p-6" role="status">
-              {/* 首页网格占位：Task 8 会用真实网格替换，届时这一行连同它的中文占位一起删掉。
-                  这里刻意用字面量而不是词表 key——词表里没有「共 N 篇笔记」这类计数文案，
-                  而为了一个会被替换掉的占位去扩词表，是把临时物的成本永久化。 */}
-              <p className="text-sm text-ink-2">{`共 ${notes.data?.notes.length ?? 0} 篇笔记`}</p>
-            </div>
+            <HomeGrid
+              projectReady={ready}
+              tree={tree}
+              notes={notes}
+              folders={folders}
+              selectedFolder={selectedHomepageFolder}
+              loading={isLoading}
+              handlers={handlers}
+            />
           )}
           <ProjectPanel />
         </div>

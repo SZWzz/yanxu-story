@@ -1,4 +1,5 @@
 import { useUiStore } from "@app/state/ui-store";
+import { selectActive, useDocumentSessionStore } from "@app/state/document-session";
 import { resolveMobileFilesTabAction } from "@app/shell/mobile-tabs";
 import { t } from "@app/i18n";
 import { Folder } from "@app/design/icons";
@@ -19,9 +20,18 @@ export default function MobileTabs() {
   const setMobileSidebarOpen = useUiStore((state) => state.setMobileSidebarOpen);
   const goToHomepageFolder = useUiStore((state) => state.goToHomepageFolder);
 
-  // currentNote / currentMedia 来自 Task 7 的会话 store；本任务先接一个恒空的占位来源，
-  // Task 7 替换为真实选择器（那时本节的行为测试会补上正文场景）。
-  const currentNote = "";
+  /**
+   * `currentNote` 取自**文档会话**（`selectActive` 返回 entry 引用，天然稳定）：
+   * 旧版这两个字段是 `currentNote` / `currentMedia`（`app.js:15049` 的 `mobileFilesTabClick`）。
+   *
+   * `currentMedia` 在本切片**恒为空串**：媒体查看器属计划 6，没有任何一条路径会让
+   * `currentMedia` 有值，因此这里没有可以接的来源；接一个恒假的来源比留空更危险（它会
+   * 让「媒体打开着」这条分支看起来已经实现）。`resolveMobileFilesTabAction` 的
+   * `currentMedia` 分支已由它自己的纯函数用例覆盖（`AppShell.test.tsx`），
+   * 本切片只是没有产生它的运行期路径。
+   */
+  const activeDocument = useDocumentSessionStore(selectActive);
+  const currentNote = activeDocument?.path ?? "";
   const currentMedia = "";
 
   const active = mobileSidebarOpen
@@ -47,7 +57,17 @@ export default function MobileTabs() {
             mobileSidebarOpen,
           });
           if (action.kind === "openHomepageFolder") {
+            // 旧版这一支调的是 `goToHomepageFolder(parentFolder)`（`app.js:15058-15063`），
+            // 因此要连着做三件事，少了任何一件这条分支都是半截的：
+            // 1. **关掉当前文档**——本切片的主内容区按「有没有打开文档」二选一渲染，
+            //    不关文档时点了标签栏页面**什么都不变**（移动端唯一的退出正文入口失效）；
+            // 2. 换当前目录（不是项目根：根靠面包屑一步可达，位置丢了不可恢复）；
+            // 3. `pushState` 回 `/`，否则地址栏还指着那篇笔记，刷新会把它重新打开。
+            // 与 `WorkspaceMain.openHomepageFolder` 是同一条规则的第二个调用点
+            // （两处都只有三行；抽公共模块需要动本任务范围外的文件）。
+            useDocumentSessionStore.getState().close();
             goToHomepageFolder(action.folder);
+            window.history.pushState({ homepageFolder: action.folder || "" }, "", "/");
             setMobileSidebarOpen(false);
             return;
           }
