@@ -3,7 +3,6 @@ import { StatusPill } from "@app/components/StatusPill";
 import { t } from "@app/i18n";
 import { ApiError } from "@app/services/api-client";
 import {
-  documentKey,
   noteUrl,
   selectActive,
   selectActiveStatus,
@@ -23,54 +22,22 @@ import { serverMessage } from "../errors";
  * 迟到响应被丢弃、正文不进 query cache。因此这里的 textarea 只做三件事：
  * 显示会话草稿、把输入写回会话、按 Ctrl/Cmd+S 走一次保存。
  *
+ * **本组件不读正文**：读取由会话 store 在 `requestOpen` 时发起（按文档身份，见
+ * `state/document-session.ts`）。因此组件的渲染/卸载/重挂都不会产生任何请求——
+ * 这条正是「切项目时用旧路径去新项目读同一篇」「同一篇文档重挂发第二次 GET」
+ * 两个缺陷的结构性解法。本文件只剩三件事：显示、写回、保存。
+ *
  * 三条硬规则落到本文件：
  *
- * 1. **正文不进 query cache。** 打开时调一次 `documentService.read`
- *    （本组件不 import react-query），读完立刻交给会话 store；此后没有任何路径会
- *    因为「revision 变了」「保存成功了」而重新读取。设计 §8.2 记录的丢字 bug
+ * 1. **正文不进 query cache。** 本组件不 import react-query；打开路径上没有任何
+ *    「因为 revision 变了/保存成功了而重读」的分支。设计 §8.2 记录的丢字 bug
  *    （保存 → revision 变化 → 重新拉取 → 覆盖缓冲区）就死在这一条上。
- * 2. **迟到的响应一律丢弃。** 读取用 effect 的 `cancelled` 生成令牌；保存用 reducer
- *    的 CAS（`documentRefId` + `editVersion`），本组件不实现自己的判定。
+ * 2. **迟到的响应不覆盖草稿。** 保存用 reducer 的 CAS（`documentRefId` + `editVersion`），
+ *    本组件不实现自己的判定；保存的**载荷**取自 `beginSave()` 捕获的那份请求
+ *    （见 `runSave`），而不是渲染时再读一次 DOM 或 state——这才是「不会把半截输入
+ *    当成整篇写出去」的机制。
  * 3. **失败必须有文本。** 打开失败与保存失败都渲染 `role="alert"` 且带原因文案。
  */
-
-/** 同一 (projectId, path) 的读取去重（只在飞行期间）。 */
-const inflightReads = new Map<string, Promise<{ content: string }>>();
-
-/**
- * 读取去重存在的**唯一**理由：`app.html` 的挂载点是 StrictMode，挂载副作用会跑两遍，
- * 而旧版一次打开只发一条 `GET /api/notes/<path>`。不去重就会在对照里把一条真实差异
- * （新版多发一次请求）掩埋成「StrictMode 折叠规则吃掉的」。响应落地即从表里删除，
- * 因此后来的打开（A → B → A）仍然各发一条，与旧版一致。
- */
-function readOnce(
-  projectId: string,
-  path: string,
-  read: (projectId: string, path: string) => Promise<{ content: string }>,
-): Promise<{ content: string }> {
-  const key = documentKey(projectId, path);
-  const existing = inflightReads.get(key);
-  if (existing) return existing;
-  const promise = read(projectId, path);
-  inflightReads.set(key, promise);
-  const settle = () => {
-    if (inflightReads.get(key) === promise) inflightReads.delete(key);
-  };
-  // 两条分支都要接：只接成功分支会让失败在控制台里变成 unhandled rejection。
-  void promise.then(settle, settle);
-  return promise;
-}
-
-/**
- * 仅供测试：清掉飞行中的读取表。
- *
- * 它是**模块级**状态（与 store 无关），因此 `resetForTests()` 清不掉它；上一条用例留下的
- * 未落地 promise 会被下一条用例的同一篇文档复用，于是「读了什么」变成随机事实。
- * 这是本项目已有的形态（`useFolderTree` 的 `resetFolderTreeCacheForTests` 同理）。
- */
-export function resetDocumentReadsForTests(): void {
-  inflightReads.clear();
-}
 
 /**
  * 会话状态 → 显示文案与 tone。
@@ -89,6 +56,12 @@ const STATUS_TONE: Record<DocumentStatus, "green" | "accent" | "red" | "neutral"
   unknown: "red",
 };
 
+/**
+ * pill 的文案。**刻意粗粒度**：`unknown` 与 `error` 共用 `common.error`——它显示的是
+ * 「这次保存没成功」，更细的分档（「结果未知，可能已落盘」）需要词表新增条目，
+ * 而语言包不是本切片的范围。两档的区别体现在**语义**上（unknown 不得被当成「一定没保存」
+ * 去重试，见 `runSave` 与 store 的 `saveStatus`），不体现在这行字上。
+ */
 const STATUS_LABEL_KEY: Record<DocumentStatus, string> = {
   loading: "common.loading",
   ready: "common.saved",
@@ -111,11 +84,6 @@ const SAVE_LABEL_KEY: Record<DocumentStatus, string> = {
   unknown: "common.save",
 };
 
-/** 默认读取：**模块级稳定引用**（放组件里会让 effect 每次渲染都重跑）。 */
-function defaultRead(projectId: string, path: string): Promise<{ content: string }> {
-  return documentService.read(projectId, path);
-}
-
 type DocumentSurfaceProps = {
   projectId: string;
   path: string;
@@ -124,25 +92,19 @@ type DocumentSurfaceProps = {
    * 组件里不写死 fetch，也不写死路径。
    */
   save?: (content: string) => Promise<{ revisionId?: string | null }>;
-  /**
-   * 读取的注入点（测试用），与 `save` 对称。默认走 `documentService.read`。
-   * 抽出来才能把两条最要紧的规则**测出来**：「打开时只读一次」「保存后不重读」。
-   */
-  read?: (projectId: string, path: string) => Promise<{ content: string }>;
 };
 
-export default function DocumentSurface({ projectId, path, save, read }: DocumentSurfaceProps) {
+export default function DocumentSurface({ projectId, path, save }: DocumentSurfaceProps) {
   const entry = useDocumentSessionStore(selectActive);
   const status = useDocumentSessionStore(selectActiveStatus);
   const expandFolderForNote = useUiStore((state) => state.expandFolderForNote);
 
-  const readDocument = read ?? defaultRead;
-
   /**
-   * 打开：读一次 → 交给会话 store。
+   * 打开一篇文档时的**纯副作用**：展开祖先目录 + 写历史。
    *
-   * `readDocument` 刻意**不进依赖数组**：它是注入点，不是数据输入。放进去会让「调用方传了
-   * 内联函数」变成每渲染一次读一次的循环，而这里要的语义是「路径变了、或文档变了才重新打开」。
+   * **这里没有读取**：正文由 `requestOpen` 按文档身份读一次（`state/document-session.ts`），
+   * 组件只负责它自己该负责的两件事。因此本 effect 重跑（卸载重挂、StrictMode 双调用）
+   * 不会产生任何请求。
    */
   useEffect(() => {
     if (!projectId || !path) return;
@@ -159,24 +121,6 @@ export default function DocumentSurface({ projectId, path, save, read }: Documen
       if (/\.md$/i.test(window.location.pathname)) window.history.replaceState(state, "", url);
       else window.history.pushState(state, "", url);
     }
-
-    let cancelled = false;
-    readOnce(projectId, path, readDocument).then(
-      (document) => {
-        // 生成令牌（硬纪律 3）：路径变了或组件卸载了，这份响应就不属于当前文档。
-        if (cancelled) return;
-        useDocumentSessionStore.getState().open(projectId, path, document.content);
-      },
-      (error) => {
-        if (cancelled) return;
-        // 已有正文的文档不会被这一条拖成错误态（见 store 的 failOpen）。
-        useDocumentSessionStore.getState().failOpen(projectId, path, error);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-    // 依赖只跟「打开哪篇文档」有关（`readDocument` 见上）。
   }, [projectId, path, expandFolderForNote]);
 
   const document = entry?.document ?? null;
@@ -184,7 +128,11 @@ export default function DocumentSurface({ projectId, path, save, read }: Documen
   const error = entry?.openError ?? document?.saveError ?? null;
   const errorText = error ? serverMessage(error) || t("common.error") : "";
 
-  /** 保存：载荷取自**会话里捕获的那份草稿**，不是渲染时再读一次 DOM。 */
+  /**
+   * 保存。载荷取自 `beginSave()` 返回的 request（**那次保存捕获的草稿快照**），
+   * 而不是渲染时再读一次 DOM/state——两次保存请求各自携带自己那一刻的草稿，
+   * 迟到的响应也就无法冒充当前草稿（CAS 用 `editVersion` 把它挡在外面）。
+   */
   const runSave = () => {
     const session = useDocumentSessionStore.getState();
     const started = session.beginSave();
@@ -197,14 +145,15 @@ export default function DocumentSurface({ projectId, path, save, read }: Documen
         | undefined;
       return { revisionId: payload?.revisionId ?? null };
     });
-    // 载荷 = **这次保存捕获的那份草稿**（`beginSave` 的返回值），不是渲染时再读一次 DOM。
     doSave(String(request.snapshot.body ?? "")).then(
       (result) => useDocumentSessionStore.getState().completeSave(request, result),
       (saveError: unknown) => {
         // 服务端明确拒绝（4xx/5xx）→ 保存失败；请求根本没走通（断网、超时）→ **结果未知**，
         // 不能宣称失败（服务端可能已经落盘），也不能宣称成功。这就是 unknown 那一档的来处。
         const status = saveError instanceof ApiError ? "error" : "unknown";
-        useDocumentSessionStore.getState().failSave(saveError, status);
+        // 带上 request：失败只记在**这次保存所属的文档**上，切走之后落地的失败不会
+        // 记到当前这篇头上（见 store 的 failSave）。
+        useDocumentSessionStore.getState().failSave(request, saveError, status);
       },
     );
   };
@@ -237,7 +186,12 @@ export default function DocumentSurface({ projectId, path, save, read }: Documen
   return (
     <div className="flex h-full flex-col gap-2" data-note-path={path}>
       <div className="flex items-center justify-between gap-2">
-        <StatusPill tone={STATUS_TONE[status]}>{t(STATUS_LABEL_KEY[status])}</StatusPill>
+        {/* `data-document-status` 是这一格的锚点：pill 与按钮的文案常常取自同一个 key
+            （「保存中」/「已保存」两处同字），没有锚点就只能靠结构猜。它同时让浏览器侧
+            能直接读到状态，不必去看文案。 */}
+        <span data-document-status={status}>
+          <StatusPill tone={STATUS_TONE[status]}>{t(STATUS_LABEL_KEY[status])}</StatusPill>
+        </span>
         <button
           type="button"
           disabled={!dirty}

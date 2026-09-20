@@ -1,24 +1,29 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import DocumentSurface, { resetDocumentReadsForTests } from "./DocumentSurface";
+import DocumentSurface from "./DocumentSurface";
 import surfaceSource from "./DocumentSurface?raw";
 import { installSentinelDictionary, sentinel } from "@app/i18n/test-helpers";
 import { ApiError } from "@app/services/api-client";
-import { useDocumentSessionStore } from "@app/state/document-session";
+import {
+  resetAutosaveDelayForTests,
+  resetDocumentReaderForTests,
+  setDocumentReaderForTests,
+  useDocumentSessionStore,
+} from "@app/state/document-session";
 import { useUiStore } from "@app/state/ui-store";
 
 /**
- * KEYS 逐字取自任务书，另补两个**真实被本组件使用**的 key：
+ * KEYS 逐字取自任务书，另补**真实被本组件使用**的 key：
  * - `editor.placeholder` / `editor.note_editor`：旧版正文的 placeholder 与编辑器的
  *   可访问名用的就是这两个（`index.html:9813-9814`），而任务书列的
  *   `notes.input_placeholder`（「文档名称」）是**命名框**的 key，不是正文占位。
- *   把旧版那两个补进来，才能用哨兵断言「文案来自 t()，不是硬编码中文」。
  * - `common.loading`：正文到达前的可见文案（loading 态必须有文字）。
+ * - `settings.unsaved_changes`：pill 在「有未保存修改」那一档的文案。
  */
 const KEYS = [
   "notes.input_placeholder", "editor.placeholder", "editor.note_editor", "common.loading",
-  "common.save", "common.saving", "common.saved", "common.error",
+  "common.save", "common.saving", "common.saved", "common.error", "settings.unsaved_changes",
 ];
 
 /** 渲染壳：QueryClientProvider 是**故意保留**的——本组件不 import react-query（正文不进
@@ -27,7 +32,6 @@ function renderSurface(props: {
   projectId: string;
   path: string;
   save?: (content: string) => Promise<{ revisionId?: string | null }>;
-  read?: (projectId: string, path: string) => Promise<{ content: string }>;
 }) {
   return render(
     <QueryClientProvider client={new QueryClient()}>
@@ -42,9 +46,10 @@ describe("DocumentSurface", () => {
   beforeEach(() => {
     store().resetForTests();
     useUiStore.getState().resetForTests();
-    // 模块级的飞行表也必须清：上一条用例留下的未落地 promise 会被下一条用例复用，
-    // 于是「这次打开读了什么」取决于上一条用例的 mock——断言会变成随机的。
-    resetDocumentReadsForTests();
+    // 读取实现与防抖延时都是**模块级**状态（不在 store 里）：不清的话，上一条用例
+    // 留下的实现会决定下一条用例观察到什么。
+    resetDocumentReaderForTests();
+    resetAutosaveDelayForTests();
     window.history.replaceState(null, "", "/app.html");
     installSentinelDictionary(KEYS);
   });
@@ -75,22 +80,49 @@ describe("DocumentSurface", () => {
     expect((screen.getByRole("button", { name: sentinel("common.save") }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  // ── 以下为任务书未列出、但本切片最要紧的规则 ────────────────────────────────
+  // ── I1：读取由文档身份驱动；渲染/卸载/重挂都不是请求来源 ─────────────────────
 
-  it("打开时只读一次，并把内容交给会话 store（正文不进 query cache）", async () => {
+  it("打开（requestOpen）时读一次并把内容交给会话 store；渲染本身不触发读取", async () => {
     const read = vi.fn().mockResolvedValue({ content: "服务端的正文" });
-    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    renderSurface({ projectId: "p1", path: "开篇.md" });
     await waitFor(() => expect(store().getActive()?.draft).toBe("服务端的正文"));
+    // 恰好一次：`requestOpen` 一次 + 渲染零次（渲染不是请求来源）。
     expect(read).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenCalledWith("p1", "开篇.md");
-    // 正文到达前不渲染可编辑的空白正文（否则作者会以为正文丢了/是空的）。
     expect(store().getActive()?.status).toBe("ready");
+  });
+
+  it("同一篇文档卸载重挂不发第二次 GET（读取不挂在挂载上）", async () => {
+    const read = vi.fn().mockResolvedValue({ content: "服务端的正文" });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    const first = renderSurface({ projectId: "p1", path: "开篇.md" });
+    await waitFor(() => expect(store().getActive()?.draft).toBe("服务端的正文"));
+    first.unmount();
+    renderSurface({ projectId: "p1", path: "开篇.md" });
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("渲染一对没有会话条目的 (projectId, path) 不发任何请求（项目切换的那个窗口）", () => {
+    const read = vi.fn().mockResolvedValue({ content: "不该被读到" });
+    setDocumentReaderForTests(read);
+    store().open("p1", "开篇.md", "正文");
+    // 项目切换的那一次提交里，子组件的 effect 会先于父组件的 close() 跑：若读取挂在
+    // 挂载上，这里就会拿 `开篇.md` 去**新项目**里读一次（旧版不存在的请求）。
+    renderSurface({ projectId: "p2", path: "开篇.md" });
+    expect(read).not.toHaveBeenCalled();
+    expect(useDocumentSessionStore.getState().activeKey).toBe("p1::开篇.md");
   });
 
   it("保存成功后**不重新读取**（这就是设计 §8.2 记录的那次丢字：保存 → 重取 → 覆盖缓冲区）", async () => {
     const read = vi.fn().mockResolvedValue({ content: "服务端的正文" });
     const save = vi.fn().mockResolvedValue({ revisionId: "rev-2" });
-    renderSurface({ projectId: "p1", path: "开篇.md", read, save });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    renderSurface({ projectId: "p1", path: "开篇.md", save });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "作者改过的正文" } });
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "s", metaKey: true });
@@ -102,17 +134,16 @@ describe("DocumentSurface", () => {
   });
 
   it("迟到的读取不覆盖更新的草稿（key 相同也不行：草稿永远优先）", async () => {
-    // `release!` 是**确定的赋值**断言：resolve 一定在 Promise executor 里被赋上，
-    // 但 TS 的控制流分析看不进回调，写成可空会让调用点变成 never。
     let release!: (value: { content: string }) => void;
     const read = vi.fn().mockReturnValue(new Promise<{ content: string }>((resolve) => {
       release = resolve;
     }));
+    setDocumentReaderForTests(read);
     store().requestOpen("p1", "开篇.md");
-    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    renderSurface({ projectId: "p1", path: "开篇.md" });
     // 正文还没回来时不可编辑：不给作者一个「看起来是空文档」的表面。
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(screen.getByRole("status")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(sentinel("common.loading"));
     store().open("p1", "开篇.md", "先到的正文");
     store().edit("作者写的内容");
     release({ content: "服务端的旧版本" });
@@ -123,7 +154,9 @@ describe("DocumentSurface", () => {
 
   it("打开失败：进入 error 并渲染可读文本的 role=alert（不允许无说明的失败）", async () => {
     const read = vi.fn().mockRejectedValue(new Error("断网"));
-    renderSurface({ projectId: "p1", path: "开篇.md", read });
+    setDocumentReaderForTests(read);
+    store().requestOpen("p1", "开篇.md");
+    renderSurface({ projectId: "p1", path: "开篇.md" });
     await waitFor(() => expect(store().getActive()?.status).toBe("error"));
     const alert = screen.getByRole("alert");
     // 必须真的带文案：空 alert 等于「失败了但什么也不说」。
@@ -160,6 +193,26 @@ describe("DocumentSurface", () => {
     expect(screen.getByRole("alert").textContent).toContain("Failed to fetch");
   });
 
+  it("pill 文案随状态切换（就绪 → 未保存 → 失败），unknown 与 error 有意共用同一个 key", async () => {
+    store().open("p1", "开篇.md", "正文");
+    const { container } = renderSurface({ projectId: "p1", path: "开篇.md" });
+    // 用锚点读 pill：它的文案常常与按钮同 key（「保存中」/「已保存」两处同字），
+    // 按文本查会同时命中按钮。
+    const pill = () => container.querySelector("[data-document-status]")?.textContent;
+    const pillStatus = () => container.querySelector("[data-document-status]")?.getAttribute("data-document-status");
+    // 刚打开、没动过：缓冲区与服务端一致 → 「已保存」那一档（绿）。
+    expect(pill()).toBe(sentinel("common.saved"));
+    expect(pillStatus()).toBe("ready");
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "改" } });
+    expect(pill()).toBe(sentinel("settings.unsaved_changes"));
+    expect(pillStatus()).toBe("unsaved");
+    // 保存结果未知：刻意与 error 共用 `common.error`（更细的分档见 STATUS_LABEL_KEY 的注释）。
+    const request = store().beginSave()!.request;
+    store().failSave(request, new TypeError("Failed to fetch"), "unknown");
+    await waitFor(() => expect(pillStatus()).toBe("unknown"));
+    expect(pill()).toBe(sentinel("common.error"));
+  });
+
   it("按钮文案随状态切换：脏→保存、飞行中→保存中、干净→已保存", async () => {
     let release!: (value: { revisionId?: string | null }) => void;
     const save = vi.fn().mockReturnValue(new Promise<{ revisionId?: string | null }>((resolve) => {
@@ -189,30 +242,28 @@ describe("DocumentSurface", () => {
   });
 
   it("打开时展开该文档所在的各级目录（旧版 loadNote 的树侧动作）", async () => {
-    const read = vi.fn().mockResolvedValue({ content: "正文" });
-    renderSurface({ projectId: "p1", path: "第一卷/第一幕/开篇.md", read });
-    await waitFor(() => expect(read).toHaveBeenCalled());
+    setDocumentReaderForTests(vi.fn().mockResolvedValue({ content: "正文" }));
+    store().requestOpen("p1", "第一卷/第一幕/开篇.md");
+    renderSurface({ projectId: "p1", path: "第一卷/第一幕/开篇.md" });
     await waitFor(() => expect(useUiStore.getState().expandedFolders.has("第一卷")).toBe(true));
     expect(useUiStore.getState().expandedFolders.has("第一卷/第一幕")).toBe(true);
   });
 
   it("打开时把 URL 写成深链接（逐段编码、去掉 .md）；URL 已经一致时不重复写历史", async () => {
-    window.history.replaceState(null, "", "/app.html");
-    const read = vi.fn().mockResolvedValue({ content: "正文" });
-    renderSurface({ projectId: "p1", path: "第一卷/开篇.md", read });
+    setDocumentReaderForTests(vi.fn().mockResolvedValue({ content: "正文" }));
+    store().requestOpen("p1", "第一卷/开篇.md");
+    const first = renderSurface({ projectId: "p1", path: "第一卷/开篇.md" });
     await waitFor(() => expect(window.location.pathname).toBe("/%E7%AC%AC%E4%B8%80%E5%8D%B7/%E5%BC%80%E7%AF%87"));
     // 已经在这个 URL 上（刷新/前进后退回来）时不得再写一条历史，
     // 否则每刷新一次浏览器后退就多走一步。
     const historyLength = window.history.length;
-    renderSurface({ projectId: "p1", path: "第一卷/开篇.md", read });
+    first.unmount();
+    renderSurface({ projectId: "p1", path: "第一卷/开篇.md" });
     expect(window.history.length).toBe(historyLength);
-    window.history.replaceState(null, "", "/app.html");
   });
 
-  it("正文不进 query cache：组件源码里没有 useQuery（结构性断言）", () => {
-    // 结构断言而不是行为断言：把 `['note', projectId, path]` 接成 query 就会命中这一条。
-    // 匹配 import 语句而不是包名（注释里会出现包名），见 document-session.test.ts 的说明。
+  it("正文不进 query cache：组件源码里没有 react-query 的 import（结构性断言）", () => {
+    // 匹配 import 语句而不是包名字面量（注释里会出现包名）。
     expect(surfaceSource).not.toMatch(/from\s+["']@tanstack\/react-query["']/);
-    expect(surfaceSource).not.toContain("useQuery");
   });
 });

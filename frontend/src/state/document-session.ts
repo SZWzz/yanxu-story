@@ -8,6 +8,8 @@ import {
   type EditorDocumentRequest,
   type EditorDocumentState,
 } from "@app/domain/editor-document";
+import { createApiClient } from "@app/services/api-client";
+import { createDocumentService } from "@app/services/document-service";
 
 /**
  * 文档会话：**当前文档的唯一事实源**。
@@ -26,6 +28,9 @@ import {
  *    「什么都不改」（`next === entry.document`）。
  * 3. **每个 (projectId, path) 一份状态**：切走再切回不丢稿；项目的隔离是结构性的
  *    （key 里含 projectId，跨项目串稿构造不出来）。
+ * 4. **读取由文档身份驱动，不由组件挂载驱动**：读取在 `requestOpen` 里发起（见该方法的
+ *    说明）。组件渲染/卸载/重挂都不产生请求，因此不存在「切项目时拿旧路径去新项目里
+ *    读同一篇笔记」的窗口，也不存在「同一篇文档重挂发第二次 GET」。
  */
 
 /** 会话级状态：reducer 之外只多两件事——「打开中/打开失败」与「保存失败的分档」。 */
@@ -88,9 +93,12 @@ export type DocumentSessionState = {
   pending: PendingSave;
 
   /**
-   * 请求打开一篇文档（**尚不知道正文**）。树里点一行就走这里：它立刻把该文档变成当前
-   * 文档，于是编辑面能显示「打开中」，而正文由 `DocumentSurface` 的副作用读一次后经
-   * `open()` 填进来。
+   * 打开一篇文档（**会话的唯一入口**）。树里点一行、首页点一张卡、深链接、前进后退都走它。
+   *
+   * 它做三件事：把该文档变成当前文档、按需建立条目、**并按文档身份发起读取**
+   * （已有正文或已失败过就不重读）。读取的发起权放在这里而不是组件里，是这条不变量：
+   * **请求由「打开哪篇文档」决定，与组件是否挂载无关**——组件渲染/卸载/重挂不发请求，
+   * 于是也不存在「切项目时用旧路径去新项目读同一篇」的窗口。
    */
   requestOpen: (projectId: string, path: string) => void;
   /**
@@ -109,11 +117,16 @@ export type DocumentSessionState = {
     request: EditorDocumentRequest,
     result: { revisionId?: string | null } | null | undefined,
   ) => void;
-  failSave: (error: unknown, status?: SaveFailureStatus) => void;
+  /**
+   * 保存失败。**按请求归属**：`request.documentRefId` 不是当前文档时什么都不做——
+   * 否则「A 的保存在飞 → 切到 B → A 失败」会把失败记到 B 头上（B 显示红色告警、
+   * 挂起态被清掉），一个纯粹的跨文档渗漏。
+   */
+  failSave: (request: EditorDocumentRequest, error: unknown, status?: SaveFailureStatus) => void;
   /** 只清当前文档，**不删 Map 里的状态**（切回来仍是同一份草稿）。 */
   close: () => void;
   getActive: () => ActiveDocument | null;
-  /** 仅测试用：清空全部会话状态。 */
+  /** 仅测试用：清空全部会话状态与飞行中的读取。 */
   resetForTests: () => void;
 };
 
@@ -149,9 +162,10 @@ export function notePathFromLocation(pathname: string): string {
   }
   const first = decoded.split("/")[0];
   if (first === "api" || first === "assets" || first === "static") return "";
-  // 旧版 `loadItemFromURL` 接受带 `.md` 的 URL（mkdocs/Zensical 集成），这里原样保留；
-  // 其余带扩展名的路径是真实资源，不是笔记。
-  if (/\.md$/i.test(decoded)) return decoded;
+  // 旧版 `loadItemFromURL`（`app.js:10748-10770`）先按**大小写不敏感**的方式判掉 `.md`，
+  // 再把扩展名统一成小写拼回来（`decodedPath + '.md'`）。因此 `/开篇.MD` 必须还原成
+  // `开篇.md`——保留原样会去找一台并不存在的 `开篇.MD`，深链接直接 404。
+  if (/\.md$/i.test(decoded)) return `${decoded.slice(0, -3)}.md`;
   if (/\.[^/]+$/.test(decoded)) return "";
   return `${decoded}.md`;
 }
@@ -191,6 +205,162 @@ export const selectActiveStatus = (state: DocumentSessionState): DocumentStatus 
   return entry ? documentStatus(entry, state.pending) : "loading";
 };
 
+/* ── 自动保存的防抖延时（旧版 /api/config） ─────────────────────────────────── */
+
+/** 默认防抖延时：旧版 `CONFIG.AUTOSAVE_DELAY`（`app.js:5`），可被 `/api/config` 覆盖。 */
+export const DEFAULT_AUTOSAVE_DELAY_MS = 1000;
+
+let autosaveDelayMs = DEFAULT_AUTOSAVE_DELAY_MS;
+
+/** 当前生效的防抖延时（毫秒）。自动保存按它排程。 */
+export function getAutosaveDelayMs(): number {
+  return autosaveDelayMs;
+}
+
+/** 仅供测试：把防抖延时恢复成默认值。 */
+export function resetAutosaveDelayForTests(): void {
+  autosaveDelayMs = DEFAULT_AUTOSAVE_DELAY_MS;
+}
+
+const api = createApiClient();
+
+function loadBackendConfig(): Promise<{ autosaveDelayMs?: unknown }> {
+  return api.json<{ autosaveDelayMs?: unknown }>("/api/config");
+}
+
+/**
+ * 从 `/api/config` 读防抖延时（旧版 `loadConfig()`，`app.js:1353-1370`：服务端已把
+ * `autosaveDelayMs` 夹到合理区间，客户端只做「有限正数」的类型校验，否则保留默认值）。
+ *
+ * **必须在启动时调一次**（`WorkspaceMain` 的挂载副作用），不能懒取：懒取会把这条请求
+ * 插进「打字」所在的录制窗口里，而旧版这一条发生在启动阶段、在窗口之外。
+ *
+ * `load` 是注入点（测试用）。配置读失败保留默认值——配置读不到不该让自动保存消失
+ * （旧版同样是失败即回落）。
+ */
+export async function hydrateAutosaveDelay(
+  load: () => Promise<{ autosaveDelayMs?: unknown }> = loadBackendConfig,
+): Promise<void> {
+  try {
+    const config = await load();
+    const value = config?.autosaveDelayMs;
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      autosaveDelayMs = value;
+    }
+  } catch {
+    // 保留默认值。
+  }
+}
+
+/* ── 正文的读取（一次性 service 调用，按文档身份发起） ──────────────────────── */
+
+export type DocumentReadResult = { content: string; revisionId?: string | null };
+
+/**
+ * 这里把同一个 service 工厂再实例化一次，而不是引 `features/workspace/hooks.ts`：
+ * 那会让 state 层依赖 features 层，也会把 react-query 拉进正文的读写路径（本模块的
+ * 结构断言正是在钉这一点）。`api-client` 无状态，多一个实例不是第二个数据源。
+ */
+const documentService = createDocumentService(createApiClient());
+
+function defaultRead(projectId: string, path: string): Promise<DocumentReadResult> {
+  return documentService.read(projectId, path);
+}
+
+let readDocument: (projectId: string, path: string) => Promise<DocumentReadResult> = defaultRead;
+
+/** 仅供测试：替换读取实现，避免单测发真实网络请求。 */
+export function setDocumentReaderForTests(
+  reader: (projectId: string, path: string) => Promise<DocumentReadResult>,
+): void {
+  readDocument = reader;
+}
+
+/** 仅供测试：恢复默认读取实现。 */
+export function resetDocumentReaderForTests(): void {
+  readDocument = defaultRead;
+}
+
+/**
+ * 同键读取去重（只在飞行期间）。
+ *
+ * 要挡的是：StrictMode 下深链接那条挂载副作用会跑两遍（两次 `requestOpen`），而旧版
+ * 一次打开只发一条 `GET /api/notes/<path>`。响应落地即从表里删除，因此后来的打开
+ * （A → B → A）仍然各发一条，与旧版一致。
+ */
+const inflightReads = new Map<string, Promise<DocumentReadResult>>();
+
+function startRead(key: string, projectId: string, path: string): void {
+  const existing = inflightReads.get(key);
+  const promise = existing ?? readDocument(projectId, path);
+  if (!existing) {
+    inflightReads.set(key, promise);
+    const settle = () => {
+      if (inflightReads.get(key) === promise) inflightReads.delete(key);
+    };
+    // 两条分支都要接：只接成功分支会让失败在控制台里变成 unhandled rejection。
+    void promise.then(settle, settle);
+  }
+  promise.then(
+    (result) => applyReadResult(key, projectId, path, result),
+    (error) => applyOpenFailure(key, projectId, path, error),
+  );
+}
+
+/** 建/填一份正文状态；已有正文时返回 null（**绝不覆盖草稿**）。 */
+function entriesWithDocument(
+  state: DocumentSessionState,
+  projectId: string,
+  path: string,
+  content: string,
+  revisionId: string | null,
+): Map<string, DocumentEntry> | null {
+  const key = documentKey(projectId, path);
+  const entry = state.entries.get(key) ?? blankEntry(projectId, path);
+  if (entry.document) return null;
+  const document = createEditorDocument({
+    documentRefId: key,
+    chapterId: path,
+    snapshot: { body: content },
+    sourceRevision: revisionId,
+  });
+  return withEntry(state.entries, key, { ...entry, document, openError: null, saveStatus: null });
+}
+
+/**
+ * 读取结果落地：**只认自己的 key**，而且**绝不改 `activeKey`**。
+ *
+ * 第二条是承重的：作者打开 A、随即切到 B，A 的响应回来时不能把当前文档拨回 A——
+ * 那样「切走」白做，B 的编辑面还会被 A 的内容顶掉。只有**主动**的 `open()`
+ * （有人显式要打开一篇文档）才切当前文档；被动的读取结果不切。
+ */
+function applyReadResult(
+  key: string,
+  projectId: string,
+  path: string,
+  result: DocumentReadResult,
+): void {
+  const state = useDocumentSessionStore.getState();
+  const entry = state.entries.get(key);
+  if (!entry || entry.document) return; // 已有正文 ⇒ 丢弃（草稿优先）
+  const entries = entriesWithDocument(state, projectId, path, result.content, result.revisionId ?? null);
+  if (entries) useDocumentSessionStore.setState({ entries });
+}
+
+/** 读取失败落地：同样不切当前文档（失败的读取不得把别处的文档变成错误态）。 */
+function applyOpenFailure(key: string, projectId: string, path: string, error: unknown): void {
+  const state = useDocumentSessionStore.getState();
+  const entry = state.entries.get(key) ?? blankEntry(projectId, path);
+  if (entry.document) return;
+  useDocumentSessionStore.setState({
+    entries: withEntry(state.entries, key, {
+      ...entry,
+      openError: error ?? new Error("打开文档失败"),
+      saveStatus: null,
+    }),
+  });
+}
+
 function activeEntry(state: DocumentSessionState): DocumentEntry | null {
   return selectActive(state);
 }
@@ -225,31 +395,33 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     if (!projectId || !path) return;
     const key = documentKey(projectId, path);
     const current = get();
-    if (current.activeKey === key && current.entries.has(key)) return; // 幂等：重复点同一篇不重建
-    const entry = current.entries.get(key) ?? blankEntry(projectId, path);
-    set({ entries: withEntry(current.entries, key, entry), activeKey: key, pending: null });
+    const entry = current.entries.get(key);
+    if (entry?.document || entry?.openError) {
+      // 已有正文（或已经试过并失败）：只切当前文档，**不重读**。这既是「切走再切回不丢稿」，
+      // 也是「同一篇文档卸载重挂不发第二次 GET」——读取不由挂载驱动，自然只发一次。
+      set({ activeKey: key, pending: current.activeKey === key ? current.pending : null });
+      return;
+    }
+    set({
+      entries: withEntry(current.entries, key, entry ?? blankEntry(projectId, path)),
+      activeKey: key,
+      pending: current.activeKey === key ? current.pending : null,
+    });
+    // 读取在此发起：它属于**这篇文档**（key），与任何组件的挂载/卸载无关。
+    startRead(key, projectId, path);
   },
 
   open: (projectId, path, content, revisionId = null) => {
     const key = documentKey(projectId, path);
     const current = get();
-    const entry = current.entries.get(key) ?? blankEntry(projectId, path);
-    if (entry.document) {
+    const entries = entriesWithDocument(current, projectId, path, content, revisionId ?? null);
+    if (!entries) {
       // 已有正文：只切当前文档，**绝不覆盖**（这条就是「保存后重取不得覆盖缓冲区」）。
-      set({
-        activeKey: key,
-        pending: current.activeKey === key ? current.pending : null,
-      });
+      set({ activeKey: key, pending: current.activeKey === key ? current.pending : null });
       return;
     }
-    const document = createEditorDocument({
-      documentRefId: key,
-      chapterId: path,
-      snapshot: { body: content },
-      sourceRevision: revisionId ?? null,
-    });
     set({
-      entries: withEntry(current.entries, key, { ...entry, document, openError: null, saveStatus: null }),
+      entries,
       activeKey: key,
       // 建立文档的那一刻不可能有保存在飞（没有正文就没法 beginSave）。
       pending: null,
@@ -314,14 +486,17 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     });
   },
 
-  failSave: (error, status = "error") => {
+  failSave: (request, error, status = "error") => {
     const current = get();
     const entry = activeEntry(current);
-    if (!entry?.document) return;
+    // 请求归属：只认「当前文档 + 同属这份 request」。别的文档的失败什么都不做——
+    // 记到当前文档头上就是那条跨文档渗漏（B 显示红色告警、挂起态被清掉），
+    // 而 B 的草稿根本没有发生任何事。
+    if (!entry?.document || request?.documentRefId !== entry.key) return;
     const document = failEditorDocumentSave(entry.document, error);
     set({
       entries: withEntry(current.entries, entry.key, { ...entry, document, saveStatus: status }),
-      pending: null,
+      pending: current.pending?.key === entry.key ? null : current.pending,
     });
   },
 
@@ -348,5 +523,11 @@ export const useDocumentSessionStore = create<DocumentSessionState>((set, get) =
     };
   },
 
-  resetForTests: () => set({ entries: new Map<string, DocumentEntry>(), activeKey: "", pending: null }),
+  resetForTests: () => {
+    // 飞行中的读取表是**模块级**的（不在 state 里），`set` 清不掉它：漏了这一行，
+    // 上一条用例留下的未落地 promise 会被下一条用例的同一篇文档复用，
+    // 于是「这次打开读了什么」变成取决于上一条用例的随机事实。
+    inflightReads.clear();
+    set({ entries: new Map<string, DocumentEntry>(), activeKey: "", pending: null });
+  },
 }));
