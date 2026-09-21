@@ -25,6 +25,14 @@ class AgentSessionRequest(AgentRequestModel):
     authorization_mode: Literal["ask", "auto", "full"] = "ask"
 
 
+class AgentSessionUpdateRequest(AgentRequestModel):
+    """Metadata only. Content and lifecycle keep their own endpoints."""
+
+    title: str | None = Field(default=None, max_length=160)
+    archived: bool | None = None
+    expected_updated_at: str | None = Field(default=None, max_length=64)
+
+
 class AgentAuthorizationRequest(AgentRequestModel):
     authorization_mode: Literal["ask", "auto", "full"]
 
@@ -34,6 +42,11 @@ class AgentMessageRequest(AgentRequestModel):
     content: str = Field(min_length=1, max_length=20_000)
     chapter_id: str | None = Field(default=None, max_length=200)
     context: dict[str, Any] = Field(default_factory=dict)
+    # The three delivered novel tasks (main plan §「三类真实任务」). It is a first-class
+    # field rather than a free-form context key because it decides what the resulting
+    # artifact may write where, and an unknown name is refused instead of quietly
+    # degrading to "just answer".
+    workflow: Literal["", "continue_chapter", "rewrite_selection", "continuity_check"] = ""
 
 
 class AgentInteractionRequest(AgentRequestModel):
@@ -48,6 +61,42 @@ class AgentInteractionRequest(AgentRequestModel):
 
 class AgentOperationReconcileRequest(AgentRequestModel):
     decision: Literal["applied", "not_applied"]
+
+
+class AgentArtifactApplyRequest(AgentRequestModel):
+    """Apply an artifact the author already reviewed.
+
+    There is deliberately no content, target or tool field here: the server reads the
+    reviewed bytes from the durable artifact and writes to the document that artifact is
+    bound to. Accepting a body would let a caller apply text nobody reviewed, and
+    accepting a target would let it land somewhere the author never looked.
+    """
+
+    artifact_version: int | None = Field(default=None, ge=1, le=1_000_000)
+    request_id: str | None = Field(default=None, max_length=160)
+    target_version: str | None = Field(default=None, max_length=128)
+
+
+class AgentArtifactReviseRequest(AgentRequestModel):
+    """Author-side revision of a staged artifact.
+
+    ``expected_artifact_version`` is required by the route, not by the model: the
+    handler has to answer ``precondition_required`` rather than a bare 422, because a
+    client that forgot the precondition is exactly the client that overwrites someone
+    else's edit.
+    """
+
+    expected_artifact_version: int | None = Field(default=None, ge=1, le=1_000_000)
+    title: str | None = Field(default=None, max_length=200)
+    content: str | None = Field(default=None, max_length=80_000)
+    kind: str | None = Field(default=None, max_length=40)
+    target_document_id: str | None = Field(default=None, max_length=128)
+    target_chapter_id: str | None = Field(default=None, max_length=128)
+    base_fingerprint: str | None = Field(default=None, max_length=128)
+    # Deliberately a plain string: the store owns the status vocabulary (it also refuses
+    # `applied`, which no PATCH may set), and a Literal here would answer this mistake
+    # with an untyped 400 instead of the documented `invalid_patch` code.
+    status: str | None = Field(default=None, max_length=24)
 
 
 class AgentShortTermMemoryRequest(AgentRequestModel):
@@ -93,7 +142,7 @@ def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     allowed = (
         "id", "project_id", "agent_id", "chapter_id", "title", "context", "authorization_mode",
-        "created_at", "updated_at"
+        "created_at", "updated_at", "archived"
     )
     return bounded_value({key: value[key] for key in allowed if key in value}, 32_000)
 
@@ -110,6 +159,45 @@ def public_turn(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     if "pending_interaction" in projected:
         projected["pending_interaction"] = public_pending(projected["pending_interaction"])
     return bounded_value(projected, 64_000)
+
+
+ARTIFACT_FIELDS = (
+    "artifact_id",
+    "project_id",
+    "session_id",
+    "turn_id",
+    "attempt_id",
+    "kind",
+    "title",
+    "artifact_version",
+    "target_document_id",
+    "target_chapter_id",
+    "base_fingerprint",
+    "content_ref",
+    "content_sha256",
+    "content_chars",
+    "source_manifest",
+    "status",
+    "incomplete",
+    "applicable",
+    "applied_operation_id",
+    "created_at",
+    "updated_at",
+)
+
+
+def public_artifact(value: Mapping[str, Any] | None, *, include_content: bool = False) -> dict[str, Any] | None:
+    """The reviewable shape of a staged artifact.
+
+    The allowlist is the boundary: a raw store row carries the model's result history
+    and hidden reasoning next to the text, and neither belongs in a payload the author
+    shares or an agent re-reads. ``content`` appears only where it was asked for.
+    """
+    if value is None:
+        return None
+    fields = ARTIFACT_FIELDS + (("content",) if include_content else ())
+    projected = {key: value[key] for key in fields if key in value}
+    return bounded_value(projected, 96_000)
 
 
 def public_event(value: Mapping[str, Any] | None) -> dict[str, Any] | None:

@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping
 
 from .story_state import StoryStateError, StoryStateStore
 from .utils import get_note_content, save_note, validate_path_security
+
+
+logger = logging.getLogger(__name__)
 
 
 class StoryDocumentError(StoryStateError):
@@ -143,9 +147,37 @@ class ChapterDocumentAdapter:
             )
         except Exception:
             if content_supplied:
-                self._restore_content(self._full_path(chapter["note_path"]), old_content)
+                self._restore_content_if_untouched(
+                    self._full_path(chapter["note_path"]),
+                    written=content,
+                    old_content=old_content,
+                )
             raise
         return self._with_content(updated)
+
+    def _restore_content_if_untouched(
+        self, full_path: Path, *, written: str | None, old_content: str | None
+    ) -> None:
+        """Roll our write back only if the file still holds exactly what we wrote.
+
+        The previous version restored `old_content` on *any* store failure. When the
+        store rejected the update because it had already accepted a concurrent
+        commit, that restore overwrote the other author's text with our stale base
+        (reproduced as audit F05, `file_after_conflict = "base"`). A rollback must
+        never be able to eat someone else's work, so if the bytes on disk are not
+        ours we leave them and report the conflict instead.
+        """
+        try:
+            current = full_path.read_text(encoding="utf-8") if full_path.exists() else None
+        except OSError:
+            logger.warning("chapter rollback skipped: could not read %s", full_path)
+            return
+        if current != written:
+            logger.warning(
+                "chapter rollback skipped: %s no longer holds the rejected write", full_path
+            )
+            return
+        self._restore_content(full_path, old_content)
 
     def _restore_content(self, full_path: Path, content: str | None) -> None:
         if content is None:

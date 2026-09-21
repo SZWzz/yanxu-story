@@ -1,0 +1,409 @@
+import { useCallback, useMemo, useState } from 'react';
+
+import { MarkdownEditor, forgetEditorState } from '../components/editor/MarkdownEditor';
+import { MarkdownPreview } from '../components/editor/MarkdownPreview';
+import { RemoteChange } from '../components/editor/RemoteChange';
+import { DocumentTree } from '../components/tree/DocumentTree';
+import { Button } from '../components/ui/Button';
+import { mediaUrl } from '../domain/preview';
+import { textStats } from '../domain/markdown';
+import { draftRecoveryDecision } from '../domain/recovery';
+import { useDocumentsStore, type DocumentDraft } from '../state/documents';
+import { recoveryStore } from '../services/recovery';
+import { newOperationId, readDocument, saveDocument } from '../services/documents';
+import { useOpenPathRequest } from './useOpenRequest';
+import { useTreeStore } from '../state/tree';
+import { useAutosave } from './useAutosave';
+import { useDraftRecovery, useRecoveryCleanup } from './useDraftRecovery';
+import { useRemoteWatch } from './useRemoteWatch';
+import { cn } from '../lib/utils';
+
+type Feedback = { tone: 'ok' | 'warn' | 'error'; text: string };
+
+/**
+ * The right-hand document workspace. It renders the *one* document state owner
+ * (`state/documents`), so collapsing or maximizing changes nothing about the
+ * draft, selection or scroll position (main plan §3.2), and the CodeMirror view
+ * is created once for the dock rather than per document.
+ *
+ * Sizing is owned by ProjectShell; this component only fills its wrapper.
+ */
+export function DocumentDock({
+  projectId,
+  autosaveDelayMs = 1_000,
+  maximized,
+  onToggleMaximize,
+  onClose,
+  treeCollapsed = false,
+}: {
+  projectId: string;
+  /** Idle time before a draft is written; `GET /api/config` → autosaveDelayMs. */
+  autosaveDelayMs?: number;
+  maximized: boolean;
+  onToggleMaximize: () => void;
+  onClose: () => void;
+  treeCollapsed?: boolean;
+}) {
+  const openDocuments = useDocumentsStore((state) => state.openDocuments);
+  const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
+  const setActive = useDocumentsStore((state) => state.setActive);
+  const updateDraft = useDocumentsStore((state) => state.updateDraft);
+  const setSelection = useDocumentsStore((state) => state.setSelection);
+  const setScrollTop = useDocumentsStore((state) => state.setScrollTop);
+  const requestClose = useDocumentsStore((state) => state.requestClose);
+  const openDocument = useDocumentsStore((state) => state.openDocument);
+  const recoverDraft = useDocumentsStore((state) => state.recoverDraft);
+  const proposeRecovery = useDocumentsStore((state) => state.proposeRecovery);
+  const recoveryPrompt = useDocumentsStore((state) => state.recoveryPrompt);
+  const markSaved = useDocumentsStore((state) => state.markSaved);
+
+  const saveState = useDocumentsStore((state) =>
+    activeDocumentId ? state.saveStates[activeDocumentId] : undefined,
+  );
+  const conflictFor = useDocumentsStore((state) => state.conflictFor);
+  const [preview, setPreview] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const active = openDocuments.find((document) => document.documentId === activeDocumentId);
+
+  useDraftRecovery(projectId, openDocuments);
+  useRecoveryCleanup();
+  const recheckRemote = useRemoteWatch({ projectId });
+  // Paused while a conflict is on screen: the author decides, not the timer.
+  useAutosave({ projectId, delayMs: autosaveDelayMs, enabled: conflictFor === null });
+
+  // Opening a document also looks for a recovery record written by this browser.
+  const openFromTree = useCallback(
+    async (entry: { documentId: string; path: string }) => {
+      const result = await readDocument(projectId, entry.documentId);
+      if (result.kind === 'ok') {
+        // The path the backend answers with wins over the one the tree row carried: a
+        // rename that landed while the tree was stale must not re-open the old name.
+        openDocument({
+          documentId: entry.documentId,
+          path: result.path,
+          content: result.content,
+          fingerprint: result.fingerprint,
+        });
+        const local = await recoveryStore.load(projectId, entry.documentId).catch(() => null);
+        const decision = draftRecoveryDecision(local, {
+          content: result.content,
+          fingerprint: result.fingerprint,
+        });
+        if (decision.kind === 'restore' && local) {
+          recoverDraft(entry.documentId, local.draft);
+        } else if (decision.kind === 'ask' && local) {
+          proposeRecovery(entry.documentId, local.draft, local.savedAt);
+        } else if (decision.kind === 'discard' && local) {
+          await recoveryStore.remove(projectId, entry.documentId).catch(() => {});
+        }
+        return;
+      }
+      // A failed read must not look like a dead click. The tree owns the only status
+      // line the author is looking at, so the reason goes there.
+      useTreeStore.setState({
+        lastError:
+          result.kind === 'unauthorized' ? '需要登录后才能打开文档' : `无法打开 ${entry.path}：${result.detail}`,
+      });
+    },
+    [projectId, openDocument, recoverDraft, proposeRecovery],
+  );
+
+  // Another panel (T18: the story face) asked to see a path it did not open itself.
+  useOpenPathRequest({
+    projectId,
+    resolve: (path) => {
+      const entry = useTreeStore.getState().findEntry(path);
+      return entry && entry.kind === 'document' && entry.documentId
+        ? { documentId: entry.documentId, path: entry.path }
+        : null;
+    },
+    onOpen: (entry) => openFromTree(entry),
+    onMissing: (path) => setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` }),
+  });
+
+  const saveNow = useCallback(async () => {
+    const draft = useDocumentsStore.getDraft(activeDocumentId ?? '');
+    if (!draft) return;
+    if (!draft.dirty) {
+      setFeedback({ tone: 'ok', text: '没有需要保存的修改' });
+      return;
+    }
+    if (draft.baseFingerprint === null) {
+      // §5.1: no version to compare against means no write, not a blind overwrite.
+      setFeedback({ tone: 'warn', text: '正在确认服务器版本，稍后再保存' });
+      return;
+    }
+    const result = await saveDocument(projectId, {
+      documentId: draft.documentId,
+      content: draft.draft,
+      expectedFingerprint: draft.baseFingerprint,
+      operationId: newOperationId(),
+    });
+    switch (result.kind) {
+      case 'ok':
+        markSaved(draft.documentId, result.fingerprint);
+        setFeedback({
+          tone: 'ok',
+          text: result.replayed ? '已保存（同一操作已记录，未重复写入）' : '已保存',
+        });
+        break;
+      case 'conflict':
+        // The server moved on. The draft stays dirty and untouched; §5.1 forbids
+        // an overwrite, and the compare/merge surface is T12's.
+        setFeedback({ tone: 'warn', text: '服务器上已有新版本，你的草稿未被覆盖' });
+        break;
+      case 'outcome-unknown':
+        setFeedback({ tone: 'warn', text: '保存结果未知：先查询该操作，不要盲目重试' });
+        break;
+      case 'unauthorized':
+        setFeedback({ tone: 'error', text: '需要登录后才能保存' });
+        break;
+      default:
+        setFeedback({ tone: 'error', text: `保存失败：${result.detail}` });
+    }
+  }, [activeDocumentId, projectId, markSaved]);
+
+  const closeDocument = (documentId: string) => {
+    const outcome = requestClose(documentId);
+    if (outcome === 'needs-confirmation') {
+      // No modal here: the caller must decide, and the draft stays put.
+      window.alert?.('该文档有未保存修改，先保存或明确放弃。');
+      return;
+    }
+    forgetEditorState(documentId);
+    void recoveryStore.remove(projectId, documentId).catch(() => {});
+  };
+
+  const stats = useMemo(() => textStats(active?.draft ?? ''), [active?.draft]);
+
+  return (
+    <section
+      id="document-panel"
+      aria-label="文稿工作区"
+      className="flex h-full min-w-0 flex-col gap-2 rounded-window bg-surface p-3 shadow-card"
+    >
+      <header className="flex items-center gap-2">
+        <h2 className="text-[14px] font-semibold">文稿</h2>
+        <span className="ml-auto flex items-center gap-1">
+          <Button
+            variant="quiet"
+            size="xs"
+            onClick={() => setPreview((value) => !value)}
+            aria-pressed={preview}
+            disabled={!active}
+          >
+            {preview ? '编辑' : '预览'}
+          </Button>
+          <Button variant="quiet" size="xs" onClick={() => void saveNow()} disabled={!active}>
+            保存
+          </Button>
+          <Button variant="quiet" size="xs" onClick={onToggleMaximize} aria-pressed={maximized}>
+            {maximized ? '返回任务' : '放大'}
+          </Button>
+          <Button variant="quiet" size="xs" onClick={onClose} aria-label="收起文稿工作区">
+            收起
+          </Button>
+        </span>
+      </header>
+
+      <DocumentTabs
+        documents={openDocuments}
+        activeDocumentId={activeDocumentId}
+        onSelect={setActive}
+        onClose={closeDocument}
+      />
+
+      <RemoteChange documentId={activeDocumentId} onRecheck={() => void recheckRemote()} />
+
+      {recoveryPrompt && (
+        <RecoveryPrompt
+          prompt={recoveryPrompt}
+          onAccept={() => useDocumentsStore.getState().acceptRecovery()}
+          onDismiss={() => {
+            const documentId = recoveryPrompt.documentId;
+            useDocumentsStore.getState().dismissRecovery();
+            void recoveryStore.remove(projectId, documentId).catch(() => {});
+          }}
+        />
+      )}
+
+      <div className="flex min-h-0 flex-1 gap-2">
+        {treeCollapsed ? null : (
+          // No `hidden md:flex` here: below 768px the tree was the only way to reach a
+          // file, and hiding it left a narrow-window author with a document workspace
+          // they could not open anything in. The header's collapse button is the
+          // affordance for making room.
+          <div className="flex min-h-0 w-[200px] shrink-0 overflow-hidden">
+            <DocumentTree projectId={projectId} onOpenDocument={openFromTree} />
+          </div>
+        )}
+        {active ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            {preview ? (
+              <MarkdownPreview
+                source={active.draft}
+                currentPath={active.path}
+                projectId={projectId}
+                onOpenDocument={(path) => {
+                  // Following a link out of a preview means "open that document", so the
+                  // author lands back on the editing surface, not on another preview.
+                  setPreview(false);
+                  void openByPath(path);
+                }}
+                onOpenAttachment={(path) => {
+                  window.open(mediaUrl(projectId, path), '_blank', 'noopener');
+                }}
+                onBlocked={(reason) => setFeedback({ tone: 'warn', text: `该链接已被拦截：${reason}` })}
+              />
+            ) : (
+              <MarkdownEditor
+                documentId={active.documentId}
+                value={active.draft}
+                scrollTop={active.scrollTop}
+                onChange={(value) => updateDraft(active.documentId, value)}
+                onSelect={(selection) => setSelection(active.documentId, selection)}
+                onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
+                onSave={() => void saveNow()}
+              />
+            )}
+            <p className="flex items-center gap-2 text-[11px] text-ink-3" role="status">
+              <span>{savePhaseText(active.dirty, saveState)}</span>
+              <span>·</span>
+              <span>{stats.words} 词 / {stats.characters} 字</span>
+              <span>·</span>
+              <span>
+                {active.selection && active.selection.end > active.selection.start
+                  ? `选中 ${active.selection.end - active.selection.start} 字`
+                  : '未选中'}
+              </span>
+              {feedback && (
+                <span
+                  className={cn(
+                    'ml-auto',
+                    feedback.tone === 'ok' && 'text-green',
+                    feedback.tone === 'warn' && 'text-orange',
+                    feedback.tone === 'error' && 'text-red',
+                  )}
+                >
+                  {feedback.text}
+                </span>
+              )}
+            </p>
+          </div>
+        ) : (
+          <p role="status" className="grid flex-1 place-content-center text-[13px] text-ink-3">
+            没有打开的文档。
+          </p>
+        )}
+      </div>
+    </section>
+  );
+
+  /** A preview link names a path; the tree row for it carries the document id. */
+  function openByPath(path: string) {
+    const entry = useTreeStore.getState().findEntry(path);
+    if (!entry || entry.kind !== 'document' || !entry.documentId) {
+      setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` });
+      return;
+    }
+    return openFromTree({ documentId: entry.documentId, path });
+  }
+}
+
+/** The save machine's phase, in the author's words rather than a spinner colour. */
+export function savePhaseText(
+  dirty: boolean,
+  state: { phase: string; attempt: number; savedAt: string | null } | undefined,
+): string {
+  if (state?.phase === 'saving') return '保存中';
+  if (state?.phase === 'retrying') return `断线重试中（第 ${state.attempt} 次）`;
+  if (state?.phase === 'unknown') return '上次保存结果未知';
+  if (state?.phase === 'blocked') return '暂不可写';
+  if (dirty) return '未保存';
+  if (state?.phase === 'idle' && state.savedAt) {
+    const at = new Date(state.savedAt);
+    if (!Number.isNaN(at.getTime())) return `已保存 ${at.toLocaleTimeString('zh-CN', { hour12: false })}`;
+  }
+  return '已同步';
+}
+
+function RecoveryPrompt({
+  prompt,
+  onAccept,
+  onDismiss,
+}: {
+  prompt: { documentId: string; draft: string; savedAt: string };
+  onAccept: () => void;
+  onDismiss: () => void;
+}) {
+  const when = new Date(prompt.savedAt);
+  return (
+    <div
+      role="alertdialog"
+      aria-label="本机草稿恢复"
+      className="flex flex-wrap items-center gap-2 rounded-control bg-inset px-3 py-2 text-[12px]"
+    >
+      <span>
+        本机还有一份 {Number.isFinite(when.getTime()) ? when.toLocaleString('zh-CN') : '更早'} 保存的未提交草稿，
+        而服务器版本已经变化。要先看本机版本吗？
+      </span>
+      <span className="ml-auto flex items-center gap-1">
+        <Button variant="quiet" size="xs" onClick={onAccept}>
+          用本机草稿
+        </Button>
+        <Button variant="quiet" size="xs" onClick={onDismiss}>
+          保留服务器版本
+        </Button>
+      </span>
+    </div>
+  );
+}
+
+function DocumentTabs({
+  documents,
+  activeDocumentId,
+  onSelect,
+  onClose,
+}: {
+  documents: DocumentDraft[];
+  activeDocumentId: string | null;
+  onSelect: (documentId: string) => void;
+  onClose: (documentId: string) => void;
+}) {
+  if (documents.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-1" aria-label="已打开文档">
+      {documents.map((document) => {
+        const selected = document.documentId === activeDocumentId;
+        return (
+          <li key={document.documentId} className="min-w-0">
+            <span
+              className={cn(
+                'inline-flex max-w-full items-center gap-1 rounded-control py-1 pr-1 pl-2 text-[12px]',
+                selected ? 'bg-inset text-ink' : 'text-ink-2 hover:bg-hover',
+              )}
+            >
+              <button type="button" onClick={() => onSelect(document.documentId)} className="truncate">
+                {document.path}
+              </button>
+              {document.dirty && (
+                // Dirty reads as text too, not only as a dot or colour.
+                <span aria-label="有未保存修改" className="shrink-0 text-orange">
+                  ●
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => onClose(document.documentId)}
+                aria-label={`关闭 ${document.path}`}
+                className="size-4 shrink-0 rounded-full hover:bg-hover-2"
+              >
+                ×
+              </button>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

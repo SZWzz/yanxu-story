@@ -1,0 +1,202 @@
+import { describe, expect, it } from 'vitest';
+
+import { mediaUrl, renderPreview, resolveProjectPath } from './preview';
+
+describe('resolveProjectPath', () => {
+  it('resolves a sibling document against the current folder', () => {
+    expect(resolveProjectPath('章节/第一章.md', '第二章.md')).toEqual({
+      ok: true,
+      path: '章节/第二章.md',
+    });
+  });
+
+  it('resolves a parent-relative document', () => {
+    expect(resolveProjectPath('章节/子目录/第三节.md', '../第一章.md')).toEqual({
+      ok: true,
+      path: '章节/第一章.md',
+    });
+  });
+
+  it('refuses a root-absolute target because it could address another project', () => {
+    expect(resolveProjectPath('章节/第一章.md', '/资料/年表.md')).toEqual({
+      ok: false,
+      reason: 'absolute',
+    });
+  });
+
+  it('refuses a path that leaves the project', () => {
+    expect(resolveProjectPath('章节/第一章.md', '../../etc/passwd')).toEqual({
+      ok: false,
+      reason: 'outside-project',
+    });
+    expect(resolveProjectPath('根.md', '../秘密.md')).toEqual({ ok: false, reason: 'outside-project' });
+  });
+
+  it('refuses a Windows drive path', () => {
+    expect(resolveProjectPath('根.md', 'C:/Windows/system32')).toEqual({
+      ok: false,
+      reason: 'absolute',
+    });
+  });
+});
+
+describe('mediaUrl', () => {
+  it('points at the project-scoped media route and encodes each segment', () => {
+    expect(mediaUrl('p1', 'assets/角色 卡.png')).toBe(
+      '/api/media/assets/%E8%A7%92%E8%89%B2%20%E5%8D%A1.png?project_id=p1',
+    );
+  });
+
+  it('keeps the project id out of the encoded path', () => {
+    expect(mediaUrl('p2', 'a/b/c.jpg')).toBe('/api/media/a/b/c.jpg?project_id=p2');
+  });
+});
+
+function hrefsOf(html: string) {
+  // Attribute names are matched at a boundary so data-preview-* cannot count as one.
+  return [...html.matchAll(/(?:^|\s)href="([^"]*)"/g)].map((match) => match[1]);
+}
+function srcsOf(html: string) {
+  return [...html.matchAll(/(?:^|\s)src="([^"]*)"/g)].map((match) => match[1]);
+}
+
+describe('renderPreview', () => {
+  it('renders prose, headings and lists as markup', () => {
+    const html = renderPreview('# 第一章\n\n正文。\n\n- 甲\n- 乙\n', {
+      currentPath: '章节/第一章.md',
+      projectId: 'p1',
+    });
+    expect(html).toContain('<h1');
+    expect(html).toContain('第一章');
+    expect(html).toContain('<li>甲</li>');
+  });
+
+  it('drops script elements and event handler attributes', () => {
+    const html = renderPreview(
+      '<script>alert(1)</script>\n\n<img src=x onerror=alert(2)>\n\n<div onclick="alert(3)">文字</div>\n',
+      { currentPath: 'x.md', projectId: 'p1' },
+    );
+    expect(html).not.toContain('<script');
+    expect(html.toLowerCase()).not.toContain('onerror');
+    expect(html.toLowerCase()).not.toContain('onclick');
+    expect(html).toContain('文字');
+  });
+
+  it('neutralises the dangerous URL schemes instead of shipping them to the DOM', () => {
+    for (const url of [
+      'javascript:alert(1)',
+      'data:text/html,<script>alert(1)</script>',
+      'file:///etc/passwd',
+      'vbscript:msgbox(1)',
+      'mailto:someone@example.com',
+    ]) {
+      const html = renderPreview(`[点我](${url})`, { currentPath: 'x.md', projectId: 'p1' });
+      expect(htmls(html)).not.toMatch(/(javascript|data|file|vbscript|mailto):/i);
+      expect(html).toContain('data-preview-link="blocked"');
+    }
+  });
+
+  it('does not load a remote image', () => {
+    const html = renderPreview('![封面](https://evil.example/a.png)', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(srcsOf(html)).toHaveLength(0);
+    expect(html).not.toContain('evil.example');
+    expect(html).toContain('data-preview-link="blocked"');
+  });
+
+  it('loads a project image through the authenticated media route', () => {
+    const html = renderPreview('![封面](assets/图.png)', {
+      currentPath: '章节/第一章.md',
+      projectId: 'p1',
+    });
+    expect(srcsOf(html)).toEqual([
+      '/api/media/%E7%AB%A0%E8%8A%82/assets/%E5%9B%BE.png?project_id=p1',
+    ]);
+    expect(html).toContain('data-preview-src="章节/assets/图.png"');
+  });
+
+  it('refuses an image that escapes the project', () => {
+    const html = renderPreview('![越界](../../../etc/passwd.png)', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(srcsOf(html)).toHaveLength(0);
+    expect(html).toContain('data-preview-link="blocked"');
+  });
+
+  it('keeps a document link inside the app and resolves it against the project', () => {
+    const html = renderPreview('[第二章](第二章.md)', {
+      currentPath: '章节/第一章.md',
+      projectId: 'p1',
+    });
+    expect(hrefsOf(html)).toEqual(['#doc']);
+    expect(html).toContain('data-preview-target="章节/第二章.md"');
+    expect(html).toContain('data-preview-link="internal"');
+  });
+
+  it('renders a wikilink as a project document link', () => {
+    const html = renderPreview('见 [[角色/张三]] 和 [[角色/李四|小李]]。', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(html).toContain('data-preview-target="角色/张三.md"');
+    expect(html).toContain('data-preview-target="角色/李四.md"');
+    expect(html).toContain('小李');
+  });
+
+  it('marks a same-document anchor so the preview can scroll to it', () => {
+    const html = renderPreview('[小节](#三、伏笔)', { currentPath: 'x.md', projectId: 'p1' });
+    expect(html).toContain('data-preview-link="anchor"');
+    expect(html).toContain('data-preview-target="三、伏笔"');
+  });
+
+  it('keeps a real http link clickable but never as a same-origin navigation', () => {
+    const html = renderPreview('[资料](https://example.com/a)', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(hrefsOf(html)).toEqual(['https://example.com/a']);
+    expect(html).toContain('data-preview-link="external"');
+    expect(html).toContain('rel="noopener noreferrer nofollow"');
+    expect(html).toContain('target="_blank"');
+  });
+
+  it('treats a non-markdown project file as an attachment', () => {
+    const html = renderPreview('[录音](media/第1章.mp3)', {
+      currentPath: '章节/第一章.md',
+      projectId: 'p1',
+    });
+    expect(html).toContain('data-preview-link="attachment"');
+    expect(html).toContain('data-preview-target="章节/media/第1章.mp3"');
+  });
+
+  it('escapes text that only looks like markup', () => {
+    const html = renderPreview('a < b 以及 10 > 2', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(html).toContain('a &lt; b');
+    expect(html).toContain('10 &gt; 2');
+  });
+
+  it('drops an unknown element and keeps its visible text', () => {
+    const html = renderPreview('<notatag>文字</notatag>', {
+      currentPath: 'x.md',
+      projectId: 'p1',
+    });
+    expect(html).not.toContain('<notatag');
+    expect(html).toContain('文字');
+  });
+
+  it('renders an empty document as empty output', () => {
+    expect(renderPreview('', { currentPath: 'x.md', projectId: 'p1' })).toBe('');
+  });
+});
+
+function htmls(html: string) {
+  // Guard against a test that silently asserts on an empty string.
+  expect(html.length).toBeGreaterThan(0);
+  return html;
+}

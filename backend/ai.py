@@ -1535,6 +1535,17 @@ def update_model_settings(
         next_timeout = float(timeout_seconds if timeout_seconds is not None else values.get("timeout_seconds", 30))
         if not 1 <= next_timeout <= 120:
             raise ValueError("timeout_seconds must be between 1 and 120")
+        if api_key is not None and not clear_api_key:
+            # A key travels in an HTTP header, and headers are latin-1. A key that cannot
+            # be encoded must be refused at this boundary: storing it produced a 200 plus
+            # "已配置", and the failure only surfaced later as a Python codec error inside
+            # the connection test.
+            try:
+                str(api_key).strip().encode("latin-1")
+            except UnicodeEncodeError as exc:
+                raise ValueError(
+                    "api_key must only contain characters that can be sent in an HTTP header"
+                ) from exc
         key = _settings_key(store)
         same_model = (
             next_provider == normalize_provider_name(values.get("provider") or "offline")
@@ -1711,17 +1722,25 @@ def provider_for(
 
 
 def test_provider(store: Any, request: ModelRequest, *, fake_response: str | None = None) -> dict[str, Any]:
-    """Run a provider connection/contract check with a redacted response."""
+    """Run a provider connection/contract check with a redacted response.
+
+    ``simulated`` is part of the contract, not decoration: a caller that supplied its own
+    ``fake_response`` proved only that the plumbing runs. Without it the settings surface
+    could show "connected" for a reply that never left the machine.
+    """
+
+    simulated = fake_response is not None
     try:
         result = provider_for(store, fake_response=fake_response).generate(request)
     except ProviderError as exc:
-        return {"status": "failed", "code": exc.code, "message": str(exc)}
+        return {"status": "failed", "code": exc.code, "message": str(exc), "simulated": simulated}
     return {
         "status": "succeeded",
         "provider": result.provider,
         "model": result.model,
         "output_mode": request.output_mode,
         "input_fingerprint": request.input_fingerprint,
+        "simulated": simulated,
     }
 
 

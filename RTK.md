@@ -6,7 +6,7 @@
 
 - 后端只有一个应用入口：`backend.main:app`。
 - 当前后端实现位于 `backend/`；不要恢复 `storyos/`、`storyos_legacy/` 或其他历史目录作为并行运行时。
-- 当前浏览器工作区只有 `frontend/` 下的 `/` 页面；不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
+- 目标浏览器工作区是 `frontend/` 下的唯一 `/` 页面；2026-09-20 旧前端已移除，新前端按 [0.4.0 Agent 工作区计划](docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md) 重建。不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
 - StoryIDE 是 local-first 产品。Markdown 是作者可读来源，结构化故事状态位于当前 vault 的 `.storyide/story.sqlite3`。
 - 所有项目数据、Agent 会话、任务、事件、工具和文件访问必须以服务端解析的 `project_id` 为边界。
 
@@ -26,7 +26,7 @@ python -m venv .venv
 .venv/bin/python -m pip install -e '.[dev]'
 ```
 
-前端使用 `frontend/package-lock.json` 锁定的 Node 依赖：
+前端使用 `frontend/package-lock.json` 锁定的 Node 依赖（2026-09-20 T03 起该目录已重建，以下五项都是可用门禁，结论仍以当次实测为准）：
 
 ```bash
 npm --prefix frontend ci
@@ -62,6 +62,8 @@ npm --prefix frontend run test:browser
 
 ## 5. Agent 不变量
 
+规划说明（2026-09-21）：[0.6.0 Python pi-agent-core 重写计划](docs/superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) 已取代旧分层/Node sidecar 排期。下列 PydanticAI 条目描述切换前的现行运行时；按新计划实施时，允许受控迁移至 Python core，仍须每会话只有一个权威模型循环。尚未实现的计划不算引擎已经替换。
+
 - PydanticAI harness 是唯一模型循环；HTTP、浏览器和关键词路由不能直接选择或执行模型工具。
 - Provider、base URL、model、timeout 和密钥必须来自同一份服务端配置快照。浏览器不能提交 provider 权威字段。
 - `fake`/`test` 模型只能通过测试依赖注入启用，不能由生产 HTTP 请求选择，也不能显示为真实 provider 成功。
@@ -83,7 +85,7 @@ npm --prefix frontend run test:browser
 
 ## 7. 前端约束
 
-- 编辑器保持主工作区；Agent 只能作为可折叠辅助面板。
+- Agent 任务对话为默认主工作区；编辑器位于按需展开的右侧文稿区，内部提供完整 Markdown 文件树管理，支持调整宽度和最大化。收起不得丢失草稿，人工编辑不依赖模型可用性。
 - 浏览器只发送自然语言、稳定 `request_id` 和有界上下文；不发送工具名、函数参数、provider 权威字段或确认之外的权限字段。
 - 每个打开的 Agent session 只维护一个 session-scoped stream，并用 `project/session/generation` 阻止迟到事件污染当前页面。
 - SSE 使用持久 sequence 去重；heartbeat 不写入产品事件表。前端和后端都必须对 timeline/event 数量设硬上限并支持分页或 cursor。

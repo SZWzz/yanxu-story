@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from pathlib import Path, PurePosixPath
 import shutil
 import tempfile
@@ -11,11 +12,63 @@ import zipfile
 from typing import Any
 
 from .agent_memory import AgentMemoryStore
+from .document_store import DocumentStore
+from .provider_credentials import secret_file_paths
 from .story_state import SCHEMA_NAME, SCHEMA_VERSION, StoryStateError, StoryStateStore
 
 
 class BackupError(ValueError):
     pass
+
+
+# Installation-wide rows are stored under this scope id instead of a project id by
+# ``ai._GLOBAL_SCOPE_ID`` (model settings) and ``story_rag.RAG_GLOBAL_SCOPE_ID``. They
+# carry provider names and retrieval tuning, never a key or manuscript text, and a
+# restored project that forgot them comes back configured differently than it was.
+_GLOBAL_SCOPE_ID = "__global__"
+
+
+def _scoped_query(table: str, column: str = "project_id") -> tuple[str, str]:
+    quoted = '"' + table.replace('"', '""') + '"'
+    return quoted, f"DELETE FROM {quoted} WHERE {column} IS NOT NULL AND {column} NOT IN (?, ?)"
+
+
+def _scope_snapshot(database: Path, project_id: str) -> None:
+    """Cut every other project out of the SQLite snapshot.
+
+    One vault directory holds one database shared by all of its projects, so a byte
+    copy of it is a copy of every manuscript in the installation. A project backup is
+    handed around as *that project's* data, so anything else it carries is a leak, and
+    restoring it into a new directory would republish those rows.
+
+    Measured here and deliberately not claimed: deleting rows leaves the file size and
+    the freed pages unchanged at this scale, so no assertion in this repo proves that
+    other projects' bytes are gone. What is proven is that no other project's *rows*
+    survive (``tests/test_backup_restore_gates.py``).
+    """
+
+    connection = sqlite3.connect(database)
+    try:
+        connection.execute("PRAGMA foreign_keys = OFF")
+        connection.execute("BEGIN IMMEDIATE")
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        ]
+        for table in tables:
+            if table.startswith("sqlite_"):
+                continue
+            columns = {str(row[1]) for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()}
+            if "project_id" in columns:
+                quoted, statement = _scoped_query(table)
+                connection.execute(statement, (project_id, _GLOBAL_SCOPE_ID))
+            elif table == "projects":
+                connection.execute("DELETE FROM \"projects\" WHERE id NOT IN (?, ?)", (project_id, _GLOBAL_SCOPE_ID))
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def _digest(path: Path) -> str:
@@ -60,6 +113,13 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
         "agent_memory_items",
         "agent_memory_chunks",
         "agent_memory_events",
+        "agent_v2_artifacts",
+        "story_model_settings",
+        # Document identity and its operation journal: without these two a restore
+        # would verify every table except the ones that decide which file is which
+        # document, so a lost identity row would pass as a healthy backup.
+        "documents",
+        "document_operations",
     )
     with store._connect() as connection:
         def count_project_rows(table: str) -> int:
@@ -71,8 +131,10 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
                 ).fetchall()
             }
             if "project_id" in columns:
-                query = f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id = ?"
-                return int(connection.execute(query, (store.project_id,)).fetchone()[0])
+                # The same predicate ``_scope_snapshot`` cuts with, so the numbers in
+                # the manifest describe the archive rather than the live vault.
+                query = f"SELECT COUNT(*) FROM {quoted_table} WHERE project_id IN (?, ?)"
+                return int(connection.execute(query, (store.project_id, _GLOBAL_SCOPE_ID)).fetchone()[0])
             return 0
 
         counts = {
@@ -92,6 +154,17 @@ def create_story_backup(
 ) -> Path:
     destination = Path(destination).expanduser().resolve()
     notes_root = Path(notes_root).expanduser().resolve()
+    # Everything the notes tree holds is archived as writing, which is the right guess
+    # for a chapter and the wrong one for a key file. Refusing is the only answer that
+    # cannot quietly lose author data.
+    leaked = [path for path in secret_file_paths() if path.is_file() and notes_root in path.resolve().parents]
+    if leaked:
+        raise BackupError(
+            "provider credentials must live outside the vault: "
+            + ", ".join(str(path) for path in leaked)
+            + " would be archived as writing; move it out or point"
+            " STORYIDE_PROVIDER_CONFIG_FILE / OPENCODE_AUTH_FILE outside it"
+        )
     destination.parent.mkdir(parents=True, exist_ok=True)
     if destination == store.db_path.resolve():
         raise BackupError("backup destination must differ from the source database")
@@ -103,7 +176,11 @@ def create_story_backup(
             # SQLite snapshot so counts, rows, and the working Markdown file
             # describe the same point in time.
             memory = AgentMemoryStore(store)
+            # Same for document identity: a backup should always say how many
+            # documents it covers, including when that answer is zero.
+            DocumentStore(store)
             store.backup_to(database)
+            _scope_snapshot(database, store.project_id)
         except StoryStateError as exc:
             raise BackupError(str(exc)) from exc
         files: dict[str, dict[str, Any]] = {
@@ -127,13 +204,19 @@ def create_story_backup(
                 "sha256": _digest(memory_path),
                 "size": memory_path.stat().st_size,
             }
+        counts = _counts(store)
         manifest = {
             "format": "storyide-backup",
             "schema_name": SCHEMA_NAME,
             "schema_version": SCHEMA_VERSION,
             "project_id": store.project_id,
             "files": files,
-            "counts": _counts(store),
+            "counts": counts,
+            # Which tables this backup claims to have counted. Without it, "the manifest
+            # says nothing about that table" means either "an older program could not
+            # have known it" or "someone deleted the line", and the restore gate has to
+            # refuse both to be safe — which refuses every good T15-era backup too.
+            "counted_tables": sorted(counts),
         }
         temporary_zip = temporary_path / "backup.zip"
         with zipfile.ZipFile(temporary_zip, "w", compression=zipfile.ZIP_DEFLATED) as archive:
@@ -145,6 +228,27 @@ def create_story_backup(
                 archive.write(memory_path, memory_member)
         shutil.copyfile(temporary_zip, destination)
     return destination
+
+
+def _counts_match(expected: Any, actual: dict[str, int], counted: Any = None) -> bool:
+    """Compare a restore against the manifest it came from.
+
+    Every table the manifest reports has to match exactly; that is the loss check.
+    A table it does not report was filled in by newer code than the backup ran, and a
+    manifest cannot be blamed for not knowing about it — refusing instead would make
+    every backup taken between two schema additions unrestorable, which is worse than
+    the blind spot. What the blind spot is *not* allowed to become is a torn manifest:
+    ``counted_tables`` records which tables a backup claims to have counted, so deleting
+    a line out of ``counts`` without also deleting the claim is refused. That claim is
+    absent from pre-T19 manifests, which is exactly what identifies them as older.
+    """
+    if not isinstance(expected, dict):
+        return False
+    if isinstance(counted, list) and (set(counted) != set(expected) or any(name not in actual for name in counted)):
+        return False
+    return all(actual.get(name) == value for name, value in expected.items())
+
+
 
 
 def restore_story_backup(
@@ -206,6 +310,11 @@ def restore_story_backup(
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(document, output)
         restored_store = StoryStateStore(restored_root, project_id=project_id)
+        # The restored project is opened by the current code, which owns the
+        # document tables; creating them here is what makes an older backup (whose
+        # manifest predates them) restore into a usable project instead of a
+        # half-migrated one.
+        DocumentStore(restored_store)
         if restored_store.get_project()["id"] != project_id:
             raise BackupError("restored project identity mismatch")
         if (staging / "agent-memory" / "working.md").exists():
@@ -213,7 +322,7 @@ def restore_story_backup(
             restored_memory.working_path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(staging / "agent-memory" / "working.md", restored_memory.working_path)
         actual_counts = _counts(restored_store)
-        if actual_counts != manifest.get("counts"):
+        if not _counts_match(manifest.get("counts"), actual_counts, manifest.get("counted_tables")):
             raise BackupError("restored state counts do not match manifest")
         # A copied worker lease cannot be trusted after restore. Keep the job
         # record but require explicit recovery rather than resending a model
@@ -230,6 +339,53 @@ def restore_story_backup(
                     WHERE status IN ('queued', 'running') AND project_id = ?
                     """,
                     (json.dumps({"code": "recovery_required"}, ensure_ascii=False), project_id),
+                )
+            # Same reasoning for an Agent run, and the same hole if it is skipped:
+            # ``recover_incomplete_turns`` only converges runs whose lease already
+            # expired, so a backup taken mid-run would restore as a turn that reads as
+            # live forever, and a session with a live turn cannot be archived.
+            if connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_v2_attempts'"
+            ).fetchone():
+                running = [
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT id FROM agent_v2_attempts WHERE project_id = ? AND status = 'running'",
+                        (project_id,),
+                    ).fetchall()
+                ]
+                for attempt_id in running:
+                    connection.execute(
+                        """
+                        UPDATE agent_v2_operations SET status = 'outcome_unknown', error_json = ?, updated_at = datetime('now')
+                        WHERE attempt_id = ? AND status IN ('planned', 'running')
+                        """,
+                        (
+                            json.dumps(
+                                {"code": "recovery_required", "message": "副作用结果未知，请先核对工作区。"},
+                                ensure_ascii=False,
+                            ),
+                            attempt_id,
+                        ),
+                    )
+                    connection.execute(
+                        """
+                        UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'recovery_required',
+                            error_message = ?, completed_at = datetime('now'), lease_token = NULL,
+                            lease_expires_at = NULL, version = version + 1
+                        WHERE id = ? AND status = 'running'
+                        """,
+                        ("备份恢复不信任复制来的运行租约，请重新发起。", attempt_id),
+                    )
+                # Every attempt that looked live is now ``outcome_unknown``, so a turn
+                # still reading ``running`` has no owner left by definition.
+                connection.execute(
+                    """
+                    UPDATE agent_v2_turns SET status = 'outcome_unknown', error_code = 'recovery_required',
+                        error_message = ?, pending_json = '', version = version + 1, updated_at = datetime('now')
+                    WHERE project_id = ? AND status = 'running'
+                    """,
+                    ("备份恢复不信任复制来的运行租约，请重新发起。", project_id),
                 )
         if target.exists():
             target.rmdir()

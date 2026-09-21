@@ -23,7 +23,7 @@ import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DEST = REPO_ROOT / "frontend" / "vendor"
+DEFAULT_DEST = REPO_ROOT / "frontend" / "public" / "vendor"
 LOCK_PATH = Path(__file__).resolve().parent / "vendor_lock.json"
 MANIFEST_NAME = "MANIFEST.json"
 NOTICES_NAME = "THIRD_PARTY_NOTICES.md"
@@ -37,27 +37,13 @@ HLJS_LANGUAGES = [
     "csharp", "python", "bash", "shell", "powershell", "javascript",
     "typescript", "json", "sql", "yaml", "css", "http",
 ]
-# Light and dark themes swapped at runtime by app.js.
+# Light and dark themes are both taken along; the export page picks one.
 HLJS_STYLES = ["github.min.css", "github-dark.min.css"]
 
 # Each package is either `files` (direct downloads) or `npm` (a registry tarball
 # we extract members from). `license_url` is pinned to the matching tag so the
 # notice can't drift from the code; npm packages take theirs from the tarball.
 PACKAGES = [
-    {
-        "name": "tailwindcss",
-        "version": "3.4.17",
-        "license": "MIT",
-        "license_url": "https://raw.githubusercontent.com/tailwindlabs/tailwindcss/v3.4.17/LICENSE",
-        "files": {"tailwind.min.js": "https://cdn.tailwindcss.com/3.4.17"},
-    },
-    {
-        "name": "alpinejs",
-        "version": "3.14.1",
-        "license": "MIT",
-        "license_url": "https://raw.githubusercontent.com/alpinejs/alpine/v3.14.1/LICENSE.md",
-        "files": {"cdn.min.js": "https://cdn.jsdelivr.net/npm/alpinejs@3.14.1/dist/cdn.min.js"},
-    },
     {
         "name": "marked",
         "version": "12.0.2",
@@ -72,23 +58,6 @@ PACKAGES = [
         "license": "Apache-2.0",
         "license_url": "https://raw.githubusercontent.com/cure53/DOMPurify/3.0.8/LICENSE",
         "files": {"purify.min.js": "https://cdn.jsdelivr.net/npm/dompurify@3.0.8/dist/purify.min.js"},
-    },
-    {
-        "name": "vis-network",
-        "version": "9.1.9",
-        # Dual Apache-2.0 OR MIT
-        "license": "Apache-2.0",
-        "license_url": "https://raw.githubusercontent.com/visjs/vis-network/v9.1.9/LICENSE-APACHE-2.0",
-        "files": {
-            "vis-network.min.js": "https://unpkg.com/vis-network@9.1.9/standalone/umd/vis-network.min.js"
-        },
-    },
-    {
-        "name": "qrcode-generator",
-        "version": "1.4.4",
-        "license": "MIT",
-        "license_url": "https://raw.githubusercontent.com/kazuhikoarase/qrcode-generator/master/LICENSE",
-        "files": {"qrcode.min.js": "https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"},
     },
     {
         "name": "highlight.js",

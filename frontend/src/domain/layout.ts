@@ -1,0 +1,67 @@
+/**
+ * Workspace layout numbers and pure sizing math.
+ * Every constant traces to main plan §3.2; the shell reads no other source for
+ * these, so a change to the spec shows up as one failing test here.
+ */
+export const LAYOUT = {
+  sidebarExpandedPx: 240,
+  sidebarCollapsedPx: 36,
+  conversationMinPx: 360,
+  dockMinPx: 520,
+  dockTreeMinPx: 180,
+  dockTreeMaxPx: 220,
+  /** Expanded dock defaults to ~55-60% of the main content remainder. */
+  dockDefaultRatio: 0.575,
+  narrowBreakpointPx: 1280,
+  resizeStepPx: 40,
+  /** The shell's `gap-2`: one between the rail and the panes, one around the separator. */
+  gutterPx: 8,
+} as const;
+
+/** A split needs room for both panes at their own minimums. */
+export function canSplit(availablePx: number): boolean {
+  return availablePx >= LAYOUT.conversationMinPx + LAYOUT.dockMinPx;
+}
+
+/**
+ * What the conversation and the dock actually have: the shell minus the task rail and
+ * the two gutters plus separator that sit between the panes. Measuring the split
+ * against the whole window let a 1280 window open a 736px dock beside a 240px rail,
+ * and the two overlapped.
+ */
+export function mainWidth(availablePx: number, sidebarCollapsed: boolean): number {
+  if (availablePx <= 0) return 0;
+  const rail = sidebarCollapsed ? LAYOUT.sidebarCollapsedPx : LAYOUT.sidebarExpandedPx;
+  return Math.max(0, availablePx - rail - LAYOUT.gutterPx * 3);
+}
+
+/**
+ * Clamp a requested dock width.
+ * When a split is impossible the dock takes everything (single-pane), rather
+ * than letting the conversation shrink under its minimum.
+ */
+export function clampDockWidth(availablePx: number, requestedPx: number): number {
+  if (!canSplit(availablePx)) return Math.max(0, availablePx);
+  const max = availablePx - LAYOUT.conversationMinPx;
+  const min = LAYOUT.dockMinPx;
+  return Math.round(Math.min(Math.max(requestedPx, min), max));
+}
+
+export function defaultDockWidth(availablePx: number): number {
+  return clampDockWidth(availablePx, Math.round(availablePx * LAYOUT.dockDefaultRatio));
+}
+
+export function conversationWidth(availablePx: number, dockWidthPx: number): number {
+  return Math.max(0, availablePx - dockWidthPx);
+}
+
+/** Below the breakpoint the global rail folds instead of squeezing four columns. */
+export function shouldAutoCollapseSidebar(availablePx: number): boolean {
+  return availablePx > 0 && availablePx < LAYOUT.narrowBreakpointPx;
+}
+
+/** The tree lives inside the dock and must never exceed the dock itself. */
+export function dockTreeWidth(dockWidthPx: number): number {
+  const band = Math.min(LAYOUT.dockTreeMaxPx, Math.max(LAYOUT.dockTreeMinPx, 0));
+  return Math.min(band, dockWidthPx);
+}

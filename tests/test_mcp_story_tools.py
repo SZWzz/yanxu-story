@@ -54,3 +54,18 @@ def test_mcp_server_keeps_project_context_on_document_and_story_tools():
     )
     assert denied["isError"] is True
     assert "confirm" in denied["content"][0]["text"]
+
+
+def test_delete_note_tool_describes_the_trash_rather_than_a_permanent_delete():
+    """The endpoint moves a document to the project trash, so the tool may not say otherwise.
+
+    An Agent decides how careful to be from this text. Telling it the write is
+    irreversible is both false and, worse, a reason to be *less* careful.
+    """
+    description = get_tool_by_name("delete_note")["description"].lower()
+    confirm = get_tool_by_name("delete_note")["inputSchema"]["properties"]["confirm"]["description"].lower()
+
+    assert "permanent" not in description
+    assert "cannot be undone" not in description
+    assert "permanent" not in confirm
+    assert "trash" in description

@@ -1,0 +1,446 @@
+import { create } from 'zustand';
+
+import {
+  applyEvent,
+  emptyProjection,
+  noteAcceptedTurn,
+  reduceTimeline,
+  type AgentEventPayload,
+  type StreamProjection,
+} from '../domain/agentStream';
+import {
+  cancelTurn,
+  createSession,
+  resolveInteraction,
+  fetchSessionPage,
+  fetchTimeline,
+  patchSession,
+  retryTurn,
+  sendMessage,
+  setAuthorizationMode,
+  type AgentSessionRow,
+  type AgentWorkflow,
+  type ArchiveFilter,
+  type AuthorizationMode,
+} from '../services/agent';
+import type { SelectionContext } from './documents';
+
+/**
+ * The Agent workspace's own state owner (T14, main plan §8).
+ *
+ * It holds projections and page cursors, never transport: `streamAgentEvents` and
+ * its reconnect timer live in `features/agent/useAgentStream.ts`. Two properties
+ * the plan asks for are enforced here — a result from a project the author left is
+ * dropped, and only one session's stream is open at a time.
+ */
+
+export interface StreamState {
+  projection: StreamProjection;
+  status: 'connecting' | 'live' | 'retry' | 'closed' | 'unauthorized' | 'failed';
+  detail: string | null;
+  sessionId: string;
+}
+
+export type SubmitOutcome = 'accepted' | 'failed' | 'unauthorized' | 'not-found' | 'request-conflict' | 'no-draft';
+export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
+
+const PAGE_SIZE = 20;
+
+function newRequestId(): string {
+  const random = globalThis.crypto;
+  if (random && typeof random.randomUUID === 'function') return random.randomUUID();
+  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
+
+interface AgentState {
+  projectId: string | null;
+  generation: number;
+
+  status: 'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized';
+  detail: string;
+  sessions: AgentSessionRow[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  loadingMore: boolean;
+  search: string;
+  archive: ArchiveFilter;
+
+  activeSessionId: string | null;
+  streams: Record<string, StreamState>;
+  drafts: Record<string, string>;
+  /** The submission the author is waiting on, so a retry reuses its request id. */
+  pending: Record<string, { requestId: string; content: string }>;
+
+  reset: () => void;
+  forgetProject: (projectId: string) => void;
+
+  loadSessions: (projectId: string, options?: { archive?: ArchiveFilter }) => Promise<void>;
+  loadMore: () => Promise<void>;
+  setSearch: (projectId: string, needle: string) => Promise<void>;
+  setArchive: (projectId: string, archive: ArchiveFilter) => Promise<void>;
+
+  openSession: (projectId: string, sessionId: string) => Promise<void>;
+  closeStream: (sessionId: string) => void;
+  setStreamStatus: (sessionId: string, status: StreamState['status'], detail?: string | null) => void;
+  ingestEvent: (sessionId: string, event: AgentEventPayload) => StreamProjection;
+  refreshSession: (projectId: string, sessionId: string) => Promise<void>;
+
+  setDraft: (sessionId: string, text: string) => void;
+  /**
+   * Which of the three novel tasks the next message is. It is the author saying what the
+   * text is for, and the server shapes the reviewable artifact from it, so the choice has
+   * to be visible before sending rather than discovered afterwards.
+   */
+  workflow: AgentWorkflow;
+  setWorkflow: (workflow: AgentWorkflow) => void;
+  submit: (projectId: string, sessionId: string, selection?: SelectionContext | null) => Promise<SubmitOutcome>;
+
+  setMode: (projectId: string, sessionId: string, mode: AuthorizationMode) => Promise<void>;
+  /** The three turn actions are per row: a button acts on the turn it sits under. */
+  requestCancel: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
+  requestRetry: (projectId: string, sessionId: string, turnId: string) => Promise<ActionOutcome>;
+  requestInteraction: (
+    projectId: string,
+    sessionId: string,
+    turnId: string,
+    decision: 'approve' | 'deny',
+  ) => Promise<ActionOutcome>;
+
+  createAndOpen: (projectId: string, title: string) => Promise<string | null>;
+  renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
+  setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
+}
+
+const base = create<AgentState>()((set, get) => {
+  // Every async result carries the generation it was produced under; a stale one
+  // is dropped instead of painting a project the author has already left.
+  const current = (projectId: string) => {
+    const state = get();
+    return state.projectId === projectId && state.sessions !== null;
+  };
+
+  function patchStream(sessionId: string, patch: Partial<StreamState>) {
+    const streams = get().streams;
+    const existing = streams[sessionId] ?? {
+      sessionId,
+      projection: emptyProjection(),
+      status: 'connecting' as const,
+      detail: null,
+    };
+    set({ streams: { ...streams, [sessionId]: { ...existing, ...patch } } });
+  }
+
+  function upsertSession(row: AgentSessionRow) {
+    const sessions = get().sessions;
+    const index = sessions.findIndex((item) => item.id === row.id);
+    if (index === -1) {
+      set({ sessions: [...sessions, row] });
+      return;
+    }
+    const next = [...sessions];
+    next[index] = row;
+    set({ sessions: next });
+  }
+
+  return {
+    projectId: null,
+    generation: 0,
+    status: 'idle',
+    detail: '',
+    sessions: [],
+    nextCursor: null,
+    hasMore: false,
+    loadingMore: false,
+    search: '',
+    archive: 'active',
+    activeSessionId: null,
+    streams: {},
+    drafts: {},
+    pending: {},
+    workflow: '' as AgentWorkflow,
+
+    reset: () =>
+      set((state) => ({
+        projectId: null,
+        generation: state.generation + 1,
+        status: 'idle',
+        detail: '',
+        sessions: [],
+        nextCursor: null,
+        hasMore: false,
+        loadingMore: false,
+        search: '',
+        archive: 'active',
+        activeSessionId: null,
+        streams: {},
+        drafts: {},
+        pending: {},
+        workflow: '' as AgentWorkflow,
+      })),
+
+    forgetProject: (projectId) => {
+      if (get().projectId !== projectId) return;
+      get().reset();
+    },
+
+    loadSessions: async (projectId, options = {}) => {
+      const generation = get().generation;
+      const archive = options.archive ?? get().archive;
+      set((state) => ({
+        projectId,
+        generation: state.generation,
+        archive,
+        status: 'loading',
+        detail: '',
+      }));
+      const result = await fetchSessionPage(projectId, {
+        limit: PAGE_SIZE,
+        archive,
+        search: get().search,
+      });
+      if (get().generation !== generation || !current(projectId)) return;
+      if (result.kind === 'unauthorized') {
+        set({ status: 'unauthorized', detail: '' });
+        return;
+      }
+      if (result.kind === 'failed') {
+        set({ status: 'failed', detail: result.detail });
+        return;
+      }
+      set({
+        status: 'ready',
+        detail: '',
+        sessions: result.sessions,
+        nextCursor: result.nextCursor,
+        hasMore: result.hasMore,
+        loadingMore: false,
+      });
+    },
+
+    loadMore: async () => {
+      const { projectId, nextCursor, archive, search } = get();
+      if (!projectId || !nextCursor || get().loadingMore) return;
+      const generation = get().generation;
+      set({ loadingMore: true });
+      const result = await fetchSessionPage(projectId, { limit: PAGE_SIZE, archive, search, cursor: nextCursor });
+      if (get().generation !== generation) {
+        set({ loadingMore: false });
+        return;
+      }
+      if (result.kind !== 'ok') {
+        set({ loadingMore: false, detail: result.kind === 'unauthorized' ? '' : result.detail });
+        return;
+      }
+      const seen = new Set(get().sessions.map((row) => row.id));
+      set({
+        sessions: [...get().sessions, ...result.sessions.filter((row) => !seen.has(row.id))],
+        nextCursor: result.nextCursor,
+        hasMore: result.hasMore,
+        loadingMore: false,
+      });
+    },
+
+    setSearch: async (projectId, needle) => {
+      set({ search: needle });
+      await get().loadSessions(projectId);
+    },
+
+    setArchive: async (projectId, archive) => {
+      await get().loadSessions(projectId, { archive });
+    },
+
+    openSession: async (projectId, sessionId) => {
+      const generation = get().generation;
+      // One visible session, so one live stream: anything else was a background
+      // connection the author cannot see or cancel.
+      for (const other of Object.keys(get().streams)) {
+        if (other !== sessionId) get().closeStream(other);
+      }
+      set({ activeSessionId: sessionId, projectId });
+      patchStream(sessionId, { status: 'connecting', detail: null });
+      const result = await fetchTimeline(projectId, sessionId);
+      if (get().generation !== generation || get().activeSessionId !== sessionId) return;
+      if (result.kind !== 'ok') {
+        patchStream(sessionId, {
+          status: result.kind === 'unauthorized' ? 'unauthorized' : 'failed',
+          detail: result.kind === 'failed' ? result.detail : result.kind,
+        });
+        return;
+      }
+      patchStream(sessionId, {
+        projection: reduceTimeline(result.timeline, get().streams[sessionId]?.projection ?? emptyProjection()),
+      });
+    },
+
+    closeStream: (sessionId) => {
+      patchStream(sessionId, { status: 'closed' });
+      if (get().activeSessionId === sessionId) set({ activeSessionId: null });
+    },
+
+    setStreamStatus: (sessionId, status, detail = null) => {
+      patchStream(sessionId, { status, detail });
+    },
+
+    ingestEvent: (sessionId, event) => {
+      const stream = get().streams[sessionId];
+      // A closed or never-opened stream has no viewer: dropping its events is what
+      // keeps a late frame from resurrecting a session the author left.
+      if (!stream || stream.status === 'closed') return stream?.projection ?? emptyProjection();
+      const projection = applyEvent(stream.projection, event);
+      patchStream(sessionId, { projection });
+      return projection;
+    },
+
+    refreshSession: async (projectId, sessionId) => {
+      await get().openSession(projectId, sessionId);
+    },
+
+    setDraft: (sessionId, text) => set({ drafts: { ...get().drafts, [sessionId]: text } }),
+
+    setWorkflow: (workflow) => set({ workflow }),
+
+    submit: async (projectId, sessionId, selection = null) => {
+      const content = (get().drafts[sessionId] ?? '').trim();
+      if (!content) return 'no-draft';
+      const workflow = get().workflow;
+      const existing = get().pending[sessionId];
+      const request = existing ?? { requestId: newRequestId(), content };
+      // A retry of the same text reuses the id, which is what makes a lost response
+      // idempotent: the server answers `created: false` with the same turn.
+      set({ pending: { ...get().pending, [sessionId]: request } });
+
+      const result = await sendMessage(projectId, {
+        sessionId,
+        requestId: request.requestId,
+        content,
+        // The task type the author chose is what shapes the artifact the run produces;
+        // a plain answer sends the field absent rather than an empty string.
+        ...(workflow ? { workflow } : {}),
+        ...(selection
+          ? {
+              context: {
+                selection: {
+                  document_id: selection.documentId,
+                  path: selection.path,
+                  fingerprint: selection.fingerprint,
+                  dirty: selection.dirty,
+                  start: selection.start,
+                  end: selection.end,
+                  text: selection.text,
+                },
+              },
+            }
+          : {}),
+      });
+      if (get().pending[sessionId]?.requestId === request.requestId) {
+        const pending = { ...get().pending };
+        delete pending[sessionId];
+        set({ pending });
+      }
+      if (result.kind === 'accepted') {
+        set({ drafts: { ...get().drafts, [sessionId]: '' } });
+        const stream = get().streams[sessionId];
+        if (stream) {
+          patchStream(sessionId, {
+            projection: noteAcceptedTurn(stream.projection, result.turn.id, content),
+          });
+        }
+        return 'accepted';
+      }
+      if (result.kind === 'request-conflict') {
+        set({ detail: result.message });
+        return 'request-conflict';
+      }
+      set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+      return result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'not-found' ? 'not-found' : 'failed';
+    },
+
+    setMode: async (projectId, sessionId, mode) => {
+      const before = get().sessions.find((row) => row.id === sessionId)?.authorization_mode ?? 'ask';
+      const optimistic = get().sessions.map((row) => (row.id === sessionId ? { ...row, authorization_mode: mode } : row));
+      set({ sessions: optimistic });
+      const result = await setAuthorizationMode(projectId, sessionId, mode);
+      if (result.kind !== 'ok') {
+        set({
+          sessions: get().sessions.map((row) =>
+            row.id === sessionId ? { ...row, authorization_mode: before } : row,
+          ),
+          detail: result.kind === 'failed' ? result.detail : result.kind,
+        });
+        return;
+      }
+      upsertSession({ ...result.session, authorization_mode: mode });
+      set({ detail: '' });
+    },
+
+    requestCancel: async (projectId, sessionId, turnId) => {
+      const result = await cancelTurn(projectId, sessionId, turnId);
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+        return result.kind === 'not-found' ? 'not-found' : 'failed';
+      }
+      set({ detail: '' });
+      return 'ok';
+    },
+
+    requestInteraction: async (projectId, sessionId, turnId, decision) => {
+      const result = await resolveInteraction(projectId, { sessionId, turnId, decision });
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+        return result.kind === 'not-found' ? 'not-found' : 'failed';
+      }
+      // The server's own event says the turn moved on; do not guess it here.
+      set({ detail: '' });
+      return 'ok';
+    },
+
+    requestRetry: async (projectId, sessionId, turnId) => {
+      const result = await retryTurn(projectId, sessionId, turnId);
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+        return result.kind === 'not-found' ? 'not-found' : 'failed';
+      }
+      set({ detail: '' });
+      return 'ok';
+    },
+
+    createAndOpen: async (projectId, title) => {
+      const result = await createSession(projectId, { title });
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : result.kind });
+        return null;
+      }
+      upsertSession(result.session);
+      await get().openSession(projectId, result.session.id);
+      return result.session.id;
+    },
+
+    renameSession: async (projectId, sessionId, title) => {
+      const row = get().sessions.find((item) => item.id === sessionId);
+      if (!row) return 'failed';
+      const result = await patchSession(projectId, sessionId, { title, expectedUpdatedAt: row.updated_at });
+      if (result.kind === 'ok') {
+        upsertSession(result.session);
+        return 'ok';
+      }
+      if (result.kind === 'conflict') return 'conflict';
+      return 'failed';
+    },
+
+    setArchived: async (projectId, sessionId, archived) => {
+      const row = get().sessions.find((item) => item.id === sessionId);
+      if (!row) return 'failed';
+      const result = await patchSession(projectId, sessionId, { archived, expectedUpdatedAt: row.updated_at });
+      if (result.kind === 'running') return 'running';
+      if (result.kind === 'conflict') return 'conflict';
+      if (result.kind !== 'ok') return 'failed';
+      await get().loadSessions(projectId);
+      return 'ok';
+    },
+  };
+});
+
+export const useAgentStore = Object.assign(base, {
+  /** Non-hook accessor for the stream wiring and tests. */
+  streamOf: (sessionId: string): StreamState | undefined => base.getState().streams[sessionId],
+});

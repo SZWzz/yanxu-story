@@ -1,0 +1,219 @@
+import { useEffect, useRef, useState } from 'react';
+
+import { Button } from '../../components/ui/Button';
+import { useHistoryStore } from '../../state/history';
+import type { CommitRow } from '../../services/history';
+
+/**
+ * The story history face (T18「历史的工作面」，§10.1 链路里「Story Commit」那一步).
+ *
+ * A commit is a snapshot of the **structured** canon, so the two things this panel must
+ * never do are: assemble a diff locally (the numbers the author confirms a restore on are
+ * `diff_commit`'s own, from the code that will perform it), and let "回到这一版" read as
+ * undoing the prose. It does not — Markdown files stay as they are, which the confirmation
+ * says out loud before a single write happens.
+ */
+
+const COLLECTION_LABELS: Record<string, string> = {
+  entities: '设定',
+  relationships: '关系',
+  proposals: '提案',
+  chapters: '章节',
+  chapter_revisions: '章节版本',
+  facts: '事实',
+  threads: '伏笔',
+  audits: '审阅',
+  findings: '发现',
+  waivers: '豁免',
+  proposal_meta: '提案附注',
+  jobs: '任务',
+  job_events: '任务事件',
+  card_sets: '卡片组',
+  story_cards: '故事卡',
+  narrative_runs: '生成运行',
+  draft_candidates: '草稿候选',
+  setting_candidates: '设定候选',
+  delivery_artifacts: '交付成果',
+};
+
+export function HistoryPanel({ projectId }: { projectId: string }) {
+  const commits = useHistoryStore((state) => state.commits);
+  const loading = useHistoryStore((state) => state.loading);
+  const detail = useHistoryStore((state) => state.detail);
+  const openDiffFor = useHistoryStore((state) => state.openDiffFor);
+  const diff = useHistoryStore((state) => state.diff);
+  const diffLoading = useHistoryStore((state) => state.diffLoading);
+  const diffDetail = useHistoryStore((state) => state.diffDetail);
+  const restoring = useHistoryStore((state) => state.restoring);
+  const notice = useHistoryStore((state) => state.notice);
+  const load = useHistoryStore((state) => state.load);
+  const openDiff = useHistoryStore((state) => state.openDiff);
+  const closeDiff = useHistoryStore((state) => state.closeDiff);
+  const create = useHistoryStore((state) => state.create);
+  const restore = useHistoryStore((state) => state.restore);
+  const forgetProject = useHistoryStore((state) => state.forgetProject);
+
+  const [pending, setPending] = useState<CommitRow | null>(null);
+  const [message, setMessage] = useState('');
+  const opener = useRef<HTMLElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    void load(projectId);
+    return () => forgetProject(projectId);
+  }, [projectId, load, forgetProject]);
+
+  // Same rule as the tree's delete dialog: the confirmation takes focus, and gives it back
+  // to the button the author came from — otherwise keyboard users lose their place.
+  useEffect(() => {
+    if (pending) dialogRef.current?.focus();
+    else opener.current?.focus();
+  }, [pending]);
+
+  const askRestore = (row: CommitRow, trigger: HTMLElement) => {
+    opener.current = trigger;
+    setPending(row);
+  };
+
+  const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-[13px]" data-testid="history-panel">
+      <div className="flex items-end gap-2 border-b border-hair pb-2">
+        <input
+          aria-label="本版说明"
+          className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+          placeholder="记一句话：这一版为什么值得留下"
+          value={message}
+          onChange={(event) => setMessage(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && message.trim()) {
+              void create(message.trim());
+              setMessage('');
+            }
+          }}
+        />
+        <Button
+          size="sm"
+          disabled={!message.trim()}
+          onClick={() => {
+            void create(message.trim());
+            setMessage('');
+          }}
+        >
+          存为新版本
+        </Button>
+      </div>
+
+      {detail ? (
+        <p role="alert" className="text-orange">
+          {detail}
+        </p>
+      ) : null}
+      {notice ? (
+        <p role="status" className="text-ink-2">
+          {notice}
+        </p>
+      ) : null}
+
+      <ul className="min-h-0 flex-1 overflow-auto" aria-label="故事版本列表">
+        {commits.map((row) => (
+          <li key={row.id} className="border-b border-hair py-1.5" data-testid="history-commit-row">
+            <div className="flex items-center gap-2">
+              <span className="truncate font-medium">{row.message}</span>
+              <span className="shrink-0 text-ink-3">{row.author}</span>
+              <span className="shrink-0 text-ink-3">{row.created_at}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => (openDiffFor === row.id ? closeDiff() : void openDiff(projectId, row.id))}
+                >
+                  {openDiffFor === row.id ? '收起差异' : '看差异'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={restoring !== null}
+                  onClick={(event) => askRestore(row, event.currentTarget)}
+                >
+                  回到这一版
+                </Button>
+              </span>
+            </div>
+            <p className="text-[11px] text-ink-3">{row.id}</p>
+
+            {openDiffFor === row.id ? (
+              <div className="mt-1 rounded border border-hair bg-inset p-2" data-testid="history-diff">
+                {diffLoading ? <p className="text-ink-3">服务端正在算差异…</p> : null}
+                {diffDetail ? <p className="text-orange">{diffDetail}</p> : null}
+                {diff && !diffLoading ? (
+                  <>
+                    {changed.length === 0 && !diff.projectChanged ? (
+                      <p className="text-ink-3">这一版与当前的结构化状态没有差异。</p>
+                    ) : (
+                      <ul>
+                        {changed.map((item) => (
+                          <li key={item.name} data-testid={`history-collection-${item.name}`}>
+                            {COLLECTION_LABELS[item.name] ?? item.name}：{item.added} 新增 · {item.removed} 删除 ·{' '}
+                            {item.changed} 修改
+                          </li>
+                        ))}
+                        {diff.projectChanged ? <li>项目本身也有变化</li> : null}
+                      </ul>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            ) : null}
+          </li>
+        ))}
+        {commits.length === 0 && !loading && !detail ? (
+          <li className="py-2 text-ink-3">还没有一条提交：先审批一次会改动主设定的成果，或在这里「存为新版本」。</li>
+        ) : null}
+        {loading ? <li className="py-2 text-ink-3">读取中</li> : null}
+      </ul>
+
+      {pending ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认回到这一版"
+          tabIndex={-1}
+          ref={dialogRef}
+          className="rounded-lg border border-hair bg-panel p-3 shadow-md"
+        >
+          <p className="font-medium">回到「{pending.message}」这一版？</p>
+          <p className="mt-1 text-[12px] text-ink-2">
+            恢复只回退结构化状态（设定、关系、事实、章节登记、提案与生成记录），
+            <span className="font-medium">不会</span>改写任何 Markdown 正文文件；正文仍是你现在写的这一份。
+            服务端会先自动存一版当前的结构化状态，再回到那一版。
+          </p>
+          <div className="mt-2 flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setPending(null);
+                closeDiff();
+              }}
+            >
+              先不恢复
+            </Button>
+            <Button
+              size="sm"
+              disabled={restoring !== null}
+              onClick={() => {
+                const target = pending;
+                setPending(null);
+                void restore(target.id);
+              }}
+            >
+              确认回到这一版
+            </Button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}

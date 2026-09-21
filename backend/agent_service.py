@@ -51,7 +51,7 @@ from .ai import (
 )
 from .agent_limits import bounded_value, serialized_size
 from pydantic_ai.exceptions import UsageLimitExceeded
-from .story_state import StoryStateStore
+from .story_state import StoryStateError, StoryStateStore
 from .story_documents import ChapterDocumentAdapter
 
 
@@ -67,6 +67,112 @@ MAX_AGENT_PROMPT_CHARS = 20_000
 MAX_AGENT_CONTEXT_CHARS = 32_000
 MAX_EVENT_PAYLOAD_CHARS = 12_000
 MAX_ASSISTANT_OUTPUT_CHARS = 80_000
+
+# Today the model's deliverable is its answer, so that is the kind it gets. The
+# workflow kinds (`outline`, `draft`, `audit`) belong to the plans that actually produce
+# those shapes (T16/T17) — inventing them here would let the UI label an ordinary
+# answer as something it is not.
+ARTIFACT_KIND_ANSWER = "assistant_answer"
+
+
+ARTIFACT_KIND_CONTINUATION = "chapter_continuation"
+ARTIFACT_KIND_PASSAGE = "passage_rewrite"
+ARTIFACT_KIND_REPORT = "continuity_report"
+
+#: The three novel tasks this version delivers (main plan §「本版交付三类真实任务」).
+#: A workflow is the author saying what the text is *for*, and it decides three things at
+#: once: the artifact's kind, what it is bound to, and therefore where an apply may write.
+ARTIFACT_WORKFLOWS: dict[str, str] = {
+    "continue_chapter": ARTIFACT_KIND_CONTINUATION,
+    "rewrite_selection": ARTIFACT_KIND_PASSAGE,
+    "continuity_check": ARTIFACT_KIND_REPORT,
+}
+
+
+def _artifact_spec(
+    turn: Mapping[str, Any] | None,
+    *,
+    kind: str | None = None,
+    target: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Bind a staged artifact to the version of the workspace it was written against.
+
+    The binding is read off the turn the author actually sent — a quoted selection carries
+    the document and the fingerprint they were looking at, a continuation resolves to the
+    chapter's own file — so the apply step has a precondition to check instead of a guess
+    to re-derive. A continuity report gets **no** binding: it is something to read and to
+    turn into a follow-up rewrite, not text to pour into a file.
+    """
+    context = (turn or {}).get("context")
+    context = context if isinstance(context, Mapping) else {}
+    selection = context.get("selection")
+    workflow = str(context.get("workflow") or "").strip()
+    chapter_id = str((turn or {}).get("chapter_id") or "").strip()
+    spec: dict[str, Any] = {"kind": kind or ARTIFACT_WORKFLOWS.get(workflow, ARTIFACT_KIND_ANSWER)}
+
+    if spec["kind"] == ARTIFACT_KIND_REPORT:
+        manifest: dict[str, Any] = {"source": "report"}
+        if chapter_id:
+            manifest["chapter_id"] = chapter_id
+        spec["source_manifest"] = manifest
+        return spec
+
+    if spec["kind"] == ARTIFACT_KIND_PASSAGE and not isinstance(selection, Mapping):
+        # 没有引用就没有可替换的区间。这份成果不绑任何目标，落点也认不出来：让它
+        # 「可应用」会变成把整篇覆盖当成一次局部重写。
+        spec["source_manifest"] = {"source": "unquoted_rewrite"}
+        return spec
+
+    if isinstance(selection, Mapping):
+        document_id = str(selection.get("document_id") or "").strip()
+        fingerprint = str(selection.get("fingerprint") or "").strip()
+        if document_id:
+            spec["target_document_id"] = document_id
+        if fingerprint:
+            spec["base_fingerprint"] = fingerprint
+        if chapter_id:
+            spec["target_chapter_id"] = chapter_id
+        spec["source_manifest"] = {
+            "source": "selection",
+            "path": str(selection.get("path") or "")[:512],
+            "start": selection.get("start"),
+            "end": selection.get("end"),
+        }
+        return spec
+
+    if target:
+        spec.update({key: value for key, value in target.items() if value})
+    if chapter_id:
+        spec.setdefault("target_chapter_id", chapter_id)
+    spec["source_manifest"] = {"source": "chapter" if chapter_id else "conversation"}
+    return spec
+
+
+def _write_placement(manifest: Any) -> tuple[str, int | None, int | None]:
+    """Where an artifact's text belongs in its target, read off its own provenance.
+
+    The three novel workflows write three different shapes, and the difference has to be
+    durable before anyone clicks 应用: a quoted passage replaces the range it was taken
+    from, a continuation is added after what is already there, and an answer written
+    against a whole document replaces it. Anything that cannot be placed is refused —
+    guessing a location is how a rewrite silently becomes a truncation.
+    """
+    source = str(manifest.get("source") or "") if isinstance(manifest, Mapping) else ""
+    if source == "selection":
+        start = manifest.get("start")
+        end = manifest.get("end")
+        if isinstance(start, int) and isinstance(end, int) and start >= 0 and end >= start:
+            return "splice", start, end
+        return "unknown", None, None
+    if source == "chapter":
+        return "append", None, None
+    if source in ("", "document", "conversation"):
+        # No provenance at all is the pre-workflow shape: an answer the author bound to a
+        # document themselves, which they are asking to become that document.
+        return "replace", None, None
+    # Anything else (a continuity report, a source this build does not know) has no
+    # defensible location, and guessing one is how a rewrite becomes an append.
+    return "unknown", None, None
 
 
 @dataclass(frozen=True)
@@ -88,12 +194,17 @@ class AgentService:
         model_factory: ModelFactory | None = None,
         registry_factory: Callable[[], AgentToolRegistry] = build_story_tool_registry,
         heartbeat_interval: float = 15.0,
+        document_service_factory: Callable[[str, Any, Any], Any] | None = None,
     ) -> None:
         self.store_provider = store_provider
         self.notes_root_provider = notes_root_provider
         self.workspace_root_provider = workspace_root_provider or notes_root_provider
         self.model_factory = model_factory
         self.registry_factory = registry_factory
+        # Apply reuses the conditional-write service rather than writing files itself:
+        # `document_operations` is the one idempotency boundary in this repo, and a
+        # second write path would be a second journal nobody reconciles.
+        self.document_service_factory = document_service_factory
         self.heartbeat_interval = max(0.01, float(heartbeat_interval))
         self._stores: dict[str, AgentStore] = {}
         self._recovered_projects: set[str] = set()
@@ -162,8 +273,34 @@ class AgentService:
             store.update_session_authorization_mode(session_id, normalize_authorization_mode(mode))
         ) or {}
 
-    def list_sessions(self, project_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
-        return self._store(project_id).list_sessions(limit=limit)
+    def list_sessions(
+        self,
+        project_id: str,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+        search: str | None = None,
+        archive: str = "active",
+    ) -> dict[str, Any]:
+        return self._store(project_id).list_sessions(
+            limit=limit, cursor=cursor, search=search, archive=archive
+        )
+
+    def update_session(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        title: str | None = None,
+        archived: bool | None = None,
+        expected_updated_at: str | None,
+    ) -> dict[str, Any]:
+        return self._store(project_id).update_session_metadata(
+            session_id,
+            title=title,
+            archived=archived,
+            expected_updated_at=str(expected_updated_at or ""),
+        )
 
     def timeline(self, project_id: str, session_id: str, *, after: int = 0, limit: int = 200) -> dict[str, Any]:
         self._schedule_queued_attempts(project_id, session_id=session_id)
@@ -175,6 +312,303 @@ class AgentService:
         if turn is None or turn.get("session_id") != session_id:
             raise KeyError("agent turn not found")
         return [public_operation(operation) for operation in store.list_operations(turn_id)]
+
+    # ── 成果（artifact）：T15 的查询与修订 ──────────────────────────────────
+
+    def _require_session(self, project_id: str, session_id: str) -> Any:
+        store = self._store(project_id)
+        if store.get_session(session_id) is None:
+            raise KeyError("agent session not found")
+        return store
+
+    def list_artifacts(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+        kind: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        return self._require_session(project_id, session_id).list_artifacts(
+            session_id, limit=limit, cursor=cursor, kind=kind, status=status
+        )
+
+    def get_artifact(self, project_id: str, session_id: str, artifact_id: str) -> dict[str, Any] | None:
+        store = self._require_session(project_id, session_id)
+        # One read for "this session has no such artifact" and "no session has it":
+        # the caller may not learn that the id exists somewhere else.
+        return store.get_artifact(artifact_id, session_id=session_id)
+
+    def _documents(self, project_id: str) -> Any:
+        if self.document_service_factory is not None:
+            return self.document_service_factory(project_id, self.store_provider(project_id), self.notes_root_provider(project_id))
+        from .document_service import DocumentService
+
+        return DocumentService(
+            store=self.store_provider(project_id),
+            notes_root=self.notes_root_provider(project_id),
+        )
+
+    def preview_artifact_apply(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        artifact_version: int,
+        target_version: str | None = None,
+    ) -> dict[str, Any]:
+        """The text an apply *would* produce, computed by the code that will write it.
+
+        Reviewing a rewrite means seeing the result inside the target: a spliced passage
+        and an appended continuation both leave the rest of the chapter alone, so diffing
+        the artifact text against the file would show the author something that is never
+        going to be written. A second, client-side implementation of the placement rules is
+        how a review and a write start to disagree, so there is exactly one of them here.
+        """
+        plan = self._plan_artifact_write(
+            project_id,
+            session_id,
+            artifact_id,
+            artifact_version=artifact_version,
+            target_version=target_version,
+        )
+        plan = self._plan_artifact_write(
+            project_id,
+            session_id,
+            artifact_id,
+            artifact_version=artifact_version,
+            target_version=target_version,
+        )
+        if plan["status"] != "ready":
+            return {key: value for key, value in plan.items()}
+        return {
+            "status": "ready",
+            "placement": plan["placement"],
+            "written_text": plan["written_text"],
+            "target_version": plan["expected"],
+            "artifact": plan["artifact"],
+        }
+
+    def _plan_artifact_write(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        artifact_version: int,
+        target_version: str | None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Everything an apply can settle without touching the disk."""
+        store = self._require_session(project_id, session_id)
+        row = store.get_artifact(artifact_id, session_id=session_id)
+        if row is None:
+            raise KeyError("artifact not found")
+
+        if row["status"] == "applied":
+            # The same operation id means a retry of an apply that already landed:
+            # answer `applied` again, honestly marked as a replay, and write nothing. A
+            # preview never sends an id, so it can only ever report the row's state.
+            replayed = request_id is not None and row["applied_operation_id"] == request_id
+            return {
+                "status": "applied" if replayed else "already_applied",
+                "replayed": replayed,
+                "operation_id": row["applied_operation_id"],
+                "artifact": row,
+                **({} if replayed else {"detail": "这份成果已经应用过了；如需再写一次，请先精修出新的版本。"}),
+            }
+        if row["status"] != "staged":
+            return {"status": "not_staged", "artifact": row, "detail": f"成果当前是 {row['status']}"}
+        if int(artifact_version) != int(row["artifact_version"]):
+            # 精修之后旧版本作废：作者审阅的已经不是这一份文本。
+            return {
+                "status": "stale_version",
+                "artifact": row,
+                "detail": f"成果已修订到第 {row['artifact_version']} 版",
+            }
+        if row["incomplete"]:
+            return {"status": "incomplete", "artifact": row, "detail": "未完成的流式内容不能应用"}
+        if not row["target_document_id"]:
+            return {
+                "status": "awaiting_target",
+                "artifact": row,
+                "detail": "这份成果还没有绑定目标文档；请先修订并选定要写入的文档",
+            }
+        body = str(row["content"])
+        if hashlib.sha256(body.encode("utf-8")).hexdigest() != row["content_sha256"]:
+            return {
+                "status": "integrity",
+                "artifact": {key: value for key, value in row.items() if key != "content"},
+                "detail": "成果正文与记录的指纹不符，拒绝写入",
+            }
+        expected = target_version or row["base_fingerprint"]
+        if not expected:
+            return {
+                "status": "stale",
+                "artifact": row,
+                "detail": "不知道目标的当前版本，先读一次目标文档再应用",
+            }
+
+        documents = self._documents(project_id)
+        current_text = documents.read_text(row["target_document_id"])
+        if current_text is None:
+            return {"status": "target_missing", "artifact": row, "detail": "读不到目标文档，未写入"}
+        placement, start, end = _write_placement(row.get("source_manifest"))
+        if placement == "unknown":
+            return {
+                "status": "bad_placement",
+                "artifact": row,
+                "detail": "成果没有可用的引用区间，无法确定写回哪里；请重新引用选段再出一版",
+            }
+        if placement == "splice":
+            # 偏移是「作者看到的那一版」上的坐标：只有文件仍是那一版时才允许照坐标下刀。
+            if not row["base_fingerprint"] or hashlib.sha256(current_text.encode("utf-8")).hexdigest() != row[
+                "base_fingerprint"
+            ]:
+                return {
+                    "status": "stale",
+                    "artifact": row,
+                    "detail": "目标已经不是引用时的那一版，请重新引用选段后再应用",
+                }
+            if end > len(current_text):
+                return {
+                    "status": "bad_placement",
+                    "artifact": row,
+                    "detail": "成果引用的区间已经不在目标文档里，请重新引用选段再出一版",
+                }
+            written_text = current_text[:start] + body + current_text[end:]
+        elif placement == "append":
+            head = current_text.rstrip("\n")
+            written_text = f"{head}\n\n{body}" if head.strip() else body
+        else:
+            written_text = body
+        return {
+            "status": "ready",
+            "artifact": row,
+            "placement": placement,
+            "written_text": written_text,
+            "expected": expected,
+        }
+
+    def _chapter_target(self, project_id: str, turn: Mapping[str, Any] | None) -> dict[str, Any]:
+        """Resolve a turn's chapter to the file that holds its body.
+
+        A continuation has to be bound to something appliable to be worth reviewing, and
+        `chapters.note_path` is the only record of where that body lives. The version comes
+        from the file itself, so apply still checks the author's own precondition rather
+        than a fingerprint the model could have made up.
+        """
+        chapter_id = str((turn or {}).get("chapter_id") or "").strip()
+        if not chapter_id:
+            return {}
+        binding: dict[str, Any] = {"target_chapter_id": chapter_id}
+        chapter = self.store_provider(project_id).get_chapter(chapter_id)
+        if chapter is None:
+            return binding
+        documents = self._documents(project_id)
+        resolved = documents.resolve_path(str(chapter.get("note_path") or ""))
+        if resolved is None:
+            return binding
+        binding["target_document_id"] = resolved.get("document_id")
+        binding["base_fingerprint"] = documents.current_fingerprint(str(resolved.get("document_id") or ""))
+        return binding
+
+    def apply_artifact(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        artifact_version: int,
+        request_id: str,
+        target_version: str | None = None,
+    ) -> dict[str, Any]:
+        """Write the reviewed bytes to the target this artifact is bound to (C-AR-11).
+
+        The caller sends no content: the text comes from the durable artifact, so the
+        model never re-transmits an answer and cannot smuggle a different one past the
+        review. Everything the answer can be — applied, refused, or unverifiable — is
+        reported as one of the controlled statuses, and only `applied` moves the row.
+        """
+        plan = self._plan_artifact_write(
+            project_id,
+            session_id,
+            artifact_id,
+            artifact_version=artifact_version,
+            target_version=target_version,
+            request_id=request_id,
+        )
+        if plan["status"] != "ready":
+            return {key: value for key, value in plan.items() if key not in {"written_text", "expected", "placement"}}
+
+        documents = self._documents(project_id)
+        written_text = str(plan["written_text"])
+        expected = str(plan["expected"])
+        artifact = plan["artifact"]
+        try:
+            result = documents.save(
+                artifact["target_document_id"],
+                written_text,
+                expected_fingerprint=expected,
+                operation_id=request_id,
+                # The chapter chain is the write service's to keep; the author of the
+                # revision is the one piece of provenance only the caller knows.
+                author="agent",
+            )
+        except StoryStateError as exc:
+            message = str(exc)
+            if "outcome unknown" in message:
+                # A previous attempt with this id never finished: asking again would
+                # be a guess, so the artifact stays staged and the caller reconciles.
+                return {"status": "outcome_unknown", "artifact": artifact, "detail": message}
+            if "fingerprint conflict" in message or "revision conflict" in message:
+                return {"status": "stale", "artifact": artifact, "detail": "目标文档已被改过"}
+            return {"status": "target_missing", "artifact": artifact, "detail": message}
+
+        applied = self._require_session(project_id, session_id).mark_artifact_applied(
+            artifact_id,
+            operation_id=request_id,
+            expected_artifact_version=artifact["artifact_version"],
+            result=result,
+        )
+        for persisted_event in applied.get("events") or []:
+            self._publish(project_id, session_id, persisted_event)
+        return {
+            "status": "applied",
+            "placement": plan["placement"],
+            "replayed": bool(result.get("replayed")),
+            "operation_id": request_id,
+            "path": result.get("path"),
+            "document_id": result.get("document_id"),
+            "content_fingerprint": result.get("content_fingerprint"),
+            "chapter_revision_id": result.get("chapter_revision_id"),
+            "artifact": {key: value for key, value in applied.items() if key != "events"},
+        }
+
+    def revise_artifact(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        expected_artifact_version: int,
+        patch: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        store = self._require_session(project_id, session_id)
+        existing = store.get_artifact(artifact_id, session_id=session_id)
+        if existing is None:
+            raise KeyError("artifact not found")
+        revised = store.revise_artifact(
+            artifact_id, expected_artifact_version=expected_artifact_version, patch=patch
+        )
+        for persisted_event in revised.get("events") or []:
+            # The revision wrote its durable event inside the same transaction; this
+            # only wakes the open streams, so a published frame can never precede the row.
+            self._publish(project_id, session_id, persisted_event)
+        return revised
 
     async def reconcile_operation(
         self,
@@ -449,6 +883,11 @@ class AgentService:
             raise ValueError("content is required")
         if len(prompt) > MAX_AGENT_PROMPT_CHARS:
             raise ValueError(f"content exceeds {MAX_AGENT_PROMPT_CHARS} characters")
+        workflow = str((context or {}).get("workflow") or "").strip()
+        # A name this build does not know must not quietly become "just answer": the
+        # author picked a task, and the artifact's shape depends on which one.
+        if workflow and workflow not in ARTIFACT_WORKFLOWS:
+            raise ValueError(f"unknown agent workflow: {workflow}")
         request_id = str(request_id or "").strip()
         if not request_id:
             raise ValueError("request_id is required")
@@ -1264,9 +1703,13 @@ class AgentService:
                     run_id=run_id,
                     event_payload={"has_answer": bool(final_text)},
                     assistant_event_payload={"text": final_text},
+                    # The answer the author reads is the same bytes T16 may apply, so it
+                    # is staged in this transaction rather than derived later.
+                    artifact=_artifact_spec(turn, target=self._chapter_target(project_id, turn)),
                 )
-                if finalized.get("assistant_event"):
-                    self._publish(project_id, session_id, finalized["assistant_event"])
+                for staged in (finalized.get("assistant_event"), finalized.get("artifact_event")):
+                    if staged:
+                        self._publish(project_id, session_id, staged)
                 try:
                     AgentMemoryStore(store.story_store).record_turn_summary(
                         prompt=str(turn.get("prompt") or ""),
@@ -1362,8 +1805,21 @@ class AgentService:
                         "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if partial_text else None,
                         "degraded": code in degraded_codes,
                     },
+                    # Only a degraded run that actually kept text stages anything, and it
+                    # is marked incomplete: unfinished prose is material to read, not to
+                    # write into the author's chapter.
+                    incomplete_artifact=(
+                        {
+                            **_artifact_spec(turn, target=self._chapter_target(project_id, turn)),
+                            "content": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
+                        }
+                        if partial_text and code in degraded_codes
+                        else None
+                    ),
                 )
                 self._publish(project_id, session_id, finalized["event"])
+                if finalized.get("artifact_event"):
+                    self._publish(project_id, session_id, finalized["artifact_event"])
             except AgentConflict:
                 pass
         finally:
@@ -1745,27 +2201,39 @@ class AgentService:
         key = (project_id, session_id)
         self._subscribers.setdefault(key, set()).add(queue)
         last = max(0, int(after))
+        batch = 500
+        first_frame = True
         try:
-            for event in store.list_events(session_id, after=last, limit=500, public=True):
-                last = max(last, int(event["sequence"]))
-                yield event
             while True:
+                # The durable log is authoritative and ordered by sequence, so it is
+                # read to the head before anything else is believed. Reading a single
+                # page and then trusting the queue let a live event jump over an
+                # unread page (audit F06: with 600 stored rows, 501-600 were never
+                # delivered, because `last` had already been pushed past them).
+                while True:
+                    page = store.list_events(session_id, after=last, limit=batch, public=True)
+                    if not page:
+                        break
+                    # `list_events(after=…)` returns rows strictly after that
+                    # sequence in ascending order, so the page needs no re-filter.
+                    for durable_event in page:
+                        last = int(durable_event["sequence"])
+                        yield durable_event
+                    if len(page) < batch:
+                        break
+
+                timeout = 0.0 if first_frame else self.heartbeat_interval
+                first_frame = False
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=self.heartbeat_interval)
+                    # The first wait is not a full interval: the client's connection
+                    # state, and the bytes that let it report "connected", both arrive
+                    # with the first frame.
+                    await asyncio.wait_for(queue.get(), timeout=timeout)
                 except asyncio.TimeoutError:
                     for expired in store.expire_due_interactions():
                         expired_event = expired.get("event")
                         if isinstance(expired_event, Mapping):
                             self._publish(project_id, session_id, expired_event)
-                    durable_events = store.list_events(session_id, after=last, limit=500, public=True)
-                    if durable_events:
-                        for durable_event in durable_events:
-                            sequence = int(durable_event["sequence"])
-                            if sequence <= last:
-                                continue
-                            last = sequence
-                            yield durable_event
-                        continue
                     yield {
                         "sequence": last,
                         "type": "heartbeat",
@@ -1776,15 +2244,14 @@ class AgentService:
                         "payload": {},
                     }
                     continue
-                sequence = int(event["sequence"])
-                if sequence <= last:
-                    continue
-                last = sequence
-                yield event
-                # The stream is session-scoped.  A later queued turn, an
-                # approval continuation, or a retry must remain observable on
-                # this same connection until the client disconnects.
-                continue
+                # A queue item is a wake-up, never the payload of record: the loop
+                # re-reads the log above. Losing a notification costs at most one
+                # heartbeat of latency; honouring one out of order cost the client a
+                # hole it could not tell apart from a session that never finished.
+                while not queue.empty():
+                    queue.get_nowait()
+                # The stream is session-scoped. A later queued turn, an approval
+                # continuation, or a retry stays observable on this connection.
         finally:
             subscribers = self._subscribers.get(key)
             if subscribers is not None:

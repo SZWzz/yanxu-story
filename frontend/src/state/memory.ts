@@ -1,0 +1,181 @@
+import { create } from 'zustand';
+
+import {
+  activateLongTerm,
+  fetchMemoryFace,
+  forgetLongTerm,
+  proposeLongTerm,
+  replaceShortTerm,
+  type MemoryRow,
+} from '../services/memory';
+
+/**
+ * The agent-memory face (T18 第 3 步).
+ *
+ * The line this store exists to keep visible is the one §7.1 draws: a candidate is not
+ * canon. `propose` can only ever produce a candidate (the server says so), `activate` is
+ * the author's explicit act, and every write carries the revision the panel actually
+ * rendered — a stale view gets a refusal, not a silent overwrite.
+ */
+
+export type MemoryOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed';
+
+interface MemoryState {
+  projectId: string | null;
+  generation: number;
+  query: string;
+  active: MemoryRow[];
+  candidates: MemoryRow[];
+  shortTerm: { content?: string; revision?: number } | null;
+  loading: boolean;
+  detail: string;
+  notice: string | null;
+  setQuery: (query: string) => void;
+  load: (projectId: string) => Promise<void>;
+  propose: (args: { kind: string; content: string; title?: string }) => Promise<MemoryOutcome>;
+  activate: (memoryId: string) => Promise<MemoryOutcome>;
+  forget: (memoryId: string) => Promise<MemoryOutcome>;
+  writeShortTerm: (content: string) => Promise<MemoryOutcome>;
+  forgetProject: (projectId: string) => void;
+  reset: () => void;
+}
+
+export const useMemoryStore = create<MemoryState>()((set, get) => {
+  const mine = (projectId: string, generation: number) =>
+    get().projectId === projectId && get().generation === generation;
+
+  const outcomeOf = (result: { kind: string; code?: string; message?: string }): MemoryOutcome => {
+    if (result.kind === 'ok') return 'ok';
+    if (result.kind === 'refused') {
+      set({
+        notice:
+          result.code === 'revision_conflict' || result.code === 'precondition_failed'
+            ? '这一条已经被改过了（版本不匹配）。先重新读取再决定，不要拿旧视图去覆盖。'
+            : `没有被收下：${result.message ?? result.code ?? '服务端拒绝'}`,
+      });
+    }
+    return result.kind as MemoryOutcome;
+  };
+
+  const replace = (rows: MemoryRow[], row: MemoryRow) => [
+    row,
+    ...rows.filter((item) => item.id !== row.id),
+  ];
+
+  return {
+    projectId: null,
+    generation: 0,
+    query: '',
+    active: [],
+    candidates: [],
+    shortTerm: null,
+    loading: false,
+    detail: '',
+    notice: null,
+
+    setQuery: (query) => set({ query }),
+
+    load: async (projectId) => {
+      const generation = get().generation + 1;
+      set({ projectId, generation, loading: true, detail: '' });
+      const result = await fetchMemoryFace(projectId, get().query);
+      if (!mine(projectId, generation)) return;
+      set({ loading: false });
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        return;
+      }
+      set({
+        active: result.face.active,
+        candidates: result.face.candidates,
+        shortTerm: result.face.shortTerm,
+      });
+    },
+
+    propose: async (args) => {
+      const { projectId } = get();
+      if (!projectId) return 'failed';
+      const generation = get().generation;
+      const result = await proposeLongTerm(projectId, args);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      // 服务端给的行原样进候选列表：它标的是 candidate，界面不改成 active。
+      set((state) => ({
+        candidates: replace(state.candidates, result.row),
+        notice: '已作为候选记下；在你点「采用」之前，Agent 不会把它当既成事实。',
+      }));
+      return 'ok';
+    },
+
+    activate: async (memoryId) => {
+      const { projectId, candidates } = get();
+      if (!projectId) return 'failed';
+      const row = candidates.find((item) => item.id === memoryId);
+      if (!row) return 'failed';
+      const generation = get().generation;
+      const result = await activateLongTerm(projectId, memoryId, row.revision);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind === 'not-found') {
+        set({ notice: '这条候选已经不在了，重新读取一下。', candidates: candidates.filter((item) => item.id !== memoryId) });
+        return 'not-found';
+      }
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set((state) => ({
+        candidates: state.candidates.filter((item) => item.id !== memoryId),
+        active: replace(state.active, result.row),
+        notice: '已采用：从现在起 Agent 会把它读进上下文。',
+      }));
+      return 'ok';
+    },
+
+    forget: async (memoryId) => {
+      const { projectId } = get();
+      if (!projectId) return 'failed';
+      const row = [...get().active, ...get().candidates].find((item) => item.id === memoryId);
+      if (!row) return 'failed';
+      const generation = get().generation;
+      const result = await forgetLongTerm(projectId, memoryId, row.revision);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set((state) => ({
+        active: state.active.filter((item) => item.id !== memoryId),
+        candidates: state.candidates.filter((item) => item.id !== memoryId),
+        notice: '已让 Agent 忘掉这一条（记录还在，只是不再被读进上下文）。',
+      }));
+      return 'ok';
+    },
+
+    writeShortTerm: async (content) => {
+      const { projectId, shortTerm } = get();
+      if (!projectId) return 'failed';
+      const generation = get().generation;
+      const revision = shortTerm?.revision ?? null;
+      const result = await replaceShortTerm(projectId, content, revision);
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') return outcomeOf(result);
+      set({
+        shortTerm: { content: result.row.content, revision: result.row.revision },
+        notice: null,
+      });
+      return 'ok';
+    },
+
+    forgetProject: (projectId) => {
+      if (get().projectId !== projectId) return;
+      get().reset();
+    },
+
+    reset: () =>
+      set((state) => ({
+        projectId: null,
+        generation: state.generation + 1,
+        query: '',
+        active: [],
+        candidates: [],
+        shortTerm: null,
+        loading: false,
+        detail: '',
+        notice: null,
+      })),
+  };
+});

@@ -8,8 +8,11 @@ boundaries.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import hashlib
+import re
 import sqlite3
 import threading
 import uuid
@@ -20,6 +23,66 @@ from .agent_authorization import normalize_authorization_mode
 from .agent_contracts import public_event, public_operation, public_session, public_turn
 from .agent_limits import bounded_value, serialized_size
 from .story_state import StoryStateError, StoryStateStore
+
+
+SESSION_ARCHIVES = ("active", "archived", "all")
+CURSOR_SEPARATOR = "|"
+
+# A kind is a machine token the workflow chooses (`draft`, `outline`, `audit`), not free
+# text: the UI maps it to a label and a target binding, so a stray kind would render as
+# an unlabeled object nobody can apply.
+_ARTIFACT_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+
+
+def _encode_artifact_cursor(rowid: int) -> str:
+    return base64.urlsafe_b64encode(str(int(rowid)).encode("ascii")).decode("ascii").rstrip("=")
+
+
+def _decode_artifact_cursor(cursor: str) -> int:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        return int(base64.urlsafe_b64decode(padded.encode("ascii")).decode("ascii"))
+    except (ValueError, UnicodeDecodeError, binascii.Error) as exc:
+        raise ValueError("invalid artifact cursor") from exc
+
+
+def _optional_text(value: Any, limit: int) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if len(text) > limit:
+        raise ValueError(f"value exceeds {limit} characters")
+    return text
+
+
+def _artifact_title(body: str) -> str:
+    """The first non-empty line, unless it is markdown noise — then the kind stands."""
+    for line in str(body or "").splitlines():
+        stripped = line.strip().lstrip("#>-* ").strip()
+        if stripped:
+            return stripped[:60]
+    return ""
+
+
+
+def _encode_session_cursor(updated_at: str, session_id: str) -> str:
+    """An opaque (updated_at, id) position: stable against a mid-walk update."""
+    raw = f"{updated_at}{CURSOR_SEPARATOR}{session_id}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_session_cursor(cursor: str) -> tuple[str, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+        updated_at, session_id = decoded.split(CURSOR_SEPARATOR, 1)
+    except Exception as exc:  # noqa: BLE001 - a cursor arrives from a client
+        raise ValueError("invalid session cursor") from exc
+    if not updated_at or not session_id:
+        raise ValueError("invalid session cursor")
+    return updated_at, session_id
 
 
 def _now() -> str:
@@ -58,6 +121,14 @@ MAX_PENDING_BATCH_CHARS = 64_000
 # enough room for a known large context window without allowing unbounded
 # history growth; the service still applies the per-run provider-derived cap.
 MAX_AGENT_HISTORY_STORAGE_CHARS = 480_000
+
+# A staged answer is stored next to the turn, so it takes the same ceiling as the
+# assistant text it came from; a *revision* is author-typed and takes the same limit
+# rather than a silent second, larger one.
+MAX_ARTIFACT_CONTENT_CHARS = MAX_ASSISTANT_TEXT_CHARS
+ARTIFACT_STATUSES = {"staged", "superseded", "applied", "discarded"}
+ARTIFACT_EDITABLE_STATUSES = {"staged"}
+ARTIFACT_ID_PREFIX = "agent_artifact_"
 ALLOWED_ATTEMPT_TRANSITIONS: dict[str, set[str]] = {
     "queued": {"running", "canceled"},
     "running": {"waiting_user", "succeeded", "failed", "canceled", "outcome_unknown"},
@@ -231,6 +302,35 @@ class AgentStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_agent_v2_operations_turn
                     ON agent_v2_operations(project_id, turn_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS agent_v2_artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    attempt_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    artifact_version INTEGER NOT NULL DEFAULT 1,
+                    target_document_id TEXT,
+                    target_chapter_id TEXT,
+                    base_fingerprint TEXT,
+                    content_text TEXT NOT NULL,
+                    content_sha256 TEXT NOT NULL,
+                    content_chars INTEGER NOT NULL,
+                    source_manifest_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'staged',
+                    incomplete INTEGER NOT NULL DEFAULT 0,
+                    applied_operation_id TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, artifact_id),
+                    FOREIGN KEY(turn_id) REFERENCES agent_v2_turns(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_v2_artifacts_session
+                    ON agent_v2_artifacts(project_id, session_id, created_at, artifact_id);
+                CREATE INDEX IF NOT EXISTS idx_agent_v2_artifacts_target
+                    ON agent_v2_artifacts(project_id, session_id, kind, status);
                 """
             )
             # The Agent v2 tables were introduced while the development
@@ -246,6 +346,10 @@ class AgentStore:
                 ("title", "TEXT NOT NULL DEFAULT ''"),
                 ("authorization_mode", "TEXT NOT NULL DEFAULT 'ask'"),
                 ("message_history_json", "TEXT NOT NULL DEFAULT '[]'"),
+                # T13: a task stays a session, so archiving is one more column on
+                # the same row rather than a second store or a status value that would
+                # collide with the turn lifecycle.
+                ("archived", "INTEGER NOT NULL DEFAULT 0"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE agent_v2_sessions ADD COLUMN {name} {definition}")
@@ -305,6 +409,7 @@ class AgentStore:
         item["context"] = _json(item.pop("context_json", "{}"), {})
         item["message_history"] = _json(item.pop("message_history_json", "[]"), [])
         item["usage"] = _json(item.pop("usage_json", "{}"), {})
+        item["archived"] = bool(item.get("archived", 0))
         if not str(item.get("agent_id") or "").strip():
             try:
                 item["agent_id"] = self.story_store.get_agent_profile()["id"]
@@ -402,23 +507,150 @@ class AgentStore:
             ).fetchone()
         return self._session_row(row)  # type: ignore[return-value]
 
-    def list_sessions(self, *, limit: int = 50) -> list[dict[str, Any]]:
+    def list_sessions(
+        self,
+        *,
+        limit: int = 50,
+        cursor: str | None = None,
+        search: str | None = None,
+        archive: str = "active",
+    ) -> dict[str, Any]:
+        """One page of sessions, newest first, with a keyset cursor.
+
+        `limit` alone could not page past the first 200 rows (C-SR-04), and an
+        offset shifts when a row is updated mid-walk. The cursor is the last row's
+        own (updated_at, id) pair, so a page can never repeat or skip a session.
+        """
         limit = max(1, min(int(limit), 200))
+        if archive not in SESSION_ARCHIVES:
+            raise ValueError("invalid archive filter")
+
+        where = ["project_id = ?"]
+        params: list[Any] = [self.project_id]
+        if archive == "active":
+            where.append("archived = 0")
+        elif archive == "archived":
+            where.append("archived = 1")
+
+        needle = str(search or "").strip()
+        if needle:
+            # `%` and `_` are part of what the author typed, not wildcards; the same
+            # trap that let a directory prefix sweep sibling folders in T09.
+            escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            where.append(r"title LIKE ? ESCAPE '\'")
+            params.append(f"%{escaped}%")
+
+        if cursor:
+            after_updated_at, after_id = _decode_session_cursor(cursor)
+            where.append("(updated_at < ? OR (updated_at = ? AND id < ?))")
+            params += [after_updated_at, after_updated_at, after_id]
+
+        params.append(limit + 1)
         with self._lock, self._connect() as connection:
             rows = connection.execute(
-                """
-                SELECT * FROM agent_v2_sessions
-                WHERE project_id = ?
-                ORDER BY updated_at DESC, id DESC
-                LIMIT ?
-                """,
-                (self.project_id, limit),
+                "SELECT * FROM agent_v2_sessions"
+                " WHERE " + " AND ".join(where)
+                + " ORDER BY updated_at DESC, id DESC LIMIT ?",
+                params,
             ).fetchall()
-        return [
-            self.public_session(self._session_row(row))
-            for row in rows
-            if row is not None
-        ]
+
+        has_more = len(rows) > limit
+        page = list(rows[:limit])
+        last = page[-1] if has_more else None
+        return {
+            "sessions": [
+                session
+                for session in (self.public_session(self._session_row(row)) for row in page)
+                if session is not None
+            ],
+            "next_cursor": (
+                _encode_session_cursor(str(last["updated_at"]), str(last["id"]))
+                if last is not None
+                else None
+            ),
+            "has_more": has_more,
+        }
+
+    def live_turn_count(self, session_id: str, connection=None) -> int:
+        """Turns that are not finished: archiving must never imply cancelling them."""
+
+        def _count(active) -> int:
+            row = active.execute(
+                "SELECT COUNT(*) FROM agent_v2_turns"
+                " WHERE session_id = ? AND project_id = ?"
+                "   AND status IN ('queued', 'running', 'waiting_user')",
+                (session_id, self.project_id),
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
+
+        if connection is not None:
+            return _count(connection)
+        with self._lock, self._connect() as active:
+            return _count(active)
+
+    def update_session_metadata(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        archived: bool | None = None,
+        expected_updated_at: str,
+    ) -> dict[str, Any]:
+        """Rename or archive under a compare-and-swap on the row's own version.
+
+        Every check and the write happen in one transaction: a client must not be
+        able to archive a session that started a turn a moment earlier, and a lost
+        version has to be reported rather than quietly overwritten.
+        """
+        if title is None and archived is None:
+            raise ValueError("nothing to change")
+        if not str(expected_updated_at or "").strip():
+            raise ValueError("expected_updated_at is required")
+
+        normalized_title: str | None = None
+        if title is not None:
+            normalized_title = str(title).strip()[:160]
+            if not normalized_title:
+                raise ValueError("title cannot be empty")
+
+        now = _now()
+        with self._lock, self._connect() as connection:
+            current = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError("agent session not found")
+            if str(current["updated_at"]) != str(expected_updated_at):
+                raise AgentConflict("session metadata precondition failed")
+            if archived and self.live_turn_count(session_id, connection):
+                raise AgentConflict("session is still running a turn")
+
+            sets = ["updated_at = ?"]
+            params: list[Any] = [now]
+            if normalized_title is not None:
+                sets.append("title = ?")
+                params.append(normalized_title)
+            if archived is not None:
+                sets.append("archived = ?")
+                params.append(1 if archived else 0)
+            params += [session_id, self.project_id, str(expected_updated_at)]
+            cursor = connection.execute(
+                "UPDATE agent_v2_sessions SET " + ", ".join(sets)
+                + " WHERE id = ? AND project_id = ? AND updated_at = ?",
+                params,
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("session metadata precondition failed")
+            row = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+
+        session = self.public_session(self._session_row(row))
+        if session is None:  # pragma: no cover - the row was just written
+            raise KeyError("agent session not found")
+        return session
 
     def get_session(self, session_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
@@ -1055,7 +1287,7 @@ class AgentStore:
                 (now, attempt_id, self.project_id),
             )
         connection.execute(
-            "UPDATE agent_v2_turns SET status = 'expired', error_code = 'interaction_expired', error_message = '作者交互已过期，请重试并重新审批。', version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND status = 'waiting_user'",
+            "UPDATE agent_v2_turns SET status = 'expired', error_code = 'interaction_expired', error_message = '作者交互已过期，请重试并重新审批。', pending_json = '', version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND status = 'waiting_user'",
             (now, turn_id, self.project_id),
         )
         refreshed_attempt = connection.execute(
@@ -1474,8 +1706,14 @@ class AgentStore:
         run_id: str | None = None,
         event_payload: Mapping[str, Any] | None = None,
         assistant_event_payload: Mapping[str, Any] | None = None,
+        artifact: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Commit model output, history, session projection, and final event atomically."""
+        """Commit model output, history, the staged artifact, and final events atomically.
+
+        ``artifact`` describes the reviewable object (kind, title, target binding) but
+        never its text: the body is exactly ``assistant_text``, so whatever T16 applies
+        cannot be a second, diverging copy of the answer the author read.
+        """
 
         now = _now()
         if len(str(assistant_text or "")) > MAX_ASSISTANT_TEXT_CHARS:
@@ -1529,6 +1767,18 @@ class AgentStore:
                     payload=assistant_event_payload,
                     created_at=now,
                 )
+            artifact_pair = None
+            if artifact is not None:
+                artifact_pair = self._stage_artifact_connection(
+                    connection,
+                    session_id=session_id,
+                    turn_id=turn_id,
+                    attempt_id=attempt_id,
+                    run_id=run_id or str(attempt["run_id"]),
+                    content=assistant_text,
+                    spec=artifact,
+                    created_at=now,
+                )
             event = self._append_event_connection(
                 connection,
                 session_id,
@@ -1548,7 +1798,378 @@ class AgentStore:
             "turn": self._turn_row(row),
             "event": self._event_row(event),
             "assistant_event": self._event_row(assistant_event) if assistant_event is not None else None,
+            "artifact": artifact_pair[0] if artifact_pair else None,
+            "artifact_event": self._event_row(artifact_pair[1]) if artifact_pair else None,
         }
+
+    # ── 成果（artifact）：T15 的暂存、查询与修订 ─────────────────────────────
+
+    @staticmethod
+    def _artifact_dict(row: sqlite3.Row) -> dict[str, Any]:
+        item = dict(row)
+        item.pop("rowid", None)
+        item["source_manifest"] = _json(item.pop("source_manifest_json", "{}"), {})
+        item["content"] = item.pop("content_text", "")
+        item["incomplete"] = bool(item.get("incomplete"))
+        # Where the bytes are and which bytes they are: T16 reads through this ref and
+        # must be able to prove the body it applies is the one the author reviewed.
+        item["content_ref"] = f"sha256:{item['content_sha256']}"
+        # `applicable` is derived, never stored: a discarded or superseded object must
+        # not stay applicable because some column still says staged, and text with no
+        # bound target has nothing to be applied *to*.
+        item["applicable"] = (
+            item["status"] == "staged"
+            and not item["incomplete"]
+            and bool(item["target_document_id"] or item["target_chapter_id"])
+        )
+        return item
+
+    def _stage_artifact_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        run_id: str,
+        content: str,
+        spec: Mapping[str, Any],
+        created_at: str,
+        incomplete: bool = False,
+        event_type: str = "artifact_staged",
+    ) -> tuple[dict[str, Any], sqlite3.Row]:
+        body = str(content or "")
+        if len(body) > MAX_ARTIFACT_CONTENT_CHARS:
+            raise ValueError("artifact content exceeds the Agent response limit")
+        kind = str(spec.get("kind") or "").strip()
+        if not _ARTIFACT_KIND_RE.match(kind):
+            raise ValueError("artifact kind must be a lowercase token")
+        artifact_id = f"{ARTIFACT_ID_PREFIX}{uuid.uuid4().hex}"
+        digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        title = _optional_text(spec.get("title"), 200) or _artifact_title(body)
+        target_document_id = _optional_text(spec.get("target_document_id"), 128)
+        target_chapter_id = _optional_text(spec.get("target_chapter_id"), 128)
+        base_fingerprint = _optional_text(spec.get("base_fingerprint"), 128)
+        manifest = spec.get("source_manifest") if isinstance(spec.get("source_manifest"), Mapping) else {}
+        if not body.strip():
+            raise ValueError("artifact content is empty")
+        # Only target-bound work supersedes: two plain answers in one session are both
+        # things the author asked for, and hiding the older one would lose a real answer.
+        if target_document_id or target_chapter_id:
+            connection.execute(
+                "UPDATE agent_v2_artifacts SET status = 'superseded', updated_at = ? "
+                "WHERE project_id = ? AND session_id = ? AND kind = ? AND status = 'staged' "
+                "AND COALESCE(target_document_id, '') = ? AND COALESCE(target_chapter_id, '') = ? "
+                "AND incomplete = 0",
+                (
+                    created_at,
+                    self.project_id,
+                    session_id,
+                    kind,
+                    target_document_id or "",
+                    target_chapter_id or "",
+                ),
+            )
+        connection.execute(
+            """
+            INSERT INTO agent_v2_artifacts (
+                artifact_id, project_id, session_id, turn_id, attempt_id, kind, title,
+                artifact_version, target_document_id, target_chapter_id, base_fingerprint,
+                content_text, content_sha256, content_chars, source_manifest_json, status,
+                incomplete, applied_operation_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 'staged', ?, NULL, ?, ?)
+            """,
+            (
+                artifact_id, self.project_id, session_id, turn_id, attempt_id, kind, title,
+                target_document_id, target_chapter_id, base_fingerprint,
+                body, digest, len(body),
+                json.dumps(dict(manifest or {}), ensure_ascii=False, separators=(",", ":")),
+                1 if incomplete else 0, created_at, created_at,
+            ),
+        )
+        stored = connection.execute(
+            "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+            (self.project_id, artifact_id),
+        ).fetchone()
+        event = self._append_event_connection(
+            connection,
+            session_id,
+            turn_id=turn_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
+            event_type=event_type,
+            status="running",
+            payload={
+                "artifact_id": artifact_id,
+                "kind": kind,
+                "title": title,
+                "artifact_version": 1,
+                "status": "staged",
+                "incomplete": bool(incomplete),
+                "content_chars": len(body),
+                "content_sha256": digest,
+            },
+            created_at=created_at,
+        )
+        return self._artifact_dict(stored), event
+
+    def get_artifact(self, artifact_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            if row is None:
+                return None
+            stored = self._artifact_dict(row)
+            if session_id is not None and stored["session_id"] != session_id:
+                # Answer exactly as a row that never existed would: a session id must
+                # not become a way to probe whether another session holds a given id.
+                return None
+            return stored
+
+    def list_artifacts(
+        self,
+        session_id: str,
+        *,
+        limit: int = 20,
+        cursor: str | None = None,
+        kind: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        """Summaries only, in the order the author produced them."""
+        size = max(1, min(int(limit), 100))
+        if status is not None and status not in ARTIFACT_STATUSES:
+            raise ValueError("invalid artifact status")
+        after = _decode_artifact_cursor(cursor) if cursor else 0
+        clauses = ["project_id = ?", "session_id = ?", "rowid > ?"]
+        params: list[Any] = [self.project_id, session_id, after]
+        if kind:
+            clauses.append("kind = ?")
+            params.append(kind)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY rowid ASC LIMIT ?",
+                (*params, size + 1),
+            ).fetchall()
+        page = rows[:size]
+        return {
+            "artifacts": [
+                {key: value for key, value in self._artifact_dict(row).items() if key not in {"content", "rowid"}}
+                for row in page
+            ],
+            "next_cursor": _encode_artifact_cursor(int(page[-1]["rowid"])) if len(rows) > size and page else None,
+            "has_more": len(rows) > size,
+        }
+
+    def mark_artifact_applied(
+        self,
+        artifact_id: str,
+        *,
+        operation_id: str,
+        expected_artifact_version: int,
+        result: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Record that the reviewed bytes reached the workspace, and say so durably.
+
+        Only this method and the apply path can move a row to `applied`; a PATCH cannot
+        claim a write that never happened.
+        """
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("artifact not found")
+            current = self._artifact_dict(row)
+            if int(expected_artifact_version) != int(current["artifact_version"]):
+                raise AgentConflict("artifact version changed under the apply")
+            if current["status"] != "staged":
+                raise AgentConflict(f"artifact is {current['status']}, not staged")
+            connection.execute(
+                "UPDATE agent_v2_artifacts SET status = 'applied', applied_operation_id = ?, "
+                "target_document_id = COALESCE(?, target_document_id), updated_at = ? "
+                "WHERE project_id = ? AND artifact_id = ?",
+                (
+                    operation_id,
+                    result.get("document_id"),
+                    now,
+                    self.project_id,
+                    artifact_id,
+                ),
+            )
+            updated = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            event = self._append_event_connection(
+                connection,
+                str(updated["session_id"]),
+                turn_id=str(updated["turn_id"]),
+                run_id=str(result.get("run_id") or ""),
+                attempt_id=str(updated["attempt_id"]),
+                event_type="artifact_applied",
+                status="succeeded",
+                payload={
+                    "artifact_id": artifact_id,
+                    "artifact_version": int(updated["artifact_version"]),
+                    "operation_id": operation_id,
+                    "path": str(result.get("path") or ""),
+                    "document_id": result.get("document_id"),
+                    "content_sha256": updated["content_sha256"],
+                    "replayed": bool(result.get("replayed")),
+                },
+                created_at=now,
+            )
+        applied = self._artifact_dict(updated)
+        applied["events"] = [self._event_row(event)]
+        return applied
+
+    def revise_artifact(
+        self,
+        artifact_id: str,
+        *,
+        expected_artifact_version: int,
+        patch: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Author-side revision of a staged object, guarded by its own version.
+
+        Re-binding the target or the base fingerprint is what makes an earlier approval
+        stop covering this text; T16 re-reads the bytes it is about to write.
+        """
+        fields = {
+            "title", "content", "kind", "target_document_id", "target_chapter_id",
+            "base_fingerprint", "source_manifest", "status",
+        }
+        unknown = set(patch) - fields
+        if unknown:
+            raise ValueError(f"unsupported artifact fields: {sorted(unknown)}")
+        if not patch:
+            raise ValueError("nothing to change")
+        status = patch.get("status")
+        # `staged` and `discarded` are the only states an author may put a candidate
+        # into: `superseded` is the store's own judgement about which version of a
+        # target stands, and `applied` may only be written by the path that actually
+        # changed the file — otherwise the UI could report a write that never happened.
+        if status is not None and status not in {"staged", "discarded"}:
+            raise ValueError("invalid artifact status")
+        if "content" in patch:
+            body = str(patch.get("content") or "")
+            if not body.strip():
+                raise ValueError("artifact content is empty")
+            if len(body) > MAX_ARTIFACT_CONTENT_CHARS:
+                raise ValueError("artifact content exceeds the Agent response limit")
+        if "kind" in patch and not _ARTIFACT_KIND_RE.match(str(patch.get("kind") or "").strip()):
+            raise ValueError("artifact kind must be a lowercase token")
+
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("artifact not found")
+            current = self._artifact_dict(row)
+            if current["status"] not in ARTIFACT_EDITABLE_STATUSES:
+                raise AgentConflict("artifact is no longer editable")
+            if int(expected_artifact_version) != int(current["artifact_version"]):
+                raise AgentConflict(
+                    f"artifact version {expected_artifact_version} is not the current "
+                    f"{current['artifact_version']}"
+                )
+            proposed = {
+                "title": current["title"], "kind": current["kind"], "content": current["content"],
+                "target_document_id": current["target_document_id"],
+                "target_chapter_id": current["target_chapter_id"],
+                "base_fingerprint": current["base_fingerprint"], "status": current["status"],
+            }
+            for key in ("title", "kind", "content", "target_document_id", "target_chapter_id", "base_fingerprint"):
+                if key in patch:
+                    proposed[key] = (
+                        _optional_text(patch[key], 128)
+                        if key.startswith("target") or key == "base_fingerprint"
+                        else str(patch[key]).strip()[:200]
+                        if key == "title"
+                        else str(patch[key])
+                    )
+            if status is not None:
+                proposed["status"] = str(status)
+            if all(proposed[key] == current[key] for key in proposed) and (
+                "source_manifest" not in patch
+                or dict(patch.get("source_manifest") or {}) == dict(current["source_manifest"])
+            ):
+                raise ValueError("nothing to change")
+
+            body = proposed["content"]
+            digest = (
+                hashlib.sha256(body.encode("utf-8")).hexdigest()
+                if "content" in patch
+                else current["content_sha256"]
+            )
+            manifest = (
+                dict(patch["source_manifest"])
+                if isinstance(patch.get("source_manifest"), Mapping)
+                else dict(current["source_manifest"])
+            )
+            connection.execute(
+                "UPDATE agent_v2_artifacts SET title = ?, kind = ?, content_text = ?, "
+                "content_sha256 = ?, content_chars = ?, target_document_id = ?, "
+                "target_chapter_id = ?, base_fingerprint = ?, source_manifest_json = ?, "
+                "status = ?, artifact_version = artifact_version + 1, updated_at = ? "
+                "WHERE project_id = ? AND artifact_id = ? AND artifact_version = ?",
+                (
+                    proposed["title"] or _artifact_title(body),
+                    proposed["kind"],
+                    body,
+                    digest,
+                    len(body),
+                    proposed["target_document_id"],
+                    proposed["target_chapter_id"],
+                    proposed["base_fingerprint"],
+                    json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),
+                    proposed["status"],
+                    now,
+                    self.project_id,
+                    artifact_id,
+                    int(expected_artifact_version),
+                ),
+            )
+            updated = connection.execute(
+                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            revision_event = self._append_event_connection(
+                connection,
+                str(updated["session_id"]),
+                turn_id=str(updated["turn_id"]),
+                run_id="",
+                attempt_id=str(updated["attempt_id"]),
+                event_type="artifact_revised",
+                status="running",
+                payload={
+                    "artifact_id": artifact_id,
+                    "artifact_version": int(updated["artifact_version"]),
+                    "status": str(updated["status"]),
+                    "content_sha256": digest,
+                    "content_chars": len(body),
+                },
+                created_at=now,
+            )
+        # Same idiom as the interaction paths: the caller publishes what the
+        # transaction produced, so a published event can never precede the row.
+        revised = self._artifact_dict(updated)
+        revised["events"] = [self._event_row(revision_event)]
+        return revised
 
     def finalize_terminal(
         self,
@@ -1562,7 +2183,14 @@ class AgentStore:
         run_id: str | None = None,
         event_type: str | None = None,
         payload: Mapping[str, Any] | None = None,
+        incomplete_artifact: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Commit a terminal state, and optionally the unfinished text it left behind.
+
+        A degraded run keeps whatever the model managed to write. Staging it as an
+        artifact is only honest while it is marked ``incomplete``: it is material to
+        read, and it is not something T16 may apply.
+        """
         if status not in {"failed", "canceled", "outcome_unknown"}:
             raise ValueError("invalid terminal Agent status")
         now = _now()
@@ -1597,6 +2225,19 @@ class AgentStore:
                     "UPDATE agent_v2_interactions SET status = 'canceled', version = version + 1, resolved_at = COALESCE(resolved_at, ?) WHERE turn_id = ? AND project_id = ? AND status = 'pending'",
                     (now, attempt["turn_id"], self.project_id),
                 )
+            artifact_pair = None
+            if incomplete_artifact is not None:
+                artifact_pair = self._stage_artifact_connection(
+                    connection,
+                    session_id=str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                    attempt_id=attempt_id,
+                    run_id=run_id or str(attempt["run_id"]),
+                    content=str(incomplete_artifact.get("content") or ""),
+                    spec=incomplete_artifact,
+                    created_at=now,
+                    incomplete=True,
+                )
             event = self._append_event_connection(
                 connection,
                 str(attempt["session_id"]),
@@ -1612,7 +2253,12 @@ class AgentStore:
                 "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
                 (attempt["turn_id"], self.project_id),
             ).fetchone()
-        return {"turn": self._turn_row(row), "event": self._event_row(event)}
+        return {
+            "turn": self._turn_row(row),
+            "event": self._event_row(event),
+            "artifact": artifact_pair[0] if artifact_pair else None,
+            "artifact_event": self._event_row(artifact_pair[1]) if artifact_pair else None,
+        }
 
     def cancel_attempt(self, attempt_id: str, *, reason: str = "已取消") -> dict[str, Any]:
         """Apply a durable cancel to queued/waiting work or request it for running work."""

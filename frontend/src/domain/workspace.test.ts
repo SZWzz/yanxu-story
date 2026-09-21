@@ -1,0 +1,50 @@
+import { describe, expect, it } from 'vitest';
+import type { AppConfig } from '../services/config';
+import { displayName, workspaceStatus } from './workspace';
+
+// Field names mirror GET /api/config as implemented in backend/main.py.
+function config(overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    name: 'StoryIDE',
+    version: '0.4.0',
+    searchEnabled: true,
+    demoMode: false,
+    alreadyDonated: false,
+    autosaveDelayMs: 1000,
+    defaultTheme: 'storyide-dark',
+    uploadMaxNoteMb: 10,
+    sharePublicOrigin: '',
+    story: { projectId: 'alpha', proposalsRequireReview: true, schemaVersion: 1 },
+    authentication: { enabled: false },
+    ...overrides,
+  };
+}
+
+describe('workspaceStatus', () => {
+  it('names the bound project and its schema version', () => {
+    expect(workspaceStatus(config())).toEqual({
+      label: '项目 alpha',
+      detail: '状态库 schema v1',
+    });
+  });
+
+  it('reports a missing project instead of implying writes are safe', () => {
+    expect(workspaceStatus(config({ story: { ...config().story, projectId: '' } })).label).toBe(
+      '未绑定项目',
+    );
+  });
+
+  it('surfaces demo mode in text, not only styling', () => {
+    expect(workspaceStatus(config({ demoMode: true })).label).toBe('演示模式');
+  });
+});
+
+describe('displayName', () => {
+  it('falls back when the server sends a blank name', () => {
+    expect(displayName(config({ name: '   ' }), 'StoryIDE')).toBe('StoryIDE');
+  });
+
+  it('keeps an author-configured name', () => {
+    expect(displayName(config({ name: '我的小说台' }), 'StoryIDE')).toBe('我的小说台');
+  });
+});

@@ -5,6 +5,7 @@ import re
 from fastapi.testclient import TestClient
 
 from backend import main
+from note_client import post_note
 
 
 def test_story_project_catalog_is_read_only_before_explicit_creation(monkeypatch, tmp_path):
@@ -64,7 +65,7 @@ def test_story_project_delete_requires_confirmation_and_removes_project_document
         "/api/story/projects",
         json={"project_id": "alpha", "name": "Alpha story"},
     ).status_code == 200
-    assert client.post(
+    assert post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": "# 人物设定\n"},
     ).status_code == 200
@@ -119,7 +120,7 @@ def test_story_rule_markdown_is_readable_after_gui_scaffold_or_manual_edit(monke
     assert scaffold_rules.json()["documents"]["entities"]["entries"] == []
     assert scaffold_rules.json()["documents"]["entities"]["status"] == "empty"
 
-    manual = client.post(
+    manual = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={
             "content": (
@@ -204,7 +205,8 @@ def test_story_rule_documents_parse_all_modules_without_cross_project_leaks(monk
         ),
     }
     for path, content in documents.items():
-        response = client.post(
+        response = post_note(
+            client,
             f"/api/notes/{path}?project_id=alpha",
             json={"content": content},
         )
@@ -250,7 +252,7 @@ def test_person_rule_parser_keeps_following_entries_after_a_level_two_person_hea
         "- 类型：character\n"
         "- 状态：active\n"
     )
-    response = client.post(
+    response = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": content},
     )
@@ -282,7 +284,7 @@ def test_story_rule_autosave_can_defer_structured_sync_until_explicit_commit(mon
         "- 类型：character\n"
         "- 状态：active\n"
     )
-    deferred = client.post(
+    deferred = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": content, "sync_story_rules": False},
     )
@@ -291,7 +293,7 @@ def test_story_rule_autosave_can_defer_structured_sync_until_explicit_commit(mon
     assert deferred.json()["story_sync"]["status"] == "deferred"
     assert client.get("/api/story/entities?project_id=alpha&status=").json()["entities"] == []
 
-    committed = client.post(
+    committed = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": content, "sync_story_rules": True},
     )
@@ -330,7 +332,7 @@ def test_editing_a_marked_entity_block_updates_the_original_instead_of_creating_
             count=1,
             flags=re.MULTILINE,
         )
-        response = client.post(
+        response = post_note(client,
             "/api/notes/人物.md?project_id=alpha",
             json={"content": edited_content},
         )
@@ -359,12 +361,12 @@ def test_copying_a_marked_entity_block_gets_a_stable_copy_identity(monkeypatch, 
     copied_block = original_content[marker_start:]
 
     copied_draft = copied_block.replace("### 林夕", "### 顾yuan", 1)
-    first_copy = client.post(
+    first_copy = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": original_content + "\n" + copied_draft},
     )
     assert first_copy.status_code == 200
-    copied_final = client.post(
+    copied_final = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={
             "content": original_content + "\n" + copied_draft.replace("### 顾yuan", "### 顾源", 1)
@@ -402,7 +404,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
         "- 类型：character\n"
         "- 简介：雾港测绘师\n"
     )
-    first_people = client.post(
+    first_people = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": people},
     )
@@ -415,7 +417,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
         "- 时代：蒸汽与潮汐共存。\n"
         "- 灯塔：灯塔只能在月蚀前点亮（类型：place）。\n"
     )
-    assert client.post(
+    assert post_note(client,
         "/api/notes/世界.md?project_id=alpha",
         json={"content": world},
     ).status_code == 200
@@ -434,7 +436,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
         "- 谓词：来自\n"
         "- 对象：雾港\n"
     )
-    relation_save = client.post(
+    relation_save = post_note(client,
         "/api/notes/关系.md?project_id=alpha",
         json={"content": relations},
     )
@@ -450,7 +452,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
         "- 状态：open\n"
         "- 人物：顾宁、林澈\n"
     )
-    thread_save = client.post(
+    thread_save = post_note(client,
         "/api/notes/故事线.md?project_id=alpha",
         json={"content": threads},
     )
@@ -481,7 +483,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
     assert threads_state[0]["summary"].startswith("顾宁和林澈")
     assert set(threads_state[0]["entity_ids"]) == {entities["顾宁"]["id"], entities["林澈"]["id"]}
 
-    repeated = client.post(
+    repeated = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": people},
     )
@@ -492,7 +494,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
     changed_people = people.replace("灯塔守望者", "灯塔守望者（已退休）").replace(
         "- 简介：雾港测绘师", "- 简介：雾港测绘师\n- 状态：archived"
     )
-    changed = client.post(
+    changed = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": changed_people},
     )
@@ -501,7 +503,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
     assert client.get("/api/story/entities?project_id=alpha&status=archived").json()["entities"][0]["name"] == "林澈"
 
     changed_thread = threads.replace("必须查明", "已经查明").replace("- 状态：open", "- 状态：resolved")
-    changed_thread_response = client.post(
+    changed_thread_response = post_note(client,
         "/api/notes/故事线.md?project_id=alpha",
         json={"content": changed_thread},
     )
@@ -509,7 +511,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
     assert changed_thread_response.json()["story_sync"]["updated"]["threads"] == 1
     assert client.get("/api/story/threads?project_id=alpha").json()["threads"][0]["status"] == "resolved"
 
-    blank = client.post(
+    blank = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={"content": ""},
     )
@@ -517,7 +519,7 @@ def test_editing_all_story_rule_markdown_documents_reconciles_project_state(monk
     assert blank.json()["story_sync"]["changed"] is False
     assert len(client.get("/api/story/entities?project_id=alpha&status=").json()["entities"]) == 4
 
-    invalid = client.post(
+    invalid = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={
             "content": people.replace(

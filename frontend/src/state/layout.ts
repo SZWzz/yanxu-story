@@ -1,0 +1,294 @@
+import { create } from 'zustand';
+import {
+  LAYOUT,
+  canSplit,
+  clampDockWidth,
+  defaultDockWidth,
+  mainWidth,
+  shouldAutoCollapseSidebar,
+} from '../domain/layout';
+
+/**
+ * Layout preferences, one set per project (main plan §3.1: a new project starts
+ * with the dock collapsed, later visits restore that project's own choice).
+ *
+ * Only the persisted slice is written to storage; viewport size is runtime state
+ * and must never be restored from a previous window.
+ */
+
+const STORAGE_KEY = 'storyide.layout.v1';
+
+export interface ProjectLayout {
+  dockOpen: boolean;
+  dockWidthPx: number;
+  dockMaximized: boolean;
+  sidebarCollapsed: boolean;
+}
+
+export type WorkspaceMode = 'task-only' | 'split' | 'single-pane' | 'maximized';
+export type Pane = 'task' | 'document';
+
+const defaultProjectLayout = (viewportWidth: number): ProjectLayout => ({
+  dockOpen: false,
+  dockWidthPx: viewportWidth > 0 ? defaultDockWidth(viewportWidth) : 0,
+  dockMaximized: false,
+  sidebarCollapsed: false,
+});
+
+interface LayoutState extends ProjectLayout {
+  activeProjectId: string | null;
+  viewportWidth: number;
+  viewportHeight: number;
+  mode: WorkspaceMode;
+  pane: Pane;
+  /**
+   * `sidebarCollapsed` is what the rail looks like; these two are why. Keeping them
+   * apart is what lets a narrow window close the rail and a wider one open it again
+   * without forgetting that the author had closed it on purpose.
+   */
+  authoredSidebarCollapsed: boolean;
+  autoCollapsed: boolean;
+  /** Widths the dock had before maximizing, so 返回任务 restores the layout. */
+  byProject: Record<string, ProjectLayout>;
+
+  reset: () => void;
+  hydrate: () => void;
+  setProject: (projectId: string) => void;
+  setViewport: (width: number, height: number) => void;
+  openDock: () => void;
+  closeDock: () => void;
+  toggleDock: () => void;
+  setDockWidth: (widthPx: number) => void;
+  resizeDockBy: (deltaPx: number) => void;
+  toggleDockMaximized: () => void;
+  setSidebarCollapsed: (collapsed: boolean) => void;
+  toggleSidebar: () => void;
+  showTaskPane: () => void;
+  showDocumentPane: () => void;
+}
+
+function deriveMode(layout: ProjectLayout, viewportWidth: number): WorkspaceMode {
+  if (!layout.dockOpen) return 'task-only';
+  if (layout.dockMaximized) return 'maximized';
+  if (!canSplit(viewportWidth)) return 'single-pane';
+  return 'split';
+}
+
+/**
+ * A narrow window closes the rail; the author's own choice is what persists. They are
+ * combined here rather than stored as one flag so the rail can reopen when there is
+ * room again — an auto-collapse written into the preference was permanent, and the
+ * first measurement of a fresh shell is 0 wide, so every visit started collapsed.
+ */
+function railCollapsed(authored: boolean, auto: boolean): boolean {
+  return authored || auto;
+}
+
+/**
+ * The width the conversation and the dock can actually divide. Every dock decision is
+ * measured against this, not against the window: a 1280 window with a 240px rail does
+ * not have 1280px of pane in it, and the two columns overlapped when they were sized
+ * as if it did.
+ */
+function roomOf(state: {
+  viewportWidth: number;
+  authoredSidebarCollapsed: boolean;
+  autoCollapsed: boolean;
+}): number {
+  return mainWidth(
+    state.viewportWidth,
+    railCollapsed(state.authoredSidebarCollapsed, state.autoCollapsed),
+  );
+}
+
+/**
+ * Clamp only once the window has actually been measured. A width the author chose
+ * before the first resize callback must not be silently discarded by clamping
+ * against an unknown (zero) viewport.
+ */
+function fitDockWidth(viewportWidth: number, requestedPx: number): number {
+  if (viewportWidth <= 0) return Math.max(0, Math.round(requestedPx));
+  return clampDockWidth(viewportWidth, requestedPx);
+}
+
+function readStored(): Record<string, ProjectLayout> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) return {};
+    const out: Record<string, ProjectLayout> = {};
+    for (const [projectId, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const candidate = value as Partial<ProjectLayout>;
+      if (
+        typeof candidate?.dockOpen === 'boolean' &&
+        typeof candidate.dockWidthPx === 'number' &&
+        typeof candidate.dockMaximized === 'boolean' &&
+        typeof candidate.sidebarCollapsed === 'boolean'
+      ) {
+        out[projectId] = {
+          dockOpen: candidate.dockOpen,
+          dockWidthPx: candidate.dockWidthPx,
+          dockMaximized: candidate.dockMaximized,
+          sidebarCollapsed: candidate.sidebarCollapsed,
+        };
+      }
+    }
+    return out;
+  } catch {
+    // A corrupt preference file must not break boot; the defaults are safe.
+    return {};
+  }
+}
+
+function persist(byProject: Record<string, ProjectLayout>) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(byProject));
+  } catch {
+    /* storage full or blocked: layout still works for this session */
+  }
+}
+
+const initial = {
+  activeProjectId: null as string | null,
+  viewportWidth: 0,
+  viewportHeight: 0,
+  pane: 'task' as Pane,
+  byProject: {} as Record<string, ProjectLayout>,
+  authoredSidebarCollapsed: false,
+  autoCollapsed: false,
+  ...defaultProjectLayout(0),
+  mode: 'task-only' as WorkspaceMode,
+};
+
+export const useLayoutStore = create<LayoutState>((set, get) => {
+  /** Commit the active project's layout, recompute the derived mode, persist. */
+  function commit(patch: Partial<ProjectLayout>, extra: Partial<LayoutState> = {}) {
+    const state = get();
+    const authored = patch.sidebarCollapsed ?? state.authoredSidebarCollapsed;
+    const auto = extra.autoCollapsed ?? state.autoCollapsed;
+    const rail = railCollapsed(authored, auto);
+    // A viewport the caller is about to apply has to be the one this decision uses,
+    // or a resize derives its mode from the window the author just left.
+    const viewportWidth = extra.viewportWidth ?? state.viewportWidth;
+    const merged: ProjectLayout = {
+      dockOpen: patch.dockOpen ?? state.dockOpen,
+      dockWidthPx: patch.dockWidthPx ?? state.dockWidthPx,
+      dockMaximized: patch.dockMaximized ?? state.dockMaximized,
+      // Only the author's own choice is stored; a window that happens to be narrow
+      // is not a preference.
+      sidebarCollapsed: authored,
+    };
+    const byProject = state.activeProjectId
+      ? { ...state.byProject, [state.activeProjectId]: merged }
+      : state.byProject;
+    set({
+      ...merged,
+      authoredSidebarCollapsed: authored,
+      autoCollapsed: auto,
+      sidebarCollapsed: rail,
+      byProject,
+      mode: deriveMode(merged, mainWidth(viewportWidth, rail)),
+      ...extra,
+    });
+    persist(byProject);
+  }
+
+  return {
+    ...initial,
+
+    reset: () => set({ ...initial, byProject: {} }),
+
+    hydrate: () => {
+      const byProject = readStored();
+      set({ byProject });
+      const active = get().activeProjectId;
+      if (active && byProject[active]) {
+        const layout = byProject[active];
+        const auto = get().autoCollapsed;
+        const rail = railCollapsed(layout.sidebarCollapsed, auto);
+        set({
+          ...layout,
+          authoredSidebarCollapsed: layout.sidebarCollapsed,
+          autoCollapsed: auto,
+          sidebarCollapsed: rail,
+          mode: deriveMode(layout, mainWidth(get().viewportWidth, rail)),
+        });
+      }
+    },
+
+    setProject: (projectId) => {
+      const state = get();
+      const auto = shouldAutoCollapseSidebar(state.viewportWidth);
+      const stored = state.byProject[projectId];
+      const layout =
+        stored ?? { ...defaultProjectLayout(mainWidth(state.viewportWidth, auto)), sidebarCollapsed: false };
+      const byProject = stored ? state.byProject : { ...state.byProject, [projectId]: layout };
+      const rail = railCollapsed(layout.sidebarCollapsed, auto);
+      set({
+        activeProjectId: projectId,
+        byProject,
+        ...layout,
+        mode: deriveMode(layout, mainWidth(state.viewportWidth, rail)),
+        pane: 'task',
+        autoCollapsed: auto,
+        authoredSidebarCollapsed: layout.sidebarCollapsed,
+        sidebarCollapsed: rail,
+      });
+      persist(byProject);
+    },
+
+    setViewport: (width, height) => {
+      const state = get();
+      const auto = shouldAutoCollapseSidebar(width);
+      const rail = railCollapsed(state.authoredSidebarCollapsed, auto);
+      const roomPx = mainWidth(width, rail);
+      // A dock width saved from a wider window must be re-clamped to this one.
+      const dockWidthPx = state.dockOpen
+        ? fitDockWidth(roomPx, state.dockWidthPx || defaultDockWidth(roomPx))
+        : state.dockWidthPx;
+      commit({ dockWidthPx }, { viewportWidth: width, viewportHeight: height, autoCollapsed: auto });
+    },
+
+    openDock: () => {
+      const state = get();
+      commit({
+        dockOpen: true,
+        dockWidthPx: state.dockWidthPx || defaultDockWidth(roomOf(state)),
+      });
+      if (get().mode === 'single-pane') set({ pane: 'document' });
+    },
+
+    closeDock: () => {
+      commit({ dockOpen: false, dockMaximized: false });
+      set({ pane: 'task' });
+    },
+
+    toggleDock: () => (get().dockOpen ? get().closeDock() : get().openDock()),
+
+    setDockWidth: (widthPx) => commit({ dockWidthPx: fitDockWidth(roomOf(get()), widthPx) }),
+
+    resizeDockBy: (deltaPx) =>
+      commit({ dockWidthPx: fitDockWidth(roomOf(get()), get().dockWidthPx + deltaPx) }),
+
+    toggleDockMaximized: () => {
+      const state = get();
+      // Width is untouched: 返回任务 must land back on the previous layout.
+      commit({ dockMaximized: !state.dockMaximized, dockOpen: true });
+    },
+
+    setSidebarCollapsed: (collapsed) => commit({ sidebarCollapsed: collapsed }),
+
+    // The author's own flag, not the effective one: while the window is narrow the
+    // rail stays shut whatever they press, so toggling the visible state would
+    // appear to do nothing and then flip back.
+    toggleSidebar: () => commit({ sidebarCollapsed: !get().authoredSidebarCollapsed }),
+
+    showTaskPane: () => set({ pane: 'task' }),
+
+    showDocumentPane: () => set({ pane: 'document' }),
+  };
+});
+
+export const LAYOUT_STORAGE_KEY = STORAGE_KEY;
+export const LAYOUT_STEP_PX = LAYOUT.resizeStepPx;

@@ -1,0 +1,109 @@
+import {
+  isExpired,
+  memoryRecoveryStore,
+  type RecoveryRecord,
+  type RecoveryStore,
+} from '../domain/recovery';
+
+/**
+ * IndexedDB binding for local draft recovery (main plan §5.1: IndexedDB 存本机恢复
+ * 草稿，设置保存期限和清理入口).
+ *
+ * Scope is deliberately narrow: project id, document id, path, the draft text and
+ * the fingerprint it forked from. No provider configuration and no credentials —
+ * this store holds nothing but what an unsaved draft needs to come back.
+ */
+
+const DB_NAME = 'storyide-recovery';
+const STORE_NAME = 'drafts';
+const PROJECT_INDEX = 'by-project';
+const DB_VERSION = 1;
+
+const rowKey = (projectId: string, documentId: string) => `${projectId}\u0000${documentId}`;
+
+function openDatabase(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      const store = database.objectStoreNames.contains(STORE_NAME)
+        ? request.transaction!.objectStore(STORE_NAME)
+        : database.createObjectStore(STORE_NAME, { keyPath: 'key' });
+      if (!store.indexNames.contains(PROJECT_INDEX)) {
+        store.createIndex(PROJECT_INDEX, 'projectId');
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('indexeddb open failed'));
+    request.onblocked = () => reject(new Error('indexeddb blocked by another connection'));
+  });
+}
+
+function completed(transaction: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error ?? new Error('indexeddb transaction failed'));
+    transaction.onabort = () => reject(transaction.error ?? new Error('indexeddb transaction aborted'));
+  });
+}
+
+function wrap<T>(request: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error('indexeddb request failed'));
+  });
+}
+
+function indexedDbRecoveryStore(): RecoveryStore {
+  let pending: Promise<IDBDatabase> | null = null;
+  const database = () => (pending ??= openDatabase());
+
+  return {
+    async load(projectId, documentId) {
+      const db = await database();
+      const transaction = db.transaction(STORE_NAME, 'readonly');
+      const row = await wrap(transaction.objectStore(STORE_NAME).get(rowKey(projectId, documentId)));
+      return (row as RecoveryRecord & { key: string }) ?? null;
+    },
+
+    async save(record) {
+      const db = await database();
+      const transaction = db.transaction(STORE_NAME, 'readwrite');
+      transaction.objectStore(STORE_NAME).put({ ...record, key: rowKey(record.projectId, record.documentId) });
+      await completed(transaction);
+    },
+
+    async remove(projectId, documentId) {
+      const db = await database();
+      const transaction = db.transaction(STORE_NAME, 'readwrite');
+      transaction.objectStore(STORE_NAME).delete(rowKey(projectId, documentId));
+      await completed(transaction);
+    },
+
+    async list(projectId) {
+      const db = await database();
+      const transaction = db.transaction(STORE_NAME, 'readonly');
+      const rows = await wrap(transaction.objectStore(STORE_NAME).index(PROJECT_INDEX).getAll(projectId));
+      return rows as unknown as RecoveryRecord[];
+    },
+
+    async prune(nowMs = Date.now()) {
+      const db = await database();
+      const transaction = db.transaction(STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(STORE_NAME);
+      const rows = (await wrap(store.getAll())) as unknown as (RecoveryRecord & { key: string })[];
+      const stale = rows.filter((row) => isExpired(row.savedAt, nowMs));
+      for (const row of stale) store.delete(row.key);
+      await completed(transaction);
+      return stale.length;
+    },
+  };
+}
+
+/**
+ * One instance for the app. A browser that blocks IndexedDB (private mode, a
+ * disabled storage partition) still gets a working session, just without
+ * cross-reload recovery — the author sees the same UI and loses nothing saved.
+ */
+export const recoveryStore: RecoveryStore =
+  typeof indexedDB === 'undefined' ? memoryRecoveryStore() : indexedDbRecoveryStore();

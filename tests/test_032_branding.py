@@ -1,10 +1,19 @@
 import json
 import struct
+import zlib
 from pathlib import Path
 from xml.etree import ElementTree
 
+import pytest
+
+from pwa_assets import require_pwa_assets
+
+_require_pwa_assets = require_pwa_assets
+
 
 ROOT = Path(__file__).resolve().parents[1]
+BRAND_BLUE = (37, 99, 235)
+BRAND_PAPER = (248, 250, 252)
 
 
 def _png_dimensions(path: Path) -> tuple[int, int]:
@@ -14,6 +23,74 @@ def _png_dimensions(path: Path) -> tuple[int, int]:
     return width, height
 
 
+def _png_pixels(path: Path) -> list[tuple[tuple[int, int, int], ...]]:
+    """Decode an 8-bit, non-interlaced PNG into rows of (r, g, b).
+
+    Dimensions alone prove nothing about the picture: the first version of the icon
+    renderer wrote five correctly-sized PNGs of a broken-image placeholder, and every
+    size assertion in this file was satisfied by them. So the raster gate looks at
+    pixels.
+    """
+
+    data = path.read_bytes()
+    position = 8
+    width = height = 0
+    channels = 3
+    idat = bytearray()
+    while position + 8 <= len(data):
+        length = struct.unpack(">I", data[position : position + 4])[0]
+        kind = data[position + 4 : position + 8]
+        chunk = data[position + 8 : position + 8 + length]
+        position += 12 + length
+        if kind == b"IHDR":
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", chunk)
+            assert bit_depth == 8 and interlace == 0, (bit_depth, interlace)
+            assert color_type in {2, 6}, color_type
+            channels = 4 if color_type == 6 else 3
+        elif kind == b"IDAT":
+            idat += chunk
+        elif kind == b"IEND":
+            break
+
+    raw = zlib.decompress(bytes(idat))
+    stride = width * channels
+    rows: list[bytes] = []
+    previous = bytearray(stride)
+    offset = 0
+    for _ in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        line = bytearray(raw[offset : offset + stride])
+        offset += stride
+        for index in range(stride):
+            left = line[index - channels] if index >= channels else 0
+            up = previous[index]
+            up_left = previous[index - channels] if index >= channels else 0
+            if filter_type == 1:
+                line[index] = (line[index] + left) & 0xFF
+            elif filter_type == 2:
+                line[index] = (line[index] + up) & 0xFF
+            elif filter_type == 3:
+                line[index] = (line[index] + ((left + up) >> 1)) & 0xFF
+            elif filter_type == 4:
+                predictor = left + up - up_left
+                distances = (abs(predictor - left), abs(predictor - up), abs(predictor - up_left))
+                nearest = (left, up, up_left)[distances.index(min(distances))]
+                line[index] = (line[index] + nearest) & 0xFF
+            else:
+                assert filter_type == 0, filter_type
+        rows.append(bytes(line))
+        previous = line
+    assert offset == len(raw), (offset, len(raw))
+    return [
+        tuple(tuple(pixel[index : index + 3]) for index in range(0, stride, channels)) for pixel in rows
+    ]
+
+
+def _near(color: tuple[int, int, int], reference: tuple[int, int, int], tolerance: int = 12) -> bool:
+    return all(abs(left - right) <= tolerance for left, right in zip(color, reference))
+
+
 def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
     guidelines = (ROOT / "docs" / "brand-guidelines.md").read_text(encoding="utf-8")
     assert "StoryIDE" in guidelines
@@ -21,7 +98,9 @@ def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
     assert "#2563EB" in guidelines
     assert "APP_NAME" in guidelines
 
-    manifest = json.loads((ROOT / "frontend" / "manifest.json").read_text(encoding="utf-8"))
+    _require_pwa_assets()
+
+    manifest = json.loads((ROOT / "frontend" / "public" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["short_name"] == "StoryIDE"
     assert manifest["id"] == "/?source=pwa"
     assert manifest["description"] == "A local-first workspace for long-form writing"
@@ -35,7 +114,7 @@ def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
     assert icons["/static/icon-512.png"]["type"] == "image/png"
     assert icons["/static/icon-512.png"]["sizes"] == "512x512"
 
-    for relative_path in ("frontend/index.html", "frontend/login.html"):
+    for relative_path in ("frontend/index.html", "frontend/public/login.html", "frontend/dist/index.html"):
         content = (ROOT / relative_path).read_text(encoding="utf-8")
         assert 'type="image/png" href="/static/favicon.svg"' not in content
         assert '/static/favicon-16.png' in content
@@ -46,56 +125,87 @@ def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
 
 
 def test_032_logo_assets_are_vector_marks_without_legacy_discovery_visuals():
+    _require_pwa_assets()
+
     for relative_path in (
-        "frontend/logo.svg",
-        "frontend/favicon.svg",
-        "frontend/wordmark.svg",
-        "frontend/wordmark-reversed.svg",
+        "frontend/public/logo.svg",
+        "frontend/public/favicon.svg",
+        "frontend/brand/icon-master.svg",
     ):
         path = ROOT / relative_path
         root = ElementTree.fromstring(path.read_text(encoding="utf-8"))
         assert root.tag.endswith("svg")
         assert root.attrib.get("viewBox")
         content = path.read_text(encoding="utf-8").lower()
-        if "wordmark" in path.name:
-            assert "<text" not in content
-            assert "storyide line sans" in content
-        else:
-            assert "lineargradient" not in content
+        assert "lineargradient" not in content
         assert "magnifying" not in content
         assert "667eea" not in content
         assert "764ba2" not in content
         assert "5568d3" not in content
 
 
-def test_032_raster_assets_and_build_cache_are_complete():
+def test_032_raster_assets_are_the_declared_sizes():
+    """旧构建（build.mjs/sw.js/ui=98 版本号）的等价规则已换人守：
+    `tests/test_release_paths.py`（Dockerfile/CI 与发布产物）、`tests/test_static_cache_gates.py`
+    （哈希资产永久缓存 + 入口页每次复核）、`tests/test_delivery.py`（构建入口本身）。
+    """
+
+    _require_pwa_assets()
+
     expected_sizes = {
-        "frontend/favicon-16.png": (16, 16),
-        "frontend/favicon-32.png": (32, 32),
-        "frontend/apple-touch-icon.png": (180, 180),
-        "frontend/icon-192.png": (192, 192),
-        "frontend/icon-512.png": (512, 512),
+        "frontend/public/favicon-16.png": (16, 16),
+        "frontend/public/favicon-32.png": (32, 32),
+        "frontend/public/apple-touch-icon.png": (180, 180),
+        "frontend/public/icon-192.png": (192, 192),
+        "frontend/public/icon-512.png": (512, 512),
     }
     for relative_path, expected in expected_sizes.items():
         path = ROOT / relative_path
         assert path.is_file(), relative_path
         assert _png_dimensions(path) == expected
 
-    build = (ROOT / "frontend" / "build.mjs").read_text(encoding="utf-8")
-    for relative_path in expected_sizes:
-        assert Path(relative_path).name in build
 
-    index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    sw = (ROOT / "frontend" / "sw.js").read_text(encoding="utf-8")
-    semantic_runtime = (ROOT / "frontend" / "story-language-runtime.js").read_text(encoding="utf-8")
-    assert 'class="storyide-wordmark-heading storyide-wordmark-heading-light"' in index
-    assert 'class="storyide-wordmark-heading storyide-wordmark-heading-reversed"' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=98' in index
-    assert '/static/app.js?v=__APP_VERSION__&ui=98' in sw
-    assert '/static/story-language-runtime.js?v=__APP_VERSION__&ui=98' in index
-    assert './story-language-service.js?ui=98' in semantic_runtime
-    assert "/static/icon-192.png" in sw
-    assert "/static/icon-512.png" in sw
+def test_032_raster_assets_actually_draw_the_mark():
+    """尺寸对不代表画对了。
+
+    图标渲染脚本的第一版写出过五张尺寸完全正确、内容却是浏览器"图片加载失败"占位符的
+    PNG，上面那条按尺寸断言的用例对它们全部放行。所以这里逐像素看三件事：整块底色是
+    StoryIDE 蓝（启动器遮罩下不留透明角）、页面承载体真的被画出来、以及这个记号唯一的
+    识别点 —— 那条线越过了页面右边缘，画在蓝底上而不是纸里。
+    """
+
+    _require_pwa_assets()
+
+    for relative_path in (
+        "frontend/public/favicon-16.png",
+        "frontend/public/favicon-32.png",
+        "frontend/public/apple-touch-icon.png",
+        "frontend/public/icon-192.png",
+        "frontend/public/icon-512.png",
+    ):
+        pixels = _png_pixels(ROOT / relative_path)
+        height = len(pixels)
+        width = len(pixels[0])
+        assert (width, height) == _png_dimensions(ROOT / relative_path)
+
+        corner = pixels[0][0]
+        assert _near(corner, BRAND_BLUE), f"{relative_path}: 角落是 {corner}，不是 StoryIDE 蓝"
+        colours = {pixel for row in pixels for pixel in row}
+        assert len(colours) >= 6, f"{relative_path}: 整张只有 {len(colours)} 种颜色，这是空图"
+
+        paper = [
+            (x, y)
+            for y in range(height)
+            for x in range(width)
+            if _near(pixels[y][x], BRAND_PAPER)
+        ]
+        share = len(paper) / (width * height)
+        assert share >= 0.05, f"{relative_path}: 纸白只占 {share:.1%}，页面承载体没画出来"
+
+        story_line = [
+            (x, y) for (x, y) in paper if x / width >= 0.63 and 0.40 <= y / height <= 0.80
+        ]
+        assert story_line, f"{relative_path}: 页面右边缘之外没有那条故事线，记号退化成一张纸"
 
 
 def test_032_release_identity_is_0_4_0_and_active_surfaces_are_storyide():
@@ -109,17 +219,27 @@ def test_032_release_identity_is_0_4_0_and_active_surfaces_are_storyide():
 
     for relative_path in (
         "frontend/index.html",
-        "frontend/login.html",
-        "frontend/manifest.json",
-        "frontend/sw.js",
+        "frontend/public/login.html",
         "README.md",
         "PRODUCT.md",
         "config.yaml",
         "run.py",
     ):
         content = (ROOT / relative_path).read_text(encoding="utf-8")
-        assert "NoteDiscovery" not in content
-        assert "notediscovery.com" not in content
+        assert "NoteDiscovery" not in content, relative_path
+        assert "notediscovery.com" not in content, relative_path
+
+    # 整棵前端源码树一并扫：新前端是这轮新写的，旧品牌混进来没人会发现。
+    sources = [
+        path
+        for pattern in ("src/**/*.tsx", "src/**/*.ts", "public/*.html", "index.html")
+        for path in (ROOT / "frontend").glob(pattern)
+    ]
+    assert sources, "前端源码树扫不到任何文件，这条门禁就没测到东西"
+    for path in sources:
+        content = path.read_text(encoding="utf-8")
+        assert "NoteDiscovery" not in content, path
+        assert "notediscovery.com" not in content, path
 
 
 def test_032_product_taglines_describe_story_creation_not_a_knowledge_base():
@@ -147,8 +267,8 @@ def test_all_locale_taglines_are_storyide_safe_and_partial_surfaces_are_explicit
 def test_storyide_copy_and_status_labels_match_the_current_product_model():
     zh = json.loads((ROOT / "locales" / "zh-CN.json").read_text(encoding="utf-8"))
     en = json.loads((ROOT / "locales" / "en-US.json").read_text(encoding="utf-8"))
-    index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    app = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+    # 旧实现里这一条还断言 `app.js` 的 storyRagModeLabel 等函数名与 index.html 的插值；
+    # 那些标签属于被删掉的 RAG 面板（本版未承接，coverage §5 已记），文案口径留下。
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     mcp_tools = (ROOT / "mcp_server" / "tools.py").read_text(encoding="utf-8")
 
@@ -161,34 +281,22 @@ def test_storyide_copy_and_status_labels_match_the_current_product_model():
     assert zh["sidebar"]["folders_and_notes"] == "项目文档"
     assert en["sidebar"]["folders_and_notes"] == "Project documents"
 
-    assert "storyRagModeLabel" in app
-    assert "storyRagScopeLabel" in app
-    assert "storyRagStatusLabel" in app
-    assert "storyModelStatusLabel" in app
-    assert "storyRagModeLabel(storyRagSettings.retrieval_mode)" in index
-    assert "storyRagScopeLabel(storyRagSettings.index_scope)" in index
-    assert "storyModelStatusLabel" in index
-    assert "storyRagStatusLabel(storyRagStatus)" in index
-
     assert "knowledge-base" not in pyproject
     assert "personal-wiki" not in pyproject
     assert "in the knowledge base" not in mcp_tools
 
 
-def test_creation_entry_and_implicit_project_recovery_are_part_of_one_workspace():
-    index = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8")
-    app = (ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+def test_claiming_an_implicit_project_is_still_one_request():
+    """旧版这条断言写的是 Alpine 模板里的按钮 id 与 `case 'project'` 分支。
 
-    assert 'id="story-new-story-actions"' in index
-    assert "t('story.new_chapter')" in index
-    assert "t('story.new_project')" in index
-    assert "t('sidebar.new_drawing')" in index
-    assert "storyProjectClaimId" in index
-    assert "story.unclaimed_project_desc" in index
-    assert "openStoryProjectClaimCreator" in index
-    assert "projects/" in app
-    assert "/claim" in app
-    assert "new_button_option_project" in index
-    assert "new_button_option_chapter" in index
-    assert "case 'project'" in app
-    assert "case 'chapter'" in app
+    规则本身（未认领项目要能在同一工作区里被认领，不另开一套入口）由真实路由守着；
+    这里只保留能对上现实现的那半边，其余随 `tests/test_story_ui.py` 一起归档。
+    """
+
+    routes = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+
+    assert '@api_router.post("/story/projects/{project_id}/claim", tags=["Story"])' in routes
+    state = (ROOT / "backend" / "story_state.py").read_text(encoding="utf-8")
+    assert "def claim_project(" in state
+    # 行为面（认领后 is_implicit 变 0、跨项目不回显存在性）由
+    # tests/test_story_api.py 对真实路由的断言守着，这里不重复一遍假想形状。

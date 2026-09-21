@@ -32,6 +32,11 @@ def test_agent_http_rejects_provider_model_and_reasoning_authority_fields(monkey
         model_factory=lambda _request: TestModel(custom_output_text="ok"),
     )
     monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    # `with TestClient(...)` runs the app lifespan, and the lifespan resolves the
+    # vault from `main.config`. Without these two lines the real `data/` vault is
+    # opened (and `ensure_directories` pointed at it) by an ordinary test run.
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
 
     with TestClient(main.app) as client:
         created = client.post(

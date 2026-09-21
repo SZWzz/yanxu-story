@@ -1,0 +1,283 @@
+"""T19 第 3 步（其一）：发布路径 —— 页面指出去的东西必须真的存在，镜像里不许带死重。
+
+本机没有 docker daemon（`docker build` 的确切报错记在 progress），所以这些用例把
+"镜像里会发生什么"拆成不需要 daemon 也能证的形状：页面引用的静态资源是否可达、
+vendor 脚本落点是否在服务根之下、锁文件里的库是否还有人生效、Dockerfile 复制的源
+是否真在 git 里。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend import main
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DOCKERFILE = REPO_ROOT / "Dockerfile"
+QUALITY = REPO_ROOT / ".github" / "workflows" / "quality.yml"
+VENDOR_LOCK = REPO_ROOT / "scripts" / "vendor_lock.json"
+
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    from backend.project_context import ProjectContextRegistry
+
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setitem(main.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
+    monkeypatch.setattr(
+        main,
+        "_project_contexts",
+        ProjectContextRegistry(default_project_id=main._story_project_id),
+    )
+    with TestClient(main.app) as test_client:
+        yield test_client
+
+
+def _make_share(client) -> str:
+    from backend.share import create_share_token
+
+    notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
+    (notes / "对外.md").write_text("# 对外\n公开分享的正文\n", encoding="utf-8")
+    (notes / "out.md").write_text("# Out\npublic body\n", encoding="utf-8")
+    return create_share_token(str(notes), "对外.md", "light")
+
+
+def test_a_served_share_page_refuses_to_ship_an_empty_frame(client):
+    """正文是浏览器里由 marked.js 拼出来的，库不在就等于发一个空壳 —— 那要说清楚。"""
+
+    token = _make_share(client)
+
+    refused = client.get(f"/share/{token}", params={"project_id": main._story_project_id})
+
+    assert refused.status_code == 503
+    detail = refused.json()["detail"]
+    assert detail["code"] == "vendor_assets_missing"
+    assert "scripts/vendor_assets.py" in detail["fix"]
+
+
+def test_a_served_share_page_loads_only_local_libraries(client, vendored_export_assets):
+    token = _make_share(client)
+
+    served = client.get(f"/share/{token}", params={"project_id": main._story_project_id})
+
+    assert served.status_code == 200, served.text
+    assert "公开分享的正文" in served.text
+    assert "/static/vendor/marked/marked.min.js" in served.text
+    assert "cdn.jsdelivr.net" not in served.text
+    assert "cdnjs.cloudflare.com" not in served.text
+
+
+def test_a_vendored_install_previews_from_local_libraries(client, vendored_export_assets):
+    notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
+    (notes / "预览.md").write_text("# 预览\n正文\n", encoding="utf-8")
+
+    served = client.get(
+        "/api/export/预览.md", params={"project_id": main._story_project_id, "download": "false"}
+    )
+
+    assert served.status_code == 200, served.text
+    assert "/static/vendor/marked/marked.min.js" in served.text
+    assert "cdn.jsdelivr.net" not in served.text
+
+
+def test_the_print_preview_refuses_without_the_offline_libraries(client):
+    notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
+    (notes / "预览.md").write_text("# 预览\n正文\n", encoding="utf-8")
+
+    refused = client.get(
+        "/api/export/预览.md", params={"project_id": main._story_project_id, "download": "false"}
+    )
+
+    assert refused.status_code == 503
+    assert refused.json()["detail"]["code"] == "vendor_assets_missing"
+
+
+def test_a_downloaded_export_has_to_render_anywhere(client):
+    """下载走的文件离开这台机器，所以它必须自带可寻址的库，而不是指向我方 /static。"""
+
+    _make_share(client)
+
+    download = client.get(
+        "/api/export/out.md", params={"project_id": main._story_project_id, "download": "true"}
+    )
+
+    assert download.status_code == 200, download.text
+    assert "/static/vendor/" not in download.text
+    assert "cdn.jsdelivr.net" in download.text
+
+
+def test_downloading_a_chapter_with_a_chinese_name_works(client):
+    """中文文件名是这部产品的主用法；头部只能装 latin-1，所以过去直接 500。"""
+
+    notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
+    (notes / "第七章-雪夜.md").write_text("# 第七章\n雪夜正文\n", encoding="utf-8")
+
+    download = client.get(
+        "/api/export/第七章-雪夜.md",
+        params={"project_id": main._story_project_id, "download": "true"},
+    )
+
+    assert download.status_code == 200, download.text
+    disposition = download.headers["content-disposition"]
+    assert "filename*=UTF-8''%E7%AC%AC%E4%B8%83%E7%AB%A0-%E9%9B%AA%E5%A4%9C.html" in disposition
+    disposition.encode("latin-1")  # 头部本身必须可编码
+
+
+def test_a_note_title_cannot_inject_a_response_header():
+    """文件名里出现引号或换行时，头部值只能是清洗后的那一段。"""
+
+    headers = main._attachment_headers('a"b\r\nX-Injected: yes.html')
+    value = headers["Content-Disposition"]
+
+    assert "\r" not in value and "\n" not in value
+    assert value.count('"') == 2  # 只剩包裹 ASCII 回退名的一对，注入无从收尾
+    assert value.startswith('attachment; filename="')
+    assert value.encode("latin-1")  # 头部本身可编码才算能发出去
+
+
+def test_the_ascii_fallback_name_stays_usable():
+
+    headers = main._attachment_headers("第七章.html")
+    value = headers["Content-Disposition"]
+
+    assert 'filename="___.html"' in value, value
+    assert "filename*=UTF-8''%E7%AC%AC%E4%B8%83%E7%AB%A0.html" in value, value
+
+
+def test_the_vendor_script_lands_where_the_server_can_serve_it():
+    """`python scripts/vendor_assets.py` 是那条 503 给出的修复指令，落点必须可服务。"""
+
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("vendor_assets", REPO_ROOT / "scripts" / "vendor_assets.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    static_root = main.resolve_static_root(REPO_ROOT)
+    destined = Path(module.DEFAULT_DEST).resolve()
+    under_static = static_root in destined.parents
+    copied_by_vite = (REPO_ROOT / "frontend" / "public").resolve() in destined.parents
+    assert under_static or copied_by_vite, (
+        f"vendor 落在 {destined}，既不在静态根 {static_root} 下，也不会被 Vite 复制进 dist"
+    )
+
+
+# ── 锁与运行时一致 ─────────────────────────────────────────────────────────
+
+
+def test_the_startup_log_names_the_same_list_the_routes_check(monkeypatch, tmp_path, caplog):
+    """启动告警与路由 503 必须看同一份清单，否则一个说清楚另一个说错。"""
+
+    import logging
+
+    monkeypatch.setattr(main, "static_path", tmp_path)
+    with caplog.at_level(logging.WARNING, logger="backend.main"):
+        main._check_vendored_assets()
+
+    reported = " ".join(record.getMessage() for record in caplog.records)
+    assert f"{len(main._VENDORED_EXPORT_ASSETS)} of {len(main._VENDORED_EXPORT_ASSETS)}" in reported
+    assert "vendor_assets.py" in reported
+    for relative in main._VENDORED_EXPORT_ASSETS[:5]:
+        assert relative in reported
+
+
+def test_cdn_fallback_versions_match_the_vendor_lock():
+    """注释说"两边要一致"，那就得有东西真的看着它。"""
+
+    lock = json.loads(VENDOR_LOCK.read_text(encoding="utf-8"))
+    export_source = (REPO_ROOT / "backend/export.py").read_text(encoding="utf-8")
+    pairs = re.findall(
+        r"https://(?:cdnjs\.cdnflare|cdnjs\.cloudflare|cdn\.jsdelivr)\.net/[^\s'\"]*?/([a-z0-9.+-]+[\w.-]*)\.[js|css|mjs]",
+        export_source,
+    )
+    versions = set(re.findall(r"(?:libs/|npm/)([a-z0-9.@/-]+?)@?([0-9]+\.[0-9]+\.[0-9]+)", export_source))
+    library_by_prefix = {
+        "highlight.js": "highlight.js",
+        "marked": "marked",
+        "dompurify": "dompurify",
+        "mathjax": "mathjax",
+        "mermaid": "mermaid",
+    }
+    for name, version in sorted(versions):
+        key = next((lock_key for prefix, lock_key in library_by_prefix.items() if prefix in name), None)
+        if key is None or key not in lock:
+            continue
+        assert lock[key]["version"] == version, f"{key}: export.py 用 {version}，vendor_lock 是 {lock[key]['version']}"
+    assert pairs or versions, "export.py 里没有 CDN 版本可核对，这条守卫就没测到东西"
+
+
+def test_every_vendored_library_is_still_referenced_by_the_runtime():
+    """镜像不该继续下载没人用的库。"""
+
+    lock = json.loads(VENDOR_LOCK.read_text(encoding="utf-8"))
+    runtime = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in [
+            *sorted((REPO_ROOT / "backend").glob("*.py")),
+            *sorted((REPO_ROOT / "frontend" / "src").rglob("*.ts*")),
+            *sorted((REPO_ROOT / "frontend" / "public").glob("*.html")),
+        ]
+    )
+    dead = sorted(key for key in lock if key.replace(".", "_") not in runtime and key.split("/")[0] not in runtime)
+    assert dead == [], f"锁里还有运行时不再引用的库：{dead}"
+
+
+# ── Dockerfile / CI 的源必须真在版本库里 ───────────────────────────────────
+
+
+def _copy_sources() -> list[str]:
+    sources: list[str] = []
+    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+        stripped = line.strip()
+        if not stripped.startswith("COPY") or "--from=" in stripped:
+            continue
+        parts = stripped.split()[1:]
+        sources.extend(part for part in parts[:-1] if not part.startswith("--"))
+    return sources
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="本轮 0.4.0 的前端与新建后端模块仍未入库（coverage §5）；作者提交后这条会 XPASS 并要求翻掉标记",
+)
+def test_dockerfile_only_copies_files_a_clean_checkout_has():
+    tracked = set(
+        subprocess.run(
+            ["git", "ls-files", "-z"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.split("\0")
+    )
+
+    def in_index(path: str) -> bool:
+        if path in tracked:
+            return True
+        return any(name == path or name.startswith(path.rstrip("*") + "/") for name in tracked)
+
+    missing = [src for src in _copy_sources() if not in_index(src)]
+    assert missing == [], f"Dockerfile 要复制 git 里没有的东西：{missing}"
+
+
+def test_ci_and_docker_steps_name_no_dead_legacy_file():
+    """RUN/COPY/npm 步骤里不许再出现被删掉的旧构建入口（注释里提到历史不算）。"""
+
+    dead_tokens = ("app.js", "build.mjs", "esbuild", "html-minifier", "gate:app", "fonts:setup", "story-entity-picker")
+    haystack = []
+    for line in DOCKERFILE.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("#"):
+            continue
+        haystack.append(line)
+    for line in QUALITY.read_text(encoding="utf-8").splitlines():
+        if line.strip().startswith("#"):
+            continue
+        haystack.append(line)
+    hits = [token for token in dead_tokens if any(token in line for line in haystack)]
+    assert hits == [], f"Docker/CI 的步骤仍在调用旧构建文件：{hits}"

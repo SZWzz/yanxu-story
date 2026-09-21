@@ -2,6 +2,7 @@ from fastapi.testclient import TestClient
 
 from backend import main
 from backend.story_knowledge import sync_story_record
+from note_client import post_note
 
 
 def _project(client: TestClient, project_id: str = "alpha") -> None:
@@ -13,7 +14,8 @@ def _project(client: TestClient, project_id: str = "alpha") -> None:
 
 
 def _note(client: TestClient, project_id: str, path: str, content: str) -> None:
-    response = client.post(
+    response = post_note(
+        client,
         f"/api/notes/{path}?project_id={project_id}",
         json={"content": content},
     )
@@ -283,7 +285,7 @@ def test_story_rule_documents_use_chinese_values_and_accept_chinese_manual_value
     assert "- 状态：进行中" in relations
     assert "- 状态：进行中" in threads
 
-    manual = client.post(
+    manual = post_note(client,
         "/api/notes/人物.md?project_id=alpha",
         json={
             "content": (
@@ -358,7 +360,8 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     people_without_entry = _remove_story_marker_block(
         people, f"<!-- storyide:entity:{md_person['id']} -->"
     )
-    saved = client.post(
+    saved = post_note(
+        client,
         people_path,
         json={"content": people_without_entry, "sync_story_rules": True},
     )
@@ -372,7 +375,7 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     ).json()
     world_path = "/api/notes/世界.md?project_id=alpha"
     world_content = client.get(world_path).json()["content"]
-    saved_world = client.post(
+    saved_world = post_note(client,
         world_path,
         json={
             "content": _remove_story_marker_block(
@@ -399,7 +402,7 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     ).json()
     relations_path = "/api/notes/关系.md?project_id=alpha"
     relations_content = client.get(relations_path).json()["content"]
-    saved_relation = client.post(
+    saved_relation = post_note(client,
         relations_path,
         json={
             "content": _remove_story_marker_block(
