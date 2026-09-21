@@ -1,0 +1,539 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  cancelTurn,
+  createSession,
+  fetchSessionPage,
+  fetchTimeline,
+  patchSession,
+  retryTurn,
+  sendMessage,
+  setAuthorizationMode,
+  fetchArtifact,
+  fetchArtifactPage,
+  reviseArtifact,
+  applyArtifact,
+  previewArtifactApply,
+  APPLY_STATUSES,
+  streamAgentEvents,
+} from './agent';
+import type { AgentEventPayload } from '../domain/agentStream';
+
+type Call = { method: string; url: string; body: unknown };
+const realFetch = globalThis.fetch;
+let calls: Call[] = [];
+let queue: Array<{ status: number; body: unknown }> = [];
+
+function respond(status = 200, body: unknown = {}) {
+  queue.push({ status, body });
+}
+
+beforeEach(() => {
+  calls = [];
+  queue = [];
+  globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
+    calls.push({
+      method: String(init.method ?? 'GET'),
+      url: String(url),
+      body: init.body ? JSON.parse(String(init.body)) : undefined,
+    });
+    const next = queue.shift() ?? { status: 200, body: {} };
+    return new Response(JSON.stringify(next.body), {
+      status: next.status,
+      headers: { 'content-type': 'application/json' },
+    });
+  }) as typeof fetch;
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+});
+
+const sessionPayload = {
+  id: 's1',
+  project_id: 'alpha',
+  agent_id: 'a1',
+  chapter_id: null,
+  title: '续写第二章',
+  context: {},
+  authorization_mode: 'ask',
+  created_at: '2026-09-20T10:00:00+00:00',
+  updated_at: '2026-09-20T10:00:00+00:00',
+  archived: false,
+};
+
+describe('session pages', () => {
+  it('sends the cursor, search and archive parameters the backend understands', async () => {
+    respond(200, { project_id: 'alpha', sessions: [sessionPayload], next_cursor: 'cur', has_more: true });
+    const result = await fetchSessionPage('alpha', { limit: 20, cursor: 'cur0', search: '续写', archive: 'all' });
+    expect(result).toEqual({
+      kind: 'ok',
+      sessions: [sessionPayload],
+      nextCursor: 'cur',
+      hasMore: true,
+    });
+    expect(calls[0].url).toBe(
+      '/api/agent/sessions?project_id=alpha&limit=20&cursor=cur0&search=%E7%BB%AD%E5%86%99&archive=all',
+    );
+  });
+
+  it('treats a page with no cursor as the end, not as an error', async () => {
+    respond(200, { project_id: 'alpha', sessions: [], next_cursor: null, has_more: false });
+    expect(await fetchSessionPage('alpha', {})).toEqual({
+      kind: 'ok',
+      sessions: [],
+      nextCursor: null,
+      hasMore: false,
+    });
+  });
+
+  it('names an unusable cursor rather than retrying it forever', async () => {
+    respond(400, { detail: 'invalid session cursor' });
+    expect(await fetchSessionPage('alpha', { cursor: 'garbage' })).toEqual({
+      kind: 'failed',
+      detail: 'invalid session cursor',
+    });
+  });
+
+  it('keeps unauthorized distinguishable from empty', async () => {
+    respond(401, {});
+    expect(await fetchSessionPage('alpha', {})).toEqual({ kind: 'unauthorized' });
+  });
+});
+
+describe('session mutations', () => {
+  it('creates a session in one named project', async () => {
+    respond(200, sessionPayload);
+    expect(await createSession('alpha', { title: '续写第二章' })).toMatchObject({ kind: 'ok', session: sessionPayload });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions?project_id=alpha',
+      body: { title: '续写第二章' },
+    });
+  });
+
+  it('renames and archives only under a version', async () => {
+    respond(200, { ...sessionPayload, title: '改名', updated_at: 'later' });
+    const result = await patchSession('alpha', 's1', { title: '改名', expectedUpdatedAt: 'v1' });
+    // Services hand back the backend's own field names; only the store renames.
+    expect(result).toMatchObject({ kind: 'ok', session: { title: '改名', updated_at: 'later' } });
+    expect(calls[0].body).toEqual({ title: '改名', expected_updated_at: 'v1' });
+  });
+
+  it('reports the two refusal reasons the author can act on', async () => {
+    respond(409, { detail: { code: 'session_running', message: 'session is still running a turn' } });
+    expect(await patchSession('alpha', 's1', { archived: true, expectedUpdatedAt: 'v1' })).toEqual({
+      kind: 'running',
+    });
+    respond(409, { detail: { code: 'precondition_failed', message: 'x' } });
+    expect(await patchSession('alpha', 's1', { archived: true, expectedUpdatedAt: 'v1' })).toEqual({
+      kind: 'conflict',
+      message: 'x',
+    });
+  });
+
+  it('sends the request id that makes a resend idempotent', async () => {
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't1', status: 'queued' } });
+    const result = await sendMessage('alpha', {
+      sessionId: 's1',
+      requestId: 'req-1',
+      content: '写一段',
+    });
+    expect(result).toMatchObject({ kind: 'accepted', created: true, turn: { id: 't1', status: 'queued' } });
+    // 没选任务类型就不发这个字段：让服务端的默认决定这是一次普通回答。
+    expect(calls[0].body).toEqual({ request_id: 'req-1', content: '写一段' });
+
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't2', status: 'queued' } });
+    await sendMessage('alpha', {
+      sessionId: 's1',
+      requestId: 'req-2',
+      content: '接着写',
+      workflow: 'continue_chapter',
+    });
+    expect(calls[1].body).toEqual({ request_id: 'req-2', content: '接着写', workflow: 'continue_chapter' });
+
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't3', status: 'queued' } });
+    await sendMessage('alpha', { sessionId: 's1', requestId: 'req-3', content: '随便', workflow: '' });
+    expect(calls[2].body).not.toHaveProperty('workflow');
+  });
+
+  it('reads a replayed submission as the same turn, not a second run', async () => {
+    respond(200, { created: false, session: sessionPayload, turn: { id: 't1', status: 'running' } });
+    expect(
+      await sendMessage('alpha', { sessionId: 's1', requestId: 'req-1', content: '写一段' }),
+    ).toMatchObject({ kind: 'accepted', created: false });
+  });
+
+  it('surfaces the reused-request-id conflict as its own outcome', async () => {
+    respond(409, { detail: 'request_id was already used with different content' });
+    expect(
+      await sendMessage('alpha', { sessionId: 's1', requestId: 'req-1', content: '改了的正文' }),
+    ).toEqual({ kind: 'request-conflict', message: 'request_id was already used with different content' });
+  });
+
+  it('changes the authorization mode on the session, not per message', async () => {
+    respond(200, { ...sessionPayload, authorization_mode: 'auto' });
+    await setAuthorizationMode('alpha', 's1', 'auto');
+    expect(calls[0]).toEqual({
+      method: 'PATCH',
+      url: '/api/agent/sessions/s1/authorization?project_id=alpha',
+      body: { authorization_mode: 'auto' },
+    });
+  });
+
+  it('cancels and retries by turn id', async () => {
+    respond(200, { id: 't1', status: 'canceled' });
+    expect(await cancelTurn('alpha', 's1', 't1')).toMatchObject({ kind: 'ok', turn: { id: 't1', status: 'canceled' } });
+    respond(200, { id: 't1', status: 'queued' });
+    expect(await retryTurn('alpha', 's1', 't1')).toMatchObject({ kind: 'ok', turn: { status: 'queued' } });
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/agent/sessions/s1/turns/t1/cancel?project_id=alpha',
+      '/api/agent/sessions/s1/turns/t1/retry?project_id=alpha',
+    ]);
+  });
+
+  it('reads a timeline with the cursor the reconnect needs', async () => {
+    respond(200, {
+      session: sessionPayload,
+      turns: [],
+      events: [],
+      last_sequence: 12,
+      has_more: false,
+      next_cursor: 12,
+    });
+    const result = await fetchTimeline('alpha', 's1');
+    expect(result).toMatchObject({ kind: 'ok', timeline: { last_sequence: 12, has_more: false } });
+    expect(calls[0].url).toBe('/api/agent/sessions/s1?project_id=alpha');
+  });
+
+  it('maps a vanished session to its own state', async () => {
+    respond(404, { detail: 'agent session not found' });
+    expect(await fetchTimeline('alpha', 'gone')).toEqual({ kind: 'not-found' });
+  });
+});
+
+describe('event stream', () => {
+  function streamingFetch(chunks: string[], init: { status?: number } = {}) {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(new TextEncoder().encode(chunk));
+        controller.close();
+      },
+    });
+    globalThis.fetch = (async (url: string, request: RequestInit = {}) => {
+      calls.push({ method: String(request.method ?? 'GET'), url: String(url), body: undefined });
+      return new Response(stream, {
+        status: init.status ?? 200,
+        headers: { 'content-type': 'text/event-stream' },
+      });
+    }) as typeof fetch;
+  }
+
+  it('parses frames and reports them in order', async () => {
+    streamingFetch([
+      'id: 1\nevent: run_queued\ndata: {"sequence":1,"type":"run_queued","turn_id":"t1","payload":{}}\n\n',
+      'id: 2\nevent: run_finished\ndata: {"sequence":2,"type":"run_finished","turn_id":"t1","payload":{}}\n\n',
+    ]);
+    const seen: number[] = [];
+    const statuses: string[] = [];
+    await streamAgentEvents('alpha', 's1', {
+      after: 0,
+      onEvent: (event) => seen.push(event.sequence),
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(seen).toEqual([1, 2]);
+    expect(statuses.at(-1)).toBe('closed');
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/events/stream?project_id=alpha&after=0');
+  });
+
+  it('reassembles a frame split across network chunks', async () => {
+    // Body shape copied from a real `GET /api/agent/sessions/{id}/events/stream`
+    // response, including the row's own `id`/`status`/`session_id` fields.
+    streamingFetch([
+      'id: 7\nev',
+      'ent: run_failed\ndata: {"sequ',
+      'ence":7,"type":"run_failed","status":"failed","turn_id":"t1","payload":{"code":"provider_unavailable","message":"没有配置可用的 Agent 模型服务","retryable":true}}\n\n',
+    ]);
+    const seen: AgentEventPayload[] = [];
+    await streamAgentEvents('alpha', 's1', {
+      after: 6,
+      onEvent: (event) => seen.push(event),
+      onStatus: () => {},
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ sequence: 7, type: 'run_failed', status: 'failed' });
+    expect((seen[0].payload as { code: string }).code).toBe('provider_unavailable');
+  });
+
+  it('ignores comment lines and a missing trailing blank line', async () => {
+    streamingFetch([': keep-alive\n\n', 'data: {"sequence":3,"type":"model_started","turn_id":"t1","payload":{}}']);
+    const seen: number[] = [];
+    await streamAgentEvents('alpha', 's1', { after: 2, onEvent: (event) => seen.push(event.sequence), onStatus: () => {} });
+    expect(seen).toEqual([3]);
+  });
+
+  it('reports an unauthorized stream instead of pretending it is live', async () => {
+    const statuses: string[] = [];
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ detail: 'nope' }), { status: 401 })) as typeof fetch;
+    await streamAgentEvents('alpha', 's1', {
+      after: 0,
+      onEvent: () => {},
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(statuses).toEqual(['unauthorized']);
+  });
+
+  it('reports a dropped connection as retryable, not as a finished run', async () => {
+    globalThis.fetch = (async () => {
+      throw new TypeError('network gone');
+    }) as typeof fetch;
+    const statuses: string[] = [];
+    await streamAgentEvents('alpha', 's1', {
+      after: 4,
+      onEvent: () => {},
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(statuses).toEqual(['retry']);
+  });
+});
+
+const artifactSummary = {
+  artifact_id: 'agent_artifact_1',
+  project_id: 'alpha',
+  session_id: 's1',
+  turn_id: 't1',
+  attempt_id: 'at1',
+  kind: 'draft',
+  title: '第一章结尾',
+  artifact_version: 1,
+  target_document_id: 'doc-1',
+  target_chapter_id: null,
+  base_fingerprint: 'fp-1',
+  content_ref: 'sha256:abc',
+  content_sha256: 'abc',
+  content_chars: 12,
+  source_manifest: { source: 'selection', path: '章节/第一章.md' },
+  status: 'staged',
+  incomplete: false,
+  applicable: true,
+  applied_operation_id: null,
+  created_at: '2026-09-20T10:00:00+00:00',
+  updated_at: '2026-09-20T10:00:00+00:00',
+};
+
+describe('artifacts', () => {
+  it('asks for a page with the parameters the backend understands', async () => {
+    respond(200, {
+      project_id: 'alpha',
+      session_id: 's1',
+      artifacts: [artifactSummary],
+      next_cursor: 'cur-2',
+      has_more: true,
+    });
+    const page = await fetchArtifactPage('alpha', 's1', { limit: 2, cursor: 'cur-1', kind: 'draft', status: 'staged' });
+    expect(calls[0].url).toBe(
+      '/api/agent/sessions/s1/artifacts?project_id=alpha&limit=2&cursor=cur-1&kind=draft&status=staged',
+    );
+    // A summary row must never carry a body: a list of a hundred answers is not a way
+    // to move a hundred texts.
+    expect(page.kind).toBe('ok');
+    if (page.kind === 'ok') {
+      expect(page.artifacts[0].content).toBeUndefined();
+      expect(page.nextCursor).toBe('cur-2');
+      expect(page.hasMore).toBe(true);
+    }
+  });
+
+  it('refuses to pretend a malformed page is an empty one', async () => {
+    respond(200, { artifacts: 'not-a-list' });
+    const page = await fetchArtifactPage('alpha', 's1');
+    expect(page).toEqual({ kind: 'failed', detail: 'malformed artifact page' });
+  });
+
+  it('reads one artifact with its body, and keeps 404 separate from 401', async () => {
+    respond(200, { ...artifactSummary, content: '夜色压下来。' });
+    const one = await fetchArtifact('alpha', 's1', 'agent_artifact_1');
+    expect(one.kind).toBe('ok');
+    if (one.kind === 'ok') expect(one.artifact.content).toBe('夜色压下来。');
+
+    respond(404, { detail: 'agent artifact not found' });
+    expect(await fetchArtifact('alpha', 's1', 'gone')).toEqual({ kind: 'not-found' });
+
+    respond(401, {});
+    expect(await fetchArtifact('alpha', 's1', 'gone')).toEqual({ kind: 'unauthorized' });
+  });
+
+  it('sends only the fields the author changed, with the version it rendered', async () => {
+    respond(200, { ...artifactSummary, artifact_version: 2, content: '改过的正文' });
+    const revised = await reviseArtifact('alpha', 's1', 'agent_artifact_1', {
+      expectedArtifactVersion: 1,
+      content: '改过的正文',
+    });
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].body).toEqual({ expected_artifact_version: 1, content: '改过的正文' });
+    expect(revised.kind).toBe('ok');
+  });
+
+  it('leaves an untouched binding alone and sends an explicit unbinding', async () => {
+    respond(200, { ...artifactSummary, artifact_version: 2 });
+    await reviseArtifact('alpha', 's1', 'a1', { expectedArtifactVersion: 1, title: '只改标题' });
+    // The store refuses to change what was not sent; sending a null would clear the
+    // binding, so "not provided" has to stay absent from the body entirely.
+    expect(calls[0].body).not.toHaveProperty('target_document_id');
+
+    respond(200, { ...artifactSummary, artifact_version: 2, target_document_id: null });
+    await reviseArtifact('alpha', 's1', 'a1', {
+      expectedArtifactVersion: 1,
+      targetDocumentId: null,
+    });
+    expect(calls[1].body).toMatchObject({ target_document_id: null });
+  });
+
+  it('answers every documented refusal with its own kind', async () => {
+    const cases: Array<[number, Record<string, unknown>, Record<string, unknown>]> = [
+      [400, { detail: { code: 'precondition_required', message: 'expected_artifact_version is required' } }, { kind: 'precondition-required' }],
+      [400, { detail: { code: 'empty_patch', message: 'no artifact field to change' } }, { kind: 'invalid', code: 'empty_patch' }],
+      [400, { detail: { code: 'invalid_patch', message: 'invalid artifact status' } }, { kind: 'invalid', code: 'invalid_patch' }],
+      [409, { detail: { code: 'precondition_failed', message: 'artifact version 1 is not the current 2' } }, { kind: 'conflict' }],
+      [409, { detail: { code: 'artifact_not_editable', message: 'artifact is no longer editable' } }, { kind: 'not-editable' }],
+      [404, { detail: 'agent artifact not found' }, { kind: 'not-found' }],
+    ];
+    for (const [status, body, expected] of cases) {
+      queue.length = 0;
+      calls.length = 0;
+      respond(status, body);
+      const result = await reviseArtifact('alpha', 's1', 'agent_artifact_1', {
+        expectedArtifactVersion: 1,
+        title: '改一下',
+      });
+      expect(result).toMatchObject(expected);
+    }
+  });
+
+  it('asks for an apply with versions and one operation id, never the text', async () => {
+    respond(200, {
+      status: 'applied',
+      replayed: false,
+      operation_id: 'req-1',
+      artifact: { ...artifactSummary, status: 'applied', applied_operation_id: 'req-1' },
+    });
+    const applied = await applyArtifact('alpha', 's1', 'agent_artifact_1', {
+      artifactVersion: 1,
+      requestId: 'req-1',
+      targetVersion: 'fp-9',
+    });
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/artifacts/agent_artifact_1/apply?project_id=alpha');
+    expect(calls[0].body).toEqual({ artifact_version: 1, request_id: 'req-1', target_version: 'fp-9' });
+    // The body the author reviewed lives on the server; re-sending it would let the
+    // browser write text that was never staged.
+    expect(calls[0].body).not.toHaveProperty('content');
+    expect(applied).toMatchObject({ kind: 'ok', status: 'applied', replayed: false, operationId: 'req-1' });
+    if (applied.kind === 'ok' && applied.artifact) expect(applied.artifact.applied_operation_id).toBe('req-1');
+
+    respond(200, { status: 'applied', replayed: true, operation_id: 'req-1' });
+    await applyArtifact('alpha', 's1', 'agent_artifact_1', { artifactVersion: 1, requestId: 'req-1' });
+    expect(calls[1].body).toMatchObject({ target_version: null });
+  });
+
+  it('reads a 409 refusal as an answer and an unknown status as no answer at all', async () => {
+    respond(409, { status: 'stale', detail: '目标文档已被改过', artifact: artifactSummary });
+    expect(
+      await applyArtifact('alpha', 's1', 'agent_artifact_1', { artifactVersion: 1, requestId: 'req-1' }),
+    ).toMatchObject({ kind: 'ok', status: 'stale', detail: '目标文档已被改过' });
+
+    // A status this app cannot name says nothing about whether the file changed, so it
+    // must not be folded into the retry-with-the-same-id set nor into a refusal.
+    respond(409, { status: 'written_by_magic' });
+    expect(
+      await applyArtifact('alpha', 's1', 'agent_artifact_1', { artifactVersion: 1, requestId: 'req-1' }),
+    ).toEqual({ kind: 'failed', detail: '未认识的 apply 结果：written_by_magic' });
+
+    respond(400, { detail: { code: 'precondition_required', message: 'request_id is required' } });
+    expect(
+      await applyArtifact('alpha', 's1', 'agent_artifact_1', { artifactVersion: 1, requestId: '' }),
+    ).toEqual({ kind: 'precondition-required' });
+
+    respond(404, { detail: 'agent artifact not found' });
+    expect(
+      await applyArtifact('alpha', 's1', 'gone', { artifactVersion: 1, requestId: 'req-1' }),
+    ).toEqual({ kind: 'not-found' });
+
+    respond(401, {});
+    expect(
+      await applyArtifact('alpha', 's1', 'a1', { artifactVersion: 1, requestId: 'req-1' }),
+    ).toEqual({ kind: 'unauthorized' });
+  });
+
+  it('names C-AR-12 placement refusal on both the read and the write channel', async () => {
+    // `bad_placement` is the server saying "this artifact has no derivable write target".
+    // Folding it into "answer never came back" would tell the author the write is
+    // unaccounted for when the server already answered that it would not happen.
+    respond(409, { status: 'bad_placement', detail: '成果没有可替换的区间，未写入' });
+    expect(
+      await applyArtifact('alpha', 's1', 'a1', { artifactVersion: 1, requestId: 'req-1' }),
+    ).toMatchObject({ kind: 'ok', status: 'bad_placement', detail: '成果没有可替换的区间，未写入' });
+
+    respond(200, { status: 'bad_placement', detail: '成果没有可替换的区间，未写入' });
+    expect(
+      await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp' }),
+    ).toEqual({ kind: 'ok', status: 'bad_placement', detail: '成果没有可替换的区间，未写入' });
+
+    // The list is a set, so a status added on the server and forgotten here fails this
+    // assertion instead of quietly reaching the author as "结果未确认".
+    expect([...APPLY_STATUSES].sort()).toEqual(
+      [
+        'applied',
+        'already_applied',
+        'bad_placement',
+        'incomplete',
+        'integrity',
+        'not_staged',
+        'outcome_unknown',
+        'stale',
+        'stale_version',
+        'target_missing',
+        'awaiting_target',
+      ].sort(),
+    );
+  });
+
+  it('reads an apply preview as the exact text the write would produce', async () => {
+    respond(200, { status: 'ready', placement: 'splice', written_text: '前\n重写后的段落。\n后', target_version: 'fp-9' });
+    const plan = await previewArtifactApply('alpha', 's1', 'agent_artifact_1', {
+      artifactVersion: 1,
+      targetVersion: 'fp-9',
+    });
+    expect(calls[0].method).toBe('GET');
+    expect(calls[0].url).toBe(
+      '/api/agent/sessions/s1/artifacts/agent_artifact_1/apply-preview?project_id=alpha&artifact_version=1&target_version=fp-9',
+    );
+    // A preview is a read: no body, no operation id to spend.
+    expect(calls[0].body).toBeUndefined();
+    expect(plan).toEqual({
+      kind: 'ok',
+      status: 'ready',
+      placement: 'splice',
+      writtenText: '前\n重写后的段落。\n后',
+      targetVersion: 'fp-9',
+    });
+  });
+
+  it('carries a refused preview, and refuses to invent a placement', async () => {
+    respond(200, { status: 'stale', detail: '目标已经不是引用时的那一版' });
+    expect(
+      await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp' }),
+    ).toEqual({ kind: 'ok', status: 'stale', detail: '目标已经不是引用时的那一版' });
+
+    respond(200, { status: 'ready', placement: 'overwrite_something', written_text: 'x' });
+    expect(
+      await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp' }),
+    ).toEqual({ kind: 'failed', detail: '未认识的写入落点：overwrite_something' });
+
+    respond(400, { detail: { code: 'precondition_required', message: 'artifact_version is required' } });
+    expect(await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp' })).toEqual({
+      kind: 'precondition-required',
+    });
+  });
+});

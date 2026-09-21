@@ -2,6 +2,26 @@
 
 > Status: implementation baseline
 > Scope: the current local-first writing workspace, its PWA assets, release metadata and user-facing documentation
+> 2026-09-21: the mark was redrawn for the React workspace. Locations and the
+> regeneration command moved; the concept ("页面/正文承载体 + 连续故事线"), the palette and
+> the flat-fill rule did not. See "Where the assets live" below.
+
+## Where the assets live
+
+| Asset | Path | Notes |
+| --- | --- | --- |
+| Mark master | `frontend/brand/icon-master.svg` | Square full-bleed tile; the only source for the raster ladder |
+| Small-size mark | `frontend/public/favicon.svg` | One text line, 10-11 unit strokes; source for the 16/32 PNGs |
+| Application mark | `frontend/public/logo.svg` | Rounded tile, used on the login surface |
+| PWA manifest | `frontend/public/manifest.json` | Served at `/static/manifest.json` |
+| Raster sizes | `frontend/public/{favicon-16,favicon-32,apple-touch-icon,icon-192,icon-512}.png` | Generated, never hand-edited |
+
+Regenerate the PNGs with `node scripts/render_brand_icons.mjs` (uses the Chromium that
+the browser gate already installs, so no new dependency and no network). The renderer
+checks its own output pixel-wise, and `tests/test_032_branding.py` re-checks it: correct
+dimensions were previously satisfied by five PNGs of a broken-image placeholder, so the
+gate now requires the brand tile colour, the paper area and the story line drawn
+*outside* the page edge.
 
 ## Identity
 
@@ -20,13 +40,20 @@ The StoryIDE wordmark is a custom vector treatment named **StoryIDE Line Sans**.
 - The wordmark is outlined as SVG paths so it renders consistently across macOS, Windows, Linux and PWA surfaces.
 - Use `frontend/wordmark.svg` on light surfaces and `frontend/wordmark-reversed.svg` on dark surfaces. Keep the accessible text `StoryIDE` in the surrounding HTML.
 - Do not typeset the wordmark with a substitute font, stretch it, rotate it, add a shadow, apply a gradient or place it inside a small favicon.
+- **0.4.0 deviation, stated rather than hidden:** the two wordmark files are not shipped.
+  The legacy outlines went out with the 0.3.x frontend, and redrawing the "StoryIDE Line
+  Sans" lockup is its own piece of work, so the login heading and the document title
+  currently set the product name in the application UI font — which this section forbids.
+  `tests/pwa_assets.py` therefore does not require the wordmark files, and the deviation
+  is tracked in `docs/implementation/v0.4.0-agent-workspace-coverage.md` §5.
 
 ## Mark
 
 The 1:1 mark combines a page or writing surface with one continuous story line, a visual shorthand for “页面/正文承载体 + 连续故事线”. It deliberately does not use a magnifying glass, pencil overlay, chat bubble, robot, sparkle or book emoji.
 
-- `frontend/logo.svg` is the application mark for the icon rail and login surface.
-- `frontend/favicon.svg` is the simplified browser mark.
+- `frontend/public/logo.svg` is the application mark; as of 0.4.0 it is used on the login surface. The icon rail still leads with the project name and does not carry the mark.
+- `frontend/public/favicon.svg` is the simplified browser mark, and the source for the 16px/32px PNGs.
+- `frontend/brand/icon-master.svg` is the full-detail master behind the 180/192/512 rasters.
 - The effective drawing area keeps at least 12.5% clear space inside the viewBox.
 - The icon must remain recognizable at 16px, 28px, 64px, 180px, 192px and 512px exports.
 
@@ -78,8 +105,8 @@ Use the supplied vector wordmark, not the application UI font. The custom constr
 
 | Surface | Asset | Minimum size |
 | --- | --- | --- |
-| Icon rail | `logo.svg` | 24px, rendered at 28px in StoryIDE |
-| Login | `logo.svg` + `wordmark.svg` or reversed variant | mark 64px, wordmark 160px wide |
+| Icon rail | `logo.svg` | 24px, rendered at 28px in StoryIDE — **not wired in 0.4.0**, see the Mark section |
+| Login | `logo.svg` | mark 44px; the wordmark variant is not shipped, so the name is set in the UI font |
 | Browser tab | `favicon.svg`, `favicon-16.png`, `favicon-32.png` | 16px/32px |
 | Apple/PWA | `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` | safe maskable area |
 

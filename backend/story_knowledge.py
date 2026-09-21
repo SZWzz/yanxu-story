@@ -14,6 +14,7 @@ import re
 from pathlib import Path
 from threading import RLock
 from typing import Any, Iterable, Mapping, Sequence
+from uuid import uuid4
 
 from . import note_index
 from .story_state import (
@@ -28,6 +29,8 @@ from .story_state import (
     canonical_relation_type,
 )
 from .story_rag import lexical_search, retrieve_story_context
+from .document_service import DocumentService
+from .story_documents import content_fingerprint
 from .utils import (
     get_backlinks,
     get_note_content,
@@ -691,7 +694,44 @@ def story_rule_module_for_path(note_path: str) -> str | None:
     return None
 
 
-def ensure_story_entry(notes_root: str | Path, module: str) -> dict[str, Any]:
+def _write_story_document(
+    store: StoryStateStore,
+    root: Path,
+    note_path: str,
+    content: str,
+    *,
+    expected_fingerprint: str | None,
+    if_absent: bool = False,
+) -> dict[str, Any]:
+    """Write one story document *through* the document service, not beside it.
+
+    Story entry documents are ordinary markdown files whose fixed paths (`人物.md`,
+    `关系.md`, …) are plausible chapter titles, and a chapter may be registered at any
+    path the author chooses. `DocumentService` is the only place that knows the chapter
+    revision chain and the operation journal, so a settings write done with `save_note`
+    could change a registered chapter's bytes with no version row and no
+    compare-and-set — the same loss channel T17 closed for the editor and for artifacts.
+    """
+
+    service = DocumentService(store=store, notes_root=root)
+    result = service.save_path(
+        note_path,
+        content,
+        expected_fingerprint=expected_fingerprint,
+        if_absent=if_absent,
+        operation_id=f"story-sync-{uuid4().hex}",
+        author="story-sync",
+    )
+    if result.get("status") != "applied":
+        raise StoryStateError(f"story document write not applied: {result.get('status')}")
+    return result
+
+
+def ensure_story_entry(
+    notes_root: str | Path,
+    module: str,
+    store: StoryStateStore,
+) -> dict[str, Any]:
     """Create one author-visible Story entry without overwriting its content.
 
     Story entry documents intentionally remain ordinary Markdown files in the
@@ -716,8 +756,7 @@ def ensure_story_entry(notes_root: str | Path, module: str) -> dict[str, Any]:
     created = not target.exists()
     if created:
         content = _story_entry_template(definition)
-        if not save_note(str(root), note_path, content):
-            raise StoryStateError("failed to create story entry")
+        _write_story_document(store, root, note_path, content, expected_fingerprint=None, if_absent=True)
 
     return {
         "module": key,
@@ -758,6 +797,7 @@ def _append_story_rule_block(
     section_title: str,
     marker: str,
     block: str,
+    store: StoryStateStore,
 ) -> dict[str, Any]:
     """Append one generated block to an author document without overwriting it.
 
@@ -777,7 +817,7 @@ def _append_story_rule_block(
         raise StoryStateError("invalid story rule document path")
 
     with _STORY_RULE_WRITE_LOCK:
-        scaffold = ensure_story_entry(root, key)
+        scaffold = ensure_story_entry(root, key, store)
         try:
             content = target.read_text(encoding="utf-8")
         except OSError as exc:
@@ -826,14 +866,23 @@ def _append_story_rule_block(
                 prefix += newline
             new_content = f"{prefix}{block_text}{newline}{suffix}"
 
-        if not save_note(str(root), str(definition["path"]), new_content):
-            raise StoryStateError("failed to write story rule document")
+        # CAS on the bytes this function just read, under the same lock: an author who
+        # saved in between is told so instead of being overwritten.
+        operation = _write_story_document(
+            store,
+            root,
+            str(definition["path"]),
+            new_content,
+            expected_fingerprint=content_fingerprint(content),
+        )
         return {
             "module": key,
             "path": str(definition["path"]),
             "changed": True,
             "document_created": scaffold["created"],
             "marker": marker,
+            "operation_id": operation.get("operation_id"),
+            "chapter_revision_id": operation.get("chapter_revision_id"),
         }
 
 
@@ -992,6 +1041,7 @@ def _remove_story_rule_block(
     notes_root: str | Path,
     record_type: str,
     record: Mapping[str, Any],
+    store: StoryStateStore,
 ) -> dict[str, Any]:
     """Remove only the source block belonging to one structured Story record."""
 
@@ -1079,8 +1129,13 @@ def _remove_story_rule_block(
                         break
                     end += 1
         new_content = "".join(lines[:start] + lines[end:])
-        if not save_note(str(root), str(definition["path"]), new_content):
-            raise StoryStateError("failed to write story rule document")
+        _write_story_document(
+            store,
+            root,
+            str(definition["path"]),
+            new_content,
+            expected_fingerprint=content_fingerprint(content),
+        )
         result.update({"changed": True, "linked": True})
         return result
 
@@ -1092,8 +1147,13 @@ def _remove_story_rule_block(
     if source_key.startswith("compact:") and source.get("text"):
         new_content, changed = _remove_compact_relation_line(content, str(source["text"]))
         if changed:
-            if not save_note(str(root), str(definition["path"]), new_content):
-                raise StoryStateError("failed to write story rule document")
+            _write_story_document(
+                store,
+                root,
+                str(definition["path"]),
+                new_content,
+                expected_fingerprint=content_fingerprint(content),
+            )
             result.update({"changed": True, "linked": True})
         else:
             result["reason"] = "source_block_missing"
@@ -1116,8 +1176,13 @@ def _remove_story_rule_block(
         title = str(entry.get("title") or record.get("name") or record.get("title") or "").strip()
         new_content, changed = _remove_heading_rule_block(content, module, title) if title else (content, False)
     if changed:
-        if not save_note(str(root), str(definition["path"]), new_content):
-            raise StoryStateError("failed to write story rule document")
+        _write_story_document(
+            store,
+            root,
+            str(definition["path"]),
+            new_content,
+            expected_fingerprint=content_fingerprint(content),
+        )
         result.update({"changed": True, "linked": True})
     else:
         result["reason"] = "source_block_missing"
@@ -1260,13 +1325,28 @@ def _delete_story_record_impl(
 
     document_results: list[dict[str, Any]] = []
     detached_threads = 0
+    # 「我们写出去的那一版」按文件记下来：回滚只准撤销自己的写（审计 F05 的口径）。
+    # 只有真的改动了文档的那一次才算数 —— 没写过的文件不在回滚范围内，哪怕它被读过。
+    ours: dict[Path, str] = {}
+    lock_root = Path(notes_root).expanduser().resolve()
+
+    def _mark_ours(result: Mapping[str, Any]) -> None:
+        if not result.get("changed"):
+            return
+        relative = str(result.get("path") or "")
+        target = lock_root / relative
+        if target.is_file():
+            ours[target] = target.read_text(encoding="utf-8")
+
     try:
         # Remove dependents first so deleting a character/world entry cannot
         # leave a dangling relation or fact in 关系.md.
         for child_type, child in dependents:
-            document_results.append(_remove_story_rule_block(notes_root, child_type, child))
+            document_results.append(_remove_story_rule_block(notes_root, child_type, child, store))
+            _mark_ours(document_results[-1])
         if remove_target_document:
-            document_results.append(_remove_story_rule_block(notes_root, kind, current))
+            document_results.append(_remove_story_rule_block(notes_root, kind, current, store))
+            _mark_ours(document_results[-1])
 
         if kind == "entity":
             for thread in store.list_threads():
@@ -1290,8 +1370,29 @@ def _delete_story_record_impl(
         else:
             store.delete_thread(normalized_id, expected_revision_id=expected_revision_id)
     except Exception:
+        restore_root = Path(notes_root).expanduser().resolve()
         for target, content in snapshots.items():
-            save_note(str(target.parent), target.name, content)
+            if target not in ours or not target.is_file():
+                # 我们没写过这个文件（或它已经不在了）：不动它。
+                continue
+            try:
+                current = target.read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if current != ours[target]:
+                # 有人在我们之后动过：留下他们的那一版，宁可让设定块多留一会儿。
+                continue
+            try:
+                _write_story_document(
+                    store,
+                    restore_root,
+                    str(target.relative_to(restore_root)),
+                    content,
+                    expected_fingerprint=content_fingerprint(current),
+                )
+            except StoryStateError:
+                # 又有人抢先了：同样是"不覆盖别人"，原异常照常抛出。
+                continue
         raise
 
     return {
@@ -2207,14 +2308,14 @@ def sync_story_rule_documents(
                 facts = store.list_facts(entity_id=record["id"])
                 for relationship in relationships:
                     if _record_source_key(relationship).startswith("relationship:") or not _record_source_key(relationship):
-                        _remove_story_rule_block(notes_root, "relationship", relationship)
+                        _remove_story_rule_block(notes_root, "relationship", relationship, store)
                     store.delete_relationship(
                         relationship["id"], expected_revision_id=relationship.get("revision_id")
                     )
                     mark_deleted("relations", "relationships")
                 for fact in facts:
                     if _record_source_key(fact).startswith("fact:") or not _record_source_key(fact):
-                        _remove_story_rule_block(notes_root, "fact", fact)
+                        _remove_story_rule_block(notes_root, "fact", fact, store)
                     store.delete_fact(fact["id"], expected_revision_id=fact.get("revision_id"))
                     mark_deleted("relations", "facts")
                 for thread in store.list_threads():
@@ -2418,7 +2519,7 @@ def sync_story_record(
                 ),
                 status_allowed=ENTITY_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "人物", marker, block)
+            return _append_story_rule_block(notes_root, module, "人物", marker, block, store=store)
         if module == "threads":
             block = _story_rule_block(
                 marker,
@@ -2426,7 +2527,7 @@ def sync_story_record(
                 (("摘要", summary), ("状态", record.get("status"))),
                 status_allowed=THREAD_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "故事线", marker, block)
+            return _append_story_rule_block(notes_root, module, "故事线", marker, block, store=store)
         if module == "relations":
             block = _story_rule_block(
                 marker,
@@ -2434,13 +2535,13 @@ def sync_story_record(
                 (("主体", name), ("关系", entity_kind), ("对象", summary or name), ("状态", record.get("status"))),
                 status_allowed=RELATION_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "关系", marker, block)
+            return _append_story_rule_block(notes_root, module, "关系", marker, block, store=store)
         display_kind = _rule_display_entity_kind(entity_kind)
         world_value = summary or f"类型：{display_kind}"
         if summary:
             world_value = f"{summary}（类型：{display_kind}）"
         block = f"{marker}\n- {name}：{_single_line_rule_value(world_value)}"
-        return _append_story_rule_block(notes_root, module, "规则", marker, block)
+        return _append_story_rule_block(notes_root, module, "规则", marker, block, store=store)
 
     if kind == "relationship":
         source = store.get_entity(str(record.get("source_entity_id") or ""))
@@ -2461,7 +2562,7 @@ def sync_story_record(
             ),
             status_allowed=RELATION_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "relations", "关系", marker, block)
+        return _append_story_rule_block(notes_root, "relations", "关系", marker, block, store=store)
 
     if kind == "fact":
         subject = store.get_entity(str(record.get("subject_entity_id") or ""))
@@ -2486,7 +2587,7 @@ def sync_story_record(
             ),
             status_allowed=FACT_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "relations", "事实", marker, block)
+        return _append_story_rule_block(notes_root, "relations", "事实", marker, block, store=store)
 
     if kind == "thread":
         entity_names = []
@@ -2505,7 +2606,7 @@ def sync_story_record(
             ),
             status_allowed=THREAD_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "threads", "故事线", marker, block)
+        return _append_story_rule_block(notes_root, "threads", "故事线", marker, block, store=store)
 
     raise StoryStateError(f"unsupported story record type: {record_type}")
 

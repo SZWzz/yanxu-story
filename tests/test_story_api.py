@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 from backend import main
 from backend import story_job_worker
 from backend.ai import FakeProvider
+from note_client import post_note
 
 
 def test_model_catalog_endpoint_offloads_sync_provider_lookup(monkeypatch, tmp_path):
@@ -573,7 +574,7 @@ def test_project_document_roots_are_isolated(monkeypatch, tmp_path):
     )
     assert created.status_code == 200
 
-    note = client.post(
+    note = post_note(client,
         "/api/notes/chapters%2Fopening.md?project_id=alpha",
         json={"content": "Luna enters the archive."},
     )
@@ -582,7 +583,7 @@ def test_project_document_roots_are_isolated(monkeypatch, tmp_path):
     assert client.get("/api/notes?project_id=default").json()["notes"] == []
 
 
-def test_project_document_indexes_are_isolated(monkeypatch, tmp_path):
+def test_project_document_indexes_are_isolated(monkeypatch, tmp_path, vendored_export_assets):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
     assert client.post(
@@ -590,11 +591,11 @@ def test_project_document_indexes_are_isolated(monkeypatch, tmp_path):
         json={"project_id": "alpha", "name": "Alpha story"},
     ).status_code == 200
 
-    assert client.post(
+    assert post_note(client,
         "/api/notes/alpha.md?project_id=alpha",
         json={"content": "---\ntags: [alpha]\n---\n\nLuna enters the archive."},
     ).status_code == 200
-    assert client.post(
+    assert post_note(client,
         "/api/notes/default.md?project_id=default",
         json={"content": "---\ntags: [default]\n---\n\nMira enters the garden."},
     ).status_code == 200
@@ -613,5 +614,9 @@ def test_project_document_indexes_are_isolated(monkeypatch, tmp_path):
     assert shared.status_code == 200
     token = shared.json()["token"]
     assert "project_id=alpha" in shared.json()["url"]
-    assert client.get(f"/share/{token}?project_id=alpha").status_code == 200
+    served = client.get(f"/share/{token}?project_id=alpha")
+    assert served.status_code == 200
+    # 服务出去的页面只引用本机资源：运行时不向 CDN 伸手。
+    assert "/static/vendor/marked/marked.min.js" in served.text
+    assert "cdn.jsdelivr.net" not in served.text
     assert client.get(f"/share/{token}").status_code == 404

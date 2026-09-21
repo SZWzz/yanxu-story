@@ -30,41 +30,16 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install -r requirements.txt
-      - run: npm ci --prefix frontend
+      - run: npm ci --prefix frontend --no-audit --no-fund
       - run: npm --prefix frontend run typecheck
       - run: npm --prefix frontend test
-      # 完整 gate:app（含 build:app）与 next project 的 Vite dev server 都需要
-      # frontend/public/fonts/*.woff2（约 31 MB，不进 git，由 fonts:setup 生成）。
-      # 干净检出上没有这份载荷，所以把它缓存起来：命中时零成本，未命中时下载一次
-      # 95 MB 源字体，之后由缓存承载。
-      - name: 缓存字体载荷
-        id: fonts-cache
-        uses: actions/cache@v4
-        with:
-          path: frontend/public/fonts
-          # 键只由决定产物内容的输入决定，因此同一脚本内容必然命中（稳定、可复现）：
-          # fetch-cjk-font.py 内含 SOURCE_URL 与 SOURCE_SHA256（95 MB 源字体的身份，
-          # 哈希不符即拒绝生成）、RANGES / SLICE_SIZE / WEIGHTS（切片布局）以及
-          # fontTools 的命令行参数。脚本内容一变，键即变，旧载荷自动失效。
-          # 刻意不加 restore-keys：前缀模糊匹配会命中上一个脚本生成的载荷，
-          # 而那正是新脚本要替换的东西，等于让缓存永不失效。
-          key: ${{ runner.os }}-fonts-${{ hashFiles('frontend/scripts/fetch-cjk-font.py') }}
-      # 缓存未命中（首次运行或脚本改动）时才走这一步：下载源字体并重新分包。
-      # fonts:setup 走 ../.venv/bin/python（npm 脚本的 cwd 是 frontend/），
-      # 而 CI 上并没有预先存在的 venv（上面的 setup-python 只提供 python），
-      # 所以在仓库根建出同一个 venv，让 CI 与本地跑的是同一条命令。
-      - name: 生成字体载荷
-        if: steps.fonts-cache.outputs.cache-hit != 'true'
-        run: |
-          python -m venv .venv
-          .venv/bin/python -m pip install --upgrade pip
-          .venv/bin/python -m pip install fonttools brotli
-          npm --prefix frontend run fonts:setup
-      - run: npm --prefix frontend run gate:app
+      # `build` re-runs the typecheck gate and emits frontend/dist, which is the
+      # exact directory the backend serves (resolve_static_root).
       - run: npm --prefix frontend run build
       - run: npx --prefix frontend playwright install --with-deps chromium
-      # 载荷已就绪，故两个 project 全跑：legacy（旧版基线）与 next（新版 shell /
-      # 设计守卫 / oracle 对照）。不再需要 --project 过滤。
+      # The browser suite boots its own uvicorn against a throwaway NOTES_DIR and
+      # asserts the page really loaded from the built bundle — no dev server, no
+      # mocked success.
       - run: npm --prefix frontend run test:browser
 
   compose:

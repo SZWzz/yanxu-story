@@ -1,0 +1,219 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { EditorView } from '@codemirror/view';
+import { ProjectShell } from './ProjectShell';
+import { useLayoutStore } from '../state/layout';
+import { useDocumentsStore } from '../state/documents';
+import { useAgentStore } from '../state/agent';
+import type { AppConfig } from '../services/config';
+
+// The shell owns the Agent connection (T14). Without this the layout cases below
+// would race real fetch attempts and reconnect timers.
+vi.mock('../services/agent', async () => ({
+  ...(await vi.importActual<typeof import('../services/agent')>('../services/agent')),
+  fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
+  fetchTimeline: vi.fn(async () => ({
+    kind: 'ok',
+    timeline: { session: { id: 's1' }, turns: [], events: [], last_sequence: 0, has_more: false },
+  })),
+  streamAgentEvents: vi.fn(() => new Promise<void>(() => {})),
+}));
+
+const config: AppConfig = {
+  name: 'StoryIDE',
+  version: '0.4.0',
+  searchEnabled: true,
+  demoMode: false,
+  alreadyDonated: false,
+  autosaveDelayMs: 1000,
+  defaultTheme: 'storyide-dark',
+  uploadMaxNoteMb: 10,
+  sharePublicOrigin: '',
+  story: { projectId: 'alpha', proposalsRequireReview: true, schemaVersion: 1 },
+  authentication: { enabled: false },
+};
+
+/** The CodeMirror view behind the dock, reached through the public DOM lookup. */
+function mountedEditor() {
+  const host = screen.getByLabelText('文档正文').closest<HTMLElement>('.cm-editor');
+  const view = host && EditorView.findFromDOM(host);
+  if (!view) throw new Error('no CodeMirror view is mounted');
+  return view;
+}
+
+function renderShell(overrides: Partial<Parameters<typeof ProjectShell>[0]> = {}) {
+  render(
+    <ProjectShell
+      config={config}
+      projectId="alpha"
+      tasks={[]}
+      selectedTaskId={null}
+      searchValue=""
+      onSearchChange={vi.fn()}
+      onSelectTask={vi.fn()}
+      onNewTask={vi.fn()}
+      {...overrides}
+    />,
+  );
+}
+
+beforeEach(() => {
+  localStorage.clear();
+  useLayoutStore.getState().reset();
+  useDocumentsStore.getState().reset();
+  useAgentStore.getState().reset();
+  useLayoutStore.getState().setProject('alpha');
+  useLayoutStore.getState().setViewport(1600, 1000);
+});
+
+describe('ProjectShell', () => {
+  it('starts with the document dock collapsed', () => {
+    renderShell();
+    expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('opens the dock from the conversation header', () => {
+    renderShell();
+    fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+  });
+
+  it('keeps the draft when the dock collapses and reopens (collapse is not close)', () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1',
+      path: '章节/第一章.md',
+      content: '原文',
+      fingerprint: 'f1',
+    });
+    renderShell();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
+    const view = mountedEditor();
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: '写到一半的正文' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '收起文稿工作区' }));
+    expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
+    expect(mountedEditor().state.doc.toString()).toBe('写到一半的正文');
+    expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(true);
+  });
+
+  it('resizes the dock from the keyboard on the separator', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setDockWidth(700);
+    renderShell();
+
+    const separator = screen.getByRole('separator', { name: '调整文稿工作区宽度' });
+    expect(separator.getAttribute('tabindex')).toBe('0');
+    expect(separator.getAttribute('aria-valuenow')).toBe('700');
+
+    fireEvent.keyDown(separator, { key: 'ArrowLeft' });
+    expect(useLayoutStore.getState().dockWidthPx).toBe(740);
+    fireEvent.keyDown(separator, { key: 'ArrowRight' });
+    expect(useLayoutStore.getState().dockWidthPx).toBe(700);
+    fireEvent.keyDown(separator, { key: 'End' });
+    // The widest dock is what the panes have left after the rail and the conversation
+    // minimum — not the window minus the conversation.
+    expect(useLayoutStore.getState().dockWidthPx).toBe(1600 - 240 - 24 - 360);
+  });
+
+  it('maximizes and returns without losing the chosen width', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setDockWidth(700);
+    renderShell();
+
+    fireEvent.click(screen.getByRole('button', { name: '放大' }));
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    expect(screen.getByRole('button', { name: '返回任务' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回任务' }));
+    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(useLayoutStore.getState().dockWidthPx).toBe(700);
+  });
+
+  it('switches to a single pane instead of squeezing four columns', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setViewport(700, 900);
+    renderShell();
+
+    expect(useLayoutStore.getState().mode).toBe('single-pane');
+    const switcher = screen.getByRole('navigation', { name: '工作面切换' });
+    expect(switcher).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '任务' }));
+    expect(useLayoutStore.getState().pane).toBe('task');
+    expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '文稿' }));
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+  });
+
+  it('does not steal focus or auto-open when agent activity arrives', async () => {
+    renderShell({
+      tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '2026-09-20 11:00' }],
+      selectedTaskId: 's1',
+    });
+    const composer = await screen.findByLabelText('创作要求');
+    act(() => composer.focus());
+    expect(document.activeElement).toBe(composer);
+
+    act(() => {
+      useAgentStore.getState().ingestEvent('s1', {
+        sequence: 1,
+        type: 'assistant_message_delta',
+        turn_id: 't1',
+        payload: { text: '我读到第三章有一个伏笔没有回收。' },
+      });
+    });
+
+    // §3.2: the arriving text is on screen, and it moved neither the caret nor the
+    // layout. Asserting the render too keeps this from passing on an empty timeline.
+    expect(screen.getByText(/伏笔没有回收/)).toBeTruthy();
+    expect(document.activeElement).toBe(composer);
+    expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('shows exactly one face in single-pane mode', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setViewport(700, 900);
+    renderShell();
+
+    expect(useLayoutStore.getState().mode).toBe('single-pane');
+    // Rendering both let the dock's fixed width push the conversation off screen.
+    const dockVisible = Boolean(screen.queryByRole('region', { name: '文稿工作区' }));
+    const taskVisible = Boolean(screen.queryByRole('region', { name: '当前任务对话' }));
+    expect(dockVisible && taskVisible).toBe(false);
+    expect(dockVisible || taskVisible).toBe(true);
+  });
+
+  it('shows both faces side by side when there is room to split', () => {
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: '当前任务对话' })).toBeTruthy();
+    expect(screen.getByRole('separator', { name: '调整文稿工作区宽度' })).toBeTruthy();
+  });
+
+  it('shows only the dock when maximized', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().toggleDockMaximized();
+    renderShell();
+
+    expect(useLayoutStore.getState().mode).toBe('maximized');
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+    expect(screen.queryByRole('region', { name: '当前任务对话' })).toBeNull();
+    expect(screen.queryByRole('separator')).toBeNull();
+  });
+
+  it('keeps the conversation reachable at its minimum width', () => {
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setDockWidth(1240);
+    renderShell();
+    const workspace = screen.getByRole('region', { name: '当前任务对话' });
+    expect(workspace.className).toContain('min-w-[360px]');
+  });
+});

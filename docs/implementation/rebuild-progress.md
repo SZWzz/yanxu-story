@@ -1,5 +1,42 @@
 # StoryIDE 重建实施进度
 
+## 2026-09-21 0.6.0 后端分层：完整交接计划完成，未实施
+
+- 新增 [分层与后续接口计划](../superpowers/plans/2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md)：L01–L10、现有模块迁移表、依赖/事务边界、旧 import facade、应用隔离、wheel/Docker 门禁及 0.7.0 接口包。
+- 当前 Qwen 继续 0.4.0–0.5.0；仅要求在交付中补职责与耦合信息，不修改其任务状态。B05-04 局部清理继续，0.6.0 接收并复用。
+- 只读观察：main 5707 行、agent_tools 4712 行，DocumentService 仍直接引用具体 Store；pyproject 显式顶层 packages 清单需在未来子包迁移时验证。观察依据为文件/AST，不是运行测试或完整架构审计。
+- 本次只修改计划和交接入口；验证文档链接、L01–L10、围栏、测试文件存在性与 diff 空白检查。未运行产品测试，真实 vault 和运行时代码未改动。
+
+## 2026-09-21 0.7.0 PydanticAI / 小说 Agent Harness：Qwen 计划完成，未实施
+
+- 作者追加 pi 生态兼容目标：专项改为分层源码兼容，H02 先验证官方 SDK / Node sidecar；补充 Web/TUI 差异、固定版本矩阵、实际生态包验收与跨进程恢复门禁。本轮只修改文档，没有运行兼容原型或产品测试。
+
+- 按作者最新要求，专项安排在 **0.7.0 开始**，不阻塞现有版本；[专项计划](../superpowers/plans/2026-09-21-storyide-0.7.0-harness-qwen-plan.md) 拆为 H01–H08，并附仅启动 H01 的交接提示词。
+- 作者补充目标为类似 pi 的轻量 Harness，已重写专项 H01–H08：core / host / plugin 分层，工具、Provider、小说与上下文插件化；优先评估官方 pi SDK + Node sidecar 以兼容 TypeScript 插件，不预先锁定 0.7.0 引擎，复用现有 Service/Store。旧任务划分被替代，尚未实施。
+- 核对 pi 官方介绍及 Provider 扩展文档，并检查现有 Tool Registry 与 backend/plugins.py；首版支持预装及显式可信本地插件，不扩张为插件市场。
+- 规划依据为当前 harness/service/store/memory 与依赖声明；旧审计与测试数量未作为本轮验证。已有工作区变更保持不动，未修改运行时代码。
+- 本次验证范围：文档本地链接、任务编号与 Markdown 围栏检查，以及所改跟踪文档的 `git diff --check`；没有运行产品测试，专项尚未实施。
+
+## 2026-09-20 后端 0.4.0–0.5.0：审计与专项计划完成，未实施修复
+
+- 按作者明确范围形成 [后端 0.4.0–0.5.0 完善计划](../superpowers/plans/2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md)，与全栈 T01–T20 映射，交由后续 Qwen3.8 Flash 实施。
+- 独立领域/Agent 回归实测 **91 passed in 2.49s**；全量 `--collect-only -q` 实测 **237 collected / 12 errors**，共同原因是 `frontend` 缺失导致 main 静态目录挂载失败。
+- 临时合成项目复现：单项目备份包含其他项目行、symlink 引入项目外内容、移动章节后关联失效、SSE 500→601 跳过 100 条、恢复副本保留可领取 queued；另以故障注入复现章节回滚覆盖更新，并验证 context_builder 丢失 uncertain 置信度标签。
+- 命令、隔离环境、原始摘要、证据边界与代码位置见 [审计记录](backend-0.4.0-0.5.0-audit.md)。未操作用户 vault、未调用真实 Provider，未改动运行时代码；这些问题均未宣称修复。
+
+
+## 2026-09-20 新 0.4.0 Agent 主工作区：计划建立，未开始实现
+
+- 当前方向：将本轮讨论中的 0.7.0 Agent 主导方向提前到 0.4.0；左侧项目/任务、中央 Agent、右侧可展开的完整 Markdown 文件管理与编辑工作区。
+- 执行计划：[0.4.0 Agent 工作区前后端计划](../superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md)。本条优先于下方历史分支、版本、基座与完成状态描述。
+- 后续执行者由作者指定为 Qwen3.8 Flash；已补 [20 项实施交接与首次提示词](../superpowers/plans/2026-09-20-storyide-0.4.0-qwen-handoff.md)，所有实现任务初始均为未开始。
+- 盘点期间 HEAD 从旧重写进展推进到 `1299b42`（移除前端），随后到 `7f41eff`（归档更新）；本轮没有执行这些删除/归档操作，也没有恢复旧前端。
+- 已完成：本地组件库与后端契约盘点、8 阶段实施计划、组件落点、右侧文件树/编辑器行为、文档并发和成果授权契约、验证矩阵；同步 PRODUCT/RTK/项目索引的产品方向。
+- 本轮只变更文档；未运行产品测试、未安装依赖、未迁移数据、未修改前后端运行时代码。验证与已知阻塞见 [本轮发现记录](v0.4.0-agent-workspace-findings.md)。
+- 2026-09-20 交接表 T01 已完成（基线盘点）：进度、契约、能力去向改由 [progress](v0.4.0-agent-workspace-progress.md)、[contracts](v0.4.0-agent-workspace-contracts.md)、[coverage](v0.4.0-agent-workspace-coverage.md) 三份记录持有；本节以下条目为历史记录，与三者冲突时以三者为准。
+
+---
+
 - 当前执行分支：`0.5.0-react`
 - 历史基线：`rebuild/0.2.1`；本地当前笔记工作区，远端 `origin/0.3.0` 仅作为能力盘点
 - 当前目标：在同一 `backend.main:app`、同一项目目录/SQLite 和同一 `/` 工作区内完成 0.5.0 全量 React 前端迁移
@@ -2661,3 +2698,11 @@ Phase 0 计划门禁已完成：评审快照已保存，当前服务为 `http://
 
 当前运行服务仍为 `http://127.0.0.1:8765`。本轮没有触发真实 Provider 请求，未改变 Agent
 的作者授权边界或自动写入流程。
+
+## 2026-09-21 0.6.0 计划修订：对照 pi-agent-core 重写 Python
+
+根据作者最新要求，新增 [0.6.0 Python pi-agent-core 重写计划](../superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，替代原 0.6.0 全局分层及 0.7.0 Node sidecar 路线；旧计划加已替代说明，项目入口、当前交接与 RTK 同步排期。0.4.0–0.5.0 任务继续。
+
+已核对本地 pi-agent-core 0.86.1 的基础源码/测试与参考 SHA，计划包含 P01–P10、逐层移植范围、事件/工具/队列语义、Provider 最小依赖、持久审批/旧历史迁移及发布门禁。详情和文件 hash 见 [专项进度与发现](v0.6.0-python-pi-agent-core-progress.md)。本轮仅文档规划，不更换当前引擎，不执行产品测试，不声称 Python 移植已完成。
+
+本轮文档验证：`git diff --check` 通过；`.venv/bin/python` 检查 5 个本地链接、6 处活动计划引用、代码围栏、任务顺序与既有测试路径均通过。未跟踪的新文档另检行尾空白通过。

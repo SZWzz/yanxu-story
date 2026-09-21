@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="storyide-dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+    <meta name="theme-color" content="#2563EB" />
+    <meta name="application-name" content="__APP_NAME__" />
+    <title>登录 · __APP_NAME__</title>
+    <style>
+      :root { color-scheme: dark; }
+      body { display: grid; place-items: center; min-height: 100vh; margin: 0; background: #14161a; color: #e8e6e3; font: 15px/1.6 system-ui, sans-serif; }
+      .login-card { display: grid; gap: 12px; width: min(320px, 90vw); padding: 28px; border: 1px solid #2c2f36; border-radius: 10px; }
+      .login-card h1 { margin: 0; font-size: 19px; }
+      label { font-size: 13px; opacity: .8; }
+      input { width: 100%; padding: 8px 10px; border: 1px solid #3a3e46; border-radius: 6px; background: #1b1e23; color: inherit; }
+      button { padding: 9px 12px; border: 0; border-radius: 6px; background: #e8e6e3; color: #14161a; font-weight: 600; cursor: pointer; }
+      .login-hint { margin: 0; min-height: 20px; font-size: 13px; color: #f0a8a8; }
+      .login-mark { width: 44px; height: 44px; border-radius: 12px; }
+    </style>
+  </head>
+  <body>
+    <!-- Copied verbatim by Vite from public/, never bundled: the backend injects
+         __APP_NAME__ and __DEFAULT_THEME__ into these bytes at serve time. -->
+    <main class="login-card">
+      <!-- The application mark (docs/brand-guidelines.md: logo.svg is the mark for the
+           login surface). The accessible name stays in the heading below, not here. -->
+      <img class="login-mark" src="/static/logo.svg" alt="" width="44" height="44" />
+      <h1>__APP_NAME__</h1>
+      <p class="login-hint" role="status" data-error-slot></p>
+      <form method="post" action="/login">
+        <label for="password">访问密码</label>
+        <input id="password" name="password" type="password" autocomplete="current-password" required />
+        <button type="submit">进入工作区</button>
+      </form>
+    </main>
+    <script>
+      // The backend redirects here with ?error=incorrect_password; say so in text
+      // instead of silently redrawing an empty form.
+      const code = new URLSearchParams(location.search).get('error');
+      if (code) {
+        document.querySelector('[data-error-slot]').textContent =
+          code === 'incorrect_password' ? '密码不正确，请再试一次。' : '登录失败：' + code;
+      }
+    </script>
+  </body>
+</html>
+

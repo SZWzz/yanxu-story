@@ -1,41 +1,19 @@
-# Stage 1: Minify frontend assets
-FROM node:20-alpine AS minifier
+# Stage 1: Build the browser workspace
+FROM node:22-alpine AS frontend
 
 WORKDIR /build
 
-# Install minification tools (esbuild for JS, html-minifier-terser for HTML)
-RUN npm install -g esbuild html-minifier-terser
-
-# Install the locked React/Vite build dependencies before copying the source.
+# Install the locked Vite build dependencies before copying the source.
 COPY frontend/package.json frontend/package-lock.json ./frontend/
-RUN npm ci --prefix frontend
+RUN npm ci --prefix frontend --no-audit --no-fund
 
-# Copy frontend files
+# Copy frontend sources (node_modules and any stale output stay out of the context).
 COPY frontend/ ./frontend/
 
-# Build the optional React migration bundle before minifying the static shell.
+# `build` runs the typecheck gate first, then Vite emits frontend/dist.
+# Vite already minifies and content-hashes the JS/CSS, so no separate esbuild or
+# html-minifier pass is needed (and `app.js`/`sw.js` are gone with the old shell).
 RUN npm --prefix frontend run build
-
-# Minify JavaScript (esbuild is ~100x faster than terser)
-RUN esbuild frontend/app.js --minify --outfile=frontend/app.js --allow-overwrite && \
-    esbuild frontend/sw.js --minify --outfile=frontend/sw.js --allow-overwrite
-
-# Minify HTML files (handles inline CSS and JS too)
-RUN html-minifier-terser \
-    --collapse-whitespace \
-    --remove-comments \
-    --remove-redundant-attributes \
-    --minify-css true \
-    --minify-js true \
-    -o frontend/index.html \
-    frontend/index.html && \
-    html-minifier-terser \
-    --collapse-whitespace \
-    --remove-comments \
-    --minify-css true \
-    --minify-js true \
-    -o frontend/login.html \
-    frontend/login.html
 
 # Stage 2: Download browser libraries so the runtime needs no CDN
 FROM python:3.11-slim AS vendor
@@ -68,11 +46,12 @@ WORKDIR /app
 # Copy only installed packages (no pip cache, no build artifacts)
 COPY --from=builder /install /usr/local
 
-# Copy minified frontend from minifier stage
-COPY --from=minifier /build/frontend ./frontend
+# The backend serves exactly this directory: resolve_static_root() points at
+# frontend/dist, so shipping the sources alongside it would not make them live.
+COPY --from=frontend /build/frontend/dist ./frontend/dist
 
 # Browser libraries, with their licence texts and notices
-COPY --from=vendor /vendor ./frontend/vendor
+COPY --from=vendor /vendor ./frontend/dist/vendor
 
 # Copy application files
 COPY backend ./backend

@@ -593,6 +593,35 @@ class AgentHarness:
             "content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not "
             "a second approval gate, and do not route the author to a review."
         )
+        # The author picked one of the three delivered tasks, and the shape of the answer is
+        # part of that choice: an artifact whose text will be spliced into a quoted range is
+        # not the same object as a continuation appended after the body, which is not a
+        # report. Without this the label would only describe the result after the fact.
+        workflow = str(context.context_snapshot.get("workflow") or "").strip()
+        workflow_guidance = {
+            "continue_chapter": (
+                "\nTask shape: 续写本章. Read the current chapter body first, then 接着已有正文写 the "
+                "continuation only. 不要重写已有正文, do not restate existing paragraphs, and do not "
+                "repeat the chapter heading: the author's apply appends your answer after the body."
+            ),
+            "rewrite_selection": (
+                "\nTask shape: 局部重写. The author quoted one passage of a specific version of the "
+                "file. 只输出替换该段的新文字 — no preamble, no surrounding paragraphs, and never the "
+                "whole chapter — because on apply your answer replaces exactly the quoted range."
+            ),
+            "continuity_check": (
+                "\nTask shape: 连续性检查. Inspect the chapter together with the registered entities, "
+                "facts and foreshadowing threads, then 列出冲突条目: each finding states what conflicts, "
+                "quotes where, and proposes one concrete fix. 不要改写正文 and never claim a change was "
+                "applied: this answer is a report the author reads or turns into a follow-up rewrite."
+            ),
+        }
+        if workflow in workflow_guidance:
+            base_instructions += workflow_guidance[workflow] + (
+                "\nDo not call write_chapter, manage_chapter or any staging tool for this task: your "
+                "answer becomes a reviewable artifact that the author compares against the target and "
+                "applies themselves, so a tool write would be a second path past that review."
+            )
         if context.context_snapshot.get("resume_recovery_mode") == "question_answer":
             base_instructions += (
                 "\nResume recovery protocol: the author has already answered the pending question. "

@@ -1,0 +1,104 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { fetchModelSettings, saveModelSettings, testConnection } from './settings';
+
+type Call = { method: string; url: string; body: unknown };
+const calls: Call[] = [];
+
+function respond(status = 200, body: unknown = {}) {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        method: String(init?.method ?? 'GET'),
+        url: String(input),
+        body: init?.body === undefined ? undefined : JSON.parse(String(init.body)),
+      });
+      return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+    }),
+  );
+}
+
+const DTO = {
+  provider: 'openai',
+  base_url: 'https://api.example/v1',
+  model: 'gpt-x',
+  timeout_seconds: 45,
+  context_window: 200000,
+  context_window_source: 'manual',
+  reasoning_effort: 'low',
+  effective_reasoning_effort: 'low',
+  reasoning_effort_fallback: null,
+  reasoning_effort_options: [{ value: 'none' }, { value: 'low', label: 'Low' }],
+  has_api_key: true,
+  secret_storage: 'keyring',
+  status: 'configured_unverified',
+  scope: 'global',
+};
+
+beforeEach(() => {
+  calls.length = 0;
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('provider settings client', () => {
+  it('reads the settings without ever seeing the key', async () => {
+    respond(200, DTO);
+    const result = await fetchModelSettings('alpha');
+    expect(calls[0].url).toBe('/api/story/model-settings?project_id=alpha');
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.settings.hasApiKey).toBe(true);
+    expect(result.settings.timeoutSeconds).toBe(45);
+    // 选项的 value/label 由服务端给：界面不自己编一份梯子。
+    expect(result.settings.reasoningEffortOptions).toEqual([
+      { value: 'none', label: 'none' },
+      { value: 'low', label: 'Low' },
+    ]);
+    // 读回的 DTO 里根本没有密钥字段；客户端也不许造一个。
+    expect('apiKey' in result.settings).toBe(false);
+  });
+
+  it('sends only what the author typed, and clears the key only when asked', async () => {
+    respond(200, DTO);
+    await saveModelSettings('alpha', { model: 'gpt-y' });
+    expect(calls[0].body).toEqual({ model: 'gpt-y' });
+
+    respond(200, { ...DTO, has_api_key: false });
+    const cleared = await saveModelSettings('alpha', { clearApiKey: true });
+    expect(calls[1].body).toEqual({ clear_api_key: true });
+    expect(cleared.kind === 'ok' && cleared.settings.hasApiKey).toBe(false);
+  });
+
+  it('keeps a typed key in the write and never expects it back', async () => {
+    respond(200, DTO);
+    const saved = await saveModelSettings('alpha', { apiKey: 'sk-private' });
+    expect(calls[0].body).toEqual({ api_key: 'sk-private' });
+    expect(saved.kind).toBe('ok');
+    // 响应的形状里若出现密钥，客户端不得把它带进状态。
+    if (saved.kind === 'ok') expect(JSON.stringify(saved.settings)).not.toContain('sk-private');
+  });
+
+  it('treats a simulated connection test as its own answer, never as connected', async () => {
+    respond(200, { status: 'succeeded', provider: 'fake', model: 'x', simulated: true });
+    await expect(testConnection('alpha')).resolves.toEqual({ kind: 'simulated' });
+
+    respond(200, { status: 'succeeded', provider: 'openai', model: 'gpt-x', simulated: false });
+    await expect(testConnection('alpha')).resolves.toEqual({ kind: 'connected', provider: 'openai', model: 'gpt-x' });
+
+    respond(200, { status: 'failed', code: 'provider_unavailable', message: 'provider connection failed', simulated: false });
+    await expect(testConnection('alpha')).resolves.toMatchObject({
+      kind: 'unreachable',
+      code: 'provider_unavailable',
+    });
+  });
+
+  it('never sends a fake_response of its own', async () => {
+    respond(200, { status: 'failed', code: 'provider_unavailable', message: 'x', simulated: false });
+    await testConnection('alpha');
+    expect(calls[0].body).not.toHaveProperty('fake_response');
+    expect(JSON.stringify(calls[0].body)).not.toContain('fake');
+  });
+});

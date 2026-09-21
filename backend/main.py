@@ -26,7 +26,7 @@ import asyncio
 from pathlib import Path
 from typing import Any, List, Mapping, Optional
 from html import escape as html_escape
-from urllib.parse import quote_plus, parse_qs, urlparse
+from urllib.parse import quote, quote_plus, parse_qs, urlparse
 import hashlib
 import aiofiles
 from datetime import datetime
@@ -44,8 +44,6 @@ from .utils import (
     scan_notes_fast_walk,
     ensure_index_built,
     get_note_content,
-    save_note,
-    delete_note,
     search_notes,
     create_note_metadata,
     ensure_directories,
@@ -53,7 +51,6 @@ from .utils import (
     move_note,
     move_folder,
     rename_folder,
-    delete_folder,
     save_uploaded_image,
     _scan_cache_invalidate,
     validate_path_security,
@@ -69,7 +66,7 @@ from .utils import (
 )
 from . import note_index
 from .project_context import ProjectContextRegistry
-from .story_documents import ChapterDocumentAdapter
+from .story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
 from .plugins import PluginManager
 from .themes import get_available_themes, get_theme_css
 from .share import (
@@ -86,6 +83,7 @@ from .share import (
     ShareSlugError,
 )
 from .export import generate_export_html, embed_images_as_base64, convert_wikilinks_to_html, strip_frontmatter
+from .document_service import DocumentService
 from .story_state import (
     ENTITY_KINDS,
     RELATION_TYPE_ALIASES_BY_ID,
@@ -144,6 +142,8 @@ from .agent_service import AgentService
 from .agent_store import AgentConflict, AgentExpired
 from .agent_memory import AgentMemoryConflict, AgentMemoryStore
 from .agent_contracts import (
+    AgentArtifactApplyRequest,
+    AgentArtifactReviseRequest,
     AgentAuthorizationRequest,
     AgentInteractionRequest,
     AgentLongTermMemoryRequest,
@@ -151,7 +151,9 @@ from .agent_contracts import (
     AgentMessageRequest,
     AgentOperationReconcileRequest,
     AgentSessionRequest,
+    AgentSessionUpdateRequest,
     AgentShortTermMemoryRequest,
+    public_artifact,
 )
 
 # Load configuration
@@ -525,18 +527,16 @@ else:
             return decorator
     limiter = DummyLimiter()
 
-# Ensure required directories exist
-ensure_directories(config)
-
-# Initialize plugin manager
+# PluginManager stays at import because plugin routes are registered through
+# plugin_manager.build_router() while assembling api_router, below. Moving it into
+# the lifespan would mean moving route registration, so instead only its *side
+# effects* moved: directory creation and on_app_startup now run at startup
+# (see _runtime_lifespan) and importing this module no longer touches the vault.
 plugin_manager = PluginManager(
     config['storage']['plugins_dir'],
     notes_dir=config['storage']['notes_dir'],
     config=config,
 )
-
-# Run app startup hooks
-plugin_manager.dispatch('on_app_startup')
 
 
 mimetypes.add_type("text/javascript", ".js")
@@ -546,67 +546,148 @@ mimetypes.add_type("font/woff", ".woff")
 mimetypes.add_type("font/woff2", ".woff2")
 
 # Mount static files
-static_path = Path(__file__).parent.parent / "frontend"
+def resolve_static_root(repo_root: Path) -> Path:
+    """The browser bundle lives in the Vite build output, never beside its sources.
+
+    ``frontend/index.html`` is Vite's *entry document* and references
+    ``/src/main.tsx``; if it were ever served as the production page the browser
+    would get a 200 with HTML that then 404s its own module — a broken app that
+    looks alive. Pointing at ``frontend/dist`` makes an unbuilt tree simply
+    unbuilt, which ``_ui_index()`` already reports honestly.
+    """
+    return repo_root / "frontend" / "dist"
+
+
+static_path = resolve_static_root(Path(__file__).parent.parent)
+
+
+def _ui_index() -> Path | None:
+    """The SPA entrypoint, or None when the frontend has not been built."""
+    index = static_path / "index.html"
+    return index if index.is_file() else None
+
+
+# The exported page renders its markdown in the browser, so these are not decorations:
+# without marked.js the shared page is a styled frame around nothing. `scripts/
+# vendor_assets.py` writes them where the static root can serve them (Vite copies
+# ``frontend/public/`` into ``dist/``), and the Docker image drops them in directly.
+# The runtime does not fall back to a CDN - docs/licenses/…-notices.md records that as
+# a product constraint - so a served page checks them instead of promising them.
+_VENDORED_EXPORT_ASSETS = (
+    "vendor/marked/marked.min.js",
+    "vendor/dompurify/purify.min.js",
+    "vendor/highlight.js/highlight.min.js",
+    "vendor/highlight.js/styles/github.min.css",
+    "vendor/highlight.js/styles/github-dark.min.css",
+    "vendor/mathjax/tex-mml-chtml.js",
+    "vendor/mermaid/mermaid.esm.min.mjs",
+)
+
+
+def _vendored_assets_ready() -> bool:
+    return all((static_path / relative).is_file() for relative in _VENDORED_EXPORT_ASSETS)
+
+
+def _attachment_headers(filename: str) -> dict[str, str]:
+    """A Content-Disposition that survives a Chinese chapter title.
+
+    Header values leave as latin-1, so a non-ASCII filename used to raise inside the
+    export route's catch-all and answer 500 for every CJK note - which is most of what
+    this product writes. RFC 6266 keeps an ASCII fallback for old clients and the real
+    name in ``filename*``; quotes and newlines are stripped so a note title cannot add
+    a header of its own.
+    """
+    cleaned = filename.replace('"', "").replace("\r", "").replace("\n", "")
+    fallback = cleaned.encode("ascii", "replace").decode("ascii").replace("?", "_") or "export.html"
+    return {"Content-Disposition": f"attachment; filename=\"{fallback}\"; filename*=UTF-8\'\'{quote(cleaned, safe='')}"}
+
+
+def _vendor_assets_unavailable() -> HTTPException:
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": "vendor_assets_missing",
+            "message": "离线渲染库没有安装，公开分享页与打印预览会渲染不出正文。",
+            "fix": "python scripts/vendor_assets.py && npm --prefix frontend run build",
+        },
+    )
+
+
+# Vite writes every bundle name with an embedded content hash
+# (``assets/index-CwvslrDU.js``), which is what makes an indefinite cache safe: a new
+# build cannot reuse an address that still holds different bytes. The mount hands
+# ``scope["path"]`` both with and without the ``/static`` prefix depending on how the
+# request arrived, so either shape counts.
+_HASHED_ASSET_RE = re.compile(r"^(?:/static)?/assets/[^/]+-[A-Za-z0-9_-]{8,}(?:\.[^/]+)*$")
 
 
 class VersionedStaticFiles(StaticFiles):
     """StaticFiles that lets browsers keep version-addressed assets indefinitely.
 
-    Two kinds of URL can never change content for a given address: anything asked
-    for with a ?v=<release> query (our own scripts, see _render_app_name_html) and
-    the vendored bundler chunks, whose filenames embed a content hash. Caching
-    those forever removes a revalidation round trip per file on every page load,
-    which for a Mermaid diagram alone is two dozen of them. The HTML that names
-    them always revalidates, so an upgraded client still picks up new URLs at once.
+    Three kinds of URL can never change content for a given address: anything asked
+    for with a ?v=<release> query, the vendored bundler chunks whose filenames embed a
+    content hash, and Vite's own ``/assets/<name>-<hash>`` output. Caching those forever
+    removes a revalidation round trip per file on every page load, which for a Mermaid
+    diagram alone is two dozen of them. The HTML that names them always revalidates, so
+    an upgraded client still picks up new URLs at once.
 
     Everything else keeps the default last-modified revalidation.
     """
 
+
     IMMUTABLE = "public, max-age=31536000, immutable"
+
+    async def check_config(self) -> None:
+        """Tolerate an unbuilt bundle instead of failing the first request.
+
+        StaticFiles calls this lazily and raises RuntimeError when its directory is
+        gone, which would turn "frontend not built" into a 500 on every asset
+        request even though the mount itself was allowed to exist. A missing
+        directory should answer 404 like any other missing file.
+        """
+        if self.directory is not None and not os.path.isdir(self.directory):
+            return
+        await super().check_config()
 
     def file_response(self, full_path, stat_result, scope, status_code=200):
         response = super().file_response(full_path, stat_result, scope, status_code)
         query = parse_qs(scope.get("query_string", b"").decode("latin-1"))
-        content_hashed = scope.get("path", "").startswith("/vendor/mermaid/chunks/")
+        path = scope.get("path", "")
+        content_hashed = path.startswith("/vendor/mermaid/chunks/") or _HASHED_ASSET_RE.match(path)
         if "v" in query or content_hashed:
             response.headers["Cache-Control"] = self.IMMUTABLE
         return response
 
 
-app.mount("/static", VersionedStaticFiles(directory=static_path), name="static")
+# `frontend/` is a build artifact, so a missing directory must not decide whether
+# the API can start: mounted without Starlette's import-time directory check, it
+# serves 404s and the page routes below report ui_not_built explicitly.
+app.mount("/static", VersionedStaticFiles(directory=static_path, check_dir=False), name="static")
 
 
 def _check_vendored_assets() -> None:
-    """Warn if the UI references browser libraries that were never downloaded.
+    """Say out loud what missing offline libraries cost, and how to install them.
 
-    Reads the expected set out of index.html rather than keeping a second list in
-    sync, so adding a library or changing its path cannot silently escape this.
-    Only entry points are checked, not every font or lazy-loaded chunk.
+    It used to scrape ``/static/vendor/`` references out of ``index.html`` - the React
+    build names none of them, so it could only ever report "0 present" while the pages
+    that do need them (share view, print preview) answered with an empty frame. The
+    authoritative list is now ``_VENDORED_EXPORT_ASSETS``, the same one the routes
+    check, so the log and the 503 cannot drift apart.
     """
-    index_file = static_path / "index.html"
-    if not index_file.exists():
-        return
-
-    try:
-        markup = index_file.read_text(encoding="utf-8")
-    except OSError:
-        return
-
-    referenced = set(re.findall(r'["\']/static/(vendor/[^"\']+)["\']', markup))
-    missing = sorted(path for path in referenced if not (static_path / path).exists())
+    missing = [relative for relative in _VENDORED_EXPORT_ASSETS if not (static_path / relative).is_file()]
     if not missing:
-        logger.info("Vendored browser libraries: %d present", len(referenced))
+        logger.info("Offline browser libraries: %d present", len(_VENDORED_EXPORT_ASSETS))
         return
 
     logger.warning(
-        "%d of %d vendored browser libraries are missing - the web UI will not load",
-        len(missing), len(referenced),
+        "%d of %d offline browser libraries are missing - the public share page and print preview answer 503 until they are installed",
+        len(missing), len(_VENDORED_EXPORT_ASSETS),
     )
-    for path in missing[:5]:
-        logger.warning("    missing: frontend/%s", path)
+    for relative in missing[:5]:
+        logger.warning("    missing: frontend/%s", relative)
     if len(missing) > 5:
         logger.warning("    ... and %d more", len(missing) - 5)
-    logger.warning("    Fix with: python scripts/vendor_assets.py")
+    logger.warning("    Fix with: python scripts/vendor_assets.py && npm --prefix frontend run build")
 
 
 _check_vendored_assets()
@@ -653,6 +734,41 @@ def _html_page_response(content: str, request: Request) -> Response:
     return HTMLResponse(content=content, headers=headers)
 
 
+UI_NOT_BUILT = "ui_not_built"
+
+
+def _ui_index_ready() -> bool:
+    return _ui_index() is not None
+
+
+def _ui_not_built_response() -> JSONResponse:
+    """Report "no browser workspace" as data, never as a rendered page.
+
+    503 rather than 404: the address is real and starts working once a bundle is
+    built. It is not 500 either, which is what the uncaught FileNotFoundError on
+    this path used to produce for every non-API URL.
+    """
+    return JSONResponse(
+        status_code=503,
+        content={
+            "code": UI_NOT_BUILT,
+            "message": "The browser workspace has not been built for this installation.",
+            "hint": "Build the frontend (npm --prefix frontend run build); the API is serving normally.",
+        },
+    )
+
+
+def _story_store_ready() -> bool:
+    try:
+        # ensure_default=False: an unreadable or moved vault must report as not
+        # ready, not silently fabricate a project to probe successfully.
+        get_story_store().list_projects(ensure_default=False)
+    except Exception:
+        logger.warning("Readiness probe failed", exc_info=True)
+        return False
+    return True
+
+
 # PWA manifest - served from root rather than /static because the service worker
 # serves /static/ cache-first, which would pin a stale app name.
 @app.get("/manifest.json", include_in_schema=False)
@@ -673,8 +789,14 @@ async def pwa_manifest(request: Request):
 # Fetched on every page load alongside /manifest.json.
 @limiter.limit("120/minute")
 async def service_worker(request: Request):
-    """Serve the PWA service worker from root path for proper scope.
-    Injects the app version from VERSION file for cache invalidation."""
+    """Retire the previous installation's service worker instead of 404-ing on it.
+
+    This build ships no offline cache, but a machine that ran the old frontend still
+    has its worker registered, and a failed update check *keeps* the old script - which
+    would serve the deleted SPA's precached bundle forever and pair it with the new
+    HTML. Answering with a worker that unregisters itself and drops its caches is what
+    actually clears that state; ``no-cache`` so the browser re-checks on every load.
+    """
     sw_path = static_path / "sw.js"
     if sw_path.exists():
         async with aiofiles.open(sw_path, 'r', encoding='utf-8') as f:
@@ -682,7 +804,22 @@ async def service_worker(request: Request):
         # Same token as index.html: it names the cache and the precached app.js URL
         content = content.replace('__APP_VERSION__', version_token)
         return Response(content=content, media_type="application/javascript")
-    raise HTTPException(status_code=404, detail="Service worker not found")
+    return Response(
+        content=(
+            "/* StoryIDE: this build ships no service worker. If a previous installation\n"
+            "   registered one, this script clears it so the browser stops serving the\n"
+            "   removed frontend out of cache. */\n"
+            "self.addEventListener('install', () => self.skipWaiting());\n"
+            "self.addEventListener('activate', (event) => {\n"
+            "  event.waitUntil((async () => {\n"
+            "    for (const key of await caches.keys()) await caches.delete(key);\n"
+            "    await self.registration.unregister();\n"
+            "  })());\n"
+            "});\n"
+        ),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache, no-transform"},
+    )
 
 
 # ============================================================================
@@ -833,6 +970,11 @@ async def login_page(request: Request, error: str = None):
     
     # Serve login page
     login_path = static_path / "login.html"
+    if not login_path.is_file():
+        # The login form ships with the bundle; without it there is nothing to
+        # render, and answering 200 with an empty page would read as a working
+        # sign-in screen.
+        return _ui_not_built_response()
     async with aiofiles.open(login_path, 'r', encoding='utf-8') as f:
         content = await f.read()
     
@@ -1193,9 +1335,25 @@ async def delete_story_project(project_id: str, data: dict | None = None):
                 raise StoryStateError("project storage path is not a directory")
             document_count = sum(1 for item in project_root.rglob("*") if item.is_file())
 
+        # The recycle bin and the delivery output are engine state of *this* project
+        # living outside its notes tree, so deleting the project without them leaves the
+        # author's text on disk after they asked for it to be gone.
+        engine_state = context.vault_root / ".storyide"
+        removable: dict[str, tuple[Path, int]] = {}
+        for area in ("trash", "deliveries"):
+            area_root = (engine_state / area).resolve()
+            target = area_root / project_id
+            if target.is_symlink() or target.resolve().parent != area_root:
+                raise StoryStateError(f"project {area} path is invalid")
+            count = sum(1 for item in target.rglob("*") if item.is_file()) if target.is_dir() else 0
+            removable[area] = (target, count)
+
         deleted = context.story_store.delete_project(project_id)
         if project_root.exists():
             shutil.rmtree(project_root)
+        for target, _count in removable.values():
+            if target.exists():
+                shutil.rmtree(target)
         _scan_cache_invalidate()
         _project_contexts.discard(context.vault_root, project_id)
         return {
@@ -1203,6 +1361,9 @@ async def delete_story_project(project_id: str, data: dict | None = None):
             "project_id": project_id,
             "documents_removed": document_count,
             "storage_removed": True,
+            "trash_documents_removed": removable["trash"][1],
+            "trash_removed": not removable["trash"][0].exists(),
+            "deliveries_removed": removable["deliveries"][1],
             "project": project,
         }
     except StoryStateError as exc:
@@ -1230,6 +1391,7 @@ async def scaffold_story_entry(data: dict, project_id: str | None = None):
         result = ensure_story_entry(
             get_project_notes_dir(resolved_project_id, create=True),
             data.get("module", ""),
+            get_story_store(resolved_project_id),
         )
         result["project_id"] = resolved_project_id
         return result
@@ -2246,6 +2408,19 @@ async def update_story_chapter(
     project_id: str | None = None,
 ):
     try:
+        if "content" in data and not data.get("expected_revision_id") and not data.get(
+            "expected_updated_at"
+        ):
+            # A chapter write without a version is how a stale editor silently
+            # replaces someone else's text. The Agent tool already requires this;
+            # the HTTP entry was the weaker of the two.
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'revision_precondition_required',
+                    'message': 'expected_revision_id is required when writing chapter content',
+                },
+            )
         changes = {
             field: data[field]
             for field in (
@@ -2870,15 +3045,24 @@ def _agent_http_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=500, detail="Agent service failed")
 
 
-def _agent_request_model(model, payload: object):
-    """Validate Agent JSON with a stable 400 contract instead of FastAPI's 422."""
+def _agent_request_model(model, payload: object, *, error_code: str | None = None):
+    """Validate Agent JSON with a stable 400 contract instead of FastAPI's 422.
+
+    `error_code` asks for the machine-readable form (a dict detail with a `code`) that the
+    newer artifact routes answer with; the older routes keep the plain string.
+    """
 
     try:
         return model.model_validate(payload if isinstance(payload, dict) else {})
     except ValidationError as exc:
         # Do not echo arbitrary request values into the response.  The field
         # locations and Pydantic error text are implementation details.
-        raise HTTPException(status_code=400, detail="invalid Agent request") from exc
+        if error_code is None:
+            raise HTTPException(status_code=400, detail="invalid Agent request") from exc
+        raise HTTPException(
+            status_code=400,
+            detail={"code": error_code, "message": "the request was not accepted"},
+        ) from exc
 
 
 def _public_agent_memory_payload(value: Mapping[str, Any], memory: AgentMemoryStore) -> dict[str, Any]:
@@ -3004,15 +3188,233 @@ async def forget_agent_long_term_memory(
 
 
 @api_router.get("/agent/sessions", tags=["Agent"])
-async def list_agent_sessions(project_id: str | None = None, limit: int = 50):
+async def list_agent_sessions(
+    project_id: str | None = None,
+    limit: int = 50,
+    cursor: str | None = None,
+    search: str | None = None,
+    archive: str = "active",
+):
+    """A page of sessions, newest first. `sessions` keeps its old shape (C-SR-05)."""
     try:
         resolved_project_id = _agent_project_id(project_id)
+        page = get_story_agent_service().list_sessions(
+            resolved_project_id, limit=limit, cursor=cursor, search=search, archive=archive
+        )
+        return {"project_id": resolved_project_id, **page}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.patch("/agent/sessions/{session_id}", tags=["Agent"])
+async def update_agent_session(session_id: str, data: dict, project_id: str | None = None):
+    """Rename or archive a session under a version precondition.
+
+    Archiving never cancels anything: a session with a live turn is refused with
+    `session_running` so the author has to cancel explicitly.
+    """
+    request_model = _agent_request_model(AgentSessionUpdateRequest, data)
+    if request_model.expected_updated_at is None or not request_model.expected_updated_at.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "expected_updated_at is required"},
+        )
+    if request_model.title is None and request_model.archived is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "empty_patch", "message": "title or archived is required"},
+        )
+    try:
+        return get_story_agent_service().update_session(
+            _agent_project_id(project_id),
+            session_id,
+            title=request_model.title,
+            archived=request_model.archived,
+            expected_updated_at=request_model.expected_updated_at,
+        )
+    except AgentConflict as exc:
+        message = str(exc)
+        code = "session_running" if "running" in message else "precondition_failed"
+        raise HTTPException(status_code=409, detail={"code": code, "message": message}) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"code": "invalid_patch", "message": str(exc)}) from exc
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/artifacts", tags=["Agent"])
+async def list_agent_artifacts(
+    session_id: str,
+    project_id: str | None = None,
+    limit: int = 20,
+    cursor: str | None = None,
+    kind: str | None = None,
+    status: str | None = None,
+):
+    """Summaries of what the Agent produced for review — no bodies, in the order produced.
+
+    The body is deliberately absent here: a client that wants to show a candidate has to
+    ask for that one artifact, so a list of a hundred answers cannot move a hundred texts.
+    """
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        page = get_story_agent_service().list_artifacts(
+            resolved_project_id, session_id, limit=limit, cursor=cursor, kind=kind, status=status
+        )
         return {
             "project_id": resolved_project_id,
-            "sessions": get_story_agent_service().list_sessions(resolved_project_id, limit=limit),
+            "session_id": session_id,
+            "artifacts": [public_artifact(row) for row in page["artifacts"]],
+            "next_cursor": page["next_cursor"],
+            "has_more": page["has_more"],
         }
     except Exception as exc:
         raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/artifacts/{artifact_id}", tags=["Agent"])
+async def get_agent_artifact(session_id: str, artifact_id: str, project_id: str | None = None):
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        artifact = get_story_agent_service().get_artifact(resolved_project_id, session_id, artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="agent artifact not found")
+        return public_artifact(artifact, include_content=True)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/artifacts/{artifact_id}/apply-preview", tags=["Agent"])
+async def preview_agent_artifact_apply(
+    session_id: str,
+    artifact_id: str,
+    project_id: str | None = None,
+    artifact_version: int | None = None,
+    target_version: str | None = None,
+):
+    """What an apply would write, computed by the same code that writes it (C-AR-11).
+
+    Read-only by construction: no request id, no body, no state change. The author reviews
+    the resulting text in the target, not the artifact's text beside an unrelated file.
+    """
+    if artifact_version is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "artifact_version is required"},
+        )
+    try:
+        outcome = get_story_agent_service().preview_artifact_apply(
+            _agent_project_id(project_id),
+            session_id,
+            artifact_id,
+            artifact_version=artifact_version,
+            target_version=target_version,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    artifact = outcome.pop("artifact", None)
+    if artifact is not None:
+        outcome["artifact"] = public_artifact(artifact, include_content=False)
+    return JSONResponse(status_code=200, content=outcome)
+
+
+@api_router.patch("/agent/sessions/{session_id}/artifacts/{artifact_id}", tags=["Agent"])
+async def revise_agent_artifact(
+    session_id: str, artifact_id: str, data: dict, project_id: str | None = None
+):
+    """Revise a staged artifact under its own version precondition (C-AR-10).
+
+    Editing the text or the target binding is what retires the approval that covered the
+    earlier bytes; the version number is how a second editor's change is noticed instead
+    of overwritten.
+    """
+    request_model = _agent_request_model(AgentArtifactReviseRequest, data, error_code="invalid_patch")
+    if request_model.expected_artifact_version is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "expected_artifact_version is required"},
+        )
+    patch = {
+        key: value
+        for key, value in (
+            ("title", request_model.title),
+            ("content", request_model.content),
+            ("kind", request_model.kind),
+            ("target_document_id", request_model.target_document_id),
+            ("target_chapter_id", request_model.target_chapter_id),
+            ("base_fingerprint", request_model.base_fingerprint),
+            ("status", request_model.status),
+        )
+        if value is not None
+    }
+    if not patch:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "empty_patch", "message": "no artifact field to change"},
+        )
+    try:
+        revised = get_story_agent_service().revise_artifact(
+            _agent_project_id(project_id),
+            session_id,
+            artifact_id,
+            expected_artifact_version=request_model.expected_artifact_version,
+            patch=patch,
+        )
+    except AgentConflict as exc:
+        message = str(exc)
+        code = "artifact_not_editable" if "no longer editable" in message else "precondition_failed"
+        raise HTTPException(status_code=409, detail={"code": code, "message": message}) from exc
+    except ValueError as exc:
+        message = str(exc)
+        code = "nothing_to_change" if "nothing to change" in message else "invalid_patch"
+        raise HTTPException(status_code=400, detail={"code": code, "message": message}) from exc
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+    return public_artifact(revised, include_content=True)
+
+
+@api_router.post("/agent/sessions/{session_id}/artifacts/{artifact_id}/apply", tags=["Agent"])
+async def apply_agent_artifact(session_id: str, artifact_id: str, data: dict, project_id: str | None = None):
+    """Write a reviewed artifact to its own bound target (C-AR-11).
+
+    The body carries an operation id and the versions the caller has seen — never the
+    text. Outcomes are the controlled set: `applied`, `stale`, `stale_version`,
+    `awaiting_target`, `incomplete`, `integrity`, `already_applied`, `outcome_unknown`.
+    """
+    request_model = _agent_request_model(AgentArtifactApplyRequest, data, error_code="invalid_patch")
+    if request_model.request_id is None or not request_model.request_id.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "request_id is required"},
+        )
+    if request_model.artifact_version is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "precondition_required", "message": "artifact_version is required"},
+        )
+    try:
+        outcome = get_story_agent_service().apply_artifact(
+            _agent_project_id(project_id),
+            session_id,
+            artifact_id,
+            artifact_version=request_model.artifact_version,
+            request_id=request_model.request_id.strip(),
+            target_version=request_model.target_version,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc).strip("'")) from exc
+    artifact = outcome.get("artifact")
+    payload = {
+        key: value
+        for key, value in outcome.items()
+        if key not in {"artifact"}
+    }
+    if artifact is not None:
+        payload["artifact"] = public_artifact(artifact, include_content=False)
+    status_code = 200 if outcome["status"] == "applied" else 409
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @api_router.post("/agent/sessions", tags=["Agent"])
@@ -3070,6 +3472,11 @@ async def send_agent_message(
     project_id: str | None = None,
 ):
     request_model = _agent_request_model(AgentMessageRequest, data)
+    context = dict(request_model.context)
+    if request_model.workflow:
+        # The task the author picked travels with the turn: it shapes the artifact the run
+        # produces, and the timeline can still say which task a past turn was.
+        context["workflow"] = request_model.workflow
     try:
         submission = await get_story_agent_service().submit_message(
             _agent_project_id(project_id),
@@ -3077,7 +3484,7 @@ async def send_agent_message(
             request_id=request_model.request_id,
             content=request_model.content,
             chapter_id=request_model.chapter_id,
-            context=request_model.context,
+            context=context,
         )
         return JSONResponse(
             status_code=202 if submission.created else 200,
@@ -3615,119 +4022,143 @@ async def move_media_endpoint(request: Request, data: dict, project_id: str | No
 @api_router.post("/notes/move", tags=["Notes"])
 @limiter.limit("30/minute")
 async def move_note_endpoint(request: Request, data: dict, project_id: str | None = None):
-    """Move a note to a different folder"""
+    """Move a note, keeping its document identity and any chapter mapping.
+
+    This used to call `utils.move_note` directly, which renamed the file and
+    nothing else: a registered chapter kept pointing at the old path and reported
+    `content_available: false` for text that was intact (audit F04). It now goes
+    through the same service the documents API uses.
+    """
+    old_path = data.get('oldPath', '')
+    new_path = data.get('newPath', '')
+
+    if not old_path or not new_path:
+        raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
+
+    operation_id = data.get('operation_id') or f"move-{uuid.uuid4().hex}"
     try:
-        old_path = data.get('oldPath', '')
-        new_path = data.get('newPath', '')
-        
-        if not old_path or not new_path:
-            raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
-        
         notes_dir = get_project_notes_dir(project_id)
-        success, error_msg = move_note(notes_dir, old_path, new_path)
-        
-        if not success:
-            raise HTTPException(status_code=400, detail=error_msg or "Failed to move note")
-        
-        # Update share token path if note was shared
-        update_token_path(notes_dir, old_path, new_path)
-        
-        # Run plugin hooks
-        plugin_manager.dispatch('on_note_save', note_path=new_path, content='')
-        
-        return {
-            "success": True,
-            "oldPath": old_path,
-            "newPath": new_path,
-            "message": "Note moved successfully"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to move note"))
+        service = _document_service(project_id)
+        result = service.move(old_path, new_path, operation_id=operation_id)
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+    # Update share token path if note was shared
+    update_token_path(notes_dir, old_path, new_path)
+
+    # Run plugin hooks
+    plugin_manager.dispatch('on_note_save', note_path=new_path, content='')
+
+    return {
+        "success": True,
+        "oldPath": old_path,
+        "newPath": new_path,
+        "message": "Note moved successfully",
+        "document_id": result.get("document_id"),
+        "operation_id": operation_id,
+        "moved_chapters": result.get("moved_chapters", 0),
+        "replayed": result.get("replayed", False),
+    }
 
 
 @api_router.post("/folders/move", tags=["Folders"])
 @limiter.limit("20/minute")
 async def move_folder_endpoint(request: Request, data: dict, project_id: str | None = None):
-    """Move a folder to a different location"""
+    """Move a folder, rewriting every document path and chapter mapping beneath it."""
+    old_path = data.get('oldPath', '')
+    new_path = data.get('newPath', '')
+
+    if not old_path or not new_path:
+        raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
+
+    operation_id = data.get('operation_id') or f"move-folder-{uuid.uuid4().hex}"
     try:
-        old_path = data.get('oldPath', '')
-        new_path = data.get('newPath', '')
-        
-        if not old_path or not new_path:
-            raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
-        
-        notes_dir = get_project_notes_dir(project_id)
-        success, error_msg = move_folder(notes_dir, old_path, new_path)
-        
-        if not success:
-            raise HTTPException(status_code=400, detail=error_msg or "Failed to move folder")
-        
-        return {
-            "success": True,
-            "oldPath": old_path,
-            "newPath": new_path,
-            "message": "Folder moved successfully"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to move folder"))
+        result = _document_service(project_id).move_folder(
+            old_path, new_path, operation_id=operation_id
+        )
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+    return {
+        "success": True,
+        "oldPath": old_path,
+        "newPath": new_path,
+        "message": "Folder moved successfully",
+        "moved_documents": result.get("moved_documents", 0),
+        "moved_chapters": result.get("moved_chapters", 0),
+        "operation_id": operation_id,
+        "replayed": result.get("replayed", False),
+    }
 
 
 @api_router.post("/folders/rename", tags=["Folders"])
 @limiter.limit("30/minute")
 async def rename_folder_endpoint(request: Request, data: dict, project_id: str | None = None):
-    """Rename a folder"""
+    """Rename a folder.
+
+    Same service call as a move: a rename is a move, and the old path was the only
+    thing `utils.rename_folder` changed, leaving documents and chapters behind.
+    """
+    old_path = data.get('oldPath', '')
+    new_path = data.get('newPath', '')
+
+    if not old_path or not new_path:
+        raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
+
+    operation_id = data.get('operation_id') or f"rename-folder-{uuid.uuid4().hex}"
     try:
-        old_path = data.get('oldPath', '')
-        new_path = data.get('newPath', '')
-        
-        if not old_path or not new_path:
-            raise HTTPException(status_code=400, detail="Both oldPath and newPath required")
-        
-        notes_dir = get_project_notes_dir(project_id)
-        success, error_msg = rename_folder(notes_dir, old_path, new_path)
-        
-        if not success:
-            raise HTTPException(status_code=400, detail=error_msg or "Failed to rename folder")
-        
-        return {
-            "success": True,
-            "oldPath": old_path,
-            "newPath": new_path,
-            "message": "Folder renamed successfully"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to rename folder"))
+        result = _document_service(project_id).move_folder(
+            old_path, new_path, operation_id=operation_id
+        )
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+    return {
+        "success": True,
+        "oldPath": old_path,
+        "newPath": new_path,
+        "message": "Folder renamed successfully",
+        "moved_documents": result.get("moved_documents", 0),
+        "moved_chapters": result.get("moved_chapters", 0),
+        "operation_id": operation_id,
+        "replayed": result.get("replayed", False),
+    }
 
 
 @api_router.delete("/folders/{folder_path:path}", tags=["Folders"])
 @limiter.limit("20/minute")
 async def delete_folder_endpoint(request: Request, folder_path: str, project_id: str | None = None):
-    """Delete a folder and all its contents"""
+    """Move a folder and everything under it into the project trash.
+
+    A folder that holds anything is refused until the caller confirms, because the
+    old route `rmtree`'d the whole subtree in one unguarded click.
+    """
+    if not folder_path:
+        raise HTTPException(status_code=400, detail="Folder path required")
+
+    payload = await _optional_json_body(request)
+    operation_id = payload.get("operation_id") or f"trash-folder-{uuid.uuid4().hex}"
     try:
-        if not folder_path:
-            raise HTTPException(status_code=400, detail="Folder path required")
-        
-        notes_dir = get_project_notes_dir(project_id)
-        success = delete_folder(notes_dir, folder_path)
-        
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to delete folder")
-        
-        return {
-            "success": True,
-            "path": folder_path,
-            "message": "Folder deleted successfully"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to delete folder"))
+        service = _document_service(project_id)
+        result = service.trash(
+            folder_path,
+            operation_id=operation_id,
+            confirm_children=bool(payload.get("confirm_children")),
+        )
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+    return {
+        "success": True,
+        "path": folder_path,
+        "message": "Folder moved to trash",
+        "hard_deleted": False,
+        "trash_id": result["trash_id"],
+        "operation_id": operation_id,
+        "replayed": result.get("replayed", False),
+        "trashed_documents": result.get("trashed_documents", 0),
+        "affected_chapters": result.get("affected_chapters", []),
+    }
 
 
 # --- Tags Endpoints ---
@@ -3921,17 +4352,42 @@ async def create_note_from_template(request: Request, data: dict, project_id: st
         # Run on_note_save hook (can transform content, e.g., encrypt)
         transformed_content = plugin_manager.dispatch('on_note_save', note_path=note_path, content=final_content)
         
-        # Save the note with the (potentially modified/transformed) content
-        success = save_note(notes_dir, note_path, transformed_content)
-        
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to create note from template")
-        
+        # Save through the document service with an explicit "must not exist"
+        # precondition: this is a create, and an Agent that names a path which is
+        # already someone's chapter has to be refused rather than handed an
+        # unconditional overwrite (§5.1).
+        service = _document_service(project_id)
+        chapter = _chapter_owning_note_path(str(service.notes_root), note_path, project_id)
+        if chapter is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    'code': 'chapter_write_requires_revision',
+                    'message': 'this file is a registered chapter; write it through the chapter API',
+                    'chapter_id': chapter['id'],
+                },
+            )
+        operation_id = data.get('operation_id') or f"template-{uuid.uuid4().hex}"
+        try:
+            written = service.save_path(
+                note_path,
+                transformed_content,
+                expected_fingerprint=None,
+                if_absent=True,
+                operation_id=operation_id,
+            )
+        except StoryStateError as exc:
+            raise _document_write_error(exc) from exc
+
         return {
             "success": True,
-            "path": note_path,
+            "path": written["path"],
             "message": "Note created from template successfully",
-            "content": final_content
+            "content": final_content,
+            "document_id": written.get("document_id"),
+            "content_fingerprint": written.get("content_fingerprint"),
+            "operation_id": operation_id,
+            "replayed": written.get("replayed", False),
         }
     except HTTPException:
         raise
@@ -4053,12 +4509,19 @@ async def get_note(
         if content is None:
             raise HTTPException(status_code=404, detail="Note not found")
 
+        # Fingerprint of the bytes on disk, taken *before* any plugin transform:
+        # a conditional write is compared against what is actually stored, and a
+        # decrypting `on_note_load` hook would otherwise hand out a value that no
+        # save could ever match.
+        disk_fingerprint = content_fingerprint(content)
+
         # Run on_note_load hook (can transform content, e.g., decrypt)
         content = plugin_manager.dispatch('on_note_load', note_path=note_path, content=content)
 
         response = {
             "path": note_path,
             "content": content,
+            "content_fingerprint": disk_fingerprint,
             "metadata": create_note_metadata(notes_dir, note_path)
         }
         
@@ -4072,6 +4535,25 @@ async def get_note(
         raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to load note"))
 
 
+def _chapter_owning_note_path(notes_dir: str, note_path: str, project_id: str | None) -> dict | None:
+    """Return the chapter that owns this file, if any.
+
+    Chapter text is versioned and committed through the chapter API. Letting the
+    note routes write the same file would move the bytes while
+    `chapters.current_revision_id` and `content_hash` quietly disagreed with them.
+    """
+    try:
+        chapters = get_chapter_adapter(project_id).list()
+    except StoryStateError:
+        return None
+    wanted = normalize_note_path(note_path)
+    for chapter in chapters:
+        candidate = chapter.get("note_path")
+        if candidate and normalize_note_path(candidate) == wanted:
+            return chapter
+    return None
+
+
 @api_router.post("/notes/{note_path:path}", tags=["Notes"])
 # This is the autosave endpoint. With autosave_delay_ms at its 1000ms default a single
 # editing session can approach one request per second on its own, so the limit has to
@@ -4083,48 +4565,131 @@ async def create_or_update_note(
     content: dict,
     project_id: str | None = None,
 ):
-    """Create or update a note"""
+    """Create or update a note, but never overwrite existing bytes blindly.
+
+    The old behaviour here was an unconditional overwrite, which is unsafe once
+    the Agent and a human editor can touch the same file (main plan §2). Now:
+
+    * overwriting an existing document requires `expected_fingerprint` — the value
+      the writer last read from this endpoint;
+    * creating one needs no fingerprint (there is nothing to destroy), and
+      `if_absent: true` asserts the target must not already exist;
+    * every write carries a stable `operation_id` so a retry cannot apply twice.
+
+    Deviation from main plan §5.1's literal "新建使用明确的『目标不存在』前置条件":
+    the not-exists precondition is inferred server-side for a plain create rather
+    than declared by the client, because demanding a flag there buys no safety
+    while it invalidates every existing caller. `if_absent` remains for clients
+    that do want to assert it.
+    """
+    expected_fingerprint = content.get('expected_fingerprint')
+    if_absent = content.get('if_absent') is True
+    operation_id = content.get('operation_id')
+
+    if not isinstance(operation_id, str) or not operation_id.strip():
+        # A missing id costs idempotency, not safety: the fingerprint check above
+        # is what stops a stale writer destroying content. The new
+        # /api/documents/{id}/content endpoint requires a real operation_id, and
+        # the frontend is expected to use that one.
+        operation_id = f"auto-{uuid.uuid4().hex}"
+
     try:
-        note_content = content.get('content', '')
-        
-        # Check if this is a new note (doesn't exist yet)
         notes_dir = get_project_notes_dir(project_id, create=True)
-        existing_content = get_note_content(notes_dir, note_path)
-        is_new_note = existing_content is None
-        
-        # If creating a new note, run on_note_create hook to allow plugins to modify initial content
-        if is_new_note:
-            note_content = plugin_manager.dispatch(
-                'on_note_create',
-                note_path=note_path,
-                initial_content=note_content
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+    if not expected_fingerprint and not if_absent:
+        # Only now is it worth asking whether the target already holds content:
+        # a create against an absent path stays allowed.
+        if get_note_content(notes_dir, note_path) is not None:
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'precondition_required',
+                    'message': 'expected_fingerprint is required to overwrite an existing document',
+                },
             )
-        
-        # Run on_note_save hook (can transform content, e.g., encrypt)
-        transformed_content = plugin_manager.dispatch('on_note_save', note_path=note_path, content=note_content)
-        
-        success = save_note(notes_dir, note_path, transformed_content)
-        
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to save note")
-        
-        response = {
-            "success": True,
-            "path": note_path,
-            "message": "Note created successfully" if is_new_note else "Note saved successfully",
-            "content": note_content  # Return the (potentially modified) content
-        }
-        if content.get("sync_story_rules", True) is False:
-            story_sync = defer_story_rule_document_sync(note_path, project_id)
-        else:
-            story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
-        if story_sync is not None:
-            response["story_sync"] = story_sync
-        return response
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to save note"))
+
+    chapter = _chapter_owning_note_path(notes_dir, note_path, project_id)
+    if chapter is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                'code': 'chapter_write_requires_revision',
+                'message': 'this file is a registered chapter; write it through the chapter API',
+                'chapter_id': chapter['id'],
+            },
+        )
+
+    note_content = content.get('content', '')
+
+    # Check if this is a new note (doesn't exist yet)
+    existing_content = get_note_content(notes_dir, note_path)
+    is_new_note = existing_content is None
+
+    # If creating a new note, run on_note_create hook to allow plugins to modify initial content
+    if is_new_note:
+        note_content = plugin_manager.dispatch(
+            'on_note_create',
+            note_path=note_path,
+            initial_content=note_content
+        )
+
+    # Run on_note_save hook (can transform content, e.g., encrypt)
+    transformed_content = plugin_manager.dispatch('on_note_save', note_path=note_path, content=note_content)
+
+    try:
+        result = _document_service(project_id).save_path(
+            note_path,
+            transformed_content,
+            expected_fingerprint=expected_fingerprint,
+            if_absent=if_absent,
+            operation_id=operation_id,
+        )
+    except StoryStateError as exc:
+        message = str(exc)
+        if 'fingerprint conflict' in message:
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'conflict_fingerprint', 'message': message},
+            ) from exc
+        if 'already exists' in message:
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'already_exists', 'message': message},
+            ) from exc
+        if 'invalid document path' in message:
+            raise HTTPException(
+                status_code=400,
+                detail={'code': 'invalid_path', 'message': message},
+            ) from exc
+        if 'outcome unknown' in message:
+            raise HTTPException(
+                status_code=409,
+                detail={'code': 'outcome_unknown', 'message': message},
+            ) from exc
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'document_error', 'message': message},
+        ) from exc
+
+    response = {
+        "success": True,
+        "path": note_path,
+        "message": "Note created successfully" if is_new_note else "Note saved successfully",
+        "content": note_content,  # Return the (potentially modified) content
+        "document_id": result["document_id"],
+        "content_fingerprint": result["content_fingerprint"],
+        "operation_id": result["operation_id"],
+        "replayed": result["replayed"],
+    }
+    if content.get("sync_story_rules", True) is False:
+        story_sync = defer_story_rule_document_sync(note_path, project_id)
+    else:
+        story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
+    if story_sync is not None:
+        response["story_sync"] = story_sync
+    return response
 
 
 @api_router.patch("/notes/{note_path:path}", tags=["Notes"])
@@ -4165,21 +4730,45 @@ async def append_to_note(
             content_to_append = f"\n\n---\n\n**{timestamp}**\n\n{content_to_append}"
         else:
             content_to_append = f"\n\n{content_to_append}"
-        
+
         new_content = existing_content + content_to_append
-        
+
         # Run on_note_save hook
         transformed_content = plugin_manager.dispatch('on_note_save', note_path=note_path, content=new_content)
-        
-        success = save_note(notes_dir, note_path, transformed_content)
-        
-        if not success:
-            raise HTTPException(status_code=500, detail="Failed to append to note")
-        
+
+        # Commit through the same compare-and-swap every other write uses, with the
+        # fingerprint of the text this request actually read (§5.1: no legacy route
+        # may keep an unconditional overwrite). Two appends racing therefore leave
+        # one *refused* rather than one silently deleted.
+        service = _document_service(project_id)
+        chapter = _chapter_owning_note_path(str(service.notes_root), note_path, project_id)
+        if chapter is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    'code': 'chapter_write_requires_revision',
+                    'message': 'this file is a registered chapter; write it through the chapter API',
+                    'chapter_id': chapter['id'],
+                },
+            )
+        operation_id = data.get('operation_id') or f"append-{uuid.uuid4().hex}"
+        try:
+            written = service.save_path(
+                note_path,
+                transformed_content,
+                expected_fingerprint=content_fingerprint(existing_content),
+                operation_id=operation_id,
+            )
+        except StoryStateError as exc:
+            raise _document_write_error(exc) from exc
+
         response = {
             "success": True,
             "path": note_path,
-            "message": "Content appended successfully"
+            "message": "Content appended successfully",
+            "content_fingerprint": written.get("content_fingerprint"),
+            "operation_id": operation_id,
+            "replayed": written.get("replayed", False),
         }
         if data.get("sync_story_rules", True) is False:
             story_sync = defer_story_rule_document_sync(note_path, project_id)
@@ -4197,28 +4786,379 @@ async def append_to_note(
 @api_router.delete("/notes/{note_path:path}", tags=["Notes"])
 @limiter.limit("30/minute")
 async def remove_note(request: Request, note_path: str, project_id: str | None = None):
-    """Delete a note"""
+    """Move a note into the project trash.
+
+    This used to `unlink()` the file outright, so a mis-click — or an Agent calling
+    the same route — destroyed text with no way back. Deleting now goes through the
+    document service: the identity and the chapter mapping survive, and
+    `POST /api/documents/restore` puts the file back.
+    """
+    payload = await _optional_json_body(request)
+    operation_id = payload.get("operation_id") or f"trash-note-{uuid.uuid4().hex}"
     try:
-        notes_dir = get_project_notes_dir(project_id)
-        success = delete_note(notes_dir, note_path)
-        
-        if not success:
-            raise HTTPException(status_code=404, detail="Note not found")
-        
-        # Clean up any share token for this note
-        delete_token_for_note(notes_dir, note_path)
-        
-        # Run plugin hooks
-        plugin_manager.dispatch('on_note_delete', note_path=note_path)
-        
-        return {
-            "success": True,
-            "message": "Note deleted successfully"
-        }
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=safe_error_message(e, "Failed to delete note"))
+        service = _document_service(project_id)
+        result = service.trash(
+            note_path,
+            operation_id=operation_id,
+            confirm_children=bool(payload.get("confirm_children")),
+        )
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+    notes_dir = str(service.notes_root)
+    # A trashed note is unreachable for readers, so its public share must go even
+    # though the file itself is kept for the author.
+    delete_token_for_note(notes_dir, note_path)
+    plugin_manager.dispatch('on_note_delete', note_path=note_path)
+
+    return {
+        "success": True,
+        "path": note_path,
+        "message": "Note moved to trash",
+        "hard_deleted": False,
+        "trash_id": result["trash_id"],
+        "operation_id": operation_id,
+        "replayed": result.get("replayed", False),
+        "affected_chapters": result.get("affected_chapters", []),
+        "trashed_documents": result.get("trashed_documents", 0),
+    }
+
+
+# ============================================================================
+# Document identity facade (T06)
+#
+# Reads and an additive scan only. Conditional writes are T07, and deliberately
+# do not exist here yet so no caller can mistake this route set for a protected
+# save path. New-style error codes are explicit because the legacy notes routes
+# disagree with each other (chapter conflicts answer 400, narrative 409).
+# ============================================================================
+
+DOCUMENT_CONTENT_LIMIT_BYTES = 2_000_000
+
+
+def _document_service(project_id: str | None = None) -> DocumentService:
+    return DocumentService(
+        store=get_story_store(project_id),
+        notes_root=get_project_notes_dir(project_id, create=False),
+    )
+
+
+async def _optional_json_body(request: Request) -> dict:
+    """Read a DELETE body if the client sent one, and nothing if it did not.
+
+    The legacy delete routes took no body at all, so trashing has to stay callable
+    that way; the new fields (`operation_id`, `confirm_children`) are optional.
+    """
+    raw = await request.body()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except (ValueError, UnicodeDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _document_error(exc: StoryStateError) -> HTTPException:
+    message = str(exc)
+    if 'project not found' in message:
+        return HTTPException(status_code=404, detail={'code': 'project_not_found', 'message': message})
+    if 'invalid document path' in message:
+        return HTTPException(status_code=400, detail={'code': 'invalid_path', 'message': message})
+    if 'already registered' in message:
+        return HTTPException(status_code=409, detail={'code': 'already_registered', 'message': message})
+    return HTTPException(status_code=400, detail={'code': 'document_error', 'message': message})
+
+
+@api_router.get("/documents", tags=["Documents"])
+async def list_documents(project_id: str | None = None, limit: int = 500):
+    """Registered documents for one project, with their current paths."""
+    try:
+        service = _document_service(project_id)
+        documents = service.list_documents()
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    page = documents[: max(1, min(limit, 2000))]
+    return {
+        "project_id": service.store.project_id,
+        "documents": page,
+        "total": len(documents),
+        "has_more": len(documents) > len(page),
+    }
+
+
+@api_router.get("/documents/trash", tags=["Documents"])
+async def list_document_trash(project_id: str | None = None):
+    """What the project has deleted, oldest first, and whether it is still there.
+
+    Declared before `/documents/{document_id}` on purpose: that route's parameter
+    also matches the literal segment `trash`, and FastAPI answers with the first
+    route that matches.
+    """
+    try:
+        service = _document_service(project_id)
+        entries = service.list_trash()
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    return {"project_id": service.store.project_id, "entries": entries, "total": len(entries)}
+
+
+@api_router.get("/documents/{document_id}", tags=["Documents"])
+async def get_document(document_id: str, project_id: str | None = None, include: str = ""):
+    """Read one document by stable id; `?include=content` adds the bounded text."""
+    try:
+        service = _document_service(project_id)
+        document = service.get(document_id)
+        if document is None:
+            raise HTTPException(
+                status_code=404,
+                detail={'code': 'not_found', 'message': 'document not found'},
+            )
+        document["content_fingerprint"] = service.current_fingerprint(document_id)
+        if "content" in include:
+            target = service.notes_root / document["path"]
+            if document["content_fingerprint"] is None:
+                document["content"] = None
+            else:
+                raw = target.read_bytes()[:DOCUMENT_CONTENT_LIMIT_BYTES]
+                document["content"] = raw.decode("utf-8", errors="replace")
+                document["content_truncated"] = target.stat().st_size > len(raw)
+        return {"project_id": service.store.project_id, "document": document}
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+
+
+@api_router.put("/documents/{document_id}/content", tags=["Documents"])
+@limiter.limit("300/minute")
+async def save_document_content(
+    request: Request,
+    document_id: str,
+    payload: dict,
+    project_id: str | None = None,
+):
+    """Conditional save by stable id: requires the fingerprint the author last saw.
+
+    A registered chapter is written here too — refusing it used to be the guard, but the
+    editor's only write path is this route, so the refusal meant the author could not edit
+    their own chapter. The version chain is now kept by the write service itself
+    (`DocumentService` looks the chapter up by path and records a `chapter_revisions` row
+    inside the same journaled operation), which is the stronger property.
+    """
+    content = payload.get("content")
+    expected_fingerprint = payload.get("expected_fingerprint")
+    operation_id = payload.get("operation_id")
+    if not isinstance(content, str):
+        raise HTTPException(
+            status_code=400, detail={'code': 'invalid_content', 'message': 'content must be a string'}
+        )
+    if not expected_fingerprint or not isinstance(operation_id, str) or not operation_id.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={
+                'code': 'precondition_required',
+                'message': 'expected_fingerprint and operation_id are required',
+            },
+        )
+
+    try:
+        service = _document_service(project_id)
+        document = service.get(document_id)
+        if document is None:
+            raise HTTPException(
+                status_code=404, detail={'code': 'not_found', 'message': 'document not found'}
+            )
+        # No chapter refusal here: `DocumentService.save` keeps the revision chain for a
+        # chapter-bound path and refuses a stale one atomically, which is stronger than
+        # sending the author's own editor to a route they cannot use.
+        result = service.save(
+            document_id, content,
+            expected_fingerprint=expected_fingerprint,
+            operation_id=operation_id,
+        )
+        return {"project_id": service.store.project_id, **result}
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
+def _document_write_error(exc: StoryStateError) -> HTTPException:
+    message = str(exc)
+    impact = getattr(exc, "impact", None)
+    if impact is not None:
+        return HTTPException(
+            status_code=409,
+            detail={'code': 'confirmation_required', 'message': message, 'impact': impact},
+        )
+    if 'fingerprint conflict' in message:
+        return HTTPException(status_code=409, detail={'code': 'conflict_fingerprint', 'message': message})
+    if 'revision conflict' in message:
+        # The chapter chain moved underneath this write: same 409 shape as a stale
+        # fingerprint, so a client treats it as "re-read before trying again".
+        return HTTPException(status_code=409, detail={'code': 'conflict_revision', 'message': message})
+    if 'outcome unknown' in message:
+        return HTTPException(status_code=409, detail={'code': 'outcome_unknown', 'message': message})
+    if 'already used by' in message:
+        return HTTPException(status_code=400, detail={'code': 'operation_id_reused', 'message': message})
+    if 'restore target exists' in message:
+        return HTTPException(status_code=409, detail={'code': 'restore_target_exists', 'message': message})
+    if 'trash entry not found' in message:
+        return HTTPException(status_code=404, detail={'code': 'not_found', 'message': message})
+    if 'already exists' in message:
+        return HTTPException(status_code=409, detail={'code': 'already_exists', 'message': message})
+    if 'not found on disk' in message or 'document not found' in message:
+        return HTTPException(status_code=404, detail={'code': 'not_found', 'message': message})
+    if 'invalid document path' in message:
+        return HTTPException(status_code=400, detail={'code': 'invalid_path', 'message': message})
+    if 'too many documents' in message:
+        return HTTPException(status_code=413, detail={'code': 'too_many_documents', 'message': message})
+    return HTTPException(status_code=400, detail={'code': 'document_error', 'message': message})
+
+
+@api_router.get("/documents/{document_id}/fingerprint", tags=["Documents"])
+async def get_document_fingerprint(document_id: str, project_id: str | None = None):
+    """Read-only version check for one document: identity, existence and fingerprint.
+
+    Declared after `/documents/{document_id}` so the plain read keeps matching its
+    own shape. Nothing here leaks content: the client compares a hash.
+    """
+    try:
+        service = _document_service(project_id)
+        probe = service.version_probe(document_id)
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    if probe is None:
+        raise HTTPException(
+            status_code=404, detail={'code': 'not_found', 'message': 'document not found'}
+        )
+    return probe
+
+
+@api_router.get("/documents/operations/{operation_id}", tags=["Documents"])
+async def get_document_operation(operation_id: str, project_id: str | None = None):
+    """Reconcile an interrupted write: applied, failed, or genuinely unknown."""
+    try:
+        service = _document_service(project_id)
+        operation = service.operation_status(operation_id)
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    if operation is None:
+        raise HTTPException(
+            status_code=404, detail={'code': 'not_found', 'message': 'operation not found'}
+        )
+    return {"project_id": service.store.project_id, "operation": operation}
+
+
+@api_router.post("/documents/scan", tags=["Documents"])
+async def scan_documents(request: Request, project_id: str | None = None):
+    """Register markdown files that have no identity yet.
+
+    Additive and idempotent: it never moves, renames or rewrites a file, and a
+    second scan registers nothing new.
+    """
+    try:
+        service = _document_service(project_id)
+        summary = service.register_existing()
+        return {"project_id": service.store.project_id, **summary}
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+
+
+@api_router.post("/documents/trash", tags=["Documents"])
+@limiter.limit("60/minute")
+async def trash_document(request: Request, payload: dict, project_id: str | None = None):
+    """Soft-delete one document or folder into the project trash.
+
+    A non-empty folder is refused with 409 and its impact in the body, which is the
+    answer the confirmation dialog renders; the retry carries `confirm_children`.
+    """
+    path = payload.get("path")
+    operation_id = payload.get("operation_id") or f"trash-{uuid.uuid4().hex}"
+    if not isinstance(path, str) or not path.strip():
+        raise HTTPException(status_code=400, detail={'code': 'invalid_path', 'message': 'path is required'})
+    try:
+        service = _document_service(project_id)
+        result = service.trash(
+            path,
+            operation_id=operation_id,
+            confirm_children=bool(payload.get("confirm_children")),
+        )
+        return {"project_id": service.store.project_id, **result}
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
+@api_router.post("/documents/restore", tags=["Documents"])
+@limiter.limit("60/minute")
+async def restore_document(request: Request, payload: dict, project_id: str | None = None):
+    """Put a trashed document or folder back where it came from."""
+    trash_id = payload.get("trash_id")
+    operation_id = payload.get("operation_id")
+    if not trash_id or not isinstance(operation_id, str) or not operation_id.strip():
+        raise HTTPException(
+            status_code=400,
+            detail={'code': 'precondition_required', 'message': 'trash_id and operation_id are required'},
+        )
+    try:
+        service = _document_service(project_id)
+        result = service.restore(trash_id, operation_id=operation_id)
+        return {"project_id": service.store.project_id, **result}
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
+@api_router.post("/documents/import", tags=["Documents"])
+@limiter.limit("20/minute")
+async def import_documents(request: Request, payload: dict, project_id: str | None = None):
+    """Import markdown documents in bulk, answering with one result per item.
+
+    Partial failure is normal here (a bad path, a name already taken), so the
+    request succeeds and each item reports its own outcome. Nothing overwrites
+    existing text unless `conflict` says so, and `overwrite` still needs the
+    fingerprint the caller read.
+    """
+    items = payload.get("items")
+    batch_id = payload.get("batch_id") or f"import-{uuid.uuid4().hex}"
+    if not isinstance(items, list) or not items:
+        raise HTTPException(
+            status_code=400, detail={'code': 'invalid_batch', 'message': 'items must be a non-empty list'}
+        )
+    try:
+        service = _document_service(project_id)
+        report = service.import_batch(
+            items,
+            batch_id=batch_id,
+            conflict=payload.get("conflict", "error"),
+            target_dir=payload.get("target_dir"),
+        )
+        return {"project_id": service.store.project_id, **report}
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
+
+
+@api_router.post("/documents/export", tags=["Documents"])
+@limiter.limit("20/minute")
+async def export_documents(request: Request, payload: dict, project_id: str | None = None):
+    """Read documents back out as markdown text, one result per requested item."""
+    document_ids = payload.get("document_ids") or []
+    paths = payload.get("paths") or []
+    if not isinstance(document_ids, list) or not isinstance(paths, list):
+        raise HTTPException(
+            status_code=400, detail={'code': 'invalid_request', 'message': 'document_ids and paths must be lists'}
+        )
+    if not document_ids and not paths:
+        raise HTTPException(
+            status_code=400, detail={'code': 'invalid_request', 'message': 'nothing requested'}
+        )
+    limit = payload.get("total_limit_bytes")
+    try:
+        service = _document_service(project_id)
+        report = service.export_batch(
+            document_ids=document_ids,
+            paths=paths,
+            total_limit_bytes=limit if isinstance(limit, int) and limit > 0 else None,
+        )
+        return {"project_id": service.store.project_id, **report}
+    except StoryStateError as exc:
+        raise _document_write_error(exc) from exc
 
 
 # Shared by the archive route and the startup sweep that clears its leftovers.
@@ -4401,6 +5341,8 @@ async def export_note_to_html(request: Request, note_path: str, theme: Optional[
         
         # A download has to render anywhere, so it keeps the CDN URLs; the print
         # preview is served by us and can use the vendored copies.
+        if not download and not _vendored_assets_ready():
+            raise _vendor_assets_unavailable()
         html_content = generate_export_html(
             title=title,
             content=content_with_links,
@@ -4412,13 +5354,10 @@ async def export_note_to_html(request: Request, note_path: str, theme: Optional[
         
         # Return as downloadable file or inline (for print preview)
         if download:
-            filename = f"{title}.html"
             return Response(
                 content=html_content,
                 media_type="text/html",
-                headers={
-                    "Content-Disposition": f'attachment; filename="{filename}"'
-                }
+                headers=_attachment_headers(f"{title}.html"),
             )
         else:
             # Return inline for browser display (print preview)
@@ -4804,6 +5743,24 @@ async def delete_share(
 # Public Share Endpoint (no authentication required)
 # ============================================================================
 
+def _share_notes_root(project_id: str | None) -> str:
+    """The notes root whose token table answers this link, without writing anything.
+
+    A share token is only valid inside the project that minted it — the URL the app
+    hands out carries ``?project_id=`` and ``tests/test_story_api.py`` pins the
+    cross-project refusal — so this resolves exactly one scope. Two things it must not
+    do: create the implicit default project on the way to answering a public 404 (which
+    is what ``get_project_notes_dir`` does), and accept a ``project_id`` that is really a
+    relative path, since it is about to be interpolated into one.
+    """
+    resolved = _story_project_id if project_id is None else project_id
+    catalog = get_project_context().story_store
+    known = {project["id"] for project in catalog.list_projects(ensure_default=False)}
+    if resolved not in known:
+        raise StoryStateError(f"project not found: {resolved}")
+    return str(get_project_context(resolved).notes_root)
+
+
 @app.get("/share/{token}", response_class=HTMLResponse, tags=["Sharing"])
 @limiter.limit("60/minute")
 async def view_shared_note(
@@ -4816,13 +5773,17 @@ async def view_shared_note(
     No authentication required - anyone with the token can view.
     """
     try:
-        notes_dir = Path(get_project_notes_dir(project_id))
-        
+        notes_dir = Path(_share_notes_root(project_id))
+    except StoryStateError:
+        # An unknown or malformed ``project_id`` is the same answer as an unknown token:
+        # the link is not ours to explain.
+        raise HTTPException(status_code=404, detail="Shared note not found or link expired")
+    try:
         # Look up note by token (returns dict with path and theme)
         share_info = get_note_by_token(str(notes_dir), token)
         if not share_info:
             raise HTTPException(status_code=404, detail="Shared note not found or link expired")
-        
+
         note_path = share_info['path']
         theme = share_info.get('theme', 'light')
         
@@ -4863,7 +5824,10 @@ async def view_shared_note(
         # Get note title
         title = Path(note_path).stem
         
-        # Served by this instance, so the vendored libraries are reachable
+        # Served by this instance, so the vendored libraries are reachable — or the
+        # page would be a frame around nothing, and the runtime must not reach for a CDN.
+        if not _vendored_assets_ready():
+            raise _vendor_assets_unavailable()
         html_content = generate_export_html(
             title=title,
             content=content_with_links,
@@ -4881,12 +5845,38 @@ async def view_shared_note(
 
 @app.get("/health", tags=["System"])
 async def health_check():
-    """Health check endpoint"""
+    """Liveness, story-state readiness and UI availability, reported separately.
+
+    Stays 200 whenever the API answers at all: the container HEALTHCHECK only reads
+    the status code, so an unbuilt frontend bundle must not surface as a dead
+    database. Use /health/ready for a probe that can fail.
+    """
+    ready = _story_store_ready()
+    ui = {"built": True} if _ui_index_ready() else {"built": False, "code": UI_NOT_BUILT}
     return {
-        "status": "healthy",
+        "status": "healthy" if ready else "degraded",
         "app": config['app']['name'],
-        "version": config['app']['version']
+        "version": config['app']['version'],
+        "alive": True,
+        "ready": ready,
+        "ui": ui,
     }
+
+
+@app.get("/health/live", tags=["System"])
+async def health_live():
+    """The process is up and serving; nothing else is implied."""
+    return {"alive": True}
+
+
+@app.get("/health/ready", tags=["System"])
+async def health_ready():
+    """Story state is reachable; UI build state is reported but not gated here."""
+    ready = _story_store_ready()
+    payload = {"ready": ready, "ui": {"built": _ui_index_ready()}}
+    if not ready:
+        return JSONResponse(status_code=503, content=payload)
+    return payload
 
 
 # Catch-all route for SPA (Single Page Application) routing
@@ -4903,6 +5893,8 @@ async def catch_all(full_path: str, request: Request):
         raise HTTPException(status_code=404, detail="Not found")
     
     # Serve index.html with app name injected
+    if _ui_index() is None:
+        return _ui_not_built_response()
     index_path = static_path / "index.html"
     async with aiofiles.open(index_path, 'r', encoding='utf-8') as f:
         content = await f.read()
@@ -4993,6 +5985,8 @@ async def _start_story_agents() -> None:
 @asynccontextmanager
 async def _runtime_lifespan(_application):
     """Keep the existing FastAPI app as the only runtime lifecycle boundary."""
+    ensure_directories(config)
+    plugin_manager.dispatch('on_app_startup')
     _sweep_stale_archives()
     _recover_story_jobs()
     await _start_story_agents()

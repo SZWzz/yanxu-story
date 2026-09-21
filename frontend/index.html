@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="storyide-dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark light" />
+    <!-- Brand surface. `/static/` is Vite's base and the backend's mount point, so these
+         are written as served URLs: the same bytes must be right in the source document
+         and in `dist/index.html`, which `tests/test_032_branding.py` checks both of. -->
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/static/apple-touch-icon.png" />
+    <link rel="manifest" href="/static/manifest.json" />
+    <meta name="theme-color" content="#2563EB" />
+    <meta name="application-name" content="__APP_NAME__" />
+    <title>__APP_NAME__</title>
+  </head>
+  <body>
+    <!-- The backend replaces __APP_NAME__ / __APP_VERSION__ when serving this
+         document, so a stale service worker can never pair new HTML with an old
+         bundle. Keep the entry script relative to Vite's base (/static/). -->
+    <div id="root" data-app-version="__APP_VERSION__"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

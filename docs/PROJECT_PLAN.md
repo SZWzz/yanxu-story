@@ -1,5 +1,11 @@
 # StoryIDE 重建项目规划
 
+> 2026-09-21 最新排期：**0.4.0–0.5.0 当前任务继续 → 0.6.0 对照 pi-agent-core 重写 Python Harness**。执行 [Python 移植与宿主接入计划](superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，包含 P01–P10、固定源码版本、TS/Python 语义映射、Provider、工具、持久审批与历史迁移门禁。原 0.6.0 全局分层改为本次必需的局部边界整理；原 0.7.0 Node sidecar / TypeScript 插件原样兼容路线撤销。当前仅完成计划，未切换运行时，旧方案保留为历史参考。
+
+> 后端专项（2026-09-20）：[0.4.0–0.5.0 后端完善计划](superpowers/plans/2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md)，以 [本轮实测审计](implementation/backend-0.4.0-0.5.0-audit.md) 为依据。0.4.0 先关闭启动、文件一致性、备份隔离、SSE 与恢复风险并支撑新前端；0.5.0 再完善长任务、小说检索与运维。计划已建立，修复尚未实施。
+
+> **2026-09-20 当前执行入口**：[0.4.0 小说 Agent 主工作区与右侧文稿工作区开发计划](superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md)。按作者本轮要求，将原拟 0.7.0 的产品方向提前到新的 0.4.0，使用 beautiful-ui 与 react-bits 重建前端并增量补齐后端。旧 `frontend/` 已在 `1299b42` 移除；旧 React 重写已归档，详见 [归档说明](archive/react-rewrite-2026-09/README.md)。新计划尚未实施，当前不能沿用历史 Web/测试通过结论。下文保留为历史产品与能力记录；布局、前端迁移方式、后端冻结约束及版本排期以新计划为准。
+
 状态：新的权威规划（Agent-first 清理后）
 
 日期：2026-09-08

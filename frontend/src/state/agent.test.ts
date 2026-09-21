@@ -1,0 +1,364 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { useAgentStore } from '../state/agent';
+import {
+  cancelTurn,
+  createSession,
+  fetchSessionPage,
+  fetchTimeline,
+  patchSession,
+  retryTurn,
+  sendMessage,
+  setAuthorizationMode,
+} from '../services/agent';
+import { emptyProjection, type AgentEventPayload } from '../domain/agentStream';
+import type { AgentSessionRow } from '../services/agent';
+
+vi.mock('../services/agent', () => ({
+  fetchSessionPage: vi.fn(),
+  fetchTimeline: vi.fn(),
+  createSession: vi.fn(),
+  patchSession: vi.fn(),
+  setAuthorizationMode: vi.fn(),
+  sendMessage: vi.fn(),
+  cancelTurn: vi.fn(),
+  retryTurn: vi.fn(),
+  resolveInteraction: vi.fn(),
+  streamAgentEvents: vi.fn(),
+}));
+
+const session = (id: string, overrides: Partial<AgentSessionRow> = {}): AgentSessionRow => ({
+  id,
+  project_id: 'alpha',
+  agent_id: 'a1',
+  chapter_id: null,
+  title: `任务 ${id}`,
+  context: {},
+  authorization_mode: 'ask',
+  created_at: '2026-09-20T10:00:00+00:00',
+  updated_at: '2026-09-20T10:00:00+00:00',
+  archived: false,
+  ...overrides,
+});
+
+const page = (sessions: AgentSessionRow[], nextCursor: string | null = null, hasMore = false) => ({
+  kind: 'ok' as const,
+  sessions,
+  nextCursor,
+  hasMore,
+});
+
+function projection(events: AgentEventPayload[]) {
+  let state = emptyProjection();
+  for (const event of events) {
+    state = useAgentStore.getState().ingestEvent('s1', { turn_id: 't1', ...event });
+  }
+  return state;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useAgentStore.getState().reset();
+  vi.mocked(fetchSessionPage).mockResolvedValue(page([session('s1'), session('s2')]));
+  vi.mocked(fetchTimeline).mockResolvedValue({
+    kind: 'ok',
+    timeline: { session: session('s1'), turns: [], events: [], last_sequence: 0, has_more: false },
+  });
+});
+
+describe('session list', () => {
+  it('loads the first page in the named project', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    const state = useAgentStore.getState();
+    expect(state.status).toBe('ready');
+    expect(state.sessions.map((row) => row.id)).toEqual(['s1', 's2']);
+    expect(fetchSessionPage).toHaveBeenCalledWith('alpha', { limit: 20, archive: 'active', search: '' });
+  });
+
+  it('appends a cursor page instead of replacing what is on screen', async () => {
+    vi.mocked(fetchSessionPage)
+      .mockResolvedValueOnce(page([session('s1')], 'cur-1', true))
+      .mockResolvedValueOnce(page([session('s2')], null, false));
+    const store = useAgentStore.getState();
+    await store.loadSessions('alpha');
+    expect(useAgentStore.getState().hasMore).toBe(true);
+
+    await useAgentStore.getState().loadMore();
+
+    expect(useAgentStore.getState().sessions.map((row) => row.id)).toEqual(['s1', 's2']);
+    expect(useAgentStore.getState().hasMore).toBe(false);
+    expect(fetchSessionPage).toHaveBeenLastCalledWith('alpha', {
+      limit: 20,
+      archive: 'active',
+      search: '',
+      cursor: 'cur-1',
+    });
+  });
+
+  it('keeps a failed load from looking like an empty project', async () => {
+    vi.mocked(fetchSessionPage).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    await useAgentStore.getState().loadSessions('alpha');
+    expect(useAgentStore.getState().status).toBe('failed');
+    expect(useAgentStore.getState().detail).toBe('network');
+  });
+
+  it('says “需要登录” separately from “没有任务”', async () => {
+    vi.mocked(fetchSessionPage).mockResolvedValueOnce({ kind: 'unauthorized' });
+    await useAgentStore.getState().loadSessions('alpha');
+    expect(useAgentStore.getState().status).toBe('unauthorized');
+  });
+
+  it('refuses to paint results from a project the author already left', async () => {
+    let resolvePage: (value: unknown) => void = () => {};
+    vi.mocked(fetchSessionPage).mockImplementationOnce(
+      () => new Promise((resolve) => (resolvePage = resolve)) as never,
+    );
+    void useAgentStore.getState().loadSessions('alpha');
+    // Switching projects bumps the generation: the in-flight answer is stale.
+    useAgentStore.getState().reset();
+    resolvePage(page([session('s1', { project_id: 'alpha' })]));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(useAgentStore.getState().sessions).toEqual([]);
+  });
+
+  it('re-searches from the first page rather than filtering one page locally', async () => {
+    const store = useAgentStore.getState();
+    await store.loadSessions('alpha');
+    await useAgentStore.getState().setSearch('alpha', '续写');
+    expect(fetchSessionPage).toHaveBeenLastCalledWith('alpha', {
+      limit: 20,
+      archive: 'active',
+      search: '续写',
+    });
+  });
+});
+
+describe('session detail and stream state', () => {
+  it('opens one session at a time and closes the previous stream', async () => {
+    await useAgentStore.getState().openSession('alpha', 's1');
+    expect(useAgentStore.getState().activeSessionId).toBe('s1');
+    expect(useAgentStore.getState().streams.s1?.status).toBe('connecting');
+
+    await useAgentStore.getState().openSession('alpha', 's2');
+    const state = useAgentStore.getState();
+    expect(state.activeSessionId).toBe('s2');
+    expect(state.streams.s1?.status).toBe('closed');
+    expect(state.streams.s2?.status).toBe('connecting');
+  });
+
+  it('hydrates the projection from the timeline before the stream speaks', async () => {
+    vi.mocked(fetchTimeline).mockResolvedValueOnce({
+      kind: 'ok',
+      timeline: {
+        session: session('s1'),
+        turns: [{ id: 't1', status: 'failed', error_code: 'provider_unavailable', prompt: '写一段' }],
+        events: [{ sequence: 1, type: 'run_queued', turn_id: 't1', payload: {} }],
+        last_sequence: 1,
+        has_more: false,
+      },
+    });
+    await useAgentStore.getState().openSession('alpha', 's1');
+    const stream = useAgentStore.getState().streams.s1;
+    expect(stream?.projection.turns.t1.outcome).toBe('failed');
+    expect(stream?.projection.turns.t1.errorCode).toBe('provider_unavailable');
+    expect(stream?.projection.lastSequence).toBe(1);
+  });
+
+  it('records the stream lifecycle so the UI can be truthful about liveness', () => {
+    useAgentStore.getState().setStreamStatus('s1', 'live');
+    expect(useAgentStore.getState().streams.s1?.status).toBe('live');
+    useAgentStore.getState().setStreamStatus('s1', 'retry', 'network');
+    expect(useAgentStore.getState().streams.s1).toMatchObject({ status: 'retry', detail: 'network' });
+  });
+
+  it('ignores an event for a session the author has left', () => {
+    useAgentStore.getState().setStreamStatus('s1', 'live');
+    useAgentStore.getState().closeStream('s1');
+    const before = useAgentStore.getState().streams.s1?.projection.lastSequence ?? 0;
+    useAgentStore.getState().ingestEvent('s1', { sequence: 9, type: 'run_finished', turn_id: 't1', payload: {} });
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(before);
+  });
+
+  it('accumulates events through the projection reducer', () => {
+    useAgentStore.getState().setStreamStatus('s1', 'live');
+    projection([
+      { sequence: 1, type: 'run_queued' },
+      { sequence: 2, type: 'assistant_message_delta', payload: { text: '夜色' } },
+      { sequence: 3, type: 'assistant_message_completed', payload: { text: '夜色降临。' } },
+    ]);
+    const stream = useAgentStore.getState().streams.s1!;
+    expect(stream.projection.turns.t1.assistantText).toBe('夜色降临。');
+    expect(stream.projection.lastSequence).toBe(3);
+  });
+});
+
+describe('composer and turn actions', () => {
+  it('sends with a stable request id and keeps the draft until the turn starts', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: session('s1'),
+      turn: { id: 't1', session_id: 's1', status: 'queued' },
+    });
+    useAgentStore.getState().setDraft('s1', '写一段开头');
+    const result = await useAgentStore.getState().submit('alpha', 's1');
+    expect(result).toBe('accepted');
+    expect(sendMessage).toHaveBeenCalledWith(
+      'alpha',
+      expect.objectContaining({ sessionId: 's1', content: '写一段开头' }),
+    );
+    expect(useAgentStore.getState().drafts.s1).toBe('');
+  });
+
+  it('puts the author’s own message in the transcript as soon as the turn is accepted', async () => {
+    await useAgentStore.getState().openSession('alpha', 's1');
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: session('s1'),
+      turn: { id: 't1', session_id: 's1', status: 'queued' },
+    });
+    useAgentStore.getState().setDraft('s1', '写一段开头');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('accepted');
+
+    const projection = useAgentStore.getState().streams.s1!.projection;
+    // The durable run_queued row carries only the request id, so without this the
+    // failure that follows would name no sentence to belong to.
+    expect(projection.turns.t1).toMatchObject({ prompt: '写一段开头', outcome: 'running' });
+    // It is not a server frame: the cursor stays where the stream left it.
+    expect(projection.lastSequence).toBe(0);
+  });
+
+  it('keeps the text when the send fails, so nothing is lost to a 500', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    useAgentStore.getState().setDraft('s1', '不能丢的一段');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('failed');
+    expect(useAgentStore.getState().drafts.s1).toBe('不能丢的一段');
+  });
+
+  it('tells the author a request id was reused with different content', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'request-conflict',
+      message: 'request_id was already used with different content',
+    });
+    useAgentStore.getState().setDraft('s1', '改过的内容');
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('request-conflict');
+    expect(useAgentStore.getState().detail).toContain('request_id');
+  });
+
+  it('sends the selection context with the message, not as a separate note', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: session('s1'),
+      turn: { id: 't1', session_id: 's1', status: 'queued' },
+    });
+    useAgentStore.getState().setDraft('s1', '接着写');
+    await useAgentStore.getState().submit('alpha', 's1', {
+      documentId: 'd1',
+      path: '章节/第一章.md',
+      fingerprint: 'f1',
+      dirty: true,
+      start: 0,
+      end: 3,
+      text: '第一段',
+      words: 3,
+      characters: 3,
+    });
+    const args = vi.mocked(sendMessage).mock.calls.at(-1)![1];
+    expect(args.context).toEqual({
+      selection: {
+        document_id: 'd1',
+        path: '章节/第一章.md',
+        fingerprint: 'f1',
+        dirty: true,
+        start: 0,
+        end: 3,
+        text: '第一段',
+      },
+    });
+  });
+
+  it('changes authorization on the session and reflects it locally at once', async () => {
+    vi.mocked(setAuthorizationMode).mockResolvedValueOnce({ kind: 'ok', session: session('s1', { authorization_mode: 'auto' }) });
+    await useAgentStore.getState().setMode('alpha', 's1', 'auto');
+    expect(setAuthorizationMode).toHaveBeenCalledWith('alpha', 's1', 'auto');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 's1')?.authorization_mode).toBe('auto');
+  });
+
+  it('rolls a rejected mode change back instead of lying about it', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    vi.mocked(setAuthorizationMode).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    await useAgentStore.getState().setMode('alpha', 's1', 'full');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 's1')?.authorization_mode).toBe('ask');
+    expect(useAgentStore.getState().detail).toBe('network');
+  });
+
+  it('acts on the turn the row names, never on a newer one', async () => {
+    vi.mocked(cancelTurn).mockResolvedValueOnce({
+      kind: 'ok',
+      turn: { id: 't9', session_id: 's1', status: 'canceled' },
+    });
+    await useAgentStore.getState().openSession('alpha', 's1');
+    useAgentStore.getState().ingestEvent('s1', { sequence: 1, type: 'run_queued', turn_id: 't8', payload: {} });
+    useAgentStore.getState().ingestEvent('s1', { sequence: 2, type: 'run_queued', turn_id: 't9', payload: {} });
+    expect(await useAgentStore.getState().requestCancel('alpha', 's1', 't8')).toBe('ok');
+    // A button on the t8 row that cancelled t9 would be the worst kind of surprise.
+    expect(cancelTurn).toHaveBeenCalledWith('alpha', 's1', 't8');
+
+    vi.mocked(retryTurn).mockResolvedValueOnce({
+      kind: 'ok',
+      turn: { id: 't8', session_id: 's1', status: 'queued' },
+    });
+    expect(await useAgentStore.getState().requestRetry('alpha', 's1', 't8')).toBe('ok');
+    expect(retryTurn).toHaveBeenCalledWith('alpha', 's1', 't8');
+  });
+
+  it('reports a turn the server does not know instead of guessing', async () => {
+    vi.mocked(cancelTurn).mockResolvedValueOnce({ kind: 'not-found' });
+    await useAgentStore.getState().openSession('alpha', 's1');
+    expect(await useAgentStore.getState().requestCancel('alpha', 's1', 'gone')).toBe('not-found');
+    expect(useAgentStore.getState().detail).toBe('not-found');
+  });
+});
+
+describe('archive and rename', () => {
+  it('archives with the version it rendered, and re-reads the page after', async () => {
+    vi.mocked(fetchSessionPage).mockResolvedValue(page([session('s1')]));
+    await useAgentStore.getState().loadSessions('alpha');
+    vi.mocked(patchSession).mockResolvedValueOnce({ kind: 'ok', session: session('s1', { archived: true }) });
+    vi.mocked(fetchSessionPage).mockResolvedValue(page([]));
+
+    expect(await useAgentStore.getState().setArchived('alpha', 's1', true)).toBe('ok');
+    expect(patchSession).toHaveBeenCalledWith('alpha', 's1', {
+      archived: true,
+      expectedUpdatedAt: '2026-09-20T10:00:00+00:00',
+    });
+  });
+
+  it('says “还在跑” instead of hiding a busy session', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    vi.mocked(patchSession).mockResolvedValueOnce({ kind: 'running' });
+    expect(await useAgentStore.getState().setArchived('alpha', 's1', true)).toBe('running');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 's1')?.archived).toBe(false);
+  });
+
+  it('creates a session and opens it, rather than queueing an invisible task', async () => {
+    vi.mocked(createSession).mockResolvedValueOnce({ kind: 'ok', session: session('new-1') });
+    const id = await useAgentStore.getState().createAndOpen('alpha', '新任务');
+    expect(id).toBe('new-1');
+    expect(useAgentStore.getState().activeSessionId).toBe('new-1');
+    expect(fetchTimeline).toHaveBeenCalled();
+  });
+
+  it('drops everything when the project changes so no row can cross over', async () => {
+    await useAgentStore.getState().loadSessions('alpha');
+    await useAgentStore.getState().openSession('alpha', 's1');
+    useAgentStore.getState().forgetProject('alpha');
+    const state = useAgentStore.getState();
+    expect(state.sessions).toEqual([]);
+    expect(state.streams).toEqual({});
+    expect(state.activeSessionId).toBeNull();
+  });
+});

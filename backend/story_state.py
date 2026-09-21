@@ -552,18 +552,30 @@ class StoryStateStore:
             f".{destination_path.name}.tmp-{uuid.uuid4().hex}"
         )
         source = self._connect()
+        target = sqlite3.connect(temporary_path)
         try:
-            with sqlite3.connect(temporary_path) as target:
+            with target:
                 source.backup(target)
-                integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
-                if integrity != "ok":
-                    raise StoryStateError(f"backup integrity check failed: {integrity}")
-                target.commit()
+            integrity = target.execute("PRAGMA integrity_check").fetchone()[0]
+            if integrity != "ok":
+                raise StoryStateError(f"backup integrity check failed: {integrity}")
+            target.commit()
+            # Close before the rename: the copied database inherits the source's WAL
+            # mode, and `with sqlite3.connect(...)` only commits — the open connection
+            # keeps the newest frames in a sidecar that the moved file cannot use, so a
+            # backup taken that way can omit work the source had already committed.
+            target.close()
             os.replace(temporary_path, destination_path)
         finally:
             source.close()
-            if temporary_path.exists():
-                temporary_path.unlink()
+            target.close()
+            for leftover in (
+                temporary_path,
+                Path(f"{temporary_path}-wal"),
+                Path(f"{temporary_path}-shm"),
+            ):
+                if leftover.exists():
+                    leftover.unlink()
         return {
             "path": str(destination_path),
             "schema_name": SCHEMA_NAME,
@@ -1071,6 +1083,22 @@ class StoryStateStore:
             ).fetchone()
         return self._chapter(row) if row else None
 
+    def find_chapter_by_note_path(self, note_path: str) -> dict[str, Any] | None:
+        """The chapter whose body lives at this path, if any owns it.
+
+        `UNIQUE(project_id, note_path)` makes this an indexed point lookup, which is
+        what lets the write layer ask "am I about to edit a chapter?" on every save.
+        """
+        normalized = str(note_path or "").strip().replace("\\", "/")
+        if not normalized:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM chapters WHERE project_id = ? AND note_path = ?",
+                (self.project_id, normalized),
+            ).fetchone()
+        return self._chapter(row) if row else None
+
     def list_chapters(self, *, status: str | None = None) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
@@ -1102,6 +1130,38 @@ class StoryStateStore:
                 (chapter_id, self.project_id),
             ).fetchall()
         return [self._chapter_revision(row) for row in rows]
+
+    def update_chapter_note_path(self, chapter_id: str, new_note_path: str) -> dict[str, Any] | None:
+        """Re-point a chapter at its file after an application-initiated move/rename.
+
+        `chapters.note_path` is what the chapter adapter opens, and the table has
+        `UNIQUE(project_id, note_path)`. Nothing used to update it, so moving a
+        chapter file left the chapter reading a path that no longer existed
+        (audit F04: `content_available` flipped to false). This changes only the
+        location; the chapter id, its revisions and its content hash are untouched.
+        """
+        normalized = str(new_note_path or "").strip().replace("\\", "/")
+        if not normalized:
+            raise StoryStateError("note_path is required")
+        with self.transaction() as connection:
+            existing = connection.execute(
+                "SELECT id FROM chapters WHERE project_id = ? AND note_path = ?",
+                (self.project_id, normalized),
+            ).fetchone()
+            if existing is not None and existing["id"] != chapter_id:
+                raise StoryStateError(f"chapter already owns note_path: {normalized}")
+            cursor = connection.execute(
+                "UPDATE chapters SET note_path = ?, updated_at = ? "
+                "WHERE project_id = ? AND id = ?",
+                (normalized, _now(), self.project_id, chapter_id),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM chapters WHERE project_id = ? AND id = ?",
+                (self.project_id, chapter_id),
+            ).fetchone()
+        return dict(row) if row else None
 
     def update_chapter(
         self,

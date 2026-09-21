@@ -152,7 +152,11 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "delete_note",
-        "description": "Delete a document permanently. Use with caution - this cannot be undone.",
+        "description": (
+            "Move a document into the project trash. The text and its identity are "
+            "kept and can be restored from the workspace, but readers and links lose "
+            "access immediately, so this still needs explicit authorization."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -411,7 +415,7 @@ for _tool in TOOLS:
 if (delete_tool := next((item for item in TOOLS if item.get("name") == "delete_note"), None)):
     delete_tool["inputSchema"].setdefault("properties", {})["confirm"] = {
         "type": "boolean",
-        "description": "Must be true to authorize permanent deletion of the document.",
+        "description": "Must be true to authorize moving the document into the project trash.",
     }
     if "confirm" not in delete_tool["inputSchema"].setdefault("required", []):
         delete_tool["inputSchema"]["required"].append("confirm")

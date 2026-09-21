@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="storyide-mark-title storyide-mark-desc">
+  <title id="storyide-mark-title">StoryIDE</title>
+  <desc id="storyide-mark-desc">A writing page carrying a continuous story line</desc>
+
+  <!-- The application mark for the icon rail and the login surface. Solid blue tile so
+       it stays legible in both app themes; flat fills only, per docs/brand-guidelines.md.
+       The third line of the page does not stop at the page edge — that continuation is
+       the story line, and it is the part that must survive being drawn small. -->
+  <rect width="100" height="100" rx="26" fill="#2563EB"/>
+  <rect x="24" y="18" width="38" height="64" rx="5" fill="#F8FAFC"/>
+  <g fill="none" stroke="#2563EB" stroke-width="6" stroke-linecap="round">
+    <path d="M32 32h22"/>
+    <path d="M32 44h26"/>
+    <path d="M32 58h30"/>
+  </g>
+  <path d="M62 58c5 0 5 8 10 8s5-8 10-8" fill="none" stroke="#F8FAFC" stroke-width="6" stroke-linecap="round"/>
+</svg>

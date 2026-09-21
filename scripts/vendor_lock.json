@@ -1,18 +1,11 @@
 {
-  "alpinejs": {
-    "version": "3.14.1",
-    "hashes": {
-      "cdn.min.js": "358d9afbb1ab5befa2f48061a30776e5bcd7707f410a606ba985f98bc3b1c034"
-    }
-  },
   "dompurify": {
-    "version": "3.0.8",
     "hashes": {
       "purify.min.js": "d2469862adea8ad924559a4fffab8a4c9c1f4e9a8534ce8e1c36ec698cf0f54c"
-    }
+    },
+    "version": "3.0.8"
   },
   "highlight.js": {
-    "version": "11.9.0",
     "hashes": {
       "highlight.min.js": "837a6fa5b0c736b52bbde2b2b6190f305da3fc9ed41681db5321507057b5c846",
       "languages/bash.min.js": "fd9edcf3c6b2223b8987115f7799b1d1eec3000d045599cf4877c0f938ad8744",
@@ -29,42 +22,25 @@
       "languages/yaml.min.js": "7f836768f920dc70690285eaa721db74eb96037735706046b67a358e97db578d",
       "styles/github-dark.min.css": "9f208d022102b1d0c7aebfecd8e42ca7997d5de636649d2b31ea63093d809019",
       "styles/github.min.css": "3a9a5def8b9c311e5ae43abde85c63133185eed4f0d9f67fea4b00a8308cf066"
-    }
+    },
+    "version": "11.9.0"
   },
   "marked": {
-    "version": "12.0.2",
     "hashes": {
       "marked.min.js": "15fabce5b65898b32b03f5ed25e9f891a729ad4c0d6d877110a7744aa847a894"
-    }
+    },
+    "version": "12.0.2"
   },
   "mathjax": {
-    "version": "3.2.2",
     "hashes": {
       "tarball": "1b9c0a1c44df864e915690558e72adb9cc5203360daefd385084ced3b6c64c09"
-    }
+    },
+    "version": "3.2.2"
   },
   "mermaid": {
-    "version": "11.12.2",
     "hashes": {
       "tarball": "c4ab1840638b1735135090c667382e89cc353b46b56761514a3d0a8a80963832"
-    }
-  },
-  "qrcode-generator": {
-    "version": "1.4.4",
-    "hashes": {
-      "qrcode.min.js": "bb2365e4902f4f84852cf4025e6f6a60325a682aeafa43fb63b7fc8f098d1ef2"
-    }
-  },
-  "tailwindcss": {
-    "version": "3.4.17",
-    "hashes": {
-      "tailwind.min.js": "176e894661aa9cdc9a5cba6c720044cbbf7b8bd80d1c9a142a7c24b1b6c50d15"
-    }
-  },
-  "vis-network": {
-    "version": "9.1.9",
-    "hashes": {
-      "vis-network.min.js": "f53f833ddb9bf97efe856bb0637d4fe88f39e39999c7e94a4b8afc8de8a1a2e5"
-    }
+    },
+    "version": "11.12.2"
   }
 }

@@ -805,6 +805,10 @@ def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(mo
         model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="HTTP 回答"),
     )
     monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    # `with TestClient(...)` runs the app lifespan, which resolves the vault from
+    # `main.config`; unpatched, this test opens the real `data/` vault.
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
 
     with TestClient(main.app) as client:
         session_response = client.post(

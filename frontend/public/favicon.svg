@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-labelledby="storyide-favicon-title">
+  <title id="storyide-favicon-title">StoryIDE</title>
+
+  <!-- Simplified browser mark, and the source for the 16px and 32px PNGs
+       (`node scripts/render_brand_icons.mjs`). Two things are different from the full
+       mark on purpose: one text line instead of two, and strokes at 10-11 units, because
+       at 16px a 7-unit stroke is 1.1 device pixels and anti-aliases into nothing — the
+       outgoing story line, which is the whole point of the mark, disappeared. The wave
+       is also pulled back to a single rising stroke so it survives the size. -->
+  <rect width="100" height="100" fill="#2563EB"/>
+  <rect x="22" y="18" width="40" height="64" rx="6" fill="#F8FAFC"/>
+  <g fill="none" stroke="#2563EB" stroke-width="10" stroke-linecap="round">
+    <path d="M31 34h22"/>
+    <path d="M31 55h31"/>
+  </g>
+  <path d="M62 55h9l13-13" fill="none" stroke="#F8FAFC" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

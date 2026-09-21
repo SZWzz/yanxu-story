@@ -89,6 +89,22 @@ def _master_key_path(path: Path) -> Path:
     return path.with_name(f"{path.stem}.key")
 
 
+def secret_file_paths() -> list[Path]:
+    """Every file this process treats as provider secret material.
+
+    The registry and the Fernet key next to it are both needed to read a key, so a
+    backup that carries one carries the other.  The OpenCode credential is only listed
+    when it was configured explicitly: its implicit default lives outside the vault.
+    """
+
+    registry = provider_credentials_path()
+    paths = [registry, _master_key_path(registry)]
+    opencode = os.getenv("OPENCODE_AUTH_FILE", "").strip()
+    if opencode:
+        paths.append(Path(opencode).expanduser())
+    return paths
+
+
 def _ensure_private_directory(path: Path) -> None:
     path.mkdir(parents=True, exist_ok=True)
     try:
