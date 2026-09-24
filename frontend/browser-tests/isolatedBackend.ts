@@ -79,7 +79,14 @@ export async function startIsolatedBackend(
 }
 
 /** The stub provider's own process, so a spec never depends on another spec's server. */
-export function startStubProvider(repoRoot: string, port: number, text: string, delaySeconds: number): ChildProcess {
+export function startStubProvider(
+  repoRoot: string,
+  port: number,
+  text: string,
+  delaySeconds: number,
+  /** JSON 文件：每请求一笔的工具调用计划。没有它，桩只会回正文，审批网关永远不会被触发。 */
+  toolPlanFile?: string,
+): ChildProcess {
   return spawn(
     join(repoRoot, '.venv/bin/python'),
     [
@@ -90,6 +97,7 @@ export function startStubProvider(repoRoot: string, port: number, text: string, 
       text,
       '--delay',
       String(delaySeconds),
+      ...(toolPlanFile ? ['--tool-plan-file', toolPlanFile] : []),
     ],
     { cwd: repoRoot, stdio: 'ignore', env: { ...process.env, PYDANTIC_AI_NO_BANNER: '1' } },
   );

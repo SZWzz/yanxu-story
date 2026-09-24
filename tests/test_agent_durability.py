@@ -6,28 +6,31 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import sys
 import zipfile
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai import CancellationToken
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
-from pydantic_ai.models.test import TestModel
 
-from backend.agent_service import AgentService
-from backend.agent_store import AgentConflict, AgentExpired, AgentStore
-from backend.agent_tools import (
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+
+from backend.agent_runtime.history import bounded_core_history  # noqa: E402
+from backend.agent_service import AgentService  # noqa: E402
+from backend.agent_store import AgentConflict, AgentExpired, AgentStore  # noqa: E402
+from backend.agent_tool_outcomes import ToolRejected  # noqa: E402
+from backend.agent_tools import (  # noqa: E402
     AgentToolContext,
     AgentToolRegistry,
     ToolDefinition,
     _tool_args_hash,
     build_story_tool_registry,
 )
-from backend.story_backup import create_story_backup
-from backend.story_state import StoryStateStore
+from backend.ai import ProviderUnavailable, update_model_settings  # noqa: E402
+from backend.story_backup import create_story_backup  # noqa: E402
+from backend.story_state import StoryStateStore  # noqa: E402
+from core_script import core_script  # noqa: E402
 
 
 def _run(coro):
@@ -54,7 +57,7 @@ def test_queued_attempt_is_claimed_after_service_restart(tmp_path):
     first = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="重启后回答"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="重启后回答"),
         registry_factory=lambda: AgentToolRegistry(),
     )
     session = first.create_session("alpha")
@@ -65,7 +68,7 @@ def test_queued_attempt_is_claimed_after_service_restart(tmp_path):
     second = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="重启后回答"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="重启后回答"),
         registry_factory=lambda: AgentToolRegistry(),
     )
 
@@ -117,7 +120,7 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
     first = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=["mutate_story"], custom_output_text="已完成"),
+        stream_fn_factory=lambda **_kw: core_script(call_tools=["mutate_story"], output_text="已完成"),
         registry_factory=factory,
     )
     session = first.create_session("alpha")
@@ -139,7 +142,7 @@ def test_approval_decision_and_deferred_results_survive_restart(tmp_path):
     second = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=["mutate_story"], custom_output_text="已完成"),
+        stream_fn_factory=lambda **_kw: core_script(call_tools=["mutate_story"], output_text="已完成"),
         registry_factory=factory,
     )
     persisted = second.timeline("alpha", session["id"])["turns"][0]
@@ -266,7 +269,7 @@ def test_resolved_interaction_without_resume_is_recovered_and_scheduled(tmp_path
     service = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="已恢复继续"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="已恢复继续"),
         registry_factory=lambda: AgentToolRegistry(),
     )
     session = service.create_session("alpha")
@@ -397,6 +400,331 @@ def test_retry_uses_the_session_authorization_mode_for_the_new_attempt(tmp_path)
     retry = store.create_retry_attempt(turn["id"])
 
     assert retry["config"]["authorization_mode"] == "full"
+
+
+def test_a_fresh_approval_is_not_poisoned_by_an_expired_row_of_an_earlier_attempt(tmp_path):
+    """上一 attempt 留下的过期行，不许把**这一 attempt** 的合法批准一起否掉。
+
+    屏幕上的那条路（专项进度 §46 缺陷 ①）：卡片挂到过期 → 作者点重试 → 系统重新弹出**一张新鲜的卡**
+    → 作者按「批准」拿到 410。批准确实落库了（那一行变成 resolved），可批次收尾时按
+    「这一回合里有没有 expired 行」判死 —— 那行 expired 属于**已经被取代的上一个 attempt**，
+    于是刚做出的决定被扔掉、恢复 attempt 也没建，作者面对一张按不动的卡。
+    """
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session(authorization_mode="ask")
+    turn = store.create_turn(session["id"], request_id="expired-then-fresh", prompt="记一条记忆")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=first["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_a", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    with store._connect() as connection:  # noqa: SLF001 - 夹具里拨那颗一次性时钟
+        connection.execute(
+            "UPDATE agent_v2_interactions SET expires_at = '2020-01-01T00:00:00+00:00' WHERE status = 'pending'"
+        )
+    assert len(store.expire_due_interactions()) == 1
+    assert store.get_turn(turn["id"])["status"] == "expired"
+
+    retry_attempt = store.create_retry_attempt(turn["id"])
+    second = store.claim_attempt(retry_attempt["id"], worker_id="worker")
+    assert second is not None
+    waiting = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=second["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_b", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    fresh = waiting["pending_interaction"]["items"][0]
+    assert fresh["tool_call_id"] == "call_b"
+
+    resolved = store.resolve_interaction(
+        turn_id=turn["id"],
+        interaction_id=fresh["interaction_id"],
+        version=fresh["version"],
+        decision={"approved": True, "reason": ""},
+    )
+
+    assert resolved["resume_attempt"] is not None, "作者在这一次 attempt 上做的决定被上一个 attempt 的过期行否掉了"
+    assert {row["tool_call_id"]: row["status"] for row in store.list_interactions(turn["id"])} == {
+        "call_a": "expired",
+        "call_b": "resolved",
+    }
+    # 恢复那一跑必须把已经批准的一笔执行掉，而不是再去问一次作者。
+    assert [row["tool_call_id"] for row in store.list_interactions(turn["id"]) if row["status"] == "pending"] == []
+
+
+def test_retry_does_not_replay_an_unanswered_approval_as_an_answer(tmp_path):
+    """作者没回答过的那一笔，不许以「已回答」的形状进入重试那一跑。
+
+    挂起时写进历史的占位（`等待作者回答后继续。`）是给批准续跑当锚点用的；可这张卡如果
+    根本没被回答就过期了，占位还留在历史里，重试那一跑就会认为那一笔已经有结果 ——
+    于是不问作者、也不执行任何东西，直接把回合报成成功（专项进度 §46 缺陷 ②）。
+    历史里那句占位于是变成一条假记录：它说「等作者回答后继续」，而作者永远不会回答。
+    """
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session(authorization_mode="ask")
+    placeholder = {
+        "role": "toolResult",
+        "tool_call_id": "call_a",
+        "tool_name": "propose_agent_memory",
+        "content": [{"type": "text", "text": "等待作者回答后继续。"}],
+        "is_error": False,
+    }
+    turn = store.create_turn(session["id"], request_id="unanswered-replay", prompt="记一条记忆")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=first["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_a", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    with store._connect() as connection:  # noqa: SLF001
+        connection.execute(
+            "UPDATE agent_v2_turns SET message_history_json = ? WHERE id = ? AND project_id = ?",
+            (json.dumps([placeholder], ensure_ascii=False), turn["id"], store.project_id),
+        )
+        connection.execute(
+            "UPDATE agent_v2_interactions SET expires_at = '2020-01-01T00:00:00+00:00' WHERE status = 'pending'"
+        )
+    assert len(store.expire_due_interactions()) == 1
+
+    retry_attempt = store.create_retry_attempt(turn["id"])
+
+    carried = json.dumps(retry_attempt["base_history"], ensure_ascii=False)
+    assert "等待作者回答后继续。" not in carried, "重试那一跑的历史里，作者没给过的回答被当成已回答带过去了"
+    answers = [item for item in retry_attempt["base_history"] if item.get("tool_call_id") == "call_a"]
+    assert answers, "未答复的那一笔不许直接从历史里消失（模型会以为工具调用永远不会回来）"
+    assert "没有执行" in json.dumps(answers, ensure_ascii=False), answers
+    # 与之对照：作者**已经**回答过的那一笔，续跑历史原样带着，不受这条改写影响。
+
+
+def test_retry_keeps_a_real_author_decision_in_the_replayed_history(tmp_path):
+    """改写只针对没答复的那一笔；作者真批准过的，历史得原样带着那句话。"""
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session(authorization_mode="ask")
+    turn = store.create_turn(session["id"], request_id="answered-replay", prompt="记一条记忆")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    waiting = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=first["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_keep", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    item = waiting["pending_interaction"]["items"][0]
+    resolved = store.resolve_interaction(
+        turn_id=turn["id"],
+        interaction_id=item["interaction_id"],
+        version=item["version"],
+        decision={"approved": True, "reason": ""},
+    )
+    resumed = store.claim_attempt(resolved["resume_attempt"]["id"], worker_id="worker")
+    assert resumed is not None
+    store.finalize_terminal(
+        attempt_id=resumed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="测试失败",
+        worker_id="worker",
+        lease_token=resumed["lease_token"],
+    )
+    with store._connect() as connection:  # noqa: SLF001
+        connection.execute(
+            "UPDATE agent_v2_turns SET message_history_json = ? WHERE id = ? AND project_id = ?",
+            (
+                json.dumps(
+                    [{
+                        "role": "toolResult",
+                        "tool_call_id": "call_keep",
+                        "content": [{"type": "text", "text": "已记入候选"}],
+                        "is_error": False,
+                    }],
+                    ensure_ascii=False,
+                ),
+                turn["id"],
+                store.project_id,
+            ),
+        )
+
+    retry_attempt = store.create_retry_attempt(turn["id"])
+
+    assert json.dumps(retry_attempt["base_history"], ensure_ascii=False).count("已记入候选") == 1
+
+
+def test_a_fresh_approval_is_not_poisoned_by_a_canceled_row_of_an_earlier_attempt(tmp_path):
+    """§47 只实测了 `expired` 那一支；`canceled` 走的是同一条批次账，也得各钉一次。
+
+    序列全是作者动作：卡片挂着 → 按「取消」（这一批 pending 行成批变 `canceled`、回合进 canceled）
+    → 按「重试」→ 系统重新要一次批准 → 按「批准」。修之前那一按拿到的是
+    「agent interaction batch cannot resume after a canceled or stale item」——
+    被否掉的又是上一个 attempt 的尸体，不是这一批的欠账。
+    """
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session(authorization_mode="ask")
+    turn = store.create_turn(session["id"], request_id="cancel-then-fresh", prompt="记一条记忆")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=first["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_a", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    store.cancel_attempt(first["id"], reason="作者取消")
+    assert {row["tool_call_id"]: row["status"] for row in store.list_interactions(turn["id"])} == {"call_a": "canceled"}
+    assert store.get_turn(turn["id"])["status"] == "canceled"
+
+    retry_attempt = store.create_retry_attempt(turn["id"])
+    second = store.claim_attempt(retry_attempt["id"], worker_id="worker")
+    assert second is not None
+    waiting = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=second["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_b", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    fresh = waiting["pending_interaction"]["items"][0]
+
+    resolved = store.resolve_interaction(
+        turn_id=turn["id"],
+        interaction_id=fresh["interaction_id"],
+        version=fresh["version"],
+        decision={"approved": True, "reason": ""},
+    )
+
+    assert resolved["resume_attempt"] is not None, "上一 attempt 的取消行把这一 attempt 的批准挡掉了"
+    assert store.get_turn(turn["id"])["status"] == "queued"
+
+
+def test_a_fresh_approval_is_not_poisoned_by_a_stale_row_of_an_earlier_attempt(tmp_path):
+    """`stale` 那一支同理：预览过期是**那一次**批准的欠账，不是新的一次批准的欠账。
+
+    走的也是产品路径：作者批准 → 恢复那一跑发现目标文稿变了（`approval_stale`）→ 回合失败
+    → 作者重试 → 系统带着新的预览再要一次批准 → 这一按必须算数。
+    """
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session(authorization_mode="ask")
+    turn = store.create_turn(session["id"], request_id="stale-then-fresh", prompt="记一条记忆")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    waiting = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=first["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_a", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    item = waiting["pending_interaction"]["items"][0]
+    approved = store.resolve_interaction(
+        turn_id=turn["id"],
+        interaction_id=item["interaction_id"],
+        version=item["version"],
+        decision={"approved": True, "reason": ""},
+    )
+    resume = store.claim_attempt(approved["resume_attempt"]["id"], worker_id="worker")
+    assert resume is not None
+    store.mark_interaction_stale(turn_id=turn["id"], tool_call_id="call_a")
+    store.finalize_terminal(
+        attempt_id=resume["id"],
+        status="failed",
+        error_code="approval_stale",
+        error_message="审批预览已过期，目标内容发生变化，请重新审批。",
+        worker_id="worker",
+        lease_token=resume["lease_token"],
+    )
+    assert {row["tool_call_id"]: row["status"] for row in store.list_interactions(turn["id"])} == {"call_a": "stale"}
+
+    retry_attempt = store.create_retry_attempt(turn["id"])
+    second = store.claim_attempt(retry_attempt["id"], worker_id="worker")
+    assert second is not None
+    waiting_again = store.persist_deferred_interaction(
+        turn_id=turn["id"],
+        attempt_id=second["id"],
+        pending={"kind": "approval", "items": [{"tool_call_id": "call_b", "tool_name": "propose_agent_memory", "args": {}}]},
+        result_history=[],
+    )
+    fresh = waiting_again["pending_interaction"]["items"][0]
+
+    resolved = store.resolve_interaction(
+        turn_id=turn["id"],
+        interaction_id=fresh["interaction_id"],
+        version=fresh["version"],
+        decision={"approved": True, "reason": ""},
+    )
+
+    assert resolved["resume_attempt"] is not None, "上一 attempt 的 stale 行把这一 attempt 的批准挡掉了"
+    # 那一支 stale 的旧行原样留着：它是历史事实，不该被新的批次改写。
+    assert store.get_interaction(item["interaction_id"])["status"] == "stale"
+
+
+def test_retry_after_a_changed_provider_configuration_dials_the_current_one(tmp_path):
+    """作者把端点修好之后点「重试」，重试那一跑必须拨**修好之后**的地址。
+
+    量的是 `_core_stream_fn` 每次拿到的 `settings`：生产路径上这份 dict 正是
+    `ai.resolve_agent_endpoint(story_store, settings)` 的入参，配置漂移那道闸
+    （`_refuse_if_provider_config_drifted`）读的就是它。今天重试把失败回合的旧快照
+    原样带到新 attempt，于是这道闸每次重试都把自己拒成「配置已变更，请重试」——
+    一条重试永远满足不了的指令。
+    """
+    stores = {"alpha": StoryStateStore(tmp_path, project_id="alpha")}
+    story = stores["alpha"]
+    update_model_settings(
+        story, provider="openai", base_url="https://old.invalid/v1", model="gpt-5-mini", api_key="old-key"
+    )
+    dialed: list[dict] = []
+    run_models: list[str] = []
+
+    def factory(**kwargs):
+        settings = dict(kwargs["settings"] or {})
+        dialed.append(settings)
+        run_models.append(str(kwargs["model"] or ""))
+        if len(dialed) == 1:
+            raise ProviderUnavailable("模型服务连不上")
+        return core_script(output_text="换好端点之后的回答")
+
+    service = AgentService(
+        lambda project_id: stores[project_id],
+        lambda _project_id: tmp_path,
+        stream_fn_factory=factory,
+        registry_factory=lambda: AgentToolRegistry(),
+    )
+    session = service.create_session("alpha")
+
+    async def author_flow():
+        submitted = await service.submit_message("alpha", session["id"], request_id="retry-dial", content="再说一遍")
+        turn_id = str(submitted.turn["id"])
+        current = service.timeline("alpha", session["id"])["turns"][0]
+        for _ in range(200):
+            current = service.timeline("alpha", session["id"])["turns"][0]
+            if current["status"] in {"failed", "canceled", "outcome_unknown"}:
+                break
+            await asyncio.sleep(0.01)
+        assert current["status"] == "failed", current
+        assert current["error_code"] == "provider_unavailable", current
+
+        update_model_settings(
+            story, provider="openai", base_url="https://new.invalid/v1", model="stub-writer", api_key="new-key"
+        )
+        await service.retry("alpha", session["id"], turn_id)
+        for _ in range(200):
+            current = service.timeline("alpha", session["id"])["turns"][0]
+            if current["status"] in {"succeeded", "failed", "outcome_unknown"}:
+                return current
+            await asyncio.sleep(0.01)
+        return current
+
+    current = _run(author_flow())
+    assert [settings["base_url"] for settings in dialed] == ["https://old.invalid/v1", "https://new.invalid/v1"]
+    assert [settings["model"] for settings in dialed] == ["gpt-5-mini", "stub-writer"]
+    # 运行参数那一半：`_schedule_turn` 从回合行读 provider/model 递给运行时，
+    # 只换 attempt 的 config 会留下「设置按新、运行参数按旧」的分裂。
+    assert run_models == ["gpt-5-mini", "stub-writer"]
+    assert service._store("alpha").get_turn(current["id"])["model"] == "stub-writer"  # noqa: SLF001
+    assert current["status"] == "succeeded", current
+    assert current["assistant_text"] == "换好端点之后的回答"
 
 
 def test_expired_approval_cannot_resume(tmp_path):
@@ -637,35 +965,77 @@ def test_mixed_deferred_items_keep_their_individual_kinds_across_resume(tmp_path
     }
 
 
-def test_history_trimming_keeps_complete_tool_call_groups(monkeypatch):
-    import backend.agent_service as agent_service
+def _tool_round(index: int, *, call_ids: tuple[str, ...] | None = None) -> list[dict]:
+    """一轮完整的中立 transcript：user → assistant(toolCall…) → toolResult… → assistant(text)。
 
-    monkeypatch.setattr(agent_service, "MAX_SESSION_HISTORY_MESSAGES", 8)
-    history = [
-        ModelRequest(parts=[UserPromptPart(content="prompt-0")]),
-        ModelResponse(parts=[ToolCallPart(tool_name="search_story", args={}, tool_call_id="call-0")]),
-        ModelRequest(parts=[ToolReturnPart(tool_name="search_story", content={"index": 0}, tool_call_id="call-0")]),
-        ModelResponse(parts=[TextPart(content="answer-0")]),
-        ModelRequest(parts=[UserPromptPart(content="prompt-1")]),
-        ModelResponse(parts=[ToolCallPart(tool_name="search_story", args={}, tool_call_id="call-1a")]),
-        ModelRequest(parts=[ToolReturnPart(tool_name="search_story", content={"index": 1}, tool_call_id="call-1a")]),
-        ModelResponse(parts=[ToolCallPart(tool_name="search_story", args={}, tool_call_id="call-1b")]),
-        ModelRequest(parts=[ToolReturnPart(tool_name="search_story", content={"index": 1}, tool_call_id="call-1b")]),
-        ModelResponse(parts=[TextPart(content="answer-1")]),
-        ModelRequest(parts=[UserPromptPart(content="prompt-2")]),
-        ModelResponse(parts=[ToolCallPart(tool_name="search_story", args={}, tool_call_id="call-2")]),
-        ModelRequest(parts=[ToolReturnPart(tool_name="search_story", content={"index": 2}, tool_call_id="call-2")]),
-        ModelResponse(parts=[TextPart(content="answer-2")]),
+    形状取自 `tests/agent_runtime/test_history_store.py` 与 envelope 的产出（`role`/
+    `content`/`stop_reason` 蛇形），不是旧引擎的 wire JSON —— 裁剪器现在只认这一种。
+    一轮里可以有两笔调用（`call-1a`/`call-1b`）：整批调用必须整批留下或整批走掉。
+    """
+    ids = call_ids or (f"call-{index}",)
+    return [
+        {"role": "user", "content": f"prompt-{index}"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "toolCall", "id": call_id, "name": "search_story", "arguments": {}}
+                for call_id in ids
+            ],
+            "stop_reason": "toolUse",
+        },
+        *[
+            {
+                "role": "toolResult",
+                "tool_call_id": call_id,
+                "tool_name": "search_story",
+                "content": [{"type": "text", "text": json.dumps({"index": index})}],
+                "is_error": False,
+            }
+            for call_id in ids
+        ],
+        {"role": "assistant", "content": [{"type": "text", "text": f"answer-{index}"}], "stop_reason": "stop"},
     ]
 
-    trimmed = AgentService._bounded_history(history)
+
+def test_history_trimming_keeps_complete_tool_call_groups(monkeypatch):
+    """裁历史的**消息数**上限：旧引擎那一份钉的是字符预算，本构建里数字这一半还没人管过。
+
+    同一条产品规则不变：只能整轮切。裁完不许留下没有配对的 toolCall / toolResult ——
+    provider 会把那一份当坏请求拒收，一次「裁短」就把整回合变成不可发送。
+    """
+    import backend.agent_runtime.history as history_module
+
+    history = [
+        *_tool_round(0),
+        *_tool_round(1, call_ids=("call-1a", "call-1b")),
+        *_tool_round(2),
+        *_tool_round(3),
+    ]
+    assert len(history) == 17
+
+    # 控制组：字符预算给到一百万、默认上限之上，一个字都不该被裁 —— 下面裁掉的只能是消息数。
+    assert bounded_core_history(history, max_chars=1_000_000) == [dict(item) for item in history]
+    monkeypatch.setattr(history_module, "MAX_CORE_HISTORY_MESSAGES", 8)
+
+    trimmed = bounded_core_history(history, max_chars=1_000_000)
+
     assert trimmed
-    assert getattr(trimmed[0], "parts", [])[0].part_kind == "user-prompt"
-    dumped = json.dumps(AgentService._history_json(trimmed), ensure_ascii=False)
+    assert len(trimmed) == 8, "超出消息数上限的那几整轮才是被裁掉的量"
+    assert trimmed[0]["role"] == "user"
+    dumped = json.dumps(trimmed, ensure_ascii=False)
     assert "call-0" not in dumped
     assert "call-1a" not in dumped
     assert "call-1b" not in dumped
     assert "call-2" in dumped
+    assert "call-3" in dumped
+    calls = {
+        block["id"]
+        for item in trimmed
+        for block in (item["content"] if isinstance(item["content"], list) else [])
+        if isinstance(block, dict) and block.get("type") == "toolCall"
+    }
+    results = {item["tool_call_id"] for item in trimmed if item["role"] == "toolResult"}
+    assert calls == results == {"call-2", "call-3"}, "留下悬空的调用或结果，等于交出一份发不出去的历史"
 
 
 def test_bash_cannot_escape_workspace_or_spawn_child_interpreters(tmp_path):
@@ -767,9 +1137,9 @@ def test_approval_executes_only_the_exact_previewed_args_and_target(tmp_path):
     # A changed target is rejected even though the browser never supplied a
     # new expected_hash; the server injects the hash from its saved preview.
     target.write_text("changed after approval", encoding="utf-8")
-    tool = next(item for item in registry.model_tools() if item.name == "write_file")
-    with pytest.raises(Exception, match="hash|changed|preview"):
-        _run(tool.function(SimpleNamespace(deps=bound_context, tool_call_id="call-write"), **raw_args))
+    assert "write_file" in {definition.name for definition in registry.visible_definitions()}
+    with pytest.raises(ToolRejected, match="hash|changed|preview"):
+        _run(registry.invoke_tool_neutral("write_file", bound_context, "call-write", raw_args))
     assert store.create_operation(
         operation_id="preview-binding-operation",
         turn_id=turn["id"],
@@ -819,9 +1189,9 @@ def test_operation_after_hash_mismatch_remains_outcome_unknown(tmp_path):
         },
         operation_journal=store,
     )
-    tool = next(item for item in registry.model_tools() if item.name == "write_file")
-    with pytest.raises(Exception, match="result does not match"):
-        _run(tool.function(SimpleNamespace(deps=bound_context, tool_call_id="call-write"), **raw_args))
+    assert "write_file" in {definition.name for definition in registry.visible_definitions()}
+    with pytest.raises(ToolRejected, match="result does not match"):
+        _run(registry.invoke_tool_neutral("write_file", bound_context, "call-write", raw_args))
     operation = store.create_operation(
         operation_id="unknown-result",
         turn_id=turn["id"],
@@ -877,10 +1247,8 @@ def test_author_approved_entity_tool_applies_canon_without_review_queue(tmp_path
         operation_journal=store,
     )
 
-    tool = next(item for item in registry.model_tools() if item.name == "stage_entity_change")
-    result = _run(
-        tool.function(SimpleNamespace(deps=bound_context, tool_call_id="call-entity"), **raw_args)
-    )
+    assert "stage_entity_change" in {definition.name for definition in registry.visible_definitions()}
+    result = _run(registry.invoke_tool_neutral("stage_entity_change", bound_context, "call-entity", raw_args))
 
     assert result["status"] == "committed"
     assert story_store.get_entity(entity["id"])["summary"] == "灯塔守望者"
@@ -896,15 +1264,32 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
     agent_store = AgentStore(project_store)
     session = agent_store.create_session()
     agent_store.create_turn(session["id"], request_id="backup-agent", prompt="保留会话")
+    agent_store.bind_session_engine(session["id"], engine="storyide-agent-core")
+    agent_store.save_history_envelope(
+        session_id=session["id"],
+        schema_version=1,
+        source_engine="pydantic-ai",
+        engine_id="storyide-agent-core",
+        status="migrated",
+        reason="",
+        payload={"messages": [{"role": "user", "content": "保留会话"}]},
+    )
 
     artifact = create_story_backup(project_store, tmp_path, tmp_path / "agent-backup.zip")
     with zipfile.ZipFile(artifact) as archive:
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["counts"]["agent_v2_sessions"] == 1
     assert manifest["counts"]["agent_v2_turns"] == 1
+    # 备份清单必须**数得出**这张表：少一行 envelope，恢复后的会话会静默换引擎。
+    assert manifest["counts"]["agent_v2_history_envelopes"] == 1
 
     deleted = catalog.delete_project("alpha")
     assert deleted["deleted_rows"]["agent_v2_sessions"] == 1
+    # 会话在删除清单里、envelope 不在，所以扫到 envelope 之前它已被外键级联带走：
+    # 这一格数到 0 证的是「级联真发生了」。至于「不留残数据」则有第二层防线
+    # （清扫按 project_id 兜底），单摘任一层都还删得掉 —— 那条不作变异断言。
+    assert deleted["deleted_rows"]["agent_v2_history_envelopes"] == 0
     with sqlite3.connect(project_store.db_path) as connection:
-        for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts"):
+        for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts", "agent_v2_history_envelopes"):
             assert connection.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = 'alpha'").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM agent_v2_history_envelopes").fetchone()[0] == 0

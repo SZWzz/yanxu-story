@@ -58,17 +58,31 @@ describe('stream projection', () => {
 
   it('collapses streamed text into one answer per turn', () => {
     const state = applyEvents(emptyProjection(), [
-      event(1, 'assistant_message_delta', { payload: { text: '夜色' } }),
-      event(2, 'assistant_message_delta', { payload: { text: '降临' } }),
+      // 后端契约（`agent_runtime/event_projection.py` 与 pre-P10 的 agent_service 同一格）：
+      // delta 的键是 text_delta，不是 text。夹具原来喂 text，等于替界面把错配藏住了。
+      event(1, 'assistant_message_delta', { payload: { text_delta: '夜色' } }),
+      event(2, 'assistant_message_delta', { payload: { text_delta: '降临' } }),
       event(3, 'assistant_message_completed', { payload: { text: '夜色降临。' } }),
     ]);
     expect(state.turns['turn-1'].assistantText).toBe('夜色降临。');
   });
 
+  it('streams the author-facing text from deltas alone', () => {
+    // 只有 delta、没有 completed：这条才真的证明「作者一边跑一边看见字」。
+    // 上面那条 collapse 用例被 completed 事件兜住了，界面读错键也照样绿 —— 就是它把
+    // 「payload.text_delta」与「textOf(payload, 'text')」的错配藏了整整一个版本。
+    const state = applyEvents(emptyProjection(), [
+      event(1, 'run_started'),
+      event(2, 'assistant_message_delta', { payload: { text_delta: '夜色' } }),
+      event(3, 'assistant_message_delta', { payload: { text_delta: '降临' } }),
+    ]);
+    expect(state.turns['turn-1'].assistantText).toBe('夜色降临');
+  });
+
   it('keeps a completed answer when the deltas arrived after it', () => {
     const state = applyEvents(emptyProjection(), [
       event(1, 'assistant_message_completed', { payload: { text: '定稿' } }),
-      event(2, 'assistant_message_delta', { payload: { text: '迟到的增量' } }),
+      event(2, 'assistant_message_delta', { payload: { text_delta: '迟到的增量' } }),
     ]);
     expect(state.turns['turn-1'].assistantText).toBe('定稿');
   });

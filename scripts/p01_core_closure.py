@@ -1,0 +1,84 @@
+"""P01：core 相对闭包与外部符号清点（只读参考仓库）。
+
+用法：
+    .venv/bin/python scripts/p01_core_closure.py [入口文件...]
+默认入口为 pi-agent-core 的四个 core 文件，输出：
+  1) 相对 import 的传递闭包；
+  2) 外部包的 import 语句数、去重符号数，以及其中的运行时值符号。
+"""
+from __future__ import annotations
+
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+PI_AGENT_SRC = Path("<UPSTREAM>/agent/src")
+DEFAULT_ENTRIES = ["types.ts", "agent.ts", "agent-loop.ts", "stream-fn.ts"]
+
+REL_IMPORT = re.compile(r'from "((?:\.\.?/)[^"]+)"')
+IMPORT_STMT = re.compile(r'import (type )?\{([^}]*)\} from "([^"]+)"', re.S)
+
+
+def resolve_relative(src: Path, importer: Path, spec: str) -> str | None:
+    target = (importer.parent / spec).resolve()
+    try:
+        return str(target.relative_to(src))
+    except ValueError:
+        return None
+
+
+def closure(src: Path, entries: list[str]) -> set[str]:
+    seen: set[str] = set()
+    stack = list(entries)
+    while stack:
+        rel = stack.pop()
+        if rel in seen or not (src / rel).exists():
+            continue
+        seen.add(rel)
+        text = (src / rel).read_text()
+        for spec in REL_IMPORT.findall(text):
+            resolved = resolve_relative(src, src / rel, spec)
+            if resolved:
+                stack.append(resolved)
+    return seen
+
+
+def external_symbols(src: Path, files: set[str]) -> tuple[int, set, set]:
+    stmts = 0
+    all_syms: set[tuple[str, str]] = set()
+    value_syms: set[tuple[str, str]] = set()
+    for rel in sorted(files):
+        for m in IMPORT_STMT.finditer((src / rel).read_text()):
+            mod = m.group(3)
+            if mod.startswith("."):
+                continue
+            stmts += 1
+            block_is_type = m.group(1) is not None
+            for raw in (x.strip() for x in m.group(2).split(",") if x.strip()):
+                inline_type = raw.startswith("type ")
+                name = raw.removeprefix("type ").split(" as ")[0].strip()
+                all_syms.add((mod, name))
+                if not block_is_type and not inline_type:
+                    value_syms.add((mod, name))
+    return stmts, all_syms, value_syms
+
+
+def main() -> int:
+    entries = sys.argv[1:] or DEFAULT_ENTRIES
+    files = closure(PI_AGENT_SRC, entries)
+    print(f"core 相对传递闭包: {len(files)} 个文件")
+    for rel in sorted(files):
+        print(f"    {rel}")
+    stmts, syms, values = external_symbols(PI_AGENT_SRC, files)
+    print(f"\n外部 import 语句: {stmts}   去重符号: {len(syms)}")
+    for mod, count in Counter(mod for mod, _ in syms).most_common():
+        print(f"    {mod}: {count}")
+    print(f"\n其中运行时值符号（Python 侧必须等价的实现）: {len(values)}")
+    for mod, name in sorted(values):
+        print(f"    {mod}  {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

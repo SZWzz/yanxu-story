@@ -1,0 +1,256 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/20260922-022034-p02-check.json",
+    "original_sha256": "6ad64f06e92a6c1cf7e274fe77e15a5cbbf51292f20daf36fb45591c32eb3242",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 0
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "label": "p02-check",
+  "python": "3.12.13",
+  "interpreter": "<REPO>/.venv/bin/python",
+  "machine": "arm64 / macOS 27.0 / 10 cores",
+  "load_avg_before": [
+    2.3,
+    1.59,
+    1.55
+  ],
+  "load_avg_after": [
+    2.33,
+    1.62,
+    1.56
+  ],
+  "reps_requested": 3,
+  "reps_ok_app": 3,
+  "failures": 0,
+  "method": "每样本全新冷进程、每模块单独一进程（避免已载入模块测出 0）；丢弃首次；RSS=ru_maxrss（macOS 单位 KiB）",
+  "summary": {
+    "module_import": {
+      "fastapi": {
+        "ms": {
+          "p50": 114.86,
+          "max": 115.33,
+          "n": 2
+        },
+        "rss_kib": {
+          "p50": 42016,
+          "max": 42112,
+          "n": 2
+        }
+      },
+      "pydantic_ai": {
+        "ms": {
+          "p50": 221.69,
+          "max": 225.44,
+          "n": 2
+        },
+        "rss_kib": {
+          "p50": 60256,
+          "max": 60352,
+          "n": 2
+        }
+      },
+      "httpx": {
+        "ms": {
+          "p50": 35.87,
+          "max": 36.32,
+          "n": 2
+        },
+        "rss_kib": {
+          "p50": 28720,
+          "max": 28752,
+          "n": 2
+        }
+      },
+      "backend.agent_harness": {
+        "ms": {
+          "p50": 513.07,
+          "max": 515.06,
+          "n": 2
+        },
+        "rss_kib": {
+          "p50": 94000,
+          "max": 94192,
+          "n": 2
+        }
+      },
+      "backend.main": {
+        "ms": {
+          "p50": 690.68,
+          "max": 691.52,
+          "n": 2
+        },
+        "rss_kib": {
+          "p50": 108464,
+          "max": 108544,
+          "n": 2
+        }
+      }
+    },
+    "app": {
+      "import_main_ms": {
+        "p50": 690.65,
+        "max": 698.3,
+        "n": 2
+      },
+      "startup_lifespan_ms": {
+        "p50": 23.65,
+        "max": 26.18,
+        "n": 2
+      },
+      "health_ms": {
+        "p50": 1.37,
+        "max": 1.48,
+        "n": 2
+      },
+      "rss_after_import_kib": {
+        "p50": 108576,
+        "max": 108608,
+        "n": 2
+      },
+      "rss_after_startup_kib": {
+        "p50": 116432,
+        "max": 116480,
+        "n": 2
+      }
+    }
+  },
+  "samples": {
+    "module_import": {
+      "fastapi": [
+        {
+          "target": "fastapi",
+          "module_ms": 129.08,
+          "module_rss_kib": 42224,
+          "wall_ms": 161.5
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 114.86,
+          "module_rss_kib": 42016,
+          "wall_ms": 144.8
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 115.33,
+          "module_rss_kib": 42112,
+          "wall_ms": 145.0
+        }
+      ],
+      "pydantic_ai": [
+        {
+          "target": "pydantic_ai",
+          "module_ms": 227.72,
+          "module_rss_kib": 60304,
+          "wall_ms": 272.0
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 225.44,
+          "module_rss_kib": 60352,
+          "wall_ms": 269.7
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 221.69,
+          "module_rss_kib": 60256,
+          "wall_ms": 264.1
+        }
+      ],
+      "httpx": [
+        {
+          "target": "httpx",
+          "module_ms": 36.52,
+          "module_rss_kib": 28736,
+          "wall_ms": 59.2
+        },
+        {
+          "target": "httpx",
+          "module_ms": 36.32,
+          "module_rss_kib": 28752,
+          "wall_ms": 58.5
+        },
+        {
+          "target": "httpx",
+          "module_ms": 35.87,
+          "module_rss_kib": 28720,
+          "wall_ms": 57.7
+        }
+      ],
+      "backend.agent_harness": [
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 529.72,
+          "module_rss_kib": 93968,
+          "wall_ms": 623.6
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 513.07,
+          "module_rss_kib": 94192,
+          "wall_ms": 604.7
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 515.06,
+          "module_rss_kib": 94000,
+          "wall_ms": 608.1
+        }
+      ],
+      "backend.main": [
+        {
+          "target": "backend.main",
+          "module_ms": 685.66,
+          "module_rss_kib": 108496,
+          "wall_ms": 790.8
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 691.52,
+          "module_rss_kib": 108464,
+          "wall_ms": 795.4
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 690.68,
+          "module_rss_kib": 108544,
+          "wall_ms": 795.9
+        }
+      ]
+    },
+    "app": [
+      {
+        "import_main_ms": 690.85,
+        "rss_after_import_kib": 108464,
+        "startup_lifespan_ms": 31.0,
+        "rss_after_startup_kib": 116368,
+        "health_ms": 1.37,
+        "health_status": 200,
+        "wall_ms": 834.9
+      },
+      {
+        "import_main_ms": 690.65,
+        "rss_after_import_kib": 108608,
+        "startup_lifespan_ms": 23.65,
+        "rss_after_startup_kib": 116480,
+        "health_ms": 1.37,
+        "health_status": 200,
+        "wall_ms": 823.9
+      },
+      {
+        "import_main_ms": 698.3,
+        "rss_after_import_kib": 108576,
+        "startup_lifespan_ms": 26.18,
+        "rss_after_startup_kib": 116432,
+        "health_ms": 1.48,
+        "health_status": 200,
+        "wall_ms": 844.9
+      }
+    ]
+  }
+}

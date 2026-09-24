@@ -6,8 +6,8 @@ import asyncio
 import hashlib
 
 import pytest
-from pydantic_ai.exceptions import CallDeferred
 
+from backend.agent_tool_outcomes import ToolDeferred
 from backend.agent_tools import (
     AgentToolContext,
     _commit_approved_story_proposal,
@@ -143,7 +143,7 @@ def test_agent_registry_covers_core_story_capability_surface():
     assert LEGACY_CARD_READ_TOOLS <= definitions.keys()
     assert AUTHOR_ONLY_NAMES.isdisjoint(definitions.keys())
 
-    visible = {tool.name for tool in registry.model_tools()}
+    visible = {definition.name for definition in registry.visible_definitions()}
     assert READ_TOOLS | MODEL_VISIBLE_PROPOSAL_TOOLS | APPROVED_ACTIONS <= visible
     assert "stage_chapter_change" not in visible
     assert "stage_story_change" not in visible
@@ -162,7 +162,7 @@ def test_ask_story_direction_is_an_agent_generated_story_direction_question(tmp_
     assert definition.access == "read"
     assert definition.requires_approval is False
 
-    with pytest.raises(CallDeferred) as error:
+    with pytest.raises(ToolDeferred) as error:
         _run(
             definition.handler(
                 context,
@@ -278,7 +278,7 @@ def test_agent_writes_chapter_through_the_authorized_canon_path_without_a_draft_
     store, context, _alice, _bob, chapter = _story_context(tmp_path)
     registry = build_story_tool_registry()
     definitions = {definition.name: definition for definition in registry.definitions()}
-    visible = {tool.name for tool in registry.model_tools()}
+    visible = {definition.name for definition in registry.visible_definitions()}
 
     assert "write_chapter" in definitions
     assert "write_chapter" in visible
@@ -333,7 +333,7 @@ def test_legacy_chapter_proposal_tools_are_not_model_visible_in_any_authorizatio
                 "authorization_mode": authorization_mode,
             }
         )
-        visible = {tool.name for tool in registry.model_tools(mode_context)}
+        visible = {definition.name for definition in registry.visible_definitions(mode_context)}
         assert "write_chapter" in visible
         assert "stage_chapter_change" not in visible
         assert "stage_story_change" not in visible

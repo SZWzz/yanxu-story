@@ -22,6 +22,7 @@ import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 __all__ = ["StubProvider", "requests_seen"]
@@ -49,7 +50,16 @@ class _Handler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self.send_error(400, "stub: request body is not JSON")
             return
-        REQUESTS.append({"path": self.path, "body": body, "at": time.time()})
+        REQUESTS.append(
+            {
+                "path": self.path,
+                "body": body,
+                "at": time.time(),
+                # 凭据在不在请求头里，是「引擎有没有把 provider 配置丢掉」的唯一可见证据。
+                # 小写键：测试里比较的是 `authorization`，别让 HTTP 头的大小写写死断言。
+                "headers": {str(key).lower(): str(value) for key, value in self.headers.items()},
+            }
+        )
         if self.server.delay_seconds:
             # A run that answers instantly makes "author edits while the Agent is working"
             # untestable: there is no window. The delay is the only thing this stub fakes
@@ -102,8 +112,9 @@ class _Handler(BaseHTTPRequestHandler):
             pieces.append(chunk({}, "tool_calls"))
         else:
             answer = text or ""
-            for start in range(0, len(answer), 24):
-                pieces.append(chunk({"content": answer[start : start + 24]}))
+            size = getattr(self.server, "chunk_size", 24)
+            for start in range(0, len(answer), size):
+                pieces.append(chunk({"content": answer[start : start + size]}))
             pieces.append(chunk({}, "stop"))
         pieces.append(
             b"data: "
@@ -127,7 +138,23 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         self.send_header("content-length", str(len(stream)))
         self.end_headers()
-        self.wfile.write(stream)
+        abort = getattr(self.server, "abort_after_bytes", None)
+        if abort is None:
+            self.wfile.write(stream)
+            return
+        # 按**整帧**边界截：半行 JSON 会先撞进解码错误，测出来的是解析行为而不是
+        # 「连接断了」。断掉之后必须关掉连接，让客户端看见的就是承诺过 N 字节却只收到 M 字节。
+        sent = 0
+        for piece in pieces:
+            if sent + len(piece) > abort or sent >= abort:
+                break
+            sent += len(piece)
+        if sent == 0:
+            # 一帧都发不出去就等于「响应之前失败」，那是显式失败不是 unknown —— 宁可多给一帧。
+            sent = len(pieces[0])
+        self.wfile.write(stream[:sent])
+        self.wfile.flush()
+        self.close_connection = True
 
     def _json(self, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -180,8 +207,20 @@ class StubProvider:
         model_id: str = "stub-writer",
         tool_plan: list[dict[str, Any]] | None = None,
         delay_seconds: float = 0.0,
+        chunk_size: int = 24,
+        port: int = 0,
+        abort_after_bytes: int | None = None,
     ):
-        self.server = _StubServer(("127.0.0.1", 0), text, model_id, tool_plan or [], delay_seconds)
+        # port=0 让内核挑端口（既有全部调用方的行为）；只有「跨运行必须沿用同一个 provider 线」
+        # 的量具（p10_legacy_vault_proof）才显式钉一个端口 —— 换 URL 会被配置漂移守卫正确地拒掉。
+        self.server = _StubServer(("127.0.0.1", port), text, model_id, tool_plan or [], delay_seconds)
+        # 帧数 = 性能指标的分母，所以它必须是显式可控的，而不是「24 字符一片」这个实现巧合。
+        # 默认值保持 24，既有 T20/P01 用例的形状不变。
+        self.server.chunk_size = max(1, int(chunk_size))
+        # 「Provider 半路消失」是 unknown 终态那一格的输入：headers 里 content-length 已按完整流
+        # 报出，正文写到第 N 字节就把连接断掉。没有这个旋钮，量具只能测「响应之前失败」，
+        # 那一类是显式失败不是 unknown —— 副作用是否已发生无从判断才是 unknown 的定义。
+        self.server.abort_after_bytes = None if abort_after_bytes is None else max(1, int(abort_after_bytes))
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     @property
@@ -210,8 +249,20 @@ def main() -> int:
     parser.add_argument("--text", default="夜色压下来，灯塔还在转。")
     parser.add_argument("--model", default="stub-writer")
     parser.add_argument("--delay", type=float, default=0.0, help="seconds to hold the request open")
+    parser.add_argument(
+        "--tool-plan-file",
+        help="JSON: 每请求一笔的工具调用计划 [[{id, function:{name, arguments}}], ...]，用完之后回正文",
+    )
     args = parser.parse_args()
-    server = _StubServer(("127.0.0.1", args.port), args.text, args.model, [], args.delay)
+    plan: list[list[dict[str, Any]]] = []
+    if args.tool_plan_file:
+        raw = json.loads(Path(args.tool_plan_file).read_text(encoding="utf-8"))
+        # 形状错了要在起来之前说清楚：计划是按请求索引的一层列表，写成裸的一层调用列表
+        # 会让第一笔请求把 dict 当 list 迭代，症状是「桩回了半帧垃圾」而不是「参数错了」。
+        if not isinstance(raw, list) or any(not isinstance(step, list) for step in raw):
+            raise SystemExit("--tool-plan-file 必须是「每请求一笔」的列表的列表")
+        plan = raw
+    server = _StubServer(("127.0.0.1", args.port), args.text, args.model, plan, args.delay)
     print(f"stub OpenAI endpoint on http://127.0.0.1:{args.port}/v1 (model {args.model})")
     server.serve_forever()
     return 0

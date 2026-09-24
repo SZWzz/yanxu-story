@@ -1,0 +1,385 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/p06-core-deltas0-before-delta-fix.json",
+    "original_sha256": "aa2266bef8421412f9c0b5c98ee87752a994f9482fa2cc2588ed43fa4246b0ba",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 0
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "measured_at": "2026-09-22T17:42:51+0800",
+  "conditions": {
+    "python": "3.12.13",
+    "interpreter": "<REPO>/.venv/bin/python",
+    "cores": 10,
+    "load1": 4.728,
+    "stub_chunk_size": 24,
+    "processes": 3,
+    "turns_per_process": 9,
+    "dropped_first_per_process": 1,
+    "vault": "每形状一个一次性临时目录，跑完删除；未触碰 data/.storyide/",
+    "transport": "真 uvicorn 子进程 + 真 socket + 真 SSE 解析（不是 ASGITransport 捷径）",
+    "provider": "本地 OpenAI 形状桩 tests/stub_openai_server.py，不是真 Provider（§8 第 4 条另报告）"
+  },
+  "delta_coalescing_policy": {
+    "code": "backend/agent_service.py:1026-1031",
+    "rule": "assistant delta 累积到 1024 字符才发一帧；剩余在 assistant_message_completed 时补一帧",
+    "consequence": "回答 <1 KiB 时整轮只有 1 个 delta，且它与最终文本同时到达 —— 「逐 token 帧开销」在当前路径没有对应物"
+  },
+  "passes": {
+    "short": {
+      "answer_chars": 26,
+      "control": {
+        "frames": 6,
+        "content_frames": 3,
+        "gaps_ms": {
+          "n": 5,
+          "p50": 0.001,
+          "p95": 0.003,
+          "worst": 0.003,
+          "mean": 0.002
+        },
+        "note": "stub 一次性把整段 SSE 字节写完，所以这里的帧间隔≈0；它是**下界对照**，不是生产到达节奏"
+      },
+      "samples": 24,
+      "ok": 0,
+      "incomplete": [
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）"
+      ],
+      "failed": [],
+      "first_event_ms": {},
+      "first_delta_ms": {},
+      "turn_wall_ms": {},
+      "delta_frames_per_turn": [],
+      "delta_chars_per_turn": [],
+      "delta_lengths_first": [],
+      "delta_payload_sample": "",
+      "inter_delta_gap_ms": {},
+      "event_sequence_example": [],
+      "raw_samples": [
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        }
+      ]
+    },
+    "long": {
+      "answer_chars": 3120,
+      "control": {
+        "frames": 134,
+        "content_frames": 131,
+        "gaps_ms": {
+          "n": 133,
+          "p50": 0.001,
+          "p95": 0.001,
+          "worst": 0.013,
+          "mean": 0.001
+        },
+        "note": "stub 一次性把整段 SSE 字节写完，所以这里的帧间隔≈0；它是**下界对照**，不是生产到达节奏"
+      },
+      "samples": 24,
+      "ok": 0,
+      "incomplete": [
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+        "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）"
+      ],
+      "failed": [],
+      "first_event_ms": {},
+      "first_delta_ms": {},
+      "turn_wall_ms": {},
+      "delta_frames_per_turn": [],
+      "delta_chars_per_turn": [],
+      "delta_lengths_first": [],
+      "delta_payload_sample": "",
+      "inter_delta_gap_ms": {},
+      "event_sequence_example": [],
+      "raw_samples": [
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 0
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 1
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        },
+        {
+          "ok": false,
+          "reason": "未完成（events=['heartbeat', 'run_queued', 'run_started', 'model_started', 'execution_plan', 'run_usage', 'assistant_message_completed'], deltas=0, waited_out=True）",
+          "process": 2
+        }
+      ]
+    }
+  }
+}

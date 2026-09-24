@@ -2,11 +2,13 @@
 
 本文件由根目录 `AGENTS.md` 引用，适用于整个仓库。它定义实现任务的工程边界、常用命令和交付标准；产品方向仍以 `PRODUCT.md` 和当前实施计划为准。
 
+活动计划与历史方案的状态以 [计划索引](docs/superpowers/plans/README.md) 为入口；不要从旧文档的“下一项”推断当前任务。
+
 ## 1. 当前权威运行时
 
 - 后端只有一个应用入口：`backend.main:app`。
 - 当前后端实现位于 `backend/`；不要恢复 `storyos/`、`storyos_legacy/` 或其他历史目录作为并行运行时。
-- 目标浏览器工作区是 `frontend/` 下的唯一 `/` 页面；2026-09-20 旧前端已移除，新前端按 [0.4.0 Agent 工作区计划](docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md) 重建。不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
+- 当前浏览器工作区是 `frontend/dist` 提供的唯一 `/` 页面（源码 `frontend/src`）；新前端已按 [0.4.0 Agent 工作区计划](docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md) 完成重建。不要新增第二个 SPA、第二个编辑器或 `/story` 工作台。
 - StoryIDE 是 local-first 产品。Markdown 是作者可读来源，结构化故事状态位于当前 vault 的 `.storyide/story.sqlite3`。
 - 所有项目数据、Agent 会话、任务、事件、工具和文件访问必须以服务端解析的 `project_id` 为边界。
 
@@ -62,13 +64,14 @@ npm --prefix frontend run test:browser
 
 ## 5. Agent 不变量
 
-规划说明（2026-09-21）：[0.6.0 Python pi-agent-core 重写计划](docs/superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) 已取代旧分层/Node sidecar 排期。下列 PydanticAI 条目描述切换前的现行运行时；按新计划实施时，允许受控迁移至 Python core，仍须每会话只有一个权威模型循环。尚未实现的计划不算引擎已经替换。
+规划说明（2026-09-21 写、2026-09-22 按 P09/P10 的切换证据更新）：[0.6.0 Python pi-agent-core 重写计划](docs/superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) 已取代旧分层/Node sidecar 排期，并已实施完毕：**生产路径现在跑的是对照移植的 Python core，PydanticAI 模型循环已移除**（`pydantic-ai-slim` 与 `httpx2` 既不 import 也不声明）。本节条目因此是现行运行时的说明，不再是「切换前」的存档。不变的那一条仍然成立：**每个会话只有一个权威模型循环**。
 
-- PydanticAI harness 是唯一模型循环；HTTP、浏览器和关键词路由不能直接选择或执行模型工具。
+- 唯一活动模型循环是 `backend/agent_core/agent_loop.py`，StoryIDE 侧的宿主适配在 `backend/agent_runtime/`（Provider 适配器、工具网关、事件投影、历史 codec、checkpoint、引擎判据）。会话绑定哪个引擎由服务端判据 `backend/agent_runtime/selection.py` 决定并一次写死：**已绑 core 的会话走 core，带未迁移旧状态的会话走迁移/阻塞，HTTP、浏览器与关键词路由都不能选择或执行模型工具**。运行中的服务里不存在第二个模型循环。
 - Provider、base URL、model、timeout 和密钥必须来自同一份服务端配置快照。浏览器不能提交 provider 权威字段。
+- 新 Provider 品牌走 `backend/ai.py:60 register_provider`（原子：验证全过才落三张表）登记，再由服务端配置选中；实现经 `AgentService(stream_fn_factory=...)` 注入，`agent_loop` 只看见一个 `stream_fn` 参数。加品牌不许改模型循环——`tests/agent_runtime/test_provider_registration.py` 在整回合前后比对 `agent_loop.py` 的哈希，并证明请求真发到了线上。
 - `fake`/`test` 模型只能通过测试依赖注入启用，不能由生产 HTTP 请求选择，也不能显示为真实 provider 成功。
 - Provider 密钥不得进入项目数据库、备份、事件、工具参数、日志、Bash 环境或公开 API。
-- 原始 PydanticAI message history、provider payload、headers 和隐藏推理不得进入浏览器 DTO。
+- 原始模型 message history、provider payload、headers 和隐藏推理不得进入浏览器 DTO。剥离点是固定的：core 事件里携带原生 provider 帧的那一格由 `backend/agent_core/events.py` 的 `PRIVATE_FIELDS` 声明为私有，投影器只外发文本增量；中立历史 envelope 也不得被旧引擎读取（读不懂就显式阻塞，不猜）。
 - 生成的方向、提纲、草稿和诊断必须保持 staged/reviewable；正典变更必须经过当前会话的作者授权，并在成功后记录 Story Commit。`ask` 按操作请求确认，`auto` 只预授权低/中风险项目变更，`full` 也不能越过服务端路径、命令和系统安全边界。
 - Deferred approval/question 必须持久化，按 tool call 绑定，支持幂等决定、过期、取消和重启恢复。
 - 有副作用的 operation 必须具有稳定 operation ID、参数 hash 和明确的 unknown/reconcile 语义。

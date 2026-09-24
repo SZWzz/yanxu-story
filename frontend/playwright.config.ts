@@ -10,6 +10,7 @@ const port = 4173;
 export default defineConfig({
   testDir: './browser-tests',
   outputDir: './test-results',
+  globalSetup: './browser-tests/dist-staleness.setup.ts',
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],

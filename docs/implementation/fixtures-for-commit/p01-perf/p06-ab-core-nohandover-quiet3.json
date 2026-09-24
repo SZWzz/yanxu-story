@@ -1,0 +1,2720 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/p06-ab-core-nohandover-quiet3.json",
+    "original_sha256": "37e66178a1abb7c0fe26557b198950d8407b6a16a05ef09a4d45f72c19bc0963",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 0
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "measured_at": "2026-09-22T23:13:09+0800",
+  "conditions": {
+    "python": "3.12.13",
+    "interpreter": "<REPO>/.venv/bin/python",
+    "cores": 10,
+    "load1": 2.808,
+    "stub_chunk_size": 24,
+    "stub_delay_seconds": 0.0,
+    "client_tcp_nodelay": false,
+    "sse_reader": "http.client",
+    "processes": 2,
+    "turns_per_process": 11,
+    "dropped_first_per_process": 1,
+    "vault": "每形状一个一次性临时目录，跑完删除；未触碰 data/.storyide/",
+    "transport": "真 uvicorn 子进程 + 真 socket + 真 SSE 解析（不是 ASGITransport 捷径）",
+    "provider": "本地 OpenAI 形状桩 tests/stub_openai_server.py，不是真 Provider（§8 第 4 条另报告）"
+  },
+  "delta_coalescing_policy": {
+    "code": "backend/agent_service.py:1053-1063",
+    "rule": "assistant delta 累积到 1024 字符才发一帧；剩余在 assistant_message_completed 时补一帧",
+    "consequence": "回答 <1 KiB 时整轮只有 1 个 delta，且它与最终文本同时到达 —— 「逐 token 帧开销」在当前路径没有对应物"
+  },
+  "passes": {
+    "short": {
+      "answer_chars": 26,
+      "control": {
+        "frames": 6,
+        "content_frames": 3,
+        "gaps_ms": {
+          "n": 5,
+          "p50": 0.001,
+          "p95": 0.002,
+          "worst": 0.002,
+          "mean": 0.001
+        },
+        "note": "stub 一次性把整段 SSE 字节写完，所以这里的帧间隔≈0；它是**下界对照**，不是生产到达节奏"
+      },
+      "samples": 20,
+      "ok": 20,
+      "incomplete": [],
+      "failed": [],
+      "first_event_ms": {
+        "n": 20,
+        "p50": 37.086,
+        "p95": 48.053,
+        "worst": 48.246,
+        "mean": 38.176
+      },
+      "post_handler_ms": {
+        "n": 20,
+        "p50": 5.551,
+        "p95": 5.821,
+        "worst": 6.004,
+        "mean": 5.54
+      },
+      "sse_delivery_ms": {
+        "n": 20,
+        "p50": 31.502,
+        "p95": 42.583,
+        "worst": 42.627,
+        "mean": 32.636
+      },
+      "server_side_ms": {
+        "n": 20,
+        "p50": 2.799,
+        "p95": 2.934,
+        "worst": 2.954,
+        "mean": 2.707
+      },
+      "delivery_ms": {
+        "n": 20,
+        "p50": 32.782,
+        "p95": 43.894,
+        "worst": 43.911,
+        "mean": 33.883
+      },
+      "first_delta_ms": {
+        "n": 20,
+        "p50": 43.936,
+        "p95": 54.176,
+        "worst": 54.981,
+        "mean": 44.76
+      },
+      "turn_wall_ms": {
+        "n": 20,
+        "p50": 43.936,
+        "p95": 54.176,
+        "worst": 54.981,
+        "mean": 44.76
+      },
+      "delta_frames_per_turn": [
+        1
+      ],
+      "delta_chars_per_turn": [
+        26
+      ],
+      "delta_lengths_first": [
+        26
+      ],
+      "delta_payload_sample": "{\"id\":15,\"session_id\":\"agent_session_0a7c9ddd507d4b34b2a3b9e047a1105b\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_baacf7f5dc6d41aea7c8639f764935dd\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.189590+00:00\"}",
+      "inter_delta_gap_ms": {},
+      "event_sequence_example": [
+        "heartbeat",
+        "run_queued",
+        "run_started",
+        "model_started",
+        "execution_plan",
+        "run_usage",
+        "assistant_message_delta",
+        "assistant_message_completed"
+      ],
+      "delivery_by_event_first": {
+        "run_queued": 34.69,
+        "run_started": 37.94,
+        "model_started": 37.5,
+        "execution_plan": 30.56,
+        "run_usage": 6.1,
+        "assistant_message_delta": 4.92,
+        "assistant_message_completed": 4.36
+      },
+      "row_gaps_first": {
+        "run_queued->run_started": 2.82,
+        "run_started->model_started": 0.47,
+        "model_started->execution_plan": 7.38,
+        "execution_plan->run_usage": 24.49,
+        "run_usage->assistant_message_completed": 1.84
+      },
+      "delivery_by_event_p50": {
+        "run_queued": 32.77,
+        "run_started": 36.02,
+        "model_started": 35.66,
+        "execution_plan": 28.64,
+        "run_usage": 6.24,
+        "assistant_message_completed": 4.72
+      },
+      "raw_samples": [
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":15,\"session_id\":\"agent_session_0a7c9ddd507d4b34b2a3b9e047a1105b\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_baacf7f5dc6d41aea7c8639f764935dd\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.189590+00:00\"}"
+          ],
+          "first_event_ms": 39.081334,
+          "post_handler_ms": 5.780542,
+          "sse_delivery_ms": 33.300792,
+          "event_offsets_ms": {
+            "run_queued": 39.08,
+            "run_started": 45.15,
+            "model_started": 45.18,
+            "execution_plan": 45.61,
+            "run_usage": 45.65,
+            "assistant_message_delta": 45.7,
+            "assistant_message_completed": 45.75
+          },
+          "first_delta_ms": 45.701667,
+          "turn_ms": 45.701667,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.819,
+          "delivery_ms": 34.686,
+          "delivery_by_event_ms": {
+            "run_queued": 34.69,
+            "run_started": 37.94,
+            "model_started": 37.5,
+            "execution_plan": 30.56,
+            "run_usage": 6.1,
+            "assistant_message_delta": 4.92,
+            "assistant_message_completed": 4.36
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.82,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.38,
+            "execution_plan->run_usage": 24.49,
+            "run_usage->assistant_message_completed": 1.84
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":24,\"session_id\":\"agent_session_ec1e6a2426d84c8ca6d6e4e658ad4219\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_6bd0ec3a20a240c3a131631f66ccb117\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.248798+00:00\"}"
+          ],
+          "first_event_ms": 48.053125,
+          "post_handler_ms": 5.425917,
+          "sse_delivery_ms": 42.627208,
+          "event_offsets_ms": {
+            "run_queued": 48.05,
+            "run_started": 53.65,
+            "model_started": 53.67,
+            "execution_plan": 54.09,
+            "run_usage": 54.13,
+            "assistant_message_delta": 54.18,
+            "assistant_message_completed": 54.22
+          },
+          "first_delta_ms": 54.176333,
+          "turn_ms": 54.176333,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.704,
+          "delivery_ms": 43.911,
+          "delivery_by_event_ms": {
+            "run_queued": 43.91,
+            "run_started": 46.8,
+            "model_started": 46.35,
+            "execution_plan": 39.7,
+            "run_usage": 5.8,
+            "assistant_message_delta": 4.9,
+            "assistant_message_completed": 4.37
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.7,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.08,
+            "execution_plan->run_usage": 33.94,
+            "run_usage->assistant_message_completed": 1.52
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":33,\"session_id\":\"agent_session_105ba155789f44fabdcf1ab78598f62c\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_788d6688fe584dbba278ccfb0d9fc1c7\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.297064+00:00\"}"
+          ],
+          "first_event_ms": 36.9455,
+          "post_handler_ms": 5.326084,
+          "sse_delivery_ms": 31.619416,
+          "event_offsets_ms": {
+            "run_queued": 36.95,
+            "run_started": 42.81,
+            "model_started": 42.83,
+            "execution_plan": 43.3,
+            "run_usage": 43.34,
+            "assistant_message_delta": 43.4,
+            "assistant_message_completed": 43.44
+          },
+          "first_delta_ms": 43.396459,
+          "turn_ms": 43.396459,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 1.887,
+          "delivery_ms": 32.074,
+          "delivery_by_event_ms": {
+            "run_queued": 32.07,
+            "run_started": 36.05,
+            "model_started": 35.61,
+            "execution_plan": 28.8,
+            "run_usage": 5.96,
+            "assistant_message_delta": 4.95,
+            "assistant_message_completed": 4.41
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 1.89,
+            "run_started->model_started": 0.46,
+            "model_started->execution_plan": 7.29,
+            "execution_plan->run_usage": 22.88,
+            "run_usage->assistant_message_completed": 1.65
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":42,\"session_id\":\"agent_session_77a9590b79e042e786a07ab8d183e3b7\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_71aaff9806de47958d0a6b233fa66894\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.345884+00:00\"}"
+          ],
+          "first_event_ms": 37.383667,
+          "post_handler_ms": 5.395417,
+          "sse_delivery_ms": 31.98825,
+          "event_offsets_ms": {
+            "run_queued": 37.38,
+            "run_started": 37.4,
+            "model_started": 37.41,
+            "execution_plan": 37.42,
+            "run_usage": 43.76,
+            "assistant_message_delta": 43.78,
+            "assistant_message_completed": 43.85
+          },
+          "first_delta_ms": 43.784917,
+          "turn_ms": 43.784917,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.734,
+          "delivery_ms": 33.281,
+          "delivery_by_event_ms": {
+            "run_queued": 33.28,
+            "run_started": 30.57,
+            "model_started": 30.11,
+            "execution_plan": 22.82,
+            "run_usage": 5.88,
+            "assistant_message_delta": 4.78,
+            "assistant_message_completed": 4.27
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.73,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.3,
+            "execution_plan->run_usage": 23.28,
+            "run_usage->assistant_message_completed": 1.7
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":51,\"session_id\":\"agent_session_b7254d8748954aee8e232a311c9a4497\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_18427eb45be14c2dabf942b9f506a295\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.394231+00:00\"}"
+          ],
+          "first_event_ms": 36.946375,
+          "post_handler_ms": 5.444375,
+          "sse_delivery_ms": 31.502,
+          "event_offsets_ms": {
+            "run_queued": 36.95,
+            "run_started": 43.01,
+            "model_started": 43.04,
+            "execution_plan": 43.51,
+            "run_usage": 43.56,
+            "assistant_message_delta": 43.61,
+            "assistant_message_completed": 43.66
+          },
+          "first_delta_ms": 43.613042,
+          "turn_ms": 43.613042,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.74,
+          "delivery_ms": 32.816,
+          "delivery_by_event_ms": {
+            "run_queued": 32.82,
+            "run_started": 36.14,
+            "model_started": 35.71,
+            "execution_plan": 29.04,
+            "run_usage": 6.28,
+            "assistant_message_delta": 5.27,
+            "assistant_message_completed": 4.71
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.74,
+            "run_started->model_started": 0.46,
+            "model_started->execution_plan": 7.14,
+            "execution_plan->run_usage": 22.81,
+            "run_usage->assistant_message_completed": 1.66
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":60,\"session_id\":\"agent_session_92a90f95b8724b8db70d025491f0ecc3\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_ff75cae184ac435ea186279bb349e397\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.442151+00:00\"}"
+          ],
+          "first_event_ms": 36.452292,
+          "post_handler_ms": 5.39775,
+          "sse_delivery_ms": 31.054542,
+          "event_offsets_ms": {
+            "run_queued": 36.45,
+            "run_started": 42.07,
+            "model_started": 42.08,
+            "execution_plan": 42.51,
+            "run_usage": 42.55,
+            "assistant_message_delta": 42.6,
+            "assistant_message_completed": 42.65
+          },
+          "first_delta_ms": 42.601042,
+          "turn_ms": 42.601042,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.799,
+          "delivery_ms": 32.384,
+          "delivery_by_event_ms": {
+            "run_queued": 32.38,
+            "run_started": 35.2,
+            "model_started": 34.73,
+            "execution_plan": 27.95,
+            "run_usage": 5.8,
+            "assistant_message_delta": 4.94,
+            "assistant_message_completed": 4.41
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.8,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.21,
+            "execution_plan->run_usage": 22.19,
+            "run_usage->assistant_message_completed": 1.49
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":69,\"session_id\":\"agent_session_7dd950ea046448228eca6496d5b1188a\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_211e3fea046c4ea69c438d9ddb4ea86e\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.489664+00:00\"}"
+          ],
+          "first_event_ms": 36.187584,
+          "post_handler_ms": 5.309667,
+          "sse_delivery_ms": 30.877917,
+          "event_offsets_ms": {
+            "run_queued": 36.19,
+            "run_started": 42.0,
+            "model_started": 42.02,
+            "execution_plan": 42.47,
+            "run_usage": 42.49,
+            "assistant_message_delta": 42.56,
+            "assistant_message_completed": 42.6
+          },
+          "first_delta_ms": 42.558417,
+          "turn_ms": 42.558417,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.612,
+          "delivery_ms": 32.088,
+          "delivery_by_event_ms": {
+            "run_queued": 32.09,
+            "run_started": 35.29,
+            "model_started": 34.84,
+            "execution_plan": 28.19,
+            "run_usage": 6.02,
+            "assistant_message_delta": 5.08,
+            "assistant_message_completed": 4.57
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.61,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.11,
+            "execution_plan->run_usage": 22.18,
+            "run_usage->assistant_message_completed": 1.56
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":78,\"session_id\":\"agent_session_f81bce1f113841eeb5ed95bb1f92d1ff\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a4c409e55d9c4dffa2fce10cfd54d4bd\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.537840+00:00\"}"
+          ],
+          "first_event_ms": 36.765541,
+          "post_handler_ms": 5.358125,
+          "sse_delivery_ms": 31.407416,
+          "event_offsets_ms": {
+            "run_queued": 36.77,
+            "run_started": 42.51,
+            "model_started": 42.54,
+            "execution_plan": 42.97,
+            "run_usage": 43.03,
+            "assistant_message_delta": 43.08,
+            "assistant_message_completed": 43.13
+          },
+          "first_delta_ms": 43.082833,
+          "turn_ms": 43.082833,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.679,
+          "delivery_ms": 32.667,
+          "delivery_by_event_ms": {
+            "run_queued": 32.67,
+            "run_started": 35.73,
+            "model_started": 35.29,
+            "execution_plan": 28.5,
+            "run_usage": 5.98,
+            "assistant_message_delta": 4.99,
+            "assistant_message_completed": 4.49
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.68,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.23,
+            "execution_plan->run_usage": 22.58,
+            "run_usage->assistant_message_completed": 1.59
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":87,\"session_id\":\"agent_session_2a41c6b2f623453a87ecd440b62ff280\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_60fa39ae66df48d080d009260c1b443f\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.585789+00:00\"}"
+          ],
+          "first_event_ms": 36.60125,
+          "post_handler_ms": 5.367208,
+          "sse_delivery_ms": 31.234042,
+          "event_offsets_ms": {
+            "run_queued": 36.6,
+            "run_started": 42.44,
+            "model_started": 42.46,
+            "execution_plan": 42.87,
+            "run_usage": 42.92,
+            "assistant_message_delta": 42.96,
+            "assistant_message_completed": 43.0
+          },
+          "first_delta_ms": 42.962333,
+          "turn_ms": 42.962333,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.694,
+          "delivery_ms": 32.528,
+          "delivery_by_event_ms": {
+            "run_queued": 32.53,
+            "run_started": 35.67,
+            "model_started": 35.22,
+            "execution_plan": 28.54,
+            "run_usage": 6.01,
+            "assistant_message_delta": 4.98,
+            "assistant_message_completed": 4.45
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.69,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.1,
+            "execution_plan->run_usage": 22.58,
+            "run_usage->assistant_message_completed": 1.64
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":96,\"session_id\":\"agent_session_301de473cf1241288687ee0f53c0ded4\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a4c76a5a129842258bacada66af0fa20\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:04.632847+00:00\"}"
+          ],
+          "first_event_ms": 35.942292,
+          "post_handler_ms": 5.240125,
+          "sse_delivery_ms": 30.702167,
+          "event_offsets_ms": {
+            "run_queued": 35.94,
+            "run_started": 41.62,
+            "model_started": 41.63,
+            "execution_plan": 42.1,
+            "run_usage": 42.15,
+            "assistant_message_delta": 42.2,
+            "assistant_message_completed": 42.25
+          },
+          "first_delta_ms": 42.203417,
+          "turn_ms": 42.203417,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.661,
+          "delivery_ms": 31.905,
+          "delivery_by_event_ms": {
+            "run_queued": 31.9,
+            "run_started": 34.92,
+            "model_started": 34.48,
+            "execution_plan": 27.76,
+            "run_usage": 5.95,
+            "assistant_message_delta": 5.12,
+            "assistant_message_completed": 4.6
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.66,
+            "run_started->model_started": 0.46,
+            "model_started->execution_plan": 7.18,
+            "execution_plan->run_usage": 21.86,
+            "run_usage->assistant_message_completed": 1.45
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":114,\"session_id\":\"agent_session_d4c760f1090843b89d25a0b27db0cfe8\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_48823b742cd241c1a7917ce63257e2fb\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.466154+00:00\"}"
+          ],
+          "first_event_ms": 37.523083,
+          "post_handler_ms": 6.003583,
+          "sse_delivery_ms": 31.5195,
+          "event_offsets_ms": {
+            "run_queued": 37.52,
+            "run_started": 43.67,
+            "model_started": 43.69,
+            "execution_plan": 44.12,
+            "run_usage": 44.16,
+            "assistant_message_delta": 44.22,
+            "assistant_message_completed": 44.26
+          },
+          "first_delta_ms": 44.220042,
+          "turn_ms": 44.220042,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.954,
+          "delivery_ms": 32.958,
+          "delivery_by_event_ms": {
+            "run_queued": 32.96,
+            "run_started": 36.15,
+            "model_started": 35.7,
+            "execution_plan": 28.57,
+            "run_usage": 6.35,
+            "assistant_message_delta": 5.35,
+            "assistant_message_completed": 4.8
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.95,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.56,
+            "execution_plan->run_usage": 22.26,
+            "run_usage->assistant_message_completed": 1.64
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":123,\"session_id\":\"agent_session_dd36ad0dfd9f459fa463e7ae5ada6b2c\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_53353d5f63944a6b9e25e286a9dcab3a\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.526467+00:00\"}"
+          ],
+          "first_event_ms": 48.245625,
+          "post_handler_ms": 5.662875,
+          "sse_delivery_ms": 42.58275,
+          "event_offsets_ms": {
+            "run_queued": 48.25,
+            "run_started": 54.42,
+            "model_started": 54.44,
+            "execution_plan": 54.88,
+            "run_usage": 54.93,
+            "assistant_message_delta": 54.98,
+            "assistant_message_completed": 55.04
+          },
+          "first_delta_ms": 54.981417,
+          "turn_ms": 54.981417,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.812,
+          "delivery_ms": 43.894,
+          "delivery_by_event_ms": {
+            "run_queued": 43.89,
+            "run_started": 47.26,
+            "model_started": 46.78,
+            "execution_plan": 39.79,
+            "run_usage": 6.37,
+            "assistant_message_delta": 5.34,
+            "assistant_message_completed": 4.77
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.81,
+            "run_started->model_started": 0.5,
+            "model_started->execution_plan": 7.43,
+            "execution_plan->run_usage": 33.47,
+            "run_usage->assistant_message_completed": 1.71
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":132,\"session_id\":\"agent_session_3060170d14a649548aba7b8c94d97636\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a0a597a129874076910220c1c1b7392e\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.575447+00:00\"}"
+          ],
+          "first_event_ms": 37.215542,
+          "post_handler_ms": 5.821042,
+          "sse_delivery_ms": 31.3945,
+          "event_offsets_ms": {
+            "run_queued": 37.22,
+            "run_started": 43.29,
+            "model_started": 43.31,
+            "execution_plan": 43.72,
+            "run_usage": 43.77,
+            "assistant_message_delta": 43.82,
+            "assistant_message_completed": 43.87
+          },
+          "first_delta_ms": 43.821875,
+          "turn_ms": 43.821875,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.084,
+          "delivery_ms": 31.995,
+          "delivery_by_event_ms": {
+            "run_queued": 32.0,
+            "run_started": 35.99,
+            "model_started": 35.53,
+            "execution_plan": 28.4,
+            "run_usage": 6.28,
+            "assistant_message_delta": 5.34,
+            "assistant_message_completed": 4.81
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.08,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.53,
+            "execution_plan->run_usage": 22.18,
+            "run_usage->assistant_message_completed": 1.57
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":141,\"session_id\":\"agent_session_e67878f6218a40ae85f36c05e7dd152e\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_b33e360c1ac4460ba1f0a0dcbb6e0bfb\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.624016+00:00\"}"
+          ],
+          "first_event_ms": 36.710209,
+          "post_handler_ms": 5.550709,
+          "sse_delivery_ms": 31.1595,
+          "event_offsets_ms": {
+            "run_queued": 36.71,
+            "run_started": 42.87,
+            "model_started": 42.89,
+            "execution_plan": 43.32,
+            "run_usage": 43.37,
+            "assistant_message_delta": 43.41,
+            "assistant_message_completed": 43.46
+          },
+          "first_delta_ms": 43.413834,
+          "turn_ms": 43.413834,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.809,
+          "delivery_ms": 32.473,
+          "delivery_by_event_ms": {
+            "run_queued": 32.47,
+            "run_started": 35.82,
+            "model_started": 35.35,
+            "execution_plan": 28.32,
+            "run_usage": 6.36,
+            "assistant_message_delta": 5.39,
+            "assistant_message_completed": 4.88
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.81,
+            "run_started->model_started": 0.49,
+            "model_started->execution_plan": 7.46,
+            "execution_plan->run_usage": 22.01,
+            "run_usage->assistant_message_completed": 1.56
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":150,\"session_id\":\"agent_session_e5d3ac52506140a5aed5e92199f8b1cf\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_5d81ffadae2d414a85eaabe372472448\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.673110+00:00\"}"
+          ],
+          "first_event_ms": 37.214834,
+          "post_handler_ms": 5.57175,
+          "sse_delivery_ms": 31.643084,
+          "event_offsets_ms": {
+            "run_queued": 37.21,
+            "run_started": 37.23,
+            "model_started": 37.25,
+            "execution_plan": 37.26,
+            "run_usage": 43.94,
+            "assistant_message_delta": 43.99,
+            "assistant_message_completed": 44.01
+          },
+          "first_delta_ms": 43.991292,
+          "turn_ms": 43.991292,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.799,
+          "delivery_ms": 32.964,
+          "delivery_by_event_ms": {
+            "run_queued": 32.96,
+            "run_started": 30.18,
+            "model_started": 29.73,
+            "execution_plan": 22.21,
+            "run_usage": 6.24,
+            "assistant_message_delta": 5.32,
+            "assistant_message_completed": 4.74
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.8,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.52,
+            "execution_plan->run_usage": 22.65,
+            "run_usage->assistant_message_completed": 1.57
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":159,\"session_id\":\"agent_session_a6d10f1b6e704eee80b60085ae5ada85\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_16f411fc0c3146e5897d9948aa23941e\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.722276+00:00\"}"
+          ],
+          "first_event_ms": 37.085958,
+          "post_handler_ms": 5.640417,
+          "sse_delivery_ms": 31.445541,
+          "event_offsets_ms": {
+            "run_queued": 37.09,
+            "run_started": 43.48,
+            "model_started": 43.49,
+            "execution_plan": 43.92,
+            "run_usage": 43.97,
+            "assistant_message_delta": 44.02,
+            "assistant_message_completed": 44.08
+          },
+          "first_delta_ms": 44.024,
+          "turn_ms": 44.024,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.819,
+          "delivery_ms": 32.782,
+          "delivery_by_event_ms": {
+            "run_queued": 32.78,
+            "run_started": 36.35,
+            "model_started": 35.89,
+            "execution_plan": 28.73,
+            "run_usage": 6.64,
+            "assistant_message_delta": 5.35,
+            "assistant_message_completed": 4.87
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.82,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.58,
+            "execution_plan->run_usage": 22.14,
+            "run_usage->assistant_message_completed": 1.88
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":168,\"session_id\":\"agent_session_15e8112377c44962afd67e08b37f21e6\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_3ad7f6d3d1c841f9bf35d9fd0f269ae1\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.770899+00:00\"}"
+          ],
+          "first_event_ms": 36.924291,
+          "post_handler_ms": 5.608208,
+          "sse_delivery_ms": 31.316083,
+          "event_offsets_ms": {
+            "run_queued": 36.92,
+            "run_started": 43.33,
+            "model_started": 43.35,
+            "execution_plan": 43.84,
+            "run_usage": 43.89,
+            "assistant_message_delta": 43.94,
+            "assistant_message_completed": 43.98
+          },
+          "first_delta_ms": 43.936083,
+          "turn_ms": 43.936083,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.873,
+          "delivery_ms": 32.722,
+          "delivery_by_event_ms": {
+            "run_queued": 32.72,
+            "run_started": 36.25,
+            "model_started": 35.8,
+            "execution_plan": 28.78,
+            "run_usage": 6.7,
+            "assistant_message_delta": 5.78,
+            "assistant_message_completed": 5.24
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.87,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.52,
+            "execution_plan->run_usage": 22.12,
+            "run_usage->assistant_message_completed": 1.56
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":177,\"session_id\":\"agent_session_a4ed3dbeb65b4ae3ae1aaadc30bad98d\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_8dcdb4a47f334e4f8e67575df3acb339\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.821623+00:00\"}"
+          ],
+          "first_event_ms": 37.99575,
+          "post_handler_ms": 5.81125,
+          "sse_delivery_ms": 32.1845,
+          "event_offsets_ms": {
+            "run_queued": 38.0,
+            "run_started": 38.16,
+            "model_started": 44.28,
+            "execution_plan": 44.6,
+            "run_usage": 44.72,
+            "assistant_message_delta": 44.78,
+            "assistant_message_completed": 44.82
+          },
+          "first_delta_ms": 44.776542,
+          "turn_ms": 44.776542,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.934,
+          "delivery_ms": 33.619,
+          "delivery_by_event_ms": {
+            "run_queued": 33.62,
+            "run_started": 30.85,
+            "model_started": 36.48,
+            "execution_plan": 29.01,
+            "run_usage": 6.24,
+            "assistant_message_delta": 5.33,
+            "assistant_message_completed": 4.82
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.93,
+            "run_started->model_started": 0.49,
+            "model_started->execution_plan": 7.79,
+            "execution_plan->run_usage": 22.89,
+            "run_usage->assistant_message_completed": 1.52
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":186,\"session_id\":\"agent_session_5269584b0cda4d08be817eedbd38eb7e\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_9c24f3e8c69a44b49ea7e9feb1f0ae7e\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.870584+00:00\"}"
+          ],
+          "first_event_ms": 36.930375,
+          "post_handler_ms": 5.525042,
+          "sse_delivery_ms": 31.405333,
+          "event_offsets_ms": {
+            "run_queued": 36.93,
+            "run_started": 43.38,
+            "model_started": 43.39,
+            "execution_plan": 43.84,
+            "run_usage": 43.9,
+            "assistant_message_delta": 43.95,
+            "assistant_message_completed": 43.99
+          },
+          "first_delta_ms": 43.946417,
+          "turn_ms": 43.946417,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.891,
+          "delivery_ms": 32.763,
+          "delivery_by_event_ms": {
+            "run_queued": 32.76,
+            "run_started": 36.32,
+            "model_started": 35.84,
+            "execution_plan": 28.72,
+            "run_usage": 6.69,
+            "assistant_message_delta": 5.47,
+            "assistant_message_completed": 4.93
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.89,
+            "run_started->model_started": 0.5,
+            "model_started->execution_plan": 7.56,
+            "execution_plan->run_usage": 22.08,
+            "run_usage->assistant_message_completed": 1.86
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            26
+          ],
+          "delta_raw_first": [
+            "{\"id\":195,\"session_id\":\"agent_session_53892975e2cf46f8b8c28772b82c1570\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_d73abf951bcf4bf7ae9f18b5003dad7f\",\"sequence\":6,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。\"},\"created_at\":\"2026-09-22T15:13:05.919993+00:00\"}"
+          ],
+          "first_event_ms": 37.320625,
+          "post_handler_ms": 5.562958,
+          "sse_delivery_ms": 31.757667,
+          "event_offsets_ms": {
+            "run_queued": 37.32,
+            "run_started": 43.47,
+            "model_started": 43.48,
+            "execution_plan": 43.91,
+            "run_usage": 43.96,
+            "assistant_message_delta": 44.01,
+            "assistant_message_completed": 44.05
+          },
+          "first_delta_ms": 44.009416,
+          "turn_ms": 44.009416,
+          "delta_frames": 1,
+          "delta_chars": 26,
+          "incomplete_reason_deltas": 1,
+          "frame_gaps_ms": [],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.844,
+          "delivery_ms": 33.144,
+          "delivery_by_event_ms": {
+            "run_queued": 33.14,
+            "run_started": 36.44,
+            "model_started": 35.95,
+            "execution_plan": 28.94,
+            "run_usage": 6.35,
+            "assistant_message_delta": 5.39,
+            "assistant_message_completed": 4.85
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.84,
+            "run_started->model_started": 0.5,
+            "model_started->execution_plan": 7.45,
+            "execution_plan->run_usage": 22.63,
+            "run_usage->assistant_message_completed": 1.59
+          },
+          "process": 1
+        }
+      ]
+    },
+    "long": {
+      "answer_chars": 3120,
+      "control": {
+        "frames": 134,
+        "content_frames": 131,
+        "gaps_ms": {
+          "n": 133,
+          "p50": 0.001,
+          "p95": 0.001,
+          "worst": 0.005,
+          "mean": 0.001
+        },
+        "note": "stub 一次性把整段 SSE 字节写完，所以这里的帧间隔≈0；它是**下界对照**，不是生产到达节奏"
+      },
+      "samples": 20,
+      "ok": 20,
+      "incomplete": [],
+      "failed": [],
+      "first_event_ms": {
+        "n": 20,
+        "p50": 38.576,
+        "p95": 48.422,
+        "worst": 49.705,
+        "mean": 39.193
+      },
+      "post_handler_ms": {
+        "n": 20,
+        "p50": 5.591,
+        "p95": 5.723,
+        "worst": 5.812,
+        "mean": 5.553
+      },
+      "sse_delivery_ms": {
+        "n": 20,
+        "p50": 32.764,
+        "p95": 43.005,
+        "worst": 44.114,
+        "mean": 33.639
+      },
+      "server_side_ms": {
+        "n": 20,
+        "p50": 2.804,
+        "p95": 2.928,
+        "worst": 2.955,
+        "mean": 2.724
+      },
+      "delivery_ms": {
+        "n": 20,
+        "p50": 34.011,
+        "p95": 44.273,
+        "worst": 45.554,
+        "mean": 34.92
+      },
+      "first_delta_ms": {
+        "n": 20,
+        "p50": 52.132,
+        "p95": 60.279,
+        "worst": 63.033,
+        "mean": 52.458
+      },
+      "turn_wall_ms": {
+        "n": 20,
+        "p50": 52.286,
+        "p95": 60.488,
+        "worst": 63.23,
+        "mean": 52.63
+      },
+      "delta_frames_per_turn": [
+        4
+      ],
+      "delta_chars_per_turn": [
+        3120
+      ],
+      "delta_lengths_first": [
+        1032,
+        1032,
+        1032,
+        24
+      ],
+      "delta_payload_sample": "{\"id\":17,\"session_id\":\"agent_session_4a7f6c39c0da4e5e9cea715d6c009bc2\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a71876d8600c4afd881b8fb2cce2bb01\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.038827+00:00\"}",
+      "inter_delta_gap_ms": {
+        "n": 60,
+        "p50": 0.05,
+        "p95": 0.108,
+        "worst": 0.125,
+        "mean": 0.058
+      },
+      "event_sequence_example": [
+        "heartbeat",
+        "run_queued",
+        "run_started",
+        "model_started",
+        "execution_plan",
+        "assistant_message_delta",
+        "assistant_message_delta",
+        "assistant_message_delta",
+        "run_usage",
+        "assistant_message_delta",
+        "assistant_message_completed"
+      ],
+      "delivery_by_event_first": {
+        "run_queued": 34.53,
+        "run_started": 31.76,
+        "model_started": 31.29,
+        "execution_plan": 23.91,
+        "assistant_message_delta": 9.65,
+        "run_usage": 6.53,
+        "assistant_message_completed": 5.55
+      },
+      "row_gaps_first": {
+        "run_queued->run_started": 2.8,
+        "run_started->model_started": 0.48,
+        "model_started->execution_plan": 7.4,
+        "execution_plan->run_usage": 29.56,
+        "run_usage->assistant_message_completed": 1.11
+      },
+      "delivery_by_event_p50": {
+        "run_queued": 33.95,
+        "run_started": 31.2,
+        "model_started": 30.73,
+        "execution_plan": 22.93,
+        "run_usage": 7.73,
+        "assistant_message_completed": 6.57
+      },
+      "raw_samples": [
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":17,\"session_id\":\"agent_session_4a7f6c39c0da4e5e9cea715d6c009bc2\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a71876d8600c4afd881b8fb2cce2bb01\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.038827+00:00\"}"
+          ],
+          "first_event_ms": 38.781875,
+          "post_handler_ms": 5.611208,
+          "sse_delivery_ms": 33.170667,
+          "event_offsets_ms": {
+            "run_queued": 38.78,
+            "run_started": 38.8,
+            "model_started": 38.82,
+            "execution_plan": 38.83,
+            "assistant_message_delta": 51.07,
+            "run_usage": 51.01,
+            "assistant_message_completed": 51.15
+          },
+          "first_delta_ms": 50.897583,
+          "turn_ms": 51.069583,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.026959,
+            0.047166,
+            0.097875
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.802,
+          "delivery_ms": 34.535,
+          "delivery_by_event_ms": {
+            "run_queued": 34.53,
+            "run_started": 31.76,
+            "model_started": 31.29,
+            "execution_plan": 23.91,
+            "assistant_message_delta": 9.65,
+            "run_usage": 6.53,
+            "assistant_message_completed": 5.55
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.8,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.4,
+            "execution_plan->run_usage": 29.56,
+            "run_usage->assistant_message_completed": 1.11
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":29,\"session_id\":\"agent_session_a75c4dff48ba457db1536a6332d5475c\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_8e21625a777445a2b75a084cad50649a\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.104278+00:00\"}"
+          ],
+          "first_event_ms": 48.421625,
+          "post_handler_ms": 5.417083,
+          "sse_delivery_ms": 43.004542,
+          "event_offsets_ms": {
+            "run_queued": 48.42,
+            "run_started": 49.17,
+            "model_started": 59.7,
+            "execution_plan": 60.21,
+            "assistant_message_delta": 60.49,
+            "run_usage": 60.43,
+            "assistant_message_completed": 60.57
+          },
+          "first_delta_ms": 60.279375,
+          "turn_ms": 60.487583,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.051375,
+            0.048916,
+            0.107917
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.76,
+          "delivery_ms": 44.273,
+          "delivery_by_event_ms": {
+            "run_queued": 44.27,
+            "run_started": 42.26,
+            "model_started": 52.33,
+            "execution_plan": 45.55,
+            "assistant_message_delta": 9.55,
+            "run_usage": 6.48,
+            "assistant_message_completed": 5.17
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.76,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.28,
+            "execution_plan->run_usage": 39.29,
+            "run_usage->assistant_message_completed": 1.46
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":41,\"session_id\":\"agent_session_11b5278acd17462eaf58a192a9ff77eb\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_22c3be4c4b6d4e3a9c0a9693cbc53cda\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.157795+00:00\"}"
+          ],
+          "first_event_ms": 36.855167,
+          "post_handler_ms": 5.320459,
+          "sse_delivery_ms": 31.534708,
+          "event_offsets_ms": {
+            "run_queued": 36.86,
+            "run_started": 36.87,
+            "model_started": 36.88,
+            "execution_plan": 36.9,
+            "assistant_message_delta": 48.67,
+            "run_usage": 48.63,
+            "assistant_message_completed": 48.75
+          },
+          "first_delta_ms": 48.513209,
+          "turn_ms": 48.670792,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.026541,
+            0.045834,
+            0.085208
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 1.854,
+          "delivery_ms": 31.969,
+          "delivery_by_event_ms": {
+            "run_queued": 31.97,
+            "run_started": 30.13,
+            "model_started": 29.67,
+            "execution_plan": 22.49,
+            "assistant_message_delta": 9.73,
+            "run_usage": 6.59,
+            "assistant_message_completed": 5.6
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 1.85,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.2,
+            "execution_plan->run_usage": 27.63,
+            "run_usage->assistant_message_completed": 1.11
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":53,\"session_id\":\"agent_session_2e52cd791f3d4d878b42dce97cd05124\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_00ee3436248c445da4a789a3be2ed1c4\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.212452+00:00\"}"
+          ],
+          "first_event_ms": 37.263542,
+          "post_handler_ms": 5.401667,
+          "sse_delivery_ms": 31.861875,
+          "event_offsets_ms": {
+            "run_queued": 37.26,
+            "run_started": 37.28,
+            "model_started": 37.3,
+            "execution_plan": 49.29,
+            "assistant_message_delta": 49.99,
+            "run_usage": 49.95,
+            "assistant_message_completed": 50.06
+          },
+          "first_delta_ms": 49.785667,
+          "turn_ms": 49.993208,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.05275,
+            0.071708,
+            0.083083
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.716,
+          "delivery_ms": 33.159,
+          "delivery_by_event_ms": {
+            "run_queued": 33.16,
+            "run_started": 30.46,
+            "model_started": 30.01,
+            "execution_plan": 34.64,
+            "assistant_message_delta": 10.24,
+            "run_usage": 7.04,
+            "assistant_message_completed": 6.01
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.72,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.36,
+            "execution_plan->run_usage": 28.26,
+            "run_usage->assistant_message_completed": 1.14
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":65,\"session_id\":\"agent_session_c646a676a75641baabe595a520a69489\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_2da53aec70e54da697fe167302086eba\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.266812+00:00\"}"
+          ],
+          "first_event_ms": 37.004792,
+          "post_handler_ms": 5.412708,
+          "sse_delivery_ms": 31.592084,
+          "event_offsets_ms": {
+            "run_queued": 37.0,
+            "run_started": 37.03,
+            "model_started": 37.04,
+            "execution_plan": 37.05,
+            "assistant_message_delta": 49.6,
+            "run_usage": 49.58,
+            "assistant_message_completed": 49.7
+          },
+          "first_delta_ms": 49.463417,
+          "turn_ms": 49.595875,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.027583,
+            0.015708,
+            0.089167
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.649,
+          "delivery_ms": 32.838,
+          "delivery_by_event_ms": {
+            "run_queued": 32.84,
+            "run_started": 30.21,
+            "model_started": 29.74,
+            "execution_plan": 22.39,
+            "assistant_message_delta": 10.35,
+            "run_usage": 7.22,
+            "assistant_message_completed": 6.2
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.65,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.36,
+            "execution_plan->run_usage": 27.7,
+            "run_usage->assistant_message_completed": 1.14
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":77,\"session_id\":\"agent_session_4889d4c7c5204f5782bb991cc72167ad\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_c9ee72cb399f45129ccd9f7adfecb1e5\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.322595+00:00\"}"
+          ],
+          "first_event_ms": 37.706709,
+          "post_handler_ms": 5.531125,
+          "sse_delivery_ms": 32.175584,
+          "event_offsets_ms": {
+            "run_queued": 37.71,
+            "run_started": 37.73,
+            "model_started": 37.74,
+            "execution_plan": 37.75,
+            "assistant_message_delta": 50.54,
+            "run_usage": 50.49,
+            "assistant_message_completed": 50.61
+          },
+          "first_delta_ms": 50.388709,
+          "turn_ms": 50.53625,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.025291,
+            0.038667,
+            0.083583
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.855,
+          "delivery_ms": 33.601,
+          "delivery_by_event_ms": {
+            "run_queued": 33.6,
+            "run_started": 30.77,
+            "model_started": 30.29,
+            "execution_plan": 22.88,
+            "assistant_message_delta": 10.13,
+            "run_usage": 7.08,
+            "assistant_message_completed": 6.05
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.86,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.42,
+            "execution_plan->run_usage": 28.55,
+            "run_usage->assistant_message_completed": 1.15
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":89,\"session_id\":\"agent_session_548f5d18ac8e439c929b9cbc7a387629\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a326e4d3761c4f8bb034642e1f08866f\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.377321+00:00\"}"
+          ],
+          "first_event_ms": 36.954541,
+          "post_handler_ms": 5.505916,
+          "sse_delivery_ms": 31.448625,
+          "event_offsets_ms": {
+            "run_queued": 36.95,
+            "run_started": 36.97,
+            "model_started": 36.98,
+            "execution_plan": 37.0,
+            "assistant_message_delta": 49.64,
+            "run_usage": 49.6,
+            "assistant_message_completed": 49.71
+          },
+          "first_delta_ms": 49.472791,
+          "turn_ms": 49.643791,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.030292,
+            0.052208,
+            0.0885
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.818,
+          "delivery_ms": 32.861,
+          "delivery_by_event_ms": {
+            "run_queued": 32.86,
+            "run_started": 30.06,
+            "model_started": 29.59,
+            "execution_plan": 22.17,
+            "assistant_message_delta": 10.1,
+            "run_usage": 7.04,
+            "assistant_message_completed": 6.06
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.82,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 7.43,
+            "execution_plan->run_usage": 27.73,
+            "run_usage->assistant_message_completed": 1.1
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":101,\"session_id\":\"agent_session_5aacf9a2683a4f57a1df95a465165676\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_3414f9773f054ed5b7085e55d8149446\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.431782+00:00\"}"
+          ],
+          "first_event_ms": 37.1545,
+          "post_handler_ms": 5.420708,
+          "sse_delivery_ms": 31.733792,
+          "event_offsets_ms": {
+            "run_queued": 37.15,
+            "run_started": 37.18,
+            "model_started": 37.19,
+            "execution_plan": 37.2,
+            "assistant_message_delta": 49.7,
+            "run_usage": 49.64,
+            "assistant_message_completed": 49.77
+          },
+          "first_delta_ms": 49.487583,
+          "turn_ms": 49.699,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.028125,
+            0.067125,
+            0.116167
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.704,
+          "delivery_ms": 33.013,
+          "delivery_by_event_ms": {
+            "run_queued": 33.01,
+            "run_started": 30.33,
+            "model_started": 29.88,
+            "execution_plan": 22.42,
+            "assistant_message_delta": 10.12,
+            "run_usage": 7.2,
+            "assistant_message_completed": 6.24
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.7,
+            "run_started->model_started": 0.46,
+            "model_started->execution_plan": 7.47,
+            "execution_plan->run_usage": 27.66,
+            "run_usage->assistant_message_completed": 1.09
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":113,\"session_id\":\"agent_session_bd5f098d688643a0bfce02ade8b89f0c\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_520d8992ad91468e93ad6e4be0b003f6\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.487069+00:00\"}"
+          ],
+          "first_event_ms": 37.335209,
+          "post_handler_ms": 5.468334,
+          "sse_delivery_ms": 31.866875,
+          "event_offsets_ms": {
+            "run_queued": 37.34,
+            "run_started": 37.35,
+            "model_started": 37.41,
+            "execution_plan": 49.72,
+            "assistant_message_delta": 50.4,
+            "run_usage": 50.34,
+            "assistant_message_completed": 50.46
+          },
+          "first_delta_ms": 50.175375,
+          "turn_ms": 50.400834,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.062459,
+            0.06325,
+            0.09975
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.794,
+          "delivery_ms": 33.286,
+          "delivery_by_event_ms": {
+            "run_queued": 33.29,
+            "run_started": 30.51,
+            "model_started": 30.09,
+            "execution_plan": 34.86,
+            "assistant_message_delta": 10.25,
+            "run_usage": 7.33,
+            "assistant_message_completed": 6.39
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.79,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 7.54,
+            "execution_plan->run_usage": 28.16,
+            "run_usage->assistant_message_completed": 1.06
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":125,\"session_id\":\"agent_session_77d854766ede422aa11586d7accdb9ed\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_d7fd97c003094a859ffdabe6ebdede8d\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:07.541616+00:00\"}"
+          ],
+          "first_event_ms": 37.188666,
+          "post_handler_ms": 5.593958,
+          "sse_delivery_ms": 31.594708,
+          "event_offsets_ms": {
+            "run_queued": 37.19,
+            "run_started": 37.21,
+            "model_started": 37.22,
+            "execution_plan": 37.23,
+            "assistant_message_delta": 50.11,
+            "run_usage": 50.07,
+            "assistant_message_completed": 50.2
+          },
+          "first_delta_ms": 49.948041,
+          "turn_ms": 50.112541,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.02825,
+            0.046625,
+            0.089625
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.749,
+          "delivery_ms": 32.986,
+          "delivery_by_event_ms": {
+            "run_queued": 32.99,
+            "run_started": 30.26,
+            "model_started": 29.78,
+            "execution_plan": 22.23,
+            "assistant_message_delta": 10.65,
+            "run_usage": 7.59,
+            "assistant_message_completed": 6.59
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.75,
+            "run_started->model_started": 0.49,
+            "model_started->execution_plan": 7.56,
+            "execution_plan->run_usage": 27.48,
+            "run_usage->assistant_message_completed": 1.13
+          },
+          "process": 0
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":149,\"session_id\":\"agent_session_61d27c0afc5d42ffa2d93e2e105523d5\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_dcf85ecf1aec4ccfb657aeeec3753fad\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.322278+00:00\"}"
+          ],
+          "first_event_ms": 38.575916,
+          "post_handler_ms": 5.811541,
+          "sse_delivery_ms": 32.764375,
+          "event_offsets_ms": {
+            "run_queued": 38.58,
+            "run_started": 38.6,
+            "model_started": 38.62,
+            "execution_plan": 38.74,
+            "assistant_message_delta": 52.29,
+            "run_usage": 52.24,
+            "assistant_message_completed": 52.35
+          },
+          "first_delta_ms": 52.132166,
+          "turn_ms": 52.285958,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.02775,
+            0.042334,
+            0.083708
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.955,
+          "delivery_ms": 34.224,
+          "delivery_by_event_ms": {
+            "run_queued": 34.22,
+            "run_started": 31.29,
+            "model_started": 30.8,
+            "execution_plan": 22.84,
+            "assistant_message_delta": 11.23,
+            "run_usage": 8.04,
+            "assistant_message_completed": 6.97
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.95,
+            "run_started->model_started": 0.51,
+            "model_started->execution_plan": 8.08,
+            "execution_plan->run_usage": 28.31,
+            "run_usage->assistant_message_completed": 1.17
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":161,\"session_id\":\"agent_session_b4ac9f46fd79403da965c8e7bed0457e\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_c91c20b306ce4965ab640a4ba3a7ad6e\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.390590+00:00\"}"
+          ],
+          "first_event_ms": 49.705375,
+          "post_handler_ms": 5.590875,
+          "sse_delivery_ms": 44.1145,
+          "event_offsets_ms": {
+            "run_queued": 49.71,
+            "run_started": 49.75,
+            "model_started": 50.02,
+            "execution_plan": 62.94,
+            "assistant_message_delta": 63.23,
+            "run_usage": 63.17,
+            "assistant_message_completed": 63.29
+          },
+          "first_delta_ms": 63.0335,
+          "turn_ms": 63.22975,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.047334,
+            0.0565,
+            0.092416
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.928,
+          "delivery_ms": 45.554,
+          "delivery_by_event_ms": {
+            "run_queued": 45.55,
+            "run_started": 42.68,
+            "model_started": 42.46,
+            "execution_plan": 47.33,
+            "assistant_message_delta": 11.16,
+            "run_usage": 7.88,
+            "assistant_message_completed": 6.55
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.93,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 8.04,
+            "execution_plan->run_usage": 39.69,
+            "run_usage->assistant_message_completed": 1.45
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":173,\"session_id\":\"agent_session_83ab6bc7debf45628bdcdff7d11687b9\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_f715b6a8c91d4e8091d10f1404b17c87\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.448300+00:00\"}"
+          ],
+          "first_event_ms": 38.948875,
+          "post_handler_ms": 5.437333,
+          "sse_delivery_ms": 33.511542,
+          "event_offsets_ms": {
+            "run_queued": 38.95,
+            "run_started": 38.97,
+            "model_started": 38.98,
+            "execution_plan": 39.0,
+            "assistant_message_delta": 53.16,
+            "run_usage": 53.12,
+            "assistant_message_completed": 53.22
+          },
+          "first_delta_ms": 53.01575,
+          "turn_ms": 53.164375,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.029958,
+            0.02575,
+            0.092917
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 1.923,
+          "delivery_ms": 34.011,
+          "delivery_by_event_ms": {
+            "run_queued": 34.01,
+            "run_started": 32.11,
+            "model_started": 31.63,
+            "execution_plan": 23.54,
+            "assistant_message_delta": 11.85,
+            "run_usage": 8.53,
+            "assistant_message_completed": 7.51
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 1.92,
+            "run_started->model_started": 0.49,
+            "model_started->execution_plan": 8.11,
+            "execution_plan->run_usage": 29.13,
+            "run_usage->assistant_message_completed": 1.12
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":185,\"session_id\":\"agent_session_97f3f552fbfe466292d7111e55b43738\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a941d0c68d664930b83467913272f4e0\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.506118+00:00\"}"
+          ],
+          "first_event_ms": 38.161833,
+          "post_handler_ms": 5.647833,
+          "sse_delivery_ms": 32.514,
+          "event_offsets_ms": {
+            "run_queued": 38.16,
+            "run_started": 38.18,
+            "model_started": 38.19,
+            "execution_plan": 38.21,
+            "assistant_message_delta": 52.23,
+            "run_usage": 52.16,
+            "assistant_message_completed": 52.32
+          },
+          "first_delta_ms": 52.041667,
+          "turn_ms": 52.232625,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.033458,
+            0.032458,
+            0.125042
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.795,
+          "delivery_ms": 33.895,
+          "delivery_by_event_ms": {
+            "run_queued": 33.89,
+            "run_started": 31.12,
+            "model_started": 30.66,
+            "execution_plan": 22.57,
+            "assistant_message_delta": 11.43,
+            "run_usage": 8.41,
+            "assistant_message_completed": 7.41
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.79,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 8.1,
+            "execution_plan->run_usage": 28.11,
+            "run_usage->assistant_message_completed": 1.16
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":197,\"session_id\":\"agent_session_fcf5b465bde84b45bd2023cd012d8c57\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_a7beaf47c9cb44cf909e4f6771de7820\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.564527+00:00\"}"
+          ],
+          "first_event_ms": 39.122625,
+          "post_handler_ms": 5.704958,
+          "sse_delivery_ms": 33.417667,
+          "event_offsets_ms": {
+            "run_queued": 39.12,
+            "run_started": 39.14,
+            "model_started": 39.15,
+            "execution_plan": 39.16,
+            "assistant_message_delta": 53.29,
+            "run_usage": 53.23,
+            "assistant_message_completed": 53.37
+          },
+          "first_delta_ms": 53.121833,
+          "turn_ms": 53.287375,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.032375,
+            0.015167,
+            0.118
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.926,
+          "delivery_ms": 34.835,
+          "delivery_by_event_ms": {
+            "run_queued": 34.84,
+            "run_started": 31.93,
+            "model_started": 31.44,
+            "execution_plan": 22.99,
+            "assistant_message_delta": 11.67,
+            "run_usage": 8.63,
+            "assistant_message_completed": 7.65
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.93,
+            "run_started->model_started": 0.5,
+            "model_started->execution_plan": 8.46,
+            "execution_plan->run_usage": 28.43,
+            "run_usage->assistant_message_completed": 1.12
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":209,\"session_id\":\"agent_session_f3525117ccc84ae19ab6d2f87243869f\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_0c64d60aaf3e43cd81640e6ac430c66f\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.621586+00:00\"}"
+          ],
+          "first_event_ms": 38.02175,
+          "post_handler_ms": 5.4945,
+          "sse_delivery_ms": 32.52725,
+          "event_offsets_ms": {
+            "run_queued": 38.02,
+            "run_started": 38.04,
+            "model_started": 38.05,
+            "execution_plan": 38.07,
+            "assistant_message_delta": 52.35,
+            "run_usage": 52.31,
+            "assistant_message_completed": 52.42
+          },
+          "first_delta_ms": 52.204584,
+          "turn_ms": 52.352292,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.027333,
+            0.035083,
+            0.085292
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.804,
+          "delivery_ms": 33.878,
+          "delivery_by_event_ms": {
+            "run_queued": 33.88,
+            "run_started": 31.09,
+            "model_started": 30.63,
+            "execution_plan": 22.52,
+            "assistant_message_delta": 12.11,
+            "run_usage": 8.86,
+            "assistant_message_completed": 7.82
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.8,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 8.12,
+            "execution_plan->run_usage": 27.9,
+            "run_usage->assistant_message_completed": 1.15
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":221,\"session_id\":\"agent_session_5d789ea31cc449ef87d65525c0a03f61\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_8649739d6ccc42f1af26606ef6e39ffd\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.680774+00:00\"}"
+          ],
+          "first_event_ms": 39.351167,
+          "post_handler_ms": 5.722625,
+          "sse_delivery_ms": 33.628542,
+          "event_offsets_ms": {
+            "run_queued": 39.35,
+            "run_started": 39.44,
+            "model_started": 53.59,
+            "execution_plan": 54.02,
+            "assistant_message_delta": 54.4,
+            "run_usage": 54.35,
+            "assistant_message_completed": 54.47
+          },
+          "first_delta_ms": 54.201375,
+          "turn_ms": 54.399083,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.056333,
+            0.049917,
+            0.091458
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.904,
+          "delivery_ms": 35.066,
+          "delivery_by_event_ms": {
+            "run_queued": 35.07,
+            "run_started": 32.25,
+            "model_started": 45.87,
+            "execution_plan": 37.99,
+            "assistant_message_delta": 12.34,
+            "run_usage": 9.09,
+            "assistant_message_completed": 8.03
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.9,
+            "run_started->model_started": 0.53,
+            "model_started->execution_plan": 8.31,
+            "execution_plan->run_usage": 29.24,
+            "run_usage->assistant_message_completed": 1.18
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":233,\"session_id\":\"agent_session_a130f98df34d4ffead83dccde80c8500\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_e0982553e4ab45f3a3e73d34f54f3d75\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.740126+00:00\"}"
+          ],
+          "first_event_ms": 39.416958,
+          "post_handler_ms": 5.6215,
+          "sse_delivery_ms": 33.795458,
+          "event_offsets_ms": {
+            "run_queued": 39.42,
+            "run_started": 39.43,
+            "model_started": 39.44,
+            "execution_plan": 39.45,
+            "assistant_message_delta": 53.71,
+            "run_usage": 53.67,
+            "assistant_message_completed": 53.78
+          },
+          "first_delta_ms": 53.564542,
+          "turn_ms": 53.714917,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.02725,
+            0.041958,
+            0.081167
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.88,
+          "delivery_ms": 35.164,
+          "delivery_by_event_ms": {
+            "run_queued": 35.16,
+            "run_started": 32.3,
+            "model_started": 31.82,
+            "execution_plan": 23.45,
+            "assistant_message_delta": 11.93,
+            "run_usage": 8.91,
+            "assistant_message_completed": 7.93
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.88,
+            "run_started->model_started": 0.49,
+            "model_started->execution_plan": 8.37,
+            "execution_plan->run_usage": 28.76,
+            "run_usage->assistant_message_completed": 1.09
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":245,\"session_id\":\"agent_session_f763b19a9a41420d85487e101b4aa374\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_1d85e458db5d40a3893d7348d236ae20\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.799086+00:00\"}"
+          ],
+          "first_event_ms": 39.143166,
+          "post_handler_ms": 5.64625,
+          "sse_delivery_ms": 33.496916,
+          "event_offsets_ms": {
+            "run_queued": 39.14,
+            "run_started": 39.16,
+            "model_started": 39.17,
+            "execution_plan": 39.18,
+            "assistant_message_delta": 54.58,
+            "run_usage": 54.54,
+            "assistant_message_completed": 54.68
+          },
+          "first_delta_ms": 54.42475,
+          "turn_ms": 54.577458,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.030458,
+            0.032292,
+            0.089958
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.849,
+          "delivery_ms": 34.837,
+          "delivery_by_event_ms": {
+            "run_queued": 34.84,
+            "run_started": 32.0,
+            "model_started": 31.54,
+            "execution_plan": 23.19,
+            "assistant_message_delta": 12.62,
+            "run_usage": 9.34,
+            "assistant_message_completed": 8.35
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.85,
+            "run_started->model_started": 0.48,
+            "model_started->execution_plan": 8.36,
+            "execution_plan->run_usage": 29.21,
+            "run_usage->assistant_message_completed": 1.13
+          },
+          "process": 1
+        },
+        {
+          "ok": true,
+          "delta_lengths": [
+            1032,
+            1032,
+            1032,
+            24
+          ],
+          "delta_raw_first": [
+            "{\"id\":257,\"session_id\":\"agent_session_5441bb5733624f4aba887425ef75db8e\",\"project_id\":\"default\",\"turn_id\":\"agent_turn_e8f5d59fa34049baae174aa263f10336\",\"sequence\":5,\"type\":\"assistant_message_delta\",\"status\":\"running\",\"payload\":{\"text_delta\":\"灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开一指宽，海平面上一条亮带随后消失。走廊尽头的门没有关严，风把它推动得极轻，像有人在里面翻身。她数到第三下就听见了脚步声。灯塔的光每六秒扫过一次，她把窗帘拉开\"},\"created_at\":\"2026-09-22T15:13:08.857768+00:00\"}"
+          ],
+          "first_event_ms": 38.737333,
+          "post_handler_ms": 5.709,
+          "sse_delivery_ms": 33.028333,
+          "event_offsets_ms": {
+            "run_queued": 38.74,
+            "run_started": 38.76,
+            "model_started": 38.77,
+            "execution_plan": 38.78,
+            "assistant_message_delta": 53.15,
+            "run_usage": 53.09,
+            "assistant_message_completed": 53.2
+          },
+          "first_delta_ms": 53.000333,
+          "turn_ms": 53.151416,
+          "delta_frames": 4,
+          "delta_chars": 3120,
+          "incomplete_reason_deltas": 4,
+          "frame_gaps_ms": [
+            0.02625,
+            0.046792,
+            0.078041
+          ],
+          "event_names": [
+            "heartbeat",
+            "run_queued",
+            "run_started",
+            "model_started",
+            "execution_plan",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "assistant_message_delta",
+            "run_usage",
+            "assistant_message_delta",
+            "assistant_message_completed"
+          ],
+          "server_side_ms": 2.814,
+          "delivery_ms": 34.413,
+          "delivery_by_event_ms": {
+            "run_queued": 34.41,
+            "run_started": 31.62,
+            "model_started": 31.15,
+            "execution_plan": 22.83,
+            "assistant_message_delta": 12.2,
+            "run_usage": 9.06,
+            "assistant_message_completed": 8.06
+          },
+          "row_gaps_ms": {
+            "run_queued->run_started": 2.81,
+            "run_started->model_started": 0.47,
+            "model_started->execution_plan": 8.34,
+            "execution_plan->run_usage": 28.08,
+            "run_usage->assistant_message_completed": 1.11
+          },
+          "process": 1
+        }
+      ]
+    }
+  }
+}

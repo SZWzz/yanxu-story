@@ -11,6 +11,8 @@ Status (2026-09-21): T01–T20 已实施完毕，0.4.0 门禁全部有实测结�
 一句话校准：**新的 React 前端已经建出并跑在真后端与真浏览器门禁上**（不再是"pending"），
 但 `docker build` 冒烟与真实 Provider 的创作质量两项至今没有实测结果，分别卡在本机无 daemon 与需要作者授权配额。
 
+开发排期（2026-09-22）：产品方向保持上述已交付工作区；当前技术主线为 [0.6.0 Python core 重构](docs/superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)。其他计划状态见 [活动计划索引](docs/superpowers/plans/README.md)，不恢复旧前端或 Node 方案。
+
 ## Register
 
 product

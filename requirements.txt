@@ -10,4 +10,7 @@ itsdangerous==2.1.2
 slowapi==0.1.9
 colorama==0.4.6
 pydantic==2.12.5
-pydantic-ai-slim[openai]==2.43.0
+# backend 直接 import 的包：以前只作为传递依赖存在，装什么版本由别人决定。
+# （`httpx2` 曾在这份清单里，因为它被旧模型循环直接 import；P10 移除旧循环后代码不再用它，
+# 于是它也跟着退出声明 —— 反向守卫见 test_removed_model_engine_is_not_a_declared_dependency。）
+starlette>=0.46.0

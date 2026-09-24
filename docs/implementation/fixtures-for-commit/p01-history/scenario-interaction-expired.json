@@ -1,0 +1,330 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-history/scenario-interaction-expired.json",
+    "original_sha256": "efcc56626b734860883ac5755adc3915cb4f86251ac8bcf371f7ded73022054d",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 1
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "attempt_triggers_after_expiry": [
+    "submit"
+  ],
+  "collected_at_vault": "<TMPDIR>",
+  "expire_due_interactions_returned": 1,
+  "expires_at_deadline": "2026-09-21T17:19:45.149264+00:00",
+  "project_id": "p01-expired",
+  "purpose": "expired pending interaction + closed turn, the state §5.3 must keep readable and blocked",
+  "regenerate": ".venv/bin/python docs/implementation/fixtures/p01-history/collect_p01_history.py",
+  "resume_attempt_created_by_expiry": false,
+  "snapshots": {
+    "after_sweep": {
+      "rows": {
+        "agent_v2_artifacts": [],
+        "agent_v2_attempts": [
+          {
+            "attempt_no": 1,
+            "base_history_json": "[]",
+            "base_history_json__parsed": [],
+            "cancel_requested": 0,
+            "completed_at": "2026-09-21T17:19:45.457752+00:00",
+            "config_json": "{}",
+            "config_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.148002+00:00",
+            "deferred_results_json": "{}",
+            "deferred_results_json__parsed": {},
+            "error_code": "interaction_expired",
+            "error_message": "作者交互已过期。",
+            "id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "lease_expires_at": null,
+            "lease_token": null,
+            "project_id": "p01-expired",
+            "result_history_json": "[]",
+            "result_history_json__parsed": [],
+            "run_id": "agent_run_2a466653a36f4679a1dc00b50e9c4d72",
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "started_at": "2026-09-21T17:19:44.148602+00:00",
+            "status": "expired",
+            "trigger": "submit",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "version": 4,
+            "worker_id": "p01-collector"
+          }
+        ],
+        "agent_v2_events": [
+          {
+            "attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "created_at": "2026-09-21T17:19:44.149261+00:00",
+            "id": 81,
+            "payload_json": "{\"kind\":\"approval\"}",
+            "payload_json__parsed": {
+              "kind": "approval"
+            },
+            "project_id": "p01-expired",
+            "run_id": "agent_run_2a466653a36f4679a1dc00b50e9c4d72",
+            "sequence": 1,
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "type": "run_waiting"
+          },
+          {
+            "attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "created_at": "2026-09-21T17:19:45.457752+00:00",
+            "id": 82,
+            "payload_json": "{\"code\":\"interaction_expired\",\"retryable\":true}",
+            "payload_json__parsed": {
+              "code": "interaction_expired",
+              "retryable": true
+            },
+            "project_id": "p01-expired",
+            "run_id": "agent_run_2a466653a36f4679a1dc00b50e9c4d72",
+            "sequence": 2,
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "expired",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "type": "run_expired"
+          }
+        ],
+        "agent_v2_interactions": [
+          {
+            "args_hash": "267e82135ede17af48d6a541fe88c764a40607b04f86b06f20c08e7ac05712bf",
+            "args_json": "{\"content\":\"x\",\"path\":\"expired.md\"}",
+            "args_json__parsed": {
+              "content": "x",
+              "path": "expired.md"
+            },
+            "attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "batch_id": "agent_interaction_batch_5c2754c81bc64233810bb33916a36d80",
+            "created_at": "2026-09-21T17:19:44.149261+00:00",
+            "decision_json": null,
+            "expires_at": "2026-09-21T17:19:45.149264+00:00",
+            "id": "agent_interaction_a6f910608bb34fce80f3552379d7d958",
+            "kind": "approval",
+            "preview_json": "{\"operation\":\"write_file\",\"target\":\"expired.md\"}",
+            "preview_json__parsed": {
+              "operation": "write_file",
+              "target": "expired.md"
+            },
+            "project_id": "p01-expired",
+            "resolved_at": "2026-09-21T17:19:45.457752+00:00",
+            "resume_attempt_id": null,
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "expired",
+            "tool_call_id": "p01-call-expired",
+            "tool_name": "write_file",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "version": 2
+          }
+        ],
+        "agent_v2_operations": [],
+        "agent_v2_sessions": [
+          {
+            "agent_id": "agent_44e51a2018d64db0a41a8c7bc4a89ed8",
+            "archived": 0,
+            "authorization_mode": "ask",
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.147332+00:00",
+            "id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "message_history_json": "[]",
+            "message_history_json__parsed": [],
+            "project_id": "p01-expired",
+            "title": "",
+            "updated_at": "2026-09-21T17:19:45.457752+00:00"
+          }
+        ],
+        "agent_v2_turns": [
+          {
+            "assistant_text": "",
+            "attempt_count": 1,
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.148002+00:00",
+            "current_attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "error_code": "interaction_expired",
+            "error_message": "作者交互已过期，请重试并重新审批。",
+            "id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "message_history_json": "[]",
+            "message_history_json__parsed": [],
+            "model": "",
+            "pending_json": "",
+            "project_id": "p01-expired",
+            "prompt": "过期样本",
+            "provider": "",
+            "reasoning_effort": "none",
+            "request_id": "p01-expired-1",
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "expired",
+            "updated_at": "2026-09-21T17:19:45.457752+00:00",
+            "usage_json": "{}",
+            "usage_json__parsed": {},
+            "version": 5
+          }
+        ]
+      }
+    },
+    "before_sweep": {
+      "rows": {
+        "agent_v2_artifacts": [],
+        "agent_v2_attempts": [
+          {
+            "attempt_no": 1,
+            "base_history_json": "[]",
+            "base_history_json__parsed": [],
+            "cancel_requested": 0,
+            "completed_at": null,
+            "config_json": "{}",
+            "config_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.148002+00:00",
+            "deferred_results_json": "{}",
+            "deferred_results_json__parsed": {},
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "lease_expires_at": null,
+            "lease_token": null,
+            "project_id": "p01-expired",
+            "result_history_json": "[]",
+            "result_history_json__parsed": [],
+            "run_id": "agent_run_2a466653a36f4679a1dc00b50e9c4d72",
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "started_at": "2026-09-21T17:19:44.148602+00:00",
+            "status": "waiting_user",
+            "trigger": "submit",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "version": 3,
+            "worker_id": "p01-collector"
+          }
+        ],
+        "agent_v2_events": [
+          {
+            "attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "created_at": "2026-09-21T17:19:44.149261+00:00",
+            "id": 81,
+            "payload_json": "{\"kind\":\"approval\"}",
+            "payload_json__parsed": {
+              "kind": "approval"
+            },
+            "project_id": "p01-expired",
+            "run_id": "agent_run_2a466653a36f4679a1dc00b50e9c4d72",
+            "sequence": 1,
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "type": "run_waiting"
+          }
+        ],
+        "agent_v2_interactions": [
+          {
+            "args_hash": "267e82135ede17af48d6a541fe88c764a40607b04f86b06f20c08e7ac05712bf",
+            "args_json": "{\"content\":\"x\",\"path\":\"expired.md\"}",
+            "args_json__parsed": {
+              "content": "x",
+              "path": "expired.md"
+            },
+            "attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "batch_id": "agent_interaction_batch_5c2754c81bc64233810bb33916a36d80",
+            "created_at": "2026-09-21T17:19:44.149261+00:00",
+            "decision_json": null,
+            "expires_at": "2026-09-21T17:19:45.149264+00:00",
+            "id": "agent_interaction_a6f910608bb34fce80f3552379d7d958",
+            "kind": "approval",
+            "preview_json": "{\"operation\":\"write_file\",\"target\":\"expired.md\"}",
+            "preview_json__parsed": {
+              "operation": "write_file",
+              "target": "expired.md"
+            },
+            "project_id": "p01-expired",
+            "resolved_at": null,
+            "resume_attempt_id": null,
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "pending",
+            "tool_call_id": "p01-call-expired",
+            "tool_name": "write_file",
+            "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "version": 1
+          }
+        ],
+        "agent_v2_operations": [],
+        "agent_v2_sessions": [
+          {
+            "agent_id": "agent_44e51a2018d64db0a41a8c7bc4a89ed8",
+            "archived": 0,
+            "authorization_mode": "ask",
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.147332+00:00",
+            "id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "message_history_json": "[]",
+            "message_history_json__parsed": [],
+            "project_id": "p01-expired",
+            "title": "",
+            "updated_at": "2026-09-21T17:19:44.149261+00:00"
+          }
+        ],
+        "agent_v2_turns": [
+          {
+            "assistant_text": "",
+            "attempt_count": 1,
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:44.148002+00:00",
+            "current_attempt_id": "agent_attempt_8a2520c67467412893f4ac6883970891",
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7",
+            "message_history_json": "[]",
+            "message_history_json__parsed": [],
+            "model": "",
+            "pending_json": "{\"kind\":\"approval\",\"items\":[{\"tool_call_id\":\"p01-call-expired\",\"tool_name\":\"write_file\",\"args\":{\"path\":\"expired.md\",\"content\":\"x\"},\"preview\":{\"operation\":\"write_file\",\"target\":\"expired.md\"},\"interaction_id\":\"agent_interaction_a6f910608bb34fce80f3552379d7d958\",\"version\":1,\"expires_at\":\"2026-09-21T17:19:45.149264+00:00\",\"status\":\"pending\"}],\"batch_id\":\"agent_interaction_batch_5c2754c81bc64233810bb33916a36d80\",\"version\":1,\"expires_at\":\"2026-09-21T17:19:45.149264+00:00\"}",
+            "pending_json__parsed": {
+              "batch_id": "agent_interaction_batch_5c2754c81bc64233810bb33916a36d80",
+              "expires_at": "2026-09-21T17:19:45.149264+00:00",
+              "items": [
+                {
+                  "args": {
+                    "content": "x",
+                    "path": "expired.md"
+                  },
+                  "expires_at": "2026-09-21T17:19:45.149264+00:00",
+                  "interaction_id": "agent_interaction_a6f910608bb34fce80f3552379d7d958",
+                  "preview": {
+                    "operation": "write_file",
+                    "target": "expired.md"
+                  },
+                  "status": "pending",
+                  "tool_call_id": "p01-call-expired",
+                  "tool_name": "write_file",
+                  "version": 1
+                }
+              ],
+              "kind": "approval",
+              "version": 1
+            },
+            "project_id": "p01-expired",
+            "prompt": "过期样本",
+            "provider": "",
+            "reasoning_effort": "none",
+            "request_id": "p01-expired-1",
+            "session_id": "agent_session_fa6dac4b99e9498ab4bb7851c5af142d",
+            "status": "waiting_user",
+            "updated_at": "2026-09-21T17:19:44.149261+00:00",
+            "usage_json": "{}",
+            "usage_json__parsed": {},
+            "version": 3
+          }
+        ]
+      }
+    }
+  },
+  "turn_id": "agent_turn_0b6d0393cfb04e86ac11824acf9fcfa7"
+}

@@ -1,0 +1,784 @@
+"""0.6.0 P02 第 1 步：core 的边界守卫，先红后建。
+
+计划 §78 要求 `backend/agent_core/` 不导入 FastAPI、SQLite、StoryStateStore、AgentStore、
+PydanticAI、小说模块、具体 Provider 或环境秘密；§6 的 P02 退出标准里「core 导入不触及
+应用/数据库/厂商」是唯一一条能在写第一行业务代码之前就被机械证明的性质。
+
+另外两条守卫不是计划原文，而是 P01 实测出的缺陷（见
+`docs/implementation/v0.6.0-p01-perf-packaging-baseline.md`）：
+
+* **§2.6 的版本口径**：本轮定下 core 不使用 3.11+ 独占 API，因为包声明仍是 `>=3.10`。
+  没有守卫，这个约定会在某个方便的并发写法里静默失守。
+* **§2.2 的打包陷阱**：`pyproject.toml` 用显式 `packages` 清单，`backend/agent_core` 建目录
+  当天就会被静默丢出 wheel（变异证明：0 → 2 条目，两次构建都 exit 0）。这条守卫把「声明
+  覆盖不到实际目录」变成一次断言失败，而不是安装之后才炸。
+"""
+
+import ast
+import json
+import re
+import subprocess
+
+import pytest
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+CORE_DIR = REPO_ROOT / "backend" / "agent_core"
+RUNTIME_DIR = REPO_ROOT / "backend" / "agent_runtime"
+
+# core 不允许触及：应用框架、存储、旧引擎、厂商 HTTP 客户端、宿主配置。
+FORBIDDEN_TOP_LEVEL = {
+    "fastapi",
+    "sqlite3",
+    "pydantic_ai",
+    "httpx",
+    "httpx2",
+    "uvicorn",
+    "starlette",
+    "yaml",
+}
+FORBIDDEN_STORYIDE_MODULES = {
+    "backend.main",
+    "backend.config",
+    "backend.ai",
+    "backend.provider_credentials",
+    "backend.agent_service",
+    "backend.agent_store",
+    "backend.agent_tools",
+    "backend.agent_harness",
+    "backend.agent_memory",
+    "backend.agent_skills",
+    "backend.agent_authorization",
+    "backend.story_state",
+    "backend.story_documents",
+    "backend.story_knowledge",
+    "backend.document_service",
+}
+# 3.11+ 独占属性访问（`asyncio.TaskGroup` 等）。
+FORBIDDEN_311_ATTRS = {
+    ("asyncio", "TaskGroup"),
+    ("asyncio", "timeout"),
+    ("asyncio", "timeout_at"),
+    ("typing", "Self"),
+    ("typing", "LiteralString"),
+    ("datetime", "UTC"),
+}
+FORBIDDEN_311_NAMES = {"ExceptionGroup", "BaseExceptionGroup"}
+
+
+def py_files(directory: Path) -> list[Path]:
+    return sorted(p for p in directory.rglob("*.py") if "__pycache__" not in p.parts)
+
+
+def _package_of(path: Path) -> str:
+    """文件所在包的点分名 —— 把 `from ..x import y` 还原成绝对名要用它。"""
+    parts = list(path.relative_to(REPO_ROOT).with_suffix("").parts)
+    if parts and parts[-1] == "__init__":
+        parts.pop()
+    elif parts:
+        parts.pop()  # 去掉模块自身，只留它所在的包
+    return ".".join(parts)
+
+
+def _resolve_relative(package: str, level: int, module: str) -> str:
+    """`from .x import y` 在包 `a.b` 里就是 `a.b.x`；`level=2` 再往上退一层。"""
+    parts = package.split(".") if package else []
+    climb = level - 1
+    if climb:
+        if climb >= len(parts):
+            return module
+        parts = parts[:-climb]
+    return ".".join([*parts, module] if module else parts)
+
+
+def imported_names(tree: ast.AST, package: str = "") -> list[tuple[str, str]]:
+    """(模块, 符号)；`import a.b` 的符号为空串，`from a import b` 两者都有。
+
+    三种形状都算「导入」，因为守卫要守的是**依赖方向**而不是关键字：
+    1. 绝对 `import` / `from … import`；
+    2. **相对导入** —— `from ..story_state import …` 与绝对写法做的是同一件越界，
+       只看 `level == 0` 会放行它（实测 10 条守卫全绿）；
+    3. **字面量的动态导入** —— `importlib.import_module("…")` / `__import__("…")`。
+       非字面量（名字在运行时拼出来）静态不可判，这一格由冷进程那条守卫兜，
+       并且这里明说：静态守卫不覆盖它。
+    """
+    out: list[tuple[str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            out.extend((alias.name, "") for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                module = _resolve_relative(package, node.level, module)
+            out.extend((module, alias.name) for alias in node.names)
+        elif isinstance(node, ast.Call):
+            called = node.func
+            name = getattr(called, "attr", None) or (called.id if isinstance(called, ast.Name) else None)
+            if name in {"import_module", "__import__"} and node.args:
+                first = node.args[0]
+                if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                    out.append((first.value, ""))
+    return out
+
+
+def test_agent_core_package_exists_and_imports() -> None:
+    assert CORE_DIR.is_dir(), "backend/agent_core/ 尚未创建"
+    assert (CORE_DIR / "__init__.py").is_file(), "backend/agent_core/ 缺 __init__.py"
+    import importlib
+
+    importlib.import_module("backend.agent_core")
+
+
+def test_core_imports_no_application_storage_or_engine_symbols() -> None:
+    """AST 层证明依赖方向；这条比「导入后看 sys.modules」能多抓住函数体内的延迟导入。"""
+    if not CORE_DIR.is_dir():
+        import pytest
+
+        pytest.fail("backend/agent_core/ 尚未创建")
+    offenders: list[str] = []
+    for path in py_files(CORE_DIR):
+        rel = path.relative_to(REPO_ROOT)
+        for module, symbol in imported_names(ast.parse(path.read_text(), filename=str(path)), _package_of(path)):
+            if not module:
+                continue
+            top = module.split(".", 1)[0]
+            outside_core = module.startswith("backend.") and module != "backend.agent_core" \
+                and not module.startswith("backend.agent_core.")
+            if top in FORBIDDEN_TOP_LEVEL:
+                offenders.append(f"{rel}: {module} ({symbol or 'module'})")
+            elif module in FORBIDDEN_STORYIDE_MODULES or outside_core:
+                offenders.append(f"{rel}: 越界引用 {module} ({symbol or 'module'})")
+    assert offenders == [], "core 的依赖方向被破坏：\n" + "\n".join(offenders)
+
+
+def test_core_is_importable_in_a_process_with_no_application_layer() -> None:
+    """冷子进程只 import core：反向拖进 FastAPI/SQLite 会在这里露出来。"""
+    script = (
+        "import sys, json, importlib;"
+        "importlib.import_module('backend.agent_core');"
+        f"forbidden={sorted(FORBIDDEN_TOP_LEVEL)};"
+        "bad=sorted({m.split('.')[0] for m in sys.modules if m.split('.')[0] in forbidden});"
+        "print(json.dumps(bad))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=str(REPO_ROOT), capture_output=True, text=True
+    )
+    assert result.returncode == 0, f"core 单独导入失败：{result.stderr[-800:]}"
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == []
+
+
+def test_core_and_runtime_stay_on_declared_python_floor() -> None:
+    """包声明 >=3.10，所以 3.11+ 独占 API 属于无声破坏发布矩阵（计划 §80）。"""
+    offenders: list[str] = []
+    for directory in (CORE_DIR, RUNTIME_DIR):
+        if not directory.is_dir():
+            continue
+        for path in py_files(directory):
+            rel = path.relative_to(REPO_ROOT)
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    if (node.value.id, node.attr) in FORBIDDEN_311_ATTRS:
+                        offenders.append(f"{rel}: {node.value.id}.{node.attr}")
+                elif isinstance(node, ast.Name) and node.id in FORBIDDEN_311_NAMES:
+                    offenders.append(f"{rel}: {node.id}")
+                elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                    for module, symbol in imported_names(ast.Module(body=[node], type_ignores=[])):
+                        if (module, symbol) in FORBIDDEN_311_ATTRS:
+                            offenders.append(f"{rel}: from {module} import {symbol}")
+    assert offenders == [], "在 >=3.10 的支持范围内使用了 3.11+ 独占 API：\n" + "\n".join(offenders)
+
+
+def test_pyproject_declares_every_backend_package() -> None:
+    """显式清单漏项时 setuptools 不报错，只是 wheel 里没有这个子包。"""
+    actual = {"backend"} | {
+        str(p.parent.relative_to(REPO_ROOT)).replace("/", ".")
+        for p in REPO_ROOT.glob("backend/**/__init__.py")
+        if "__pycache__" not in p.parts
+    }
+    line = next(
+        (
+            raw
+            for raw in (REPO_ROOT / "pyproject.toml").read_text().splitlines()
+            if raw.strip().startswith("packages = [")
+        ),
+        "",
+    )
+    declared = {p.strip().strip("\"'") for p in line.partition("[")[2].partition("]")[0].split(",") if p.strip()}
+    missing = sorted(actual - declared)
+    assert missing == [], (
+        f"pyproject 的 packages 清单少了 {missing}；"
+        "见 P01 打包基线 §2.2 的变异证明（0 → 2 条目，两次构建均 exit 0）"
+    )
+
+
+def _requirement_name(spec: str) -> str:
+    """一条依赖写法 → 规范化的分布名（去 extras、去版本与markers、去大小写与下划线差异）。"""
+    head = spec.split("[")[0]
+    for separator in (">=", "<=", "==", "~=", "!=", ">", "<", ";", "@"):
+        head = head.split(separator)[0]
+    return head.strip().lower().replace("_", "-")
+
+
+def _declared_requirements(path: Path, *, block_start: str | None) -> set[str]:
+    """读生产依赖声明。`block_start` 给了就只取那个数组块（pyproject），否则逐行（requirements.txt）。"""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if block_start is None:
+        return {
+            _requirement_name(line.split("#")[0])
+            for line in lines
+            if line.strip() and not line.strip().startswith("#")
+        }
+    names: set[str] = set()
+    inside = False
+    for raw in lines:
+        line = raw.strip()
+        if not inside:
+            inside = line.startswith(block_start)
+            continue
+        if line.startswith("]"):
+            break
+        entry = line.strip().strip('"\',')
+        if entry:
+            names.add(_requirement_name(entry))
+    return names
+
+
+def _backend_third_party_imports() -> dict[str, list[str]]:
+    """module -> 引入它的文件。局部包与标准库不算「别人的包」。"""
+    local = {path.name for path in REPO_ROOT.iterdir() if (path / "__init__.py").exists()}
+    found: dict[str, list[str]] = {}
+    for path in sorted((REPO_ROOT / "backend").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for module, _symbol in imported_names(tree, _package_of(path)):
+            root = module.split(".")[0]
+            if not root or root in sys.stdlib_module_names or root in local:
+                continue
+            found.setdefault(root, []).append(str(path.relative_to(REPO_ROOT)))
+    return found
+
+
+def test_every_third_party_module_the_backend_imports_is_declared() -> None:
+    """直接 import 别人的包，就得自己声明它：传递依赖会在别人升级那天消失。
+
+    P01 打包基线 §2.5 实测出来的那一条：`backend/agent_harness.py` 直接 `import httpx2`，
+    而 `httpx2` 在 `pyproject.toml` 与 `requirements.txt` 里都没有，只作为厂商 SDK 的传递
+    依赖存在 —— 干净环境里它存在与否取决于别人怎么装。P10 移除 PydanticAI 那天，它会失去
+    唯一提供者并在**导入期**崩，与 `1299b42` 删 frontend 后挂载点崩溃同类。守卫必须在移除
+    之前落，之后谁再加一个没声明的 import 就会被这条挡住。
+    """
+    from importlib.metadata import packages_distributions
+
+    provided = packages_distributions()
+    declared = {
+        "pyproject.toml": _declared_requirements(REPO_ROOT / "pyproject.toml", block_start="dependencies = ["),
+        "requirements.txt": _declared_requirements(REPO_ROOT / "requirements.txt", block_start=None),
+    }
+    offenders: list[str] = []
+    for module, files in sorted(_backend_third_party_imports().items()):
+        distributions = sorted(provided.get(module) or [])
+        if not distributions:
+            offenders.append(f"{module}（当前环境里都没装）被 {files[0]} 直接 import")
+            continue
+        for label, names in declared.items():
+            if not any(distribution.lower().replace("_", "-") in names for distribution in distributions):
+                offenders.append(
+                    f"{module}（由 {'/'.join(distributions)} 提供，见 {files[0]}）没有出现在 {label} 的生产依赖里"
+                )
+    assert offenders == [], "backend 用了未声明的依赖：\n" + "\n".join(offenders)
+
+
+def test_no_production_module_imports_the_removed_model_engine() -> None:
+    """0.6.0 P10：PydanticAI 模型循环移除之后，生产代码里不许再有任何一处 import。
+
+    守卫写成「扫 AST」而不是「盯住三个文件名」：旧引擎的耦合是一点一点漏回来的 ——
+    某处顺手 `from pydantic_ai.messages import ModelResponse` 读一下历史列，
+    迁移器、判据、网关就各自认识了第二种类型，而 §5.1 的中立契约靠的就是没人这么做。
+    """
+    importers: list[str] = []
+    for path in sorted((REPO_ROOT / "backend").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for module, _symbol in imported_names(tree, _package_of(path)):
+            if module.split(".")[0] == "pydantic_ai":
+                importers.append(f"{path.relative_to(REPO_ROOT)} -> {module}")
+    assert importers == [], "生产代码仍在 import 已移除的模型引擎：\n" + "\n".join(importers)
+
+
+def test_removed_model_engine_is_not_a_declared_dependency() -> None:
+    """按真实使用声明：代码不再 import 它，依赖清单里也不许留着它和它的 HTTP 客户端。
+
+    两条一起看才有意义。`httpx2` 在 P09 是被**显式补上**的（`agent_harness.py` 直接
+    import 它，而它只是厂商 SDK 的传递依赖，见 perf §2.5）；P10 删掉那段代码之后，
+    「import 已消失」与「声明还在」同时成立就等于凭空拖着一个模型框架发布。
+    """
+    declared = {
+        "pyproject.toml": _declared_requirements(REPO_ROOT / "pyproject.toml", block_start="dependencies = ["),
+        "requirements.txt": _declared_requirements(REPO_ROOT / "requirements.txt", block_start=None),
+    }
+    stale = {
+        "pydantic-ai-slim",
+        "pydantic-ai",
+        "httpx2",
+    }
+    leftover = {label: sorted(names & stale) for label, names in declared.items() if names & stale}
+    assert leftover == {}, f"依赖清单里还留着已移除的模型引擎：{leftover}"
+
+
+MATRIX = REPO_ROOT / "docs/implementation/v0.6.0-p01-port-matrix.md"
+# 计划 §1.1 末尾那句授权了四个标记；「延后」是**终态**而不是待办 —— 它复述的是 §1.1
+# 自己对本层的口径（例如「分支摘要、完整分支导航延后」），不是「还没想好」。
+_PORT_MARKS = ("移植", "宿主适配", "延后", "不适用", "不纳入")
+# 一行一个上游条目的清单表（§1 符号表、§2 用例映射与落地表、§4 双向缺口表）。
+# 按首列名认表，汇总表（§4.1 按定义文件计数、§4.2 按判定计数、§5 复核口径）不在其列：
+# 它们的「判定」格是对上一张表的复述，逐条状态由被复述的那张表负责。
+_ITEM_FIRST_CELLS = {
+    "导出符号", "符号", "上游用例名（源码原文）", "测试文件", "上游行",
+    "计划 §4.1 子句", "计划 §4.2 子句", "计划 §4.3 子句", "计划 §4.4 子句",
+}
+_DISPOSITION_COLUMNS = ("0.6.0 判定", "判定", "状态", "收口")
+# P01 采集期实测：扫描到的逐条行数是 916。留 16 行余量，但不是「数量掉了就放过」——
+# 一张表整体掉出扫描范围（改表头、加空行、换首列名）都会跌破这里。
+_MATRIX_ROWS_FLOOR = 900
+
+
+def _matrix_cells(line: str) -> list[str]:
+    r"""按 GFM 表格拆格：`\|` 是格内的字面竖线，不是分隔符。"""
+    parts = re.split(r"(?<!\\)\|", line.strip())
+    return [cell.strip() for cell in parts[1:-1]]
+
+
+def _matrix_tables(lines: list[str]) -> list[dict]:
+    """交出矩阵里所有「一行一个上游条目」的表：表头行号、判定列下标、数据行、本节引言。"""
+    found: list[dict] = []
+    in_fence: list[bool] = []
+    open_fence = False
+    for line in lines:
+        if line.startswith("```"):
+            in_fence.append(True)
+            open_fence = not open_fence
+            continue
+        in_fence.append(open_fence)
+    index = 0
+    while index < len(lines):
+        if not lines[index].startswith("|"):
+            index += 1
+            continue
+        start = index
+        while index < len(lines) and lines[index].startswith("|"):
+            index += 1
+        header = _matrix_cells(lines[start])
+        if not header or header[0] not in _ITEM_FIRST_CELLS:
+            continue
+        rows = []
+        for offset, line in enumerate(lines[start + 1:index], start=2):
+            if set(line.replace("|", "").strip()) <= {"-", ":", " "}:
+                continue
+            cells = _matrix_cells(line)
+            if any("合计" in cell for cell in cells):
+                continue
+            rows.append((start + offset, cells))
+        heading = max((k for k in range(start) if lines[k].startswith("#") and not in_fence[k]), default=0)
+        # 引言只取本节标题到表格之间的散文：表格行不能替别的表解释自己的延后归属。
+        prose = "\n".join(line for line in lines[heading:start] if not line.startswith("|"))
+        found.append({
+            "line": start + 1,
+            "header": header,
+            "first": header[0],
+            "dispositions": [k for k, name in enumerate(header) if name in _DISPOSITION_COLUMNS],
+            "basis": header.index("判定依据") if "判定依据" in header else None,
+            "rows": rows,
+            "prose": prose,
+        })
+    return found
+
+
+def test_port_matrix_gives_every_row_a_final_disposition() -> None:
+    """§8 第 1 条要的是「逐条有状态」，那守卫就得真的**看见**每一行。
+
+    P10 完成审计时这条是假绿的：旧写法按「第一格是反引号 + 整行至少 6 个竖线」认行，
+    于是四列的符号表（§1.3/§1.4/§1.8/§1.9 共 454 行）、落地表（§2.1.1/§2.2.1）与双向
+    缺口表（§4.1–§4.4）整批落在扫描之外 —— 它声称覆盖 916 行里的 342 行，剩下 574 行
+    把判定格删空也不会红。现在改成按表头定位判定列，并钉四件事：
+
+    1. 判定格非空，且取值落在计划 §1.1 授权的四个标记里（落地表是收口阶段，缺口表是 ✅/❌/🟡）；
+    2. 判定列不许再叫「临时判定」：列名自己声明未定，就等于这张表没有状态；
+    3. 每格都对得上表头列数 —— 代码段里的裸 `|`（例如 grep 的 alternation）会把一行
+       打断成错位的两格，判定值于是落到别的列上，肉眼看是好的、按列读是空的；
+    4. 「所有偏差可解释」：有判定依据列时逐行给依据且「同上」不许悬空（它得真指到上方
+       某一格实质依据）；没有该列的符号表里，判为延后的符号必须由本节引言逐个点名。
+    """
+    text = MATRIX.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    tables = _matrix_tables(lines)
+    seen = sum(len(table["rows"]) for table in tables)
+    assert seen >= _MATRIX_ROWS_FLOOR, (
+        f"扫描只看到 {seen} 行逐条判定（下限 {_MATRIX_ROWS_FLOOR}）："
+        "有表被改名、断行或整张掉出扫描范围"
+    )
+
+    provisional_cells = [line.strip() for line in lines if line.startswith("|")
+                         and ("本表临时判定" in line or "由作者裁定" in line)]
+    assert provisional_cells == [], f"移植清单里还有临时判定：{provisional_cells[:3]}"
+
+    named_temporarily = [f"L{table['line']} {table['first']}" for table in tables
+                         if "临时判定" in table["header"]]
+    assert named_temporarily == [], f"这些表的判定列仍名为「临时判定」：{named_temporarily}"
+
+    misaligned: list[str] = []
+    undecided: list[str] = []
+    for table in tables:
+        width = len(table["header"])
+        for line_no, cells in table["rows"]:
+            if len(cells) != width:
+                misaligned.append(
+                    f"{MATRIX.name}:{line_no} 实得 {len(cells)} 格 / 表头 {width} 格：{cells[0][:40]!r}"
+                )
+                continue
+            for column in table["dispositions"]:
+                cell = cells[column]
+                name = table["header"][column]
+                if not cell:
+                    undecided.append(f"{MATRIX.name}:{line_no} [{name}] 判定为空：{cells[0][:40]}")
+                elif name == "收口":
+                    if not re.fullmatch(r"P\d{2}(?:/P\d{2})*", cell):
+                        undecided.append(f"{MATRIX.name}:{line_no} 收口列不是阶段号：{cell[:40]}")
+                elif name == "状态":
+                    if not re.match(r"^(?:\*\*)?[✅❌🟡]", cell):
+                        undecided.append(f"{MATRIX.name}:{line_no} 状态列不是 ✅/❌/🟡：{cell[:40]}")
+                elif not any(mark in cell for mark in _PORT_MARKS):
+                    undecided.append(f"{MATRIX.name}:{line_no} [{name}] 不是四个授权标记之一：{cell[:40]}")
+    assert misaligned == [], "这些行的格数与表头不符，判定值不在判定列上：\n" + "\n".join(misaligned)
+    assert undecided == [], "这些行没有状态：\n" + "\n".join(undecided)
+
+    unexplained: list[str] = []
+    for table in tables:
+        if table["first"] not in {"导出符号", "符号"}:
+            continue
+        column = next((c for c in table["dispositions"]), None)
+        if column is None:
+            unexplained.append(f"{MATRIX.name}:{table['line']} 符号表没有判定列")
+            continue
+        if table["basis"] is not None:
+            substantive_seen = False
+            for line_no, cells in table["rows"]:
+                basis = cells[table["basis"]]
+                if basis.strip("* ") in {"", "同上"}:
+                    if not substantive_seen:
+                        unexplained.append(
+                            f"{MATRIX.name}:{line_no} {cells[0]} 的依据是「{basis or '空'}」，"
+                            "但它上方没有任何一行给出实质依据（同上悬空）"
+                        )
+                else:
+                    substantive_seen = True
+            continue
+        for line_no, cells in table["rows"]:
+            if "延后" in cells[column]:
+                symbol = cells[0].strip("`")
+                if f"`{symbol}`" not in table["prose"]:
+                    unexplained.append(
+                        f"{MATRIX.name}:{line_no} {cells[0]} 判延后，但本节引言没有点名它属于哪条 §1.1 口径"
+                    )
+    assert unexplained == [], "这些偏差不可解释：\n" + "\n".join(unexplained)
+
+    # 每节自己声明的「共 N 个符号；判定分布：X n · Y m」必须等于表里实测的数。
+    # 改判定就是改这些数，而它们此前只是给人看的散文 —— §4.1 的汇总数同理，那张表由
+    # `scripts/p01_port_matrix_stats.py` 口径重跑（本次实测见 §4.1 的重测说明段）。
+    stale_totals: list[str] = []
+    for table in tables:
+        if table["first"] not in {"导出符号", "符号"} or not table["dispositions"]:
+            continue
+        column = table["dispositions"][0]
+        measured: dict[str, int] = {}
+        for _line_no, cells in table["rows"]:
+            value = cells[column]
+            mark = next((word for word in _PORT_MARKS if word in value), None)
+            if mark:
+                measured[mark] = measured.get(mark, 0) + 1
+        claim = None
+        for line in table["prose"].splitlines():
+            found = re.search(r"共 \*\*(\d+)\*\* 个符号.*判定分布：(.*)$", line)
+            if found:
+                claim = found
+        if claim is None:
+            continue
+        declared = dict(re.findall(r"(移植|宿主适配|延后|不适用|不纳入)\s+(\d+)", claim.group(2)))
+        declared = {key: int(value) for key, value in declared.items()}
+        if int(claim.group(1)) != sum(measured.values()) or declared != measured:
+            stale_totals.append(
+                f"{MATRIX.name}:{table['line']} 声明 {claim.group(1)} {declared} / "
+                f"实测 {sum(measured.values())} {measured}"
+            )
+    assert stale_totals == [], "这些节的汇总数与自家表格不符：\n" + "\n".join(stale_totals)
+
+    # §4.1 的「全表面合计」那一行是整个 0.6.0 被引用最多的两个数，此前只是手写的。
+    def _mark_of(cell: str) -> str | None:
+        return next((word for word in _PORT_MARKS if word in cell), None)
+
+    def _section_line(prefix: str) -> int:
+        return next(k for k, line in enumerate(lines, start=1) if line.startswith(prefix))
+
+    start_of_1910 = _section_line("### 1.9")
+    start_of_110 = _section_line("### 1.10")
+    index_surface: dict[str, int] = {}
+    subpath_seen: set[str] = set()
+    subpath_surface: dict[str, int] = {}
+    for table in tables:
+        if table["first"] not in {"导出符号", "符号"} or not table["dispositions"]:
+            continue
+        column = table["dispositions"][0]
+        for _line_no, cells in table["rows"]:
+            mark = _mark_of(cells[column])
+            if not mark:
+                continue
+            if start_of_1910 <= table["line"] < start_of_110:
+                # 子路径新增按符号名去重（`NodeExecutionEnv` 在两个子路径各列一次）
+                if cells[0] in subpath_seen:
+                    continue
+                subpath_seen.add(cells[0])
+                subpath_surface[mark] = subpath_surface.get(mark, 0) + 1
+            elif table["line"] < start_of_1910:
+                index_surface[mark] = index_surface.get(mark, 0) + 1
+    totals_row = re.search(
+        r"\| \*\*全表面合计（按符号名去重）\*\* \| \*\*(\d+)\*\* \| \*\*\d+\*\* \| \*\*\d+\*\* "
+        r"\| \*\*(\d+)\*\* \| \*\*(\d+)\*\* \| \*\*(\d+)\*\* \| \*\*(\d+)\*\* \|", text)
+    assert totals_row is not None, "§4.1 的全表面合计行换了形状，守卫要一起改"
+    declared_all = {
+        "total": int(totals_row.group(1)),
+        "移植": int(totals_row.group(2)), "宿主适配": int(totals_row.group(3)),
+        "延后": int(totals_row.group(4)), "不适用": int(totals_row.group(5)),
+    }
+    measured_all = {
+        "total": sum(index_surface.values()) + sum(subpath_surface.values()),
+        **{mark: index_surface.get(mark, 0) + subpath_surface.get(mark, 0) for mark in _PORT_MARKS},
+    }
+    measured_all = {key: value for key, value in measured_all.items() if value or key == "total"}
+    assert declared_all == measured_all, f"§4.1 的全表面合计与逐符号表实测不符：声明 {declared_all} / 实测 {measured_all}"
+
+    # 同一个上游符号在清单里出现两次（§1.8/§1.7 的正式行 + §1.10 的「计划未覆盖」镜像行）时，
+    # 两处判定必须一致。chord 那 11 行此前就是两处不同：镜像行留着 P01 的临时判定，
+    # 而 P02 §2.1 早已裁成不适用 —— 同一份清单里有两个答案，等于哪个都没裁。
+    verdicts_by_symbol: dict[str, list[tuple[int, str]]] = {}
+    for table in tables:
+        if table["first"] not in {"导出符号", "符号"} or not table["dispositions"]:
+            continue
+        column = table["dispositions"][0]
+        for line_no, cells in table["rows"]:
+            mark = _mark_of(cells[column])
+            if mark:
+                verdicts_by_symbol.setdefault(cells[0], []).append((line_no, mark))
+    conflicting = [
+        f"{symbol} 在 {[(MATRIX.name + ':' + str(ln), mark) for ln, mark in hits]} 给出不同判定"
+        for symbol, hits in sorted(verdicts_by_symbol.items())
+        if len({mark for _ln, mark in hits}) > 1
+    ]
+    assert conflicting == [], "\n".join(conflicting)
+
+
+
+def test_port_matrix_maps_every_upstream_test_case() -> None:
+    """§8 第 1 条的另一半：TS test 映射**全部**有状态，逐文件对账到上游的用例总数。
+
+    上游 84 个 `.ts` 测试文件、展开后 750 例。矩阵用两种写法承载：4 个通用 core 文件
+    逐例成表（§2.1–§2.4），其余 80 个文件按「文件块」登记（§2.5–§2.11：类别/映射/判定/依据
+    + 围栏里逐条列出的用例名）。这一条把三方对上：§2.0 每行都要有归属、块声明的例数要等于
+    围栏里的行数、合计要等于矩阵自己声明的 750。「某个文件块漏了三条用例」以前不会红，
+    因为没有机器读围栏。
+    """
+    text = MATRIX.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    tables = _matrix_tables(lines)
+    four_core = {"test/agent.test.ts", "test/agent-loop.test.ts", "test/e2e.test.ts", "test/proxy.test.ts"}
+
+    file_table = next((table for table in tables if table["first"] == "测试文件"), None)
+    assert file_table is not None, "§2.0 的文件级映射表不见了"
+    verdict_column = file_table["dispositions"][0]
+    counts: dict[str, tuple[int, str, str]] = {}
+    for line_no, cells in file_table["rows"]:
+        name = cells[0].strip("`")
+        assert len(cells) == len(file_table["header"]), f"{MATRIX.name}:{line_no} §2.0 行错位"
+        assert name not in counts, f"{name} 在 §2.0 里出现两次"
+        counts[name] = (line_no, cells[3], cells[verdict_column])
+    assert len(counts) == 84, f"§2.0 登记了 {len(counts)} 个文件，矩阵口径是 84"
+
+    blocks = [
+        (match.group(1), int(match.group(2)), match.group(3), match.end())
+        for match in re.finditer(r"^\*\*`([^`]+)`\*\* — (\d+) 例([^\n]*)$", text, re.M)
+    ]
+    declared_by_file: dict[str, int] = {}
+    missing_fields: list[str] = []
+    mismatched_fence: list[str] = []
+    for name, declared, tail, line_end in blocks:
+        if "判定：" not in tail or "依据：" not in tail:
+            missing_fields.append(f"{name}：{tail[:60]!r}")
+        # 文件块自己列出的用例名写在紧随其后的围栏里；0 例的工装文件没有围栏。
+        fence = re.match(r"\n\n```\n(.*?)\n```", text[line_end:], re.S)
+        listed = [line for line in (fence.group(1).splitlines() if fence else []) if line.strip()]
+        if declared != len(listed):
+            mismatched_fence.append(f"{name}：声明 {declared} 例，围栏里 {len(listed)} 行")
+        # 工装文件（helpers/test-utils/types.compile）在 §2.10 与 §2.11 各登记一次，都是 0 例。
+        if name in declared_by_file and declared_by_file[name] != declared:
+            mismatched_fence.append(f"{name}：两个文件块声明了不同的例数 {declared_by_file[name]} vs {declared}")
+        declared_by_file[name] = declared_by_file.get(name, 0) + declared
+
+    # 4 个通用 core 文件用逐例表承载：小节标题点名文件与例数，表行数必须两头对上。
+    case_tables: dict[str, dict] = {}
+    headings = [
+        (index + 1, match.group(1), int(match.group(2)))
+        for index, line in enumerate(lines)
+        if (match := re.match(r"^### 2\.\d+ `([^`]+\.ts)` — (\d+) 例", line))
+    ]
+    for heading_line, name, declared_in_heading in headings:
+        table = next((t for t in tables if t["first"] == "上游用例名（源码原文）" and t["line"] > heading_line), None)
+        if table is None or table["line"] - heading_line > 40:
+            continue
+        assert name not in case_tables, f"{name} 有两张逐例表"
+        case_tables[name] = table
+        assert declared_in_heading == len(table["rows"]), (
+            f"{name}：小节标题写 {declared_in_heading} 例，表里 {len(table['rows'])} 行"
+        )
+        assert name in counts, f"{name} 有逐例表却没在 §2.0 登记"
+        assert int(counts[name][1]) == len(table["rows"]), (
+            f"{name}：§2.0 展开用例数 {counts[name][1]}，逐例表 {len(table['rows'])} 行"
+        )
+
+    assert set(case_tables) == four_core, f"逐例表覆盖的文件变了：{sorted(case_tables)}"
+    uncovered = sorted(name for name in counts if name not in declared_by_file and name not in case_tables)
+    assert uncovered == [], f"这些上游测试文件既没有文件块也没有逐例表：{uncovered}"
+    assert missing_fields == [], f"这些文件块没写判定或依据：{missing_fields}"
+    assert mismatched_fence == [], f"文件块的例数与逐条用例对不上：{mismatched_fence}"
+
+    total = int(re.search(
+        r"\| \*\*合计 \d+ 个 \.ts 文件（其中 \d+ 个含用例）\*\*[^\n]*\| \*\*(\d+)\*\*", text).group(1))
+    reconciled = sum(declared_by_file.values()) + sum(len(t["rows"]) for t in case_tables.values())
+    assert reconciled == total == 750, f"三方对账失败：文件块 + 逐例表 = {reconciled}，矩阵声明合计 {total}"
+
+    # §2.12 的反向缺口块（上游有用例、计划没提）没有判定列，但每一行必须说清缺口是什么 ——
+    # 「双向」的另一半以前只是给人读的表格，机器一格都不检查。
+    rev_start = next((k for k, line in enumerate(lines) if line.startswith("#### 上游有、计划没提")), None)
+    assert rev_start is not None, "§2.12 的反向缺口块不见了"
+    tail = lines[rev_start + 1:]
+    stop = next((k for k, line in enumerate(tail) if line.startswith("## ")), len(tail))
+    block = [line for line in tail[:stop] if line.startswith("|")]
+    header = _matrix_cells(block[0])
+    assert header == ["上游证据", "行为", "计划缺口"], f"反向缺口块的列变了：{header}"
+    gaps = [line for line in block[1:] if set(line.replace("|", "").strip()) - {"-", ":", " "}]
+    # 14 是实测：P01 的转述写 13，第一次数这张块就抓到差一行。
+    assert len(gaps) == 14, f"反向缺口的条数变了：{len(gaps)}（§2.12 反向块实测 14 行）"
+    blank = [line[:50] for line in gaps if not _matrix_cells(line)[-1]]
+    assert blank == [], f"这些上游证据没写计划缺口：{blank}"
+
+
+
+
+
+def test_the_runtime_doc_names_the_loop_that_actually_ships() -> None:
+    """RTK.md 的 Agent 不变量必须描述**现在真的在跑**的那个模型循环。
+
+    计划要求「以 P09/P10 的切换证据更新运行时说明」，而切换做完那天这句话没跟上：RTK 还写着
+    「PydanticAI harness 是生产模型循环 … P10 目标为 Python core 唯一活动循环」。文档说一个
+    已经不存在的引擎，下一个人就会照它去读代码 —— 所以两头都断：过去年式的措辞不得回来，
+    且必须点名真正在跑的那个文件，而那个文件真的存在。
+    """
+    doc = (REPO_ROOT / "RTK.md").read_text(encoding="utf-8")
+    assert "## 5. Agent 不变量" in doc, "RTK.md 的这一节被改名了，守卫要一起改"
+    section = doc.split("## 5. Agent 不变量", 1)[1].split("\n## ", 1)[0]
+
+    for stale in ("harness 是生产模型循环", "P10 目标为", "描述切换前的现行运行时"):
+        assert stale not in section, f"运行时说明又回到了切换前的写法：{stale!r}"
+    assert "backend/agent_core/agent_loop.py" in section, "没有点名唯一活动模型循环是哪个文件"
+    assert (REPO_ROOT / "backend" / "agent_core" / "agent_loop.py").is_file()
+    assert "backend/agent_runtime/selection.py" in section, "没说清引擎由服务端判据决定"
+    assert (REPO_ROOT / "backend" / "agent_runtime" / "selection.py").is_file()
+
+
+def test_only_the_persistence_layer_opens_a_database_connection() -> None:
+    """§8-6「Service/Store 仍是单一持久权威」里上面那条黑名单**管不到**的那一半。
+
+    审计（第五十三次）指出：core 的导入黑名单只遍历 `py_files(CORE_DIR)`，而 `backend/agent_runtime/`
+    作为宿主适配层本来就要用 `agent_store` 与 `backend.ai` —— 所以「单一权威」不能靠那张表说完。
+    能机械判的命题是这两个：整个 `backend/` 里只有持久层文件开数据库连接；core 与 runtime 都不 import sqlite3。
+    白名单要是不小心写宽了，下面那圈「这些文件真存在」的断言会一起失效，所以两边都有牙。
+    """
+    allowed = {"backend/story_state.py", "backend/story_backup.py"}
+    for name in sorted(allowed):
+        assert (REPO_ROOT / name).is_file(), f"白名单里的持久层文件不在了：{name}（这条守卫就变成空转）"
+    connect_sites: list[str] = []
+    sqlite_importers: list[str] = []
+    for path in sorted((REPO_ROOT / "backend").rglob("*.py")):
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            if "sqlite3.connect(" in line:
+                connect_sites.append(f"{rel}:{lineno}")
+            if rel.startswith(("backend/agent_core/", "backend/agent_runtime/")) \
+                    and re.search(r"^(?:import|from)\s+sqlite3\b", line):
+                sqlite_importers.append(f"{rel}:{lineno}")
+    assert [s for s in connect_sites if s.split(":")[0] not in allowed] == [], \
+        f"开数据库连接的地方必须只有持久层：{connect_sites}"
+    assert sqlite_importers == [], f"core 与 runtime 都不该 import sqlite3（持久化只有 Service/Store 一条路）：{sqlite_importers}"
+
+
+def test_declared_console_scripts_are_all_installable() -> None:
+    """pyproject 里每条 `[project.scripts]` 的模块都必须真会被装出去（静态，不造 venv）。
+
+    来历：作者按 #24 裁定「修可安装入口，不删声明」，所以第五十五次摘掉 `xfail(strict=True)`，
+    这条从「记着缺陷」变成「拦住回归」。摘掉之前它今天**必红**（`storyide -> run:main`，
+    而 `run` 不在 `packages` 也没有 `py-modules`）—— 那一步是本轮的 RED 证据。
+    判据只看会被装出去的东西：显式 `packages` + `py-modules`。
+    第二半：入口点指的属性必须真的在那个模块里 —— 只查模块会把 `backend.cli:nonsense`
+    这种装得上、跑不了的写法放过去。
+    """
+    import ast
+    import tomllib
+
+    cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_bytes().decode("utf-8"))
+    scripts = cfg["project"].get("scripts", {})
+    assert scripts, "pyproject 里没有 console script 了 —— 这条守卫就该红着问一句是不是忘了摘标记"
+    packages = set(cfg["tool"]["setuptools"].get("packages", []))
+    installed = packages | {m for m in cfg["tool"]["setuptools"].get("py-modules", [])}
+
+    def _distributable(module: str) -> bool:
+        """入口模块会被装出去吗：列出的包本身、那个包的**子模块**，或列出的 py-module。
+
+        只按「等于某个 package」判会把 `backend.cli` 这种**包内子模块**误判成装不出去 ——
+        我第一版就是这么错的，红的是刚修好的那条入口。
+        """
+        if module in installed:
+            return True
+        return any(module.startswith(f"{pkg}.") for pkg in packages)
+
+    undistributed = sorted(
+        f"{name} -> {value}" for name, value in scripts.items()
+        if not _distributable(value.split(":", 1)[0])
+    )
+    assert not undistributed, f"这些 console script 指到装不出去的模块：{undistributed}（任务 #24）"
+
+    missing_attrs = []
+    for name, target in scripts.items():
+        module, _, attr = target.partition(":")
+        as_dir = REPO_ROOT / Path(*module.split("."))
+        source = (as_dir / "__init__.py") if as_dir.is_dir() else as_dir.with_suffix(".py")
+        if not source.is_file():
+            missing_attrs.append(f"{name} -> {target}（找不到 {source.relative_to(REPO_ROOT)}）")
+            continue
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        bound = {
+            node.name for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        }
+        # 再导出也算：`storyide-mcp` 走的就是 `mcp_server/__init__.py` 里 import 进来的 main
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                bound |= {(a.asname or a.name.split(".")[0]) for a in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                bound |= {(a.asname or a.name) for a in node.names}
+        if attr.strip() and attr.strip() not in bound:
+            missing_attrs.append(f"{name} -> {target}（{source.name} 里没有 {attr.strip()}）")
+    assert not missing_attrs, f"console script 指到不存在的函数：{missing_attrs}"
+

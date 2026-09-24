@@ -266,7 +266,10 @@ async function turnAction(
   turnId: string,
 ): Promise<TurnResult> {
   const result = await send(
-    method.toUpperCase(),
+    // 服务端这两个动作都挂 POST。以前这里写的是 `method.toUpperCase()`，于是取消发的是
+    // HTTP `CANCEL` —— uvicorn 直接在协议层回 400「Invalid HTTP request received」，
+    // 作者的「取消」从来没有到达过端点。
+    'POST',
     `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/${method}?${query(projectId)}`,
     { body: method === 'retry' ? {} : undefined },
   );
@@ -289,7 +292,7 @@ export function retryTurn(projectId: string, sessionId: string, turnId: string) 
 
 export async function resolveInteraction(
   projectId: string,
-  args: { sessionId: string; turnId: string; decision: 'approve' | 'deny'; answers?: Record<string, string> },
+  args: { sessionId: string; turnId: string; decision: 'approve' | 'reject'; answer?: string },
 ): Promise<TurnResult> {
   const result = await send(
     'POST',
@@ -298,7 +301,7 @@ export async function resolveInteraction(
       body: {
         approved: args.decision === 'approve',
         decision: args.decision,
-        ...(args.answers ? { answers: args.answers } : {}),
+        ...(args.answer !== undefined ? { answer: args.answer } : {}),
       },
     },
   );

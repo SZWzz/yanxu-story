@@ -1,0 +1,141 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/p10-install-start.json",
+    "original_sha256": "2e8a7a104ac917ad6b1e3b55a412c0c5c4f6d602774e66895d48fa279f79ae81",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 5
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "generated_at": "2026-09-24T07:15:51+0800",
+  "python": "3.12.13",
+  "platform": "darwin",
+  "wheel": "storyide-0.4.0-py3-none-any.whl",
+  "conditions": {
+    "install": "pip wheel . --no-deps 然后 pip install --no-deps --target，运行目录在仓库外（tempfile.mkdtemp）",
+    "config": "仓库根 config.yaml 的副本，经 STORYIDE_CONFIG_FILE 指过去；版本号无 VERSION 文件可读，来自 dist-info",
+    "vault": "NOTES_DIR/PLUGINS_DIR 指向运行目录，真实 data/.storyide 只做 mtime+size 哨兵比对",
+    "why_not_fresh_venv": "依赖齐全那一格由 perf/packaging 文档 §4 的 requirements-only 环境证明负责"
+  },
+  "claims": [
+    {
+      "claim": "wheel 含 backend.agent_core 子包",
+      "ok": true,
+      "detail": "10 条"
+    },
+    {
+      "claim": "wheel 含 backend.agent_runtime 子包",
+      "ok": true,
+      "detail": "10 条"
+    },
+    {
+      "claim": "wheel 不含仓库根 config.yaml/VERSION（所以导入必须能找到别处的配置）",
+      "ok": true,
+      "detail": "确实没有"
+    },
+    {
+      "claim": "安装后有发行元数据（版本号的唯一来源）",
+      "ok": true,
+      "detail": [
+        "storyide-0.4.0.dist-info"
+      ]
+    },
+    {
+      "claim": "两条 console script 都从中立目录 load 成可调用对象",
+      "ok": true,
+      "detail": {
+        "storyide": [
+          "backend.cli:main",
+          true,
+          "backend.cli"
+        ],
+        "storyide-mcp": [
+          "mcp_server:main",
+          true,
+          "mcp_server.server"
+        ]
+      }
+    },
+    {
+      "claim": "`storyide` load 到的是发行物里的 backend.cli（不是仓库根那个装不出去的 run.py）",
+      "ok": true,
+      "detail": [
+        "backend.cli:main",
+        true,
+        "backend.cli"
+      ]
+    },
+    {
+      "claim": "STORYIDE_CONFIG_FILE 指到运行目录之外也读得到",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "导入的是安装的那份 main，不是源码树",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "agent_core.agent_loop 来自安装的那份",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "agent_runtime.runner 来自安装的那份",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "没有 VERSION 文件时版本号来自发行元数据",
+      "ok": true,
+      "detail": "0.4.0"
+    },
+    {
+      "claim": "前端产物不在安装包里，且被如实报告为未构建",
+      "ok": true,
+      "detail": false
+    },
+    {
+      "claim": "没有 env 变量时，工作目录里的 config.yaml 也算",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "/health 答 200",
+      "ok": true,
+      "detail": 200
+    },
+    {
+      "claim": "服务进程活着",
+      "ok": true,
+      "detail": "returncode=None"
+    },
+    {
+      "claim": "POST /api/agent/sessions 建成一个会话（写进临时 vault）",
+      "ok": true,
+      "detail": "200 agent_session_9caa202469c346078972afbfc3"
+    },
+    {
+      "claim": "GET /api/agent/sessions 读得回刚建的那一条",
+      "ok": true,
+      "detail": "200 共 1 条"
+    },
+    {
+      "claim": "写入落在仓库外的临时 vault，没有碰真实库",
+      "ok": true,
+      "detail": {
+        "临时 vault 已建": true,
+        "真实库哨兵未变": true
+      }
+    }
+  ],
+  "git_worktree_blind_spot": {
+    "tracked_runtime_files": 0,
+    "untracked_runtime_files": 20
+  },
+  "ok": true
+}

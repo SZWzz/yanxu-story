@@ -234,7 +234,10 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   if (event.type === 'assistant_message_delta') {
     const turn = turnOf(next, turnId);
     if (turn.answerFinal) return next;
-    return withTurn(next, turnId, { assistantText: turn.assistantText + textOf(event.payload) }, sequence);
+    // 契约的键是 text_delta（后端 `agent_runtime/event_projection.py`，pre-P10 的
+    // `agent_service` 同一格）；读默认的 'text' 会把每一帧都当成空串 —— 界面照常「跑完」，
+    // 作者一个字的增量都看不见。
+    return withTurn(next, turnId, { assistantText: turn.assistantText + textOf(event.payload, 'text_delta') }, sequence);
   }
 
   if (event.type === 'run_queued' || event.type === 'run_started' || event.type === 'run_retry') {

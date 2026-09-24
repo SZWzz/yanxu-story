@@ -15,21 +15,36 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from pydantic_ai import CancellationToken
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, RunCancelled, UnexpectedModelBehavior, UserError
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
-from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
-
+from .agent_core.cancellation import CancellationToken
 from .agent_harness import (
-    AgentHarness,
+    DEFAULT_REQUEST_LIMIT,
     HarnessEvent,
-    ModelFactory,
     context_budget_details,
     context_input_char_budget,
+    instructions_for,
 )
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
 from .agent_memory import AgentMemoryStore
-from .agent_store import AgentConflict, AgentExpired, AgentStore
+from .agent_core.types import AssistantMessage, Model, ToolCall, ToolResultMessage
+from .agent_runtime.checkpoint import (
+    as_record,
+    checkpoint_from_legacy_batch,
+    checkpoint_from_pause,
+    load_checkpoint,
+)
+from .agent_runtime.history import (
+    MigrationBlocked,
+    bounded_core_history,
+    core_history_json,
+    core_history_objects,
+    looks_like_legacy_wire_history,
+    migrate_history,
+    migrate_sessions,
+)
+from .agent_runtime.provider import OpenAICompatStreamFn
+from .agent_runtime.runner import CoreHarness
+from .agent_runtime.selection import decide_engine
+from .agent_store import AGENT_CORE_ENGINE, LEGACY_ENGINE, AgentConflict, AgentExpired, AgentStore
 from .agent_tools import (
     AgentLoopCircuitOpen,
     AgentPlanBudgetExceeded,
@@ -40,6 +55,7 @@ from .agent_tools import (
     _read_utf8_file,
     _workspace_path,
     build_story_tool_registry,
+    operation_identity,
 )
 from .agent_contracts import public_operation
 from .ai import (
@@ -48,9 +64,10 @@ from .ai import (
     ProviderTimeout,
     get_model_settings_snapshot,
     normalize_reasoning_effort,
+    agent_wire_headers,
+    resolve_agent_endpoint,
 )
 from .agent_limits import bounded_value, serialized_size
-from pydantic_ai.exceptions import UsageLimitExceeded
 from .story_state import StoryStateError, StoryStateStore
 from .story_documents import ChapterDocumentAdapter
 
@@ -61,7 +78,6 @@ StoreProvider = Callable[[str], StoryStateStore]
 NotesRootProvider = Callable[[str], str | Path]
 WorkspaceRootProvider = Callable[[str], str | Path]
 
-MAX_SESSION_HISTORY_MESSAGES = 80
 MAX_SESSION_HISTORY_CHARS = 120_000
 MAX_AGENT_PROMPT_CHARS = 20_000
 MAX_AGENT_CONTEXT_CHARS = 32_000
@@ -175,6 +191,28 @@ def _write_placement(manifest: Any) -> tuple[str, int | None, int | None]:
     return "unknown", None, None
 
 
+class AgentEngineBlocked(RuntimeError):
+    """判据说「这会话现在谁都不能跑」。它是显式终态，不是「换个引擎试试」的邀请。"""
+
+    def __init__(self, reason: str, detail: str = "") -> None:
+        super().__init__(f"{reason}: {detail}" if detail else reason)
+        self.reason = reason
+        self.detail = detail
+
+
+class CoreRunCanceled(RuntimeError):
+    """引擎交回「被作者停下」：走取消那一格，不许被空正文的兜底记成模型失败。"""
+
+
+class CoreRunFailed(RuntimeError):
+    """引擎自己报的失败码与原因。终态代码由它决定，不由「没有正文」猜。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}" if message else code)
+        self.code = code or "agent_failed"
+        self.message = message
+
+
 @dataclass(frozen=True)
 class Submission:
     session: dict[str, Any]
@@ -191,7 +229,8 @@ class AgentService:
         notes_root_provider: NotesRootProvider,
         *,
         workspace_root_provider: WorkspaceRootProvider | None = None,
-        model_factory: ModelFactory | None = None,
+        # 测试与自定义 Provider 注入 stream_fn 的地方；不传就走 P06 的 OpenAI 兼容适配器。
+        stream_fn_factory: Callable[..., Any] | None = None,
         registry_factory: Callable[[], AgentToolRegistry] = build_story_tool_registry,
         heartbeat_interval: float = 15.0,
         document_service_factory: Callable[[str, Any, Any], Any] | None = None,
@@ -199,7 +238,7 @@ class AgentService:
         self.store_provider = store_provider
         self.notes_root_provider = notes_root_provider
         self.workspace_root_provider = workspace_root_provider or notes_root_provider
-        self.model_factory = model_factory
+        self.stream_fn_factory = stream_fn_factory
         self.registry_factory = registry_factory
         # Apply reuses the conditional-write service rather than writing files itself:
         # `document_operations` is the one idempotency boundary in this repo, and a
@@ -795,13 +834,13 @@ class AgentService:
         *,
         attempt_id: str | None = None,
         run_id: str | None = None,
-        deferred_tool_results: DeferredToolResults | None = None,
     ) -> None:
         turn_id = str(turn["id"])
         existing_task = self._tasks.get(turn_id)
         if existing_task is not None and not existing_task.done():
             return
-        token = CancellationToken()
+        # 令牌的 fencing 键在这里是 turn_id：`_tokens` 就按它索引，作者按停止时找的也是它。
+        token = CancellationToken(turn_id)
         self._tokens[turn_id] = token
         task = asyncio.create_task(
             self._run_turn(
@@ -814,7 +853,6 @@ class AgentService:
                 provider=str(turn.get("provider") or ""),
                 model=str(turn.get("model") or ""),
                 reasoning_effort=str(turn.get("reasoning_effort") or "none"),
-                deferred_tool_results=deferred_tool_results,
             )
         )
         self._tasks[turn_id] = task
@@ -1003,6 +1041,24 @@ class AgentService:
         async with condition:
             condition.notify_all()
 
+    async def _hand_over(self, *, turns: int = 6) -> None:
+        """把事件循环交给等待中的任务（SSE 发送、作者的停止按钮）。
+
+        asyncio 不抢占：worker 落库一条 durable 事件之后如果还要连着跑几十毫秒同步代码，
+        被 `_publish` 叫醒的 SSE 发送任务一步都走不动，作者看到的进度就攒成整坨在回合结束
+        时才出现（本机逐格打点量到 38–53 ms）。轮数是量出来的，不是拍的：唤醒链要走过
+        「`wait_for(queue.get())` 的内层任务 → 外层 `wait_for` → 生成器往下读 durable log →
+        把帧交给 Starlette → body task 写 socket」。**安静窗口三臂**（p06 的 `sse_delivery_ms`，
+        每臂 n=20/形状）：0 轮 31.29 / 2 轮 31.27 / **6 轮 2.50 ms** —— 2 轮与 0 轮之间没有台阶
+        （差 0.02 ms，噪声以下），所以「加两条 sleep(0)」那种剂量量不到任何东西；6 轮把首事件
+        P95 从 47.4 ms 带到 7.84 ms。样本与判定见 perf 基线文档 §3.11。
+        **调小这个数之前必须重跑那条基线**：进程内用例碰不到 socket 那一跳，1 轮还是 6 轮它都绿；
+        它守的是「移除这次让渡」—— 把本函数变成空操作，
+        `test_a_waiting_sse_client_is_served_before_the_model_is_called` 就红。
+        """
+        for _ in range(max(1, int(turns))):
+            await asyncio.sleep(0)
+
     async def _record_harness_event(
         self,
         project_id: str,
@@ -1080,9 +1136,6 @@ class AgentService:
             lease_token=lease_token,
         )
 
-    @staticmethod
-    def _history_json(history: list[Any]) -> list[Any]:
-        return json.loads(ModelMessagesTypeAdapter.dump_json(history).decode("utf-8"))
 
     @staticmethod
     def _validate_context(context: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1095,144 +1148,6 @@ class AgentService:
             raise ValueError(f"agent context exceeds {MAX_AGENT_CONTEXT_CHARS} characters")
         return value
 
-    @classmethod
-    def _bounded_history(
-        cls,
-        history: Sequence[Any],
-        *,
-        max_chars: int | None = None,
-    ) -> list[Any]:
-        """Keep complete recent model messages within the session budget."""
-
-        raw = cls._history_json(list(history))
-        history_char_limit = max(1, int(max_chars or MAX_SESSION_HISTORY_CHARS))
-        while raw and (
-            len(raw) > MAX_SESSION_HISTORY_MESSAGES
-            or len(json.dumps(raw, ensure_ascii=False, separators=(",", ":"))) > history_char_limit
-        ):
-            # A PydanticAI conversation round may contain several response /
-            # tool-return messages.  A new user-prompt part is the only safe
-            # cut point; trimming at every ``kind=request`` would leave a
-            # tool-return request whose matching call was discarded.
-            group_starts = []
-            for index, item in enumerate(raw):
-                if not isinstance(item, Mapping) or item.get("kind") != "request":
-                    continue
-                parts = item.get("parts") if isinstance(item.get("parts"), list) else []
-                if any(isinstance(part, Mapping) and part.get("part_kind") == "user-prompt" for part in parts):
-                    group_starts.append(index)
-            if not group_starts:
-                raw.clear()
-                continue
-            if group_starts[0] > 0:
-                del raw[: group_starts[0]]
-                continue
-            if len(group_starts) > 1:
-                del raw[: group_starts[1]]
-            else:
-                # One oversized group cannot be made valid by dropping a
-                # message from its middle; discard the whole group instead.
-                raw.clear()
-        return list(ModelMessagesTypeAdapter.validate_python(raw))
-
-    def _pending_from_deferred(
-        self,
-        deferred: DeferredToolRequests,
-        *,
-        registry: AgentToolRegistry,
-        context: AgentToolContext,
-    ) -> dict[str, Any] | None:
-        items: list[dict[str, Any]] = []
-        for call in deferred.approvals:
-            items.append(
-                {
-                    "kind": "approval",
-                    "tool_name": call.tool_name,
-                    "tool_call_id": call.tool_call_id,
-                    "args": call.args,
-                    "preview": self._tool_preview(registry, context, call.tool_name, call.args, call.tool_call_id),
-                }
-            )
-        for call in deferred.calls:
-            items.append(
-                {
-                    "kind": "question",
-                    "tool_name": call.tool_name,
-                    "tool_call_id": call.tool_call_id,
-                    "args": call.args,
-                    "metadata": deferred.metadata.get(call.tool_call_id, {}),
-                }
-            )
-        if not items:
-            return None
-        kinds = {str(item["kind"]) for item in items}
-        return {"kind": next(iter(kinds)) if len(kinds) == 1 else "mixed", "items": items}
-
-    @staticmethod
-    def _deferred_results_from_attempt(
-        attempt: Mapping[str, Any] | None,
-        interactions: Sequence[Mapping[str, Any]],
-    ) -> DeferredToolResults | None:
-        if not attempt:
-            return None
-        decisions = dict(attempt.get("deferred_results") or {})
-        if not decisions:
-            decisions = {
-                str(item.get("tool_call_id")): dict(item.get("decision") or {})
-                for item in interactions
-                if item.get("status") == "resolved"
-            }
-        if not decisions:
-            return None
-        approvals: dict[str, Any] = {}
-        calls: dict[str, Any] = {}
-        for item in interactions:
-            call_id = str(item.get("tool_call_id") or "")
-            decision = decisions.get(call_id) or {}
-            kind = str(item.get("kind") or "")
-            if kind == "approval":
-                approvals[call_id] = (
-                    ToolApproved()
-                    if bool(decision.get("approved"))
-                    else ToolDenied(str(decision.get("reason") or "作者拒绝了这项操作。"))
-                )
-            elif kind == "question":
-                calls[call_id] = str(decision.get("answer") or "")
-        if not approvals and not calls:
-            return None
-        # PydanticAI's DeferredToolResults fields are mappings and its resume
-        # path iterates both of them.  Passing ``None`` works poorly after a
-        # restart (the provider loop raises while calling ``.items``), so keep
-        # the empty side as an explicit empty mapping.
-        return DeferredToolResults(approvals=approvals, calls=calls)
-
-    @staticmethod
-    def _history_supports_deferred_results(
-        history: Sequence[Any],
-        deferred_tool_results: DeferredToolResults,
-    ) -> bool:
-        """Check that the persisted history contains the response being resumed."""
-
-        call_ids = {
-            str(tool_call_id)
-            for tool_call_id in (
-                *deferred_tool_results.calls.keys(),
-                *deferred_tool_results.approvals.keys(),
-            )
-            if str(tool_call_id).strip()
-        }
-        if not call_ids:
-            return False
-        for message in reversed(history):
-            if not isinstance(message, ModelResponse):
-                continue
-            response_call_ids = {
-                str(part.tool_call_id)
-                for part in message.tool_calls
-                if str(part.tool_call_id or "").strip()
-            }
-            return call_ids.issubset(response_call_ids)
-        return False
 
     @staticmethod
     def _question_resume_prompt(
@@ -1284,7 +1199,12 @@ class AgentService:
         args: Mapping[str, Any] | str | None,
         tool_call_id: str,
     ) -> dict[str, Any]:
-        operation_id = f"{context.session_id}:{context.turn_id}:{tool_call_id}"
+        operation_id = operation_identity(
+            session_id=context.session_id,
+            turn_id=context.turn_id,
+            tool_call_id=tool_call_id,
+            args=args or {},
+        )
         try:
             return registry.preview_call(
                 tool_name,
@@ -1302,6 +1222,375 @@ class AgentService:
                 "error": str(exc) or "preview failed",
             }
 
+    def _require_core_engine(self, store: AgentStore, session_id: str) -> None:
+        """确认这一回合能在 Python core 上跑，并把该绑的绑定、该迁的迁掉；跑不动就抛阻塞。
+
+        判据只有 3a 那一份，这里不复制规则，也不留「换一个引擎再试一次」的出口。
+
+        绑定发生在派单**之前**：跑完再绑会留下「这一回合到底属于哪个引擎」无人记账的窗口，
+        而那个窗口正是失败后能被换引擎重跑的地方。`bind_session_engine` 写一次即锁，
+        并发里谁先绑谁赢 —— 后到的判断只能沿用，这正是「不换引擎重跑」的意思。
+
+        P10 起判据可能答 `migrate`：本构建只有一个模型循环，带旧原文的会话先迁、迁完再问。
+        迁移不是后台任务 —— 放到后台就等于「这一回合用一份读不出来的历史开跑」。
+        """
+        decision = decide_engine(store, session_id)
+        if decision.action == "migrate":
+            migrate_sessions(store, only=session_id)
+            if store.bound_engine(session_id) == LEGACY_ENGINE:
+                # 0.6.0 期间绑在旧引擎上的会话：换绑需要 envelope 里那份已验证的迁移记录，
+                # 拿不到就留着让下面的重新判定给出阻塞理由，而不是「看起来迁好了」就改口。
+                try:
+                    store.rebind_session_engine_after_migration(
+                        session_id, from_engine=LEGACY_ENGINE, to_engine=AGENT_CORE_ENGINE
+                    )
+                except AgentConflict:
+                    pass
+            decision = decide_engine(store, session_id)
+        if decision.action == "blocked":
+            raise AgentEngineBlocked(decision.reason, decision.detail)
+        if decision.bind:
+            try:
+                store.bind_session_engine(session_id, engine=decision.bind)
+            except AgentConflict:
+                bound = store.bound_engine(session_id)
+                if bound != decision.bind:
+                    raise AgentEngineBlocked(
+                        "engine_already_bound",
+                        f"会话已绑定 {bound}，判据却建议 {decision.bind}：换引擎重跑会把一次失败变成两次副作用",
+                    )
+        if decision.engine != AGENT_CORE_ENGINE:
+            # 判据只剩一个可跑的引擎；给出别的值说明它被改坏了或库里有一个本构建不认识的引擎。
+            raise AgentEngineBlocked(
+                "engine_not_available",
+                f"判据给出引擎 {decision.engine!r}（{decision.reason}），本构建只能跑 {AGENT_CORE_ENGINE}",
+            )
+
+    def _core_resume_ready(self, store: AgentStore, turn_id: str) -> bool:
+        """checkpoint 在、等的那几笔作者都答了，**且那一批不是提问** —— 才走恢复。
+
+        只看「有没有 checkpoint」会把批完之后的第三次尝试也带回恢复路径；判据必须落在
+        checkpoint 自己声明的那些 `tool_call_id` 上。
+
+        提问要单独排除：重放一个提问等于把同一个问题再问作者一遍，而答案早就落在 interaction 行里。
+        提问没有副作用，所以它由 `resume_prompt` 那条路重开一跑（作者的答案写进 prompt）。
+        混批（同一批里既有审批又有提问）按审批处理：那一格的**实际形状**已跨树测过（专项进度 §25，
+        新场景 `mixed_batch`），登记过的差只是「答过的提问不再发一次 `tool_finished`」——
+        答案由 `resume_prompt` 那条路折进重开那一跑的提示词，提问不被重放。
+        """
+        checkpoint = load_checkpoint(store, turn_id)
+        if checkpoint is None or not checkpoint.pending_interactions:
+            return False
+        declared = {item.tool_call_id for item in checkpoint.pending_interactions}
+        rows = [
+            item for item in store.list_interactions(turn_id) if str(item.get("tool_call_id") or "") in declared
+        ]
+        if not rows:
+            return False
+        if all(str(item.get("kind") or "") == "question" for item in rows):
+            return False
+        resolved = {
+            str(item.get("tool_call_id") or "")
+            for item in rows
+            if item.get("status") == "resolved"
+        }
+        return all(item.tool_call_id in resolved for item in checkpoint.pending_interactions)
+
+    def _readable_history(
+        self, store: AgentStore, session_id: str, raw: list[Any], source: str
+    ) -> list[Any]:
+        """一格历史能不能交给 core：认得就交给它，认不得要说得出名字。
+
+        只有一种「读不懂」可以换来源：0.6.0 之前那份 wire JSON（`kind`/`parts`，没有 `role`），
+        它的权威在 envelope 里。其它形状一律停下来 —— 把读不懂当成「这会话没说过话」，作者看见的
+        是一次成功的回合，看不见的是他之前那几轮被忘掉了。换来源也不许把忘历史当通过：envelope
+        不在或为空就是没迁成，宁可停下来报原因。
+        """
+        try:
+            core_history_objects(raw)
+        except MigrationBlocked as blocked:
+            if not looks_like_legacy_wire_history(raw):
+                raise AgentEngineBlocked(
+                    "history_shape_unsupported",
+                    f"{source}本构建读不懂（{blocked.detail}）；没有可换的来源时不猜，这一回合不跑",
+                )
+            migrated = self._migrated_envelope_or_none(store, session_id)
+            if migrated is None:
+                # 「没有可换的来源」才拦。envelope 在、状态是 migrated 而 messages 为空，
+                # 那是这个会话**确实没跑完过任何回合**（挂起这回合是第一条），不是忘掉历史。
+                raise AgentEngineBlocked(
+                    "legacy_history_not_migrated",
+                    f"{source}是 0.6.0 之前的 wire JSON，可迁移记录（envelope）读不出来；"
+                    "这一回合不跑，而不是当作没有历史",
+                )
+            return migrated
+        return raw
+
+    def _require_approved_batch_is_resumable(
+        self, store: AgentStore, turn_id: str, interactions: list[Any]
+    ) -> None:
+        """作者批准了、可这一批没有可恢复的事实 —— 不许顺着把它跑成一次成功的回合。
+
+        没有 checkpoint 时走的是「重开一跑」：批准记录（interaction 行）还在，可那一笔被批准的
+        调用不在任何待发批次里，模型答完正文这一回合就 succeeded —— 作者看到「已写好」，文件一个
+        字没动。旧库留下的挂起回合正是这个形状（0.6.0 之前不写 checkpoint），实测见
+        `scripts/p10_legacy_vault_proof.py` 的读侧报告：批准之后 `tool_finished` 0 次。
+
+        判据落在「批了、且台账里没有这一笔落地的写」上：已落地的（旧引擎执行过、或重复批准过）
+        不欠执行，因此不该被这条挡住。
+        """
+        approved = {
+            str(item.get("tool_call_id") or "")
+            for item in interactions
+            if item.get("status") == "resolved"
+            and str(item.get("kind") or "") == "approval"
+            and isinstance(item.get("decision"), Mapping)
+            and bool(item["decision"].get("approved"))
+        }
+        if not approved or load_checkpoint(store, turn_id) is not None:
+            return
+        landed = {
+            str(row.get("tool_call_id") or "")
+            for row in store.list_operations(turn_id)
+            if str(row.get("status") or "") in {"applied", "reconciled"}
+        }
+        owed = sorted(approved - landed)
+        if not owed:
+            return
+        raise AgentEngineBlocked(
+            "approved_batch_without_checkpoint",
+            f"这 {len(owed)} 笔批准没有可恢复的执行事实（挂起发生在 0.6.0 之前，或恢复记录已丢）："
+            "重开一跑不会把它们再执行一次，也不会把它们记成已落地；请重新发起这次修改",
+        )
+
+    def _materialize_legacy_checkpoint(
+        self,
+        store: AgentStore,
+        session_id: str,
+        turn_id: str,
+        attempt: Mapping[str, Any],
+        turn: Mapping[str, Any],
+    ) -> None:
+        """旧库挂起的那一批批准，重建成一份能恢复的 checkpoint —— 补一次就不再多写。
+
+        0.6.0 之前挂起的回合不写 checkpoint 表，所以作者批准之后新引擎既不能续跑（没有恢复事实），
+        也不该「重开一跑当作没事」（那一笔被批准的写没人执行，而回合会成功收尾 —— §21 那条伪成功）。
+        迁移记录（envelope 的 `pending`）里有全部需要的东西：调用、参数、参数指纹、预览与已落地情况。
+
+        这里**不执行任何写**：它只是把事实补回原处，执行仍由恢复路径那三道闸管（journal applied、
+        网关比 `args_hash`、handler 比 CAS `expected_hash`）。判据不满足就静默返回 ——
+        让 §21 那条拦阻继续负责说「不能续跑」，而不是在这里造一份自己都不确信的恢复事实。
+        """
+        if load_checkpoint(store, turn_id) is not None:
+            return
+        envelope = store.load_history_envelope(session_id)
+        if not envelope or str(envelope.get("status") or "") != "migrated":
+            return
+        payload = json.loads(envelope.get("payload_json") or "{}")
+        batch = payload.get("pending")
+        if not isinstance(batch, Mapping) or not (batch.get("items") or []):
+            return
+        # 批次必须**属于这一回合**：envelope 的 pending 是迁移那一刻的快照，会话里后起的
+        # 另一回合拿它补 checkpoint，等于把上一回合的批准接到这一回合的执行上。
+        mine = [item for item in (batch.get("items") or ())
+                if isinstance(item, Mapping) and str(item.get("turn_id") or "") == turn_id]
+        if not mine:
+            return
+        batch = {**batch, "items": mine}
+        transcript = self._legacy_turn_transcript(turn, attempt, payload)
+        if not transcript:
+            return
+        run_id = str(attempt.get("run_id") or "")
+        if not run_id:
+            return
+        checkpoint = checkpoint_from_legacy_batch(
+            run_id=run_id,
+            batch=batch,
+            transcript=transcript,
+            config_fingerprint=str(attempt.get("config_fingerprint") or ""),
+        )
+        store.save_checkpoint(
+            as_record(checkpoint),
+            session_id=session_id,
+            turn_id=turn_id,
+            attempt_id=str(attempt.get("id") or ""),
+            run_id=run_id,
+        )
+
+    def _legacy_turn_transcript(
+        self, turn: Mapping[str, Any], attempt: Mapping[str, Any], payload: Mapping[str, Any]
+    ) -> list[Any]:
+        """挂起那一回合自己的现场，转成 core 能读的中立消息。
+
+        顺序是「谁离这一回合更近」：回合列 → 本次尝试列 → envelope。续跑拿到的是**新建的**尝试行，
+        它的 `result_history` 是空的（实测），旧引擎留下的那几行在 `turns.message_history_json` 上；
+        而会话列只记跑完的回合，挂起这一回合不在里面（envelope 因此可能是空的）。
+        转不动就交空 —— 交空让上面那条不补 checkpoint，比按猜的形状续跑好。
+        """
+        raw = turn.get("message_history") or turn.get("message_history_json") or attempt.get("result_history") or []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "[]")
+            except json.JSONDecodeError:
+                raw = []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw or "[]")
+            except json.JSONDecodeError:
+                raw = []
+        if isinstance(raw, list) and looks_like_legacy_wire_history(raw):
+            try:
+                converted = migrate_history(session={"message_history_json": json.dumps(raw, ensure_ascii=False)})
+            except MigrationBlocked:
+                return []
+            messages = [dict(message) for message in converted.messages]
+        else:
+            messages = [dict(message) for message in (payload.get("messages") or []) if isinstance(message, Mapping)]
+        return [message for message in messages if str(message.get("role") or "") != "system"]
+
+    def _core_history_payload(
+        self,
+        store: AgentStore,
+        session_id: str,
+        attempt: Mapping[str, Any],
+        turn: Mapping[str, Any],
+        session: Mapping[str, Any],
+    ) -> list[Any]:
+        """core 会话读历史的那份来源：本次尝试/回合自己的现场 → 会话列 → 迁移出来的 envelope。
+
+        顺序按「谁离这一回合更近」排。会话列在每一次成功回合后被重写成完整的中立 transcript，
+        所以它在「已经在 core 上跑过」之后就是权威；只有迁好了但还没跑过任何 core 回合的会话
+        才仍然带着旧引擎的 wire JSON —— 那种时候 envelope 才是权威，把旧形状当中立历史读会
+        把整段上下文读空（这一条就是那么被读空的）。
+        """
+        stored = attempt.get("result_history") or turn.get("message_history") or []
+        payload: list[Any] = []
+        if stored:
+            payload = self._readable_history(store, session_id, list(stored), "本次尝试/回合留下的历史")
+        else:
+            column = list(session.get("message_history") or [])
+            if column:
+                payload = self._readable_history(store, session_id, column, "会话列里的历史")
+            else:
+                payload = self._migrated_envelope_payload(store, session_id)
+        # 开头那条 system 是**上一个回合**按当时的授权模式与记忆块写出来的指令。带着它进新回合，
+        # 等于作者改了模式之后引擎还照着旧措辞办 —— 指令由本回合重新生成，历史只带问答。
+        def role_of(item: Any) -> str:
+            if isinstance(item, Mapping):
+                return str(item.get("role") or "")
+            return str(getattr(item, "role", "") or "")
+
+        return [item for item in payload if role_of(item) != "system"]
+
+    def _migrated_envelope_or_none(self, store: AgentStore, session_id: str) -> list[Any] | None:
+        """迁移记录里那份中立历史；`None` = 根本没有可用的迁移记录（没迁、或迁被阻塞）。"""
+        envelope = store.load_history_envelope(session_id)
+        if not envelope:
+            return None
+        payload = json.loads(envelope.get("payload_json") or "{}")
+        if str(envelope.get("status") or "") == "migrated":
+            return list(payload.get("messages") or [])
+        return None
+
+    def _migrated_envelope_payload(self, store: AgentStore, session_id: str) -> list[Any]:
+        return self._migrated_envelope_or_none(store, session_id) or []
+
+    def _core_stream_fn(
+        self,
+        story_store: Any,
+        settings: Mapping[str, Any],
+        *,
+        provider: str,
+        model: str,
+        session_id: str = "",
+        project_id: str = "global",
+    ) -> Any:
+        """core 的模型面。测试注入 scripted stream；默认用 P06 那个 OpenAI 兼容适配器。
+
+        生产那条路走 `resolve_agent_endpoint`：与旧引擎同一把尺子 —— 配置不全就在发请求之前
+        拒绝，并且凭据是**现取**的（`api_key` 从来不在 attempt config 里，那是故意的）。
+        """
+        if self.stream_fn_factory is not None:
+            return self.stream_fn_factory(settings=settings, provider=provider, model=model)
+        endpoint = resolve_agent_endpoint(story_store, settings or None)
+        return OpenAICompatStreamFn(
+            base_url=endpoint["base_url"],
+            provider=endpoint["provider"],
+            model_name=endpoint["model"],
+            api_key=endpoint["api_key"],
+            timeout_seconds=float(endpoint["timeout_seconds"] or 30.0),
+            # 品牌专属请求头（opencode-go 的会话亲和）。身份三件由适配器自己带，这里不抄
+            # 第二份 —— 唯一定义见 `ai.CLIENT_IDENTITY_HEADERS`。
+            header_builder=lambda _payload: agent_wire_headers(endpoint["provider"], session_id, project_id),
+        )
+
+    def _pending_with_previews(
+        self,
+        pending: Mapping[str, Any] | None,
+        *,
+        registry: AgentToolRegistry,
+        context: AgentToolContext,
+    ) -> dict[str, Any] | None:
+        """core 交回的挂起批次补上 preview —— 作者批准的那张卡必须有可核对的预览。
+
+        作者批准时必须看到那笔写到底改什么，所以预览在服务侧算，而不是信模型给的回执。
+        """
+        if not pending:
+            return None
+        items: list[dict[str, Any]] = []
+        for raw in pending.get("items") or []:
+            item = dict(raw)
+            if str(item.get("kind") or "") == "approval":
+                item["preview"] = self._tool_preview(
+                    registry,
+                    context,
+                    str(item.get("tool_name") or ""),
+                    item.get("args") or {},
+                    str(item.get("tool_call_id") or ""),
+                )
+            items.append(item)
+        if not items:
+            return None
+        kinds = {str(item.get("kind") or "") for item in items}
+        return {"kind": next(iter(kinds)) if len(kinds) == 1 else "mixed", "items": items}
+
+    def _core_checkpoint(
+        self,
+        *,
+        registry: AgentToolRegistry,
+        context: AgentToolContext,
+        run_id: str,
+        messages: Sequence[Any],
+        pending: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """把 core 暂停那一刻的批次打包成 P08#2 的恢复凭据（同事务写进 checkpoint 表）。"""
+        batch: list[ToolCall] = []
+        for message in reversed(list(messages)):
+            if isinstance(message, AssistantMessage):
+                calls = [block for block in message.content or [] if isinstance(block, ToolCall)]
+                if calls:
+                    batch = calls
+                    break
+        suspended = {str(item.get("tool_call_id") or "") for item in pending.get("items") or []}
+        landed = {
+            message.tool_call_id
+            for message in messages
+            if isinstance(message, ToolResultMessage) and not (message.details or {}).get("storyide_suspend")
+        }
+        return as_record(
+            checkpoint_from_pause(
+                run_id=run_id,
+                tool_calls=batch,
+                executed_tool_call_ids=[call.id for call in batch if call.id in landed],
+                pending_tool_call_ids=[call.id for call in batch if call.id in suspended],
+                transcript=list(messages),
+                context=context,
+                registry=registry,
+                config_fingerprint=str(context.context_snapshot.get("config_fingerprint") or ""),
+                instructions_fingerprint=str(context.context_snapshot.get("instructions_fingerprint") or ""),
+            )
+        )
+
     async def _run_turn(
         self,
         project_id: str,
@@ -1314,7 +1603,6 @@ class AgentService:
         provider: str,
         model: str,
         reasoning_effort: str,
-        deferred_tool_results: DeferredToolResults | None = None,
     ) -> None:
         if not await self._wait_for_turn_order(project_id, session_id, turn_id, token):
             store = self._store(project_id)
@@ -1364,47 +1652,14 @@ class AgentService:
             list[Any],
             AgentToolContext,
             AgentToolRegistry,
-            AgentHarness,
+            CoreHarness,
         ]:
-            nonlocal deferred_tool_results, resume_prompt
-            self._append(
-                project_id,
-                session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                event_type="run_started",
-                status="running",
-                payload={"attempt": attempt_count},
-                worker_id=self.worker_id,
-                lease_token=lease_token,
-            )
-            self._append(
-                project_id,
-                session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                event_type="model_started",
-                status="running",
-                payload={"attempt": attempt_count},
-                worker_id=self.worker_id,
-                lease_token=lease_token,
-            )
+            nonlocal resume_prompt
             session = store.get_session(session_id)
             if session is None:
                 raise KeyError("agent session not found")
             attempt = store.get_attempt(attempt_id) or claimed
             interactions = store.list_interactions(turn_id)
-            resolved_tool_results = deferred_tool_results
-            if resolved_tool_results is None:
-                resolved_tool_results = self._deferred_results_from_attempt(attempt, interactions)
-            deferred_tool_results = resolved_tool_results
-            history_payload = (
-                attempt.get("base_history")
-                if resolved_tool_results is None
-                else attempt.get("result_history") or turn.get("message_history") or []
-            ) or session.get("message_history") or []
             config = attempt.get("config") or {}
             context_window = int(config.get("context_window") or 0) or None
             max_output_tokens = int(config.get("max_output_tokens") or 0) or None
@@ -1412,37 +1667,31 @@ class AgentService:
                 context_window,
                 max_output_tokens=max_output_tokens,
             )
-            history = self._bounded_history(
-                ModelMessagesTypeAdapter.validate_python(history_payload),
-                max_chars=context_input_char_budget(
-                    context_window,
-                    max_output_tokens=max_output_tokens,
-                ),
+            char_budget = context_input_char_budget(
+                context_window,
+                max_output_tokens=max_output_tokens,
             )
-            if (
-                resolved_tool_results is not None
-                and not self._history_supports_deferred_results(history, resolved_tool_results)
-                and not resolved_tool_results.approvals
-            ):
-                decisions = dict(attempt.get("deferred_results") or {})
-                if not decisions:
-                    decisions = {
-                        str(item.get("tool_call_id")): dict(item.get("decision") or {})
-                        for item in interactions
-                        if item.get("status") == "resolved"
-                    }
+            self._require_core_engine(store, session_id)
+            self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
+            self._require_approved_batch_is_resumable(store, turn_id, interactions)
+            # 历史是中立 JSON（envelope、checkpoint，或上一次落库的 `result_history`）。
+            # 挂起的审批不在这条历史里 —— 续跑走 P08#2 那份 checkpoint 与 durable interaction。
+            history = bounded_core_history(
+                self._core_history_payload(store, session_id, attempt, turn, session),
+                max_chars=char_budget,
+            )
+            answered = {
+                str(item.get("tool_call_id")): dict(item.get("decision") or {})
+                for item in interactions
+                if item.get("status") == "resolved" and str(item.get("kind") or "") == "question"
+            }
+            if answered:
+                # 提问没有副作用，作者的答案按既有宿主规矩重开一轮（同款文案与判据），
+                # 而不是把回答过的 `ask_user_question` 再执行一次 —— 那一执行就是再问一次。
                 resume_prompt = self._question_resume_prompt(
-                    str(turn.get("prompt") or ""),
-                    interactions,
-                    decisions,
+                    str(turn.get("prompt") or ""), interactions, answered
                 )
                 if resume_prompt is not None:
-                    # A question has no side effect. Re-injecting the author's
-                    # answer as a fresh prompt is safe and makes old/provider
-                    # checkpoints recoverable without pretending a missing
-                    # ModelResponse exists. Approval resumes never enter this
-                    # branch and therefore cannot bypass authorization.
-                    deferred_tool_results = None
                     history = []
             memory_snapshot: dict[str, Any]
             try:
@@ -1546,6 +1795,17 @@ class AgentService:
                     and isinstance(item.get("decision"), Mapping)
                     and bool(item["decision"].get("approved"))
                 },
+                # Python core 没有框架的 deferred-tool 通道：「作者拒过」这件事必须自己带，
+                # 否则第二遍网关会把拒绝当成没问过，再弹一张一模一样的卡。
+                # 只算 approval 那一类 —— 回答过的问题不是拒绝。
+                declined_interactions={
+                    str(item.get("tool_call_id")): dict(item.get("decision") or {})
+                    for item in interactions
+                    if item.get("status") == "resolved"
+                    and str(item.get("kind") or "") == "approval"
+                    and isinstance(item.get("decision"), Mapping)
+                    and not bool(item["decision"].get("approved"))
+                },
                 operation_journal=store,
                 loop_guard=ToolLoopGuard(),
             )
@@ -1564,10 +1824,61 @@ class AgentService:
                 context,
                 available_tool_names=visible_tool_names,
             )
-            harness = AgentHarness(registry, model_factory=self.model_factory)
+            harness: Any = CoreHarness(
+                registry,
+                stream_fn=self._core_stream_fn(
+                    store.story_store,
+                    dict(attempt.get("config") or {}),
+                    provider=provider,
+                    model=model,
+                    session_id=session_id,
+                    project_id=project_id,
+                ),
+                # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
+                # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
+                instructions_for=instructions_for,
+                # 作者设定的窗口/输出上限随请求走：适配器靠它算 `max_tokens`。
+                model=Model(
+                    id=str((attempt.get("config") or {}).get("model") or model or ""),
+                    provider=str((attempt.get("config") or {}).get("provider") or ""),
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                ),
+                # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
+                # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
+                max_turns=DEFAULT_REQUEST_LIMIT,
+            )
             return session, attempt, history, context, registry, harness
 
         try:
+            self._append(
+                project_id,
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="run_started",
+                status="running",
+                payload={"attempt": attempt_count},
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+            )
+            self._append(
+                project_id,
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="model_started",
+                status="running",
+                payload={"attempt": attempt_count},
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+            )
+            # 这两条已经落库并 `_publish` 了：先把它交出去，再去做那段不撒手的回合前言
+            # （引擎绑定、历史、记忆检索、注册表、harness）。放在同一个 try 里，
+            # 所以掉 lease 时仍然走原来那条 `AgentConflict → 静默返回` 的路。
+            await self._hand_over()
             session, attempt, history, context, registry, harness = prepare_claimed_run()
         except AgentConflict:
             return
@@ -1577,6 +1888,10 @@ class AgentService:
                 provider=provider,
                 model=model,
             )
+            if isinstance(exc, AgentEngineBlocked):
+                # 判据说谁都不能跑：代码就是它给的那个原因，不许被压成 `agent_failed`
+                # 再被上层当成「重试一次也许就好了」。
+                code, message = exc.reason, (exc.detail or exc.reason)
             logger.exception(
                 "StoryIDE agent preparation failed code=%s exception_type=%s",
                 code,
@@ -1612,6 +1927,10 @@ class AgentService:
                 usage.update(dict(event.payload))
             if event.type == "assistant_message_completed":
                 completion_payload.update(dict(event.payload))
+            if event.type in {"run_failed", "run_canceled"}:
+                # 终态事件归 finalize 那一次事务写。投影器那份在这里落地，作者就会在同一份
+                # 时间线上读到两个结局，而且事件里的代码与 turn 行的代码各说各话。
+                return
             await self._record_harness_event(
                 project_id,
                 session_id,
@@ -1635,30 +1954,42 @@ class AgentService:
                     token,
                 )
             )
-            result = await harness.run(
-                prompt=(
-                    resume_prompt
-                    if resume_prompt is not None
-                    else (None if deferred_tool_results is not None else turn["prompt"])
-                ),
-                context=context,
-                on_event=on_event,
-                planning_prompt=resume_prompt or turn["prompt"],
-                message_history=None if resume_prompt is not None else (history or None),
-                deferred_tool_results=deferred_tool_results,
-                provider=provider,
-                model=model,
-                reasoning_effort=reasoning_effort,
-                settings_snapshot=dict(attempt.get("config") or {}),
-                cancellation_token=token,
+            core_resume = self._core_resume_ready(store, turn_id)
+            if core_resume:
+                result = await harness.resume(
+                    context=context,
+                    on_event=on_event,
+                    turn_id=turn_id,
+                    planning_prompt=resume_prompt or turn["prompt"],
+                    reasoning_effort=reasoning_effort,
+                    cancellation_token=token,
+                )
+            else:
+                result = await harness.run(
+                    prompt=resume_prompt if resume_prompt is not None else turn["prompt"],
+                    context=context,
+                    on_event=on_event,
+                    planning_prompt=resume_prompt or turn["prompt"],
+                    message_history=None if resume_prompt is not None else (history or None),
+                    provider=provider,
+                    model=model,
+                    reasoning_effort=reasoning_effort,
+                    settings_snapshot=dict(attempt.get("config") or {}),
+                    cancellation_token=token,
+                )
+            if result.status == "canceled":
+                raise CoreRunCanceled()
+            if result.status == "failed":
+                detail = dict(result.detail or {})
+                raise CoreRunFailed(
+                    str(detail.get("code") or "agent_failed"),
+                    str(detail.get("message") or ""),
+                )
+            # core 的历史是中立 JSON；裁短按 user 边界，和旧引擎那份 adapter 互不干涉。
+            result_history_json = core_history_json(
+                bounded_core_history(list(result.messages), max_chars=MAX_SESSION_HISTORY_CHARS)
             )
-            result_history = self._bounded_history(result.message_history or history)
-            result_history_json = self._history_json(result_history)
-            pending = (
-                self._pending_from_deferred(result.deferred, registry=registry, context=context)
-                if result.deferred
-                else None
-            )
+            pending = self._pending_with_previews(result.pending, registry=registry, context=context)
             if pending is not None:
                 persisted = store.persist_deferred_interaction(
                     turn_id=turn_id,
@@ -1671,6 +2002,15 @@ class AgentService:
                     ],
                     worker_id=self.worker_id,
                     lease_token=lease_token,
+                    # core 的暂停没有框架的 checkpoint 可续，恢复靠 P08#2 那份 checkpoint：
+                    # 同一事务里不写它，作者批准之后就只剩「谈不上的恢复」。
+                    checkpoint=self._core_checkpoint(
+                        registry=registry,
+                        context=context,
+                        run_id=run_id,
+                        messages=result.messages,
+                        pending=pending,
+                    ),
                 )
                 for persisted_event in persisted.get("events") or []:
                     self._publish(project_id, session_id, persisted_event)
@@ -1729,7 +2069,7 @@ class AgentService:
                 # memory on ``run_finished`` then observe the completed turn
                 # summary instead of racing the filesystem write.
                 self._publish(project_id, session_id, finalized["event"])
-        except RunCancelled:
+        except CoreRunCanceled:
             try:
                 finalized = store.finalize_terminal(
                     attempt_id=attempt_id,
@@ -1857,45 +2197,18 @@ class AgentService:
 
     @staticmethod
     def _safe_failure(exc: Exception) -> tuple[str, str]:
+        if isinstance(exc, CoreRunFailed):
+            # 引擎已经报出它是哪一种失败：代码原样落库，别再往下落到
+            # 「没有正文 ⇒ invalid_model_output」那条兜底 —— 那会把可重试的
+            # provider 故障说成「模型说胡话」。
+            return exc.code, exc.message or "模型服务失败，请稍后重试。"
         if isinstance(exc, AgentLoopCircuitOpen):
             return exc.code, exc.message
         if isinstance(exc, (AgentPlanBudgetExceeded, AgentPlanPhaseViolation)):
             return exc.code, exc.message
-        if isinstance(exc, UsageLimitExceeded):
-            return "usage_limit_exceeded", "Agent 达到本次运行上限，请缩小任务后重试。"
-        if isinstance(exc, ModelHTTPError):
-            body = exc.body
-            body_text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, sort_keys=True)
-            body_lower = body_text.lower()
-            if "creditserror" in body_lower or "insufficient balance" in body_lower or "insufficient credits" in body_lower:
-                return "provider_credits_exhausted", "模型服务已识别当前 Key，但账户额度不足，请补充额度或更换 provider。"
-            if exc.status_code == 429:
-                return "provider_rate_limited", "模型服务请求过于频繁，请稍后重试。"
-            if exc.status_code in {401, 403}:
-                return (
-                    "provider_auth_failed",
-                    f"模型服务认证失败（HTTP {exc.status_code}），请检查当前 provider 的 API key、接口地址和请求头。",
-                )
-            if exc.status_code == 404:
-                return (
-                    "provider_model_or_endpoint_not_found",
-                    "模型或 provider 接口不存在（HTTP 404），请检查模型名称和接口地址。",
-                )
-            if exc.status_code == 400:
-                return (
-                    "provider_bad_request",
-                    "provider 拒绝了请求（HTTP 400），请检查模型、推理设置和请求格式。",
-                )
-            return "provider_failed", "模型服务返回错误，请稍后重试。"
-        if isinstance(exc, ModelAPIError):
-            return "provider_unavailable", "模型服务连接失败，请检查 provider 配置。"
-        if isinstance(exc, UnexpectedModelBehavior):
-            return "invalid_model_output", "模型返回格式无效，未生成可确认的回答。"
-        if isinstance(exc, UserError):
-            text = str(exc).lower()
-            if "tool call results" in text or "message history" in text or "unprocessed tool calls" in text:
-                return "agent_resume_invalid", "Agent 恢复上下文无效，当前任务未执行，请重新开始。"
-            return "agent_runtime_error", "Agent 运行时契约无效，当前任务未执行，请重试。"
+        # 到了 wire 那一格，代码由适配器给（`provider.classify_http_failure`）；但「请求还没
+        # 发出去就被配置挡住」这一格只有服务层看得见：`ai.resolve_agent_endpoint` 抛的是宿主
+        # 自己的 `ProviderUnavailable`/`ProviderTimeout`/`ProviderError`，不是任何引擎的类型。
         if isinstance(exc, ProviderTimeout):
             return "provider_timeout", "模型服务超时，请稍后重试。"
         if isinstance(exc, ProviderUnavailable):
@@ -2101,7 +2414,6 @@ class AgentService:
                     turn,
                     attempt_id=str(resume_attempt["id"]),
                     run_id=str(resume_attempt.get("run_id") or ""),
-                    deferred_tool_results=None,
                 )
                 await self._notify_session(project_id, session_id)
             return store.public_turn(store.get_turn(turn_id) or turn) or {}
@@ -2127,7 +2439,6 @@ class AgentService:
                 turn,
                 attempt_id=str(resume_attempt["id"]),
                 run_id=str(resume_attempt.get("run_id") or ""),
-                deferred_tool_results=None,
             )
         await self._notify_session(project_id, session_id)
         return store.public_turn(store.get_turn(turn_id) or turn) or {}
@@ -2153,7 +2464,10 @@ class AgentService:
             await self._notify_session(project_id, session_id)
             await asyncio.gather(previous_task, return_exceptions=True)
         turn = store.get_turn(turn_id) or turn
-        retry_attempt = store.create_retry_attempt(turn_id)
+        # 作者按「重试」就是此刻的动作：拿**现在**的配置再跑一次，而不是重放那份已经
+        # 退休的快照。不刷新的话，改过设置之后每一次重试都会被 `resolve_agent_endpoint`
+        # 的配置漂移闸拒掉，而它回的那句「please retry」正是重试这条路径永远做不到的事。
+        retry_attempt = store.create_retry_attempt(turn_id, retry_config=self._provider_snapshot(project_id))
         retry = store.get_turn(turn_id) or turn
         self._append(
             project_id,

@@ -15,10 +15,9 @@ import pytest
 
 from backend.agent_service import AgentService
 from backend.agent_store import AgentConflict, AgentStore
-from backend.agent_harness import HarnessModelRequest, _close_model_client, _default_model_factory
-import backend.agent_harness as agent_harness
 from backend.agent_tools import _reject_high_risk_command
-from backend.ai import ProviderUnavailable
+from backend.ai import ProviderUnavailable, update_model_settings
+from backend import ai as ai_module
 from backend.story_state import StoryStateStore, StoryStateError
 
 
@@ -293,82 +292,93 @@ def test_file_operation_reconcile_requires_matching_hash(tmp_path):
     assert reconciled["status"] == "reconciled"
 
 
-def test_provider_client_is_closed_after_a_run():
-    class Client:
-        def __init__(self):
-            self.closed = False
+def test_the_provider_connection_is_closed_even_when_the_read_fails():
+    """一次请求结束（尤其失败）之后连接必须关掉。
 
-        async def aclose(self):
-            self.closed = True
+    旧引擎用的是一个长生命周期的 httpx client，所以这条守卫写在「模型客户端要被 aclose」上。
+    core 这一侧每请求一条 `http.client` 连接，泄漏的形状换了但责任没换：读线程抛异常、半路
+    断流、超时，都不能留下一条没人接管的连接 —— 一个长跑的 worker 攒够就会打不开下一个请求。
+    """
+    import http.client as http_client
 
-    class Provider:
-        def __init__(self, client):
-            self.client = client
+    from backend.agent_runtime.provider import OpenAICompatStream, OpenAICompatStreamFn, _Parser
 
-    class Model:
-        def __init__(self, provider):
-            self.provider = provider
+    opened: list[list[str]] = []
 
-    client = Client()
-    _run(_close_model_client(Model(Provider(client))))
-    assert client.closed is True
+    class BrokenConnection:
+        def __init__(self, *_args, **_kwargs):
+            self.calls: list[str] = []
+            opened.append(self.calls)
 
+        def request(self, *_args, **_kwargs):
+            self.calls.append("request")
 
-def test_queued_provider_snapshot_rejects_live_configuration_mismatch(tmp_path):
-    store = StoryStateStore(tmp_path, project_id="alpha")
-    request = HarnessModelRequest(
-        store=store,
-        settings_snapshot={
-            "provider": "openai",
-            "base_url": "https://old.example/v1",
-            "model": "old-model",
-            "timeout_seconds": 30.0,
-            "secret_source": "process-memory",
-            "settings_updated_at": "old",
-            "secret_version": 1,
-        },
+        def getresponse(self):
+            self.calls.append("getresponse")
+            raise http_client.RemoteDisconnected("reset by peer")
+
+        def close(self):
+            self.calls.append("close")
+
+    stream = OpenAICompatStream(_Parser(model_id="gpt-5-mini", provider="openai"))
+    fn = OpenAICompatStreamFn(
+        base_url="https://api.openai.com/v1", provider="openai", model_name="gpt-5-mini", api_key="secret"
     )
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(http_client, "HTTPSConnection", BrokenConnection)
+    try:
+        fn._read_in_thread(stream, {}, {}, None)  # noqa: SLF001 - 这一段就是「线程里怎么发怎么关」
+    finally:
+        monkey.undo()
+    assert opened[0] == ["request", "getresponse", "close"], opened
+    assert stream._final is not None and stream._final.stop_reason.value == "error"  # noqa: SLF001
+
+
+def test_a_queued_turn_refuses_to_run_under_a_changed_provider_configuration(tmp_path):
+    """排队期间的配置变更必须在发请求之前拒掉，而不是按旧的那一份打出去。"""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store, provider="openai", base_url="https://api.openai.com/v1", model="gpt-5-mini", api_key="secret"
+    )
+    service = AgentService(lambda _p: store, lambda _p: tmp_path)
+    queued = service._provider_snapshot("alpha")  # noqa: SLF001 - 队列带就是这份服务端快照
+    assert queued["provider"] == "openai"
+
+    update_model_settings(store, provider="deepseek", base_url="https://api.deepseek.com",
+                          model="deepseek-v4-flash", api_key="another-secret")
     with pytest.raises(ProviderUnavailable, match="changed"):
-        _default_model_factory(request)
+        ai_module.resolve_agent_endpoint(store, queued)
 
 
-def test_queued_provider_snapshot_accepts_matching_secret_storage_alias(monkeypatch, tmp_path):
+def test_a_credential_rotation_refuses_the_queued_snapshot_even_with_identical_fields(tmp_path):
+    """字段一格没变、只换了凭据，也必须拒：凭据轮换正是那种「看起来还是同一份配置」的改变。"""
     store = StoryStateStore(tmp_path, project_id="alpha")
-    settings = {
-        "provider": "openai",
-        "base_url": "https://api.openai.com/v1",
-        "model": "gpt-5-mini",
-        "timeout_seconds": 30.0,
-        "secret_storage": "process-memory",
-        "settings_updated_at": "same",
-        "secret_version": 1,
-    }
-    monkeypatch.setattr(agent_harness, "get_model_settings", lambda _store: settings)
-    monkeypatch.setattr(
-        agent_harness,
-        "get_model_settings_epoch",
-        lambda _store: {"settings_updated_at": "same", "secret_version": 1},
-    )
-    monkeypatch.setattr(agent_harness, "resolve_provider_api_key", lambda _store, _provider: "secret")
-    monkeypatch.setattr(agent_harness.httpx2, "AsyncClient", lambda *, timeout: object())
-    monkeypatch.setattr(agent_harness, "OpenAIProvider", lambda **kwargs: kwargs)
-    monkeypatch.setattr(
-        agent_harness,
-        "OpenAIChatModel",
-        lambda model, **kwargs: {"model": model, **kwargs},
+    from backend.agent_service import AgentService
+
+    update_model_settings(
+        store, provider="openai", base_url="https://api.openai.com/v1", model="gpt-5-mini", api_key="secret"
     )
 
-    model = _default_model_factory(
-        HarnessModelRequest(
-            store=store,
-            settings_snapshot={
-                **settings,
-                "secret_source": settings["secret_storage"],
-            },
-        )
-    )
+    service = AgentService(lambda _p: store, lambda _p: tmp_path)
+    queued = service._provider_snapshot("alpha")  # noqa: SLF001
+    epoch = ai_module.get_model_settings_epoch(store)
+    queued["settings_updated_at"] = str(epoch.get("settings_updated_at") or "")
+    queued["secret_version"] = int(epoch.get("secret_version") or 0)
 
-    assert model["model"] == "gpt-5-mini"
+    # 配置一格不改，只把凭据版本推前
+    update_model_settings(store, provider="openai", base_url="https://api.openai.com/v1",
+                          model="gpt-5-mini", api_key="rotated-secret")
+    with pytest.raises(ProviderUnavailable, match="credentials changed"):
+        ai_module.resolve_agent_endpoint(store, queued)
+
+    # 命名差（DTO 的 secret_storage vs 快照的 secret_source）不算变更
+    same = dict(queued)
+    same["settings_updated_at"] = str(ai_module.get_model_settings_epoch(store).get("settings_updated_at") or "")
+    same["secret_version"] = int(ai_module.get_model_settings_epoch(store).get("secret_version") or 0)
+    # DTO 的 `secret_storage` 与快照的 `secret_source` 是同一个语义值，命名差不许被当成变更
+    same["secret_source"] = str(ai_module.get_model_settings(store).get("secret_storage") or "none")
+    resolved = ai_module.resolve_agent_endpoint(store, same)
+    assert resolved["api_key"] == "rotated-secret"
 
 
 def test_service_reconcile_proves_file_state_without_accepting_author_claim(tmp_path):
@@ -511,7 +521,6 @@ def test_request_id_is_idempotent_but_cannot_change_message_content(tmp_path):
     service = AgentService(
         lambda _project_id: story_store,
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: object(),
     )
     session = service.create_session("alpha")
 

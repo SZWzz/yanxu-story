@@ -1,0 +1,731 @@
+"""0.6.0 P06：OpenAI Chat Completions 形状的 Provider Adapter（core 的 `StreamFn` 注入点）。
+
+职责边界（计划 §80）：**一次调用 = 一次模型请求 + 一次流解析**。工具循环在
+`backend/agent_core/agent_loop.py`，这里再藏一个循环就会有两个真相。
+
+三条刻意的选择：
+
+1. **只用标准库。** 仓库里早就有同一条协议的 stdlib 客户端（`ai.py:627`
+   `OpenAICompatibleProvider`），而 `httpx`/`httpx2` 都只是未声明的传递依赖
+   （perf §2.5 实测干净环境 `import httpx` 失败）。P10 已经把 PydanticAI 移出依赖，
+   这一格保持只有标准库：`import backend.main` 在只装 `requirements.txt` 的干净环境里通过。
+2. **不抛错，一律走终态。** 上游契约是「失败写在 `stopReason` + `errorMessage` 上」
+   （P01 契约范围 §1.4）。抛出去会让宿主要区分「实现坏了」与「provider 坏了」，
+   而 unknown/cancel/失败三类事实必须由同一形状表达。
+3. **工具集从 transcript 推导**（`get_current_tools`），不从宿主工具表拿。计划的 §4.1 说
+   transcript 是 LLM 边界的唯一真相；从别处取 tools 就是那条契约的破口。
+
+凭据仍留在宿主：本模块接受 `api_key` / `get_api_key`，但**不**自己读配置或 vault。
+真 Provider 可用性按计划 §8 第 4 条单独报告，这里只有 fixture。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import queue
+import socket
+import threading
+from dataclasses import dataclass, field, replace
+from typing import Any, Callable, Mapping
+from urllib.parse import urlsplit
+
+from backend.agent_core.messages import content_text, get_current_tools
+from backend.agent_core.types import (
+    AssistantMessage,
+    StopReason,
+    TextContent,
+    ThinkingContent,
+    ToolCall,
+    Usage,
+)
+
+from backend.ai import CLIENT_IDENTITY_HEADERS, _opencode_go_reasoning_fields, _validate_base_url, normalize_provider_name
+
+__all__ = [
+    "CAPABILITY_MATRIX",
+    "PROVIDER_FAILURE_CODES",
+    "OpenAICompatStream",
+    "OpenAICompatStreamFn",
+    "ProviderCapability",
+    "capability_for",
+    "classify_http_failure",
+    "provider_failure",
+]
+
+PROTOCOL = "openai-chat-completions"
+MAX_ERROR_BODY_CHARS = 400
+MAX_ERROR_MESSAGE_CHARS = 600
+
+# 作者界面按这一格决定给哪句话、哪颗按钮（稍后重试 / 换 Key / 补额度）。它 0.4.0 就存在，
+# 那时挂在旧引擎的异常类型上；P10 移除旧循环时搬到这里，代码一个没改。
+_CREDITS_MARKERS = ("creditserror", "insufficient balance", "insufficient credits")
+
+
+def classify_http_failure(status: int, body_text: str = "") -> tuple[str, str]:
+    """HTTP 那一格 → `(机器可读代码, 作者读得到的那句中文)`。
+
+    顺序与旧引擎一致：**先看正文里的额度信号**，再看状态码。很多 relay 用 402 之外的状态
+    报欠费（429 也见过），只看状态码会把「补额度」报成「稍后重试」。
+    """
+    lower = str(body_text or "").lower()
+    if any(marker in lower for marker in _CREDITS_MARKERS):
+        return (
+            "provider_credits_exhausted",
+            "模型服务已识别当前 Key，但账户额度不足，请补充额度或更换 provider。",
+        )
+    if status == 429:
+        return "provider_rate_limited", "模型服务请求过于频繁，请稍后重试。"
+    if status in {401, 403}:
+        return (
+            "provider_auth_failed",
+            f"模型服务认证失败（HTTP {status}），请检查当前 provider 的 API key、接口地址和请求头。",
+        )
+    if status == 404:
+        return (
+            "provider_model_or_endpoint_not_found",
+            "模型或 provider 接口不存在（HTTP 404），请检查模型名称和接口地址。",
+        )
+    if status == 400:
+        return (
+            "provider_bad_request",
+            "provider 拒绝了请求（HTTP 400），请检查模型、推理设置和请求格式。",
+        )
+    return "provider_failed", f"模型服务返回错误（HTTP {status}），请稍后重试。"
+
+
+# `provider_failure` 的入参表：读流那一侧的失败种类。终态事件的形状（计划 §4.4）不变，
+# 变的只是「失败说什么」 —— 以前是散文，现在是 `代码: 作者读得懂的一句`。
+PROVIDER_FAILURE_CODES = frozenset(
+    {
+        "provider_credits_exhausted",
+        "provider_rate_limited",
+        "provider_auth_failed",
+        "provider_model_or_endpoint_not_found",
+        "provider_bad_request",
+        "provider_timeout",
+        "provider_unavailable",
+        "provider_failed",
+    }
+)
+
+
+def provider_failure(kind: str, detail: str = "") -> str:
+    """拼出终态事件里那一条 `error_message`。
+
+    冒号前是代码、冒号后是给人看的话 —— 宿主服务层按这一格取代码（`runner._finish`），
+    所以格式必须唯一：`f"{code}: {人话}（技术细节）"`。
+    """
+    if kind not in PROVIDER_FAILURE_CODES:
+        raise ValueError(f"未登记的 provider 失败代码 {kind!r}")
+    text = str(detail or "").strip()
+    return f"{kind}: {text}" if text else f"{kind}:"
+_FINISH_TO_STOP = {
+    "stop": StopReason.STOP,
+    "end": StopReason.STOP,
+    "tool_calls": StopReason.TOOL_USE,
+    "function_call": StopReason.TOOL_USE,
+    "length": StopReason.LENGTH,
+    "content_filter": StopReason.STOP,
+}
+
+
+@dataclass(frozen=True)
+class ProviderCapability:
+    """一个品牌在**这条协议上**的能力。未知一律按不支持处理。"""
+
+    provider: str
+    protocol: str = PROTOCOL
+    supports_streaming: bool = True
+    supports_tools: bool = True
+    reasoning_source: str = "wire_field"
+    endpoint_is_configurable: bool = True
+    notes: str = ""
+
+
+CAPABILITY_MATRIX: tuple[ProviderCapability, ...] = (
+    ProviderCapability("openai", notes="reasoning_effort 走顶层字段"),
+    ProviderCapability("deepseek", notes="reasoning_effort 走顶层字段"),
+    ProviderCapability("glm", notes="reasoning_effort 走顶层字段"),
+    ProviderCapability("minimax", notes="reasoning_effort 走顶层字段"),
+    ProviderCapability("grok", notes="reasoning_effort 走顶层字段"),
+    ProviderCapability("openai-compatible", notes="自配端点，能力按声明走"),
+    ProviderCapability("opencode-go", reasoning_source="provider_specific",
+                       notes="reasoning 字段与 thinking 开关由 ai.py 的映射决定；部分模型拒 response_format"),
+    ProviderCapability("command-code", reasoning_source="none",
+                       notes="models.dev 没有该品牌的 id（ai.py:60-67），能力未知 → 不发 reasoning 字段"),
+)
+_UNKNOWN = ProviderCapability("unknown", reasoning_source="none", notes="品牌不在矩阵里，按最保守形状发送")
+
+
+def capability_for(provider: str) -> ProviderCapability:
+    name = normalize_provider_name(provider) if provider else ""
+    for row in CAPABILITY_MATRIX:
+        if row.provider == name:
+            return row
+    return replace(_UNKNOWN, provider=name or "unknown")
+
+
+@dataclass
+class _Parser:
+    """SSE → core 帧的解析状态。"""
+
+    model_id: str
+    provider: str
+    api: str = "openai-chat-completions"
+    text: list[str] = field(default_factory=list)
+    thinking: list[str] = field(default_factory=list)
+    calls: dict[int, dict[str, Any]] = field(default_factory=dict)
+    usage: Usage = field(default_factory=Usage)
+    raw_finish: str | None = None
+    saw_frame: bool = False
+    delta_kind: str | None = None
+    delta_text: str = ""
+
+    def apply(self, payload: Mapping[str, Any]) -> None:
+        self.saw_frame = True
+        if isinstance(payload.get("usage"), Mapping):
+            self.usage = _usage_from(payload["usage"])
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            return
+        choice = choices[0] if isinstance(choices[0], Mapping) else {}
+        patch = choice.get("delta")
+        if isinstance(patch, Mapping):
+            content = patch.get("content")
+            if isinstance(content, str) and content:
+                self.text.append(content)
+                self.delta_kind = "text_delta"
+                self.delta_text = content
+            reasoning = patch.get("reasoning_content")
+            if isinstance(reasoning, str) and reasoning:
+                self.thinking.append(reasoning)
+                self.delta_kind = "thinking_delta"
+                self.delta_text = reasoning
+            fragments = patch.get("tool_calls")
+            if isinstance(fragments, list) and fragments:
+                self._apply_tool_call_fragments(fragments)
+                self.delta_kind = "toolcall_delta"
+                # 工具参数增量没有「这一帧的文字」这一说：不显式清空，
+                # 同一帧里既带 content 又带 tool_calls 时会把正文塞进工具帧。
+                self.delta_text = ""
+        finish = choice.get("finish_reason")
+        if isinstance(finish, str) and finish:
+            self.raw_finish = finish
+
+    def _apply_tool_call_fragments(self, fragments: list[Any]) -> None:
+        for position, raw in enumerate(fragments):
+            if not isinstance(raw, Mapping):
+                continue
+            index = raw.get("index")
+            if not isinstance(index, int):
+                index = position
+            slot = self.calls.setdefault(index, {"id": "", "name": "", "arguments": ""})
+            if isinstance(raw.get("id"), str):
+                slot["id"] = raw["id"]
+            function = raw.get("function")
+            if isinstance(function, Mapping):
+                if isinstance(function.get("name"), str):
+                    slot["name"] += function["name"]
+                if isinstance(function.get("arguments"), str):
+                    slot["arguments"] += function["arguments"]
+
+    def snapshot(self, *, terminal: bool) -> AssistantMessage:
+        content: list[Any] = []
+        if self.thinking:
+            content.append(ThinkingContent(thinking="".join(self.thinking)))
+        if self.text:
+            content.append(TextContent(text="".join(self.text)))
+        for index in sorted(self.calls):
+            slot = self.calls[index]
+            arguments, _broken = _parse_arguments(slot["arguments"])
+            content.append(ToolCall(id=slot["id"] or f"call-{index}", name=slot["name"], arguments=arguments))
+        stop_reason = StopReason.PENDING
+        if terminal:
+            stop_reason = _FINISH_TO_STOP.get(self.raw_finish or "", StopReason.STOP if self.saw_frame else StopReason.ERROR)
+        return AssistantMessage(
+            content=content,
+            api=self.api,
+            provider=self.provider,
+            model=self.model_id,
+            usage=self.usage,
+            stop_reason=stop_reason,
+            raw_stop_reason=self.raw_finish,
+        )
+
+
+def _parse_arguments(raw: str) -> tuple[dict[str, Any], bool]:
+    text = (raw or "").strip()
+    if not text:
+        return {}, False
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError:
+        return {}, True
+    return (value, False) if isinstance(value, dict) else ({"value": value}, False)
+
+
+def _usage_from(raw: Mapping[str, Any]) -> Usage:
+    """厂商没报的字段保持 `None`（计划 §100）。0 是事实，`None` 是未知。"""
+
+    def number(*names: str) -> int | None:
+        for name in names:
+            value = raw.get(name)
+            if isinstance(value, int) and not isinstance(value, bool):
+                return value
+        return None
+
+    details = raw.get("completion_tokens_details")
+    details = details if isinstance(details, Mapping) else {}
+    prompt_details = raw.get("prompt_tokens_details")
+    prompt_details = prompt_details if isinstance(prompt_details, Mapping) else {}
+    def optional_int(source: Mapping[str, Any], key: str) -> int | None:
+        value = source.get(key)
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    return Usage(
+        input=number("prompt_tokens"),
+        output=number("completion_tokens"),
+        cache_read=optional_int(prompt_details, "cached_tokens"),
+        cache_write=None,
+        reasoning=optional_int(details, "reasoning_tokens"),
+        total_tokens=number("total_tokens"),
+        cost=None,
+    )
+
+
+class OpenAICompatStream:
+    """`StreamFn` 的返回值：异步可迭代的 core 帧 + `result()`。
+
+    读取发生在**一个工作线程**里的阻塞 socket 上（stdlib 没有异步 HTTP 客户端），
+    但事件循环不被占用：线程只在有帧可给时才通过 `call_soon_threadsafe` 唤醒消费者。
+    取消是有界的：消费者置位 `_stop`，读取线程在处理完**当前这一行**后关连接。
+    """
+
+    def __init__(self, parser: _Parser) -> None:
+        self._parser = parser
+        self.token: Any = None
+        self._items: "queue.SimpleQueue[tuple[str, Any]]" = queue.SimpleQueue()
+        self._wake: asyncio.Event | None = None
+        self._finished = False
+        self._stop = threading.Event()
+        self._final: AssistantMessage | None = None
+        self._emitted_start = False
+        self._thread: threading.Thread | None = None
+
+    # --- 生产端（工作线程） ----------------------------------------------------
+
+    def _push(self, kind: str, payload: Any = None) -> None:
+        """投递一帧并唤醒消费者。
+
+        消费者所在的事件循环可能已经关掉（取消后台收尾、宿主正在关停）。那时
+        `call_soon_threadsafe` 会抛 RuntimeError —— 在工作线程里抛出来就是一个
+        「没人接管的线程异常」，真出问题时你会把它误当成实现故障。帧留在队列里即可。
+        """
+        self._items.put((kind, payload))
+        wake, loop = self._wake, self._loop
+        if wake is None or loop is None:
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            return
+
+    def _fail(self, message: str, *, code: str = "provider_failed", aborted: bool = False) -> None:
+        """终态失败：保留已经到达的部分内容，但 `stopReason` 明确写 error/aborted。
+
+        `code` 落进 `error_message` 的前缀（`provider_failure` 那一格的形状），宿主服务层
+        据此把可重试的 provider 故障与「模型说胡话」分开 —— 没有它，作者读到的是一句散文。
+        """
+        final = replace(
+            self._parser.snapshot(terminal=True),
+            stop_reason=StopReason.ABORTED if aborted else StopReason.ERROR,
+            error_message=_safe(provider_failure(code, message)),
+        )
+        self._final = final
+        self._push("error", final)
+
+    # --- 消费端（事件循环） ----------------------------------------------------
+
+    _loop: asyncio.AbstractEventLoop | None = None
+
+    def attach(self, loop: asyncio.AbstractEventLoop, wake: asyncio.Event) -> None:
+        self._loop = loop
+        self._wake = wake
+
+    async def __aiter__(self):
+        while True:
+            kind, payload = await self._next_item()
+            if kind == "stop":
+                return
+            if kind == "delta":
+                frame_type, frame_text = payload
+                if not self._emitted_start:
+                    self._emitted_start = True
+                    yield {"type": "start", "partial": self._parser.snapshot(terminal=False)}
+                # 增量文字随帧走，键名与帧类型同名（`text_delta` / `thinking_delta`）。
+                # 只带 `partial` 是不够的：投影器要的是「这一帧新增了什么」，
+                # 让它去 diff 快照会把「同一段文字被重发」看成新增。
+                yield {"type": frame_type, frame_type: frame_text, "partial": self._parser.snapshot(terminal=False)}
+            elif kind == "done":
+                self._final = payload
+                yield {"type": "done"}
+                return
+            elif kind == "error":
+                self._final = payload
+                yield {"type": "error"}
+                return
+
+    def cancel_requested(self) -> bool:
+        """取消信号的**唯一**判据：消费者等不到帧时看它，读线程读完一行后也看它。
+
+        写成两处判断过（互为兜底），结果是摘掉任一处都是等价变异 —— 取消这种「必须到
+        provider 边界」的事实不该由两个影子条件来表达。
+        """
+        return self._stop.is_set() or bool(self.token is not None and getattr(self.token, "cancelled", False))
+
+    async def _next_item(self) -> tuple[str, Any]:
+        """队列空的时候每 0.25s 回看一次取消位。
+
+        这一步不是多余的：读线程此刻可能正阻塞在 `readline()` 上（provider 一句话都没说），
+        它自己的检查要等下一个字节才会跑到。宿主按了停止却还要等 provider 开口，
+        「有界清理」就成了空话。
+        """
+        assert self._wake is not None
+        while True:
+            try:
+                return self._items.get_nowait()
+            except queue.Empty:
+                if self.cancel_requested():
+                    self.request_stop()
+                    return ("error", self._aborted())
+                if self._finished and self._thread is not None and not self._thread.is_alive():
+                    return ("error", self._fail_eof())
+                self._wake.clear()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    if self._stop.is_set():
+                        return ("stop", None)
+
+    def _aborted(self) -> AssistantMessage:
+        if self._final is None:
+            self._final = replace(self._parser.snapshot(terminal=True), stop_reason=StopReason.ABORTED,
+                                  error_message=_safe("cancelled while reading the provider stream"))
+        return self._final
+
+    def _fail_eof(self) -> AssistantMessage:
+        if self._final is None:
+            self._final = replace(self._parser.snapshot(terminal=True), stop_reason=StopReason.ERROR,
+                                  error_message=_safe(provider_failure(
+                                      "provider_failed",
+                                      "模型服务没说完就收线了（provider stream ended without a terminal frame (EOF)）")))
+        return self._final
+
+    def request_stop(self) -> None:
+        """宿主取消时调用：让读取线程在处理完当前行后收手。"""
+        self._stop.set()
+        self._finished = True
+        wake, loop = self._wake, self._loop
+        if wake is not None and loop is not None:
+            loop.call_soon_threadsafe(wake.set)
+
+    async def result(self) -> AssistantMessage:
+        if self._final is None:
+            self._final = self._fail_eof()
+        return self._final
+
+
+class OpenAICompatStreamFn:
+    """core 的 `StreamFn`：把一次模型请求打到 `<base_url>/chat/completions` 并解析 SSE。"""
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        provider: str = "openai-compatible",
+        model_name: str = "",
+        api_key: str = "",
+        get_api_key: Callable[[str], Any] | None = None,
+        timeout_seconds: float = 30.0,
+        endpoint_path: str = "/chat/completions",
+        header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
+    ) -> None:
+        self.base_url = _validate_base_url(base_url)
+        self.provider = normalize_provider_name(provider) if provider else provider
+        self.model_name = str(model_name or "").strip()
+        self.api_key = str(api_key or "")
+        self.get_api_key = get_api_key
+        self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
+        self.endpoint_path = "/" + str(endpoint_path or "/chat/completions").strip("/")
+        self.header_builder = header_builder
+        if not self.base_url:
+            raise ValueError("Provider Adapter 需要 base_url：core 不接受「没有端点就先攒着请求」的形状")
+
+    # --- 请求构造 --------------------------------------------------------------
+
+    def build_payload(self, model: Any, transcript: list[Any], options: Mapping[str, Any]) -> dict[str, Any]:
+        """payload 的两半（messages / tools）都从**同一份 core transcript** 来。
+
+        先把消息转成 wire 形状再用它推工具集会推空 —— 工具声明住在 core 的 system 消息上，
+        转成 wire 之后那份信息就不在参数里了（第一版正是这么漏掉 tools 的）。
+        """
+        messages = [_to_wire_message(m) for m in transcript]
+        payload: dict[str, Any] = {"model": self.model_name or getattr(model, "id", "") or "", "messages": messages,
+                                   "stream": True}
+        budget = _max_tokens_for(model, messages)
+        if budget is not None:
+            payload["max_tokens"] = budget
+        reasoning = options.get("reasoning")
+        if reasoning or capability_for(self.provider).reasoning_source == "provider_specific":
+            # `provider_specific` 那一格连「关」都是一个要显式发出去的字段（opencode-go 的
+            # DeepSeek/Kimi 默认开思考）；不发不等于关掉，而是把作者的设置悄悄改回默认。
+            capability = capability_for(self.provider)
+            effort = str(reasoning) if reasoning else "none"
+            if capability.reasoning_source == "provider_specific":
+                top_level, extra_body = _opencode_go_reasoning_fields(payload["model"], effort)
+                payload.update(top_level)
+                payload.update(extra_body)
+            elif capability.reasoning_source == "wire_field":
+                payload["reasoning_effort"] = effort
+            # reasoning_source == "none" → 能力未知/不支持就不发，别赌端点会忽略它
+        tools = [
+            {"type": "function",
+             "function": {"name": declaration.name, "description": declaration.description,
+                          "parameters": dict(declaration.parameters or {})}}
+            for declaration in get_current_tools(transcript)
+        ]
+        if tools:
+            payload["tools"] = tools
+        return payload
+
+    def build_headers(self, api_key: str) -> dict[str, str]:
+        headers = {
+            "Accept": "text/event-stream",
+            "Content-Type": "application/json",
+            **CLIENT_IDENTITY_HEADERS,
+        }
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        return headers
+
+    async def __call__(self, model: Any, context: Any, options: Any = None) -> OpenAICompatStream:
+        options = dict(options or {})
+        parser = _Parser(
+            model_id=getattr(model, "id", "") or self.model_name,
+            provider=self.provider,
+        )
+        stream = OpenAICompatStream(parser)
+        stream.token = (options or {}).get("signal")
+        loop = asyncio.get_running_loop()
+        stream.attach(loop, asyncio.Event())
+
+        transcript = list(getattr(context, "messages", []))
+        payload = self.build_payload(model, transcript, options)
+        api_key = str(options.get("api_key") or self.api_key or (
+            await _maybe(self.get_api_key(self.provider)) if self.get_api_key else "") or "")
+        headers = self.build_headers(api_key)
+        if self.header_builder:
+            headers.update(dict(self.header_builder(payload)))
+
+        token = options.get("signal")
+        reader = threading.Thread(
+            target=self._read_in_thread,
+            args=(stream, payload, headers, token),
+            name="agent-openai-compat-stream",
+            daemon=True,
+        )
+        stream._thread = reader
+        reader.start()
+        return stream
+
+    # --- 工作线程：stdlib 阻塞读，逐帧交给事件循环 ------------------------------
+
+    def _read_in_thread(self, stream: OpenAICompatStream, payload: dict[str, Any],
+                        headers: dict[str, str], token: Any) -> None:
+        from http.client import HTTPSConnection, HTTPConnection
+
+        parser = stream._parser
+        parts = urlsplit(stream_endpoint(self.base_url, self.endpoint_path))
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        connection = (HTTPSConnection if parts.scheme == "https" else HTTPConnection)(
+            parts.hostname, port, timeout=self.timeout_seconds
+        )
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        try:
+            connection.request("POST", parts.path or "/", body=body, headers=headers)
+            response = connection.getresponse()
+            if response.status != 200:
+                detail = _read_bounded(response)
+                code, guidance = classify_http_failure(response.status, detail)
+                stream._fail(
+                    f"{guidance}（provider returned HTTP {response.status}: {detail}）",
+                    code=code,
+                )
+                return
+            if not _is_event_stream(response.getheader("content-type")):
+                stream._fail("模型服务没有按流式应答这次请求（provider answered a non-stream content type for a "
+                             f"streaming request: {response.getheader('content-type') or '<missing>'}）",
+                             code="provider_failed")
+                return
+            self._pump_sse(stream, response, token)
+        except (TimeoutError, socket.timeout) as exc:
+            stream._fail(f"模型服务超时，请稍后重试。（provider request timed out: {exc}）",
+                         code="provider_timeout")
+        except (OSError, http_error_types()) as exc:  # 连接被重置 / DNS / 半路断
+            stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
+                         f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
+        finally:
+            try:
+                connection.close()
+            except OSError:
+                pass
+
+    def _pump_sse(self, stream: OpenAICompatStream, response: Any, token: Any) -> None:
+        parser = stream._parser
+        data_lines: list[str] = []
+        while True:
+            if stream.cancel_requested():
+                stream._fail("cancelled while reading the provider stream", aborted=True)
+                return
+            try:
+                raw = response.readline()
+            except Exception as exc:  # socket 层任何异常都要变成终态，不能抛给循环
+                stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
+                                         f"{type(exc).__name__}: {exc}）", code="provider_unavailable")
+                return
+            if not raw:
+                # EOF 也要发**终态帧**，不能只是让迭代结束：core 与宿主都按
+                # 「done 或 error 收尾」的契约走，静默结束会被读成「说完了」。
+                stream._finished = True
+                stream._fail("模型服务没说完就收线了（provider stream ended without a terminal frame (EOF)）",
+                                         code="provider_failed")
+                return
+            line = raw.decode("utf-8", "replace").rstrip("\r\n")
+            if line == "":
+                if data_lines:
+                    outcome = self._dispatch(stream, "\n".join(data_lines))
+                    data_lines = []
+                    if outcome == "done":
+                        stream._finished = True
+                        stream._push("stop")
+                        return
+                    if outcome == "error":
+                        stream._finished = True
+                        return
+                continue
+            if line.startswith(":"):
+                continue  # SSE 注释/心跳
+            if not line.startswith("data:"):
+                continue  # 不认的字段（event:/id:/retry:）不影响正文
+            data_lines.append(line[5:].lstrip())
+
+    def _dispatch(self, stream: OpenAICompatStream, data: str) -> str:
+        parser = stream._parser
+        if data.strip() == "[DONE]":
+            snapshot = parser.snapshot(terminal=True)
+            if snapshot.stop_reason is StopReason.ERROR:  # 一帧都没见到 → 不是成功
+                stream._fail("模型服务一个字都没说就收线了（provider stream ended before the first frame (EOF)）",
+                                         code="provider_failed")
+                return "error"
+            broken = [index for index, slot in parser.calls.items()
+                      if slot["arguments"].strip() and _parse_arguments(slot["arguments"])[1]]
+            if broken:
+                # 参数拼不回 JSON 就不能交给执行器：那不是「一次可用的工具调用」，
+                # 把它当成功的调用发出去会让宿主按 operation 事实去猜。
+                stream._fail(f"模型服务送来的工具调用参数不是合法 JSON（provider sent tool call arguments that do "
+                                         f"not parse as JSON (indexes {{sorted(broken)}})）", code="provider_failed")
+                return "error"
+            stream._push("done", snapshot)
+            return "done"
+        try:
+            payload = json.loads(data)
+        except json.JSONDecodeError as exc:
+            stream._fail(f"模型服务送来的流里有一段读不出来的 JSON（provider sent unparseable json in the "
+                                     f"stream: {{exc}}）", code="provider_failed")
+            return "error"
+        if not isinstance(payload, dict):
+            stream._fail("模型服务送来的流里有一帧不是对象（provider sent a non-object chunk in the stream）",
+                                     code="provider_failed")
+            return "error"
+        parser.apply(payload)
+        if not parser.delta_kind:
+            return "skip"
+        stream._push("delta", (parser.delta_kind, parser.delta_text))
+        parser.delta_kind = None
+        parser.delta_text = ""
+        return "ok"
+
+
+# --- transcript → wire 消息 ---------------------------------------------------
+
+
+def _to_wire_message(message: Any) -> dict[str, Any]:
+    role = getattr(message, "role", None)
+    if role == "system":
+        return {"role": "system", "content": content_text(getattr(message, "content", "") or "")}
+    if role == "user":
+        return {"role": "user", "content": content_text(getattr(message, "content", ""))}
+    if role == "assistant":
+        blocks = list(getattr(message, "content", []) or [])
+        text = "".join(b.text for b in blocks if getattr(b, "type", None) == "text")
+        calls = [b for b in blocks if getattr(b, "type", None) == "toolCall"]
+        entry: dict[str, Any] = {"role": "assistant", "content": text}
+        if calls:
+            entry["tool_calls"] = [
+                {"id": call.id, "type": "function",
+                 "function": {"name": call.name, "arguments": json.dumps(call.arguments or {}, ensure_ascii=False)}}
+                for call in calls
+            ]
+        return entry
+    if role == "toolResult":
+        return {
+            "role": "tool",
+            "tool_call_id": getattr(message, "tool_call_id", ""),
+            "content": content_text(getattr(message, "content", "")),
+        }
+    raise ValueError(f"Provider Adapter 不认识 role {role!r}：自定义消息必须在进边界前被 convertToLlm 翻译掉")
+
+
+def stream_endpoint(base_url: str, endpoint_path: str) -> str:
+    normalized = str(base_url or "").rstrip("/")
+    return normalized if normalized.endswith(endpoint_path) else f"{normalized}{endpoint_path}"
+
+
+def _max_tokens_for(model: Any, messages: list[Mapping[str, Any]]) -> int | None:
+    """与 `ai.py:661-671` 同一套预算：窗口按 len//3 估输入并留 256 余量。"""
+    limit = getattr(model, "max_output_tokens", None)
+    window = getattr(model, "context_window", None)
+    available = None
+    if isinstance(window, int) and window > 0:
+        chars = sum(len(str(entry.get("content") or "")) for entry in messages)
+        available = max(1, window - max(1, chars // 3) - 256)
+    if isinstance(limit, int) and limit > 0:
+        return min(limit, available) if available is not None else limit
+    return available
+
+
+def _read_bounded(response: Any) -> str:
+    try:
+        body = response.read(MAX_ERROR_BODY_CHARS * 4) or b""
+    except Exception as exc:  # 有些端点在错误路径上直接关连接
+        return f"<unreadable body: {type(exc).__name__}>"
+    return body.decode("utf-8", "replace").strip()[:MAX_ERROR_BODY_CHARS] or "<empty body>"
+
+
+def _is_event_stream(value: Any) -> bool:
+    return "text/event-stream" in str(value or "").lower()
+
+
+def _safe(message: str) -> str:
+    return str(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\n", " ")
+
+
+async def _maybe(value: Any) -> Any:
+    return await value if asyncio.iscoroutine(value) else value
+
+
+def http_error_types() -> type[BaseException]:
+    from http.client import HTTPException
+
+    return HTTPException

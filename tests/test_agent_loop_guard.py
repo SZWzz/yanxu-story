@@ -1,12 +1,28 @@
-"""Harness loop-safety contracts."""
+"""Harness loop-safety contracts.
+
+0.6.0 P10：模型循环换成 Python core，`ToolLoopGuard` 那套判据一个字没动，动的是「信号从哪
+里出去」。这些用例因此分两层钉：
+
+* 网关那一层 —— core 每次工具调用都经过 `AgentToolRegistry.invoke_tool_neutral`，熔断抛的
+  异常类型与措辞在那里原样可见；
+* 引擎那一层 —— 被熔断的那一笔不许落到处理器，模型必须收到那句原话，且「模型停不下来」
+  这一跑最终必须有一个显式终态而不是假装跑完。
+"""
 
 from __future__ import annotations
 
+import asyncio
+import sys
+from pathlib import Path
+
 import pytest
 from pydantic import BaseModel
-from pydantic_ai.models.test import TestModel
 
-from backend.agent_harness import AgentHarness
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent / "agent_core"))
+
+from backend.agent_core.types import StopReason, ToolResultMessage
+from backend.agent_runtime.runner import CoreHarness
 from backend.agent_tools import (
     AgentLoopCircuitOpen,
     AgentToolContext,
@@ -15,10 +31,19 @@ from backend.agent_tools import (
     ToolLoopGuard,
 )
 from backend.story_state import StoryStateStore
+from core_script import core_script
+from loop_helpers import assistant, stepping, tool_call
+
+
+class _NoEvents:
+    """宿主面的 `on_event` 是被 await 的；这些用例只关心终态，收下来丢弃。"""
+
+    async def __call__(self, _event) -> None:
+        return None
 
 
 class _NoArgs(BaseModel):
-    pass
+    query: str = "same"
 
 
 def test_duplicate_tool_arguments_open_the_circuit_on_second_attempt():
@@ -73,10 +98,16 @@ def test_alternating_states_are_treated_as_oscillation():
             guard.observe_result({"state": state}, read_only=True)
 
 
-def test_harness_propagates_duplicate_circuit_as_terminal_signal(tmp_path):
+def _registry_that_counts_runs(calls: list[int], *, empty_result: bool = True) -> AgentToolRegistry:
+    """`empty_result=False` 让「连续空结果」那一格熔断不参与 —— 只留重复调用或轮数上限。"""
     registry = AgentToolRegistry()
 
-    async def empty_tool(_context, _args):
+    async def empty_tool(_context, args):
+        calls.append(1)
+        if not empty_result:
+            # 守卫看的是「同一状态被反复拿到」，所以结果必须随参数变，
+            # 否则这一格测到的是进展守卫而不是轮数上限。
+            return {"results": [f"第 {args.query} 条"]}
         return {"results": []}
 
     registry.register(
@@ -89,7 +120,11 @@ def test_harness_propagates_duplicate_circuit_as_terminal_signal(tmp_path):
             handler=empty_tool,
         )
     )
-    context = AgentToolContext(
+    return registry
+
+
+def _context(tmp_path, *, loop_guard: ToolLoopGuard | None) -> AgentToolContext:
+    return AgentToolContext(
         project_id="alpha",
         session_id="session-1",
         turn_id="turn-1",
@@ -97,19 +132,79 @@ def test_harness_propagates_duplicate_circuit_as_terminal_signal(tmp_path):
         attempt_id="attempt-1",
         store=StoryStateStore(tmp_path, project_id="alpha"),
         notes_root=tmp_path,
-        loop_guard=ToolLoopGuard(),
+        loop_guard=loop_guard,
     )
 
-    async def run_once():
-        return await AgentHarness(
-            registry,
-            model_factory=lambda _request: TestModel(
-                call_tools=["empty_search", "empty_search"],
-                custom_output_text="done",
-            ),
-        ).run(prompt="重复检索", context=context, on_event=lambda _event: None)
+
+def test_harness_propagates_duplicate_circuit_as_terminal_signal(tmp_path):
+    calls: list[int] = []
+    registry = _registry_that_counts_runs(calls)
+
+    # 第一层：引擎每次工具调用都经过的那座网关 —— 熔断原样抛出，类型与措辞与旧引擎同一句。
+    guard_context = _context(tmp_path, loop_guard=ToolLoopGuard())
+
+    async def gateway_twice():
+        await registry.invoke_tool_neutral("empty_search", guard_context, "call-1", {})
+        await registry.invoke_tool_neutral("empty_search", guard_context, "call-2", {})
 
     with pytest.raises(AgentLoopCircuitOpen, match="重复"):
-        import asyncio
+        asyncio.run(gateway_twice())
+    assert calls == [1], "熔断之后的第二笔不许落到处理器"
 
-        asyncio.run(run_once())
+    # 第二层：同一条脚本过真引擎 —— 被熔断的那一笔仍然不落，且模型看得见那句原话。
+    script = core_script(call_tools=["empty_search", "empty_search"], output_text="done")
+    outcome = asyncio.run(
+        CoreHarness(registry, stream_fn=script).run(
+            prompt="重复检索",
+            context=_context(tmp_path, loop_guard=ToolLoopGuard()),
+            on_event=_NoEvents(),
+        )
+    )
+
+    assert calls == [1, 1], "引擎侧只许多落一笔：第二笔一模一样的调用必须被熔断挡掉"
+    assert outcome.pending is None
+    # 熔断是「停下整跑」的信号，不是模型可以再试一次的失败结果。
+    assert outcome.status == "failed", outcome
+    assert outcome.detail["code"] == "agent_loop_circuit_open", outcome.detail
+    assert "重复" in outcome.detail["message"], outcome.detail
+    assert len(script.calls) <= 2, f"熔断之后还在问模型：{len(script.calls)} 次"
+    assert outcome.output is None, "熔断的一跑不许带正文"
+
+
+def test_a_runaway_loop_is_stopped_by_the_turn_cap(tmp_path):
+    """熔断之外的那一格兜底：一直发工具调用的循环必须被轮数上限砍断，并有显式终态。
+
+    这里刻意不带 `loop_guard`（重复调用的那一格由上一条用例管），只问「轮数上限到底递没递进
+    `AgentLoopConfig.max_turns`」。旧引擎是 `UsageLimits(request=48)`；服务层递进去的就是
+    `DEFAULT_REQUEST_LIMIT`（同一格的服务侧用例：
+    `tests/agent_runtime/test_core_service_flow.py::test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded`）。
+    """
+
+    calls: list[int] = []
+    registry = _registry_that_counts_runs(calls, empty_result=False)
+    # 参数每轮都不同：重复调用那一格由上一条用例管（熔断现在会停下整跑），
+    # 这里要单独问的是「轮数上限到底递没递进 `AgentLoopConfig.max_turns`」。
+    stream = stepping(
+        *[
+            assistant(
+                tool_call(f"call-loop-{index}", "empty_search", {"query": f"第 {index} 次"}),
+                stop=StopReason.TOOL_USE,
+            )
+            for index in range(8)
+        ]
+    )
+
+    outcome = asyncio.run(
+        CoreHarness(registry, stream_fn=stream, max_turns=4).run(
+            prompt="重复检索",
+            context=_context(tmp_path, loop_guard=None),
+            on_event=_NoEvents(),
+        )
+    )
+
+    # 精确的轮数由 core 的回合计数决定（服务侧那条用例钉的是「正好跑到上限那一格」）；
+    # 这里钉的是「有界」：脚本给了 8 轮，上限 4，就必须在这里停住。
+    assert 1 < len(stream.calls) < 8, f"轮数上限没递进去：模型被问了 {len(stream.calls)} 次"
+    assert outcome.status == "failed", outcome.status
+    assert outcome.output is None, "被砍断的一跑没有正文"
+    assert outcome.detail["code"] == "usage_limit_exceeded", outcome.detail

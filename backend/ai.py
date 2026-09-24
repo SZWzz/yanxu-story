@@ -55,6 +55,38 @@ PROVIDER_MODEL_OPTIONS: dict[str, tuple[str, ...]] = {
     "grok": ("grok-4.6", "grok-4.1-fast"),
 }
 PROVIDERS = set(PROVIDER_DEFAULTS)
+
+
+def register_provider(name: str, *, base_url: str, model: str,
+                      model_options: tuple[str, ...] = ()) -> dict[str, str]:
+    """把一个**新品牌**接进设置页与回合派单。计划 §8 第 6 条要的「经注册接入」就是这里。
+
+    它只动宿主这三张表，模型循环与适配器一概不认识它：品牌选中之后，
+    `AgentService` 把 `stream_fn_factory` 递给自己注册的实现，`agent_loop` 收到的仍然是一个
+    `stream_fn` 参数。两个刻意的设计点：
+
+    * **原子**：先全部验完再落，任何一格不合格就整笔不落。半个品牌（进了 `PROVIDERS`
+      却没有 `PROVIDER_DEFAULTS`）比没有品牌糟得多 —— 设置页能列出它，一选就 KeyError。
+    * **不给默认模型就不算注册**：只给端点不给品牌的 `openai-compatible` 是作者手填那一格，
+      程序化注册没有可继承的默认值，`provider._max_tokens_for` 与推理档位都从模型名算。
+    """
+
+    normalized = normalize_provider_name(name)
+    if not normalized:
+        raise ValueError("provider 品牌名不能为空")
+    with _SETTINGS_LOCK:
+        if normalized in PROVIDERS:
+            raise ValueError(f"provider 品牌已存在，注册不静默覆盖：{normalized}")
+        checked_url = _validate_base_url(str(base_url or ""))
+        checked_model = str(model or "").strip()
+        if not checked_model:
+            raise ValueError(f"注册新 provider 品牌 {normalized!r} 必须给出默认模型")
+        options = tuple(str(item).strip() for item in model_options if str(item).strip()) or (checked_model,)
+        PROVIDER_DEFAULTS[normalized] = {"base_url": checked_url, "model": checked_model}
+        PROVIDER_MODEL_OPTIONS[normalized] = options
+        PROVIDERS.add(normalized)
+    return dict(PROVIDER_DEFAULTS[normalized])
+
 MODELS_DEV_URL = "https://models.dev/api.json"
 MODELS_DEV_TTL_SECONDS = 4 * 60 * 60
 MODELS_DEV_PROVIDER_IDS: dict[str, str] = {
@@ -150,6 +182,29 @@ def reasoning_effort_options(provider: str, model: str) -> list[dict[str, str]]:
     else:
         supported = ("none",)
     return [{"value": value} for value in supported]
+
+
+# 客户端身份三件：一些 relay 按 X-Title / User-Agent 做限流与归因，缺了会被当成陌生客户端。
+CLIENT_IDENTITY_HEADERS: dict[str, str] = {
+    "HTTP-Referer": "https://storyide.local",
+    "X-Title": "StoryIDE",
+    "User-Agent": "StoryIDE/0.3.2",
+}
+
+
+def agent_wire_headers(provider: str, session_id: str = "", project_id: str = "global") -> dict[str, str]:
+    """Agent 请求里**按品牌**多出来的那几格请求头（身份三件由适配器统一带，这里只补约定）。
+
+    `x-opencode-session` 只有 opencode-go 一家认：中继按它做会话亲和，同一会话的续跑落到
+    同一后端。没有会话身份时退成项目派生的稳定值 —— 少发这一格不会报错，只会让每一帧都
+    像新会话，那种缺陷在现场才看得见。
+    """
+    if normalize_provider_name(provider) != "opencode-go":
+        return {}
+    stable = str(session_id or "").strip()
+    if not stable:
+        stable = "storyide-" + hashlib.sha256(str(project_id or "global").encode("utf-8")).hexdigest()[:32]
+    return {"x-opencode-session": stable}
 
 
 def _opencode_go_reasoning_fields(model: str, requested: str) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
@@ -1495,6 +1550,78 @@ def resolve_provider_api_key(store: Any, provider: str | None = None) -> str:
         values = _settings_values(store)
         resolved_provider = normalize_provider_name(provider or values.get("provider") or "offline")
         return _resolved_api_key(store, resolved_provider)
+
+
+def _refuse_if_provider_config_drifted(store: Any, snapshot: Mapping[str, Any]) -> None:
+    """排队的回合不许在配置已经变了之后按旧配置发出去。
+
+    一条排队中的回合带的是一份**服务端**创建的配置快照。作者在这期间换了 Key、改了端点或
+    换了模型，这一跑就不该再用旧的那一份去发请求 —— 那等于凭据轮换之后还有一笔写会用退役
+    的 Key 打出去。公开 DTO 把凭据来源叫 `secret_storage`，持久快照里保留内部名
+    `secret_source`：比的是同一个语义值，不许把命名差当成「配置变了」。
+    """
+    live = get_model_settings(store)
+    for key in (
+        "provider",
+        "base_url",
+        "model",
+        "timeout_seconds",
+        "context_window",
+        "max_output_tokens",
+        "secret_source",
+    ):
+        expected = snapshot.get(key)
+        actual = live.get("secret_storage") if key == "secret_source" else live.get(key)
+        if key == "timeout_seconds":
+            try:
+                drifted = abs(float(expected or 0) - float(actual or 0)) > 1e-9
+            except (TypeError, ValueError) as exc:
+                raise ProviderUnavailable("Agent provider configuration changed; please retry") from exc
+            if drifted:
+                raise ProviderUnavailable("Agent provider configuration changed; please retry")
+        elif expected is not None and str(expected) != str(actual):
+            raise ProviderUnavailable("Agent provider configuration changed; please retry")
+    epoch = get_model_settings_epoch(store)
+    for key in ("settings_updated_at", "secret_version"):
+        expected = snapshot.get(key)
+        if expected is not None and str(expected) != str(epoch.get(key)):
+            raise ProviderUnavailable("Agent provider credentials changed; please retry")
+
+
+def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """把 Agent 的 provider 配置解析成「能发请求的那份端点描述」，配置不全就**在发请求之前**拒绝。
+
+    两个引擎共用这一把尺子（0.6.0 P09 换默认引擎时加）：旧引擎以前在自己的模型工厂里写一遍，
+    新引擎再写一遍就会出现「同一份配置一边拒绝一边照发」。凭据故意不落进 attempt config，
+    所以这里按 provider 现取；返回的 `api_key` 只许交给适配器，不许进事件、DTO 或日志。
+    """
+
+    values = dict(settings or get_model_settings(store))
+    if settings:
+        _refuse_if_provider_config_drifted(store, settings)
+    provider = normalize_provider_name(values.get("provider") or "offline")
+    model = str(values.get("model") or "").strip()
+    if provider in {"fake", "test"}:
+        raise ProviderUnavailable("fake/test Agent provider 只能由测试注入的模型面使用")
+    if provider in {"", "offline"}:
+        raise ProviderUnavailable("没有配置可用的 Agent 模型服务")
+    if provider not in PROVIDER_DEFAULTS:
+        raise ProviderUnavailable("Agent 模型 provider 配置无效")
+    defaults = PROVIDER_DEFAULTS[provider]
+    if not model:
+        model = str(defaults.get("model") or "").strip()
+    base_url = str(values.get("base_url") or defaults.get("base_url") or "").strip()
+    api_key = resolve_provider_api_key(store, provider)
+    if not base_url or not model or not api_key:
+        raise ProviderUnavailable("Agent 模型服务未配置完整")
+    return {
+        "provider": provider,
+        "model": model,
+        "base_url": base_url,
+        "api_key": api_key,
+        "timeout_seconds": float(values.get("timeout_seconds") or 30.0),
+        "reasoning_effort": str(values.get("reasoning_effort") or "none"),
+    }
 
 
 def update_model_settings(

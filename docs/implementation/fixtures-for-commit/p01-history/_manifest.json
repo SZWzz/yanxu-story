@@ -1,0 +1,50 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-history/_manifest.json",
+    "original_sha256": "eb44491b9129b7d6b04456d9c2cd6d736205b6b5022cd15a3011a14d797a4cc1",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 1
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "files": {
+    "scenario-approval-pending.json": "4b025f9629058e6f0ddd46eb44322a69693d0049816420b87e4ed99975950b5e",
+    "scenario-interaction-expired.json": "efcc56626b734860883ac5755adc3915cb4f86251ac8bcf371f7ded73022054d",
+    "scenario-plain-answer.json": "8db208dd1527f1431b36327142316d164fc802a2067be6b2b6c12218b18832dd",
+    "scenario-provider-wire-approval.json": "643c3fe0bad2dfc068f171134063349ac102c2a19fedc7cdc9c2f6ac35071b0f",
+    "scenario-question-pending.json": "e073e2d720d9776a44980aa8e72deb3532d86298d3f0481db092372e5580b0ff",
+    "scenario-rejected-interaction.json": "8192a1bbca1fa7339da1779a7380346db30f1cb1d7e94822cd4c2d733477137b"
+  },
+  "git_head": "fb2e21eca289ad2874a9f0045618e2d5d805cc0d",
+  "httpx2": "2.13.0",
+  "line_counts": {
+    "backend/agent_harness.py": 916,
+    "backend/agent_service.py": 2260,
+    "backend/agent_store.py": 2981,
+    "backend/agent_tools.py": 4712
+  },
+  "model_injection": "5 of 6 scenarios: AgentService(model_factory=lambda _request: pydantic_ai.models.test.TestModel(...))",
+  "modules_exercised": [
+    "backend.agent_harness",
+    "backend.agent_service",
+    "backend.agent_store",
+    "backend.agent_tools"
+  ],
+  "openai_sdk": "3.13.0",
+  "platform": "macOS-27.0-arm64-arm-64bit",
+  "production_path_scenario": "scenario-provider-wire-approval.json injects nothing: provider=openai + base_url -> tests/stub_openai_server.py (the C-CAN-01 protocol-stub canary channel used by tests/test_agent_stub_provider.py)",
+  "production_provider_boundary": "backend/agent_harness.py:_default_model_factory still raises ProviderUnavailable for provider fake/test; it is bypassed by injection, not removed",
+  "pydantic": "2.13.5",
+  "pydantic_ai": "2.43.0",
+  "python": "3.12.13",
+  "regenerate": ".venv/bin/python docs/implementation/fixtures/p01-history/collect_p01_history.py",
+  "secret_sentinel": {
+    "env": "STORYIDE_OPENAI_API_KEY",
+    "note": "unique per run; every exported file is asserted not to contain it"
+  },
+  "throwaway_vault": "<TMPDIR>"
+}

@@ -16,6 +16,41 @@ jobs:
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx
       - run: python -m pytest -q
+      # 这两步量的是**量具**，不是产品：文档锚点尺子（记录里每条 path:line / path#symbol
+      # 都必须在那棵该用的树上成立）与变异电池的只读前置体检（锚点文字还在不在、目标用例还收不收得起来）。
+      # 电池本身**不进 CI**：它逐条改写生产文件再还原，属于本地仪表，跑一次约 8 分钟。
+      # 为什么带条件而不是直接跑：这两个脚本连同 0.6.0 运行时一起还没进版本库（任务 #32）。
+      # 「文件不在就跳过并且绿」比红更坏 —— 一道会自己跳过的门等于没有门，所以这里指名道姓地失败。
+      - name: instrument gates (doc anchors + mutation preflight)
+        run: |
+          set -eu
+          for s in scripts/docs_anchor_check.py scripts/p02_mutation_proof.py; do
+            if [ ! -f "$s" ]; then
+              echo "::error::$s 不在这次的 checkout 里 —— 0.6.0 的量具尚未提交（任务 #32），这两道门等于没接上"
+              exit 1
+            fi
+          done
+          python scripts/docs_anchor_check.py
+          python scripts/p02_mutation_proof.py --check-anchors
+
+  # `requires-python = ">=3.10"` 是发布矩阵，不是一个形容词。P01 打包基线 §2.6 量过：
+  # 3.12 之前没有任何 job 跑过测试，所以那条下界当时不可证；0.6.0 P10 移除 PydanticAI 之后
+  # 它也不再由依赖（pydantic-ai-slim/fastapi 的 Requires-Python）替我们背书。
+  # 这个 job 就是那条例外的执行体：3.10 与 3.11 各跑一遍全量 Python 套件。
+  python-floor:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx
+      - run: python -m pytest -q
 
   frontend:
     runs-on: ubuntu-latest

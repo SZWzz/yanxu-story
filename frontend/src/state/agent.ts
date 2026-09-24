@@ -103,7 +103,7 @@ interface AgentState {
     projectId: string,
     sessionId: string,
     turnId: string,
-    decision: 'approve' | 'deny',
+    decision: 'approve' | 'reject',
   ) => Promise<ActionOutcome>;
 
   createAndOpen: (projectId: string, title: string) => Promise<string | null>;

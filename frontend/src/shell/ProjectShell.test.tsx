@@ -164,7 +164,9 @@ describe('ProjectShell', () => {
         sequence: 1,
         type: 'assistant_message_delta',
         turn_id: 't1',
-        payload: { text: '我读到第三章有一个伏笔没有回收。' },
+        // 真契约的键（后端发 text_delta）：这条用例本来就是「文本要真的在屏幕上」，
+        // 键写错时它替界面的 bug 作保。
+        payload: { text_delta: '我读到第三章有一个伏笔没有回收。' },
       });
     });
 

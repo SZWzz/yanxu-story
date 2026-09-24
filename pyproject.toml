@@ -49,7 +49,13 @@ dependencies = [
     "slowapi>=0.1.9",
     "colorama>=0.4.6",
     "pydantic>=2.0.0",
-    "pydantic-ai-slim[openai]==2.43.0",
+    # 直接 import 就得自己声明：传递依赖会在别人升级那天消失（守卫见
+    # tests/test_agent_core_boundaries.py::test_every_third_party_module_the_backend_imports_is_declared）。
+    # 下限取的是「现在实际生效的那一条」：starlette 由 fastapi 自己要求 >=0.46.0。
+    "starlette>=0.46.0",
+    # P10 移除 PydanticAI 模型循环：`pydantic-ai-slim` 与它带进来的 `httpx2` 一起退出声明。
+    # Agent 现在打的是标准库 `http.client`（`agent_runtime/provider.py`）。守卫见
+    # tests/test_agent_core_boundaries.py::test_removed_model_engine_is_not_a_declared_dependency。
 ]
 
 [project.optional-dependencies]
@@ -66,13 +72,17 @@ Repository = "https://github.com/gamosoft/StoryIDE"
 Issues = "https://github.com/gamosoft/StoryIDE/issues"
 
 [project.scripts]
-# Main application
-storyide = "run:main"
+# Main application —— 必须指到**被装出去**的包里的函数。
+# 以前写的是 "run:main"，而仓库根的 run.py 不在 packages 也不在 py-modules 里，
+# 装完 wheel 敲 `storyide` 就是 ModuleNotFoundError（守卫见
+# tests/test_agent_core_boundaries.py::test_declared_console_scripts_are_all_installable，
+# 作者裁定 #24：修入口，不删声明）。`python run.py` 仍然是仓库内的开发入口。
+storyide = "backend.cli:main"
 # MCP server for AI assistants
 storyide-mcp = "mcp_server:main"
 
 [tool.setuptools]
-packages = ["backend", "mcp_server", "plugins"]
+packages = ["backend", "backend.agent_core", "backend.agent_runtime", "mcp_server", "plugins"]
 include-package-data = true
 
 [tool.setuptools.dynamic]

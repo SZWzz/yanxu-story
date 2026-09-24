@@ -1,0 +1,455 @@
+"""0.6.0 P08 第 2 片：checkpoint 落库 + 「先重放已确认结果」按字面成立。
+
+P01 审计对这一段的判词是：产品把「不重复写」的希望押在一把幂等短路上，而计划 §5.1#4 想要的
+「先重放已确认结果，再由同一执行器恢复未完成批次」根本没实现。本片把它做成事实：
+
+* checkpoint 是**版本化**的（`schema_version` + `engine_id`），和 interaction / waiting 投影 /
+  持久事件在**同一个事务**里落库（§5.1#2），校验不过就整笔回滚；
+* 恢复路径先读 journal 里 `applied` 的结果**重放**，只有没落账的调用才交给网关（P07 那座），
+  所以「重启后再恢复一次」不会二次落笔；
+* 工具/配置指纹或 engine_id 变了就不恢复 —— 拿旧暂停去跑新工具集是另一种重复写。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ast
+import json
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from pydantic import BaseModel
+
+from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop_continue
+from backend.agent_core.types import AgentContext, AssistantMessage, StopReason, ToolCall, UserMessage
+from backend.agent_runtime.checkpoint import (
+    as_record,
+    checkpoint_from_pause,
+    load_checkpoint,
+    plan_resume,
+    resume_suspended_turn,
+    tools_fingerprint,
+)
+from backend.agent_runtime.tools import run_gateway_tool
+from backend.agent_store import AgentConflict, AgentStore
+from backend.agent_tools import AgentToolContext, ToolDefinition, build_story_tool_registry
+from backend.story_state import StoryStateStore
+
+
+class _NoteArgs(BaseModel):
+    path: str
+    content: str = "x"
+
+
+def _run(coro):
+    return asyncio.run(asyncio.wait_for(coro, timeout=10))
+
+
+def _paused_turn(tmp_path, *, calls: list[tuple[str, str]]):
+    """造一个真的暂停回合：第一笔已执行并 applied，其余留在未执行队列。
+
+    `calls` 是 `(tool_call_id, path)` 列表 —— id 在前，因为下面全部按 id 断言。
+    """
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(story_store)
+    session = journal.create_session()
+    turn = journal.create_turn(session["id"], request_id="p08b", prompt="写两笔")
+    claimed = journal.claim_attempt(turn["current_attempt_id"], worker_id="worker-1")
+    executed: list[tuple[str, str]] = []
+
+    async def handler(ctx, args):
+        executed.append((args.path, ctx.tool_call_id))
+        # 真的落一次盘：「同一写入不重复」只有对真副作用才成立，返回个 dict 不算。
+        (tmp_path / args.path).write_text(args.content, encoding="utf-8")
+        return {"written": args.path, "content": args.content}
+
+    registry = build_story_tool_registry()
+    registry.register(
+        ToolDefinition(
+            name="write_note",
+            description="Write one workspace note.",
+            args_model=_NoteArgs,
+            category="workspace.write",
+            access="mutate",
+            requires_approval=True,
+            handler=handler,
+        )
+    )
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id=session["id"],
+        turn_id=turn["id"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        store=story_store,
+        notes_root=tmp_path,
+        workspace_root=tmp_path,
+        authorization_mode="auto",
+        operation_journal=journal,
+        worker_id="worker-1",
+        lease_token=claimed["lease_token"],
+    )
+    tool_calls = [ToolCall(id=call_id, name="write_note", arguments={"path": path}) for call_id, path in calls]
+    applied_ids: list[str] = []
+    for call in tool_calls[:1]:
+        result = _run(
+            run_gateway_tool(registry, context, name=call.name, tool_call_id=call.id, args=dict(call.arguments))
+        )
+        applied_ids.append(call.id)
+        assert json.loads(result["content"][0].text)["written"] == dict(call.arguments)["path"]
+    checkpoint = checkpoint_from_pause(
+        run_id=claimed["run_id"],
+        tool_calls=tool_calls,
+        executed_tool_call_ids=applied_ids,
+        pending_tool_call_ids=[call.id for call in tool_calls[1:]],
+        transcript=[UserMessage(content="写两笔")],
+        registry=registry,
+        context=context,
+    )
+    return {
+        "story_store": story_store,
+        "journal": journal,
+        "session": session,
+        "turn": turn,
+        "attempt": claimed,
+        "registry": registry,
+        "context": context,
+        "tool_calls": tool_calls,
+        "applied_ids": applied_ids,
+        "checkpoint": checkpoint,
+        "executed": executed,
+    }
+
+
+def _pause_with(world):
+    """把上面那笔暂停按产品的形状落库（interaction + 投影 + 事件 + checkpoint 同事务）。"""
+    world["journal"].persist_deferred_interaction(
+        turn_id=world["turn"]["id"],
+        attempt_id=world["attempt"]["id"],
+        pending={
+            "kind": "approval",
+            "items": [
+                {
+                    "kind": "approval",
+                    "tool_name": call.name,
+                    "tool_call_id": call.id,
+                    "args": dict(call.arguments),
+                    "preview": {"operation_id": f"op-{call.id}"},
+                }
+                for call in world["tool_calls"][1:]
+            ],
+        },
+        result_history=[],
+        checkpoint=as_record(world["checkpoint"]),
+        worker_id="worker-1",
+        lease_token=world["attempt"]["lease_token"],
+    )
+
+
+def _resumed_context(world, journal):
+    """恢复上下文的真实形状：批准 → 生成 resume attempt → 由新 worker 领用它的 lease。
+
+    暂停那一步会把原 attempt 的 lease 释放掉（`persist_deferred_interaction` 里
+    `lease_token = NULL`），所以拿旧 attempt 的 token 去续写 operation 是**应该**被拒的 ——
+    测试要复刻产品的交接，不是绕过它。
+    """
+    interaction = journal.list_interactions(world["turn"]["id"])[0]
+    resolved = journal.resolve_interaction(
+        turn_id=world["turn"]["id"],
+        tool_call_id=interaction["tool_call_id"],
+        decision={"approved": True, "reason": ""},
+    )
+    resume = resolved["resume_attempt"]
+    claimed = journal.claim_attempt(resume["id"], worker_id="worker-2")
+    return replace(
+        world["context"],
+        run_id=claimed["run_id"],
+        attempt_id=claimed["id"],
+        worker_id="worker-2",
+        lease_token=claimed["lease_token"],
+        operation_journal=journal,
+    )
+
+
+def _string_list(module_path: str) -> list[str]:
+    """从源码里抽那份表名清单：测试读的是**登记的真相**，不是运行的巧合。"""
+    for node in ast.walk(ast.parse(Path(module_path).read_text(encoding="utf-8"))):
+        if isinstance(node, (ast.Tuple, ast.List)):
+            values = [
+                str(elt.value) for elt in node.elts if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+            ]
+            if any(value.startswith("agent_v2") for value in values):
+                return values
+    return []
+
+
+# --- 门禁：新表必须被备份与项目删除覆盖 ----------------------------------------
+
+
+def test_every_mutating_tool_is_journaled(tmp_path):
+    """幂等/unknown/重放都只写在 `requires_approval` 那条分支里 —— 漏一个写工具就是没有账本。
+
+    今天 76 个注册工具都满足这条（写与提案一律要审批），所以它是**约定**而不是事实。
+    本条把约定变成守卫：新加一个 `access="mutate"` 且不审批的工具，这里先红，
+    而不是等到恢复时才发现这笔写从来没进过 journal。
+    """
+    registry = build_story_tool_registry()
+    unjournaled = [
+        definition.name
+        for definition in registry.definitions()
+        if definition.access in {"mutate", "propose"} and not definition.requires_approval
+    ]
+
+    assert unjournaled == [], f"这些写工具不落 operation 账，恢复时无从重放：{unjournaled}"
+
+
+def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
+    """计划点名的那条：新增 checkpoint 表/字段后要同步验证备份恢复与项目删除。
+
+    表名从**实际建出来的库**里读，所以以后再加快照表忘了登记，本条会红 ——
+    而不是等用户恢复备份时才发现少一张。
+    """
+    AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    database = next(iter(Path(tmp_path).rglob("*.sqlite3")), None)
+    assert database is not None, "夹具没建出库文件，本条等于没测"
+
+    with sqlite3.connect(database) as connection:
+        rows = list(connection.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
+        tables = {name for name, _sql in rows if name.startswith("agent_v2")}
+        cascades = {
+            name
+            for name, sql in rows
+            # 两个 store 每条连接都 `PRAGMA foreign_keys = ON`，所以 ON DELETE CASCADE 是
+            # 真的会发生 —— 有它的子表不必再进项目删除清单，重复登记反而是第二份真相。
+            if sql and "ON DELETE CASCADE" in sql
+        }
+    assert tables, "没读到任何 agent_v2 表"
+    backed_up = set(_string_list("backend/story_backup.py"))
+    deleted = set(_string_list("backend/story_state.py"))
+
+    assert tables - backed_up == set(), f"这些表不在备份清单里，恢复后会静默丢：{sorted(tables - backed_up)}"
+    assert tables - deleted - cascades == set(), (
+        f"这些表既没被项目删除、也没有级联外键，删项目会留残数据：{sorted(tables - deleted - cascades)}"
+    )
+
+
+# --- checkpoint 落库 ----------------------------------------------------------
+
+
+def test_checkpoint_round_trips_with_its_version_and_engine(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+
+    # 真「重启」的形状：换一个 AgentStore 实例读同一库。
+    reopened = load_checkpoint(AgentStore(StoryStateStore(tmp_path, project_id="alpha")), world["turn"]["id"])
+
+    assert reopened is not None
+    assert reopened.schema_version >= 1
+    assert reopened.engine_id == world["checkpoint"].engine_id
+    assert reopened.run_id == world["attempt"]["run_id"]
+    assert list(reopened.executed_tool_call_ids) == ["call-1"]
+    assert list(reopened.unexecuted_tool_call_ids) == ["call-2"]
+    assert reopened.resumable is True
+
+
+def test_a_restored_vault_is_still_resumable_from_its_checkpoint(tmp_path):
+    """计划点名的门禁：新表要过备份恢复。这里不是数清单，是真的换一棵库再恢复一次。
+
+    §8 第 3 条的「旧数据恢复不退化」对 checkpoint 的含义很具体：作者换机/回滚之后，
+    那一回合还能被认出来「哪笔已落账、哪笔没有」，而不是从头再写一遍。
+    """
+    import shutil
+
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    snapshot = tmp_path / "snap.sqlite3"
+    world["story_store"].backup_to(snapshot)
+
+    restored_root = tmp_path / "restored"
+    (restored_root / ".storyide").mkdir(parents=True)
+    shutil.copy(snapshot, restored_root / ".storyide" / "story.sqlite3")
+    restored_journal = AgentStore(StoryStateStore(restored_root, project_id="alpha"))
+    turn_id = world["turn"]["id"]
+
+    checkpoint = load_checkpoint(restored_journal, turn_id)
+    assert checkpoint is not None
+    assert list(checkpoint.executed_tool_call_ids) == ["call-1"]
+    assert list(checkpoint.unexecuted_tool_call_ids) == ["call-2"]
+    assert [row["status"] for row in restored_journal.list_operations(turn_id=turn_id)] == ["applied"]
+
+    context = _resumed_context(world, restored_journal)
+    result = _run(
+        resume_suspended_turn(
+            journal=restored_journal,
+            registry=world["registry"],
+            context=context,
+            turn_id=turn_id,
+        )
+    )
+
+    assert [call.id for call in result.executed] == ["call-2"]
+    assert world["executed"] == [("a.md", "call-1"), ("b.md", "call-2")], "恢复后的库续跑，不该重放已落账的那笔"
+
+
+def test_a_rejected_checkpoint_rolls_back_the_entire_pause(tmp_path):
+    """§5.1#2：interaction + checkpoint + waiting 投影 + 事件是一个原子事实，不能只落一半。"""
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    before_events = len(world["journal"].list_events(world["session"]["id"]))
+
+    with pytest.raises(Exception, match="engine_id"):
+        world["journal"].persist_deferred_interaction(
+            turn_id=world["turn"]["id"],
+            attempt_id=world["attempt"]["id"],
+            pending={
+                "kind": "approval",
+                "items": [
+                    {
+                        "kind": "approval",
+                        "tool_name": "write_note",
+                        "tool_call_id": "call-2",
+                        "args": {"path": "b.md"},
+                        "preview": {},
+                    }
+                ],
+            },
+            result_history=[],
+            checkpoint={**as_record(world["checkpoint"]), "engine_id": ""},
+            worker_id="worker-1",
+            lease_token=world["attempt"]["lease_token"],
+        )
+
+    assert world["journal"].list_interactions(world["turn"]["id"]) == []
+    assert load_checkpoint(world["journal"], world["turn"]["id"]) is None
+    assert len(world["journal"].list_events(world["session"]["id"])) == before_events
+    assert world["journal"].get_attempt(world["attempt"]["id"])["status"] == "running", (
+        "投影没落成就还是 running —— 半条暂停比没有暂停更难恢复"
+    )
+
+
+# --- 恢复：先重放，再执行未执行的 ---------------------------------------------
+
+
+def test_resume_replays_the_confirmed_result_instead_of_executing_again(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+
+    plan = plan_resume(
+        journal,
+        load_checkpoint(journal, world["turn"]["id"]),
+        turn_id=world["turn"]["id"],
+        tools_fingerprint=world["checkpoint"].tools_fingerprint,
+    )
+
+    assert [call.id for call in plan.unexecuted] == ["call-2"]
+    assert len(plan.replayed_results) == 1
+    assert plan.replayed_results[0].tool_call_id == "call-1"
+    assert json.loads(plan.replayed_results[0].content[0].text) == {"written": "a.md", "content": "x"}, (
+        "重放的是 journal 里那份已确认结果，不是重新拼出来的近似"
+    )
+
+
+def test_resume_executes_only_the_unexecuted_call_after_a_restart(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    context = _resumed_context(world, journal)
+
+    result = _run(
+        resume_suspended_turn(
+            journal=journal,
+            registry=world["registry"],
+            context=context,
+            turn_id=world["turn"]["id"],
+        )
+    )
+
+    assert result.complete is True
+    assert [call.id for call in result.executed] == ["call-2"]
+    # 能走到这一步就说明 `resume_suspended_turn` 现算的工具指纹与暂停时存的那份相等：
+    # 换 worker、重开库都不该改变工具集，改了就必须被 plan_resume 拒掉。
+    resumed_checkpoint = load_checkpoint(journal, world["turn"]["id"])
+    assert resumed_checkpoint.tools_fingerprint == tools_fingerprint(world["registry"], context)
+    assert world["executed"] == [("a.md", "call-1"), ("b.md", "call-2")], "已 applied 的那笔不许再动手"
+    assert (tmp_path / "b.md").read_text(encoding="utf-8") == "x"
+
+
+def test_resuming_the_same_pause_twice_writes_once(tmp_path):
+    """双向幂等：第二次恢复既不能重跑已执行的，也不能把未执行的再写一遍。
+
+    关键在于判定不只看 checkpoint（它记的是「暂停那一刻长什么样」），还以 journal 的
+    `applied` 为准 —— 事实优先于快照。
+    """
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    context = _resumed_context(world, journal)
+
+    def resume():
+        return _run(
+            resume_suspended_turn(
+                journal=journal,
+                registry=world["registry"],
+                context=context,
+                turn_id=world["turn"]["id"],
+            )
+        )
+
+    first = resume()
+    second = resume()
+
+    assert [call.id for call in first.executed] == ["call-2"]
+    assert second.executed == (), "第二次恢复应当全部命中重放，一笔都不重新执行"
+    assert world["executed"] == [("a.md", "call-1"), ("b.md", "call-2")]
+    assert [row["status"] for row in journal.list_operations(turn_id=world["turn"]["id"])] == [
+        "applied",
+        "applied",
+    ], "两次恢复只留两笔各自的账，不是四笔"
+    assert (tmp_path / "b.md").read_text(encoding="utf-8") == "x"
+
+
+def test_resume_refuses_a_checkpoint_it_cannot_match(tmp_path):
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    record = journal.load_checkpoint_record(world["turn"]["id"])
+    native = record["payload"]["tools_fingerprint"]
+
+    with pytest.raises(AgentConflict, match="engine_id"):
+        plan_resume(journal, {**record, "engine_id": "other"}, turn_id=world["turn"]["id"], tools_fingerprint=native)
+    with pytest.raises(AgentConflict, match="工具集"):
+        plan_resume(journal, record, turn_id=world["turn"]["id"], tools_fingerprint="moved-on")
+    with pytest.raises(AgentConflict, match="schema_version"):
+        plan_resume(
+            journal,
+            {**record, "schema_version": 9_999},
+            turn_id=world["turn"]["id"],
+            tools_fingerprint=native,
+        )
+
+
+def test_resume_does_not_continue_from_an_assistant_tail(tmp_path):
+    """§5.1#4 的字面要求：配对完成之前低层 continue 必须被拒，配平之后才从工具结果续跑。"""
+    world = _paused_turn(tmp_path, calls=[("call-1", "a.md"), ("call-2", "b.md")])
+    _pause_with(world)
+    journal = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    plan = plan_resume(
+        journal,
+        load_checkpoint(journal, world["turn"]["id"]),
+        turn_id=world["turn"]["id"],
+        tools_fingerprint=world["checkpoint"].tools_fingerprint,
+    )
+
+    async def never(_model, _context, _options):  # 本条只测拒绝形状，不发请求
+        raise AssertionError("不该发请求")
+
+    assistant_tail = AgentContext(messages=[*plan.transcript, AssistantMessage(stop_reason=StopReason.TOOL_USE)])
+    with pytest.raises(ValueError, match="Cannot continue from message role"):
+        _run(run_agent_loop_continue(assistant_tail, AgentLoopConfig(stream_fn=never), None, None))
+
+    paired = AgentContext(messages=[*plan.transcript, *plan.replayed_results])
+    assert paired.messages[-1].role == "toolResult", "尾部必须是已配对的工具结果，恢复才从这儿续"
+    assert not any(getattr(m, "role", None) == "assistant" and m.stop_reason is StopReason.TOOL_USE
+                   and not plan.replayed_results for m in paired.messages)

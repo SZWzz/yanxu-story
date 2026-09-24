@@ -76,3 +76,10 @@ frontend/vendor/source-han/
 .impeccable/
 
 # Keep the focused StoryIDE regression suite versioned.
+
+# 原始采集输出（P01/P06/P10 那批样本与库快照）：含一次性 lease_token 与机器绝对路径，
+# **不入版本库**（作者 2026-09-24 对 #68 的裁定）。可提交副本是旁边那份：
+# docs/implementation/fixtures-for-commit/（47 份 + MANIFEST.json，外部哈希钉在
+# tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256）。
+# 这条只让 git 不去看它，**不删文件**：采集与确定性校验（--check）仍在原地读写它。
+/docs/implementation/fixtures/

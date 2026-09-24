@@ -1,16 +1,30 @@
-"""Contracts for the project-scoped, Agent Skills-compatible Skill Runtime."""
+"""Contracts for the project-scoped, Agent Skills-compatible Skill Runtime.
+
+0.6.0 P10：模型循环换成 Python core 之后，Skill 索引仍然只有 `agent_harness.instructions_for`
+这一份实现 —— 服务层把它递给 `CoreHarness`，所以这些用例既钉那份字符串，也钉它真的进了模型请求。
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
-from backend.agent_harness import AgentHarness
-from backend.agent_skills import SkillError, SkillRuntime
-from backend.agent_tools import AgentToolContext, AgentToolRegistry, build_story_tool_registry
-from backend.story_state import StoryStateStore
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+
+from backend.agent_harness import instructions_for  # noqa: E402
+from backend.agent_runtime.runner import CoreHarness  # noqa: E402
+from backend.agent_skills import SkillError, SkillRuntime  # noqa: E402
+from backend.agent_tools import (  # noqa: E402
+    AgentToolContext,
+    AgentToolRegistry,
+    build_story_tool_registry,
+)
+from backend.story_state import StoryStateStore  # noqa: E402
+from core_script import core_script  # noqa: E402
 
 
 def _write_skill(root: Path, name: str, *, parent: str = "skills", body: str = "# Workflow\n\nDo the thing.\n", extra: str = "") -> Path:
@@ -122,7 +136,7 @@ def test_skill_tools_are_registered_and_manage_writes_are_approved(tmp_path):
     definitions = {definition.name: definition for definition in registry.definitions()}
 
     assert {"list_skills", "view_skill", "manage_skill"} <= definitions.keys()
-    assert {"list_skills", "view_skill", "manage_skill"} <= {tool.name for tool in registry.model_tools()}
+    assert {"list_skills", "view_skill", "manage_skill"} <= {tool.name for tool in registry.visible_definitions()}
     assert definitions["manage_skill"].requires_approval is True
     assert definitions["manage_skill"].access == "mutate"
 
@@ -148,16 +162,36 @@ def test_skill_tools_are_registered_and_manage_writes_are_approved(tmp_path):
     assert (tmp_path / ".storyide" / "skills" / "new-workflow" / "SKILL.md").is_file()
 
 
+async def _drop_event(_event):
+    """`CoreHarness.on_event` 是被 await 的宿主面；这条用例只读模型请求。"""
+
+    return None
+
+
 def test_harness_injects_only_a_compact_skill_index(tmp_path):
     _write_skill(tmp_path, "compact-workflow", body="# Full private workflow\n" + ("step\n" * 20))
     context = _context(tmp_path)
-    harness = AgentHarness(AgentToolRegistry(), instructions="base instructions")
 
-    instructions = harness._instructions_for(context)
+    instructions = instructions_for(context, base="base instructions")
 
     assert "compact-workflow" in instructions
     assert "A reusable workflow for reviewing story material." in instructions
     assert "Full private workflow" not in instructions
+
+    # 同一份指令真的进了模型请求：正文没被整份塞进 prompt，作者才看得见「按需 view_skill」。
+    script = core_script(output_text="先看技能说明。")
+    outcome = asyncio.run(
+        CoreHarness(
+            AgentToolRegistry(),
+            stream_fn=script,
+            instructions_for=instructions_for,
+        ).run(prompt="评审这段正文", context=context, on_event=_drop_event)
+    )
+    assert outcome.status == "completed"
+    sent = script.calls[0].messages
+    prompt = str(next(m for m in sent if getattr(m, "role", None) == "system").content)
+    assert "compact-workflow" in prompt
+    assert "Full private workflow" not in prompt
 
 
 def test_builtin_prose_skill_is_discoverable_for_every_project(tmp_path):
@@ -182,9 +216,8 @@ def test_builtin_prose_skill_is_discoverable_for_every_project(tmp_path):
 
 def test_harness_routes_prose_tasks_to_the_builtin_writing_skill(tmp_path):
     context = _context(tmp_path)
-    harness = AgentHarness(AgentToolRegistry(), instructions="base instructions")
 
-    instructions = harness._instructions_for(context)
+    instructions = instructions_for(context, base="base instructions")
 
     assert "humanized-chinese-prose" in instructions
     assert "正文生成或改写" in instructions
