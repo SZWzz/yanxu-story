@@ -20,20 +20,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # 构建前端要有确定的 node：runner 上确实自带一个 npm，但那个版本随镜像漂移，
+      # 而 `frontend/package.json#engines` 写的是 `>=22` —— 与下面 frontend job 钉同一个大版本。
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - run: python -m pip install --upgrade pip
       - run: python -m pip install -r requirements.txt pytest pytest-asyncio httpx
+      # 套件里有两扇门量的是**构建产物**：`tests/test_032_branding.py` 要 `frontend/dist/index.html`
+      # 里带着品牌契约，`tests/test_static_cache_gates.py` 要 `/` 真能给出 200 + no-cache + ETag。
+      # 不构建就是这两扇门在 CI 里一格都没跑（2026-09-24 实测：一个 FileNotFoundError、一个 503≠200）。
+      # `dist/` 按口径不入库（Dockerfile 也是现构建再 COPY --from），所以这里补构建，而不是把产物提交进来。
+      - run: npm ci --prefix frontend --no-audit --no-fund
+      - run: npm --prefix frontend run build
       - run: python -m pytest -q
       # 这两步量的是**量具**，不是产品：文档锚点尺子（记录里每条 path:line / path#symbol
       # 都必须在那棵该用的树上成立）与变异电池的只读前置体检（锚点文字还在不在、目标用例还收不收得起来）。
       # 电池本身**不进 CI**：它逐条改写生产文件再还原，属于本地仪表，跑一次约 8 分钟。
-      # 为什么带条件而不是直接跑：这两个脚本连同 0.6.0 运行时一起还没进版本库（任务 #32）。
-      # 「文件不在就跳过并且绿」比红更坏 —— 一道会自己跳过的门等于没有门，所以这里指名道姓地失败。
+      # 为什么带条件而不是直接跑：这两道门依赖仓库里的量具脚本。0.6.0 起它们已入库（`284c325`），
+      # 所以「文件不在」现在只可能是这次 checkout 缺了东西 —— 那种时候「跳过并且绿」比红更坏，
+      # 一道会自己跳过的门等于没有门，所以这里仍然指名道姓地失败。
       - name: instrument gates (doc anchors + mutation preflight)
         run: |
           set -eu
           for s in scripts/docs_anchor_check.py scripts/p02_mutation_proof.py; do
             if [ ! -f "$s" ]; then
-              echo "::error::$s 不在这次的 checkout 里 —— 0.6.0 的量具尚未提交（任务 #32），这两道门等于没接上"
+              echo "::error::$s 不在这次的 checkout 里 —— 量具缺失，这两道门等于没接上"
               exit 1
             fi
           done

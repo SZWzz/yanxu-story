@@ -114,14 +114,25 @@ def test_032_brand_assets_and_pwa_metadata_use_storyide_contract():
     assert icons["/static/icon-512.png"]["type"] == "image/png"
     assert icons["/static/icon-512.png"]["sizes"] == "512x512"
 
-    for relative_path in ("frontend/index.html", "frontend/public/login.html", "frontend/dist/index.html"):
-        content = (ROOT / relative_path).read_text(encoding="utf-8")
-        assert 'type="image/png" href="/static/favicon.svg"' not in content
-        assert '/static/favicon-16.png' in content
-        assert '/static/favicon-32.png' in content
-        assert '/static/apple-touch-icon.png' in content
-        assert 'theme-color" content="#2563EB"' in content
-        assert 'application-name" content="__APP_NAME__"' in content
+    # `frontend/dist/index.html` 是**构建产物**（`dist/` 不入库，Dockerfile 也是现构建再 COPY）：
+    # 未构建的工作树里点名跳过并给出重建命令，与 `require_pwa_assets` 同一口径。CI 的 python job
+    # 先跑 `npm run build`，所以那一趟量的是真产物；两份源 HTML 没有这个前提，永远硬判。
+    for relative_path in ("frontend/index.html", "frontend/public/login.html"):
+        _assert_brand_contract_in_html(relative_path)
+    built = "frontend/dist/index.html"
+    if not (ROOT / built).is_file():
+        pytest.skip(f"{built} 还没构建：npm --prefix frontend run build")
+    _assert_brand_contract_in_html(built)
+
+
+def _assert_brand_contract_in_html(relative_path: str) -> None:
+    content = (ROOT / relative_path).read_text(encoding="utf-8")
+    assert 'type="image/png" href="/static/favicon.svg"' not in content
+    assert '/static/favicon-16.png' in content
+    assert '/static/favicon-32.png' in content
+    assert '/static/apple-touch-icon.png' in content
+    assert 'theme-color" content="#2563EB"' in content
+    assert 'application-name" content="__APP_NAME__"' in content
 
 
 def test_032_logo_assets_are_vector_marks_without_legacy_discovery_visuals():
@@ -208,14 +219,14 @@ def test_032_raster_assets_actually_draw_the_mark():
         assert story_line, f"{relative_path}: 页面右边缘之外没有那条故事线，记号退化成一张纸"
 
 
-def test_032_release_identity_is_0_4_0_and_active_surfaces_are_storyide():
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.4.0"
+def test_032_release_identity_is_0_6_0_and_active_surfaces_are_storyide():
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "0.6.0"
 
     package = json.loads((ROOT / "frontend" / "package.json").read_text(encoding="utf-8"))
     lock = json.loads((ROOT / "frontend" / "package-lock.json").read_text(encoding="utf-8"))
-    assert package["version"] == "0.4.0"
-    assert lock["version"] == "0.4.0"
-    assert lock["packages"][""]["version"] == "0.4.0"
+    assert package["version"] == "0.6.0"
+    assert lock["version"] == "0.6.0"
+    assert lock["packages"][""]["version"] == "0.6.0"
 
     for relative_path in (
         "frontend/index.html",

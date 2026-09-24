@@ -14,7 +14,11 @@ test-results/
 downloads/
 eggs/
 .eggs/
-lib/
+# Anchored: this is the Python-packaging boilerplate, and an unanchored `lib/` also
+# hides `frontend/src/lib/` —— a real source directory. That is how `lib/utils.ts`,
+# the module nine frontend components import, stayed out of the index (CI typecheck,
+# 2026-09-24). tests/test_release_paths.py#SOURCE_ROOTS keeps the class pinned.
+/lib/
 lib64/
 parts/
 sdist/

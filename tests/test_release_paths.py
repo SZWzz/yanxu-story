@@ -288,3 +288,34 @@ def test_ci_and_docker_steps_name_no_dead_legacy_file():
         haystack.append(line)
     hits = [token for token in dead_tokens if any(token in line for line in haystack)]
     assert hits == [], f"Docker/CI 的步骤仍在调用旧构建文件：{hits}"
+
+
+SOURCE_ROOTS = ("frontend/src", "backend", "tests", "scripts", "mcp_server", "docs/reference")
+SOURCE_SUFFIXES = {".py", ".ts", ".tsx", ".mjs", ".css", ".html", ".json", ".toml", ".yaml", ".yml"}
+
+
+def _ignored_paths(paths: list[str]) -> set[str]:
+    """`git check-ignore` 的输入是路径，输出是其中被 ignore 规则挡住的那些。
+
+    不用 `check=True`：一个都没挡住时 git 的退出码是 1，那是本守卫想要的结果。
+    """
+    if not paths:
+        return set()
+    done = subprocess.run(["git", "check-ignore", "--stdin"], cwd=REPO_ROOT, input="\n".join(paths),
+                          capture_output=True, text=True)
+    return {line for line in done.stdout.splitlines() if line}
+
+
+def test_no_source_file_is_hidden_by_an_ignore_rule():
+    """源码根之下**在盘上**的源文件，一个都不许被 `.gitignore` 挡住。
+
+    这条管的是 typecheck 管不到的一半：`frontend/src/lib/utils.ts` 被一条裸写的 `lib/`
+    （Python 打包模板带来的）挡在索引外，九份组件引它 —— 在作者机器上一直全绿，因为文件
+    在盘上；`git clone` 出去的第一趟 typecheck 才断（CI 2026-09-24）。删掉那份文件不算修：
+    下一条同样的规则照样能再藏一份。
+    """
+    on_disk = [path.as_posix() for root in SOURCE_ROOTS for path in (REPO_ROOT / root).rglob("*")
+               if path.is_file() and path.suffix.lower() in SOURCE_SUFFIXES]
+    tracked = {line for line in _git("ls-files")}
+    offenders = sorted(_ignored_paths([p for p in on_disk if p not in tracked]))
+    assert offenders == [], f"这些源码在盘上却进不了版本库：{offenders}"
