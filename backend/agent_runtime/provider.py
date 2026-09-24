@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import queue
 import socket
@@ -31,6 +32,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
 from backend.agent_core.messages import content_text, get_current_tools
+from backend.agent_limits import redact_secrets
 from backend.agent_core.types import (
     AssistantMessage,
     StopReason,
@@ -557,9 +559,11 @@ class OpenAICompatStreamFn:
             response = connection.getresponse()
             if response.status != 200:
                 detail = _read_bounded(response)
+                # **分类吃原文，外发吃红过的那一份**：额度那几条判据靠正文里的英文标记，
+                # 先把正文红了会把「补额度」错报成「稍后重试」—— 顺序有一条用例钉住。
                 code, guidance = classify_http_failure(response.status, detail)
                 stream._fail(
-                    f"{guidance}（provider returned HTTP {response.status}: {detail}）",
+                    f"{guidance}（provider returned HTTP {response.status}: {error_preview(detail)}）",
                     code=code,
                 )
                 return
@@ -718,7 +722,28 @@ def _is_event_stream(value: Any) -> bool:
 
 
 def _safe(message: str) -> str:
-    return str(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\n", " ")
+    """外发前的最后一道闸：**先红掉凭据形状，再截断、压平**。
+
+    顺序不能反：截断可能正好把前缀切掉（`…k-abcdefghij`）让形状匹配失效。这条是三条
+    失败信息（HTTP 正文、非流式 content-type、异常串）共同的出口，所以异常里带的
+    `https://user:pass@host` 也一并过闸。
+    """
+    return redact_secrets(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\n", " ")
+
+
+def error_preview(body: str, *, limit: int = 160) -> str:
+    """给作者看的那一份 provider 正文：红过 + 截断 + 一个不可反推的摘要。
+
+    不整段透传的理由：网关的错误正文里可能回显凭据（真实形状 `Invalid API key: sk-…`），
+    而这句话会被宿主写进 durable 事件、时间线、浏览器。也不整段丢掉的理由：「额度不足」
+    「模型名写错」这些只能从正文看出来的东西，作者需要看见。摘要用来与本地日志对同一条 ——
+    日志留全文（在本机、不外发），事件里只留这一句。
+    """
+    text = " ".join(str(body or "").split())
+    redacted = redact_secrets(text)
+    clipped = redacted[:limit] + ("…" if len(redacted) > limit else "")
+    digest = hashlib.sha256(str(body or "").encode("utf-8", "replace")).hexdigest()[:12]
+    return f"{clipped or '<empty body>'}（body-digest sha256:{digest}）"
 
 
 async def _maybe(value: Any) -> Any:

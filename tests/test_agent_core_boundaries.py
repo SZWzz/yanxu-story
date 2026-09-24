@@ -735,13 +735,10 @@ def test_declared_console_scripts_are_all_installable() -> None:
     这种装得上、跑不了的写法放过去。
     """
     import ast
-    import tomllib
 
-    cfg = tomllib.loads((REPO_ROOT / "pyproject.toml").read_bytes().decode("utf-8"))
-    scripts = cfg["project"].get("scripts", {})
+    scripts, packages, py_modules = _pyproject_declared()
     assert scripts, "pyproject 里没有 console script 了 —— 这条守卫就该红着问一句是不是忘了摘标记"
-    packages = set(cfg["tool"]["setuptools"].get("packages", []))
-    installed = packages | {m for m in cfg["tool"]["setuptools"].get("py-modules", [])}
+    installed = packages | set(py_modules)
 
     def _distributable(module: str) -> bool:
         """入口模块会被装出去吗：列出的包本身、那个包的**子模块**，或列出的 py-module。
@@ -782,3 +779,184 @@ def test_declared_console_scripts_are_all_installable() -> None:
             missing_attrs.append(f"{name} -> {target}（{source.name} 里没有 {attr.strip()}）")
     assert not missing_attrs, f"console script 指到不存在的函数：{missing_attrs}"
 
+
+
+# ── pyproject 的读法：3.10 上没有 tomllib 也要能做事（见本节末尾那三条守卫）──────────
+_TABLE_RE = re.compile(r"^\[([^\]]+)\]\s*$")
+_PAIR_RE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*(.*)$')
+
+
+def _toml_scalar(text: str) -> str:
+    """只认这个文件里真出现过的形状：带引号的单值。"""
+    body = text.strip().strip('"').strip("'")
+    return body
+
+
+def _toml_array(text: str) -> list[str]:
+    inner = text.strip()
+    if inner.startswith("["):
+        inner = inner[1:]
+    if inner.endswith("]"):
+        inner = inner[:-1]
+    return [part.strip().strip('"').strip("'") for part in inner.split(",") if part.strip()]
+
+
+def _strip_trailing_comment(line: str) -> str:
+    """`#` 只有在引号外才算注释 —— 值里带 `#` 的 TOML 字符串不能被吃掉。"""
+    quote = ""
+    for index, char in enumerate(line):
+        if quote:
+            if char == quote:
+                quote = ""
+        elif char in "\"'":
+            quote = char
+        elif char == "#":
+            return line[:index]
+    return line
+
+
+def _mini_toml(text: str) -> tuple[dict[str, str], set[str], set[str]]:
+    """这个仓库的 pyproject 里**只被那两条判据用到的**三样东西的最小解析器。
+
+    为什么不干脆 skip：`requires-python` 的下界是 3.10，而 `tomllib` 是 3.11 才进标准库的；
+    在 3.10 且没装第三方 toml 的 job 里 skip，等于那道守卫在最需要它的版本上失明。
+    为什么不怕手写跑偏：`test_the_minimal_parser_agrees_with_tomllib_field_by_field`
+    会拿 `tomllib` 在同一份文件上逐字段对账，两边不一致就红。
+    """
+    scripts: dict[str, str] = {}
+    packages: set[str] = set()
+    py_modules: set[str] = set()
+    table = ""
+    pending: tuple[str, list[str]] | None = None
+    for raw in text.splitlines():
+        line = _strip_trailing_comment(raw).strip()
+        if not line:
+            continue
+        if pending is not None:
+            pending[1].append(line)
+            if "]" in line:
+                key, chunks = pending
+                target = packages if key == "packages" else py_modules
+                target.update(_toml_array(",".join(chunks)))
+                pending = None
+            continue
+        header = _TABLE_RE.match(line)
+        if header:
+            table = header.group(1).strip().strip('"')
+            continue
+        pair = _PAIR_RE.match(line)
+        if not pair:
+            continue
+        key, value = pair.group(1), pair.group(2).strip()
+        if table == "project.scripts":
+            scripts[key] = _toml_scalar(value)
+        elif table == "tool.setuptools" and key in {"packages", "py-modules"}:
+            if value.startswith("[") and not value.endswith("]"):
+                pending = (key, [value])
+            else:
+                target = packages if key == "packages" else py_modules
+                target.update(_toml_array(value))
+    return scripts, packages, py_modules
+
+
+def _pyproject_declared() -> tuple[dict[str, str], set[str], set[str]]:
+    """读 `[project.scripts]` + `[tool.setuptools]` 的 packages / py-modules，带回退链。
+
+    3.11+ 用标准库；3.10 上若有 `tomli`/setuptools 自带的就用它；都没有就用上面那份
+    最小解析（它不是「差不多对」的兜底，是被对账用例钉住的第二条实现）。
+    """
+    text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    loader = None
+    for name in ("tomllib", "tomli"):
+        try:
+            loader = __import__(name)
+            break
+        except ImportError:
+            continue
+    if loader is not None:
+        cfg = loader.loads(text)
+        setuptools = cfg["tool"]["setuptools"]
+        return (dict(cfg["project"].get("scripts", {})),
+                set(setuptools.get("packages", [])),
+                set(setuptools.get("py-modules", [])))
+    return _mini_toml(text)
+
+
+
+# ── pyproject 的读法必须能在 3.10 上跑（评审 astra 2026-09-24 第 3 条）────────────
+#
+# `tomllib` 是 3.11 才进标准库的，而 `requires-python = ">=3.10"` 是发布矩阵：
+# `python-floor` job 在 3.10 上跑全量套件时，上面那条守卫会直接 ImportError ——
+# 红在**读文件**那一步，而不是红在它保护的东西上。本机没有 3.10，所以这里钉两件事：
+# 那份最小解析与 `tomllib` **逐字段相等**（防漂移），以及**没有 tomllib 时仍然读得出来**
+# （防「只在 3.12 绿」）。
+
+def _declared_without_toml_module(source: str) -> str:
+    """在**一个把 tomllib / tomli 都挡掉的子进程**里读 pyproject，回印结果。
+
+    子进程是必须的：本进程的 import 缓存与 meta_path 由跑起来的 pytest 先设好了，
+    在同一个进程里 monkeypatch 会让「被测的那条路」其实由父进程替它走完（第 53 轮
+    MX97 就栽在这个形状上）。
+    """
+    import subprocess
+    import sys
+
+    script = (
+        "import sys\n"
+        "class _Block:\n"
+        "    def find_module(self, name, path=None):\n        return None\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        "        if name in ('tomllib', 'tomli') or name.startswith('tomli.'):\n"
+        "            raise ImportError('blocked by test: pretending Python 3.10 with no tomli')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _Block())\n"
+        "for mod in list(sys.modules):\n"
+        "    if mod in ('tomllib', 'tomli'):\n        del sys.modules[mod]\n"
+        "sys.path.insert(0, %r)\n"
+        "import importlib.util\n"
+        "spec = importlib.util.spec_from_file_location('boundary', %r)\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "print(m._pyproject_declared())\n" % (str(REPO_ROOT), str(Path(__file__).resolve()))
+    )
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT)
+    assert done.returncode == 0, done.stderr[-1200:]
+    return done.stdout.strip()
+
+
+def test_the_pyproject_reader_works_without_tomllib() -> None:
+    """Python 3.10 上（且没装第三方 toml 时）这条守卫也要能做事，而不是先炸在读文件上。"""
+    printed = _declared_without_toml_module("")
+    assert "backend.cli:main" in printed or "storyide" in printed, printed
+    assert "backend" in printed, printed
+
+
+def test_the_minimal_parser_agrees_with_tomllib_field_by_field() -> None:
+    """自己那份最小解析不许悄悄漂移：与 `tomllib` 在同一份 pyproject 上逐字段对账。
+
+    这是「为了兼容而手写解析器」唯一负责任的写法 —— 不然它会变成一个「永远返回上次那份答案」
+    的摆设，而 `tomllib` 那条路才是真判据。
+    """
+    import tomllib
+
+    text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    cfg = tomllib.loads(text)
+    expected = (
+        dict(cfg["project"].get("scripts", {})),
+        set(cfg["tool"]["setuptools"].get("packages", [])),
+        set(cfg["tool"]["setuptools"].get("py-modules", [])),
+    )
+    assert _mini_toml(text) == expected, f"手写那份与 tomllib 不一致：{_mini_toml(text)} ≠ {expected}"
+
+
+def test_no_unguarded_tomllib_import_left_in_the_repo() -> None:
+    """别处再写裸的 `import tomllib`，3.10 那一格会重新坏掉 —— 这条钉住「只有一处读 pyproject」。"""
+    offenders = []
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")) + sorted((REPO_ROOT / "scripts").rglob("*.py")):
+        if "__pycache__" in str(path):
+            continue
+        text = path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if re.search(r"^\s*import tomllib\s*$", line):
+                if "import tomllib" in text and "loader = __import__(name)" not in text:
+                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}")
+    assert offenders == [], f"这些地方的 `import tomllib` 没有 3.10 兜底：{offenders}"

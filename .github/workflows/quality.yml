@@ -9,7 +9,14 @@ jobs:
   python:
     runs-on: ubuntu-latest
     steps:
+      # 锚点门要读**历史树**（记录里 `基准 fb2e21e:` 那一类引用），而 actions/checkout 默认
+      # 是 depth 1 —— 浅克隆里那些基准提交根本不在，221 格会被读成「文件不存在」并以退出码 1
+      # 失败（评审 astra 2026-09-24 第 2 条实测）。取全历史，不跳过检查。
+      # 只有这个 job 需要：跑套件的 python-floor / frontend / compose 三个 job 都不读历史
+      # （全仓只有 test_release_paths.py 调 git，用的是索引不是历史）。
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
