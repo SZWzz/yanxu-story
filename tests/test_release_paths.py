@@ -336,3 +336,41 @@ def test_the_browser_gate_names_one_python_command():
     )
     assert hits == ["frontend/browser-tests/pythonCommand.ts"], (
         f"解释器字面量散到了 {len(hits)} 份文件里，只该有一份 fallback：{hits}")
+
+
+PERF_SPEC = REPO_ROOT / "frontend" / "browser-tests" / "perf-budget.spec.ts"
+
+
+def _spec_const(text: str, name: str) -> int:
+    match = re.search(rf"const {name} = ([\d_]+);", text)
+    assert match, f"perf-budget.spec.ts 里找不到常量 {name} —— 它改了名，这条守卫就该红而不是失明"
+    return int(match.group(1).replace("_", ""))
+
+
+def test_the_perf_budget_verdict_cannot_widen_itself_into_slack():
+    """「条件不符就不作判定」是作者 2026-09-25 的裁定，但一道会自己放宽的门等于没有门。
+
+    这一条钉三件事，都是这条门**自己**能被悄悄改坏的方向：
+    * 判定阈值要落在讲得通的区间（2 核的 CI 该扣、10 核的作者机该判）；
+    * 扣掉判定时仍有一个**有界**的上界兜底，不是「多少都算过」；
+    * 对照臂那一条必须留在 if/else 之外 —— 它是「量具有没有真在量」的证据，
+      一旦跟着进分支，一个坏掉的 harness 就能藏在「不作判定」后面交白卷。
+    """
+    text = PERF_SPEC.read_text(encoding="utf-8")
+    min_cores = _spec_const(text, "BUDGET_JUDGING_MIN_CORES")
+    budget = _spec_const(text, "DOC_OPEN_BUDGET_MS")
+    ceiling = _spec_const(text, "DOC_OPEN_CEILING_MS")
+    control_budget = _spec_const(text, "CONTROL_FEEDBACK_BUDGET_MS")
+    assert 3 <= min_cores <= 8, (
+        f"判定阈值 {min_cores} 出了讲得通的区间 —— 设成 0 等于永远判（CI 又会红），"
+        "设成大数等于永远不判（这条门就瞎了）")
+    assert budget < ceiling <= budget * 10, (
+        f"条件不符时的上界 {ceiling} 相对预算 {budget} 太宽 —— 「不作判定」不许退成「随便多少都算过」")
+    assert control_budget <= ceiling, "对照臂比兜底上界还宽的话，它就不是对照了"
+    # 对照臂必须落在 if/else **之外**（测试体那一层，缩进 4 空格；分支里的是 6 空格）。
+    # 这一条钉的是位置而不只是存在 —— 它一旦被搬进分支，坏掉的 harness 就能藏在「不作判定」后面交白卷。
+    assert text.count("\n    expect(controlP95,") == 1, (
+        "对照臂的断言不在测试体那一层了（数到 "
+        f"{text.count(chr(10) + '    expect(controlP95,')} 处 4 空格缩进的那一行）—— "
+        "搬进条件分支就等于没有对照")
+    assert "budgetVerdict:" in text, "读数里必须自带『这一趟属哪一档』，不然事后没人分得清"

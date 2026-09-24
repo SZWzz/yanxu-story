@@ -23,6 +23,16 @@ const KEYSTROKES = 30;
 const MESSAGES = 1000;
 const DOC_OPEN_BUDGET_MS = 300;
 const INPUT_FEEDBACK_BUDGET_MS = 50;
+// 预算判定的**适用条件**（作者 2026-09-25 裁定：CI 那类 2 核共享 runner 记「条件不符」，
+// 不当未达）。同一趟的读数是 `AMD EPYC ×2` / 8 GB，1000 文件的树本身加载 1411 ms，
+// 对照臂 1.5 ms 与输入反馈臂 19.2 ms 都在预算内 —— 只有展开文稿那一臂随核数漂。
+// 口径与 perf §3.16 一致：读数照常记录，只有条件满足的那几趟才出判定。
+const BUDGET_JUDGING_MIN_CORES = 4;
+// 「不作判定」不许等于「随便多少都算过」：真坏到看得出来的地步照样红。
+const DOC_OPEN_CEILING_MS = 3_000;
+const INPUT_FEEDBACK_CEILING_MS = 1_000;
+// 对照臂永远硬判，与核数无关：它证明这条链路真的量到了东西。
+const CONTROL_FEEDBACK_BUDGET_MS = 100;
 
 let server: ChildProcess;
 let api: APIRequestContext;
@@ -253,14 +263,35 @@ test.describe('T20 性能门禁（§10.3）', () => {
       controlSmallDocP95Ms: controlP95,
       controlSmallDocSamples: smallDocFeedback,
       harnessWaitOneFrameMs: harnessFrameMs,
+      cores: cpus().length,
+      minCoresForVerdict: BUDGET_JUDGING_MIN_CORES,
+      budgetVerdict: cpus().length >= BUDGET_JUDGING_MIN_CORES ? 'judged' : 'withheld',
     };
     console.log(`[perf] ${JSON.stringify(environment)}`);
 
-    expect(openP95, `展开文稿 P95 ${openP95}ms 超过 ${DOC_OPEN_BUDGET_MS}ms`).toBeLessThanOrEqual(
-      DOC_OPEN_BUDGET_MS,
-    );
-    expect(keyP95, `十万字文档输入反馈 P95 ${keyP95}ms 超过 ${INPUT_FEEDBACK_BUDGET_MS}ms`).toBeLessThanOrEqual(
-      INPUT_FEEDBACK_BUDGET_MS,
+    if (environment.budgetVerdict === 'withheld') {
+      test.info().annotations.push({
+        type: 'warning',
+        description: `预算判定不作：${cpus().length} 核 < ${BUDGET_JUDGING_MIN_CORES}（作者 2026-09-25 口径，见 perf §3.16）。`
+          + `读数已完整记录在上面的 [perf] 行里，且仍按「坏到看得出来」那一档硬判。`,
+      });
+      expect(openP95, `条件不符仍应有界：展开文稿 P95 ${openP95}ms 超过 ${DOC_OPEN_CEILING_MS}ms`).toBeLessThanOrEqual(
+        DOC_OPEN_CEILING_MS,
+      );
+      expect(keyP95, `条件不符仍应有界：输入反馈 P95 ${keyP95}ms 超过 ${INPUT_FEEDBACK_CEILING_MS}ms`).toBeLessThanOrEqual(
+        INPUT_FEEDBACK_CEILING_MS,
+      );
+    } else {
+      expect(openP95, `展开文稿 P95 ${openP95}ms 超过 ${DOC_OPEN_BUDGET_MS}ms`).toBeLessThanOrEqual(
+        DOC_OPEN_BUDGET_MS,
+      );
+      expect(keyP95, `十万字文档输入反馈 P95 ${keyP95}ms 超过 ${INPUT_FEEDBACK_BUDGET_MS}ms`).toBeLessThanOrEqual(
+        INPUT_FEEDBACK_BUDGET_MS,
+      );
+    }
+    // 这一臂在两种情况下都判：它证明的是量具有没有真在量，不随机器核数漂。
+    expect(controlP95, `对照臂（小文档输入反馈）P95 ${controlP95}ms 超过 ${CONTROL_FEEDBACK_BUDGET_MS}ms`).toBeLessThanOrEqual(
+      CONTROL_FEEDBACK_BUDGET_MS,
     );
   });
 

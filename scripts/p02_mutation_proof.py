@@ -67,6 +67,7 @@ PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
 EVENT_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
 RUNTIME_PROVIDER = REPO / "backend/agent_runtime/provider.py"
 CORE_DEMO = REPO / "scripts/p10_core_only_demo.py"
+PERF_SPEC = REPO / "frontend/browser-tests/perf-budget.spec.ts"
 RUNTIME_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
 RUNTIME_HISTORY = REPO / "backend/agent_runtime/history.py"
 RUNTIME_SELECTION = REPO / "backend/agent_runtime/selection.py"
@@ -2668,6 +2669,30 @@ MUTATIONS = [
         '    found = _vendored_upstream(cited)\n    if found is not None:\n        return found[1], f"仓库内 vendored 副本 {UPSTREAM_COMMIT[:7]}"',
         '    found = None  # MX117：不接仓库内 vendored 副本\n    if found is not None:\n        return found[1], f"仓库内 vendored 副本 {UPSTREAM_COMMIT[:7]}"',
         'tests/test_docs_anchor_check.py::test_an_exported_ts_class_counts_as_a_definition',
+    ),
+    (
+        'MX119 把 perf 预算的判定阈值设成 0：任何机器都算"条件满足"，2 核共享 runner 上读数会'
+        '重新被当成未达 —— 作者 2026-09-25 裁的是相反方向（条件不符记 withheld，读数照记）',
+        PERF_SPEC,
+        'const BUDGET_JUDGING_MIN_CORES = 4;',
+        'const BUDGET_JUDGING_MIN_CORES = 0;  // MX119',
+        'tests/test_release_paths.py::test_the_perf_budget_verdict_cannot_widen_itself_into_slack',
+    ),
+    (
+        'MX120 把「不作判定」那一档的兜底上界放大一亿倍：withheld 从此等于「多少都算过」，'
+        '一道会自己放宽的门等于没有门',
+        PERF_SPEC,
+        'const DOC_OPEN_CEILING_MS = 3_000;',
+        'const DOC_OPEN_CEILING_MS = 300_000_000;  // MX120',
+        'tests/test_release_paths.py::test_the_perf_budget_verdict_cannot_widen_itself_into_slack',
+    ),
+    (
+        'MX121 把对照臂那条断言搬进 else 分支：条件不符时它就不判了 —— 坏掉的 harness 正好藏在'
+        '「不作判定」后面交白卷。对照臂的意义就是「量具有没有真在量」，位置即判据',
+        PERF_SPEC,
+        '\n    expect(controlP95,',
+        '\n      expect(controlP95,  // MX121：搬进分支',
+        'tests/test_release_paths.py::test_the_perf_budget_verdict_cannot_widen_itself_into_slack',
     ),
     (
         'MX103 让成因重新走 `_source_lines` 那条旧取树路：裸写的上游文件名不再按 packages/…/src/… 折回去，'
