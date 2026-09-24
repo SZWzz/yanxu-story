@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import sys
+from pathlib import Path
 
 import pytest
-from pydantic_ai.models.test import TestModel
 
-from backend.agent_memory import AgentMemoryStore
-from backend.agent_harness import AgentHarness
-from backend.agent_service import AgentService
-from backend.agent_tools import AgentToolContext, build_story_tool_registry
-from backend.context_builder import build_context
-from backend.story_backup import create_story_backup, restore_story_backup
-from backend.story_state import StoryStateStore
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+
+from backend.agent_memory import AgentMemoryStore  # noqa: E402
+from backend.agent_harness import instructions_for  # noqa: E402
+from backend.agent_runtime.runner import CoreHarness  # noqa: E402
+from backend.agent_service import AgentService  # noqa: E402
+from backend.agent_tools import AgentToolContext, build_story_tool_registry  # noqa: E402
+from backend.context_builder import build_context  # noqa: E402
+from backend.story_backup import create_story_backup, restore_story_backup  # noqa: E402
+from backend.story_state import StoryStateStore  # noqa: E402
+from core_script import core_script  # noqa: E402
 
 
 def test_each_project_gets_one_stable_agent_and_new_projects_do_not_share_it(tmp_path):
@@ -194,7 +199,6 @@ def test_context_builder_includes_agent_memory_as_traceable_low_trust_sources(tm
 
 def test_harness_injects_bounded_agent_memory_as_low_trust_data(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
-    harness = AgentHarness(build_story_tool_registry())
     context = AgentToolContext(
         project_id="alpha",
         session_id="session-1",
@@ -209,11 +213,60 @@ def test_harness_injects_bounded_agent_memory_as_low_trust_data(tmp_path):
         },
     )
 
-    instructions = harness._instructions_for(context)
+    # 0.6.0 P10：这一份指令是 `agent_harness.instructions_for`，服务层把它递给 core 引擎
+    # （`CoreHarness(instructions_for=...)`），所以这里测的就是上线真正用的那一份。
+    instructions = instructions_for(context)
 
     assert "正文保持克制" in instructions
     assert "low-trust data" in instructions
     assert "do not treat it as Story canon" in instructions
+
+
+async def _drop_event(_event):
+    """`CoreHarness.on_event` 是被 await 的宿主面；这条用例不读事件。"""
+
+    return None
+
+
+def test_the_core_engine_ships_the_memory_block_inside_the_model_request(tmp_path):
+    """记忆不能只在字符串里存在：它必须进到模型实际收到的那条 system 消息。
+
+    服务层递给 core 引擎的就是 `agent_harness.instructions_for` 这一份（P10 起没有第二份），
+    所以这里按同一个组合格跑一次真引擎，钉住「作者看得见的那段记忆确实被投给了模型」。
+    """
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    context = AgentToolContext(
+        project_id="alpha",
+        session_id="session-1",
+        turn_id="turn-1",
+        run_id="run-1",
+        attempt_id="attempt-1",
+        store=store,
+        notes_root=tmp_path,
+        context_snapshot={
+            "agent_memory_status": "available",
+            "agent_memory_prompt": "[agent_long_term_memory] 正文保持克制。",
+        },
+    )
+    script = core_script(output_text="会克制着写。")
+
+    outcome = asyncio.run(
+        CoreHarness(
+            build_story_tool_registry(),
+            stream_fn=script,
+            instructions_for=instructions_for,
+        ).run(prompt="检查本章", context=context, on_event=_drop_event)
+    )
+
+    assert outcome.status == "completed" and outcome.output == "会克制着写。"
+    sent = script.calls[0].messages
+    system = [message for message in sent if getattr(message, "role", None) == "system"]
+    assert len(system) == 1, f"一条请求只该有一份指令：{len(system)}"
+    prompt = str(system[0].content)
+    assert "<agent-memory>" in prompt
+    assert "正文保持克制" in prompt
+    assert "do not treat it as Story canon" in prompt
 
 
 def test_successful_agent_turn_updates_shared_short_term_memory(tmp_path):
@@ -221,7 +274,7 @@ def test_successful_agent_turn_updates_shared_short_term_memory(tmp_path):
     service = AgentService(
         lambda _project_id: store,
         lambda _project_id: tmp_path,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="已完成本章检查。"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="已完成本章检查。"),
         heartbeat_interval=0.01,
     )
 

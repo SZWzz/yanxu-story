@@ -1,0 +1,1407 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-history/scenario-question-pending.json",
+    "original_sha256": "e073e2d720d9776a44980aa8e72deb3532d86298d3f0481db092372e5580b0ff",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 1,
+      "machine_path": 1
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "collected_at_vault": "<TMPDIR>",
+  "final_status": "succeeded",
+  "pending_item_tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+  "project_id": "p01-question",
+  "purpose": "CallDeferred question: what a pending 'question' interaction row looks like and how its resume attempt is stored",
+  "regenerate": ".venv/bin/python docs/implementation/fixtures/p01-history/collect_p01_history.py",
+  "snapshots": {
+    "final": {
+      "rows": {
+        "agent_v2_artifacts": [
+          {
+            "applied_operation_id": null,
+            "artifact_id": "agent_artifact_65bf2dfa8e5946b982e083164be531a0",
+            "artifact_version": 1,
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "base_fingerprint": null,
+            "content_chars": 16,
+            "content_sha256": "2262632d761c6251886ad115024fbe0e67790052ee54f1c4ceaa86a1b7e48849",
+            "content_text": "P01 样本：拿到回答后的继续。",
+            "created_at": "2026-09-21T17:19:43.121900+00:00",
+            "incomplete": 0,
+            "kind": "assistant_answer",
+            "project_id": "p01-question",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "source_manifest_json": "{\"source\":\"conversation\"}",
+            "source_manifest_json__parsed": {
+              "source": "conversation"
+            },
+            "status": "staged",
+            "target_chapter_id": null,
+            "target_document_id": null,
+            "title": "P01 样本：拿到回答后的继续。",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "updated_at": "2026-09-21T17:19:43.121900+00:00"
+          }
+        ],
+        "agent_v2_attempts": [
+          {
+            "attempt_no": 1,
+            "base_history_json": "[]",
+            "base_history_json__parsed": [],
+            "cancel_requested": 0,
+            "completed_at": "2026-09-21T17:19:43.100500+00:00",
+            "config_json": "{\"provider\":\"openai\",\"base_url\":\"\",\"model\":\"gpt-5-mini\",\"reasoning_effort\":\"none\",\"requested_reasoning_effort\":\"none\",\"reasoning_effort_fallback\":null,\"timeout_seconds\":30.0,\"context_window\":null,\"max_output_tokens\":null,\"context_window_source\":\"unknown\",\"secret_source\":\"environment\",\"settings_updated_at\":\"\",\"secret_version\":0,\"authorization_mode\":\"ask\"}",
+            "config_json__parsed": {
+              "authorization_mode": "ask",
+              "base_url": "",
+              "context_window": null,
+              "context_window_source": "unknown",
+              "max_output_tokens": null,
+              "model": "gpt-5-mini",
+              "provider": "openai",
+              "reasoning_effort": "none",
+              "reasoning_effort_fallback": null,
+              "requested_reasoning_effort": "none",
+              "secret_source": "environment",
+              "secret_version": 0,
+              "settings_updated_at": "",
+              "timeout_seconds": 30.0
+            },
+            "created_at": "2026-09-21T17:19:43.072298+00:00",
+            "deferred_results_json": "{}",
+            "deferred_results_json__parsed": {},
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "lease_expires_at": null,
+            "lease_token": null,
+            "project_id": "p01-question",
+            "result_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "result_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              }
+            ],
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "started_at": "2026-09-21T17:19:43.075432+00:00",
+            "status": "resolved",
+            "trigger": "submit",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "version": 4,
+            "worker_id": "agent_worker_9bfea559c13142d881df20284f8cae89"
+          },
+          {
+            "attempt_no": 2,
+            "base_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "base_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              }
+            ],
+            "cancel_requested": 0,
+            "completed_at": "2026-09-21T17:19:43.121900+00:00",
+            "config_json": "{\"provider\":\"openai\",\"base_url\":\"\",\"model\":\"gpt-5-mini\",\"reasoning_effort\":\"none\",\"requested_reasoning_effort\":\"none\",\"reasoning_effort_fallback\":null,\"timeout_seconds\":30.0,\"context_window\":null,\"max_output_tokens\":null,\"context_window_source\":\"unknown\",\"secret_source\":\"environment\",\"settings_updated_at\":\"\",\"secret_version\":0,\"authorization_mode\":\"ask\"}",
+            "config_json__parsed": {
+              "authorization_mode": "ask",
+              "base_url": "",
+              "context_window": null,
+              "context_window_source": "unknown",
+              "max_output_tokens": null,
+              "model": "gpt-5-mini",
+              "provider": "openai",
+              "reasoning_effort": "none",
+              "reasoning_effort_fallback": null,
+              "requested_reasoning_effort": "none",
+              "secret_source": "environment",
+              "secret_version": 0,
+              "settings_updated_at": "",
+              "timeout_seconds": 30.0
+            },
+            "created_at": "2026-09-21T17:19:43.100500+00:00",
+            "deferred_results_json": "{\"pyd_ai_tool_call_id__ask_user_question\":{\"answer\":\"让主角在灯塔下停下\"}}",
+            "deferred_results_json__parsed": {
+              "pyd_ai_tool_call_id__ask_user_question": {
+                "answer": "让主角在灯塔下停下"
+              }
+            },
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "lease_expires_at": "2026-09-21T17:20:43.104991+00:00",
+            "lease_token": "lease-ac9ab417fa54",
+            "project_id": "p01-question",
+            "result_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"content\":\"让主角在灯塔下停下\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"metadata\":null,\"timestamp\":\"2026-09-21T17:19:43.118075Z\",\"outcome\":\"success\",\"part_kind\":\"tool-return\"}],\"timestamp\":\"2026-09-21T17:19:43.118987Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"content\":\"P01 样本：拿到回答后的继续。\",\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"text\"}],\"usage\":{\"input_tokens\":52,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":7,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.119684Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "result_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "让主角在灯塔下停下",
+                    "metadata": null,
+                    "outcome": "success",
+                    "part_kind": "tool-return",
+                    "timestamp": "2026-09-21T17:19:43.118075Z",
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.118987Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "content": "P01 样本：拿到回答后的继续。",
+                    "id": null,
+                    "part_kind": "text",
+                    "provider_details": null,
+                    "provider_name": null
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.119684Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 52,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 7
+                }
+              }
+            ],
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "started_at": "2026-09-21T17:19:43.104964+00:00",
+            "status": "succeeded",
+            "trigger": "approval_resume",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "version": 3,
+            "worker_id": "agent_worker_9bfea559c13142d881df20284f8cae89"
+          }
+        ],
+        "agent_v2_events": [
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.073049+00:00",
+            "id": 46,
+            "payload_json": "{\"request_id\":\"p01-question-1\"}",
+            "payload_json__parsed": {
+              "request_id": "p01-question-1"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 1,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "queued",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_queued"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.075908+00:00",
+            "id": 47,
+            "payload_json": "{\"attempt\":1}",
+            "payload_json__parsed": {
+              "attempt": 1
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 2,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_started"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.076375+00:00",
+            "id": 48,
+            "payload_json": "{\"attempt\":1}",
+            "payload_json__parsed": {
+              "attempt": 1
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 3,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "model_started"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.079640+00:00",
+            "id": 49,
+            "payload_json": "{\"mode\":\"direct\",\"steps\":[],\"reason\":\"single_step_request\",\"mutation_budget\":null,\"completed_mutations\":0}",
+            "payload_json__parsed": {
+              "completed_mutations": 0,
+              "mode": "direct",
+              "mutation_budget": null,
+              "reason": "single_step_request",
+              "steps": []
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 4,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "direct",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "execution_plan"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.090315+00:00",
+            "id": 50,
+            "payload_json": "{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"}}",
+            "payload_json__parsed": {
+              "args": {
+                "question": "a"
+              },
+              "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+              "tool_name": "ask_user_question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 5,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "requested",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "tool_requested"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "id": 51,
+            "payload_json": "{\"calls\":[{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"},\"metadata\":{\"question\":\"a\",\"options\":[]}}]}",
+            "payload_json__parsed": {
+              "calls": [
+                {
+                  "args": {
+                    "question": "a"
+                  },
+                  "metadata": {
+                    "options": [],
+                    "question": "a"
+                  },
+                  "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                  "tool_name": "ask_user_question"
+                }
+              ]
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 6,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "user_question_required"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "id": 52,
+            "payload_json": "{\"kind\":\"question\"}",
+            "payload_json__parsed": {
+              "kind": "question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 7,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_waiting"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.101635+00:00",
+            "id": 53,
+            "payload_json": "{\"answered\":true}",
+            "payload_json__parsed": {
+              "answered": true
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 8,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "queued",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "user_question_answered"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.105600+00:00",
+            "id": 54,
+            "payload_json": "{\"attempt\":2}",
+            "payload_json__parsed": {
+              "attempt": 2
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 9,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_started"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.106094+00:00",
+            "id": 55,
+            "payload_json": "{\"attempt\":2}",
+            "payload_json__parsed": {
+              "attempt": 2
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 10,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "model_started"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.110251+00:00",
+            "id": 56,
+            "payload_json": "{\"mode\":\"direct\",\"steps\":[],\"reason\":\"single_step_request\",\"mutation_budget\":null,\"completed_mutations\":0}",
+            "payload_json__parsed": {
+              "completed_mutations": 0,
+              "mode": "direct",
+              "mutation_budget": null,
+              "reason": "single_step_request",
+              "steps": []
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 11,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "direct",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "execution_plan"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.117639+00:00",
+            "id": 57,
+            "payload_json": "{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"}}",
+            "payload_json__parsed": {
+              "args": {
+                "question": "a"
+              },
+              "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+              "tool_name": "ask_user_question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 12,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "requested",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "tool_requested"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.118447+00:00",
+            "id": 58,
+            "payload_json": "{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"outcome\":\"success\",\"result\":\"让主角在灯塔下停下\",\"error\":null}",
+            "payload_json__parsed": {
+              "error": null,
+              "outcome": "success",
+              "result": "让主角在灯塔下停下",
+              "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+              "tool_name": "ask_user_question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 13,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "succeeded",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "tool_finished"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.120891+00:00",
+            "id": 59,
+            "payload_json": "{\"requests\":1,\"tool_calls\":0,\"input_tokens\":52,\"output_tokens\":7,\"total_tokens\":59,\"cost\":null,\"duration_ms\":10}",
+            "payload_json__parsed": {
+              "cost": null,
+              "duration_ms": 10,
+              "input_tokens": 52,
+              "output_tokens": 7,
+              "requests": 1,
+              "tool_calls": 0,
+              "total_tokens": 59
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 14,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "reported",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_usage"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.121384+00:00",
+            "id": 60,
+            "payload_json": "{\"text_delta\":\"P01 样本：拿到回答后的继续。\"}",
+            "payload_json__parsed": {
+              "text_delta": "P01 样本：拿到回答后的继续。"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 15,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "assistant_message_delta"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.121900+00:00",
+            "id": 61,
+            "payload_json": "{\"text\":\"P01 样本：拿到回答后的继续。\"}",
+            "payload_json__parsed": {
+              "text": "P01 样本：拿到回答后的继续。"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 16,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "succeeded",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "assistant_message_completed"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.121900+00:00",
+            "id": 62,
+            "payload_json": "{\"artifact_id\":\"agent_artifact_65bf2dfa8e5946b982e083164be531a0\",\"kind\":\"assistant_answer\",\"title\":\"P01 样本：拿到回答后的继续。\",\"artifact_version\":1,\"status\":\"staged\",\"incomplete\":false,\"content_chars\":16,\"content_sha256\":\"2262632d761c6251886ad115024fbe0e67790052ee54f1c4ceaa86a1b7e48849\"}",
+            "payload_json__parsed": {
+              "artifact_id": "agent_artifact_65bf2dfa8e5946b982e083164be531a0",
+              "artifact_version": 1,
+              "content_chars": 16,
+              "content_sha256": "2262632d761c6251886ad115024fbe0e67790052ee54f1c4ceaa86a1b7e48849",
+              "incomplete": false,
+              "kind": "assistant_answer",
+              "status": "staged",
+              "title": "P01 样本：拿到回答后的继续。"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 17,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "artifact_staged"
+          },
+          {
+            "attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "created_at": "2026-09-21T17:19:43.121900+00:00",
+            "id": 63,
+            "payload_json": "{\"has_answer\":true}",
+            "payload_json__parsed": {
+              "has_answer": true
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+            "sequence": 18,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "succeeded",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_finished"
+          }
+        ],
+        "agent_v2_interactions": [
+          {
+            "args_hash": "0bc7980faf6c9833f81eba70a2cee27034d5bcb912721693ca4f86015626a938",
+            "args_json": "{\"question\":\"a\"}",
+            "args_json__parsed": {
+              "question": "a"
+            },
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "batch_id": "agent_interaction_batch_6d539ea26bb54436bf11344a713d03b0",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "decision_json": "{\"answer\":\"让主角在灯塔下停下\"}",
+            "decision_json__parsed": {
+              "answer": "让主角在灯塔下停下"
+            },
+            "expires_at": "2026-09-21T17:49:43.091338+00:00",
+            "id": "agent_interaction_ef73bfbcfef94cdaa7e8f4eb0ba1ca87",
+            "kind": "question",
+            "preview_json": "{}",
+            "preview_json__parsed": {},
+            "project_id": "p01-question",
+            "resolved_at": "2026-09-21T17:19:43.100500+00:00",
+            "resume_attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "resolved",
+            "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+            "tool_name": "ask_user_question",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "version": 2
+          }
+        ],
+        "agent_v2_operations": [],
+        "agent_v2_sessions": [
+          {
+            "agent_id": "agent_dada16f8aef14a80a93ddd64e9753d33",
+            "archived": 0,
+            "authorization_mode": "ask",
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:43.069251+00:00",
+            "id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "message_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"content\":\"让主角在灯塔下停下\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"metadata\":null,\"timestamp\":\"2026-09-21T17:19:43.118075Z\",\"outcome\":\"success\",\"part_kind\":\"tool-return\"}],\"timestamp\":\"2026-09-21T17:19:43.118987Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"content\":\"P01 样本：拿到回答后的继续。\",\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"text\"}],\"usage\":{\"input_tokens\":52,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":7,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.119684Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "message_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "让主角在灯塔下停下",
+                    "metadata": null,
+                    "outcome": "success",
+                    "part_kind": "tool-return",
+                    "timestamp": "2026-09-21T17:19:43.118075Z",
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.118987Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "content": "P01 样本：拿到回答后的继续。",
+                    "id": null,
+                    "part_kind": "text",
+                    "provider_details": null,
+                    "provider_name": null
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.119684Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 52,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 7
+                }
+              }
+            ],
+            "project_id": "p01-question",
+            "title": "先问我一个问题",
+            "updated_at": "2026-09-21T17:19:43.121900+00:00"
+          }
+        ],
+        "agent_v2_turns": [
+          {
+            "assistant_text": "P01 样本：拿到回答后的继续。",
+            "attempt_count": 2,
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:43.072298+00:00",
+            "current_attempt_id": "agent_attempt_fcb9d6048c8f4b39b780b8e4cb4a597e",
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "message_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"content\":\"让主角在灯塔下停下\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"metadata\":null,\"timestamp\":\"2026-09-21T17:19:43.118075Z\",\"outcome\":\"success\",\"part_kind\":\"tool-return\"}],\"timestamp\":\"2026-09-21T17:19:43.118987Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"content\":\"P01 样本：拿到回答后的继续。\",\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"text\"}],\"usage\":{\"input_tokens\":52,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":7,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.119684Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_ab8546704c2547fb9e822b4ac709d1a0\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "message_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "让主角在灯塔下停下",
+                    "metadata": null,
+                    "outcome": "success",
+                    "part_kind": "tool-return",
+                    "timestamp": "2026-09-21T17:19:43.118075Z",
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.118987Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "content": "P01 样本：拿到回答后的继续。",
+                    "id": null,
+                    "part_kind": "text",
+                    "provider_details": null,
+                    "provider_name": null
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_ab8546704c2547fb9e822b4ac709d1a0",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.119684Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 52,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 7
+                }
+              }
+            ],
+            "model": "gpt-5-mini",
+            "pending_json": "",
+            "project_id": "p01-question",
+            "prompt": "先问我一个问题",
+            "provider": "openai",
+            "reasoning_effort": "none",
+            "request_id": "p01-question-1",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "succeeded",
+            "updated_at": "2026-09-21T17:19:43.121900+00:00",
+            "usage_json": "{\"requests\":1,\"tool_calls\":0,\"input_tokens\":52,\"output_tokens\":7,\"total_tokens\":59,\"cost\":null,\"duration_ms\":10}",
+            "usage_json__parsed": {
+              "cost": null,
+              "duration_ms": 10,
+              "input_tokens": 52,
+              "output_tokens": 7,
+              "requests": 1,
+              "tool_calls": 0,
+              "total_tokens": 59
+            },
+            "version": 6
+          }
+        ]
+      },
+      "turn_status": "succeeded"
+    },
+    "waiting": {
+      "rows": {
+        "agent_v2_artifacts": [],
+        "agent_v2_attempts": [
+          {
+            "attempt_no": 1,
+            "base_history_json": "[]",
+            "base_history_json__parsed": [],
+            "cancel_requested": 0,
+            "completed_at": null,
+            "config_json": "{\"provider\":\"openai\",\"base_url\":\"\",\"model\":\"gpt-5-mini\",\"reasoning_effort\":\"none\",\"requested_reasoning_effort\":\"none\",\"reasoning_effort_fallback\":null,\"timeout_seconds\":30.0,\"context_window\":null,\"max_output_tokens\":null,\"context_window_source\":\"unknown\",\"secret_source\":\"environment\",\"settings_updated_at\":\"\",\"secret_version\":0,\"authorization_mode\":\"ask\"}",
+            "config_json__parsed": {
+              "authorization_mode": "ask",
+              "base_url": "",
+              "context_window": null,
+              "context_window_source": "unknown",
+              "max_output_tokens": null,
+              "model": "gpt-5-mini",
+              "provider": "openai",
+              "reasoning_effort": "none",
+              "reasoning_effort_fallback": null,
+              "requested_reasoning_effort": "none",
+              "secret_source": "environment",
+              "secret_version": 0,
+              "settings_updated_at": "",
+              "timeout_seconds": 30.0
+            },
+            "created_at": "2026-09-21T17:19:43.072298+00:00",
+            "deferred_results_json": "{}",
+            "deferred_results_json__parsed": {},
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "lease_expires_at": null,
+            "lease_token": null,
+            "project_id": "p01-question",
+            "result_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "result_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              }
+            ],
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "started_at": "2026-09-21T17:19:43.075432+00:00",
+            "status": "waiting_user",
+            "trigger": "submit",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "version": 3,
+            "worker_id": "agent_worker_9bfea559c13142d881df20284f8cae89"
+          }
+        ],
+        "agent_v2_events": [
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.073049+00:00",
+            "id": 46,
+            "payload_json": "{\"request_id\":\"p01-question-1\"}",
+            "payload_json__parsed": {
+              "request_id": "p01-question-1"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 1,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "queued",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_queued"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.075908+00:00",
+            "id": 47,
+            "payload_json": "{\"attempt\":1}",
+            "payload_json__parsed": {
+              "attempt": 1
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 2,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_started"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.076375+00:00",
+            "id": 48,
+            "payload_json": "{\"attempt\":1}",
+            "payload_json__parsed": {
+              "attempt": 1
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 3,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "running",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "model_started"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.079640+00:00",
+            "id": 49,
+            "payload_json": "{\"mode\":\"direct\",\"steps\":[],\"reason\":\"single_step_request\",\"mutation_budget\":null,\"completed_mutations\":0}",
+            "payload_json__parsed": {
+              "completed_mutations": 0,
+              "mode": "direct",
+              "mutation_budget": null,
+              "reason": "single_step_request",
+              "steps": []
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 4,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "direct",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "execution_plan"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.090315+00:00",
+            "id": 50,
+            "payload_json": "{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"}}",
+            "payload_json__parsed": {
+              "args": {
+                "question": "a"
+              },
+              "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+              "tool_name": "ask_user_question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 5,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "requested",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "tool_requested"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "id": 51,
+            "payload_json": "{\"calls\":[{\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"},\"metadata\":{\"question\":\"a\",\"options\":[]}}]}",
+            "payload_json__parsed": {
+              "calls": [
+                {
+                  "args": {
+                    "question": "a"
+                  },
+                  "metadata": {
+                    "options": [],
+                    "question": "a"
+                  },
+                  "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                  "tool_name": "ask_user_question"
+                }
+              ]
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 6,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "user_question_required"
+          },
+          {
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "id": 52,
+            "payload_json": "{\"kind\":\"question\"}",
+            "payload_json__parsed": {
+              "kind": "question"
+            },
+            "project_id": "p01-question",
+            "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+            "sequence": 7,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "waiting_user",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "type": "run_waiting"
+          }
+        ],
+        "agent_v2_interactions": [
+          {
+            "args_hash": "0bc7980faf6c9833f81eba70a2cee27034d5bcb912721693ca4f86015626a938",
+            "args_json": "{\"question\":\"a\"}",
+            "args_json__parsed": {
+              "question": "a"
+            },
+            "attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "batch_id": "agent_interaction_batch_6d539ea26bb54436bf11344a713d03b0",
+            "created_at": "2026-09-21T17:19:43.091336+00:00",
+            "decision_json": null,
+            "expires_at": "2026-09-21T17:49:43.091338+00:00",
+            "id": "agent_interaction_ef73bfbcfef94cdaa7e8f4eb0ba1ca87",
+            "kind": "question",
+            "preview_json": "{}",
+            "preview_json__parsed": {},
+            "project_id": "p01-question",
+            "resolved_at": null,
+            "resume_attempt_id": null,
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "pending",
+            "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+            "tool_name": "ask_user_question",
+            "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "version": 1
+          }
+        ],
+        "agent_v2_operations": [],
+        "agent_v2_sessions": [
+          {
+            "agent_id": "agent_dada16f8aef14a80a93ddd64e9753d33",
+            "archived": 0,
+            "authorization_mode": "ask",
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:43.069251+00:00",
+            "id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "message_history_json": "[]",
+            "message_history_json__parsed": [],
+            "project_id": "p01-question",
+            "title": "先问我一个问题",
+            "updated_at": "2026-09-21T17:19:43.091336+00:00"
+          }
+        ],
+        "agent_v2_turns": [
+          {
+            "assistant_text": "",
+            "attempt_count": 1,
+            "chapter_id": null,
+            "context_json": "{}",
+            "context_json__parsed": {},
+            "created_at": "2026-09-21T17:19:43.072298+00:00",
+            "current_attempt_id": "agent_attempt_d0158f511cb94b7994cdbed38554e0fb",
+            "error_code": null,
+            "error_message": null,
+            "id": "agent_turn_9c4647434bc84c0eb22345767cebd365",
+            "message_history_json": "[{\"parts\":[{\"content\":\"先问我一个问题\",\"timestamp\":\"2026-09-21T17:19:43.088245Z\",\"part_kind\":\"user-prompt\"}],\"timestamp\":\"2026-09-21T17:19:43.088376Z\",\"instructions\":\"You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.\",\"kind\":\"request\",\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"},{\"parts\":[{\"tool_name\":\"ask_user_question\",\"args\":{\"question\":\"a\"},\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"tool_kind\":null,\"id\":null,\"provider_name\":null,\"provider_details\":null,\"part_kind\":\"tool-call\"}],\"usage\":{\"input_tokens\":51,\"cache_write_tokens\":0,\"cache_read_tokens\":0,\"output_tokens\":0,\"input_audio_tokens\":0,\"cache_audio_read_tokens\":0,\"output_audio_tokens\":0,\"details\":{},\"cost\":null},\"model_name\":\"test\",\"timestamp\":\"2026-09-21T17:19:43.089203Z\",\"kind\":\"response\",\"provider_name\":\"test\",\"provider_url\":null,\"provider_details\":null,\"provider_response_id\":null,\"finish_reason\":null,\"run_id\":\"agent_run_d3367019a1ae4247b445edecd61c20e5\",\"conversation_id\":\"agent_session_1c93541140c141c382ec8815b5474c00\",\"metadata\":null,\"state\":\"complete\"}]",
+            "message_history_json__parsed": [
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "instructions": "You are StoryIDE's author-controlled writing assistant. Use the available StoryIDE tools when project context or story data is needed. Never claim a story change was applied unless a tool returned success. Follow the current authorization mode; do not create a second review step after an authorized tool succeeds. Keep generated material conversational until the author explicitly authorizes a canonical write; do not create a separate draft-candidate queue. For structured story relationships, call list_story_relation_types before staging a new relationship and use its canonical id. When stage_entity_change creates an entity, use the returned affected.entity_id in all subsequent tool calls; never invent or derive an entity ID from its name. Use manage_chapter for chapter creation, metadata/POV changes, or reversible archiving; read the chapter first and let its approval preview be the only lifecycle write gate. Use refactor_story_semantics for an approved, fingerprint-bound entity-reference replacement instead of editing links with a file tool. After create_story_narrative_run is authorized, use run_story_narrative to execute its queued worker job and report the explicit succeeded, failed, or unknown outcome. Do not use run_bash or edit Markdown as a fallback for structured graph state; use the story read and mutation tools so IDs, validation, and Story Commit evidence stay consistent.\nAuthorization mode: ask. The author must approve registered mutating tools before they run; that approval is the only Agent authorization step. The hardened command tool is exposed only in full access.\nWriting skill routing: for 正文生成或改写, first use view_skill with the skill name humanized-chinese-prose when it is available. Apply it as voice-preserving prose guidance only; it does not change story facts, tool permissions, or the active authorization mode. For an ordinary draft use its compact pass. When the author explicitly asks for 去 AI 味, 降 AI 味, 像人写的, or 自然一点, also load references/anti-ai-patterns-zh.md for the stronger diagnostic pass; do not apply that stronger pass to every answer, structured story operation, or character voice by default.\nStory direction protocol: when the author asks to continue, plan, or draft a chapter without giving a clear direction, first inspect the current chapter and relevant story context, then use ask_story_direction to ask one concrete question with two to four chapter-specific options. Generate those options from the actual chapter and author request, not from fixed generic card labels. Treat the author's answer as the direction for this turn and do not ask the same question again after resume. A direction, outline, or draft may also continue with explicit author_instruction without asking a direction question; an answer is optional. When the author explicitly asks to write the resulting chapter, perform a fresh read_chapter in this turn even if an earlier message already contains the prose, then use write_chapter with the complete Markdown content. That tool's authorization interaction is the only canon write confirmation; never stage a separate draft candidate. Legacy static card-set and draft-candidate tools are not a prerequisite and must not block writing. If an older session contains a legacy pending chapter proposal, inspect it with list_pending_proposals when its content is needed, then migrate the complete content through write_chapter after the author explicitly asks to write; a pending legacy proposal is not a second approval gate, and do not route the author to a review.\nExecution mode: direct. Answer this single-step request directly; do not start an unnecessary retrieval loop.",
+                "kind": "request",
+                "metadata": null,
+                "parts": [
+                  {
+                    "content": "先问我一个问题",
+                    "part_kind": "user-prompt",
+                    "timestamp": "2026-09-21T17:19:43.088245Z"
+                  }
+                ],
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.088376Z"
+              },
+              {
+                "conversation_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+                "finish_reason": null,
+                "kind": "response",
+                "metadata": null,
+                "model_name": "test",
+                "parts": [
+                  {
+                    "args": {
+                      "question": "a"
+                    },
+                    "id": null,
+                    "part_kind": "tool-call",
+                    "provider_details": null,
+                    "provider_name": null,
+                    "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                    "tool_kind": null,
+                    "tool_name": "ask_user_question"
+                  }
+                ],
+                "provider_details": null,
+                "provider_name": "test",
+                "provider_response_id": null,
+                "provider_url": null,
+                "run_id": "agent_run_d3367019a1ae4247b445edecd61c20e5",
+                "state": "complete",
+                "timestamp": "2026-09-21T17:19:43.089203Z",
+                "usage": {
+                  "cache_audio_read_tokens": 0,
+                  "cache_read_tokens": 0,
+                  "cache_write_tokens": 0,
+                  "cost": null,
+                  "details": {},
+                  "input_audio_tokens": 0,
+                  "input_tokens": 51,
+                  "output_audio_tokens": 0,
+                  "output_tokens": 0
+                }
+              }
+            ],
+            "model": "gpt-5-mini",
+            "pending_json": "{\"kind\":\"question\",\"items\":[{\"kind\":\"question\",\"tool_name\":\"ask_user_question\",\"tool_call_id\":\"pyd_ai_tool_call_id__ask_user_question\",\"args\":{\"question\":\"a\"},\"metadata\":{\"question\":\"a\",\"options\":[]},\"interaction_id\":\"agent_interaction_ef73bfbcfef94cdaa7e8f4eb0ba1ca87\",\"version\":1,\"expires_at\":\"2026-09-21T17:49:43.091338+00:00\",\"status\":\"pending\"}],\"batch_id\":\"agent_interaction_batch_6d539ea26bb54436bf11344a713d03b0\",\"version\":1,\"expires_at\":\"2026-09-21T17:49:43.091338+00:00\"}",
+            "pending_json__parsed": {
+              "batch_id": "agent_interaction_batch_6d539ea26bb54436bf11344a713d03b0",
+              "expires_at": "2026-09-21T17:49:43.091338+00:00",
+              "items": [
+                {
+                  "args": {
+                    "question": "a"
+                  },
+                  "expires_at": "2026-09-21T17:49:43.091338+00:00",
+                  "interaction_id": "agent_interaction_ef73bfbcfef94cdaa7e8f4eb0ba1ca87",
+                  "kind": "question",
+                  "metadata": {
+                    "options": [],
+                    "question": "a"
+                  },
+                  "status": "pending",
+                  "tool_call_id": "pyd_ai_tool_call_id__ask_user_question",
+                  "tool_name": "ask_user_question",
+                  "version": 1
+                }
+              ],
+              "kind": "question",
+              "version": 1
+            },
+            "project_id": "p01-question",
+            "prompt": "先问我一个问题",
+            "provider": "openai",
+            "reasoning_effort": "none",
+            "request_id": "p01-question-1",
+            "session_id": "agent_session_1c93541140c141c382ec8815b5474c00",
+            "status": "waiting_user",
+            "updated_at": "2026-09-21T17:19:43.091336+00:00",
+            "usage_json": "{}",
+            "usage_json__parsed": {},
+            "version": 3
+          }
+        ]
+      },
+      "turn_status": "waiting_user"
+    }
+  },
+  "turn_id": "agent_turn_9c4647434bc84c0eb22345767cebd365"
+}

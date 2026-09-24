@@ -1,0 +1,3 @@
+# 上游参考源码必须逐字节保真：既不做行尾转换，也不让空白门禁逼我们改动它。
+# 校验命令见 docs/reference/pi-0.86.1/MANIFEST.md
+docs/reference/** -whitespace -text

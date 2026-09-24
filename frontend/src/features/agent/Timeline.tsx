@@ -102,7 +102,7 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
               <Button
                 size="xs"
                 variant="quiet"
-                onClick={() => void resolve(projectId, sessionId, turn.turnId, 'deny')}
+                onClick={() => void resolve(projectId, sessionId, turn.turnId, 'reject')}
               >
                 拒绝
               </Button>

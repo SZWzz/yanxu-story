@@ -294,13 +294,29 @@ test.describe('T20 性能门禁（§10.3）', () => {
       hasText: `第 ${MESSAGES - 1} 条回答`,
     });
     await newest.waitFor({ state: 'visible', timeout: 180_000 });
+    const newestVisibleMs = Date.now() - openStart;
+    // 「看见最新一条」不等于「这一页渲染完了」：行数与游标都停住才算打开完成。
+    // 原来这里立刻读 count/游标，于是同一条门禁 8 次里红 3–4 次（红法是「一行都没渲染」
+    // 或「只重放了 946/1199/1979 条事件」）—— 那是量具在跟浏览器抢跑，不是产品形状变了。
+    await expect(items, '打开会话后消息行没渲染齐').toHaveCount(MESSAGES, { timeout: 120_000 });
     const fullyOpenMs = Date.now() - openStart;
     const renderedAtOpen = await items.count();
 
     // 页眉上的"游标 #N"是客户端自己报的：它等于这次打开里浏览器真正重放掉的事件条数。
     // 一条消息五条事件（seed 与真实链路一致），所以这个数就是"长会话打开时要付多少重放"。
-    const cursorText = (await page.getByText(/^游标 #\d+$/).first().innerText()).trim();
-    const eventsReplayed = Number(/游标 #(\d+)/.exec(cursorText)?.[1] ?? -1);
+    // 它和行数一样是**逐渐追上**的，所以等它停住再读；轮询失败时报的就是它实际停在哪个数。
+    let observedCursor = -1;
+    await expect
+      .poll(
+        async () => {
+          const text = (await page.getByText(/^游标 #\d+$/).first().innerText()).trim();
+          observedCursor = Number(/游标 #(\d+)/.exec(text)?.[1] ?? -1);
+          return observedCursor;
+        },
+        { timeout: 60_000, message: '客户端的重放游标没追上全部事件' },
+      )
+      .toBe(MESSAGES * EVENTS_PER_TURN);
+    const eventsReplayed = observedCursor;
 
     // 文本一律带回 Node 解析：页内回调拿不到本模块的正则常量。
     const read = () => items.evaluateAll((nodes) => nodes.map((node) => node.textContent ?? ''));
@@ -321,6 +337,7 @@ test.describe('T20 性能门禁（§10.3）', () => {
         eventsReplayed,
         seedMs,
         firstPaintMs,
+        newestVisibleMs,
         fullyOpenMs,
         renderedAtOpen,
         missingBody,

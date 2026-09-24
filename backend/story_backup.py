@@ -109,6 +109,8 @@ def _counts(store: StoryStateStore) -> dict[str, int]:
         "agent_v2_attempts",
         "agent_v2_interactions",
         "agent_v2_operations",
+        "agent_v2_checkpoints",
+        "agent_v2_history_envelopes",
         "agent_profiles",
         "agent_memory_items",
         "agent_memory_chunks",

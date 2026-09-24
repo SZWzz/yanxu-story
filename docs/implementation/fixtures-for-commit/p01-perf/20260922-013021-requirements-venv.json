@@ -1,0 +1,426 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/20260922-013021-requirements-venv.json",
+    "original_sha256": "a2e9184be9d47d908a5f5fe4f0b909a934f17481d298915922226b40ca92b78d",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 1
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "label": "requirements-venv",
+  "python": "3.12.13",
+  "interpreter": "<TMPDIR>",
+  "machine": "arm64 / macOS 27.0 / 10 cores",
+  "load_avg_before": [
+    1.36,
+    2.64,
+    2.73
+  ],
+  "load_avg_after": [
+    1.5,
+    2.61,
+    2.72
+  ],
+  "reps_requested": 7,
+  "reps_ok_app": 7,
+  "failures": 7,
+  "method": "每样本全新冷进程、每模块单独一进程（避免已载入模块测出 0）；丢弃首次；RSS=ru_maxrss（macOS 单位 KiB）",
+  "summary": {
+    "module_import": {
+      "fastapi": {
+        "ms": {
+          "p50": 118.15,
+          "max": 119.59,
+          "n": 6
+        },
+        "rss_kib": {
+          "p50": 42976,
+          "max": 43040,
+          "n": 6
+        }
+      },
+      "pydantic_ai": {
+        "ms": {
+          "p50": 216.94,
+          "max": 224.24,
+          "n": 6
+        },
+        "rss_kib": {
+          "p50": 57984,
+          "max": 58096,
+          "n": 6
+        }
+      },
+      "httpx": {
+        "ms": {
+          "p50": NaN,
+          "max": null,
+          "n": 0
+        },
+        "rss_kib": {
+          "p50": NaN,
+          "max": null,
+          "n": 0
+        }
+      },
+      "backend.agent_harness": {
+        "ms": {
+          "p50": 388.27,
+          "max": 435.53,
+          "n": 6
+        },
+        "rss_kib": {
+          "p50": 78800,
+          "max": 78896,
+          "n": 6
+        }
+      },
+      "backend.main": {
+        "ms": {
+          "p50": 554.95,
+          "max": 696.11,
+          "n": 6
+        },
+        "rss_kib": {
+          "p50": 94096,
+          "max": 94272,
+          "n": 6
+        }
+      }
+    },
+    "app": {
+      "import_main_ms": {
+        "p50": 558.3,
+        "max": 563.78,
+        "n": 6
+      },
+      "startup_lifespan_ms": {
+        "p50": 23.11,
+        "max": 23.54,
+        "n": 6
+      },
+      "health_ms": {
+        "p50": 1.64,
+        "max": 1.74,
+        "n": 6
+      },
+      "rss_after_import_kib": {
+        "p50": 94080,
+        "max": 94192,
+        "n": 6
+      },
+      "rss_after_startup_kib": {
+        "p50": 99904,
+        "max": 99968,
+        "n": 6
+      }
+    }
+  },
+  "samples": {
+    "module_import": {
+      "fastapi": [
+        {
+          "target": "fastapi",
+          "module_ms": 127.89,
+          "module_rss_kib": 43056,
+          "wall_ms": 160.0
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 118.06,
+          "module_rss_kib": 42976,
+          "wall_ms": 144.5
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 116.96,
+          "module_rss_kib": 42944,
+          "wall_ms": 143.7
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 118.28,
+          "module_rss_kib": 42944,
+          "wall_ms": 144.9
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 118.15,
+          "module_rss_kib": 42976,
+          "wall_ms": 145.3
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 119.21,
+          "module_rss_kib": 43040,
+          "wall_ms": 145.4
+        },
+        {
+          "target": "fastapi",
+          "module_ms": 119.59,
+          "module_rss_kib": 43008,
+          "wall_ms": 146.5
+        }
+      ],
+      "pydantic_ai": [
+        {
+          "target": "pydantic_ai",
+          "module_ms": 220.82,
+          "module_rss_kib": 57968,
+          "wall_ms": 261.3
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 215.56,
+          "module_rss_kib": 58032,
+          "wall_ms": 253.6
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 216.93,
+          "module_rss_kib": 58080,
+          "wall_ms": 254.1
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 224.24,
+          "module_rss_kib": 57968,
+          "wall_ms": 266.9
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 216.94,
+          "module_rss_kib": 57888,
+          "wall_ms": 255.6
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 220.57,
+          "module_rss_kib": 58096,
+          "wall_ms": 260.8
+        },
+        {
+          "target": "pydantic_ai",
+          "module_ms": 219.64,
+          "module_rss_kib": 57984,
+          "wall_ms": 258.1
+        }
+      ],
+      "httpx": [
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 14.9
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 13.9
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 14.1
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 15.6
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 14.3
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 14.7
+        },
+        {
+          "mode": "module",
+          "extra": [
+            "httpx"
+          ],
+          "error": "Traceback (most recent call last):\n  File \"<string>\", line 19, in <module>\nModuleNotFoundError: No module named 'httpx'",
+          "wall_ms": 14.3
+        }
+      ],
+      "backend.agent_harness": [
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 395.18,
+          "module_rss_kib": 78832,
+          "wall_ms": 461.5
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 387.29,
+          "module_rss_kib": 78752,
+          "wall_ms": 450.5
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 388.27,
+          "module_rss_kib": 78848,
+          "wall_ms": 453.1
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 435.53,
+          "module_rss_kib": 78896,
+          "wall_ms": 523.7
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 389.13,
+          "module_rss_kib": 78832,
+          "wall_ms": 454.4
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 401.32,
+          "module_rss_kib": 78800,
+          "wall_ms": 464.7
+        },
+        {
+          "target": "backend.agent_harness",
+          "module_ms": 388.27,
+          "module_rss_kib": 78800,
+          "wall_ms": 452.6
+        }
+      ],
+      "backend.main": [
+        {
+          "target": "backend.main",
+          "module_ms": 582.12,
+          "module_rss_kib": 94096,
+          "wall_ms": 674.9
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 550.05,
+          "module_rss_kib": 94240,
+          "wall_ms": 630.8
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 549.11,
+          "module_rss_kib": 94176,
+          "wall_ms": 629.3
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 696.11,
+          "module_rss_kib": 94272,
+          "wall_ms": 800.9
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 554.97,
+          "module_rss_kib": 94048,
+          "wall_ms": 634.1
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 563.3,
+          "module_rss_kib": 94096,
+          "wall_ms": 642.8
+        },
+        {
+          "target": "backend.main",
+          "module_ms": 554.95,
+          "module_rss_kib": 94080,
+          "wall_ms": 637.2
+        }
+      ]
+    },
+    "app": [
+      {
+        "import_main_ms": 572.15,
+        "rss_after_import_kib": 94032,
+        "startup_lifespan_ms": 27.45,
+        "rss_after_startup_kib": 99808,
+        "health_ms": 2.89,
+        "health_status": 200,
+        "wall_ms": 688.6
+      },
+      {
+        "import_main_ms": 547.77,
+        "rss_after_import_kib": 94192,
+        "startup_lifespan_ms": 22.97,
+        "rss_after_startup_kib": 99968,
+        "health_ms": 1.61,
+        "health_status": 200,
+        "wall_ms": 654.3
+      },
+      {
+        "import_main_ms": 548.29,
+        "rss_after_import_kib": 94032,
+        "startup_lifespan_ms": 23.17,
+        "rss_after_startup_kib": 99808,
+        "health_ms": 1.71,
+        "health_status": 200,
+        "wall_ms": 655.7
+      },
+      {
+        "import_main_ms": 563.04,
+        "rss_after_import_kib": 94160,
+        "startup_lifespan_ms": 23.11,
+        "rss_after_startup_kib": 99968,
+        "health_ms": 1.63,
+        "health_status": 200,
+        "wall_ms": 669.6
+      },
+      {
+        "import_main_ms": 560.0,
+        "rss_after_import_kib": 94112,
+        "startup_lifespan_ms": 23.54,
+        "rss_after_startup_kib": 99920,
+        "health_ms": 1.74,
+        "health_status": 200,
+        "wall_ms": 669.3
+      },
+      {
+        "import_main_ms": 563.78,
+        "rss_after_import_kib": 94080,
+        "startup_lifespan_ms": 23.02,
+        "rss_after_startup_kib": 99904,
+        "health_ms": 1.64,
+        "health_status": 200,
+        "wall_ms": 670.3
+      },
+      {
+        "import_main_ms": 558.3,
+        "rss_after_import_kib": 94080,
+        "startup_lifespan_ms": 23.31,
+        "rss_after_startup_kib": 99904,
+        "health_ms": 1.65,
+        "health_status": 200,
+        "wall_ms": 666.1
+      }
+    ]
+  }
+}

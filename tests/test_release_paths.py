@@ -242,28 +242,35 @@ def _copy_sources() -> list[str]:
     return sources
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="本轮 0.4.0 的前端与新建后端模块仍未入库（coverage §5）；作者提交后这条会 XPASS 并要求翻掉标记",
-)
+def _git(*args: str) -> list[str]:
+    done = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    return [line for line in done.stdout.splitlines() if line]
+
+
+def _covered_by(source: str, path: str) -> bool:
+    bare = source.rstrip("/")
+    return path == bare or path.startswith(bare + "/")
+
+
 def test_dockerfile_only_copies_files_a_clean_checkout_has():
-    tracked = set(
-        subprocess.run(
-            ["git", "ls-files", "-z"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.split("\0")
-    )
+    """Dockerfile 的每个 COPY 源都要真在版本库里 —— 而且得**逐文件**核，看目录不算核。
 
-    def in_index(path: str) -> bool:
-        if path in tracked:
-            return True
-        return any(name == path or name.startswith(path.rstrip("*") + "/") for name in tracked)
+    旧写法有两道错，是第五十七次在「HEAD + 待提交集」拼出的干净导出目录里实测出来的：
 
-    missing = [src for src in _copy_sources() if not in_index(src)]
-    assert missing == [], f"Dockerfile 要复制 git 里没有的东西：{missing}"
+    1. `in_index("frontend/")` **恒为假**：目录名带尾斜杠时它拼出 `frontend//` 前缀，
+       于是对着一个**全部都已入库**的树这条守卫照样红。原来那份 xfail 理由
+       （"0.4.0 的前端仍未入库"）因此是假的 —— 红的是匹配器，不是仓库。
+    2. 反过来的瞎点：目录级 COPY（`COPY backend ./backend`）只要目录里**有任何一个**文件在库里
+       就放行，0.6.0 那批未入库的 `backend/agent_core/*` 正好被这种"看一眼目录"蒙混过去。
+
+    现在的判据是「工作树里存在、被某个 COPY 源覆盖、却没进索引」的文件清单 —— 两道都堵住。
+    """
+    untracked = set(_git("ls-files", "--others", "--exclude-standard"))
+    offenders = sorted(f"{source} ← {path}" for source in _copy_sources()
+                       for path in untracked if _covered_by(source, path))
+    assert offenders == [], (
+        f"Dockerfile 要复制 git 里没有的东西（{len(offenders)} 个，列前 20）：\n  "
+        + "\n  ".join(offenders[:20]))
 
 
 def test_ci_and_docker_steps_name_no_dead_legacy_file():

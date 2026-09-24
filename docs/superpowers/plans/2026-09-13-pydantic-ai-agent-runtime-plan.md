@@ -1,5 +1,7 @@
 # StoryIDE PydanticAI Agent Runtime 实施计划
 
+> 2026-09-22 入口校准：本文为历史基线/能力参考，不是当前独立待办。实施以 [活动计划索引](README.md) 为准。下文“当前/待实施/实施中”均指原文日期；不得据此重启旧前端迁移或 PydanticAI 建设路线。
+
 日期：2026-09-13
 状态：评审修订完成，待实施
 对应规格：`docs/superpowers/specs/2026-09-13-pydantic-ai-agent-runtime-spec.md`

@@ -28,6 +28,7 @@ from typing import Any, List, Mapping, Optional
 from html import escape as html_escape
 from urllib.parse import quote, quote_plus, parse_qs, urlparse
 import hashlib
+import importlib.metadata
 import aiofiles
 from datetime import datetime
 import bcrypt
@@ -156,18 +157,61 @@ from .agent_contracts import (
     public_artifact,
 )
 
-# Load configuration
-config_path = Path(__file__).parent.parent / "config.yaml"
+# Load configuration. A source checkout and the Docker image keep these two files
+# beside the `backend` package; an installed wheel ships neither, so the startup
+# lookup must not assume the checkout layout (gate: tests/test_backend_bootstrap.py
+# ::test_import_from_installed_layout_reads_its_own_config_and_metadata_version).
+_APP_SOURCE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _startup_file(filename: str, env_var: str | None = None) -> Path | None:
+    """Locate a file the checkout keeps at its root, or ``None`` when it isn't there.
+
+    Order: an explicit ``env_var`` override, the source root (unchanged for
+    development and Docker), then the working directory — which is where an
+    installed distribution is normally run from.
+    """
+    override = os.environ.get(env_var, "").strip() if env_var else ""
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"{env_var} points at a missing file: {path}")
+        return path
+    for path in (_APP_SOURCE_ROOT / filename, Path.cwd() / filename):
+        if path.is_file():
+            return path
+    return None
+
+
+config_path = _startup_file("config.yaml", "STORYIDE_CONFIG_FILE")
+if config_path is None:
+    raise FileNotFoundError(
+        "config.yaml not found. Looked in the application root "
+        f"({_APP_SOURCE_ROOT / 'config.yaml'}) and the working directory "
+        f"({Path.cwd() / 'config.yaml'}); an installed distribution can be pointed at "
+        "one with the STORYIDE_CONFIG_FILE environment variable."
+    )
+logger.info("Config loaded from %s", config_path)
 with open(config_path, 'r', encoding='utf-8') as f:
     config = yaml.safe_load(f)
 
-# Load version from VERSION file (single source of truth)
-version_path = Path(__file__).parent.parent / "VERSION"
-if not version_path.exists():
-    raise FileNotFoundError("VERSION file not found. Please create it with the current version number.")
-with open(version_path, 'r', encoding='utf-8') as f:
-    version = f.read().strip()
-    config['app']['version'] = version
+# Load version from VERSION file (single source of truth in a checkout); an
+# installed distribution has no such file, so its metadata carries the same string.
+version_path = _startup_file("VERSION")
+if version_path is None:
+    try:
+        version = importlib.metadata.version("storyide")
+    except importlib.metadata.PackageNotFoundError as exc:
+        raise FileNotFoundError(
+            "VERSION file not found (checked "
+            f"{_APP_SOURCE_ROOT / 'VERSION'} and {Path.cwd() / 'VERSION'}), and this is "
+            "not an installed distribution either, so there is no package metadata to "
+            "read the version from."
+        ) from exc
+else:
+    with open(version_path, 'r', encoding='utf-8') as f:
+        version = f.read().strip()
+config['app']['version'] = version
 
 # App name: APP_NAME env var > app.name in config.yaml. An empty value is
 # treated as unset (matches Docker convention and DEFAULT_THEME below), since a

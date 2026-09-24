@@ -1,15 +1,26 @@
-"""Explicit plan/execution boundary contracts for the Agent harness."""
+"""Explicit plan/execution boundary contracts for the Agent harness.
+
+0.6.0 P10 起，跑这些计划的是 `CoreHarness`（Python core 引擎）+ `core_script` 那条脚本流：
+断言的东西一个字没改 —— 计划阶段先于模型、变更预算由服务端给出、写后不重读就不许报完成。
+"""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import sys
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
-from pydantic_ai.models.test import TestModel
 
-from backend.agent_harness import AgentHarness, build_execution_plan
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+
+from backend.agent_core.types import ToolResultMessage
+from backend.agent_harness import build_execution_plan
+from backend.agent_runtime.runner import CoreHarness
 from backend.agent_store import AgentStore
 from backend.agent_tools import (
     AgentPlanBudgetExceeded,
@@ -21,6 +32,46 @@ from backend.agent_tools import (
     build_story_tool_registry,
 )
 from backend.story_state import StoryStateStore
+from core_script import core_script
+
+
+class _Events:
+    """宿主面的 `on_event` 是被 await 的：收集顺序就是作者时间线的顺序。"""
+
+    def __init__(self) -> None:
+        self.events: list[Any] = []
+
+    async def __call__(self, event: Any) -> None:
+        self.events.append(event)
+
+    @property
+    def types(self) -> list[str]:
+        return [event.type for event in self.events]
+
+    def results(self, script: Any) -> list[ToolResultMessage]:
+        """模型在各次请求里看到的工具结果（按发生顺序）—— 拦截到底有没有回到模型，看这一格。"""
+        return [
+            message
+            for call in script.calls
+            for message in call.messages
+            if isinstance(message, ToolResultMessage)
+        ]
+
+
+def _plan_guard(prompt: str, context_snapshot: dict[str, Any] | None = None) -> ToolLoopGuard:
+    """把服务端那份计划摊成网关读的守卫状态 —— 与 `CoreHarness._begin` 同一步。"""
+
+    plan = build_execution_plan(prompt, context_snapshot or {})
+    guard = ToolLoopGuard()
+    guard.configure_plan(max_mutations=plan.max_mutations, require_inspection=plan.requires_inspection)
+    return guard
+
+
+def _tool_results(messages: list[ToolResultMessage]) -> list[tuple[str, bool, str]]:
+    return [
+        (message.tool_name, bool(message.is_error), message.content[0].text if message.content else "")
+        for message in messages
+    ]
 
 
 def test_complex_story_request_gets_a_bounded_plan_before_execution():
@@ -51,22 +102,44 @@ def test_story_direction_request_requires_context_before_agent_question():
 
 
 def test_story_direction_question_cannot_skip_context_inspection(tmp_path):
-    class DirectionModel(TestModel):
-        def gen_tool_args(self, tool_def):
-            if tool_def.name == "ask_story_direction":
-                return {
-                    "chapter_id": "chapter-1",
-                    "question": "本章接下来要走向哪里？",
-                    "options": ["追查真相", "承担代价"],
-                }
-            return super().gen_tool_args(tool_def)
+    """没读本章上下文之前不许提问：这道门在共享网关那一格，两条引擎共用同一处判定。
 
-    harness = AgentHarness(
-        build_story_tool_registry(),
-        model_factory=lambda _request: DirectionModel(
-            call_tools=["ask_story_direction"],
-            custom_output_text="不应在未读取章节时提问。",
-        ),
+    P10 之后 `CoreHarness` 的每一次工具调用都走 `run_gateway_tool` → `registry.invoke_tool_neutral`，
+    所以这里先在那座网关上钉住原样的拒绝（异常类型与措辞都不改），再跑一遍真引擎，钉的是
+    「被拦下的提问不会变成作者看得见的一张提问卡」。
+    """
+
+    registry = build_story_tool_registry()
+    args = {
+        "chapter_id": "chapter-1",
+        "question": "本章接下来要走向哪里？",
+        "options": ["追查真相", "承担代价"],
+    }
+    prompt = "继续本章，先问我故事走向"
+
+    def gateway_context() -> AgentToolContext:
+        return AgentToolContext(
+            project_id="alpha",
+            session_id="session-1",
+            turn_id="turn-1",
+            run_id="run-1",
+            attempt_id="attempt-1",
+            store=StoryStateStore(tmp_path, project_id="alpha"),
+            notes_root=tmp_path,
+            context_snapshot={"chapter_id": "chapter-1"},
+            loop_guard=_plan_guard(prompt, {"chapter_id": "chapter-1"}),
+            defer_unapproved=True,
+        )
+
+    with pytest.raises(AgentPlanPhaseViolation, match="读取"):
+        asyncio.run(
+            registry.invoke_tool_neutral("ask_story_direction", gateway_context(), "call-1", args)
+        )
+
+    script = core_script(
+        call_tools=["ask_story_direction"],
+        args_for={"ask_story_direction": args},
+        output_text="不应在未读取章节时提问。",
     )
     context = AgentToolContext(
         project_id="alpha",
@@ -78,16 +151,21 @@ def test_story_direction_question_cannot_skip_context_inspection(tmp_path):
         notes_root=tmp_path,
         context_snapshot={"chapter_id": "chapter-1"},
     )
+    events = _Events()
 
-    async def run_once():
-        await harness.run(
-            prompt="继续本章，先问我故事走向",
-            context=context,
-            on_event=lambda _event: None,
+    outcome = asyncio.run(
+        CoreHarness(registry, stream_fn=script).run(
+            prompt=prompt, context=context, on_event=events
         )
+    )
 
-    with pytest.raises(AgentPlanPhaseViolation, match="读取"):
-        asyncio.run(run_once())
+    assert outcome.pending is None, "被拦下的提问不许挂成一次等作者回答的交互"
+    assert "user_question_required" not in events.types, events.types
+    # 计划边界是「这一跑到此为止」的判定，不是给模型的一次报错：再问一次只会让它换个说法再问。
+    assert outcome.status == "failed", outcome
+    assert outcome.detail["code"] == "agent_plan_phase_violation", outcome.detail
+    assert "已阻止本次提问" in outcome.detail["message"], outcome.detail
+    assert len(script.calls) == 1, "被拦下之后不许再发第二次模型请求"
 
 
 def test_broad_story_improvement_is_not_allowed_to_bypass_plan_execute():
@@ -109,9 +187,9 @@ def test_multi_record_story_plan_reserves_headroom_for_repairs():
 
 
 def test_harness_emits_plan_before_model_events(tmp_path):
-    harness = AgentHarness(
+    harness = CoreHarness(
         AgentToolRegistry(),
-        model_factory=lambda _request: TestModel(custom_output_text="已完成。"),
+        stream_fn=core_script(output_text="已完成。"),
     )
     context = AgentToolContext(
         project_id="alpha",
@@ -125,25 +203,27 @@ def test_harness_emits_plan_before_model_events(tmp_path):
     )
 
     async def collect():
-        events = []
+        events = _Events()
         await harness.run(
             prompt="请读取设定并修改人物.md，最后检查结果。",
             context=context,
-            on_event=events.append,
+            on_event=events,
         )
-        return events
+        return events.events
 
     events = asyncio.run(collect())
 
     assert events[0].type == "execution_plan"
     assert events[0].payload["mode"] == "plan_execute"
     assert events[0].payload["mutation_budget"] >= 12
+    # 计划事件必须先于任何模型/工具事件：作者先看见「这一跑打算怎么做」，再看见它做的事。
+    assert events[1].type in {"tool_requested", "assistant_message_delta"}, events[1:]
 
 
 def test_resume_keeps_original_plan_when_model_prompt_is_none(tmp_path):
-    harness = AgentHarness(
+    harness = CoreHarness(
         AgentToolRegistry(),
-        model_factory=lambda _request: TestModel(custom_output_text="继续完成。"),
+        stream_fn=core_script(output_text="继续完成。"),
     )
     context = AgentToolContext(
         project_id="alpha",
@@ -157,14 +237,14 @@ def test_resume_keeps_original_plan_when_model_prompt_is_none(tmp_path):
     )
 
     async def collect():
-        events = []
+        events = _Events()
         await harness.run(
             prompt=None,
             planning_prompt="请读取设定并修改人物.md，最后检查结果。",
             context=context,
-            on_event=events.append,
+            on_event=events,
         )
-        return events
+        return events.events
 
     events = asyncio.run(collect())
 
@@ -189,8 +269,8 @@ def _planned_context(tmp_path):
     )
 
 
-def test_plan_execute_blocks_mutation_before_inspection(tmp_path):
-    registry = AgentToolRegistry(
+def _write_then_no_read_registry(applied: list[str]) -> AgentToolRegistry:
+    return AgentToolRegistry(
         [
             ToolDefinition(
                 name="mutate_story",
@@ -199,27 +279,41 @@ def test_plan_execute_blocks_mutation_before_inspection(tmp_path):
                 category="story.propose",
                 access="mutate",
                 requires_approval=True,
-                handler=lambda _ctx, _args: {"applied": True},
+                handler=lambda _ctx, _args: (applied.append("written"), {"applied": True})[1],
             )
         ]
     )
-    harness = AgentHarness(
-        registry,
-        model_factory=lambda _request: TestModel(
-            call_tools=["mutate_story"],
-            custom_output_text="done",
-        ),
+
+
+def test_plan_execute_blocks_mutation_before_inspection(tmp_path):
+    """plan_execute 的写入必须先过一遍读取：门在网关，措辞与旧引擎一字不差。"""
+
+    prompt = "请读取设定后修改人物设定。"
+    applied: list[str] = []
+    registry = _write_then_no_read_registry(applied)
+
+    # 第一层：core 引擎每次调用都经过的那座网关，直接钉它抛出的类型与措辞。
+    guard = _plan_guard(prompt)
+    blocked_context = replace(_planned_context(tmp_path), loop_guard=guard, defer_unapproved=True)
+    with pytest.raises(AgentPlanPhaseViolation, match="读取"):
+        asyncio.run(registry.invoke_tool_neutral("mutate_story", blocked_context, "call-1", {}))
+    assert applied == [], "被拦下的那一笔不许落到处理器"
+
+    # 第二层：真引擎跑同一条脚本，钉「写没发生」与「模型看得见这次拦截」。
+    script = core_script(call_tools=["mutate_story"], output_text="done")
+    events = _Events()
+    outcome = asyncio.run(
+        CoreHarness(registry, stream_fn=script).run(
+            prompt=prompt, context=_planned_context(tmp_path), on_event=events
+        )
     )
 
-    async def run_once():
-        await harness.run(
-            prompt="请读取设定后修改人物设定。",
-            context=_planned_context(tmp_path),
-            on_event=lambda _event: None,
-        )
-
-    with pytest.raises(AgentPlanPhaseViolation, match="读取"):
-        asyncio.run(run_once())
+    assert applied == []
+    assert outcome.pending is None, "被计划挡住的写入不该变成一次审批等待"
+    assert outcome.status == "failed", outcome
+    assert outcome.detail["code"] == "agent_plan_phase_violation", outcome.detail
+    assert "已阻止本次变更" in outcome.detail["message"], outcome.detail
+    assert len(script.calls) == 1, "未检查就写入被挡下之后不许再问模型一次"
 
 
 def test_chapter_write_preflights_current_revision_when_model_skips_visible_read(tmp_path):
@@ -235,23 +329,21 @@ def test_chapter_write_preflights_current_revision_when_model_skips_visible_read
         content_length=len(original),
     )
 
-    class ChapterWriteModel(TestModel):
-        def gen_tool_args(self, tool_def):
-            if tool_def.name == "write_chapter":
-                return {
-                    "chapter_id": chapter["id"],
-                    "content": updated,
-                    "expected_revision_id": chapter["current_revision_id"],
-                    "author_message": "作者确认写入",
-                }
-            return super().gen_tool_args(tool_def)
-
-    harness = AgentHarness(
+    script = core_script(
+        call_tools=["write_chapter"],
+        args_for={
+            "write_chapter": {
+                "chapter_id": chapter["id"],
+                "content": updated,
+                "expected_revision_id": chapter["current_revision_id"],
+                "author_message": "作者确认写入",
+            }
+        },
+        output_text="已写入。",
+    )
+    harness = CoreHarness(
         build_story_tool_registry(),
-        model_factory=lambda _request: ChapterWriteModel(
-            call_tools=["write_chapter"],
-            custom_output_text="已写入。",
-        ),
+        stream_fn=script,
     )
     context = AgentToolContext(
         project_id="alpha",
@@ -265,14 +357,18 @@ def test_chapter_write_preflights_current_revision_when_model_skips_visible_read
         context_snapshot={"chapter_id": chapter["id"]},
     )
 
+    events = _Events()
     result = asyncio.run(
         harness.run(
             prompt="写入本章",
             context=context,
-            on_event=lambda _event: None,
+            on_event=events,
         )
     )
 
+    assert [message.tool_name for message in events.results(script)] == ["write_chapter"], (
+        "模型可以跳过可见读取，但服务端预检必须替它核对当前 revision"
+    )
     assert result.output == "已写入。"
     assert note.read_text(encoding="utf-8") == updated
 
@@ -293,18 +389,14 @@ def test_applied_file_operation_is_server_verified_without_redundant_model_read(
     claimed = journal.claim_attempt(turn["current_attempt_id"], worker_id="worker")
     assert claimed is not None
 
-    class FileWriteModel(TestModel):
-        def gen_tool_args(self, tool_def):
-            if tool_def.name == "write_file":
-                return {"path": "draft.md", "content": "after"}
-            return super().gen_tool_args(tool_def)
-
-    harness = AgentHarness(
+    script = core_script(
+        call_tools=["write_file"],
+        args_for={"write_file": {"path": "draft.md", "content": "after"}},
+        output_text="已写入。",
+    )
+    harness = CoreHarness(
         build_story_tool_registry(),
-        model_factory=lambda _request: FileWriteModel(
-            call_tools=["write_file"],
-            custom_output_text="已写入。",
-        ),
+        stream_fn=script,
     )
     context = AgentToolContext(
         project_id="alpha",
@@ -323,15 +415,18 @@ def test_applied_file_operation_is_server_verified_without_redundant_model_read(
             claimed["id"], worker_id="worker", lease_token=claimed["lease_token"]
         ),
     )
+    events = _Events()
 
     result = asyncio.run(
         harness.run(
             prompt="请写入 draft.md",
             context=context,
-            on_event=lambda _event: None,
+            on_event=events,
         )
     )
 
+    # 「不需要多余的模型重读」在服务端的证据：模型一次读都没发，落库凭据却是服务端给的。
+    assert [message.tool_name for message in events.results(script)] == ["write_file"]
     assert result.output == "已写入。"
     assert target.read_text(encoding="utf-8") == "after"
     assert journal.list_operations(turn["id"])[0]["status"] == "applied"
@@ -349,8 +444,33 @@ def test_unrelated_read_does_not_count_as_mutation_verification():
 
 
 def test_plan_execute_stops_before_model_request_limit_when_mutation_budget_is_exhausted(tmp_path):
-    definitions = []
+    """变更预算是服务端给的数：超出预算的那几笔一笔都不许落，而且模型看得见原话。
+
+    旧引擎里这一格由 `AgentPlanBudgetExceeded` 直接掀掉整跑；P10 之后 core 把网关的中立结果折成
+    一次失败的工具结果（`agent_core/tool_execution._execute_prepared`），所以这里两层都钉：
+    网关抛出的类型与措辞一个字不改，引擎那一侧钉「真正落地的写恰好等于计划预算」。
+    """
+
+    prompt = "请读取设定并完善世界、人物、关系和故事线。"
+    budget = int(build_execution_plan(prompt, {}).max_mutations or 0)
+    assert budget and budget < 26, f"夹具要求预算落在 26 笔之内，实际 {budget}"
+    applied: list[str] = []
+    definitions = [
+        ToolDefinition(
+            name="inspect_story",
+            description="Inspect current story state.",
+            args_model=_NoArgs,
+            category="story.read",
+            access="read",
+            handler=lambda _ctx, _args: {"inspected": True},
+        )
+    ]
     for index in range(26):
+
+        def handler(_ctx, _args, *, name=f"mutate_{index}"):
+            applied.append(name)
+            return {"applied": True}
+
         definitions.append(
             ToolDefinition(
                 name=f"mutate_{index}",
@@ -359,38 +479,41 @@ def test_plan_execute_stops_before_model_request_limit_when_mutation_budget_is_e
                 category="story.propose",
                 access="mutate",
                 requires_approval=True,
-                handler=lambda _ctx, _args: {"applied": True},
+                handler=handler,
             )
         )
-    definitions.insert(
-        0,
-        ToolDefinition(
-            name="inspect_story",
-            description="Inspect current story state.",
-            args_model=_NoArgs,
-            category="story.read",
-            access="read",
-            handler=lambda _ctx, _args: {"inspected": True},
-        ),
-    )
     registry = AgentToolRegistry(definitions)
-    harness = AgentHarness(
-        registry,
-        model_factory=lambda _request: TestModel(
-            call_tools=["inspect_story", *(f"mutate_{index}" for index in range(26))],
-            custom_output_text="done",
-        ),
+
+    # 第一层：core 每次调用都经过的那座网关 —— 预算用尽的那一笔抛出原样的类型与措辞。
+    gateway_context = replace(
+        _planned_context(tmp_path), loop_guard=_plan_guard(prompt), defer_unapproved=True
+    )
+    asyncio.run(registry.invoke_tool_neutral("inspect_story", gateway_context, "call-inspect", {}))
+    for index in range(budget):
+        asyncio.run(registry.invoke_tool_neutral(f"mutate_{index}", gateway_context, f"call-{index}", {}))
+    assert len(applied) == budget
+    with pytest.raises(AgentPlanBudgetExceeded, match="变更预算"):
+        asyncio.run(registry.invoke_tool_neutral(f"mutate_{budget}", gateway_context, f"call-{budget}", {}))
+    assert len(applied) == budget, "预算之外的第 N+1 笔不许落到处理器"
+
+    # 第二层：整跑过 Python core，钉住「落地的写恰好等于预算」与「那句原话成为这一跑的终态」。
+    applied.clear()
+    script = core_script(
+        call_tools=["inspect_story", *(f"mutate_{index}" for index in range(26))],
+        output_text="done",
+    )
+    events = _Events()
+    outcome = asyncio.run(
+        CoreHarness(registry, stream_fn=script).run(
+            prompt=prompt, context=_planned_context(tmp_path), on_event=events
+        )
     )
 
-    async def run_once():
-        await harness.run(
-            prompt="请读取设定并完善世界、人物、关系和故事线。",
-            context=_planned_context(tmp_path),
-            on_event=lambda _event: None,
-        )
-
-    with pytest.raises(AgentPlanBudgetExceeded, match="变更预算"):
-        asyncio.run(run_once())
+    assert len(applied) == budget, f"落地的写必须恰好等于预算 {budget}，实际 {len(applied)}"
+    assert outcome.status == "failed", outcome
+    assert outcome.detail["code"] == "agent_plan_budget_exhausted", outcome.detail
+    assert "变更预算" in outcome.detail["message"], outcome.detail
+    assert "assistant_message_completed" not in events.types, "被预算砍断的一跑不许报完成"
 
 
 def test_plan_execute_requires_a_read_after_mutation_before_completion(tmp_path):
@@ -415,11 +538,11 @@ def test_plan_execute_requires_a_read_after_mutation_before_completion(tmp_path)
             ),
         ]
     )
-    harness = AgentHarness(
+    harness = CoreHarness(
         registry,
-        model_factory=lambda _request: TestModel(
+        stream_fn=core_script(
             call_tools=["inspect_story", "mutate_story"],
-            custom_output_text="done",
+            output_text="done",
         ),
     )
 
@@ -427,7 +550,7 @@ def test_plan_execute_requires_a_read_after_mutation_before_completion(tmp_path)
         await harness.run(
             prompt="请读取设定并修改人物设定。",
             context=_planned_context(tmp_path),
-            on_event=lambda _event: None,
+            on_event=_Events(),
         )
 
     with pytest.raises(AgentPlanPhaseViolation, match="读取结果"):

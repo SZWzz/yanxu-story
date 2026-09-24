@@ -863,6 +863,7 @@ class StoryStateStore:
             "agent_v2_events",
             "agent_v2_interactions",
             "agent_v2_operations",
+            "agent_v2_checkpoints",
             "agent_v2_attempts",
             "agent_v2_turns",
             "agent_v2_sessions",

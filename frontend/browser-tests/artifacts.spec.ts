@@ -1,4 +1,8 @@
 import { expect, test } from '@playwright/test';
+import type { ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
+
+import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 
 /**
  * T15: the reviewable objects a session produced, against the real backend.
@@ -87,11 +91,119 @@ test('reading and refusing to act on the Agent answer writes no file into the va
   expect(listed.artifacts).toEqual([]);
 });
 
-test('the artifact card against a real answer needs a configured provider', async () => {
-  // Environment-blocked, recorded rather than skipped silently: a staged artifact is
-  // only produced when a turn *succeeds*, and this vault has no model service. Faking
-  // one by injecting a model result would test the fixture, not the flow. T20's real
-  // provider run owns this case; the rendering path is covered in jsdom against the
-  // allowlisted DTO in `features/agent/Timeline.test.tsx`.
-  test.skip(true, 'no provider configured: a successful turn cannot be produced here');
+test.describe('一次成功的回答之后的那张成果卡', () => {
+  /**
+   * 这一格以前是 `test.skip(true, 'no provider configured')`。那个理由已经过期了：
+   * `agent-runtime.spec.ts` 就在浏览器门里起了一个隔离后端 + 本地桩 provider，
+   * 并且真的跑出了成果卡 —— 也就是说「这里产不出成功的回合」不再成立。桩回答不是
+   * 真实 Provider 可用性那一格（那格仍归 `p10_provider_canary.py`，没有授权就不跑），
+   * 它测的是作者看得见的那一段：预览 → 应用 → 正文真的换了，而且只写一次。
+   */
+  const STUB_PORT = 4621;
+  const BACKEND_PORT = 4632;
+  const ANSWER = '门轴响了一声，她没有回头。';
+  const ORIGINAL = '# 第三章\n\n塔上的灯每六秒扫过一次。\n她数到第三下就听见了脚步声。\n';
+  const PASSAGE = '她数到第三下就听见了脚步声。';
+
+  const repoRoot = join(process.cwd(), '..');
+  let stub: ChildProcess;
+  let backend: IsolatedBackend;
+  let scoped = '';
+
+  test.use({ actionTimeout: 15_000 });
+
+  test.beforeAll(async () => {
+    backend = await startIsolatedBackend(BACKEND_PORT);
+    stub = startStubProvider(repoRoot, STUB_PORT, ANSWER, 0);
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        if ((await backend.api.get(`http://127.0.0.1:${STUB_PORT}/v1/models`)).ok()) break;
+      } catch {
+        // still starting
+      }
+      if (Date.now() > deadline) throw new Error(`stub provider never answered on ${STUB_PORT}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    scoped = (await (await backend.api.get('/api/config')).json()).story.projectId;
+    const configured = await backend.api.put(`/api/story/model-settings?project_id=${scoped}`, {
+      data: {
+        provider: 'openai',
+        base_url: `http://127.0.0.1:${STUB_PORT}/v1`,
+        model: 'stub-writer',
+        api_key: 'sk-artifact-canary',
+        timeout_seconds: 30,
+      },
+    });
+    expect(configured.status()).toBe(200);
+  });
+
+  test.afterAll(async () => {
+    stub?.kill('SIGTERM');
+    await backend?.stop();
+  });
+
+  async function noteText(path: string): Promise<string> {
+    const response = await backend.api.get(`/api/notes/${encodeURIComponent(path)}?project_id=${scoped}`);
+    expect(response.status()).toBe(200);
+    return String((await response.json()).content ?? '');
+  }
+
+  test('成果卡能预览、能应用；应用之前正文一个字没动，应用之后只写进去一次', async ({ page }) => {
+    test.setTimeout(180_000);
+    const stamp = test.info().testId.replace(/[^A-Za-z0-9]/g, '').slice(-8);
+    const path = `成果应用${stamp}.md`;
+    const seeded = await backend.api.post(`/api/notes/${encodeURIComponent(path)}?project_id=${scoped}`, {
+      data: { content: ORIGINAL, if_absent: true, operation_id: `af-seed-${stamp}` },
+    });
+    expect(seeded.status()).toBe(200);
+
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await page.goto(`${backend.origin}/`);
+    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    const row = page.locator(`[role="treeitem"][data-path=${JSON.stringify(path)}]`);
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await expect(row).toBeVisible();
+    await row.click();
+    await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
+
+    await page.locator('.cm-line', { hasText: PASSAGE }).click();
+    await page.keyboard.press('Home');
+    await page.keyboard.down('Shift');
+    await page.keyboard.press('End');
+    await page.keyboard.up('Shift');
+    await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
+    await page.getByRole('tab', { name: '局部重写' }).click();
+    await page.getByLabel('创作要求').fill('把这一句改得更有声音。');
+    const sent = page.waitForRequest(
+      (req) => req.method() === 'POST' && /\/api\/agent\/sessions\/[^/]+\/messages$/.test(new URL(req.url()).pathname),
+    );
+    await page.getByRole('button', { name: '发送', exact: true }).click();
+    const session = new URL((await sent).url()).pathname.split('/')[4];
+
+    const card = page.locator('[data-artifact]').first();
+    await expect(card, '回合没有产出成果卡片').toBeVisible({ timeout: 60_000 });
+
+    // 「staged」这个词在这门里必须是真的：预览之前、应用之前，正文一个字都不许动。
+    expect(await noteText(path)).toBe(ORIGINAL);
+    await card.getByTestId('artifact-compare').click();
+    const diff = page.getByTestId('artifact-diff');
+    await expect(diff).toBeVisible({ timeout: 20_000 });
+    await expect(diff).toContainText(PASSAGE);
+
+    await card.getByTestId('artifact-apply').click();
+    await expect(card.getByText('已应用')).toBeVisible({ timeout: 30_000 });
+    const applied = await noteText(path);
+    expect(applied).toContain(ANSWER);
+    expect(applied.split(ANSWER).length - 1).toBe(1);
+    // 应用之后这张卡不再给第二次写的机会；服务端那一侧也要顶得住一次带错版本的硬重放
+    await expect(card.getByTestId('artifact-apply')).toHaveCount(0);
+    const artifactId = (await card.getAttribute('data-artifact')) ?? '';
+    const replay = await backend.api.post(
+      `/api/agent/sessions/${session}/artifacts/${artifactId}/apply?project_id=${scoped}`,
+      { data: { artifact_version: 99, request_id: `replay-${stamp}` } },
+    );
+    expect(replay.status()).toBeLessThan(500);
+    expect(await noteText(path)).toBe(applied);
+  });
 });

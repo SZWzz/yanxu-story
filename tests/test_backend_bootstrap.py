@@ -6,6 +6,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +14,9 @@ from pathlib import Path
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+# 只在这份临时 dist-info 里出现的版本号：万一读到了别的发行物（仓库 venv 里那份
+# editable 安装），断言会立刻看出来，而不是碰巧对上。
+INSTALLED_PROOF_VERSION = "9.9.9+installedlayout"
 
 
 def _bootstrap_env(tmp_path: Path) -> dict[str, str]:
@@ -31,13 +35,50 @@ def _bootstrap_env(tmp_path: Path) -> dict[str, str]:
 
 
 def _import_backend(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return _run_child(env, REPO_ROOT, "import backend.main")
+
+
+def _run_child(env: dict[str, str], cwd: Path, code: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [sys.executable, "-c", "import backend.main"],
-        cwd=REPO_ROOT,
+        [sys.executable, "-c", code],
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
-        timeout=120,
+        timeout=180,
+    )
+
+
+def _installed_layout(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
+    """造出「wheel 装好之后」的目录形状：包旁边没有仓库根，版本号只住在 dist-info 里。
+
+    不在单测里跑真的 `pip wheel` + 新环境（那要装整套依赖，跑不动）。这里把 `backend/`
+    复制进临时 site-packages，再写一份只带版本元数据的 dist-info —— 两种形状要固定的是
+    同一件事：**导入与启动不得借源码路径、不得依赖仓库根那两个文件**（计划 §8「在仓库外的
+    干净环境安装启动验证」）。真 wheel 的那一步在 P10 的打包证明脚本里跑。
+    """
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    shutil.copytree(REPO_ROOT / "backend", site / "backend", ignore=shutil.ignore_patterns("__pycache__"))
+    dist_info = site / f"storyide-{INSTALLED_PROOF_VERSION}.dist-info"
+    dist_info.mkdir()
+    dist_info.joinpath("METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: storyide\nVersion: {INSTALLED_PROOF_VERSION}\n",
+        encoding="utf-8",
+    )
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    env = _bootstrap_env(tmp_path)
+    env["PYTHONPATH"] = str(site)
+    env.pop("STORYIDE_CONFIG_FILE", None)
+    return site, elsewhere, env
+
+
+def _print_layout_identity(code: str = "import backend.main as m") -> str:
+    return (
+        f"{code}\n"
+        "print('MODULE=' + m.__file__)\n"
+        "print('VERSION=' + m.config['app']['version'])\n"
     )
 
 
@@ -101,6 +142,78 @@ def test_import_does_not_create_vault(tmp_path):
     assert result.returncode == 0, result.stderr[-2000:]
 
     assert not (tmp_path / "vault").exists()
+
+
+def test_import_from_installed_layout_reads_its_own_config_and_metadata_version(tmp_path):
+    """计划 §8「仓库外的干净环境安装启动验证」那一格：装好的包不得回头找仓库根。
+
+    仓库根的两个文件在发行物里都不存在（`config.yaml` 是运维改的部署配置，`VERSION` 只
+    在构建时用来定版本号），所以这里固定三件事：导入的是复制出去的那份、配置由
+    `STORYIDE_CONFIG_FILE` 指到哪儿就读哪儿、版本号在没有 VERSION 文件时来自发行元数据。
+    """
+    site, elsewhere, env = _installed_layout(tmp_path)
+    # 配置故意放在工作目录之外：否则「env 变量指得到」和「工作目录找得到」这两条路分不清。
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    config = conf / "config.yaml"
+    config.write_text((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    env["STORYIDE_CONFIG_FILE"] = str(config)
+
+    result = _run_child(env, elsewhere, _print_layout_identity())
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert f"MODULE={site / 'backend' / 'main.py'}" in result.stdout, result.stdout
+    assert f"VERSION={INSTALLED_PROOF_VERSION}" in result.stdout, result.stdout
+
+
+def test_installed_layout_reads_the_config_sitting_in_the_working_directory(tmp_path):
+    """不给 env 变量也算：装好之后最常见的跑法就是 `cd 部署目录 && uvicorn backend.main:app`。"""
+    site, elsewhere, env = _installed_layout(tmp_path)
+    (elsewhere / "config.yaml").write_text(
+        (REPO_ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    result = _run_child(env, elsewhere, _print_layout_identity())
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert f"MODULE={site / 'backend' / 'main.py'}" in result.stdout, result.stdout
+
+
+def test_installed_layout_serves_the_api_from_the_copy(tmp_path):
+    """不是「导入不报错」就算启动：装好的那份要真的答一个 API 请求。
+
+    与 `test_import_succeeds_without_built_frontend` 同理用子进程，且不进上下文管理器：
+    跳过 lifespan，不去唤醒真实排队中的 Agent 尝试。
+    """
+    site, elsewhere, env = _installed_layout(tmp_path)
+    config = elsewhere / "config.yaml"
+    config.write_text((REPO_ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    env["STORYIDE_CONFIG_FILE"] = str(config)
+
+    result = _run_child(
+        env,
+        elsewhere,
+        "import backend.main as m\n"
+        "from fastapi.testclient import TestClient\n"
+        "print('MODULE=' + m.__file__)\n"
+        "print('STATUS=' + str(TestClient(m.app).get('/health').status_code))\n",
+    )
+
+    assert result.returncode == 0, result.stderr[-3000:]
+    assert f"MODULE={site / 'backend' / 'main.py'}" in result.stdout, result.stdout
+    assert "STATUS=200" in result.stdout, result.stdout
+
+
+def test_installed_layout_without_any_config_names_every_place_it_looked(tmp_path):
+    """找不到配置也要说清去哪放：只报一个 FileNotFoundError 的路径等于让运维猜。"""
+    site, elsewhere, env = _installed_layout(tmp_path)
+
+    result = _run_child(env, elsewhere, "import backend.main")
+
+    assert result.returncode != 0
+    assert "STORYIDE_CONFIG_FILE" in result.stderr, result.stderr[-3000:]
+    assert str(site / "config.yaml") in result.stderr, result.stderr[-3000:]
+    assert str(elsewhere / "config.yaml") in result.stderr, result.stderr[-3000:]
 
 
 def test_startup_creates_configured_vault(tmp_path, monkeypatch):

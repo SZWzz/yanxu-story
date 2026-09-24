@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 
@@ -65,3 +66,18 @@ def test_delivery_files_keep_the_single_current_runtime_and_semantic_adapter():
     assert "/src/main.tsx" in index
     for retired in ("/static/app.js", "story-language-runtime.js", "alpine"):
         assert retired not in index, f"新入口仍带着旧运行时：{retired}"
+
+
+def test_the_declared_python_floor_is_actually_executed_by_ci():
+    """`requires-python` 的下界必须由一个 CI job 真的跑过，否则它只是文案。
+
+    P01 打包基线 §2.6 量到的正是这件事：声明 `>=3.10`，而 CI 只有 3.12、Docker 只有 3.11，
+    于是「支持 3.10」从来没被执行过。守卫把两边钉在一起：下界改了而矩阵没跟着改，这里就叫。
+    """
+    floor = re.search(r'requires-python = ">=([0-9]+\.[0-9]+)"',
+                      (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
+    workflow = (ROOT / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
+    matrix = re.search(r"python-version:\s*\[([^\]]*)\]", workflow)
+    assert matrix is not None, "CI 里没有跑版本矩阵的 job"
+    versions = re.findall(r"[\"']([0-9]+\.[0-9]+)[\"']", matrix.group(1))
+    assert floor in versions, f"包声明的下界 {floor} 不在 CI 矩阵 {versions} 里 —— 那条声明不可证"

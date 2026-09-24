@@ -13,15 +13,20 @@
    的调用直接冲突。
 """
 
+import sys
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
-from backend.agent_service import AgentService
-from backend.document_service import DocumentService
-from backend.project_context import ProjectContextRegistry
-from backend.story_documents import ChapterDocumentAdapter, content_fingerprint
-from backend.story_state import StoryStateStore, StoryStateError
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+
+from backend.agent_service import AgentService  # noqa: E402
+from backend.document_service import DocumentService  # noqa: E402
+from backend.project_context import ProjectContextRegistry  # noqa: E402
+from backend.story_documents import ChapterDocumentAdapter, content_fingerprint  # noqa: E402
+from backend.story_state import StoryStateStore, StoryStateError  # noqa: E402
+from core_script import core_script  # noqa: E402
 
 CHAPTER_TEXT = "第一章的开头。\n" + "原有正文段落。\n" * 12
 PASSAGE = "原有正文段落。\n"
@@ -341,13 +346,12 @@ def test_previewing_an_applied_artifact_reports_the_row_rather_than_replaying(tm
 def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
     """从「发任务」到「按落点改文件」全程走服务，不往数据库里手插东西。
 
-    这条用例同时更正 T15/T16 记的一句「端到端需要可用模型服务」：注入模型
-    （`TestModel` + `model_factory`）就能把一次真回合跑到底，所以「成功回合会暂存
-    成果」今天就能在 Python 层证明；真 provider 的 canary 是另一件事。
+    这条用例同时更正 T15/T16 记的一句「端到端需要可用模型服务」：注入一条脚本流
+    （`core_script` + `stream_fn_factory`，P09 起这就是默认引擎的模型面）就能把一次真回合
+    跑到底，所以「成功回合会暂存成果」今天就能在 Python 层证明；真 provider 的 canary
+    是另一件事，记在 §8 验收 4。
     """
     import asyncio
-
-    from pydantic_ai.models.test import TestModel
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     root = tmp_path / "alpha"
@@ -355,7 +359,7 @@ def test_a_real_turn_stages_the_reviewable_artifact_and_it_splices(tmp_path):
     service = AgentService(
         lambda _pid: store,
         lambda _pid: root,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text=REWRITTEN),
+        stream_fn_factory=lambda **_kw: core_script(output_text=REWRITTEN),
     )
     documents = DocumentService(store=store, notes_root=root)
     written = _seed_document(documents, "第一章.md", CHAPTER_TEXT)
@@ -420,15 +424,13 @@ def _real_turn(tmp_path, *, content="写", workflow=None, selection=None, chapte
     """One real turn through the service with an injected model (no hand-inserted rows)."""
     import asyncio
 
-    from pydantic_ai.models.test import TestModel
-
     root = tmp_path / project_id
     root.mkdir(parents=True, exist_ok=True)
     store = StoryStateStore(tmp_path, project_id=project_id)
     service = AgentService(
         lambda _pid: store,
         lambda _pid: root,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text=answer),
+        stream_fn_factory=lambda **_kw: core_script(output_text=answer),
     )
 
     async def exercise():
@@ -579,7 +581,6 @@ def test_continuity_check_produces_a_report_that_cannot_be_applied(tmp_path):
 
 
 def test_an_unknown_workflow_is_refused_rather_than_treated_as_a_plain_answer(tmp_path):
-    from pydantic_ai.models.test import TestModel
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     root = tmp_path / "alpha"
@@ -587,7 +588,7 @@ def test_an_unknown_workflow_is_refused_rather_than_treated_as_a_plain_answer(tm
     service = AgentService(
         lambda _pid: store,
         lambda _pid: root,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="回答"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="回答"),
     )
     session = service.create_session("alpha")
     with pytest.raises(ValueError, match="workflow"):
@@ -628,14 +629,18 @@ def test_an_empty_document_adopts_the_continuation_without_a_lead_gap(tmp_path):
 
 
 def test_each_workflow_tells_the_model_which_shape_to_produce(tmp_path):
-    """标签不能只贴在结果上：模型必须被明确告知这次是哪种任务。"""
-    from backend.agent_harness import AgentHarness
-    from backend.agent_tools import AgentToolContext, AgentToolRegistry
+    """标签不能只贴在结果上：模型必须被明确告知这次是哪种任务。
 
-    harness = AgentHarness(AgentToolRegistry())
+    0.6.0 P10 起 `instructions_for` 是 `agent_harness` 的模块函数，也是服务层递给
+    `CoreHarness` 的那一份（递进去这件事由
+    `tests/agent_runtime/test_core_service_flow.py::test_the_core_run_does_not_ship_the_two_sentence_default_instructions`
+    与 `tests/test_agent_memory.py` 的引擎侧用例钉住），这里钉的是三种任务各自的形状措辞。
+    """
+    from backend.agent_harness import instructions_for as render_instructions
+    from backend.agent_tools import AgentToolContext
 
     def instructions_for(workflow: str, chapter_id: str | None = None) -> str:
-        return harness._instructions_for(
+        return render_instructions(
             AgentToolContext(
                 project_id="alpha",
                 session_id="session-1",
@@ -740,8 +745,6 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
     """
     import asyncio
 
-    from pydantic_ai.models.test import TestModel
-
     store = StoryStateStore(tmp_path, project_id="alpha")
     root = tmp_path / "alpha"
     root.mkdir(parents=True, exist_ok=True)
@@ -755,7 +758,7 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
         return AgentService(
             provider,
             lambda _pid: root,
-            model_factory=lambda _request: TestModel(call_tools=[], custom_output_text=REWRITTEN),
+            stream_fn_factory=lambda **_kw: core_script(output_text=REWRITTEN),
         )
 
     first = new_service()
@@ -844,7 +847,6 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
 
 def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkeypatch):
     import backend.main as main
-    from pydantic_ai.models.test import TestModel
 
     client, _main, vault = agent_env
     project_id = main._story_project_id
@@ -852,7 +854,7 @@ def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkey
     service = AgentService(
         lambda _pid: store,
         lambda _pid: vault,
-        model_factory=lambda _request: TestModel(call_tools=[], custom_output_text="发现一处矛盾。\n"),
+        stream_fn_factory=lambda **_kw: core_script(output_text="发现一处矛盾。\n"),
     )
     monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
 

@@ -34,4 +34,43 @@ references only and must not be restored as parallel runtimes.
 - Docker configuration: `docker compose config --quiet`
 - Tauri/Rust: not part of this build. `frontend/src-tauri` does not exist, so there is no `cargo fmt --check` gate to run.
 
+### 0.6.0 instruments (all local, none wired into CI yet)
+
+- Mutation battery: `.venv/bin/python scripts/p02_mutation_proof.py` (full run) or `... MX71 MX72` (named entries) —
+  it **rewrites production files one hunk at a time** and restores from an in-memory snapshot, so run it only when no
+  other **reader or test process** shares the tree — a suite run or a read-only audit concurrent with a battery pass reads
+  mid-mutation code and reports phantom failures (round 53 lost a whole audit cycle that way); never interrupt it mid-run. The read-only anchor preflight is now enforced by the
+  runner (it refuses a full or named run with exit 2 and writes nothing when an anchor or target node is stale),
+  because "run `--check-anchors` first" lived only in this file and one full run was wasted on rotted anchors.
+  Two traps when adding entries: an anchor in **this script's own file** must span a newline (a single-line anchor also
+  matches the literal that stores it, so `count` is 2 and the patch hits `MUTATIONS` instead of the code); and a
+  mutation survives when the test asserts a value another path also produces — assert the tier/label instead.
+  Prefer `> /tmp/battery.log 2>&1` over a pipe: the verdict line is the evidence. The runner restores mtimes along
+  with bytes, so a run never *fabricates* new ones — but the stamp it restores is inherited from whenever the tree was
+  last bulk-rewritten (26 `backend/*.py` files share one minute), so `find … -newermt T` answers "did this run change
+  anything", never "has this file been edited since T". To show runtime code was untouched, cite the runner's sha256
+  restore self-check plus the round's change list, not mtimes. Same warning for any other tool that rewrites in place.
+- Doc-anchor check: `.venv/bin/python scripts/docs_anchor_check.py` (exit 1 = 文件不存在 / 越界 / 行号已漂移 /
+  符号不存在 / 符号多处定义). Cite code as `path#symbol` or `path::symbol` — those resolve live instead of rotting.
+  `--show-unverifiable` prints the cause partition of the 无从判断 bucket; 无从判断 is not a pass.
+- Cross-tree contract differential: `scripts/p10_engine_contract_probe.py` (`--out`, `--compare old.json new.json`).
+  Both sides must come from byte-identical probe copies; a `--only` partial report is refused as a gate input. Needs a
+  worktree of the pre-P10 commit; a full two-tree collection costs ~13 minutes.
+- Other standing gates: `scripts/p10_legacy_vault_proof.py` (old-data recovery, cross-tree),
+  `scripts/p10_core_only_demo.py` (§8-2 core-only multi-turn task), `scripts/p10_install_start_proof.py`
+  (installed-layout import), `scripts/p01_vendor_reference.py --verify` (vendored upstream bytes match the pinned commit).
+- Commit-able evidence copies: raw collection output lands in `docs/implementation/fixtures/`, which is **not**
+  committed (one-off lease tokens + absolute machine paths). `scripts/prepare_commit_fixtures.py` derives
+  `docs/implementation/fixtures-for-commit/`; `--check` needs the originals, `--verify-pinned` does not.
+  The anchor is `tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256` — a digest table that lives
+  *outside* the tree it verifies, because a manifest sitting next to the samples can be rewritten together
+  with them. **Any test default must point at the committed copy**: pointing one at `fixtures/` reads green
+  locally and `FileNotFoundError` in a clean checkout (measured in round 57 that way).
+- `scripts/p06_perf_stream_baseline.py` runs two kinds of windows and they must not be mixed: the §3.2 budgets
+  need `P06_STUB_DELAY=0`, while the generation→delivery metric needs `P06_STUB_DELAY ≥ 200 ms` as a
+  precondition (`P06_SHAPES=short` keeps that window affordable; it is recorded in `conditions.shapes_run`).
+- Real-provider canary: `STORYIDE_PROVIDER_CANARY=1 .venv/bin/python scripts/p10_provider_canary.py` — author-gated,
+  must stay unrun without explicit authorization; credential/network shortage is recorded as an environment blocker,
+  never substituted with a fake provider.
+
 If a command is unavailable in the current environment, record the exact error and continue with the strongest available static or focused verification.

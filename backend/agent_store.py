@@ -98,6 +98,36 @@ def _json(value: Any, default: Any) -> Any:
         return default
 
 
+UNANSWERED_TOOL_RESULT_TEXT = "作者未回答（该交互已过期或被取消），这一笔没有执行。"
+
+
+def _mark_unanswered_tool_results(history: Any, unanswered: set[str]) -> Any:
+    """把「作者从没回答过的那一笔」在重放历史里改写成事实。
+
+    挂起时写进历史的占位（「等待作者回答后继续。」）是给批准续跑当锚点用的；那张卡如果
+    根本没被回答就过期了，占位还留在历史里，重试那一跑就认为那一笔已经有结果 ——
+    于是既不重新问作者、也不执行任何东西，把回合直接报成成功（专项进度 §46 缺陷 ②）。
+
+    只改内容，不删这一条：删掉会让那次工具调用悬空，真 provider 的请求体就不合法了。
+    """
+    if not isinstance(history, list) or not unanswered:
+        return history
+    rewritten: list[Any] = []
+    for item in history:
+        if isinstance(item, Mapping) and str(item.get("tool_call_id") or "") in unanswered:
+            entry = dict(item)
+            content = entry.get("content")
+            if isinstance(content, str) or content is None:
+                entry["content"] = UNANSWERED_TOOL_RESULT_TEXT
+            else:
+                entry["content"] = [{"type": "text", "text": UNANSWERED_TOOL_RESULT_TEXT}]
+            entry["is_error"] = True
+            rewritten.append(entry)
+            continue
+        rewritten.append(item)
+    return rewritten
+
+
 class AgentConflict(ValueError):
     """A durable Agent state change lost a version/lease/CAS race."""
 
@@ -111,11 +141,28 @@ class AgentExpired(AgentConflict):
 TERMINAL_TURN_STATUSES = {"succeeded", "failed", "canceled", "expired", "outcome_unknown"}
 ACTIVE_ATTEMPT_STATUSES = {"queued", "running", "waiting_user"}
 ATTEMPT_TERMINAL_STATUSES = TERMINAL_TURN_STATUSES | {"expired"}
+# `resolved` 由审批交接写进库（见 `_create_resume_attempt_connection`）：它既不是「还活着」
+# 也不是终态 —— 它派生出了下一个 attempt，本身不再可运行，也不该被取消当成冲突。
+# 以前它不在任何集合里，于是 `cancel_attempt` 对它落到 raise 分支（批准后点取消 → 409）。
+HANDED_OFF_ATTEMPT_STATUSES = {"resolved"}
+ALL_ATTEMPT_STATUSES = ACTIVE_ATTEMPT_STATUSES | ATTEMPT_TERMINAL_STATUSES | HANDED_OFF_ATTEMPT_STATUSES
 MAX_ASSISTANT_TEXT_CHARS = 80_000
 MAX_INTERACTION_ITEMS = 48
 MAX_INTERACTION_ARGS_CHARS = 40_000
 MAX_INTERACTION_PREVIEW_CHARS = 24_000
 MAX_PENDING_BATCH_CHARS = 64_000
+# checkpoint 与 interaction 批次同量级：它带的是暂停那一刻的 transcript 与工具批次，
+# 不给上限就等于给未界文本开了第二条落库通道。
+MAX_CHECKPOINT_CHARS = 256_000
+MAX_ENVELOPE_CHARS = 1_200_000
+# envelope 只有 codec 能证明的两种状态：skipped 压根不写行，其余拼写都算伪造迁移记录。
+HISTORY_ENVELOPE_STATUSES = frozenset({"migrated", "blocked"})
+# 会话引擎只有这两个取值；写进库前先挡住，别让一个错字符串变成「谁都不认这个会话」。
+AGENT_CORE_ENGINE = "storyide-agent-core"
+LEGACY_ENGINE = "pydantic-ai"
+# 宿主五个终态（`agent_runtime.envelope.HOST_TERMINAL_STATUSES`）。这里按字面写一份是
+# 有意的：store 不许依赖 runtime（依赖方向反过来），漂移由 runtime 侧的用例抓。
+CHECKPOINT_OUTCOME_STATUSES = frozenset({"completed", "suspended", "failed", "canceled", "outcome_unknown"})
 # Provider context windows are expressed in tokens, while the durable
 # message-history boundary is measured in serialized UTF-8 characters.  Keep
 # enough room for a known large context window without allowing unbounded
@@ -132,14 +179,31 @@ ARTIFACT_ID_PREFIX = "agent_artifact_"
 ALLOWED_ATTEMPT_TRANSITIONS: dict[str, set[str]] = {
     "queued": {"running", "canceled"},
     "running": {"waiting_user", "succeeded", "failed", "canceled", "outcome_unknown"},
-    "waiting_user": {"queued", "canceled", "expired"},
+    "waiting_user": {"queued", "resolved", "canceled", "expired"},
     "outcome_unknown": {"reconciled"},
     "succeeded": set(),
     "failed": set(),
     "canceled": set(),
     "expired": set(),
     "reconciled": set(),
+    "resolved": set(),
     }
+
+
+def assert_attempt_transition(current: str, next_status: str) -> None:
+    """状态机表参与判定，不只是装饰：非法迁移在这里挡，而不是靠 SQL 的 WHERE 悄悄不写。
+
+    合法集从表里读；表本身由 `ALL_ATTEMPT_STATUSES` 覆盖 —— 少一个键就是少一次守卫。
+    """
+
+    if current not in ALLOWED_ATTEMPT_TRANSITIONS:
+        raise AgentConflict(f"未知 attempt 状态 {current!r}；声明表里没有它")
+    if next_status in ALLOWED_ATTEMPT_TRANSITIONS[current]:
+        return
+    raise AgentConflict(
+        f"attempt 状态迁移 {current} → {next_status} 不是合法迁移"
+        "；终态与已交接的 attempt 都不可复活，迟到回调要用 run_id fencing 而不是改写状态"
+    )
 
 
 class AgentStore:
@@ -303,6 +367,44 @@ class AgentStore:
                 CREATE INDEX IF NOT EXISTS idx_agent_v2_operations_turn
                     ON agent_v2_operations(project_id, turn_id, created_at);
 
+                CREATE TABLE IF NOT EXISTS agent_v2_checkpoints (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    turn_id TEXT NOT NULL,
+                    attempt_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL,
+                    engine_id TEXT NOT NULL,
+                    outcome_status TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, turn_id, run_id),
+                    FOREIGN KEY(turn_id) REFERENCES agent_v2_turns(id) ON DELETE CASCADE,
+                    FOREIGN KEY(attempt_id) REFERENCES agent_v2_attempts(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_v2_checkpoints_turn
+                    ON agent_v2_checkpoints(project_id, turn_id, created_at, id);
+
+                CREATE TABLE IF NOT EXISTS agent_v2_history_envelopes (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    session_id TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL,
+                    source_engine TEXT NOT NULL,
+                    engine_id TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    fingerprint_json TEXT NOT NULL DEFAULT '{}',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, session_id),
+                    FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_v2_history_status
+                    ON agent_v2_history_envelopes(project_id, status, updated_at);
+
                 CREATE TABLE IF NOT EXISTS agent_v2_artifacts (
                     artifact_id TEXT PRIMARY KEY,
                     project_id TEXT NOT NULL,
@@ -350,6 +452,9 @@ class AgentStore:
                 # the same row rather than a second store or a status value that would
                 # collide with the turn lifecycle.
                 ("archived", "INTEGER NOT NULL DEFAULT 0"),
+                # 迁移期一个会话只跟一个引擎。空串 = 旧库里没人写过它，读出来按 `pydantic-ai`
+                # 推导（`session_engine`），但**不顺手写回** —— 推导不是事实来源。
+                ("engine", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if name not in columns:
                     connection.execute(f"ALTER TABLE agent_v2_sessions ADD COLUMN {name} {definition}")
@@ -1088,12 +1193,18 @@ class AgentStore:
         attempt_id: str,
         pending: Mapping[str, Any],
         result_history: list[Any],
+        checkpoint: Mapping[str, Any] | None = None,
         expires_in_seconds: float = 1800.0,
         required_events: Sequence[Mapping[str, Any]] | None = None,
         worker_id: str | None = None,
         lease_token: str | None = None,
     ) -> dict[str, Any]:
-        """Persist waiting state, history, and every deferred item atomically."""
+        """Persist waiting state, history, and every deferred item atomically.
+
+        ``checkpoint`` 是版本化的恢复事实（计划 §5.1#1/#2）。它和 interaction / waiting 投影 /
+        事件在同一个事务里：半条暂停比没有暂停更难恢复 —— 浏览器看到「等待作者」而库里没有可
+        重放的工具批次，重启后这一回合就永久卡住。
+        """
 
         now = _now()
         expiry = self._lease_expiry(expires_in_seconds)
@@ -1206,6 +1317,16 @@ class AgentStore:
                         created_at=now,
                     )
                 )
+            if checkpoint is not None:
+                self._save_checkpoint_connection(
+                    connection,
+                    checkpoint,
+                    session_id=str(attempt["session_id"]),
+                    turn_id=turn_id,
+                    attempt_id=attempt_id,
+                    run_id=str(attempt["run_id"]),
+                    created_at=now,
+                )
             event_rows.append(
                 self._append_event_connection(
                     connection,
@@ -1228,6 +1349,336 @@ class AgentStore:
         # carrying the atomically committed event rows for the service fanout.
         turn_value["events"] = [self._event_row(event) for event in event_rows]
         return turn_value
+
+    def _save_checkpoint_connection(
+        self,
+        connection: sqlite3.Connection,
+        checkpoint: Mapping[str, Any],
+        *,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        run_id: str,
+        created_at: str,
+    ) -> dict[str, Any]:
+        """落一条版本化 checkpoint。校验全在写之前：抛出去就让外层事务整笔回滚。"""
+
+        engine_id = str(checkpoint.get("engine_id") or "").strip()
+        if not engine_id:
+            raise ValueError("checkpoint engine_id 不能为空：混合引擎的 checkpoint 不能互相恢复")
+        schema_version = checkpoint.get("schema_version")
+        if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version < 1:
+            raise ValueError("checkpoint schema_version 必须是 >=1 的整数；缺版本号的 checkpoint 不可迁移")
+        outcome_status = str(checkpoint.get("outcome_status") or "").strip()
+        if outcome_status not in CHECKPOINT_OUTCOME_STATUSES:
+            raise ValueError(f"未知 checkpoint 终态 {outcome_status!r}")
+        payload = checkpoint.get("payload")
+        if not isinstance(payload, Mapping):
+            raise ValueError("checkpoint payload 必须是对象")
+        payload_json = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+        if serialized_size(payload_json) > MAX_CHECKPOINT_CHARS:
+            raise ValueError("checkpoint payload exceeds the Agent payload limit")
+        connection.execute(
+            """
+            INSERT INTO agent_v2_checkpoints
+            (id, project_id, session_id, turn_id, attempt_id, run_id, schema_version, engine_id,
+             outcome_status, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(project_id, turn_id, run_id) DO UPDATE SET
+              payload_json = excluded.payload_json,
+              outcome_status = excluded.outcome_status,
+              schema_version = excluded.schema_version,
+              engine_id = excluded.engine_id
+            """,
+            (
+                self._id("agent_checkpoint"), self.project_id, session_id, turn_id, attempt_id, run_id,
+                schema_version, engine_id, outcome_status, payload_json, created_at,
+            ),
+        )
+        return {
+            "turn_id": turn_id,
+            "attempt_id": attempt_id,
+            "run_id": run_id,
+            "schema_version": schema_version,
+            "engine_id": engine_id,
+            "outcome_status": outcome_status,
+            "payload": dict(payload),
+        }
+
+    # --- 历史 envelope 与会话引擎绑定（P09） ------------------------------------
+
+    KNOWN_ENGINES = (AGENT_CORE_ENGINE, LEGACY_ENGINE)
+    # P10 起本构建能跑的引擎只有一个。`KNOWN_ENGINES` 仍含旧名，是因为旧库行与 envelope 的
+    # `source_engine` 会带着它读进来 —— 「认识」与「能跑」是两件事，混成一件就会把
+    # 「绑在已移除引擎上的会话」当成可跑的会话。
+    RUNNABLE_ENGINES = (AGENT_CORE_ENGINE,)
+
+    def _engine_column(self, session_id: str) -> str:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT engine FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            raise KeyError("agent session not found")
+        return str(row["engine"] or "")
+
+    def bound_engine(self, session_id: str) -> str:
+        """库里真正写过的引擎；没写过就是空串。判引擎要靠它区分「绑过旧引擎」与「什么都没写过」。"""
+        return self._engine_column(session_id)
+
+    def session_engine(self, session_id: str) -> str:
+        """这个会话归哪个引擎。旧库没写过这一列 ⇒ `pydantic-ai`，但只推导、不回写。"""
+        return self._engine_column(session_id) or LEGACY_ENGINE
+
+    def bind_session_engine(self, session_id: str, *, engine: str) -> dict[str, Any]:
+        """写一次就不许改：换引擎重跑会把一次失败变成两次副作用。"""
+        if engine not in self.KNOWN_ENGINES:
+            raise AgentConflict(f"未知引擎 {engine!r}；只允许 {list(self.KNOWN_ENGINES)}")
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id, engine FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("agent session not found")
+            current = str(row["engine"] or "")
+            if current and current != engine:
+                raise AgentConflict(
+                    f"会话已绑定 {current}，不换引擎：失败要显式重试同一个引擎，"
+                    "自动换第二个会把一次失败变成两次副作用"
+                )
+            if not current:
+                connection.execute(
+                    "UPDATE agent_v2_sessions SET engine = ?, updated_at = ? WHERE id = ? AND project_id = ? AND engine = ''",
+                    (engine, now, session_id, self.project_id),
+                )
+        return {"session_id": session_id, "engine": engine}
+
+    def rebind_session_engine_after_migration(
+        self,
+        session_id: str,
+        *,
+        from_engine: str,
+        to_engine: str,
+    ) -> dict[str, Any]:
+        """写一次即锁的**唯一**例外：一个绑在已被移除引擎上的会话，迁完之后改绑到能跑的引擎。
+
+        为什么要有这扇而不是直接允许改绑：绑定存在的意义是「失败之后别换个引擎重跑」，随时能改
+        就等于没有绑定。所以这里同时要求三件事 —— 当前绑定确实等于 `from_engine`、`to_engine` 是
+        本构建能跑的引擎、envelope 里有一条 `migrated` 且目标引擎就是 `to_engine` 的验证记录。
+        少任何一条都拒绝，不做「看起来大概迁移过了」的猜测。
+        """
+        if to_engine not in self.RUNNABLE_ENGINES:
+            raise AgentConflict(
+                f"只能重绑到本构建能跑的引擎 {list(self.RUNNABLE_ENGINES)}，不接受 {to_engine!r}"
+            )
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT id, engine FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError("agent session not found")
+            current = str(row["engine"] or "")
+            if not current:
+                raise AgentConflict(
+                    f"会话 {session_id} 还没有绑定，谈不上重绑：用 bind_session_engine(engine={to_engine!r})"
+                )
+            if current != from_engine:
+                raise AgentConflict(
+                    f"会话已绑定 {current}，与来路 {from_engine} 不符：不换引擎重跑，也不替作者改口"
+                )
+            envelope = connection.execute(
+                "SELECT status, engine_id FROM agent_v2_history_envelopes "
+                "WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if (
+                envelope is None
+                or str(envelope["status"] or "") != "migrated"
+                or str(envelope["engine_id"] or "") != to_engine
+            ):
+                raise AgentConflict(
+                    "没有已验证的迁移记录：重绑只允许发生在 envelope 已记为 "
+                    f"migrated（目标 {to_engine!r}）之后，否则历史可能被新引擎读丢"
+                )
+            connection.execute(
+                "UPDATE agent_v2_sessions SET engine = ?, updated_at = ? "
+                "WHERE id = ? AND project_id = ? AND engine = ?",
+                (to_engine, now, session_id, self.project_id, from_engine),
+            )
+        return {"session_id": session_id, "engine": to_engine, "from_engine": from_engine}
+
+    def save_history_envelope(
+        self,
+        *,
+        session_id: str,
+        schema_version: int,
+        source_engine: str,
+        engine_id: str,
+        status: str,
+        reason: str,
+        payload: Mapping[str, Any],
+        fingerprint: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """没有变化就不动行（含 `updated_at`）：它是对账「哪些真被重算过」的唯一凭据。"""
+        if not isinstance(schema_version, int) or isinstance(schema_version, bool) or schema_version < 1:
+            raise ValueError("envelope schema_version 必须是 >=1 的整数；缺版本号的 envelope 不可迁移")
+        if status not in HISTORY_ENVELOPE_STATUSES:
+            raise ValueError(f"未知 envelope 状态 {status!r}；只有 {sorted(HISTORY_ENVELOPE_STATUSES)}")
+        if source_engine not in self.KNOWN_ENGINES or engine_id not in self.KNOWN_ENGINES:
+            raise AgentConflict(
+                f"未知引擎 {source_engine!r}/{engine_id!r}；只允许 {list(self.KNOWN_ENGINES)}"
+            )
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+        if serialized_size(payload_json) > MAX_ENVELOPE_CHARS:
+            raise ValueError("history envelope exceeds the Agent payload limit")
+        fingerprint_json = json.dumps(fingerprint or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT * FROM agent_v2_history_envelopes WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if existing is not None and (
+                str(existing["payload_json"]) == payload_json
+                and str(existing["status"]) == status
+                and str(existing["reason"]) == str(reason or "")
+            ):
+                return {**dict(existing), "changed": False}
+            if existing is None:
+                connection.execute(
+                    """
+                    INSERT INTO agent_v2_history_envelopes
+                    (id, project_id, session_id, schema_version, source_engine, engine_id, status, reason,
+                     fingerprint_json, payload_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        self._id("agent_envelope"), self.project_id, session_id, int(schema_version),
+                        source_engine, engine_id, status, str(reason or ""), fingerprint_json,
+                        payload_json, now, now,
+                    ),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE agent_v2_history_envelopes
+                    SET schema_version = ?, source_engine = ?, engine_id = ?, status = ?, reason = ?,
+                        fingerprint_json = ?, payload_json = ?, updated_at = ?
+                    WHERE project_id = ? AND session_id = ?
+                    """,
+                    (
+                        int(schema_version), source_engine, engine_id, status, str(reason or ""),
+                        fingerprint_json, payload_json, now, self.project_id, session_id,
+                    ),
+                )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_history_envelopes WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+        return {**dict(row), "changed": True}
+
+    def load_history_envelope(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM agent_v2_history_envelopes WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def migration_inputs(self, session_id: str) -> dict[str, Any]:
+        """codec 要的那五行（session/turns/attempts/interactions/operations），从库里读。"""
+        with self._connect() as connection:
+            session = connection.execute(
+                "SELECT * FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            turns = [dict(row) for row in connection.execute(
+                "SELECT * FROM agent_v2_turns WHERE session_id = ? AND project_id = ? ORDER BY created_at, id",
+                (session_id, self.project_id),
+            ).fetchall()]
+            turn_ids = [str(turn["id"]) for turn in turns]
+            placeholders = ",".join("?" * len(turn_ids)) or "''"
+            attempts = [dict(row) for row in connection.execute(
+                f"SELECT * FROM agent_v2_attempts WHERE project_id = ? AND turn_id IN ({placeholders}) ORDER BY attempt_no",
+                (self.project_id, *turn_ids),
+            ).fetchall()]
+            interactions = [dict(row) for row in connection.execute(
+                f"SELECT * FROM agent_v2_interactions WHERE project_id = ? AND turn_id IN ({placeholders}) ORDER BY created_at, id",
+                (self.project_id, *turn_ids),
+            ).fetchall()]
+            operations = [dict(row) for row in connection.execute(
+                f"SELECT * FROM agent_v2_operations WHERE project_id = ? AND turn_id IN ({placeholders}) ORDER BY created_at, operation_id",
+                (self.project_id, *turn_ids),
+            ).fetchall()]
+        return {
+            "session": dict(session),
+            "turns": turns,
+            "attempts": attempts,
+            "interactions": interactions,
+            "operations": operations,
+        }
+
+    def session_ids(self) -> list[str]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id FROM agent_v2_sessions WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
+    def save_checkpoint(
+        self,
+        checkpoint: Mapping[str, Any],
+        *,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        run_id: str,
+        created_at: str = "",
+    ) -> dict[str, Any]:
+        """公开的落 checkpoint：与暂停那条事务走**同一个**带校验写入点。
+
+        只给一个用途：把 0.6.0 之前挂起的回合补成可恢复的事实（专项进度 §24）。
+        `ON CONFLICT DO UPDATE` 已经在私有实现里，所以重复补写是同键覆盖而不是多行。
+        """
+        with self._lock, self._connect() as connection:
+            return self._save_checkpoint_connection(
+                connection,
+                checkpoint,
+                session_id=session_id,
+                turn_id=turn_id,
+                attempt_id=attempt_id,
+                run_id=run_id,
+                created_at=created_at or _now(),
+            )
+
+    def load_checkpoint_record(self, turn_id: str) -> dict[str, Any] | None:
+        """这一回合最近一次暂停的 checkpoint（原样读出）。语义校验在 `agent_runtime.checkpoint`。"""
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM agent_v2_checkpoints
+                WHERE turn_id = ? AND project_id = ?
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """,
+                (turn_id, self.project_id),
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["payload"] = _json(item.pop("payload_json"), {})
+        return item
 
     @staticmethod
     def _interaction_row(row: sqlite3.Row | None) -> dict[str, Any] | None:
@@ -1526,6 +1977,12 @@ class AgentStore:
         attempt_count = int(turn["attempt_count"] or 0) + 1
         resume_id = self._id("agent_attempt")
         resume_run_id = self._id("agent_run")
+        previous_status = str(previous_attempt["status"]) if previous_attempt is not None else ""
+        if previous_status and previous_status not in HANDED_OFF_ATTEMPT_STATUSES:
+            # 已经交接过的回合被第二次决定命中时不再迁移（上面已按 resume_attempt_id 早退），
+            # 除此之外都必须走表：`running → resolved`（没暂停过就「批准」）在这里挡，
+            # 而不是靠 UPDATE 的 WHERE 少写一行、把非法交接变成静默无操作。
+            assert_attempt_transition(previous_status, "resolved")
         connection.execute(
             "UPDATE agent_v2_attempts SET status = 'resolved', completed_at = ?, version = version + 1 WHERE id = ? AND status = 'waiting_user'",
             (now, previous_attempt_id),
@@ -1662,9 +2119,17 @@ class AgentStore:
                     (interaction["id"], self.project_id),
                 ).fetchone()
             ) or {}
+            # 批次算账的范围是**这一次 attempt**。上一个 attempt 留下的 expired/canceled 行是历史事实，
+            # 不是这一批的欠账：按回合算的话，作者刚在这张新鲜卡上做出的决定会被那具尸体否掉 ——
+            # 决定落了库、却拿 410、连恢复 attempt 都不建（专项进度 §46 缺陷 ①）。
+            # 没有 attempt 归属的老行（更早的库里这批行不全）退回按回合算，宁可保守也不放开判据。
+            batch_attempt = str(interaction.get("attempt_id") or "")
+            batch_scope = " AND attempt_id = ?" if batch_attempt else ""
+            batch_values = [turn_id, self.project_id, batch_attempt] if batch_attempt else [turn_id, self.project_id]
             pending_count = connection.execute(
-                "SELECT COUNT(*) AS count FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ? AND status = 'pending'",
-                (turn_id, self.project_id),
+                "SELECT COUNT(*) AS count FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ?"
+                f"{batch_scope} AND status = 'pending'",
+                batch_values,
             ).fetchone()
             if int(pending_count["count"] if pending_count else 0) != 0:
                 self._mark_pending_item_connection(
@@ -1676,8 +2141,9 @@ class AgentStore:
                 return {**interaction, "idempotent": False, "resume_attempt": None}
 
             blocked = connection.execute(
-                "SELECT status FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ? AND status IN ('expired', 'canceled', 'stale') LIMIT 1",
-                (turn_id, self.project_id),
+                "SELECT status FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ?"
+                f"{batch_scope} AND status IN ('expired', 'canceled', 'stale') LIMIT 1",
+                batch_values,
             ).fetchone()
             if blocked is not None:
                 if str(blocked["status"]) == "expired":
@@ -1726,6 +2192,9 @@ class AgentStore:
             attempt = self._lease_matches(connection, attempt_id, worker_id=worker_id, lease_token=lease_token)
             if attempt is None or attempt["status"] != "running":
                 raise AgentConflict("agent attempt is no longer writable")
+            # SQL 的 `AND status = 'running'` 与迁移表是两份真相。让表在这里也说一遍：
+            # 谁把 `running → succeeded` 这条边删掉，落笔就会响，而不是 SQL 静默少写一行。
+            assert_attempt_transition(str(attempt["status"]), "succeeded")
             turn_id = str(attempt["turn_id"])
             session_id = str(attempt["session_id"])
             cursor = connection.execute(
@@ -2295,6 +2764,19 @@ class AgentStore:
                     "event": None,
                     "requested": True,
                 }
+            if status in HANDED_OFF_ATTEMPT_STATUSES:
+                # 批准已经把这一笔交接给下一个 attempt 了：取消它不是冲突，也不是第二次决定，
+                # 而是什么都不做。真正的取消对象是那个 resume attempt。
+                row = connection.execute(
+                    "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                    (attempt["turn_id"], self.project_id),
+                ).fetchone()
+                return {
+                    "turn": self._turn_row(row),
+                    "attempt": self._attempt_row(attempt),
+                    "event": None,
+                    "requested": False,
+                }
             if status in ATTEMPT_TERMINAL_STATUSES:
                 row = connection.execute(
                     "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
@@ -2303,6 +2785,7 @@ class AgentStore:
                 return {"turn": self._turn_row(row), "attempt": self._attempt_row(attempt), "event": None}
             if status not in {"queued", "waiting_user"}:
                 raise AgentConflict("agent attempt cannot be canceled from its current state")
+            assert_attempt_transition(status, "canceled")
             cursor = connection.execute(
                 "UPDATE agent_v2_attempts SET status = 'canceled', cancel_requested = 1, error_code = 'canceled', error_message = ?, completed_at = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND project_id = ? AND status IN ('queued', 'waiting_user')",
                 (reason, now, attempt_id, self.project_id),
@@ -2355,7 +2838,13 @@ class AgentStore:
             )
         return bool(row is not None and int(row["cancel_requested"] or 0))
 
-    def create_retry_attempt(self, turn_id: str, *, trigger: str = "retry") -> dict[str, Any]:
+    def create_retry_attempt(
+        self,
+        turn_id: str,
+        *,
+        trigger: str = "retry",
+        retry_config: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         """Create exactly one new queued attempt for an explicitly retried turn."""
 
         now = _now()
@@ -2402,14 +2891,29 @@ class AgentStore:
                 (turn_id, self.project_id),
             ).fetchone()
             config = _json(previous_attempt["config_json"] if previous_attempt else "{}", {})
-            # A retry is a new execution attempt. Preserve the original
-            # provider/history snapshot, but take the current session's
-            # explicit authorization grant so a user who switched to
-            # ``full`` can retry a failed turn without inheriting stale
-            # ``ask`` approval behavior.
+            # 作者显式重试是「按现在的配置再跑一次」，不是「拿那份已经退休的配置重放」。
+            # 服务层在这里递进当前配置：不递的话，队列闸
+            # `ai._refuse_if_provider_config_drifted` 会用「Agent provider configuration
+            # changed; please retry」把每一次重试都拒掉 —— 一条重试永远满足不了的指令。
+            config.update(dict(retry_config or {}))
+            # A retry is a new execution attempt.  The history snapshot stays the
+            # one this turn was built on, but the authorization grant is taken
+            # from the current session so a user who switched to ``full`` can
+            # retry a failed turn without inheriting stale ``ask`` behavior.
             if session is not None:
                 config["authorization_mode"] = normalize_authorization_mode(session["authorization_mode"])
             base_history_value = _json(turn["message_history_json"], [])
+            # 作者从没回答过的那一笔（卡过期或被取消、且没落下决定），不许以「已回答」的形状
+            # 进入重试那一跑 —— 占位是挂起时写给续跑当锚点的，作者不回答了它就是假记录。
+            unanswered_rows = connection.execute(
+                "SELECT tool_call_id FROM agent_v2_interactions"
+                " WHERE turn_id = ? AND project_id = ? AND status IN ('expired', 'canceled')"
+                " AND (decision_json IS NULL OR decision_json = '' OR decision_json = '{}' OR decision_json = 'null')",
+                (turn_id, self.project_id),
+            ).fetchall()
+            base_history_value = _mark_unanswered_tool_results(
+                base_history_value, {str(row["tool_call_id"]) for row in unanswered_rows}
+            )
             deferred_results: dict[str, Any] = {}
             latest_interaction = connection.execute(
                 "SELECT attempt_id FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ? AND status = 'resolved' ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -2433,9 +2937,22 @@ class AgentStore:
                     str(item["tool_call_id"]): _json(item["decision_json"], {})
                     for item in decision_rows
                 }
+            # `_schedule_turn` 从回合行读 provider/model/reasoning 三件再传给运行时，
+            # 所以换配置的重试必须把这三列一起抬到当前值 —— 只改 attempt 的 config 会
+            # 留下「设置按新、运行参数按旧」的分裂。
             connection.execute(
-                "UPDATE agent_v2_turns SET status = 'queued', assistant_text = '', pending_json = '', error_code = NULL, error_message = NULL, current_attempt_id = ?, attempt_count = ?, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND version = ?",
-                (attempt_id, attempt_no, now, turn_id, self.project_id, turn["version"]),
+                "UPDATE agent_v2_turns SET status = 'queued', assistant_text = '', pending_json = '', error_code = NULL, error_message = NULL, provider = ?, model = ?, reasoning_effort = ?, current_attempt_id = ?, attempt_count = ?, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND version = ?",
+                (
+                    str(config.get("provider") or turn["provider"] or ""),
+                    str(config.get("model") or turn["model"] or ""),
+                    str(config.get("reasoning_effort") or turn["reasoning_effort"] or "none"),
+                    attempt_id,
+                    attempt_no,
+                    now,
+                    turn_id,
+                    self.project_id,
+                    turn["version"],
+                ),
             )
             connection.execute(
                 "INSERT INTO agent_v2_attempts (id, project_id, session_id, turn_id, run_id, attempt_no, trigger, status, base_history_json, deferred_results_json, config_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)"

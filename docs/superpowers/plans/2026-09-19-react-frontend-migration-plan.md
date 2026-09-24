@@ -1,5 +1,7 @@
 # StoryIDE React 前端迁移实施计划
 
+> 2026-09-22 入口校准：本文为历史基线/能力参考，不是当前独立待办。实施以 [活动计划索引](README.md) 为准。下文“当前/待实施/实施中”均指原文日期；不得据此重启旧前端迁移或 PydanticAI 建设路线。
+
 日期：2026-09-19  
 状态：目标模式已完成；Stage 0–5 已完成（0.4.0 可见工作区迁移出口）  
 配套 Spec：`docs/superpowers/specs/2026-09-19-react-frontend-migration-spec.md`  

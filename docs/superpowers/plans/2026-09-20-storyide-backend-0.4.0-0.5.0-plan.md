@@ -1,8 +1,10 @@
 # StoryIDE 后端完善计划：0.4.0–0.5.0
 
-> 2026-09-21 最新排期：下一阶段执行 [0.6.0 Python pi-agent-core 重写计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，取消旧 0.7.0 Node sidecar 方案。当前 B04/B05 的任务、摘要、恢复与成果能力照常实施并交付真实调用链/事务/历史格式证据；不把未来 core 移植设为本阶段发布前置。
+> 2026-09-21 排期：下一阶段执行 [0.6.0 Python pi-agent-core 重写计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，取消旧 0.7.0 Node sidecar 方案。当时允许「B04/B05 照常实施」。
+>
+> **2026-09-22 作者裁定（覆盖上一行）**：B04-01…09 已由 0.4.0 的 T01–T20 全部吸收并入库（`fb2e21e`）；**B05-01…05 延后、暂不实施**，0.6.0 直接开工。本文件 §5 的 B05 五条保留为待排期设计稿，不是当前任务，不得在 0.6.0 期间夹带实施；§1「当前实施者现在需要做什么」中供 0.6.0 消费的六列交付信息改由 [P01 宿主审计](../../implementation/v0.6.0-p01-host-audit.md) 一次性补齐。
 
-日期：2026-09-20。状态：待实施。执行者：作者后续指定的 Qwen3.8 Flash。  
+日期：2026-09-20。状态（2026-09-22）：B04 已由 T 任务吸收，B05 延后；以下原基线与首次开工提示词仅作历史参考。执行者：作者后续指定的 Qwen3.8 Flash。
 基线：`7f41eff`；后端 `backend.main:app`，旧 frontend 已删除。  
 依据：[实测审计记录](../../implementation/backend-0.4.0-0.5.0-audit.md)、[0.4.0 产品与前后端主计划](2026-09-20-storyide-0.4.0-agent-workspace-plan.md)。
 
@@ -186,7 +188,7 @@
 
 ### B05-04 API/生命周期与兼容技术债
 
-排期边界：本项已安排的局部清理继续做；后续 [0.6.0 Python core 重写](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) 复用这些边界，跨领域全局包结构迁移另行排期。交付记录实际依赖与事务归属，不以本项为由提前切换 Agent 引擎。
+历史分工（2026-09-22 已延后）：本项与 B05-01…05 一并暂不实施；后续 [0.6.0 Python core 重写](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) 复用这些边界，跨领域全局包结构迁移另行排期。交付记录实际依赖与事务归属，不以本项为由提前切换 Agent 引擎。
 
 - 按已稳定领域逐步把 main.py 路由抽成薄 facade（projects/documents/agent/story/settings/backup），保持 `backend.main:app` 导入兼容。
 - 迁移旧 narrative/job 路径到清晰的兼容服务，共用 provider/settings 和授权边界；明确弃用清单后再移除，不能直接损坏持久数据。

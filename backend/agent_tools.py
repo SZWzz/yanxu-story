@@ -24,11 +24,16 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
-from pydantic_ai import RunContext, Tool
-from pydantic_ai.exceptions import CallDeferred, ModelRetry, RunCancelled, ToolFailed
 
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
 from .agent_memory import AgentMemoryConflict, AgentMemoryStore
+from .agent_tool_outcomes import (
+    ToolArgsInvalid,
+    ToolCancelled,
+    ToolDeferred,
+    ToolOutcome,
+    ToolRejected,
+)
 from .context_builder import build_context
 from .agent_limits import bounded_value, payload_too_large, serialized_size
 from .agent_skills import SkillError, SkillRuntime
@@ -309,11 +314,18 @@ class AgentToolContext:
     lease_token: str | None = None
     lease_is_valid: Callable[[], bool] | None = None
     approved_interactions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    # 作者已经拒绝过的那几笔：Python core 侧「等作者」由这座网关说出口，
+    # 所以「没批过」与「批过又被拒」必须分得开 —— 把拒绝当成没问过，
+    # 等于让作者每按一次「拒绝」就再收到一次同样的审批提示。
+    declined_interactions: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     operation_journal: Any | None = None
     available_tool_names: frozenset[str] | None = None
     authorization_mode: str = "ask"
     loop_guard: ToolLoopGuard | None = None
     operation_id: str | None = None
+    # PydanticAI 有自己的 deferred-tool 通道，未批准的调用在进到网关之前就被挂起；
+    # Python core 没有，所以「挂起还是拒绝」必须由调用方说明。默认 False 保持旧路径一字不变。
+    defer_unapproved: bool = False
 
 
 @dataclass(frozen=True)
@@ -449,6 +461,24 @@ def _operation_result(value: Any) -> Any:
     if not isinstance(value, Mapping):
         return value
     return bounded_value(dict(value), 12_000)
+
+
+def operation_identity(
+    *,
+    session_id: str,
+    turn_id: str,
+    tool_call_id: str,
+    args: Mapping[str, Any] | Any,
+) -> str:
+    """一具 operation 身份，两种授权模式共用（P08 第 1 片）。
+
+    参数指纹必须在里面：`tool_call_id` 由 provider 决定，而同一个回合里出现两个
+    复用同一 call id、内容不同的调用是合法形状 —— 少了这一维，第二笔会被幂等短路成
+    第一笔的已存结果（既没执行、也没报错）。旧实现里审批模式不带指纹、auto/full 带，
+    于是「同一笔写」在两种模式下不是同一个定义。
+    """
+
+    return f"{session_id}:{turn_id}:{tool_call_id}:{_tool_args_hash(args)[:16]}"
 
 
 def _tool_failure_message(exc: Exception) -> str:
@@ -905,7 +935,7 @@ async def _execute_process(
         if is_cancelled is not None and is_cancelled():
             await terminate_process()
             await communication
-            raise RunCancelled("The Agent command was cancelled.")
+            raise ToolCancelled("The Agent command was cancelled.")
         remaining = deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
             timed_out = True
@@ -1012,10 +1042,342 @@ class AgentToolRegistry:
             **dict(preview),
         }
 
-    def model_tools(self, context: AgentToolContext | None = None) -> list[Tool[Any]]:
-        """Build PydanticAI tools from the registered schemas."""
+    async def invoke_tool_neutral(
+        self,
+        name: str,
+        tool_context: AgentToolContext,
+        tool_call_id: str,
+        raw_args: Mapping[str, Any],
+    ) -> Any:
+        """网关的唯一入口：往外只抛 `agent_tool_outcomes` 里的中立结果。
 
-        tools: list[Tool[Any]] = []
+        P07 时这一层还做一次「框架异常 → 中立类型」的翻译；P10 移除旧模型循环之后，
+        `_invoke_definition` 自己就只抛中立类型，这里剩下的是**入口职责**：把
+        `tool_call_id` 落进处理器看到的 context。处理器看到的 `tool_call_id` 必须由这里带上：
+        旧引擎那条路是 `replace(ctx.deps, tool_call_id=ctx.tool_call_id)`，core 那条路以前只把
+        id 传给记账、ctx 里留的是 None —— 读 `ctx.tool_call_id` 的处理器会静默拿到空值。
+        """
+
+        definition = self.get(name)
+        return await self._invoke_definition(
+            definition,
+            replace(tool_context, tool_call_id=tool_call_id),
+            tool_call_id,
+            dict(raw_args),
+        )
+
+    async def _invoke_definition(
+        self,
+        _definition: ToolDefinition,
+        tool_context: AgentToolContext,
+        tool_call_id: str,
+        raw_args: Mapping[str, Any],
+    ) -> Any:
+        """本构建唯一的一段工具网关。
+
+        授权判定、args 指纹与 preview 冻结、operation 幂等、lease/unknown 结算、
+        结果大小限制只有一份实现；两遍网关是 0.4.0 之后最先腐坏的形状。
+        """
+        if serialized_size(raw_args) > MAX_TOOL_ARGS_CHARS:
+            raise ToolRejected(f"payload_too_large: tool arguments exceed {MAX_TOOL_ARGS_CHARS} characters")
+        try:
+            args = _definition.args_model.model_validate(raw_args)
+        except ValidationError as exc:
+            raise ToolArgsInvalid(f"Invalid arguments for {_definition.name}: {exc}") from exc
+        if tool_context.loop_guard is not None:
+            # A model can have the current target in a previous turn's
+            # history and still skip the fresh read required by the
+            # current write plan. Every mutating tool with a bounded
+            # preview can perform that inspection server-side. This is
+            # a consistency check, not a permission bypass.
+            if (
+                _definition.access != "read"
+                and _definition.preview is not None
+                and tool_context.loop_guard.require_inspection
+                and not tool_context.loop_guard.inspection_complete
+            ):
+                try:
+                    _definition.preview(tool_context, args)
+                except Exception as exc:
+                    raise ToolRejected(_tool_failure_message(exc)) from exc
+                tool_context.loop_guard.mark_server_inspection()
+            if (
+                _definition.name in {"ask_story_direction", "draw_cards"}
+                and tool_context.loop_guard.require_inspection
+                and not tool_context.loop_guard.inspection_complete
+            ):
+                raise AgentPlanPhaseViolation(
+                    "Agent 在读取本章上下文前尝试生成故事走向问题，已阻止本次提问。"
+                )
+        authorization = decide_tool_authorization(
+            _definition,
+            normalize_authorization_mode(tool_context.authorization_mode),
+        )
+        if _definition.access != "read" and tool_context.is_cancelled is not None and tool_context.is_cancelled():
+            # 作者按了停止之后，**还没开始**的写不许开始。放在授权判定之后、`create_operation`
+            # 之前，而且在 journal 分支之外：这条规则不该只在「要审批」的工具上成立，
+            # 也不该由 handler 自觉 —— 今天全仓只有 `run_bash` 自己看了这个标志。
+            # 一笔没开始的写不留待对账的 operation 行（那会被恢复报成 unknown）。
+            raise ToolCancelled("The Agent run was cancelled before this write started.")
+        binding = tool_context.approved_interactions.get(tool_call_id)
+        operation_id = ""
+        approval_preview: Mapping[str, Any] = {}
+        journal = tool_context.operation_journal
+
+        def lease_kwargs() -> dict[str, Any]:
+            if tool_context.worker_id and tool_context.lease_token:
+                return {
+                    "attempt_id": tool_context.attempt_id,
+                    "worker_id": tool_context.worker_id,
+                    "lease_token": tool_context.lease_token,
+                }
+            return {}
+
+        def lease_is_valid() -> bool:
+            return tool_context.lease_is_valid is None or bool(tool_context.lease_is_valid())
+
+        if journal is not None and _definition.requires_approval:
+            expected_args_hash = _tool_args_hash(raw_args)
+            if authorization.requires_user_approval:
+                if not binding or binding.get("status") != "resolved":
+                    if tool_context.defer_unapproved:
+                        # Python core 没有框架的 deferred-tool 机制：「等作者」必须由这座网关
+                        # 说出口，而不是抛一个让模型自己重试的失败。作者已经拒绝过的那一笔
+                        # 绝不再问一次 —— 重新提问等于把作者的拒绝吞掉。
+                        declined = tool_context.declined_interactions.get(tool_call_id)
+                        if declined is not None:
+                            raise ToolRejected(
+                                str(declined.get("reason") or "作者拒绝了这个操作。")
+                            )
+                        raise ToolDeferred(
+                            "approved interaction is missing or stale",
+                            metadata={"kind": "approval"},
+                        )
+                    raise ToolRejected("approved interaction is missing or stale")
+                approved_args_hash = str(binding.get("args_hash") or "")
+                if approved_args_hash != expected_args_hash:
+                    raise ToolRejected("approved tool arguments no longer match the preview")
+                approval_preview = binding.get("preview") if isinstance(binding.get("preview"), Mapping) else {}
+                operation_id = str(approval_preview.get("operation_id") or "")
+            else:
+                # Auto/full modes retain the same durable operation
+                # journal, but the session grant is the authorization
+                # boundary and no second review interaction is created.
+                operation_id = operation_identity(
+                    session_id=tool_context.session_id,
+                    turn_id=tool_context.turn_id,
+                    tool_call_id=tool_call_id or _definition.name,
+                    args=raw_args,
+                )
+                approval_preview = self.preview_call(
+                    _definition.name,
+                    tool_context,
+                    raw_args,
+                    operation_id=operation_id,
+                )
+                approval_preview = {
+                    **dict(approval_preview),
+                    "authorization_mode": authorization.mode,
+                    "authorization_reason": authorization.reason,
+                    "authorization_grant": "session",
+                }
+            if not operation_id:
+                operation_id = operation_identity(
+                    session_id=tool_context.session_id,
+                    turn_id=tool_context.turn_id,
+                    tool_call_id=tool_call_id or _definition.name,
+                    args=raw_args,
+                )
+            if _definition.name in {"write_file", "apply_patch", "manage_skill"}:
+                before_hash = approval_preview.get("before_hash")
+                supplied_hash = getattr(args, "expected_hash", None)
+                if before_hash is not None and supplied_hash is not None and supplied_hash != before_hash:
+                    raise ToolRejected("approved file or Skill arguments no longer match the preview")
+                if before_hash is not None:
+                    args = args.model_copy(update={"expected_hash": before_hash})
+            operation = journal.create_operation(
+                operation_id=operation_id,
+                turn_id=tool_context.turn_id,
+                attempt_id=tool_context.attempt_id,
+                tool_call_id=tool_call_id,
+                tool_name=_definition.name,
+                args_hash=expected_args_hash,
+                status="planned",
+                preview=approval_preview,
+            )
+            if operation.get("status") == "outcome_unknown":
+                raise ToolRejected("previous mutating operation has unknown outcome")
+            if operation.get("status") == "stale":
+                raise ToolRejected("approval_stale: approved preview is stale; reapproval required")
+            if operation.get("status") == "applied":
+                if tool_context.loop_guard is not None:
+                    tool_context.loop_guard.mark_server_verification()
+                return operation.get("result")
+            journal.update_operation(
+                operation_id,
+                status="running",
+                expected_statuses=("planned",),
+                **lease_kwargs(),
+            )
+            tool_context = replace(tool_context, operation_id=operation_id)
+        if tool_context.loop_guard is not None:
+            # 计数放在授权之后：被挂起、被拒、参数不对的那一笔**没有写**。
+            # 把它算成一次写，会让「写完必须核对」那道门在一笔根本没发生的写之后拦住收尾。
+            tool_context.loop_guard.before_call(
+                _definition.name,
+                raw_args,
+                mutating=_definition.access != "read",
+            )
+        try:
+            if journal is not None and operation_id and not lease_is_valid():
+                raise ToolRejected("approved operation lease is no longer active")
+            operation_status: str | None = None
+            result = _definition.handler(tool_context, args)
+            if inspect.isawaitable(result):
+                result = await result
+            if _definition.auto_commit_on_approval and operation_id:
+                result = _commit_approved_story_proposal(tool_context, result)
+            if journal is not None and operation_id:
+                if not lease_is_valid():
+                    raise ToolRejected("approved operation lease is no longer active")
+                preview = approval_preview
+                expected_after_hash = preview.get("after_hash")
+                actual_after_hash = result.get("after_hash") if isinstance(result, Mapping) else None
+                if expected_after_hash is not None and actual_after_hash != expected_after_hash:
+                    journal.update_operation(
+                        operation_id,
+                        status="outcome_unknown",
+                        result=_operation_result(result),
+                        error={"code": "after_hash_mismatch"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+                    operation_status = "outcome_unknown"
+                    raise ToolRejected("approved operation result does not match the preview")
+                if isinstance(result, Mapping) and result.get("timed_out"):
+                    journal.update_operation(
+                        operation_id,
+                        status="outcome_unknown",
+                        result=_operation_result(result),
+                        error={"code": "command_timeout"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+                    operation_status = "outcome_unknown"
+                else:
+                    journal.update_operation(
+                        operation_id,
+                        status="applied",
+                        result=_operation_result(result),
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+                    operation_status = "applied"
+                    if tool_context.loop_guard is not None:
+                        tool_context.loop_guard.mark_server_verification()
+            if tool_context.loop_guard is not None:
+                tool_context.loop_guard.observe_result(
+                    result,
+                    tool_name=_definition.name,
+                    read_only=_definition.access == "read",
+                )
+            if serialized_size(result) > _definition.max_result_chars:
+                return payload_too_large(_definition.max_result_chars)
+            return _bounded(result, _definition.max_result_chars)
+        except AgentLoopCircuitOpen:
+            # This is a harness-level stop signal, not a recoverable
+            # tool failure.  Let the service finalize the run with a
+            # dedicated code instead of giving the model another retry.
+            raise
+        except ToolOutcome as exc:
+            if journal is not None and operation_id and operation_status is None and lease_is_valid():
+                stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                    marker in str(exc).lower()
+                    for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                )
+                if stale:
+                    journal.update_operation(
+                        operation_id,
+                        status="stale",
+                        error={"code": "approval_stale", "message": "approved preview is stale"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+                    if hasattr(journal, "mark_interaction_stale"):
+                        try:
+                            journal.mark_interaction_stale(
+                                turn_id=tool_context.turn_id,
+                                tool_call_id=tool_call_id,
+                                reason="approved preview is stale; file hash changed; reapproval required",
+                            )
+                        except (KeyError, AgentConflict):
+                            # Direct registry unit tests may not have an
+                            # interaction row; the operation journal is
+                            # still the authoritative stale fact.
+                            pass
+                    raise ToolRejected(
+                        "approval_stale: approved preview is stale; file hash changed; reapproval required"
+                    ) from exc
+                else:
+                    journal.update_operation(
+                        operation_id,
+                        status="outcome_unknown" if _definition.name == "run_bash" else "failed",
+                        error={"code": "tool_execution_failed"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+            raise
+        except Exception as exc:
+            if journal is not None and operation_id and operation_status is None and lease_is_valid():
+                stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
+                    marker in str(exc).lower()
+                    for marker in ("hash", "changed", "preview", "target was not found", "revision")
+                )
+                if stale:
+                    journal.update_operation(
+                        operation_id,
+                        status="stale",
+                        error={"code": "approval_stale", "message": "approved preview is stale"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+                    if hasattr(journal, "mark_interaction_stale"):
+                        try:
+                            journal.mark_interaction_stale(
+                                turn_id=tool_context.turn_id,
+                                tool_call_id=tool_call_id,
+                                reason="approved preview is stale; file hash changed; reapproval required",
+                            )
+                        except (KeyError, AgentConflict):
+                            pass
+                    raise ToolRejected(
+                        "approval_stale: approved preview is stale; file hash changed; reapproval required"
+                    ) from exc
+                else:
+                    journal.update_operation(
+                        operation_id,
+                        status="outcome_unknown" if _definition.name == "run_bash" else "failed",
+                        error={"code": "tool_execution_failed"},
+                        expected_statuses=("running",),
+                        **lease_kwargs(),
+                    )
+            # Convert adapter failures into a structured terminal tool
+            # result so the model can recover and the public stream can
+            # truthfully show a failed tool call.  Preserve only the
+            # stable domain code and message; never include secrets or
+            # raw provider payloads in the tool result.
+            raise ToolRejected(_tool_failure_message(exc)) from exc
+
+    def visible_definitions(self, context: AgentToolContext | None = None) -> list[ToolDefinition]:
+        """这个会话此刻能给模型用的工具声明，形状与任何引擎无关。
+
+        「模型能看见哪些工具」只有这一处判定：`model_visible` 决定默认露面，`run_bash` 在
+        full 模式下由授权结果临时解禁。`agent_runtime.tools.core_tools`、checkpoint 与
+        扩展面读的都是这一格 —— 判定一旦有两份，「工具在时间线上出现过却没被授权」这类
+        两边各自成立、合起来漏权的形状就没有人负责了。
+        """
+
+        visible: list[ToolDefinition] = []
         for definition in self._definitions.values():
             authorization = decide_tool_authorization(
                 definition,
@@ -1030,307 +1392,8 @@ class AgentToolRegistry:
             )
             if not definition.model_visible and not command_enabled_by_full_access:
                 continue
-
-            async def invoke(
-                ctx: RunContext[AgentToolContext],
-                _definition: ToolDefinition = definition,
-                **raw_args: Any,
-            ) -> Any:
-                if serialized_size(raw_args) > MAX_TOOL_ARGS_CHARS:
-                    raise ToolFailed(f"payload_too_large: tool arguments exceed {MAX_TOOL_ARGS_CHARS} characters")
-                try:
-                    args = _definition.args_model.model_validate(raw_args)
-                except ValidationError as exc:
-                    raise ModelRetry(f"Invalid arguments for {_definition.name}: {exc}") from exc
-                tool_context = replace(ctx.deps, tool_call_id=ctx.tool_call_id)
-                if tool_context.loop_guard is not None:
-                    # A model can have the current target in a previous turn's
-                    # history and still skip the fresh read required by the
-                    # current write plan. Every mutating tool with a bounded
-                    # preview can perform that inspection server-side. This is
-                    # a consistency check, not a permission bypass.
-                    if (
-                        _definition.access != "read"
-                        and _definition.preview is not None
-                        and tool_context.loop_guard.require_inspection
-                        and not tool_context.loop_guard.inspection_complete
-                    ):
-                        try:
-                            _definition.preview(tool_context, args)
-                        except Exception as exc:
-                            raise ToolFailed(_tool_failure_message(exc)) from exc
-                        tool_context.loop_guard.mark_server_inspection()
-                    tool_context.loop_guard.before_call(
-                        _definition.name,
-                        raw_args,
-                        mutating=_definition.access != "read",
-                    )
-                    if (
-                        _definition.name in {"ask_story_direction", "draw_cards"}
-                        and tool_context.loop_guard.require_inspection
-                        and not tool_context.loop_guard.inspection_complete
-                    ):
-                        raise AgentPlanPhaseViolation(
-                            "Agent 在读取本章上下文前尝试生成故事走向问题，已阻止本次提问。"
-                        )
-                authorization = decide_tool_authorization(
-                    _definition,
-                    normalize_authorization_mode(tool_context.authorization_mode),
-                )
-                binding = tool_context.approved_interactions.get(str(ctx.tool_call_id or ""))
-                operation_id = ""
-                approval_preview: Mapping[str, Any] = {}
-                journal = tool_context.operation_journal
-
-                def lease_kwargs() -> dict[str, Any]:
-                    if tool_context.worker_id and tool_context.lease_token:
-                        return {
-                            "attempt_id": tool_context.attempt_id,
-                            "worker_id": tool_context.worker_id,
-                            "lease_token": tool_context.lease_token,
-                        }
-                    return {}
-
-                def lease_is_valid() -> bool:
-                    return tool_context.lease_is_valid is None or bool(tool_context.lease_is_valid())
-
-                if journal is not None and _definition.requires_approval:
-                    expected_args_hash = _tool_args_hash(raw_args)
-                    if authorization.requires_user_approval:
-                        if not binding or binding.get("status") != "resolved":
-                            raise ToolFailed("approved interaction is missing or stale")
-                        approved_args_hash = str(binding.get("args_hash") or "")
-                        if approved_args_hash != expected_args_hash:
-                            raise ToolFailed("approved tool arguments no longer match the preview")
-                        approval_preview = binding.get("preview") if isinstance(binding.get("preview"), Mapping) else {}
-                        operation_id = str(approval_preview.get("operation_id") or "")
-                    else:
-                        # Auto/full modes retain the same durable operation
-                        # journal, but the session grant is the authorization
-                        # boundary and no second review interaction is created.
-                        operation_id = (
-                            f"{tool_context.session_id}:{tool_context.turn_id}:"
-                            f"{ctx.tool_call_id or _definition.name}:{expected_args_hash[:16]}"
-                        )
-                        approval_preview = self.preview_call(
-                            _definition.name,
-                            tool_context,
-                            raw_args,
-                            operation_id=operation_id,
-                        )
-                        approval_preview = {
-                            **dict(approval_preview),
-                            "authorization_mode": authorization.mode,
-                            "authorization_reason": authorization.reason,
-                            "authorization_grant": "session",
-                        }
-                    if not operation_id:
-                        operation_id = f"{tool_context.session_id}:{tool_context.turn_id}:{ctx.tool_call_id}"
-                    if _definition.name in {"write_file", "apply_patch", "manage_skill"}:
-                        before_hash = approval_preview.get("before_hash")
-                        supplied_hash = getattr(args, "expected_hash", None)
-                        if before_hash is not None and supplied_hash is not None and supplied_hash != before_hash:
-                            raise ToolFailed("approved file or Skill arguments no longer match the preview")
-                        if before_hash is not None:
-                            args = args.model_copy(update={"expected_hash": before_hash})
-                    operation = journal.create_operation(
-                        operation_id=operation_id,
-                        turn_id=tool_context.turn_id,
-                        attempt_id=tool_context.attempt_id,
-                        tool_call_id=str(ctx.tool_call_id or ""),
-                        tool_name=_definition.name,
-                        args_hash=expected_args_hash,
-                        status="planned",
-                        preview=approval_preview,
-                    )
-                    if operation.get("status") == "outcome_unknown":
-                        raise ToolFailed("previous mutating operation has unknown outcome")
-                    if operation.get("status") == "stale":
-                        raise ToolFailed("approval_stale: approved preview is stale; reapproval required")
-                    if operation.get("status") == "applied":
-                        if tool_context.loop_guard is not None:
-                            tool_context.loop_guard.mark_server_verification()
-                        return operation.get("result")
-                    journal.update_operation(
-                        operation_id,
-                        status="running",
-                        expected_statuses=("planned",),
-                        **lease_kwargs(),
-                    )
-                    tool_context = replace(tool_context, operation_id=operation_id)
-                try:
-                    if journal is not None and operation_id and not lease_is_valid():
-                        raise ToolFailed("approved operation lease is no longer active")
-                    operation_status: str | None = None
-                    result = _definition.handler(tool_context, args)
-                    if inspect.isawaitable(result):
-                        result = await result
-                    if _definition.auto_commit_on_approval and operation_id:
-                        result = _commit_approved_story_proposal(tool_context, result)
-                    if journal is not None and operation_id:
-                        if not lease_is_valid():
-                            raise ToolFailed("approved operation lease is no longer active")
-                        preview = approval_preview
-                        expected_after_hash = preview.get("after_hash")
-                        actual_after_hash = result.get("after_hash") if isinstance(result, Mapping) else None
-                        if expected_after_hash is not None and actual_after_hash != expected_after_hash:
-                            journal.update_operation(
-                                operation_id,
-                                status="outcome_unknown",
-                                result=_operation_result(result),
-                                error={"code": "after_hash_mismatch"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                            operation_status = "outcome_unknown"
-                            raise ToolFailed("approved operation result does not match the preview")
-                        if isinstance(result, Mapping) and result.get("timed_out"):
-                            journal.update_operation(
-                                operation_id,
-                                status="outcome_unknown",
-                                result=_operation_result(result),
-                                error={"code": "command_timeout"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                            operation_status = "outcome_unknown"
-                        else:
-                            journal.update_operation(
-                                operation_id,
-                                status="applied",
-                                result=_operation_result(result),
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                            operation_status = "applied"
-                            if tool_context.loop_guard is not None:
-                                tool_context.loop_guard.mark_server_verification()
-                    if tool_context.loop_guard is not None:
-                        tool_context.loop_guard.observe_result(
-                            result,
-                            tool_name=_definition.name,
-                            read_only=_definition.access == "read",
-                        )
-                    if serialized_size(result) > _definition.max_result_chars:
-                        return payload_too_large(_definition.max_result_chars)
-                    return _bounded(result, _definition.max_result_chars)
-                except AgentLoopCircuitOpen:
-                    # This is a harness-level stop signal, not a recoverable
-                    # tool failure.  Let the service finalize the run with a
-                    # dedicated code instead of giving the model another retry.
-                    raise
-                except (CallDeferred, ModelRetry, RunCancelled, ToolFailed) as exc:
-                    if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                        stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
-                            marker in str(exc).lower()
-                            for marker in ("hash", "changed", "preview", "target was not found", "revision")
-                        )
-                        if stale:
-                            journal.update_operation(
-                                operation_id,
-                                status="stale",
-                                error={"code": "approval_stale", "message": "approved preview is stale"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                            if hasattr(journal, "mark_interaction_stale"):
-                                try:
-                                    journal.mark_interaction_stale(
-                                        turn_id=tool_context.turn_id,
-                                        tool_call_id=str(ctx.tool_call_id or ""),
-                                        reason="approved preview is stale; file hash changed; reapproval required",
-                                    )
-                                except (KeyError, AgentConflict):
-                                    # Direct registry unit tests may not have an
-                                    # interaction row; the operation journal is
-                                    # still the authoritative stale fact.
-                                    pass
-                            raise ToolFailed(
-                                "approval_stale: approved preview is stale; file hash changed; reapproval required"
-                            ) from exc
-                        else:
-                            journal.update_operation(
-                                operation_id,
-                                status="outcome_unknown" if _definition.name == "run_bash" else "failed",
-                                error={"code": "tool_execution_failed"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                    raise
-                except Exception as exc:
-                    if journal is not None and operation_id and operation_status is None and lease_is_valid():
-                        stale = _definition.name in {"write_file", "apply_patch", "manage_skill", "write_chapter"} and any(
-                            marker in str(exc).lower()
-                            for marker in ("hash", "changed", "preview", "target was not found", "revision")
-                        )
-                        if stale:
-                            journal.update_operation(
-                                operation_id,
-                                status="stale",
-                                error={"code": "approval_stale", "message": "approved preview is stale"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                            if hasattr(journal, "mark_interaction_stale"):
-                                try:
-                                    journal.mark_interaction_stale(
-                                        turn_id=tool_context.turn_id,
-                                        tool_call_id=str(ctx.tool_call_id or ""),
-                                        reason="approved preview is stale; file hash changed; reapproval required",
-                                    )
-                                except (KeyError, AgentConflict):
-                                    pass
-                            raise ToolFailed(
-                                "approval_stale: approved preview is stale; file hash changed; reapproval required"
-                            ) from exc
-                        else:
-                            journal.update_operation(
-                                operation_id,
-                                status="outcome_unknown" if _definition.name == "run_bash" else "failed",
-                                error={"code": "tool_execution_failed"},
-                                expected_statuses=("running",),
-                                **lease_kwargs(),
-                            )
-                    # Convert adapter failures into a structured terminal tool
-                    # result so the model can recover and the public stream can
-                    # truthfully show a failed tool call.  Preserve only the
-                    # stable domain code and message; never include secrets or
-                    # raw provider payloads in the tool result.
-                    raise ToolFailed(_tool_failure_message(exc)) from exc
-
-            tool = Tool.from_schema(
-                invoke,
-                name=definition.name,
-                description=definition.description,
-                json_schema=definition.args_model.model_json_schema(),
-                takes_ctx=True,
-                sequential=definition.sequential,
-            )
-            # ``Tool.from_schema`` intentionally exposes the provider-facing
-            # schema hook. Approval is still a PydanticAI tool property; set it
-            # after construction so dynamic StoryIDE schemas keep that boundary.
-            tool.requires_approval = definition.requires_approval
-            # PydanticAI evaluates this hook immediately before each model
-            # request. The server-owned session mode therefore controls
-            # whether the call is deferred without exposing authority fields
-            # to the model.
-            def prepare_tool(ctx, tool_def, _definition=definition):
-                authorization = decide_tool_authorization(
-                    _definition,
-                    normalize_authorization_mode(getattr(ctx.deps, "authorization_mode", "ask")),
-                )
-                if authorization.requires_user_approval:
-                    return tool_def
-                return replace(tool_def, kind="function")
-
-            tool.prepare = prepare_tool
-            tool.metadata = {
-                "storyide_category": definition.category,
-                "storyide_access": definition.access,
-                "storyide_risk": definition.risk_level,
-            }
-            tools.append(tool)
-        return tools
+            visible.append(definition)
+        return visible
 
 
 class StrictToolArgs(BaseModel):
@@ -3727,7 +3790,7 @@ async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs
 async def _ask_user_question(_ctx: AgentToolContext, args: AskUserQuestionArgs) -> None:
     """Pause the PydanticAI run so the composer can collect an author answer."""
 
-    raise CallDeferred(metadata={"question": args.question, "options": list(args.options)})
+    raise ToolDeferred(metadata={"question": args.question, "options": list(args.options)})
 
 
 async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArgs) -> None:
@@ -3738,7 +3801,7 @@ async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArg
         raise StoryStateError("ask_story_direction requires a current chapter")
     if ctx.store.get_chapter(chapter_id) is None:
         raise StoryStateError("ask_story_direction chapter not found")
-    raise CallDeferred(
+    raise ToolDeferred(
         metadata={
             "kind": "story_direction",
             "chapter_id": chapter_id,

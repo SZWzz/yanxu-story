@@ -1,0 +1,251 @@
+# 0.6.0 待提交清单（第五十七次整理 · 第二次收口；**未 commit、未 push**）
+
+- 展开方式：`git status --porcelain --untracked-files=all` —— **用 git 自己的展开**。已跟踪被改动 **55** 份、未跟踪文件 **159** 份。
+- 原始夹具那 **48** 份现在被 `.gitignore` 里那条 `/docs/implementation/fixtures/` 精确忽略（作者 item 3 授权），所以它们**不再出现在上面两个数里**。这一格特意写明「排除数按文件系统数、不按 git 数」：如果哪天清单显示「排除 0 份」而盘上还有那 48 个文件，说明要么忽略规则被删了，要么生成器又在按 git 数 —— 两种都是那条裁定在悄悄失效。
+- 第一版清单是我自己 `rglob` 展开目录生成的，把 53 份 `__pycache__/*.pyc` 算成了「拟纳入候选」；`git check-ignore -v` 证明 `.gitignore:2` 早就挡住了它们 —— **噪声是我的生成器造的，不是仓库的漏洞**。现在改用 git 展开，并把这条教训留在文件里而不是偷偷改掉。
+- 第二版把原件同时列进了「拟纳入」和自己的排除段落 —— 两边矛盾。矛盾不是笔误：那份清单直接来自 `git status`，没跑排除判断。第三版起多了一步：清单生成后在**干净导出目录**里跑一遍（下面「导出目录实测」），本轮这一步量出了两个真缺陷。
+- **归因边界**：本会话之前工作树就不是干净的。标了「← 我这几轮动过」的只覆盖第五十五到五十七三轮有据可查的编辑；其余**无法区分是作者原有还是更早轮次产生**，一律原样保留、不猜作者，也不做 `checkout` / `reset`（那会连已跟踪的改动一起吃掉）。
+
+## A 交付主体（运行时） —— 拟纳入 30 份
+- `backend/agent_core/__init__.py`
+- `backend/agent_core/agent.py`
+- `backend/agent_core/agent_loop.py`
+- `backend/agent_core/cancellation.py`
+- `backend/agent_core/events.py`
+- `backend/agent_core/messages.py`
+- `backend/agent_core/queues.py`
+- `backend/agent_core/stream.py`
+- `backend/agent_core/tool_execution.py`
+- `backend/agent_core/types.py`
+- `backend/agent_harness.py`
+- `backend/agent_runtime/__init__.py`
+- `backend/agent_runtime/checkpoint.py`
+- `backend/agent_runtime/envelope.py`
+- `backend/agent_runtime/event_projection.py`
+- `backend/agent_runtime/extensions.py`
+- `backend/agent_runtime/history.py`
+- `backend/agent_runtime/provider.py`
+- `backend/agent_runtime/runner.py`
+- `backend/agent_runtime/selection.py`
+- `backend/agent_runtime/tools.py`
+- `backend/agent_service.py`
+- `backend/agent_store.py`
+- `backend/agent_tool_outcomes.py`
+- `backend/agent_tools.py`
+- `backend/ai.py`
+- `backend/cli.py`  ← 我这几轮动过
+- `backend/main.py`
+- `backend/story_backup.py`
+- `backend/story_state.py`
+
+## B 仪器、测试与 CI 门 —— 拟纳入 74 份
+- `.github/workflows/quality.yml`
+- `scripts/docs_anchor_check.py`  ← 我这几轮动过
+- `scripts/docs_anchor_symbolize.py`
+- `scripts/p01_core_closure.py`
+- `scripts/p01_packaging_proof.sh`
+- `scripts/p01_perf_baseline.py`
+- `scripts/p01_provider_capabilities.py`
+- `scripts/p01_reference_manifest.py`
+- `scripts/p01_vendor_reference.py`
+- `scripts/p02_mutation_proof.py`  ← 我这几轮动过
+- `scripts/p06_perf_stream_baseline.py`  ← 我这几轮动过
+- `scripts/p07_extract_gateway.py`
+- `scripts/p10_core_only_demo.py`
+- `scripts/p10_engine_contract_probe.py`
+- `scripts/p10_install_start_proof.py`  ← 我这几轮动过
+- `scripts/p10_legacy_vault_proof.py`
+- `scripts/p10_provider_canary.py`
+- `scripts/prepare_commit_fixtures.py`  ← 我这几轮动过
+- `tests/agent_core/loop_helpers.py`
+- `tests/agent_core/test_agent.py`
+- `tests/agent_core/test_agent_loop.py`
+- `tests/agent_core/test_cancellation.py`
+- `tests/agent_core/test_events.py`
+- `tests/agent_core/test_host_envelope.py`
+- `tests/agent_core/test_messages.py`
+- `tests/agent_core/test_protocol.py`
+- `tests/agent_core/test_stream.py`
+- `tests/agent_core/test_tool_execution.py`
+- `tests/agent_runtime/test_contract_probe_guard.py`
+- `tests/agent_runtime/test_core_only_demo_script.py`
+- `tests/agent_runtime/test_core_provider_multiround.py`
+- `tests/agent_runtime/test_core_runner.py`
+- `tests/agent_runtime/test_core_service_flow.py`
+- `tests/agent_runtime/test_engine_selection.py`
+- `tests/agent_runtime/test_event_projection.py`
+- `tests/agent_runtime/test_extensions_and_flows.py`
+- `tests/agent_runtime/test_fault_windows.py`
+- `tests/agent_runtime/test_history_codec.py`  ← 我这几轮动过
+- `tests/agent_runtime/test_history_store.py`  ← 我这几轮动过
+- `tests/agent_runtime/test_interaction_wire_contract.py`
+- `tests/agent_runtime/test_legacy_vault_comparator.py`
+- `tests/agent_runtime/test_provider_openai_compat.py`
+- `tests/agent_runtime/test_provider_registration.py`
+- `tests/agent_runtime/test_public_dto_leak.py`
+- `tests/agent_runtime/test_tool_gateway.py`
+- `tests/agent_runtime/wire_fixture.py`
+- `tests/core_script.py`
+- `tests/stub_openai_server.py`
+- `tests/test_agent_authorization.py`
+- `tests/test_agent_capability_integration.py`
+- `tests/test_agent_context_budget.py`
+- `tests/test_agent_contracts.py`
+- `tests/test_agent_core_boundaries.py`  ← 我这几轮动过
+- `tests/test_agent_durability.py`
+- `tests/test_agent_loop_guard.py`
+- `tests/test_agent_memory.py`
+- `tests/test_agent_p08_checkpoint.py`
+- `tests/test_agent_p08_identity.py`
+- `tests/test_agent_planning.py`
+- `tests/test_agent_rebuild.py`
+- `tests/test_agent_release_hardening.py`
+- `tests/test_agent_skills.py`
+- `tests/test_agent_stub_provider.py`
+- `tests/test_agent_workflows.py`
+- `tests/test_backend_bootstrap.py`
+- `tests/test_backend_cli_entrypoint.py`  ← 我这几轮动过
+- `tests/test_commit_fixture_integrity.py`  ← 我这几轮动过
+- `tests/test_delivery.py`
+- `tests/test_docs_anchor_check.py`  ← 我这几轮动过
+- `tests/test_docs_anchor_symbolize.py`
+- `tests/test_p02_mutation_proof_guard.py`
+- `tests/test_p06_quiet_window.py`  ← 我这几轮动过
+- `tests/test_p10_provider_canary.py`
+- `tests/test_release_paths.py`  ← 我这几轮动过
+
+## C 构建与发行 —— 拟纳入 4 份
+- `.gitattributes`
+- `.gitignore`  ← 我这几轮动过
+- `pyproject.toml`  ← 我这几轮动过
+- `requirements.txt`
+
+## D 记录与计划 —— 拟纳入 88 份
+- `AGENTS.md`  ← 我这几轮动过
+- `PRODUCT.md`
+- `RTK.md`  ← 我这几轮动过
+- `docs/PROJECT_PLAN.md`
+- `docs/implementation/2026-09-22-plan-consistency-audit.md`
+- `docs/implementation/2026-09-24-commit-manifest.md`  ← 我这几轮动过
+- `docs/implementation/fixtures-for-commit/MANIFEST.json`
+- `docs/implementation/fixtures-for-commit/p01-history/_manifest.json`
+- `docs/implementation/fixtures-for-commit/p01-history/collect_p01_history.py`
+- `docs/implementation/fixtures-for-commit/p01-history/probe_delta_events.py`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-approval-pending.json`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-interaction-expired.json`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-plain-answer.json`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-provider-wire-approval.json`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-question-pending.json`
+- `docs/implementation/fixtures-for-commit/p01-history/scenario-rejected-interaction.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/20260922-013021-requirements-venv.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/20260922-013041-project-venv.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/20260922-022034-p02-check.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/20260922-174227-p10-core.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/20260922-182034-p10-core-final.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-event-offsets.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover-quiet.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover-quiet2.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover-quiet3.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover-stageonly.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover2-quiet2.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-handover6.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-load37.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-nodelay-quiet.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-nohandover-quiet2.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-nohandover-quiet3.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-quiet.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-core-split.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-pre10-load37.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-ab-pre10-quiet.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-deltas0-before-delta-fix.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-handover-n104-load19.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-handover-n104-quiet-repro-b.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-handover-n104-recheck-20260922.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-postfix-load222.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-core-slowprovider.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-guard-smoke.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-nodisconnect-probe.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-quiet-gate-pass-smoke.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-quiet-gate-smoke.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-r57-windowA-budget-n104.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-r57-windowB-delivery-n104.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-r57-windowB2-delivery-repro-n104.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-r57-windowC-delivery-repro-n104.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-raw-reader-probe.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-stream-baseline-venv.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p06-stream-baseline.json`
+- `docs/implementation/fixtures-for-commit/p01-perf/p10-install-start.json`
+- `docs/implementation/rebuild-progress.md`  ← 我这几轮动过
+- `docs/implementation/story-knowledge-context-progress.md`
+- `docs/implementation/v0.6.0-p01-host-audit.md`
+- `docs/implementation/v0.6.0-p01-p02-contract-scope.md`
+- `docs/implementation/v0.6.0-p01-perf-packaging-baseline.md`  ← 我这几轮动过
+- `docs/implementation/v0.6.0-p01-port-matrix.md`
+- `docs/implementation/v0.6.0-p01-provider-capabilities.md`
+- `docs/implementation/v0.6.0-p01-reference-lock.md`
+- `docs/implementation/v0.6.0-python-pi-agent-core-progress.md`  ← 我这几轮动过
+- `docs/reference/pi-0.86.1/LICENSE`
+- `docs/reference/pi-0.86.1/MANIFEST.md`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/src/agent-loop.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/src/agent.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/src/stream-fn.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/src/types.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/test/agent-loop.test.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/agent/test/agent.test.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/ai/src/utils/event-stream.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/ai/src/utils/text.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/ai/src/utils/transcript.ts`
+- `docs/reference/pi-0.86.1/upstream/packages/ai/src/utils/validation.ts`
+- `docs/superpowers/plans/2026-09-13-pydantic-ai-agent-runtime-plan.md`
+- `docs/superpowers/plans/2026-09-19-react-frontend-migration-plan.md`
+- `docs/superpowers/plans/2026-09-19-react-full-frontend-migration-plan.md`
+- `docs/superpowers/plans/2026-09-20-storyide-0.4.0-agent-workspace-plan.md`
+- `docs/superpowers/plans/2026-09-20-storyide-0.4.0-qwen-handoff.md`
+- `docs/superpowers/plans/2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md`
+- `docs/superpowers/plans/2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md`
+- `docs/superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md`
+- `docs/superpowers/plans/2026-09-21-storyide-0.7.0-harness-qwen-plan.md`
+- `docs/superpowers/plans/2026-09-22-frontend-workspace-polish-plan.md`
+- `docs/superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md`
+- `docs/superpowers/plans/README.md`
+
+## E 前端 —— 拟纳入 18 份
+- `frontend/browser-tests/approval-expiry.spec.ts`
+- `frontend/browser-tests/approval.spec.ts`
+- `frontend/browser-tests/artifacts.spec.ts`
+- `frontend/browser-tests/authorization-mode.spec.ts`
+- `frontend/browser-tests/cancel.spec.ts`
+- `frontend/browser-tests/dist-staleness.setup.ts`
+- `frontend/browser-tests/isolatedBackend.ts`
+- `frontend/browser-tests/perf-budget.spec.ts`
+- `frontend/browser-tests/retry.spec.ts`
+- `frontend/package.json`
+- `frontend/playwright.config.ts`
+- `frontend/scripts/record-src-digest.mjs`
+- `frontend/src/domain/agentStream.test.ts`
+- `frontend/src/domain/agentStream.ts`
+- `frontend/src/features/agent/Timeline.tsx`
+- `frontend/src/services/agent.ts`
+- `frontend/src/shell/ProjectShell.test.tsx`
+- `frontend/src/state/agent.ts`
+
+## 导出目录实测（作者 item 3 / 4：不改工作树、不 commit，只验清单本身）
+
+做法：`git archive HEAD | tar -x -C $EXP` 得到「干净检出」的底，再按上面这份清单逐份 `cp` 进去，然后在里面跑测试。**工作树一字未动，也没 commit。**
+
+- **量出来的缺口（真缺陷，已修）**：`tests/agent_runtime/test_history_codec.py` 与 `test_history_store.py` 的**默认**夹具目录指向未入册的原件，导出目录里跑就是 **15 failed**（`FileNotFoundError`）—— 本地全绿、clone 红。默认已翻成 `fixtures-for-commit/p01-history`，并由 `tests/test_commit_fixture_integrity.py` 钉住「默认必须指向会入库的那一份」。
+- **那条 skip 是什么、影不影响交付验证**：`test_commit_fixture_integrity.py` 里`test_the_transform_is_deterministic_from_the_originals` 在干净检出里必然 skip —— 它要重跑一遍「从原件到清理版」的确定性变换，而原件按裁定不入册，这棵树里根本没有。它**不影响**交付：它保护的是「清理版确实是那份原件确定地产出来的」，这一条在**生成侧**（我这边，原件还在盘上）由 `scripts/prepare_commit_fixtures.py --check` 逐字节跑过；干净检出里改跑两道不需要原件的 —— `--verify-pinned`（清理版字节 ↔ MANIFEST）与那张外部钉子表（清理版字节 ↔ `tests/` 里的哈希）。换句话说：skip 掉的那一格不是没做，是**不在这棵树上做**，而且有另一道等强的检查接手。
+- 忽略原件之后重新核对的依赖：`git check-ignore -v` 实测原件两条命中 `.gitignore:85`，而 `fixtures-for-commit/` 两条**不命中**（副本仍入库）。四件写样本的仪器（`p01_perf_baseline.py`、`p06_perf_stream_baseline.py`、`p10_install_start_proof.py`、`p10_provider_canary.py`）自己 `mkdir(parents=True, exist_ok=True)`，不需要原件也不依赖 git；唯一真的需要原件的 `prepare_commit_fixtures.py --check` 现在把前置条件整段报出来并退出 2（作者 item 3 要求「必须依赖原件的再生成操作要明确报出前置条件」）。
+- **item 4 的临时仓库验证**（`/tmp` 里 `git init` + `add` + commit，本仓库一字不动）：把这份清单的**全部**候选文件纳进去，并**同步摘掉** `tests/test_release_paths.py#test_dockerfile_only_copies_files_a_clean_checkout_has` 的 `xfail(strict=True)`，然后在那棵树里跑最终状态。**摘标记与提交文件必须同一笔**：只提交文件不摘标记，CI 拿到的是一个已知 strict-XPASS（当场红）；只摘标记不提交文件，本地红。
+- `docs/implementation/fixtures-for-commit/**`：**纳入**。每份自带 `_provenance`（来源路径 + 原件 sha256 + 生成者 + 变换次数），`MANIFEST.json` 记**清理版自己**的哈希，外部还有第三道`tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256`（钉在 `tests/` 里，不在被核的那棵树里）。
+- `data/`、`*.log`、`__pycache__/`、`build/`、`*.egg-info/`、`.playwright-*`：`.gitignore` 已覆盖，不主动 `add`（实测 `git check-ignore` 命中 `.gitignore:2/7/23`）。
+
+## 提交前后各自要成立的事
+
+- **§8-4 真实 Provider 可用性仍是验收阻塞**（作者本轮重申）：未授权、未验证**不等于豁免**。`scripts/p10_provider_canary.py` 只跑过未授权臂（退出码 2、一次请求都不发），这台机器现在也没有任何可用凭据（凭据文件不存在、环境无 `*_API_KEY`/`*_TOKEN`、无 `.env`）—— 双重阻塞按环境阻塞记，**不用 mock 顶替**。本轮依旧没有调用真实供应商。
+- **#23 已按作者第三次裁定闭合**：正式预算 = 进度事件交付延迟 P95 ≤ 50 ms（perf 新增 §3.16，§3.2 预算列加一行）。限定原样带：保护「生成后及时送达并被客户端解析」这段本地存储与传输增加的等待，**不代表模型首字延迟、不代表浏览器完成绘制**；条件沿用两扇合格窗口的环境与四道检查、每窗口 ≥100 个独立回合 + ≥400 个进度事件；相对两窗口里较高的 P95 39.177 ms 余量约 10.8 ms —— 这是**作者接受的性能约束，不是两次测量证明的人类感知阈值**；不合格窗口继续记为不作判定；正文帧只留诊断用途，整回合 ≤ 80 ms 不变。
+- **本笔提交已获授权（作者 item 3）**：214 份候选显式纳入，release-paths 的 strict-xfail 同一笔摘除；**不 push、不打 tag、不发布，VERSION 不动**。清单外改动保留，不用 `add -A` 扩大范围。暂存之后重测全量 = **1207 passed / 0 xfailed / 0 failed**。
+- CI 仍是**未验证**：本机 Python 3.12 的绿不代表 `python-floor`（3.10/3.11）会过，两道 instrument 门也从没在真实 runner 上跑过。这一格不在任何「已达成」里。
+- 0.6.0 计划在 HEAD 是 236 行、工作树 238 行，同一条 criterion 在 219 vs 221 —— **计划必须与引用它的记录同批提交**，否则所有 `§NNN` 引用对 clone 的人偏移两行。
+- `git add` 之后先 `git diff --cached --stat` 复核范围（应为 **214** 份），再按组提交；安装证明从**工作树**构建，看不见「文件存在但没入库」这类缺口（#24 那轮的教训），所以这份清单的复核走的是上面的导出目录与临时仓库，不是安装证明。

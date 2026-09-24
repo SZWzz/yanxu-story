@@ -1,4 +1,4 @@
-"""Provider context-window contracts for the PydanticAI Agent runtime."""
+"""Provider 上下文窗口契约：谁的窗口、留多少输出、排队的快照按哪一份发。"""
 
 from __future__ import annotations
 
@@ -7,10 +7,15 @@ import asyncio
 from unittest.mock import patch
 
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
-
-from backend.agent_harness import build_usage_limits, context_budget_details, context_token_budget
-from backend.agent_harness import HarnessModelRequest, _default_model_factory
+from backend.agent_core.types import Model
+from backend.agent_harness import (
+    DEFAULT_REQUEST_LIMIT,
+    context_budget_details,
+    context_token_budget,
+    instructions_for,
+)
+from backend.agent_runtime.history import bounded_core_history
+from backend.agent_runtime.provider import _max_tokens_for
 from backend.agent_tools import (
     AgentToolContext,
     _get_current_context,
@@ -68,30 +73,20 @@ def test_agent_provider_snapshot_carries_fetched_context_window_after_cache_rest
 
 
 def test_agent_usage_budget_expands_to_known_provider_window_without_unbounded_growth():
-    limits = build_usage_limits(
-        context_window=131072,
-        request_limit=48,
-        tool_calls_limit=96,
-        input_tokens_limit=120_000,
-    )
+    input_budget, output_reserve = context_token_budget(131072)
 
-    assert limits.request_limit == 48
-    assert limits.tool_calls_limit == 96
-    assert limits.per_request_input_tokens_limit > 40_000
-    assert limits.per_request_input_tokens_limit < 131_072
-    assert limits.input_tokens_limit >= limits.per_request_input_tokens_limit
+    # 请求数那一格换了引擎也没消失：旧引擎 `UsageLimits(request=48)`，core 是
+    # `AgentLoopConfig.max_turns`（服务层派单时把 DEFAULT_REQUEST_LIMIT 递进去）。
+    assert DEFAULT_REQUEST_LIMIT == 48
+    assert 40_000 < input_budget < 131_072
+    assert output_reserve < input_budget
 
 
 def test_agent_usage_budget_respects_small_provider_window():
-    limits = build_usage_limits(
-        context_window=4096,
-        request_limit=48,
-        tool_calls_limit=96,
-        input_tokens_limit=120_000,
-    )
+    input_budget, output_reserve = context_token_budget(4096)
 
-    assert limits.per_request_input_tokens_limit < 4096
-    assert limits.per_request_input_tokens_limit >= 1024
+    assert input_budget + output_reserve <= 4096
+    assert input_budget >= 1024
 
 
 def test_context_budget_reserves_runtime_and_tool_schema_overhead():
@@ -115,13 +110,14 @@ def test_context_budget_details_are_the_runtime_contract():
 
 def test_history_budget_can_be_scaled_to_provider_window():
     history = [
-        ModelRequest(parts=[UserPromptPart(content="x" * 500)]),
-        ModelResponse(parts=[TextPart(content="y" * 500)]),
+        {"role": "user", "content": "x" * 500},
+        {"role": "assistant", "content": [{"type": "text", "text": "y" * 500}], "stopReason": "stop"},
     ]
 
-    bounded = AgentService._bounded_history(history, max_chars=700)
-
-    assert bounded == []
+    assert bounded_core_history(history, max_chars=700) == []
+    # 预算够的时候不许裁：裁错一次的代价是作者上一轮说的话凭空消失
+    kept = bounded_core_history(history, max_chars=7_000)
+    assert [item["role"] for item in kept] == ["user", "assistant"]
 
 
 def test_current_context_includes_editor_selection_with_provider_derived_budget(tmp_path):
@@ -222,23 +218,26 @@ def test_queued_run_rejects_provider_context_metadata_drift(monkeypatch, tmp_pat
         "settings_updated_at": "same",
         "secret_version": 1,
     }
-    monkeypatch.setattr("backend.agent_harness.get_model_settings", lambda _store: settings)
+    monkeypatch.setattr("backend.ai.get_model_settings", lambda _store: settings)
     monkeypatch.setattr(
-        "backend.agent_harness.get_model_settings_epoch",
+        "backend.ai.get_model_settings_epoch",
         lambda _store: {"settings_updated_at": "same", "secret_version": 1},
     )
-    monkeypatch.setattr("backend.agent_harness.resolve_provider_api_key", lambda _store, _provider: "secret")
+    monkeypatch.setattr("backend.ai.resolve_provider_api_key", lambda _store, _provider: "secret")
 
+    from backend import ai as ai_module
+
+    # 只有窗口/输出这两格漂了：照样拒 —— 它们决定请求形状，按新的发就是另一件事
     with pytest.raises(ProviderUnavailable, match="changed"):
-        _default_model_factory(
-            HarnessModelRequest(
-                store=store,
-                settings_snapshot={**settings, "context_window": 8_192, "max_output_tokens": 1_024},
-            )
+        ai_module.resolve_agent_endpoint(
+            store, {**settings, "context_window": 8_192, "max_output_tokens": 1_024}
         )
+    # 两格都对得上就照常解析
+    resolved = ai_module.resolve_agent_endpoint(store, dict(settings))
+    assert resolved["model"] == "gpt-5-mini"
 
 
-def test_model_factory_reserves_output_inside_provider_context_window(monkeypatch, tmp_path):
+def test_the_output_reserve_shrinks_with_the_input_inside_the_window(monkeypatch, tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     settings = {
         "provider": "openai",
@@ -251,19 +250,13 @@ def test_model_factory_reserves_output_inside_provider_context_window(monkeypatc
         "settings_updated_at": "same",
         "secret_version": 1,
     }
-    monkeypatch.setattr("backend.agent_harness.get_model_settings", lambda _store: settings)
-    monkeypatch.setattr(
-        "backend.agent_harness.get_model_settings_epoch",
-        lambda _store: {"settings_updated_at": "same", "secret_version": 1},
+    model = Model(
+        id=settings["model"], provider=settings["provider"],
+        context_window=settings["context_window"], max_output_tokens=settings["max_output_tokens"],
     )
-    monkeypatch.setattr("backend.agent_harness.resolve_provider_api_key", lambda _store, _provider: "secret")
-    monkeypatch.setattr("backend.agent_harness.httpx2.AsyncClient", lambda *, timeout: object())
-    monkeypatch.setattr("backend.agent_harness.OpenAIProvider", lambda **kwargs: kwargs)
-    monkeypatch.setattr(
-        "backend.agent_harness.OpenAIChatModel",
-        lambda model, **kwargs: {"model": model, **kwargs},
-    )
+    messages = [{"role": "user", "content": "问"}]
 
-    model = _default_model_factory(HarnessModelRequest(store=store, settings_snapshot=settings))
-
-    assert model["settings"]["max_tokens"] == 2_048
+    assert _max_tokens_for(model, messages) == 2_048
+    # 输入变长，输出预算就得跟着缩：窗口是整次请求的 envelope，不是每项独立
+    crowded = _max_tokens_for(model, [{"role": "user", "content": "长" * 60_000}])
+    assert 0 < crowded < 2_048, crowded

@@ -1,0 +1,725 @@
+"""0.6.0 P06：OpenAI 形状 Provider Adapter（core 的 StreamFn 注入点）。
+
+计划 §6 P06 那一行的验收：**HTTP fixture** 验证 SSE 拆包、交错 tool call、finish/usage、
+错误/超时/取消、能力不足、秘密哨兵。全部走真 socket（`tests/agent_runtime/wire_fixture.py`
+逐帧 write+flush，可注入故障），所以拆包边界是真实被测的东西，而不是一个假想问题。
+
+两条不可让的契约：
+* **StreamFn 不得抛错**（P01 契约范围：失败走终态 `stopReason`）。每个失败路径都断言
+  返回的是终态消息，而不是异常 —— 抛出去会让宿主要区分「实现坏了」和「provider 坏了」。
+* **一次调用只发一次模型请求**（计划 §80）。工具循环在 `agent_loop.py`，adapter 里再藏一个
+  循环就会变成两个真相。
+
+这里**不**证明真 Provider 可用（计划 §8 第 4 条要求独立报告，不用 fixture 顶替）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+# loop_helpers 是 tests/agent_core 的共享夹具；pytest 只把测试文件自己所在的目录放进 sys.path，
+# 所以这里显式加上 —— 复制一份夹具会产生「两份差一点的相同夹具」那个老问题。
+sys.path.insert(0, str(ROOT / "tests" / "agent_core"))
+
+from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop
+from backend.agent_core.cancellation import CancellationToken
+from backend.agent_core.messages import to_tool_declaration
+from backend.agent_core.types import (
+    AgentContext,
+    AssistantMessage,
+    Model,
+    StopReason,
+    SystemMessage,
+    TextContent,
+    ToolCall,
+    ToolResultMessage,
+    UserMessage,
+)
+from backend.agent_runtime.provider import CAPABILITY_MATRIX, OpenAICompatStreamFn, capability_for
+from wire_fixture import (
+    WireFixture,
+    delta,
+    done_frame,
+    frame,
+    requests_of,
+    stream_plan,
+)
+from loop_helpers import RecordingSink, make_tool, ok_result, run, user
+
+SENTINEL_KEY = "sk-SENTINEL-never-echo-me"
+
+
+def fn_for(fixture, **kwargs):
+    defaults = dict(
+        base_url=fixture.base_url,
+        api_key=SENTINEL_KEY,
+        provider="openai",
+        model_name="fixture-model",
+        timeout_seconds=kwargs.pop("timeout_seconds", 5.0),
+    )
+    defaults.update(kwargs)
+    return OpenAICompatStreamFn(**defaults)
+
+
+def transcript(*messages):
+    return AgentContext(messages=list(messages))
+
+
+def call_stream(stream_fn, messages, *, model=None, options=None):
+    """跑一次 adapter，返回 (帧类型序列, 终态消息)。"""
+
+    async def scenario():
+        stream = await stream_fn(model or Model(id="fixture-model"), AgentContext(messages=list(messages)), options or {})
+        kinds = []
+        async for event in stream:
+            kinds.append(event.get("type"))
+            if event.get("type") in ("done", "error"):
+                break
+        return kinds, await stream.result()
+
+    return run(asyncio.wait_for(scenario(), timeout=20))
+
+
+# --- 请求构造 -----------------------------------------------------------------
+
+
+def test_payload_carries_the_transcript_in_wire_shape() -> None:
+    """core 的 transcript → OpenAI messages：四种 role 各自有唯一的 wire 形状。"""
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        tools = [make_tool("stage", ok_result)]
+        context = AgentContext(
+            messages=[
+                SystemMessage(content="基线"),
+                UserMessage(content="问"),
+                AssistantMessage(content=[TextContent(text="答"), ToolCall(id="c1", name="stage", arguments={"p": 1})],
+                                 stop_reason=StopReason.TOOL_USE),
+                ToolResultMessage(tool_call_id="c1", tool_name="stage", content=[TextContent(text="ok")]),
+            ],
+            tools=tools,
+        )
+        call_stream(fn_for(fixture), context.messages)
+
+    sent = requests_of("chat/completions")[-1]["body"]
+    roles = [m["role"] for m in sent["messages"]]
+    assert roles == ["system", "user", "assistant", "tool"]
+    assert sent["messages"][1]["content"] == "问"
+    assert sent["messages"][2]["tool_calls"][0]["id"] == "c1"
+    assert json.loads(sent["messages"][2]["tool_calls"][0]["function"]["arguments"]) == {"p": 1}
+    assert sent["messages"][3]["tool_call_id"] == "c1"
+    assert sent["stream"] is True
+
+
+def test_tools_are_taken_from_the_transcript_not_from_a_second_source() -> None:
+    """计划 §4.1：transcript 是 LLM 边界的唯一真相，工具集由 system 消息的声明推出来。
+
+    adapter 若从别处（比如宿主工具表）取 tools，就会和 transcript 声明漂移 —— 那正是
+    「模型看到的 ≠ 能执行的」那一类缺陷。
+    """
+    tools = [make_tool("alpha", ok_result), make_tool("beta", ok_result)]
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        messages = [
+            SystemMessage(content="基线", tools_added=[to_tool_declaration(t) for t in tools]),
+            UserMessage(content="问"),
+        ]
+        call_stream(fn_for(fixture), messages)
+
+    sent = requests_of("chat/completions")[-1]["body"]
+    assert [t["function"]["name"] for t in sent["tools"]] == ["alpha", "beta"]
+
+
+def test_removed_tool_declaration_keeps_the_wire_set_in_sync_with_the_transcript() -> None:
+    """第二回合撤掉一个工具：请求里的工具集必须是「已生效集」，不是并集。"""
+    tools = [make_tool("alpha", ok_result), make_tool("beta", ok_result)]
+    added = [to_tool_declaration(t) for t in tools]
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        messages = [
+            SystemMessage(content="基线", tools_added=added),
+            UserMessage(content="问"),
+            AssistantMessage(content=[TextContent(text="第一段")], stop_reason=StopReason.STOP),
+            SystemMessage(content="", tools_removed=[added[1]]),
+        ]
+        call_stream(fn_for(fixture), messages)
+
+    sent = requests_of("chat/completions")[-1]["body"]
+    assert [t["function"]["name"] for t in sent["tools"]] == ["alpha"]
+
+
+def test_max_tokens_uses_model_limits_and_context_window_estimate() -> None:
+    """预算口径与 `ai.py` 一致：context_window 时按 len//3 估输入并留 256 输出余量。"""
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        model = Model(id="fixture-model", max_output_tokens=512, context_window=4000)
+        call_stream(fn_for(fixture), [UserMessage(content="问" * 100)], model=model)
+        sent = requests_of("chat/completions")[-1]["body"]
+        assert sent["max_tokens"] == 512
+
+        plan2 = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan2]) as fixture2:
+        model = Model(id="fixture-model", context_window=4000)
+        call_stream(fn_for(fixture2), [UserMessage(content="问" * 100)], model=model)
+        clamped = requests_of("chat/completions")[-1]["body"]["max_tokens"]
+        assert clamped < 4000 and clamped > 0, "被窗口预算夹过，但不是原值"
+
+
+def test_api_key_travels_only_as_a_header_and_never_in_payload_or_error_text() -> None:
+    """秘密哨兵：凭据只能进 header，且失败信息里不得回显。"""
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan, {"kind": "status", "code": 500, "body": {"error": {"message": "上游炸了"}}}]) as fixture:
+        stream_fn = fn_for(fixture)
+        call_stream(stream_fn, [UserMessage(content="问")])
+        sent = requests_of("chat/completions")[-1]
+        assert sent["headers"]["authorization"] == f"Bearer {SENTINEL_KEY}"
+        assert SENTINEL_KEY not in sent["raw"].decode("utf-8")
+
+        _kinds, final = call_stream(stream_fn, [UserMessage(content="问")])
+        assert SENTINEL_KEY not in (final.error_message or ""), "错误文本会被宿主写进 timeline 给浏览器看"
+        assert SENTINEL_KEY not in json.dumps(final.__dict__, default=str)
+
+
+def test_reasoning_from_options_maps_onto_the_provider_field() -> None:
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        call_stream(fn_for(fixture), [UserMessage(content="问")], options={"reasoning": "high"})
+        assert requests_of("chat/completions")[-1]["body"]["reasoning_effort"] == "high"
+
+    plan2 = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan2]) as fixture2:
+        call_stream(fn_for(fixture2), [UserMessage(content="问")], options={"reasoning": None})
+        assert "reasoning_effort" not in requests_of("chat/completions")[-1]["body"]
+
+
+def test_opencode_go_reasoning_fields_use_the_existing_mapping() -> None:
+    """能力矩阵里唯一有非标准 reasoning 字段的品牌，必须复用 `ai.py` 的映射而不是新写一套。"""
+    from backend.ai import _opencode_go_reasoning_fields
+
+    model_name = "deepseek-v4-flash"
+    expected_top, expected_extra = _opencode_go_reasoning_fields(model_name, "high")
+    assert expected_top == {"reasoning_effort": "high"}, "先确认映射本身有内容，否则下面的断言是空的"
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        stream_fn = fn_for(fixture, provider="opencode-go", model_name=model_name)
+        call_stream(stream_fn, [UserMessage(content="问")], options={"reasoning": "high"})
+        body = requests_of("chat/completions")[-1]["body"]
+    for key, value in {**expected_top, **expected_extra}.items():
+        assert body[key] == value
+
+
+# --- SSE 拆包 -----------------------------------------------------------------
+
+
+def test_first_frame_emits_a_start_before_any_text() -> None:
+    """没有 start 就没有 partial，宿主的中途渲染会整个失效。"""
+    plan = stream_plan(delta(content="第一段"), delta(content="第二段"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds[0] == "start"
+    assert kinds[1:3] == ["text_delta", "text_delta"]
+    assert kinds[-1] == "done"
+    assert "".join(b.text for b in final.content if isinstance(b, TextContent)) == "第一段第二段"
+
+
+def test_adapter_frames_project_into_product_deltas_that_rebuild_the_answer() -> None:
+    """接缝：adapter 真实帧 → `EventProjector` → 产品 delta。
+
+    两侧各自的单测都盖不住这一格 —— 脚本流自己造 `text_delta` 文字键，投影器只认那个键，
+    而 adapter 曾经只发 `{"type": "text_delta", "partial": ...}`。于是真 provider 路径上
+    一条 delta 都落不到 SSE（作者只在整段答案出现时看到字），全量测试却仍然是绿的。
+    第一个量到它的是 p06-perf 的 SSE 基线：24/24 回合 `deltas=0`。
+    """
+    from backend.agent_runtime.event_projection import EventProjector
+
+    plan = stream_plan(delta(content="第一段"), delta(content="第二段"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        config = AgentLoopConfig(stream_fn=fn_for(fixture), model=Model(id="fixture-model"))
+        sink = RecordingSink()
+        run(run_agent_loop([UserMessage(content="收紧这一段")], AgentContext(messages=[]), config, None, sink))
+
+    projector = EventProjector()
+    projected = [event for core_event in sink.events for event in projector.project(core_event)]
+    deltas = [str(e.payload.get("text_delta") or "") for e in projected if e.type == "assistant_message_delta"]
+    assert deltas == ["第一段", "第二段"], (
+        f"真 provider 帧没有把增量文字带到产品事件里：{deltas}；"
+        f"帧类型={[getattr(e, 'type', '?') for e in sink.events]}"
+    )
+    assert "".join(deltas) == "第一段第二段"
+
+
+def test_a_json_object_split_across_two_writes_is_reassembled() -> None:
+    """真 socket 会在任意字节处切。按行缓冲 + 空行分隔才是对的。"""
+    whole = delta(content="被切成两半")
+    head, tail = whole[:23], whole[23:]
+    plan = stream_plan(frame(head), frame(tail), frame("data: [DONE]\n\n"))
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.stop_reason is StopReason.STOP
+    assert final.content[0].text == "被切成两半"
+
+
+def test_two_frames_arriving_in_one_read_are_both_parsed() -> None:
+    plan = stream_plan(frame(delta(content="甲") + delta(content="乙") + done_frame()))
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds.count("text_delta") == 2
+    assert final.content[0].text == "甲乙"
+
+
+def test_comment_and_ping_lines_are_ignored_not_turned_into_text() -> None:
+    plan = stream_plan(frame(": keep-alive\n\n"), delta(content="正文"), frame('{"ignored": true}\n\n'),
+                       delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.content[0].text == "正文"
+    assert final.stop_reason is StopReason.STOP
+
+
+def test_tool_call_arguments_arriving_in_fragments_become_one_call() -> None:
+    plan = stream_plan(
+        delta(tool_calls=[{"index": 0, "id": "c1", "type": "function", "function": {"name": "stage", "arguments": ""}}]),
+        delta(tool_calls=[{"index": 0, "function": {"arguments": "{\"path\""}}]),
+        delta(tool_calls=[{"index": 0, "function": {"arguments": ": \"第三章.md\"}"}}]),
+        delta(finish_reason="tool_calls"),
+        done_frame(),
+    )
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    calls = [b for b in final.content if isinstance(b, ToolCall)]
+    assert len(calls) == 1 and calls[0].id == "c1" and calls[0].name == "stage"
+    assert calls[0].arguments == {"path": "第三章.md"}
+    assert final.stop_reason is StopReason.TOOL_USE
+    assert kinds.count("toolcall_delta") >= 1
+
+
+def test_interleaved_tool_calls_are_kept_apart_by_index() -> None:
+    """交错的两笔调用：按 index 分桶，否则会拼成一条参数坏掉的调用。"""
+    plan = stream_plan(
+        delta(tool_calls=[{"index": 0, "id": "c1", "type": "function", "function": {"name": "a", "arguments": "{\"p\":"}}]),
+        delta(tool_calls=[{"index": 1, "id": "c2", "type": "function", "function": {"name": "b", "arguments": "{\"p\":"}}]),
+        delta(tool_calls=[{"index": 0, "function": {"arguments": "1}"}}]),
+        delta(tool_calls=[{"index": 1, "function": {"arguments": "2}"}}]),
+        delta(finish_reason="tool_calls"),
+        done_frame(),
+    )
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+        calls = [b for b in final.content if isinstance(b, ToolCall)]
+    assert [(c.id, c.name, c.arguments) for c in calls] == [
+        ("c1", "a", {"p": 1}), ("c2", "b", {"p": 2})
+    ]
+
+
+@pytest.mark.parametrize(
+    ("finish", "expected"),
+    [("stop", StopReason.STOP), ("tool_calls", StopReason.TOOL_USE), ("length", StopReason.LENGTH)],
+)
+def test_finish_reason_maps_onto_the_core_stop_reason(finish, expected) -> None:
+    plan = stream_plan(delta(content="正文"), delta(finish_reason=finish), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.stop_reason is expected
+
+
+def test_unknown_finish_reason_is_not_faked_as_stop() -> None:
+    plan = stream_plan(delta(content="正文"), delta(finish_reason="content_filter"), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.raw_stop_reason == "content_filter"
+    assert final.stop_reason is not StopReason.PENDING, "没有终态会让宿主以为还能继续等"
+
+
+def test_usage_maps_to_core_usage_and_missing_fields_stay_none() -> None:
+    """计划 §100：厂商没报的字段是 `None`，不是 0。"""
+    plan = stream_plan(delta(content="正文"), delta(finish_reason="stop"),
+                       frame('data: {"id":"x","object":"chat.completion.chunk","choices":[],'
+                             '"usage":{"prompt_tokens":7,"completion_tokens":3}}\n\n'), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert (final.usage.input, final.usage.output) == (7, 3)
+    assert final.usage.total_tokens is None and final.usage.cache_read is None
+    assert final.usage.reported is True
+
+
+def test_usage_fields_are_reported_independently() -> None:
+    """厂商只报 completion_tokens 时，其余字段必须逐个保持未知。
+
+    P6 的第一版打不中这条：完全没有 usage 的用例根本不走映射函数（`_usage_from` 只在
+    payload 带 usage 时被调用），所以「缺失被伪造成 0」在那里是隐形的。
+    """
+    plan = stream_plan(delta(content="正文"), delta(finish_reason="stop"),
+                       frame('data: {"choices": [], "usage": {"completion_tokens": 5}}\n\n'), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.usage.output == 5
+    assert final.usage.input is None and final.usage.total_tokens is None
+    assert final.usage.cache_read is None and final.usage.reported is True
+
+
+def test_no_usage_at_all_stays_unreported() -> None:
+    plan = stream_plan(delta(content="正文"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.usage.reported is False
+    assert final.usage.input is None and final.usage.output is None
+
+
+def test_reasoning_content_becomes_a_thinking_delta_not_body_text() -> None:
+    plan = stream_plan(delta(reasoning="先想一下"), delta(content="正文"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert "thinking_delta" in kinds
+    assert [b.text for b in final.content if isinstance(b, TextContent)] == ["正文"]
+
+
+# --- 失败、超时、取消：一律终态，不得抛 ---------------------------------------
+
+
+def test_the_wire_carries_the_client_identity_headers() -> None:
+    """适配器必须自己带上客户端身份三件：Referer / X-Title / User-Agent。
+
+    旧引擎的模型工厂一直在发这三条（0.4.0 的契约用例钉着它），一些 relay 按 UA/X-Title 做
+    限流与归因。换 core 之后如果只搬「怎么发请求」不搬「以谁的身份发」，作者看到的症状是
+    偶发 403 或被归到陌生客户端，而本地回归一条都不会红。
+    """
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        call_stream(fn_for(fixture), [UserMessage(content="问")])
+    headers = requests_of("chat/completions")[-1]["headers"]
+    assert headers["http-referer"] == "https://storyide.local"
+    assert headers["x-title"] == "StoryIDE"
+    assert str(headers["user-agent"]).startswith("StoryIDE/")
+
+
+def test_opencode_go_disables_thinking_when_the_saved_effort_is_none() -> None:
+    """`reasoning=none` 在 opencode-go 那一格不是「不发字段」，而是显式 `thinking.disabled`。
+
+    该品牌的 DeepSeek/Kimi 默认开思考。不发这一条 = 悄悄把作者的设置改成「开」，
+    而且回帧里会多出 reasoning 内容 —— 旧引擎显式发过，映射函数也早就支持 "none"，
+    只有适配器在这里把空值短路掉了。
+    """
+    fn = OpenAICompatStreamFn(
+        base_url="https://opencode.ai/zen/go/v1", provider="opencode-go", model_name="deepseek-v4-flash"
+    )
+    payload = fn.build_payload(
+        object(), [SystemMessage(content="x"), UserMessage(content="问")], {"reasoning": None}
+    )
+    assert payload.get("thinking") == {"type": "disabled"}, payload
+
+
+def test_a_brand_without_a_session_contract_gets_no_session_header() -> None:
+    """`x-opencode-session` 是 opencode-go 一家的约定，别家不能收到一个没声明过的头。"""
+    from backend.ai import agent_wire_headers
+
+    assert agent_wire_headers("opencode-go", "agent-session-123") == {"x-opencode-session": "agent-session-123"}
+    assert agent_wire_headers("openai", "agent-session-123") == {}
+    # 没有会话身份时退化成项目派生的稳定值，而不是干脆不发（旧引擎同款兜底）
+    derived = agent_wire_headers("opencode-go", "")
+    assert derived["x-opencode-session"].startswith("storyide-")
+
+
+def test_http_error_status_becomes_an_error_terminal_without_raising() -> None:
+    plan = {"kind": "status", "code": 503, "body": {"error": {"message": "容量不足"}}}
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds == ["error"]
+    assert final.stop_reason is StopReason.ERROR
+    assert "503" in (final.error_message or "") and "容量不足" in (final.error_message or "")
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_code"),
+    [
+        (429, {"error": {"message": "slow down"}}, "provider_rate_limited"),
+        (401, {"error": {"message": "bad key"}}, "provider_auth_failed"),
+        (403, {"error": {"message": "forbidden"}}, "provider_auth_failed"),
+        (404, {"error": {"message": "no such model"}}, "provider_model_or_endpoint_not_found"),
+        (400, {"error": {"message": "bad request"}}, "provider_bad_request"),
+        (402, {"error": {"message": "insufficient credits"}}, "provider_credits_exhausted"),
+        (429, {"error": {"message": "CreditError: insufficient balance"}}, "provider_credits_exhausted"),
+        (503, {"error": {"message": "容量不足"}}, "provider_failed"),
+    ],
+)
+def test_each_provider_failure_kind_keeps_its_own_machine_readable_code(
+    status: int, body: dict, expected_code: str
+) -> None:
+    """状态码这一格是 0.4.0 定下的公开面，不移除旧引擎时也得留在 core 这条路上。
+
+    界面按代码决定给作者哪句话、哪颗按钮（稍后重试 / 换 Key / 补额度）。全部落到
+    「provider returned HTTP 429」这句散文等于把所有失败说成同一种，而这是**不会变红**
+    的退化：没有任何一条既有用例读 core 这条路。
+    """
+    with WireFixture([{"kind": "status", "code": status, "body": body}]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    message = final.error_message or ""
+    assert message.split(":", 1)[0].strip() == expected_code, message
+    assert message != expected_code, "只有代码没有正文：作者读不到可执行的解释"
+
+
+def test_garbage_in_the_stream_is_reported_as_error_not_silently_dropped() -> None:
+    plan = stream_plan(frame("data: {not json at all\n\n"))
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert "json" in (final.error_message or "").lower()
+
+
+def test_connection_closed_mid_stream_without_a_done_is_an_error_terminal() -> None:
+    """半帧然后掐线：不能当成「说完了」。"""
+    plan = stream_plan(delta(content="说了半"), {"kill_after": 1, "partial": 'data: {"id":"trunc'})
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert "EOF" in (final.error_message or "") or "中断" in (final.error_message or "")
+
+
+def test_stream_without_done_closes_as_an_error_terminal() -> None:
+    plan = stream_plan(delta(content="正文"), delta(finish_reason="stop"), close_without_done=True)
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.stop_reason is StopReason.ERROR
+
+
+def test_a_server_that_hangs_hits_the_timeout_and_reports_error() -> None:
+    with WireFixture([{"kind": "hang", "seconds": 3.0}]) as fixture:
+        kinds, final = call_stream(fn_for(fixture, timeout_seconds=1.0), [UserMessage(content="问")])
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert "timed out" in (final.error_message or "").lower()
+
+
+def test_cancellation_before_the_first_frame_yields_aborted() -> None:
+    token = CancellationToken("run-x")
+    token.cancel("作者停止")
+    plan = stream_plan(delta(content="不该被读到"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")], options={"signal": token})
+    assert kinds[-1] in ("error", "done")
+    assert final.stop_reason is StopReason.ABORTED
+
+
+def test_cancellation_mid_stream_stops_within_one_frame() -> None:
+    """计划 §4.4「等待有界清理」：取消到真正停手之间最多再读一帧。"""
+    token = CancellationToken("run-y")
+    slow = stream_plan(
+        {"sleep_before": 0.05}, delta(content="第一段"),
+        {"sleep_before": 0.35}, delta(content="第二段"),
+        {"sleep_before": 0.35}, delta(content="第三段"),
+        delta(finish_reason="stop"), done_frame(),
+    )
+    with WireFixture([slow]) as fixture:
+        async def scenario():
+            stream = await fixture_plan_reader(fixture)(token)
+            seen = 0
+            async for _event in stream:
+                seen += 1
+                if seen == 2:
+                    token.cancel("作者停止")
+            # 读线程句柄是私有细节，但「有界清理」必须有个可等的对象；
+            # P07/P08 的宿主也要同一个东西，所以这里直接用它而不是再造一层 API。
+            return seen, await stream.result(), stream._thread
+
+        frames_seen, final, reader = run(asyncio.wait_for(scenario(), timeout=20))
+        reader.join(timeout=3.0)
+        written = fixture.frames_written()
+
+    assert final.stop_reason is StopReason.ABORTED
+    assert frames_seen <= 4, f"取消后还在继续收：{frames_seen} 帧"
+    assert not reader.is_alive(), "读线程没在有限时间内收手，等于取消没到 provider 边界"
+    # 「消费者先返回」不算清理完成：只有服务端实际写出的帧数能证明读侧真的停了。
+    # P11（两处停止检查一起摘）就是在这里被抓到的：它会一路把 5 帧全写完。
+    assert written <= 4, f"取消后服务端还在写：{written} 帧"
+
+
+def fixture_plan_reader(fixture):
+    """把 adapter 包成一个「先拿到 stream，再逐帧消费」的闭包，好让用例能在中途取消。"""
+
+    stream_fn = fn_for(fixture)
+
+    async def open_stream(token):
+        return await stream_fn(Model(id="fixture-model"), AgentContext(messages=[UserMessage(content="问")]), {"signal": token})
+
+    return open_stream
+
+
+def test_the_reader_thread_has_no_unhandled_exception_after_the_loop_closes() -> None:
+    """取消 + 循环关闭之后，读线程还在收尾。它抛出来的是「线程异常」，宿主看不见。
+
+    工作线程里的未捕获异常在生产上只会静悄悄消失（P08 的关停路径正需要这段时间），
+    所以这条是把「静悄悄」变成断言：`threading.excepthook` 必须一次都没被调用。
+    """
+    import threading
+
+    slow = stream_plan(
+        {"sleep_before": 0.05}, delta(content="第一段"),
+        {"sleep_before": 0.30}, delta(content="第二段"),
+        {"sleep_before": 0.30}, delta(content="第三段"),
+        delta(finish_reason="stop"), done_frame(),
+    )
+    captured: list[BaseException] = []
+    previous = threading.excepthook
+    threading.excepthook = lambda args: captured.append(args.exc_value)
+    try:
+        token = CancellationToken("run-closed-loop")
+        with WireFixture([slow]) as fixture:
+            async def scenario():
+                stream = await fixture_plan_reader(fixture)(token)
+                seen = 0
+                async for _event in stream:
+                    seen += 1
+                    if seen == 2:
+                        token.cancel("作者停止")
+                return stream
+
+            reader_stream = run(asyncio.wait_for(scenario(), timeout=20))
+            reader_stream._thread.join(timeout=3.0)
+    finally:
+        threading.excepthook = previous
+
+    assert [type(e).__name__ for e in captured] == [], f"读线程带着异常退出：{captured}"
+
+
+def test_malformed_choice_shapes_do_not_crash_the_parser() -> None:
+    plan = stream_plan(
+        frame('data: {"choices": []}\n\n'),
+        frame('data: {"choices": [{"index":0}]}\n\n'),
+        frame('data: {"choices": [{"index":0,"delta":{"content":null}}]}\n\n'),
+        delta(finish_reason="stop"), done_frame(),
+    )
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert final.stop_reason is StopReason.STOP
+    assert final.content == [] or final.content[0].text == ""
+
+
+def test_unparseable_tool_call_arguments_fail_instead_of_reaching_the_executor() -> None:
+    """参数拼不回 JSON 就不是一次可用的调用；当成功调用发出去会让宿主按 operation 猜事实。"""
+    plan = stream_plan(
+        delta(tool_calls=[{"index": 0, "id": "c1", "type": "function",
+                           "function": {"name": "stage", "arguments": "{\"path\": \"第三"}}]),
+        delta(finish_reason="tool_calls"), done_frame(),
+    )
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds[-1] == "error" and final.stop_reason is StopReason.ERROR
+    assert "do not parse as JSON" in (final.error_message or "")
+
+
+def test_a_provider_whose_capability_is_unknown_gets_no_reasoning_field() -> None:
+    """command-code 在 models.dev 没有 id，能力未知 → 不发字段，而不是赌端点会忽略。"""
+    plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        call_stream(fn_for(fixture, provider="command-code"), [UserMessage(content="问")], options={"reasoning": "high"})
+        body = requests_of("chat/completions")[-1]["body"]
+    assert "reasoning_effort" not in body and "thinking" not in body
+
+
+def test_timeout_is_clamped_into_a_bounded_range() -> None:
+    """计划 §4.4 的「有界清理」在这里的下限：0 秒/负数不能变成一个永不超时的连接。"""
+    with WireFixture([]) as fixture:
+        assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=0.0).timeout_seconds == 1.0
+        assert OpenAICompatStreamFn(base_url=fixture.base_url, timeout_seconds=9999).timeout_seconds == 120.0
+        with pytest.raises(ValueError):
+            OpenAICompatStreamFn(base_url="", timeout_seconds=5)
+
+
+def test_a_custom_role_reaching_the_wire_is_refused_not_dropped() -> None:
+    """自定义消息必须在 `convertToLlm` 前被翻译掉；到 wire 还看不见就是实现缺陷。"""
+    class FindingMessage:
+        role = "finding"
+
+        def __init__(self) -> None:
+            self.content = "伏笔"
+
+    with WireFixture([stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())]) as fixture:
+        with pytest.raises(ValueError, match="role"):
+            call_stream(fn_for(fixture), [FindingMessage()])
+
+
+# --- 单一职责与真集成 ---------------------------------------------------------
+
+
+def test_one_call_sends_exactly_one_model_request_even_with_tool_calls() -> None:
+    """计划 §80：StreamFn 只做一次请求及流解析，不私藏第二个工具循环。"""
+    plan = stream_plan(
+        delta(tool_calls=[{"index": 0, "id": "c1", "type": "function", "function": {"name": "stage", "arguments": "{}"}}]),
+        delta(finish_reason="tool_calls"), done_frame(),
+    )
+    with WireFixture([plan]) as fixture:
+        call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert len(requests_of("chat/completions")) == 1
+
+
+def test_the_core_loop_drives_a_two_turn_tool_round_trip_over_the_real_wire() -> None:
+    """§8 第 2 条的 wire 版：core + 真 HTTP adapter 跑完「工具 → 结果 → 回答」。"""
+    first = stream_plan(
+        delta(tool_calls=[{"index": 0, "id": "c1", "type": "function",
+                           "function": {"name": "stage_chapter", "arguments": '{"path":"第三章.md"}'}}]),
+        delta(finish_reason="tool_calls"), done_frame(),
+    )
+    second = stream_plan(delta(content="已暂存第三章"), delta(finish_reason="stop"), done_frame())
+    tools = [make_tool("stage_chapter", ok_result)]
+    with WireFixture([first, second]) as fixture:
+        stream_fn = fn_for(fixture)
+        context = AgentContext(
+            messages=[SystemMessage(content="基线", tools_added=[to_tool_declaration(t) for t in tools])],
+            tools=tools,
+        )
+        config = AgentLoopConfig(stream_fn=stream_fn, model=Model(id="fixture-model"), tools=tools)
+        new_messages = run(run_agent_loop([UserMessage(content="收紧第三章")], context, config, None, RecordingSink()))
+
+    assert len(requests_of("chat/completions")) == 2
+    results = [m for m in new_messages if isinstance(m, ToolResultMessage)]
+    assert [m.tool_call_id for m in results] == ["c1"] and results[0].is_error is False
+    assert new_messages[-1].content[0].text == "已暂存第三章"
+    second_request = requests_of("chat/completions")[-1]["body"]["messages"]
+    assert second_request[0]["role"] == "system"
+    assert [m["role"] for m in second_request][-2:] == ["tool", "user"] or second_request[-1]["role"] == "tool"
+
+
+def test_the_adapter_never_imports_pydantic_ai_or_vendor_http_clients() -> None:
+    """P06 的 adapter 必须是 stdlib-only：P10 的移除计划不能被这里反向绑住。"""
+    probe = (
+        "import sys, json;"
+        "import backend.agent_runtime.provider as p;"
+        "print(json.dumps([m for m in sys.modules if m.split('.')[0] in "
+        "{'pydantic_ai','httpx','httpx2','openai','requests','aiohttp','anyio'}]))"
+    )
+    out = subprocess.run([sys.executable, "-c", probe], cwd=str(Path(__file__).resolve().parents[2]),
+                         capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr[-400:]
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == []
+
+
+# --- 能力矩阵 ----------------------------------------------------------------
+
+
+def test_every_configured_provider_has_a_matrix_row() -> None:
+    """逐项矩阵：`ai.py` 里每个能配的真实品牌都要有一行，且都在同一条协议上。"""
+    from backend.ai import PROVIDER_DEFAULTS
+
+    real = [name for name, spec in PROVIDER_DEFAULTS.items() if spec.get("base_url")]
+    assert real, "配置里应该有真实端点"
+    for name in real:
+        row = capability_for(name)
+        assert row.protocol == "openai-chat-completions", f"{name} 落在别的协议上，计划 §1.1 的判定要重开"
+        assert row.supports_streaming is True
+        assert row.supports_tools is True
+        assert row.reasoning_source in {"wire_field", "provider_specific", "none"}, name
+        assert row.endpoint_is_configurable is True
+    assert len({r.provider for r in CAPABILITY_MATRIX}) == len(CAPABILITY_MATRIX), "矩阵里有重复行"
+
+
+def test_capability_row_reports_models_without_a_known_ladder() -> None:
+    """command-code 在 models.dev 没有 id（`ai.py:60-67`），能力必须记成「未知」而不是「支持」。"""
+    row = capability_for("command-code")
+    assert row.reasoning_source == "none"
+    assert capability_for("unknown-brand").protocol == "openai-chat-completions"
