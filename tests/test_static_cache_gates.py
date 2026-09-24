@@ -78,8 +78,16 @@ def test_a_version_query_still_works_for_older_callers(static_app):
 
 
 def test_the_page_itself_revalidates_every_time(client):
-    page = client.get("/")
+    """`/` 的响应头：每次都复核，命中 ETag 给 304。
 
+    这一格量的是**构建产物**在不在（`resolve_static_root` 指向 `frontend/dist`，未构建时
+    `_ui_index()` 返回 None，页面按设计给可解释的 503）。未构建树里跳过而不是判红，与本文件
+    `test_the_workspace_html_names_only_assets_the_server_can_answer` 同一口径；CI 的 python job
+    会先 `npm run build`，所以那一趟是真的在量响应头而不是在跳。
+    """
+    page = client.get("/")
+    if page.status_code == 503:
+        pytest.skip("frontend/dist has not been built in this working copy")
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-cache"
     etag = page.headers["etag"]

@@ -2073,8 +2073,8 @@ MUTATIONS = [
     (
         'MX37 上游多份同名时改成「取第一份」：49 格真歧义会被冒充成验过',
         ANCHOR_CHECK,
-        '    if len(good) == 1:\n        path, lines = good[0]',
-        '    if True:\n        path, lines = good[0] if good else (cands[0][1], cands[0][2])  # MX37',
+        '    if len(good) == 1:\n        root, path, lines = good[0]',
+        '    if True:  # MX37\n        root, path, lines = good[0] if good else cands[0]',
         'tests/test_docs_anchor_check.py::test_only_one_candidate_verifying_is_a_real_check_not_a_guess',
     ),
     (
@@ -2485,7 +2485,7 @@ MUTATIONS = [
         'MX96 「不可核对」那一档开得太宽：上游树不在时连本地写全的 `backend/ai.py:1627` 也不验了，'
         '于是行号漂了没人红 —— 豁免必须只覆盖按定义没法判的那一格',
         ANCHOR_CHECK,
-        '    if not _upstream_tree_present() and _is_upstream_shaped(cited_file):',
+        '    if _is_upstream_shaped(cited_file) and not _upstream_tree_present() and not _readable_locally(cited_file):',
         '    if not _upstream_tree_present():  # MX96：整档一起放行',
         'tests/test_docs_anchor_check.py::test_a_bare_local_python_file_is_still_verified_without_the_upstream_tree',
     ),
@@ -2641,6 +2641,24 @@ MUTATIONS = [
         'test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing_file',
     ),
     (
+        'MX116 让「不可核对」那一档不再先看本地折不折得出同名文件：本工程 `agentStream.ts` 这种'
+        '上游整包与 vendored 样本里都没有的文件，会被一起说成「按定义没法判」——判不了不等于没缺陷，'
+        '但把本来验得出的一格报成判不了同样是丢证据',
+        ANCHOR_CHECK,
+        '    if _is_upstream_shaped(cited_file) and not _upstream_tree_present() and not _readable_locally(cited_file):',
+        '    if _is_upstream_shaped(cited_file) and not _upstream_tree_present():  # MX116',
+        'tests/test_docs_anchor_check.py::test_a_bare_local_frontend_file_is_not_routed_to_the_reference_tree',
+    ),
+    (
+        'MX117 拆掉上游整包之外的那一层「仓库内 vendored 副本」回退：没挂 /Volumes 的机器（CI、'
+        '别人的笔记本）上，`packages/agent/src/agent.ts#Agent` 这一格从「验过」退回「不可核对」，'
+        '而那 11 份字节与钉住的 commit 逐字节一致 —— 不接它就是白丢一档证据',
+        ANCHOR_CHECK,
+        '    found = _vendored_upstream(cited)\n    if found is not None:\n        return found[1], f"仓库内 vendored 副本 {UPSTREAM_COMMIT[:7]}"',
+        '    found = None  # MX117：不接仓库内 vendored 副本\n    if found is not None:\n        return found[1], f"仓库内 vendored 副本 {UPSTREAM_COMMIT[:7]}"',
+        'tests/test_docs_anchor_check.py::test_an_exported_ts_class_counts_as_a_definition',
+    ),
+    (
         'MX103 让成因重新走 `_source_lines` 那条旧取树路：裸写的上游文件名不再按 packages/…/src/… 折回去，'
         '判据读得到的引用会被印成「未 vendored / 路径写错」—— 第五十四次那一桶 38 格全是这么造出来的',
         ANCHOR_CHECK,
@@ -2785,14 +2803,14 @@ def main() -> int:
             tag = name.split()[0]
             if wanted and tag not in wanted:
                 continue
-            text = path.read_text()
+            text = path.read_text(encoding="utf-8")
             if old not in text:
                 survived.append(f"{name}：锚点没找到，变异未施加（视同未证明）")
                 continue
-            path.write_text(text.replace(old, new, 1))
+            path.write_text(text.replace(old, new, 1), encoding="utf-8")
             # 自检：变异必须真的在磁盘上，否则「测试通过」会被误报成守卫无效。
             # 本脚本第一版就把一个实际被杀死的变异报成了存活，所以这一步不是注释级别的。
-            if new not in path.read_text():
+            if new not in path.read_text(encoding="utf-8"):
                 survived.append(f"{name}：变异未落盘（测量无效，不等于守卫无效）")
                 continue
             # 必须清字节码：CPython 的 .pyc 失效判据是「秒级 mtime + 文件大小」，

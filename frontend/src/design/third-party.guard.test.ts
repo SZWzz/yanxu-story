@@ -76,9 +76,11 @@ describe('third-party import guard', () => {
 describe('rendering boundary', () => {
   it('keeps dangerouslySetInnerHTML to the sanitized preview component', () => {
     // Anything else injecting markup would bypass domain/preview.ts's sanitizer.
+    // node's relative() yields backslashes on Windows, so the comparison is made on
+    // POSIX separators — otherwise this guard fails on a machine that ships nothing wrong.
     const users = files
       .filter((file) => codeOf(file).includes('dangerouslySetInnerHTML'))
-      .map((file) => relative(SRC, file));
+      .map((file) => relative(SRC, file).replaceAll('\\', '/'));
     expect(users).toEqual(['components/editor/MarkdownPreview.tsx']);
   });
 

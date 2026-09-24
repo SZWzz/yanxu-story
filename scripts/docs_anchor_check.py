@@ -19,8 +19,11 @@
   是 0.6.0 之前的形状，拿今天的尺子量会全部「漂移」，而文档没错）；基准不是通行证：同一格在旧树里
   也是错的行号，照样报「行号已漂移」；
 * 带目录的上游 TS 路径（`src/harness/session/types.ts:473`）→ 按 `scripts/p01_vendor_reference.py`
-  钉的那个 commit 在上游整包里量。本地只 vendored 了 11 个文件，拿**同名**本地文件量会报出一条
-  根本不存在的「越界」。上游树不在（CI / 别人的机器）单列一档「上游不可核对」：不算通过，也不算缺陷。
+  钉的那个 commit 在上游整包里量。上游整包只挂在作者那台机器上，不在的机器（CI / 别人的）先退到
+  仓库内 vendored 的那 11 份（`docs/reference/pi-0.86.1/upstream/`，同一 commit 的同一批字节），
+  顶不上才单列一档「上游不可核对」：不算通过，也不算缺陷。顺序不能反：本地只 vendored 了 11 个
+  文件，拿**同名**本地文件量一条上游路径会报出一条根本不存在的「越界」；而写全的本地路径被上游
+  路由接管，会变成「我自己补的引用自己验不了」。
 
 判定不了的那些（附近与全文都没有可识别的标识符）单列成「无从判断」，不假装通过。
 
@@ -84,6 +87,11 @@ UPSTREAM_CANDIDATES = [Path("/Volumes/etx/coding/pi")]
 # 矩阵里的上游路径是**包内相对**写的（`src/harness/session/types.ts`），那个 commit 上包在
 # `packages/agent/`，后来的 HEAD 又把它挪到 `agent/` —— 两种前缀都试，包级文件再加一层。
 UPSTREAM_PREFIXES = ("packages/agent/", "agent/", "packages/", "")
+# 仓库内 vendored 的那 11 份上游文件：`scripts/p01_vendor_reference.py --verify` 逐字节核过
+# commit `c7cdb46`。上游整包只挂在作者那台机器的 `/Volumes` 上，CI 与别人的机器读不到它 ——
+# 对**这几份文件**来说仓库内副本就是字节的唯一来源，所以落「上游不可核对」之前先问它。
+# 这一层不是放水：它只把"读哪一份字节"换了个来源，判定与档位全部走同一条流水线。
+VENDORED_UPSTREAM = REPO / "docs" / "reference" / "pi-0.86.1" / "upstream"
 # 反引号里这些词不是标识符，别拿它们去找行号。
 STOPWORDS = {
     "True", "False", "None", "test", "TODO", "FIXME", "line", "file", "src", "and", "the",
@@ -111,10 +119,16 @@ class Spot(NamedTuple):
 
 
 def _rel(path: Path) -> str:
+    """相对仓库根的路径，**分隔符固定为 `/`**。
+
+    这一格不是排版好看：这批文档里的引用一律写 `path:line`，而 Windows 上 `str(Path)` 给的是
+    `docs\\reference\\…` —— 任何按 `/` 比较或前缀判断的代码在作者的机器上过、在 CI/Windows 上
+    静默失效（实测：一条 `startswith("docs/")` 的排除就是这么漏的）。
+    """
     try:
-        return str(path.relative_to(REPO))
+        return path.relative_to(REPO).as_posix()
     except ValueError:
-        return str(path)
+        return path.as_posix()
 
 
 @lru_cache(maxsize=256)
@@ -125,9 +139,15 @@ def _commit_present(repo: Path, rev: str) -> bool:
 
 
 def _blob_from_commit(repo: Path, rev: str, rel: str) -> str | None:
-    """`git show <rev>:<path>` 的内容；不在树里返回 None（不抛）。"""
+    """`git show <rev>:<path>` 的内容；不在树里返回 None（不抛）。
+
+    `encoding` 必须写死 utf-8：git 输出的是 UTF-8，而 `text=True` 不带 encoding 时用**本地
+    编码**，中文 Windows 上是 GBK —— 解码异常死在 reader 线程里，`stdout` 变成 None，
+    于是"读得到"的格子被算成「文件不存在（基准那棵树里没有这份文件）」。那是假缺陷，
+    正是「基准不可读」那一档禁止的形状，只是这次由操作系统语言区而不是浅克隆造成的。
+    """
     proc = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{rel}"],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     return proc.stdout if proc.returncode == 0 else None
 
 
@@ -140,6 +160,18 @@ def _lines_at_commit(rev: str, cited: str) -> tuple[list[str], str] | None:
     return None
 
 
+def _vendored_upstream(rel: str) -> tuple[Path, list[str]] | None:
+    """仓库内 vendored 副本里的这一份；路径按 UPSTREAM_PREFIXES 折，与上游那一条同规则。"""
+    candidate = VENDORED_UPSTREAM / rel
+    if candidate.is_file():
+        return candidate, candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+    for prefix in UPSTREAM_PREFIXES:
+        candidate = VENDORED_UPSTREAM / (prefix + rel)
+        if candidate.is_file():
+            return candidate, candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+    return None
+
+
 def _lines_upstream(cited: str) -> tuple[list[str], str] | None:
     for root in UPSTREAM_CANDIDATES:
         if not root.is_dir():
@@ -148,13 +180,16 @@ def _lines_upstream(cited: str) -> tuple[list[str], str] | None:
             body = _blob_from_commit(root, UPSTREAM_COMMIT, prefix + cited)
             if body is not None:
                 return body.splitlines(), f"上游整包 {UPSTREAM_COMMIT[:7]}"
+    found = _vendored_upstream(cited)
+    if found is not None:
+        return found[1], f"仓库内 vendored 副本 {UPSTREAM_COMMIT[:7]}"
     return None
 
 
 @lru_cache(maxsize=8)
 def _upstream_paths(root: Path) -> tuple[str, ...]:
     proc = subprocess.run(["git", "-C", str(root), "ls-tree", "-r", "--name-only", UPSTREAM_COMMIT],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8")
     return tuple(proc.stdout.splitlines()) if proc.returncode == 0 else ()
 
 
@@ -163,17 +198,24 @@ def _upstream_by_suffix(cited: str) -> list[tuple[Path, str, list[str]]]:
 
     唯一命中就直接验；多处命中时**只有一份能对上的**也算验过（note 里点名用的哪一份），
     多份都对得上或都对不上才落「上游多处同名」—— 一律放行是不行的。"""
+    rel = cited.lstrip("./")
     for root in UPSTREAM_CANDIDATES:
         if not root.is_dir():
             continue
-        rel = cited.lstrip("./")
         hits = [path for path in _upstream_paths(root) if path == rel or path.endswith("/" + rel)]
         out: list[tuple[Path, str, list[str]]] = []
         for path in hits:
             body = _blob_from_commit(root, UPSTREAM_COMMIT, path)
             if body is not None:
                 out.append((root, path, body.splitlines()))
-        return out
+        if out:
+            return out
+    # 「按后缀折」这一层**不接** vendored 副本：那 11 份是一个样本，不是整包。上游 commit 里
+    # `types.ts` 有好几份（`packages/agent/src/`、`packages/agent/src/session/`…），整包搜索
+    # 得到的是「上游多处同名」或唯一命中，样本搜索只会得到「这里只有一份，就是它」——
+    # 于是 `types.ts:333` 这一格在没挂上游树的机器上被量成一条**假**的「行号已漂移」
+    # （实测 2 条，见 reference-lock:616/619）。按包内路径写的引用由 `_lines_upstream` 的
+    # 前缀折叠去接 vendored 副本，那条没有歧义。
     return []
 
 
@@ -183,15 +225,20 @@ def _resolves_upstream(cited: str, start: int, stop: int, tokens: list[str]) -> 
     if not cands:
         return None
     if len(cands) == 1:
-        _root, path, lines = cands[0]
-        return lines, f"上游整包 {UPSTREAM_COMMIT[:7]}（按 {path} 匹配）"
-    good = [(path, lines) for _root, path, lines in cands
+        root, path, lines = cands[0]
+        return lines, f"{_basis_label(root)} {UPSTREAM_COMMIT[:7]}（按 {path} 匹配）"
+    good = [(root, path, lines) for root, path, lines in cands
             if any(_definition_pattern(token).search(row)
                    for token in tokens for row in lines[max(0, start - 13):stop + 12])]
     if len(good) == 1:
-        path, lines = good[0]
-        return lines, f"上游整包 {UPSTREAM_COMMIT[:7]}（唯一对得上的一份：{path}）"
+        root, path, lines = good[0]
+        return lines, f"{_basis_label(root)} {UPSTREAM_COMMIT[:7]}（唯一对得上的一份：{path}）"
     return "上游多处同名:" + ",".join(path for _root, path, _lines in cands[:4])
+
+
+def _basis_label(root: Path | None) -> str:
+    """这一格的字节是从哪一棵树读的 —— 印出来，别让 vendored 副本冒充上游整包。"""
+    return "仓库内 vendored 副本" if root == VENDORED_UPSTREAM else "上游整包"
 
 
 def _upstream_tree_present() -> bool:
@@ -435,20 +482,13 @@ def _tree_for(cited_file: str, start: int, end: int | None, tokens: list[str], b
             return None, "文件不存在", f"{cited_file}{at}（基准 {use_basis[:7]} 的那棵树里没有这份文件）"
         lines, basis_note = source
         return lines, cited_file, basis_note
-    # 取树的顺序：本地精确路径 → 本地裸名 → 上游前缀 → 上游按后缀。反过来会出两类错：
-    # 写全的本地 vendored 路径被上游路由接管（变成「上游未 vendored」，自己补的引用自己验不了），
-    # 以及上游的包内相对路径被本地同名文件顶掉（§33 那条「越界」假红）。
+    # 取树的顺序：**本地精确路径 → 上游整包 / 仓库内 vendored 副本（含按后缀折）→ 「这里读不到上游字节」
+    # 才降级 → 本地裸名**。顺序颠倒过两次，两次的代价都实测过：
+    # * 写全的本地路径先被上游路由接管 → 「上游未 vendored」，我自己补的引用自己验不了
+    #   （`docs/reference/pi-0.86.1/upstream/...types.ts:55` 那一格）。
+    # * 上游的包内相对路径被本地同名文件顶掉 → §33 那条「越界」假红。
     exact = REPO / cited_file
     bare = "/" not in cited_file
-    if not _upstream_tree_present() and _is_upstream_shaped(cited_file):
-        # 上游参考树不在（CI、别人的机器、任何没有 /Volumes/etx/coding/pi 的地方）时，
-        # 「上游形状」那一格**没法判**，只能落「不可核对」这一档 —— 不能折到本地同名文件上：
-        # 仓库根自己就有一份 5 行的 package.json（npm workspaces 那层），于是 `package.json:6`
-        # 会在 CI 第一趟报「越界」、`agent/tsconfig.build.json:2` 报「文件不存在」，
-        # 而那 15 格里没有一条是记录写错（本轮接 CI 时实测出来的）。
-        # 判据用现成的 `_is_upstream_shaped`：裸写 package.json、`agent/`/`packages/` 打头、
-        # 带目录的 TS/JSON —— 这批文档里那些位置说的都是上游整包。
-        return None, "上游不可核对", f"{cited_file}{at}（上游参考树不在，这一格按定义没法核对）"
     if exact.is_file() and not bare:
         return exact.read_text(encoding="utf-8", errors="replace").splitlines(), _rel(exact), "工作树"
     # 裸名先当上游看，再看本地同名：这批文档里 `package.json:6`、`session/types.ts:473` 写的都是
@@ -461,6 +501,15 @@ def _tree_for(cited_file: str, start: int, end: int | None, tokens: list[str], b
     if upstream is not None:
         lines, basis_note = upstream
         return lines, cited_file, basis_note
+    if _is_upstream_shaped(cited_file) and not _upstream_tree_present() and not _readable_locally(cited_file):
+        # 上游参考树不在（CI、别人的机器、任何没有 /Volumes/etx/coding/pi 的地方），vendored 副本里
+        # 也没有这一份，本地又折不出同名文件 —— 这一格**没法判**，只能落「不可核对」这一档。
+        # 不许折到本地同名文件上：仓库根自己就有一份 5 行的 package.json（npm workspaces 那层），
+        # 于是 `package.json:6` 会在 CI 第一趟报「越界」、`agent/tsconfig.build.json:2` 报
+        # 「文件不存在」，而那 15 格里没有一条是记录写错（本轮接 CI 时实测出来的）。
+        # 但「本地折得出同名」不能省：`agentStream.ts` 是**本工程** `frontend/src/domain/` 那个文件，
+        # 上游整包与 vendored 里都没有它，一律降级就把一格本来验得出的引用说成了判不了（CI 实测）。
+        return None, "上游不可核对", f"{cited_file}{at}（上游参考树不在，这一格按定义没法核对）"
     if exact.is_file():
         return exact.read_text(encoding="utf-8", errors="replace").splitlines(), _rel(exact), "工作树"
     if bare:
@@ -472,6 +521,26 @@ def _tree_for(cited_file: str, start: int, end: int | None, tokens: list[str], b
             return None, "上游不可核对", f"{cited_file}{at}（上游参考树不在，没量过）"
         return None, "上游未 vendored", f"{cited_file}{at}"
     return None, "文件不存在", f"{cited_file}{at}"
+
+
+def _readable_locally(cited: str) -> bool:
+    """这份引用能不能在**本机读到的本工程代码**里落到一个真实文件上（不含上游整包）。
+
+    两条排除各挡一个诱饵，两个诱饵都实测过：
+    * `resolve()` 第一条候选就是仓库根同名文件 —— 根上那份 5 行的 `package.json`（npm
+      workspaces 那层）会让 `package.json:6` 从「不可核对」变成一条假的「越界」。
+    * `docs/**` 里的是**别的仓库**的字节样本：裸写的 `types.ts` 折到 vendored 那一份上，
+      等于拿 11 份样本冒充整包里的唯一同名文件，而整包 `types.ts` 有好几份 —— 量出来是
+      两条假的「行号已漂移」（reference-lock:616/619）。
+    """
+    if "/" in cited:
+        return (REPO / cited).is_file()
+    local = resolve(cited)
+    if local is None or not local.is_file():
+        return False
+    # 用 Path 比，不用字符串：Windows 上 `_rel()` 给的是反斜杠，`startswith("docs/")` 在那儿
+    # 永远为假 —— 这条排除会在作者的机器上生效、在 CI/Windows 上静默失效。
+    return local != REPO / cited and REPO / "docs" not in local.parents
 
 
 def check_line(tokens: list[str], own: list[str], cited_file: str, start: int, end: int | None,
@@ -661,6 +730,11 @@ def scan(doc: Path, with_cause: bool = False) -> list[tuple]:
 
 
 def main(argv: list[str]) -> int:
+    # 输出里全是中文与非 ASCII 破折号，而 Windows 中文语言区的 stdout 默认是 GBK：一条「−」
+    # 就能让门在打印第一行缺陷时 UnicodeEncodeError 崩掉，缺陷反而看不见。编码写死 utf-8。
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     positional = [arg for arg in argv if not arg.startswith("--show-unverifiable")]
     docs = [REPO / arg for arg in positional] or [REPO / doc for doc in DEFAULT_DOCS]
     for doc in docs:

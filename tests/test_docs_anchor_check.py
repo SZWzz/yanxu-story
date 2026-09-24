@@ -441,10 +441,23 @@ def test_an_exported_ts_class_counts_as_a_definition(tmp_path):
     assert "(符号位)" in local[1], local
 
 
+def _needs_upstream_bytes(cited: str) -> None:
+    """这一格要的是**上游整包**里的字节：整包没挂、仓库内 vendored 样本也顶不上时，记环境阻塞。
+
+    判据直接问尺子本人（`_tree_for`），不在测试里再写一遍「哪些路径算上游」—— 两份规则一定漂移。
+    这一格也不算缺陷：记录是对的，是这台机器读不到那些字节（与 `test_the_whole_corpus_is_clean_even_
+    without_the_upstream_tree` 同一口径）。
+    """
+    if CHECKER._tree_for(cited, 1, None, [], None, None, "")[0] is None:
+        import pytest
+        pytest.skip(f"上游整包不在（{PI_REPO}）且未 vendored：{cited} 这一格按环境没法判，不拿别的树顶测")
+
+
 def test_a_barrel_reexport_is_a_registration_not_a_definition(tmp_path):
     """`packages/agent/src/index.ts` 的 `export type { AttributeValue, … }` 块里，名字不是被定义的，
     是被再导出的 —— 移植清单 909 格量的正是这种「从哪行进来的」。行号引用有「注册位」这一档
     （MX40/MX41 守着），符号引用以前只看定义，于是 `index.ts#AttributeValue` 报「符号不存在」。"""
+    _needs_upstream_bytes("packages/agent/src/index.ts")
     status, note = _scan(tmp_path, "`AttributeValue` 从 `packages/agent/src/index.ts#AttributeValue` 进来。\n")[0][:2]
     assert status == "OK", f"再导出位应当算验过，实得 {status} / {note}"
     assert "注册" in note, f"要说清算的是注册位而不是定义：{note}"
@@ -535,6 +548,16 @@ def test_a_bare_local_python_file_is_still_verified_without_the_upstream_tree(tm
     assert "（工作树）" in ok[1], ok
     bad = _scan(tmp_path, "守卫在 `backend/ai.py:1500-1500` 的 `update_model_settings`。\n")[0]
     assert bad[0] == "行号已漂移", bad
+    # 名字说的是「裸写」，那就得有裸写的那一半：`agent_store.py` 只在本工程 `backend/` 里有一份，
+    # 「不可核对」这一档不许把它一起吞掉。（这一半是 2026-09-24 补的：取树顺序改成「本地精确路径
+    # 先于降级」之后，上面那两格在变异体里也照样绿 —— MX96 因此一度失去牙齿，裸写这一半才量得到。）
+    store = (REPO / "backend" / "agent_store.py").read_text(encoding="utf-8").splitlines()
+    defined = re.search(r"^def (\w{6,})", "\n".join(store), re.M)
+    assert defined, "backend/agent_store.py 里至少要有一个可引的定义"
+    line = next(i + 1 for i, row in enumerate(store) if f"def {defined.group(1)}(" in row)
+    bare_ok = _scan(tmp_path, f"| `{defined.group(1)}` | `agent_store.py:{line}` | 裸写的那一格 |\n")[0]
+    assert bare_ok[0] == "OK", f"裸写的本地 .py 被「不可核对」吞掉了：{bare_ok}"
+    assert "（工作树）" in bare_ok[1], bare_ok
 
 
 def test_the_cause_partition_covers_every_unverifiable_cell(tmp_path):
@@ -731,6 +754,7 @@ def test_the_cause_bucket_uses_the_same_tree_path_as_the_verdict():
     不是引用错 —— 而 `_cause_of` 的 docstring 正写着「同一套 `_source_lines`」，那句就是自供。
     """
     wrong_bucket = "目标取不到内容（未 vendored 的上游路径或路径写错）"
+    _needs_upstream_bytes("agent-loop.ts")
     lines_via_verdict = CHECKER._tree_for("agent-loop.ts", 767, None, [], None, None, ":767")[0]
     assert lines_via_verdict is not None and len(lines_via_verdict) > 500, "前提：判据这条路读得到"
     assert CHECKER._source_lines("agent-loop.ts", None, None) is None, "前提：成因那条路读不到（这就是分叉）"
