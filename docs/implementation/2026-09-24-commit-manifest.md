@@ -245,7 +245,16 @@
 
 - **§8-4 真实 Provider 可用性仍是验收阻塞**（作者本轮重申）：未授权、未验证**不等于豁免**。`scripts/p10_provider_canary.py` 只跑过未授权臂（退出码 2、一次请求都不发），这台机器现在也没有任何可用凭据（凭据文件不存在、环境无 `*_API_KEY`/`*_TOKEN`、无 `.env`）—— 双重阻塞按环境阻塞记，**不用 mock 顶替**。本轮依旧没有调用真实供应商。
 - **#23 已按作者第三次裁定闭合**：正式预算 = 进度事件交付延迟 P95 ≤ 50 ms（perf 新增 §3.16，§3.2 预算列加一行）。限定原样带：保护「生成后及时送达并被客户端解析」这段本地存储与传输增加的等待，**不代表模型首字延迟、不代表浏览器完成绘制**；条件沿用两扇合格窗口的环境与四道检查、每窗口 ≥100 个独立回合 + ≥400 个进度事件；相对两窗口里较高的 P95 39.177 ms 余量约 10.8 ms —— 这是**作者接受的性能约束，不是两次测量证明的人类感知阈值**；不合格窗口继续记为不作判定；正文帧只留诊断用途，整回合 ≤ 80 ms 不变。
-- **本笔提交已获授权（作者 item 3）**：214 份候选显式纳入，release-paths 的 strict-xfail 同一笔摘除；**不 push、不打 tag、不发布，VERSION 不动**。清单外改动保留，不用 `add -A` 扩大范围。暂存之后重测全量 = **1207 passed / 0 xfailed / 0 failed**。
+- **本笔已提交（作者 item 3 授权）= `284c325`**：214 份候选显式纳入，release-paths 的 strict-xfail 同一笔摘除；暂存前与这份清单逐份 diff 为空，索引里零份原始夹具，真 clone 复验 74 passed / 1 skipped + `--verify-pinned` 通过。提交时按裁定不 push；**推送是作者之后单独下的指令，已执行**：`fb2e21e..284c325 main -> main`，快进（先 fetch 核过 origin/main 正是本 commit 的父）、非 force、未打 tag、未发布、VERSION 不动。清单外改动保留，不用 `add -A` 扩大范围。**CI 结果仍未验证**：本机 `gh` 未认证，`quality.yml` 那三个 job 跑没跑、绿没绿我查不到也不猜。暂存之后重测全量 = **1207 passed / 0 xfailed / 0 failed**。
 - CI 仍是**未验证**：本机 Python 3.12 的绿不代表 `python-floor`（3.10/3.11）会过，两道 instrument 门也从没在真实 runner 上跑过。这一格不在任何「已达成」里。
 - 0.6.0 计划在 HEAD 是 236 行、工作树 238 行，同一条 criterion 在 219 vs 221 —— **计划必须与引用它的记录同批提交**，否则所有 `§NNN` 引用对 clone 的人偏移两行。
 - `git add` 之后先 `git diff --cached --stat` 复核范围（应为 **214** 份），再按组提交；安装证明从**工作树**构建，看不见「文件存在但没入库」这类缺口（#24 那轮的教训），所以这份清单的复核走的是上面的导出目录与临时仓库，不是安装证明。
+
+## 第二笔：第五十八次（评审 astra 三条修复）—— 待提交清单
+
+共 **14** 份：`.github/workflows/quality.yml` `backend/agent_limits.py` `backend/agent_runtime/provider.py` `backend/agent_service.py` `docs/implementation/2026-09-24-0.6.0-change-report-for-review.md` `docs/implementation/2026-09-24-commit-manifest.md` `docs/implementation/rebuild-progress.md` `docs/implementation/v0.6.0-python-pi-agent-core-progress.md` `scripts/docs_anchor_check.py` `scripts/p02_mutation_proof.py` `tests/agent_runtime/test_core_service_flow.py` `tests/agent_runtime/test_provider_openai_compat.py` `tests/test_agent_core_boundaries.py` `tests/test_docs_anchor_check.py`
+
+- 范围按 `git status --porcelain --untracked-files=all` 实取，与下面「提交前核对」逐份 diff 为空。
+- 运行时代码三份（`backend/agent_runtime/provider.py`、`backend/agent_service.py`、`backend/agent_limits.py`）改的都是**失败文本的外发形状**，不触碰 API/SSE/审批/CAS/staged/unknown 的判定路径；所以 §8-3 那两把跨树量具仍沿用第五十四次的数，并在这里写明是沿用。
+- CI 配置 `quality.yml` 只加 `fetch-depth: 0`（跑锚点门的那个 job）；这一条**只能由真 CI 证明**，本地给不了证据。
+- 提交前核对：全量 1217 passed / 0 xfailed、vaultguard 同数未碰真库、锚点门 2362/OK 1616/缺陷 0、电池 358 条 `--check-anchors` 0 坏（新增/重指 6 支点名 6/6 KILLED，未整份重跑）、`git diff --check` 干净、staged 内容凭据形状扫描 0 命中、`quality.yml` YAML 解析通过。

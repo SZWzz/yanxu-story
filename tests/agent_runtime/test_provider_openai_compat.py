@@ -186,6 +186,12 @@ def test_api_key_travels_only_as_a_header_and_never_in_payload_or_error_text() -
         _kinds, final = call_stream(stream_fn, [UserMessage(content="问")])
         assert SENTINEL_KEY not in (final.error_message or ""), "错误文本会被宿主写进 timeline 给浏览器看"
         assert SENTINEL_KEY not in json.dumps(final.__dict__, default=str)
+        # 第二道断言是 2026-09-24 补的：只盯「我们那张 key 没被回显」在有了脱敏之后**会变虚**
+        # —— 凭据形状会被红掉，于是「把整个请求头字典抄进正文」这种写法也能通过。
+        # 用一个非凭据的请求头值钉住真正的政策：**请求头不进正文**，不管它像不像秘密。
+        message = final.error_message or ""
+        for value in ("https://storyide.local", "StoryIDE/0.3.2"):
+            assert value not in message, f"请求头被抄进失败信息了：{message}"
 
 
 def test_reasoning_from_options_maps_onto_the_provider_field() -> None:
@@ -723,3 +729,56 @@ def test_capability_row_reports_models_without_a_known_ladder() -> None:
     row = capability_for("command-code")
     assert row.reasoning_source == "none"
     assert capability_for("unknown-brand").protocol == "openai-chat-completions"
+
+
+# --- provider 错误正文里的凭据：不许变成失败信息的一部分 --------------------------
+
+PROVIDER_ECHOED_SECRET = "sk-SYNTHETIC-leak-me-9f3a"
+
+
+def test_a_provider_error_body_cannot_carry_a_credential_into_the_failure_text() -> None:
+    """有些网关会把凭据回显进错误正文（`Invalid API key: sk-…`），而这段正文**会被宿主写进
+    durable 事件、时间线、浏览器**。既有那条哨兵用例只证「我们自己那张 key 没被我们抄进正文」，
+    证不到「provider 抄回来的东西」—— 评审 astra 用本地桩实测出的是后者。
+
+    同时不许把诊断价值一起扔了：机器可读代码、HTTP 状态、我们自己的解释句都要在，
+    还要留一个可比对的摘要，让人能对上服务端日志里的那一条。
+    """
+    plan = {"kind": "status", "code": 401,
+            "body": {"error": {"message": f"Invalid API key: {PROVIDER_ECHOED_SECRET} for project 42"}}}
+    with WireFixture([plan]) as fixture:
+        _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    message = final.error_message or ""
+    assert PROVIDER_ECHOED_SECRET not in message, message
+    assert "sk-" not in message, f"凭据形状的串还在往外走：{message}"
+    assert message.split(":", 1)[0].strip() == "provider_auth_failed", message
+    assert "401" in message and "API key" in message, "光剩代码不带解释，作者不知道怎么修"
+    assert "[redacted" in message, message
+    assert "body-digest" in message, "没有可比对的摘要，报错与日志对不上号"
+
+
+def test_a_url_with_inline_credentials_does_not_leak_through_the_exception_text() -> None:
+    """连不上时 `OSError` 的字符串里可能带 `https://user:***@host`；那条也要过红。"""
+    import backend.agent_runtime.provider as provider
+
+    safe = provider._safe('provider stream interrupted: OSError: cannot connect to '
+                          'https://author:sk-live-ABCDEFGH1234567890@gw.internal/req')
+    assert "sk-live-ABCDEFGH1234567890" not in safe, safe
+    assert "author" not in safe.split("interrupted")[-1] or "****" in safe or "[redacted" in safe, safe
+
+
+def test_the_machine_readable_codes_still_win_over_redaction() -> None:
+    """脱敏不许顺手把 `classify_http_failure` 用来分类的那些串吃掉 —— 代码是公开面。
+
+    做法上是「先按原文分类、再对要外发的文本做红」，这条用例钉住这个顺序不被写反。
+    """
+    for status, body, expected in (
+        (429, {"error": {"message": "CreditError: insufficient balance, key sk-TOPUP-9f3a1b2c"}},
+         "provider_credits_exhausted"),
+        (401, {"error": {"message": "Invalid API key: sk-SYNTHETIC-leak-me-9f3a"}}, "provider_auth_failed"),
+    ):
+        with WireFixture([{"kind": "status", "code": status, "body": body}]) as fixture:
+            _kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+        message = final.error_message or ""
+        assert message.split(":", 1)[0].strip() == expected, message
+        assert "sk-" not in message, message

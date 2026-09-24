@@ -937,3 +937,67 @@ def test_a_legacy_batch_from_another_turn_is_never_worn_as_this_turns_authority(
     )
 
     assert load_checkpoint(journal, turn["id"]) is None, "别回合的批次不许拿来当这一回合的恢复事实"
+
+
+# ── 评审 astra 2026-09-24 第 1 条（P1）：失败信息里的凭据不许进库、不许进时间线 ──────
+
+HOST_SIDE_SECRET = "sk-SYNTHETIC-host-side-leak-9f3a"
+
+
+def _everything_the_author_can_read(service: AgentService, journal: AgentStore, session_id: str,
+                                    turn: dict[str, Any]) -> str:
+    """作者能看见的全部面：durable 事件（含公开投影）、时间线、回合行。
+
+    为什么要一次串起来查：泄漏点是分散的 —— 事件 payload、`error_message` 列、回合行的
+    `error_message` 是三处落点，只查其中一处会留下「测了但没堵住」的假绿。
+    """
+    durable = journal.list_events(session_id, limit=500)
+    public = service.timeline("alpha", session_id)["events"]
+    return json.dumps({"durable": durable, "public": public, "turn": turn},
+                      ensure_ascii=False, default=str)
+
+
+def test_a_failure_message_cannot_carry_a_credential_into_events_timeline_or_the_turn_row(tmp_path):
+    """适配器已经红过一遍了，这一条钉的是**宿主自己那道闸**。
+
+    理由不是信不过适配器，是这两件事本来就分开：适配器只管它生成的那三种文本，而 `message`
+    还能从别处来（`AgentEngineBlocked.detail`、工具事件带回来的正文）。宿主是把这句话
+    写进 durable 日志的那一层，所以它必须自己也会红一次。
+    """
+    calls = {"core": 0}
+    service, journal, _store = _service(
+        tmp_path,
+        stream=stepping(_said(_text("半句"), stop=StopReason.ERROR,
+                              error=f"provider_auth_failed: 认证失败：Invalid API key: {HOST_SIDE_SECRET}")),
+        calls=calls,
+    )
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    turn = _submit_and_wait(service, session["id"], "leak-1", "塔亮着吗？", {"failed", "succeeded"})
+
+    assert turn["status"] == "failed", turn
+    blob = _everything_the_author_can_read(service, journal, session["id"], turn)
+    assert HOST_SIDE_SECRET not in blob, "凭据形状的串落进了作者能读到的面"
+    assert "[redacted" in blob, "红过要留下痕迹，不能静默吞字（吞了字就等于丢了诊断）"
+    # 代码那一位仍然要在：前端按它挑解释与按钮，红脱敏不许把它一起洗掉
+    assert "provider_auth_failed" in blob
+
+
+def test_redaction_at_the_host_boundary_does_not_touch_author_content(tmp_path):
+    """红只在**失败文本**那一条路上；正文、工具结果、审批预览都不该被动。
+
+    这条看起来多余，其实是防一种很容易犯的修法：把 `redact_secrets` 挂到 `bounded_value`
+    或公开投影那一层 —— 那会顺手改坏时间线上所有内容，还正好是「测试全绿、内容被悄悄改写」
+    那种退化（作者可见文稿的一致性比这个闸重要得多）。
+    """
+    calls = {"core": 0}
+    service, journal, _store = _service(
+        tmp_path, stream=stepping(_said(_text("塔灯每六秒扫过一次"))), calls=calls)
+    session = service.create_session("alpha", authorization_mode="ask")
+
+    turn = _submit_and_wait(service, session["id"], "clean-1", "塔亮着吗？", {"succeeded", "failed"})
+
+    assert turn["status"] == "succeeded", turn
+    text = _everything_the_author_can_read(service, journal, session["id"], turn)
+    assert "塔灯每六秒扫过一次" in text, "正文被顺手改写了"
+    assert "[redacted" not in text

@@ -736,3 +736,29 @@ def test_the_cause_bucket_uses_the_same_tree_path_as_the_verdict():
     assert CHECKER._source_lines("agent-loop.ts", None, None) is None, "前提：成因那条路读不到（这就是分叉）"
     cause = CHECKER._cause_of("agent-loop.ts", None, None, 767, 767, ["createAgentLoop"], ["createAgentLoop"])
     assert cause != wrong_bucket, f"取树路径分叉没修：成因把读得到的引用判成 {cause!r}"
+
+
+def test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing_file():
+    """浅克隆里 `git show fb2e21e:…` 全都失败 —— 那不是「记录写错了」，是这棵树没法回答。
+
+    评审 astra 第 2 条：CI 的默认 checkout 是 depth 1，锚点门在浅克隆里报了 221 处
+    「文件不存在」并以退出码 1 失败。那种红会把人送去改**好端端的引用**。所以基准提交
+    本身读不到时要有自己的状态名，而且不能算作「文档缺陷」那一类的红。
+    """
+    lines, status, note = CHECKER._tree_for("backend/agent_harness.py", 808, None, ["agent_harness"],
+                                          None, "0000000000000000000000000000000000000000", ":808")
+    assert lines is None
+    assert status == "基准不可读", (status, note)
+    assert "浅" in note or "fetch-depth" in note, note
+
+
+def test_the_ci_job_that_runs_the_instrument_gates_fetches_full_history():
+    """锚点门要读历史树，那 checkout 步骤就必须把历史拿全 —— 这条钉配置，不靠我记得。"""
+    workflow = (REPO / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
+    anchor_step = workflow[workflow.index("docs_anchor_check.py"):]
+    job_start = workflow.rindex("runs-on:", 0, workflow.index("docs_anchor_check.py"))
+    checkout = workflow[job_start:workflow.index("docs_anchor_check.py")]
+    assert "fetch-depth: 0" in checkout, (
+        f"跑锚点门的那个 job 的 checkout 没有 fetch-depth: 0 —— 浅克隆里它会把历史基准"
+        f"读成缺失文件：{checkout[:220]}")
+    assert anchor_step, "CI 里找不到锚点门那一步"

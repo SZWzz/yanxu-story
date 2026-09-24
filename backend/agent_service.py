@@ -67,7 +67,7 @@ from .ai import (
     agent_wire_headers,
     resolve_agent_endpoint,
 )
-from .agent_limits import bounded_value, serialized_size
+from .agent_limits import bounded_value, redact_secrets, serialized_size
 from .story_state import StoryStateError, StoryStateStore
 from .story_documents import ChapterDocumentAdapter
 
@@ -1891,7 +1891,7 @@ class AgentService:
             if isinstance(exc, AgentEngineBlocked):
                 # 判据说谁都不能跑：代码就是它给的那个原因，不许被压成 `agent_failed`
                 # 再被上层当成「重试一次也许就好了」。
-                code, message = exc.reason, (exc.detail or exc.reason)
+                code, message = exc.reason, redact_secrets(exc.detail or exc.reason)
             logger.exception(
                 "StoryIDE agent preparation failed code=%s exception_type=%s",
                 code,
@@ -2197,6 +2197,17 @@ class AgentService:
 
     @staticmethod
     def _safe_failure(exc: Exception) -> tuple[str, str]:
+        """分类完之后**再红一遍**：这条路上的文本会进 durable 事件、时间线、浏览器。
+
+        适配器那一侧已经红过一次（`provider._safe`），这里不是信不过它，而是这句话还有别的来源：
+        `AgentEngineBlocked.detail`、工具事件带回来的正文、以及以后任何把 provider 正文塞进
+        message 的写法。宿主是把它写进持久日志的那一层，所以自己必须有一道。
+        """
+        code, message = AgentService._classify_failure(exc)
+        return code, redact_secrets(message)
+
+    @staticmethod
+    def _classify_failure(exc: Exception) -> tuple[str, str]:
         if isinstance(exc, CoreRunFailed):
             # 引擎已经报出它是哪一种失败：代码原样落库，别再往下落到
             # 「没有正文 ⇒ invalid_model_output」那条兜底 —— 那会把可重试的
@@ -2285,6 +2296,9 @@ class AgentService:
 
         if not safe_parts:
             return code, message
+        # 红只在 `_safe_failure` 那一处做，这里不再叠第二层：叠了之后「撤掉宿主那道红」的变异
+        # 会被这一层盖住（实测存活过一次）。诊断各位都过 `safe_identifier`（字符集 + 160 上限），
+        # 真要漏也只漏provider 给的 request id 这种非凭据串。
         return code, f"{message}（诊断：{'；'.join(safe_parts)}）"
 
     @staticmethod
@@ -2317,11 +2331,9 @@ class AgentService:
         if isinstance(error, Mapping):
             error = error.get("message") or error.get("code")
         safe_error = re.sub(r"\s+", " ", str(error or "").strip())
-        safe_error = re.sub(
-            r"(?i)(api[_ -]?key|authorization|token|secret)\s*[:=]\s*\S+",
-            r"\1=[redacted]",
-            safe_error,
-        )[:320]
+        # 这里原来自带一条只认 `api_key|authorization|token|secret` 的正则 —— 同一个目的两份实现，
+        # 而那份漏了 `sk-…` 这类前缀形状。换成共用那一条（覆盖更宽，也不再有两处要各改一遍）。
+        safe_error = redact_secrets(safe_error)[:320]
         if not safe_error:
             return code, message
         return "agent_tool_failed", f"Agent 工具 {tool_name} 执行失败：{safe_error}"

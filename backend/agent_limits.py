@@ -8,8 +8,36 @@ many individually small values can still produce an unbounded response.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+# ── 秘密要在离开进程之前红掉 ────────────────────────────────────────────────────
+# 为什么放在这里：这个模块已经管「值与公开投影的外发预算」（大小、深度、截断），
+# 凭据脱敏是同一家族 —— 管的是「同样的值，哪一种字符不许出去」。
+#
+# 它挡不住什么，说清楚比含糊更省事：这是**形状**匹配，不是语义识别。一条被截成两半、
+# 换成自定义前缀、或者编码过（base64）的秘密它认不出来。所以策略那一半才是主防线 ——
+# provider 的错误正文**不整段外发**（`provider.error_preview`：红过 + 截断 + 不可反推的摘要），
+# 这里的红只是「就算有人以后又把正文塞进消息里，凭据也过不去」的第二道。
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    # 先吃 URL 里的 userinfo（`https://user:pass@host`），否则键形状那一条会剩下用户名
+    (re.compile(r"(?i)\b(https?://)[^\s/@:]+:[^\s@/]+@"), r"\1[redacted credential]@"),
+    (re.compile(r"(?i)\b(bearer|basic|token)\s+[A-Za-z0-9._~+/=-]{6,}"), "[redacted credential]"),
+    (re.compile(r"\b(?:sk|pk|xox[abprs]?|ghp|gho|ghs|github_pat|ya29)[-_][A-Za-z0-9]{4,}[A-Za-z0-9_-]*"),
+     "[redacted credential]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{12,}\b"), "[redacted credential]"),
+    (re.compile(r"(?i)\b(api[-_]?key|access[-_]?token|secret[-_]?key|client[-_]?secret|authorization|password)"
+                r"(\s*[:=]\s*)([\"']?)(?!\[redacted)[^\s\"',;}&]{4,}"), r"\1\2\3[redacted]"),
+)
+
+
+def redact_secrets(value: object) -> str:
+    """把已知形状的凭据从自由文本里换掉，其余内容原样保留。"""
+    text = str(value if value is not None else "")
+    for pattern, replacement in _SECRET_PATTERNS:
+        text = pattern.sub(replacement, text)
+    return text
 
 
 def serialized_size(value: Any) -> int:

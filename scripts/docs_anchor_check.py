@@ -27,7 +27,8 @@
 用法：
     .venv/bin/python scripts/docs_anchor_check.py                 # 默认查 0.6.0 那批文档
     .venv/bin/python scripts/docs_anchor_check.py docs/.../*.md   # 查指定文件
-退出码：0 = 没有「文件不存在 / 越界 / 行号已漂移 / 符号不存在 / 符号多处定义」；1 = 有；2 = 用法错误。
+退出码：0 = 没有「文件不存在 / 越界 / 行号已漂移 / 符号不存在 / 符号多处定义」；1 = 有；
+2 = 用法错误，**或这棵 clone 读不到历史基准**（浅克隆：那些引用一格都没被核过，别说门过了）。
 """
 
 from __future__ import annotations
@@ -117,6 +118,12 @@ def _rel(path: Path) -> str:
 
 
 @lru_cache(maxsize=256)
+def _commit_present(repo: Path, rev: str) -> bool:
+    """这棵 clone 里到底有没有那个提交 —— 浅克隆里它没有，而那时「读不到」不是「不存在」。"""
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "-e", f"{rev}^{{commit}}"],
+                          capture_output=True).returncode == 0
+
+
 def _blob_from_commit(repo: Path, rev: str, rel: str) -> str | None:
     """`git show <rev>:<path>` 的内容；不在树里返回 None（不抛）。"""
     proc = subprocess.run(["git", "-C", str(repo), "show", f"{rev}:{rel}"],
@@ -417,6 +424,12 @@ def _tree_for(cited_file: str, start: int, end: int | None, tokens: list[str], b
         basis = None
     use_basis = per_cite_basis or basis
     if use_basis:
+        if not _commit_present(REPO, use_basis):
+            # 「这棵 clone 里没有那个提交」与「那份文件不在那棵树里」是两件不同的事，混起来的代价很具体：
+            # CI 的默认浅克隆里，221 格好端端的引用会被读成「文件不存在」并以退出码 1 失败，
+            # 于是下一次有人会去把**对的**引用改坏（评审 astra 2026-09-24 第 2 条）。
+            return None, "基准不可读", (f"{cited_file}{at}（基准 {use_basis[:7]} 不在这棵 clone 里 —— "
+                                       f"浅克隆？这一步需要 fetch-depth: 0；这一格按环境没法判，不算文档缺陷）")
         source = _lines_at_commit(use_basis, cited_file)
         if source is None:
             return None, "文件不存在", f"{cited_file}{at}（基准 {use_basis[:7]} 的那棵树里没有这份文件）"
@@ -575,9 +588,12 @@ def _cause_of(cited: str, basis: str | None, rev: str | None, start: int, stop: 
     # 取树必须走判据那一条 `_tree_for`，不是 `_source_lines`：后者少了「裸写的上游文件名
     # 按 packages/…/src/… 折回去」那一层，于是 `agent-loop.ts:767` 这种判据读得到的引用
     # 会被成因说成「未 vendored / 路径写错」。第五十四次的 RED 用例钉的就是这一句。
-    source = _tree_for(cited, start, stop, tokens, basis, rev, "")[0]
-    if source is None:
+    probe = _tree_for(cited, start, stop, tokens, basis, rev, "")
+    if probe[0] is None:
+        if probe[1] == "基准不可读":
+            return "基准提交不在这棵 clone 里（浅克隆/未 fetch 历史：环境没法判，不是记录写错）"
         return "目标取不到内容（未 vendored 的上游路径或路径写错）"
+    source = probe[0]
     if start <= len(source) and not _row_has_information(" ".join(source[start - 1:stop])):
         return "被引那一行没有信息（空行或只剩收尾符号）—— 行号要指到有内容的那一行"
     own_rx = [re.compile(rf"\b{re.escape(tk)}\b") for tk in own]
@@ -656,9 +672,10 @@ def main(argv: list[str]) -> int:
     for doc in docs:
         for status, note, lineno, context in scan(doc):
             counts[status] = counts.get(status, 0) + 1
-            if status not in {"OK", "无从判断", "上游未 vendored", "上游不可核对", "上游多处同名"}:
+            if status not in {"OK", "无从判断", "上游未 vendored", "上游不可核对", "上游多处同名",
+                             "基准不可读"}:
                 bad.append((status, f"{_rel(doc)}:{lineno}", note, "", context))
-    order = ["OK", "无从判断", "上游未 vendored", "上游不可核对", "上游多处同名",
+    order = ["OK", "无从判断", "上游未 vendored", "上游不可核对", "上游多处同名", "基准不可读",
            "行号已漂移", "越界", "文件不存在", "符号不存在", "符号多处定义"]
     print("锚点总数 " + str(sum(counts.values())) + "：" + "、".join(
         f"{key} {counts[key]}" for key in order if key in counts))
@@ -692,6 +709,13 @@ def main(argv: list[str]) -> int:
               + "（合计 " + str(sum(tiers.values())) + "；没落进任何档的旧记录按定义位算）")
     for status, where, note, _empty, context in bad:
         print(f"  [{status}] {where} → {note}\n            引用处：{context}")
+    if counts.get("基准不可读"):
+        # 浅克隆里每一格基准引用都会落到这一档。这时候既不能说门过（那些引用其实没被核过），
+        # 也不能说记录有缺陷（记录是对的，是这棵 clone 答不了）—— 用另一个退出码并说清修法。
+        print(f"环境阻塞：{counts['基准不可读']} 格的基准提交不在这棵 clone 里 —— 本次**没有**核过这些引用。"
+              f"CI 请把 checkout 历史取全（`fetch-depth: 0`），本地别用 `--depth 1` 的 clone 跑这道门。",
+              file=sys.stderr)
+        return 2
     return 1 if bad else 0
 
 

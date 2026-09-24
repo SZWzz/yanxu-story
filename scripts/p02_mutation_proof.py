@@ -78,6 +78,7 @@ LEGACY_PROOF = REPO / "scripts/p10_legacy_vault_proof.py"  # 旧数据恢复那�
 ANCHOR_CHECK = REPO / "scripts/docs_anchor_check.py"  # 文档锚点那把尺子
 CONTRACT_PROBE = REPO / "scripts/p10_engine_contract_probe.py"  # 公开契约那把跨树差分
 P06_PERF = REPO / "scripts/p06_perf_stream_baseline.py"  # 性能基线那把量具
+QUALITY = REPO / ".github/workflows/quality.yml"  # CI 那三步门
 SELF_BATTERY = REPO / "scripts/p02_mutation_proof.py"  # 电池跑者自己（它也得能被判）
 
 # P10 用的测试文件路径（Z 系列）
@@ -818,10 +819,13 @@ MUTATIONS = [
         "tests/agent_runtime/test_provider_openai_compat.py::test_a_custom_role_reaching_the_wire_is_refused_not_dropped",
     ),
     (
-        "P15 失败信息把请求头一起回显（凭据会进 timeline 给浏览器）",
+        "P15 失败信息把请求头一起回显（凭据会进 timeline 给浏览器）。锚点在第五十八次跟着"
+        "「外发吃红过的预览」挪过一次位置；注意它钉的是「不把请求头抄进正文」，"
+        "**挡不到** provider 把凭据回显进错误正文那条路 —— 那一格是 MX112 补的（astra 实测出的 P1）",
         PROVIDER,
-        "                    f\"{guidance}（provider returned HTTP {response.status}: {detail}）\",",
-        "                    f\"{guidance}（HTTP {response.status}: {detail} request_headers={headers}）\",",
+        "                    f\"{guidance}（provider returned HTTP {response.status}: {error_preview(detail)}）\",",
+        "                    f\"{guidance}（HTTP {response.status}: {error_preview(detail)} "
+        "request_headers={headers}）\",",
         "tests/agent_runtime/test_provider_openai_compat.py::test_api_key_travels_only_as_a_header_and_never_in_payload_or_error_text",
     ),
     (
@@ -2591,11 +2595,58 @@ MUTATIONS = [
         'tests/test_p06_quiet_window.py::test_progress_visibility_and_frame_interval_stay_two_separate_cells',
     ),
     (
+        'MX111 让失败信息出口不再红脱敏：astra 实测过的那条泄漏就回来了 —— provider 把凭据回显进'
+        '错误正文时，那句话会一路进 durable 事件、时间线、浏览器（评审第 1 条 P1）',
+        PROVIDER,
+        '    return redact_secrets(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\\n", " ")',
+        '    return str(message)[:MAX_ERROR_MESSAGE_CHARS].replace("\\n", " ")  # MX111：不红',
+        # 目标用例是**直接调 `_safe`** 的那一条：HTTP 正文那条路上 `error_preview` 自己也红，
+        # 拿它当判据就成了两层同证（第一版 MX111 因此存活过 —— 存活的是「被另一层盖住」，不是守卫有效）。
+        'tests/agent_runtime/test_provider_openai_compat.py::'
+        'test_a_url_with_inline_credentials_does_not_leak_through_the_exception_text',
+    ),
+    (
+        'MX112 把 provider 正文整段透传（去掉红 + 截断 + 摘要那一份预览）：诊断看起来更全，'
+        '代价是任何回显进正文的凭据都变成公开面 —— 这一支钉的是「分类吃原文、外发吃红过的」那个顺序',
+        PROVIDER,
+        '                    f"{guidance}（provider returned HTTP {response.status}: {error_preview(detail)}）",',
+        '                    f"{guidance}（provider returned HTTP {response.status}: {detail}）",  # MX112',
+        'tests/agent_runtime/test_provider_openai_compat.py::'
+        'test_a_provider_error_body_cannot_carry_a_credential_into_the_failure_text',
+    ),
+    (
+        'MX113 撤掉宿主自己那道红：适配器红过一次不等于宿主不用管 —— `AgentEngineBlocked.detail`'
+        '与工具事件正文走的是别的路，而把这句话写进持久日志的是宿主',
+        AGENT_SERVICE,
+        '        code, message = AgentService._classify_failure(exc)\n        return code, redact_secrets(message)',
+        '        code, message = AgentService._classify_failure(exc)\n        return code, message  # MX113：宿主不红',
+        'tests/agent_runtime/test_core_service_flow.py::'
+        'test_a_failure_message_cannot_carry_a_credential_into_events_timeline_or_the_turn_row',
+    ),
+    (
+        'MX114 把 CI 里那份「取全历史」撤掉：浅克隆下锚点门会把 221 格好引用读成「文件不存在」，'
+        '下一次有人就会为了过门去把对的引用改坏（评审 astra 第 2 条）',
+        QUALITY,
+        '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0',
+        '      - uses: actions/checkout@v4  # MX114：退回默认 depth 1',
+        'tests/test_docs_anchor_check.py::test_the_ci_job_that_runs_the_instrument_gates_fetches_full_history',
+    ),
+    (
+        'MX115 让尺子不再区分「基准提交读不到」与「那份文件不存在」：浅克隆里的环境没法判'
+        '会被印成一堆文档缺陷，而退出码也从「环境阻塞(2)」滑成「记录有问题(1)」',
+        ANCHOR_CHECK,
+        '        if not _commit_present(REPO, use_basis):',
+        '        if False:  # MX115：不查基准在不在',
+        'tests/test_docs_anchor_check.py::'
+        'test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing_file',
+    ),
+    (
         'MX103 让成因重新走 `_source_lines` 那条旧取树路：裸写的上游文件名不再按 packages/…/src/… 折回去，'
         '判据读得到的引用会被印成「未 vendored / 路径写错」—— 第五十四次那一桶 38 格全是这么造出来的',
         ANCHOR_CHECK,
-        'source = _tree_for(cited, start, stop, tokens, basis, rev, "")[0]',
-        'source = _source_lines(cited, basis, rev)',
+        # 第五十八次跟着 `_cause_of` 里那行改了个名（判据与成因仍共用 `_tree_for`，那一半没动）
+        '    probe = _tree_for(cited, start, stop, tokens, basis, rev, "")',
+        '    source = _source_lines(cited, basis, rev)',
         'tests/test_docs_anchor_check.py::test_the_cause_bucket_uses_the_same_tree_path_as_the_verdict',
     ),
 ]
