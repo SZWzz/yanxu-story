@@ -12,8 +12,11 @@ jobs:
       # 锚点门要读**历史树**（记录里 `基准 fb2e21e:` 那一类引用），而 actions/checkout 默认
       # 是 depth 1 —— 浅克隆里那些基准提交根本不在，221 格会被读成「文件不存在」并以退出码 1
       # 失败（评审 astra 2026-09-24 第 2 条实测）。取全历史，不跳过检查。
-      # 只有这个 job 需要：跑套件的 python-floor / frontend / compose 三个 job 都不读历史
-      # （全仓只有 test_release_paths.py 调 git，用的是索引不是历史）。
+      # 上一版这里写着「只有这个 job 需要：跑套件的 python-floor / frontend 都不读历史
+      # （全仓只有 test_release_paths.py 调 git，用的是索引不是历史）」—— 那半句是错的：
+      # `tests/test_docs_anchor_check.py` 自己就通过尺子调 `git show <rev>:<path>` 读历史基准，
+      # 所以 python-floor 两个 job 各 6 格在浅克隆里全红（2026-09-24 推送后实测）。
+      # frontend / compose 确实不读历史（前端门比的是产物摘要，不是 commit）。
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -65,7 +68,12 @@ jobs:
       matrix:
         python-version: ["3.10", "3.11"]
     steps:
+      # 这个 job 也跑全量套件，而套件里的锚点尺子用例读 `基准 <rev>:<path>` —— 浅克隆里
+      # 那 6 格会全体误红（2026-09-24 推送后实测；第五十八次那句「只有 python job 需要
+      # fetch-depth」是错的，判据已换成「凡跑套件者皆要全历史」）。
+      # 这一份与上面那份刻意写成不同字面量（flow 风格）：电池按文本定位变异点，同文会让它打偏。
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }  # python-floor：跑套件，就要历史
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -92,11 +100,18 @@ jobs:
       # `build` re-runs the typecheck gate and emits frontend/dist, which is the
       # exact directory the backend serves (resolve_static_root).
       - run: npm --prefix frontend run build
-      - run: npx --prefix frontend playwright install --with-deps chromium
-      # The browser suite boots its own uvicorn against a throwaway NOTES_DIR and
-      # asserts the page really loaded from the built bundle — no dev server, no
-      # mocked success.
-      - run: npm --prefix frontend run test:browser
+      # 浏览器门要两样东西，runner 上两样都没有（2026-09-24 第一次跑到这一步才现形 ——
+      # 以前 typecheck 先红，这一层根本没人看见）：
+      # ① webServer 起的后端要有解释器 —— config 默认 `.venv/bin/python` 是作者机的检出约定，
+      #    这个 job 用的是 setup-python 装进自己前缀的 python，所以指过去；
+      # ② @playwright/test 从不在 `npm ci` 时自动下载浏览器，得显式装。
+      # 套件自己起一次性 uvicorn（一次性 NOTES_DIR），并断言页面真的来自构建产物 ——
+      # 不是 dev server，也不是假成功。
+      - run: npm --prefix frontend exec playwright install --with-deps chromium
+      - name: browser gate (playwright against the built bundle)
+        env:
+          STORYIDE_PYTHON: python
+        run: npm --prefix frontend run test:browser
 
   compose:
     runs-on: ubuntu-latest

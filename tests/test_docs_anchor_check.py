@@ -776,13 +776,22 @@ def test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing
     assert "浅" in note or "fetch-depth" in note, note
 
 
-def test_the_ci_job_that_runs_the_instrument_gates_fetches_full_history():
-    """锚点门要读历史树，那 checkout 步骤就必须把历史拿全 —— 这条钉配置，不靠我记得。"""
+def test_every_ci_job_that_runs_the_python_suite_fetches_full_history():
+    """凡是跑 Python 套件的 job 都不许是浅克隆 —— 套件里的锚点尺子用例要读 `基准 <rev>:<path>`。
+
+    第五十八次那句「全仓只有 `test_release_paths.py` 调 git，用的是索引不是历史，所以只有跑锚点门
+    的那个 job 需要 fetch-depth: 0」是错的：`tests/test_docs_anchor_check.py` 自己就通过尺子调
+    `git show`，于是 3.10 与 3.11 两个 job 各 6 格在浅克隆里全红（2026-09-24 推送后实测）。
+    上一那条守卫只盯「跑锚点门那一步所在的 job」，看不见这一层 —— 所以这条把判据换成
+    「凡跑套件者皆要全历史」，并自己核它认出了几个 job（认少了就是一条空断言）。
+    """
     workflow = (REPO / ".github" / "workflows" / "quality.yml").read_text(encoding="utf-8")
-    anchor_step = workflow[workflow.index("docs_anchor_check.py"):]
-    job_start = workflow.rindex("runs-on:", 0, workflow.index("docs_anchor_check.py"))
-    checkout = workflow[job_start:workflow.index("docs_anchor_check.py")]
-    assert "fetch-depth: 0" in checkout, (
-        f"跑锚点门的那个 job 的 checkout 没有 fetch-depth: 0 —— 浅克隆里它会把历史基准"
-        f"读成缺失文件：{checkout[:220]}")
-    assert anchor_step, "CI 里找不到锚点门那一步"
+    blocks = re.split(r"^  [\w-]+:\n", workflow, flags=re.M)[1:]
+    running = [block for block in blocks if "python -m pytest" in block]
+    assert len(running) == 2, (
+        f"应正好认出 python 与 python-floor 两个跑套件的 job，实得 {len(running)} —— "
+        "对不上就是这条守卫自己瞎了（改格式或加 job 时它会先红）")
+    shallow = [block.strip().splitlines()[0] for block in running if "fetch-depth: 0" not in block]
+    assert not shallow, f"这些跑套件的 job 还在用浅克隆，历史基准读不到：{shallow}"
+    # 尾注释那一句是给自己的：flow 写法的 floor job 与块状的 python job 都算数，
+    # 但两种写法都得让电池的锚点打得中（见 MX114 与 MX118 各盯一个 job）。

@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { backendPython } from './pythonCommand';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { cpus, totalmem } from 'node:os';
 import { request as apiRequest, type APIRequestContext } from '@playwright/test';
@@ -51,7 +52,7 @@ async function waitForHealth(seconds: number): Promise<void> {
 
 test.beforeAll(async () => {
   server = spawn(
-    join(repoRoot, '.venv/bin/python'),
+    backendPython(repoRoot),
     ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', String(PORT), '--log-level', 'warning'],
     {
       cwd: repoRoot,
@@ -269,7 +270,7 @@ test.describe('T20 性能门禁（§10.3）', () => {
     // 走真实存储调用造历史（claim → finalize），不是往表里塞假行。
     const seedStart = Date.now();
     const seeded = spawnSync(
-      join(repoRoot, '.venv/bin/python'),
+      backendPython(repoRoot),
       [join(repoRoot, 'tests/seed_agent_history.py'), vault, project, '--turns', String(MESSAGES)],
       { cwd: repoRoot, encoding: 'utf-8', env: { ...process.env, PYDANTIC_AI_NO_BANNER: '1' } },
     );

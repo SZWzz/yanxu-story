@@ -261,6 +261,48 @@ def _backend_third_party_imports() -> dict[str, list[str]]:
     return found
 
 
+def _module_providers() -> dict[str, set[str]]:
+    """top-level 模块名 → 提供它的 distribution 名。
+
+    不用 `importlib.metadata.packages_distributions()`：3.10 那一版只认 `*.data/top_level.txt`
+    那一条来源，对 `fastapi` / `pydantic` / `starlette` / `uvicorn` / `aiofiles` / `slowapi`
+    全部返回空 —— 于是「未声明依赖」那条守卫在 3.11/3.12 绿、在 3.10 报出六个**不存在**的缺陷
+    （实测：3.10 的映射 24 项，3.11 与 3.12 都是 45 项；CI 的 python-floor 与本机 .venv310 各撞一次）。
+    这里按 3.11+ 的做法自己走一遍：`top_level.txt` 与 `RECORD` 里的第一段目录名都算，
+    dist 自己的名字再兜底 —— 映射是自己算的，就不随标准库那一版的实现细节漂。
+    """
+    from importlib.metadata import distributions
+
+    out: dict[str, set[str]] = {}
+    for dist in distributions():
+        name = (dist.metadata.get("Name") or "").strip()
+        if not name:
+            continue
+        tops = {name.lower().replace("-", "_")}
+        tops.update((dist.read_text("top_level.txt") or "").split())
+        for line in (dist.read_text("RECORD") or "").splitlines():
+            first = line.split(",")[0].strip().split("/")[0]
+            if not first or first.endswith((".dist-info", ".data", ".egg-info")):
+                continue
+            tops.add(first[:-3] if first.endswith(".py") else first)
+        for top in tops:
+            out.setdefault(top, set()).add(name)
+    return out
+
+
+def test_the_module_provider_map_is_not_the_3_10_one():
+    """这条钉的是上一条的**尺子**：六个真在用的第三方模块必须映射得到提供者。
+
+    没有它，下一次有人会在 3.10 上把「未声明依赖」那条守卫当成产品缺陷去改代码 ——
+    而缺的只是 `packages_distributions()` 那一版的实现。3.12 与 3.10 都跑这一条，
+    两边必须给同样的答案（差一个版本就红，正是我们要的响法）。
+    """
+    providers = _module_providers()
+    missing = sorted(m for m in ("fastapi", "pydantic", "starlette", "uvicorn", "aiofiles", "slowapi")
+                     if not providers.get(m))
+    assert missing == [], f"映射算不出这些模块由谁提供，上一条守卫会在某些版本上报假缺陷：{missing}"
+
+
 def test_every_third_party_module_the_backend_imports_is_declared() -> None:
     """直接 import 别人的包，就得自己声明它：传递依赖会在别人升级那天消失。
 
@@ -270,9 +312,7 @@ def test_every_third_party_module_the_backend_imports_is_declared() -> None:
     唯一提供者并在**导入期**崩，与 `1299b42` 删 frontend 后挂载点崩溃同类。守卫必须在移除
     之前落，之后谁再加一个没声明的 import 就会被这条挡住。
     """
-    from importlib.metadata import packages_distributions
-
-    provided = packages_distributions()
+    provided = {module: sorted(names) for module, names in _module_providers().items()}
     declared = {
         "pyproject.toml": _declared_requirements(REPO_ROOT / "pyproject.toml", block_start="dependencies = ["),
         "requirements.txt": _declared_requirements(REPO_ROOT / "requirements.txt", block_start=None),
@@ -887,9 +927,9 @@ def _pyproject_declared() -> tuple[dict[str, str], set[str], set[str]]:
 #
 # `tomllib` 是 3.11 才进标准库的，而 `requires-python = ">=3.10"` 是发布矩阵：
 # `python-floor` job 在 3.10 上跑全量套件时，上面那条守卫会直接 ImportError ——
-# 红在**读文件**那一步，而不是红在它保护的东西上。本机没有 3.10，所以这里钉两件事：
-# 那份最小解析与 `tomllib` **逐字段相等**（防漂移），以及**没有 tomllib 时仍然读得出来**
-# （防「只在 3.12 绿」）。
+# 红在**读文件**那一步，而不是红在它保护的东西上。这里钉两件事：那份最小解析与**真解析器逐字段相等**（防漂移），以及**没有 tomllib 时仍然
+# 读得出来**（防「只在 3.12 绿」）。第五十八次写「本机没有 3.10」；现在 3.10 与 3.11 两套
+# venv 在本机各跑一遍，CI 的 python-floor 也是判据 —— 那句过期话已随之改掉。
 
 def _declared_without_toml_module(source: str) -> str:
     """在**一个把 tomllib / tomli 都挡掉的子进程**里读 pyproject，回印结果。
@@ -931,15 +971,29 @@ def test_the_pyproject_reader_works_without_tomllib() -> None:
 
 
 def test_the_minimal_parser_agrees_with_tomllib_field_by_field() -> None:
-    """自己那份最小解析不许悄悄漂移：与 `tomllib` 在同一份 pyproject 上逐字段对账。
+    """自己那份最小解析不许悄悄漂移：与**真正的** TOML 解析器在同一份 pyproject 上逐字段对账。
 
     这是「为了兼容而手写解析器」唯一负责任的写法 —— 不然它会变成一个「永远返回上次那份答案」
-    的摆设，而 `tomllib` 那条路才是真判据。
+    的摆设，而标准库那条路才是真判据。
+
+    oracle 按 `tomllib → tomli` 找：第五十八次那条 3.10 的修复只改了**被测方**的回退链，
+    这条用例自己还写着裸的 `import tomllib`，于是它在 3.10 上 `ModuleNotFoundError` ——
+    守卫比它守的东西先坏（CI python-floor 实测）。两个 oracle 都没有时**点名 skip**：
+    那一格在 3.10 上确实没法对账，而为它加一个第三方依赖是作者的依赖决定，不由用例自己做。
     """
-    import tomllib
+    oracle = None
+    for name in ("tomllib", "tomli"):
+        try:
+            oracle = __import__(name)
+            break
+        except ImportError:
+            continue
+    if oracle is None:
+        pytest.skip("这台机器既没有 tomllib（3.10 以下）也没有装 tomli —— "
+                    "对账需要第三方 TOML 解析器当 oracle，环境阻塞记名，不拿最小那份自己对自己")
 
     text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    cfg = tomllib.loads(text)
+    cfg = oracle.loads(text)
     expected = (
         dict(cfg["project"].get("scripts", {})),
         set(cfg["tool"]["setuptools"].get("packages", [])),
@@ -960,3 +1014,77 @@ def test_no_unguarded_tomllib_import_left_in_the_repo() -> None:
                 if "import tomllib" in text and "loader = __import__(name)" not in text:
                     offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}")
     assert offenders == [], f"这些地方的 `import tomllib` 没有 3.10 兜底：{offenders}"
+
+
+def _wait_for_sites_missing_the_asyncio_timeout() -> tuple[list[str], int]:
+    """返回 (缺陷清单, 归属到某个 try 的 `wait_for` 点数)。
+
+    两处容易写错，都是这轮实测出来的：
+    * **每个 `wait_for` 只归最内层那个 try**。整棵子树扫会让外层 try 替内层受过 ——
+      `provider.py` 那个队列循环外层是 `except queue.Empty`、内层本来就接住了
+      `asyncio.TimeoutError`，扫子树会把一条好代码报成缺陷。
+    * **`try/finally`（没有 handler）不算缺陷**：它不吞异常，超时照样往上抛。
+    覆盖的判定：handler 点名 `asyncio.TimeoutError`、或 `Exception`/裸 except、或点名同文件
+    模块级那个把两个类都列进去的常量（`Assign` 与 `AnnAssign` 都要认 —— 生产写的是带注解的）。
+    """
+    offenders: list[str] = []
+    sites = 0
+    for path in sorted((REPO_ROOT / "backend").rglob("*.py")):
+        if "__pycache__" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        covered_names: set[str] = set()
+        for node in tree.body:
+            value = node.value if isinstance(node, (ast.Assign, ast.AnnAssign)) else None
+            if isinstance(value, ast.Tuple) and any(_exception_name(e) == "asyncio.TimeoutError"
+                                                   for e in value.elts):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                covered_names.update(t.id for t in targets if isinstance(t, ast.Name))
+        trys = [n for n in ast.walk(tree) if isinstance(n, ast.Try)]
+        for call in (c for c in ast.walk(tree)
+                     if isinstance(c, ast.Call) and _exception_name(c.func).endswith("wait_for")):
+            owners = [t for t in trys
+                      if (t.lineno, t.col_offset) <= (call.lineno, call.col_offset)
+                      and (call.lineno, call.col_offset) <= (t.end_lineno, t.end_col_offset)]
+            if not owners:
+                continue
+            # 最内层 = 起点最靠后（同起点时取跨度最短）的那一个 try
+            owner = max(owners, key=lambda t: (t.lineno, t.col_offset, -t.end_lineno))
+            sites += 1
+            if not owner.handlers:
+                continue  # try/finally 不吞异常，超时照样往上抛
+            handled = {_exception_name(h.type) for h in owner.handlers}
+            if handled & {"BaseException", "Exception", "asyncio.TimeoutError"}:
+                continue
+            if any(h.type is None for h in owner.handlers):
+                continue  # 裸 except 什么都接
+            if handled & covered_names:
+                continue
+            offenders.append(f"{path.relative_to(REPO_ROOT)}:{owner.lineno} 只点名 {sorted(handled)}")
+    return offenders, sites
+
+
+def _exception_name(node: ast.expr | None) -> str:
+    if node is None:
+        return ""
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"{node.value.id}.{node.attr}"
+    return ""
+
+
+def test_every_async_wait_for_catches_the_timeout_3_10_raises() -> None:
+    """包着 `asyncio.wait_for` 的 try 必须接得住 **3.10 那一个**超时类。
+
+    3.10 里 `asyncio.TimeoutError` 与内置 `TimeoutError` 是两个类，3.11 才合并 —— 所以
+    `except TimeoutError` 在发布下界上等于没写。`backend/agent_tools.py` 那两处就是这么坏的：
+    取消路径漏出 asyncio 异常（CI python-floor 3.10 报 `asyncio.exceptions.TimeoutError`），
+    而轮询那处更糟 —— 每个 `run_bash` 调用第一次 0.1 秒未返回就抛出去，工具在 3.10 上根本不能用。
+    只在 3.12 绿的守卫拦不住这一类，所以这条按**源码形状**判：任何解释器上跑都该给同样答案。
+    """
+    offenders, sites = _wait_for_sites_missing_the_asyncio_timeout()
+    assert sites >= 3, (
+        f"至少要看到三处 `wait_for`（agent_tools 两处 + provider/service），实得 {sites} —— "
+        "解析瞎了的时候这条就是空断言")
+    assert offenders == [], "这些 wait_for 的超时会漏出 3.10：\n" + "\n".join(offenders)

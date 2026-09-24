@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { backendPython } from './pythonCommand';
 import { join } from 'node:path';
 
 import { request as apiRequest, type APIRequestContext } from '@playwright/test';
@@ -34,7 +35,7 @@ export async function startIsolatedBackend(
   const vault = mkdtempSync(join(tmpdir(), 'storyide-isolated-'));
   const origin = `http://127.0.0.1:${port}`;
   const server: ChildProcess = spawn(
-    join(repoRoot, '.venv/bin/python'),
+    backendPython(repoRoot),
     ['-m', 'uvicorn', 'backend.main:app', '--host', '127.0.0.1', '--port', String(port), '--log-level', 'warning'],
     {
       cwd: repoRoot,
@@ -88,7 +89,7 @@ export function startStubProvider(
   toolPlanFile?: string,
 ): ChildProcess {
   return spawn(
-    join(repoRoot, '.venv/bin/python'),
+    backendPython(repoRoot),
     [
       join(repoRoot, 'tests/stub_openai_server.py'),
       '--port',
