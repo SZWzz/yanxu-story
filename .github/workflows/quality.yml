@@ -105,9 +105,15 @@ jobs:
       # ① webServer 起的后端要有解释器 —— config 默认 `.venv/bin/python` 是作者机的检出约定，
       #    这个 job 用的是 setup-python 装进自己前缀的 python，所以指过去；
       # ② @playwright/test 从不在 `npm ci` 时自动下载浏览器，得显式装。
+      # ③ 窄屏那一格断的是标签控件的**文字度量**（宽度下限），runner 镜像不带 CJK 字体时
+      #    Chromium 走兜底字形，量出来的宽度与作者机/Windows 不同 —— 2026-09-24 实测：
+      #    同一格 Linux 241.7px、Windows 与作者机都过。先按作者裁定「换条件再量」把字体装上，
+      #    绿了就是度量条件，仍红才是真响应式缺陷。不为了变绿去放宽那条断言。
+      - name: install CJK fonts (narrow-screen metrics need them)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq fonts-noto-cjk
+      - run: npm --prefix frontend exec playwright install --with-deps chromium
       # 套件自己起一次性 uvicorn（一次性 NOTES_DIR），并断言页面真的来自构建产物 ——
       # 不是 dev server，也不是假成功。
-      - run: npm --prefix frontend exec playwright install --with-deps chromium
       - name: browser gate (playwright against the built bundle)
         env:
           STORYIDE_PYTHON: python
