@@ -2629,7 +2629,18 @@ MUTATIONS = [
         QUALITY,
         '      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0',
         '      - uses: actions/checkout@v4  # MX114：退回默认 depth 1',
-        'tests/test_docs_anchor_check.py::test_the_ci_job_that_runs_the_instrument_gates_fetches_full_history',
+        'tests/test_docs_anchor_check.py::'
+        'test_every_ci_job_that_runs_the_python_suite_fetches_full_history',
+    ),
+    (
+        'MX118 撤掉 python-floor 那份「取全历史」：那个 job 同样跑全量套件，而套件里的锚点尺子用例'
+        '要读 `基准 <rev>:<path>` —— 浅克隆里 6 格全体误红（2026-09-24 推送后实测）。'
+        '上一版守卫只盯跑锚点门那个 job，这一层是它看不见的',
+        QUALITY,
+        '        with: { fetch-depth: 0 }  # python-floor：跑套件，就要历史',
+        '        # MX118：这一份退回默认 depth 1',
+        'tests/test_docs_anchor_check.py::'
+        'test_every_ci_job_that_runs_the_python_suite_fetches_full_history',
     ),
     (
         'MX115 让尺子不再区分「基准提交读不到」与「那份文件不存在」：浅克隆里的环境没法判'

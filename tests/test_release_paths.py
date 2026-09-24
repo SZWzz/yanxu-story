@@ -319,3 +319,20 @@ def test_no_source_file_is_hidden_by_an_ignore_rule():
     tracked = {line for line in _git("ls-files")}
     offenders = sorted(_ignored_paths([p for p in on_disk if p not in tracked]))
     assert offenders == [], f"这些源码在盘上却进不了版本库：{offenders}"
+
+
+def test_the_browser_gate_names_one_python_command():
+    """浏览器门里那个后端解释器，全前端只许有一处字面量。
+
+    CI 上这_gate_ 整门死于 `.venv/bin/python` 不存在（webServer 一处、每规格自己起后端又三处，
+    四处各写一遍），而 2026-09-24 我第一次只修了 webServer 那一处 —— 本地一跑才发现另外 10 条
+    用例照旧 `ENOENT`。**改对一处不等于改对四处**，所以这条数的就是字面量出现在几个文件里。
+    """
+    hits = sorted(
+        str(path.relative_to(REPO_ROOT)).replace("\\", "/")
+        for path in (REPO_ROOT / "frontend").rglob("*.ts")
+        if "node_modules" not in path.parts
+        and "'.venv/bin/python'" in path.read_text(encoding="utf-8")
+    )
+    assert hits == ["frontend/browser-tests/pythonCommand.ts"], (
+        f"解释器字面量散到了 {len(hits)} 份文件里，只该有一份 fallback：{hits}")

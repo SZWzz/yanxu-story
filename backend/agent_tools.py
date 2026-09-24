@@ -66,6 +66,11 @@ from .utils import get_note_content
 ToolAccess = Literal["read", "propose", "mutate", "author_action"]
 ToolHandler = Callable[["AgentToolContext", BaseModel], Any | Awaitable[Any]]
 ToolPreview = Callable[["AgentToolContext", BaseModel], Mapping[str, Any]]
+# `asyncio.wait_for` 的超时异常在发布下界上接不住：3.10 里 `asyncio.TimeoutError` 与内置
+# `TimeoutError` 是两个类，3.11 才把它们并成一个（`except TimeoutError` 在 3.10 上会让
+# `run_bash` 的取消路径直接漏出 asyncio 异常，而不是走 SIGKILL 兜底 —— CI python-floor 3.10 实测）。
+# 所有包着 `wait_for` 的 try 都点这个元组，两个版本同一写法。
+WAIT_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, asyncio.TimeoutError)
 MAX_TOOL_ARGS_CHARS = 240_000
 # Context and rule documents are already bounded by their own builders, but
 # they are intentionally larger than ordinary CRUD responses.  Keeping this
@@ -920,7 +925,7 @@ async def _execute_process(
             return
         try:
             await asyncio.wait_for(process.wait(), timeout=1.0)
-        except TimeoutError:
+        except WAIT_TIMEOUT_ERRORS:
             try:
                 if os.name == "posix":
                     os.killpg(process.pid, signal.SIGKILL)
@@ -943,7 +948,7 @@ async def _execute_process(
             break
         try:
             await asyncio.wait_for(asyncio.shield(communication), min(0.1, remaining))
-        except TimeoutError:
+        except WAIT_TIMEOUT_ERRORS:
             continue
     stdout, stdout_stream_truncated, stderr, stderr_stream_truncated, returncode = await communication
     decoded_stdout, stdout_decode_truncated = _decode_process_output(stdout, max_output_chars)
