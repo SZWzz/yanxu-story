@@ -223,3 +223,69 @@ describe('ProjectShell', () => {
     expect(workspace.className).not.toContain('min-w-[360px]');
   });
 });
+
+describe('F06 第 1 片：弹层要像弹层，抽屉选中后要let作者看正文', () => {
+  const aTask = [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }];
+
+  it('设置弹层是 aria-modal，打开时焦点进去、Esc 关掉并回到打开它的控件', () => {
+    renderShell({ tasks: aTask });
+    const opener = screen.getByRole('button', { name: '设置' });
+    opener.focus();
+    fireEvent.click(opener);
+
+    const dialog = screen.getByRole('dialog', { name: '模型与连接设置' });
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    // 焦点进去了才算"作者知道弹层出现了"；读屏用户靠这一条知道该往哪儿听。
+    expect(dialog.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '模型与连接设置' })).toBeNull();
+    // 关掉之后焦点回到原处，而不是掉回 body —— 否则键盘作者要从头 Tab 一遍。
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it('点遮罩关掉，点面板里面不误关', () => {
+    renderShell({ tasks: aTask });
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const dialog = screen.getByRole('dialog', { name: '模型与连接设置' });
+
+    fireEvent.click(dialog);
+    expect(screen.getByRole('dialog', { name: '模型与连接设置' })).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('settings-backdrop'));
+    expect(screen.queryByRole('dialog', { name: '模型与连接设置' })).toBeNull();
+  });
+
+  it('抽屉里选中一格之后抽屉收起，正文不被自己的列表盖住', () => {
+    // F02 第 3 片把这条推给 F06，量具当时就记着："选中之后抽屉仍然盖在正文上"。
+    // 窄屏上作者点任务是为了看这一格的回答，列表还压在回答上等于白点。
+    act(() => {
+      useLayoutStore.getState().hydrate();
+      useLayoutStore.getState().setViewport(390, 844);
+      useLayoutStore.getState().setSidebarCollapsed(true);
+    });
+    const onSelectTask = vi.fn();
+    renderShell({ tasks: aTask, onSelectTask });
+
+    fireEvent.click(screen.getByRole('button', { name: '展开任务侧栏' }));
+    expect(useLayoutStore.getState().sidebarIsDrawer).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: /续写第八章/ }));
+
+    expect(onSelectTask).toHaveBeenCalledWith('s1');
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(true);
+  });
+
+  it('宽屏（侧栏是常驻栏）选任务不该把侧栏收起来', () => {
+    // 对照：这条不许被上一刀顺手做坏 —— 常驻栏收起是作者自己的决定，不是选任务的副作用。
+    act(() => {
+      useLayoutStore.getState().hydrate();
+      useLayoutStore.getState().setViewport(1440, 900);
+      useLayoutStore.getState().setSidebarCollapsed(false);
+    });
+    const onSelectTask = vi.fn();
+    renderShell({ tasks: aTask, onSelectTask });
+    fireEvent.click(screen.getByRole('button', { name: /续写第八章/ }));
+    expect(onSelectTask).toHaveBeenCalledWith('s1');
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(false);
+  });
+});

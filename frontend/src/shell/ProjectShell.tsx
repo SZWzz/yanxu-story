@@ -68,6 +68,41 @@ export function ProjectShell({
 
   const [dragging, setDragging] = useState(false);
   const regionRef = useRef<HTMLDivElement>(null);
+  const settingsRef = useRef<HTMLElement>(null);
+  /** 弹层关掉之后焦点要回到打开它的那个控件，否则键盘作者得从头 Tab 一遍才能继续干活。 */
+  const settingsOpener = useRef<HTMLElement | null>(null);
+
+  function openSettings() {
+    settingsOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSettingsOpen(true);
+  }
+
+  function closeSettings() {
+    setSettingsOpen(false);
+    settingsOpener.current?.focus();
+    settingsOpener.current = null;
+  }
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    settingsRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeSettings();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [settingsOpen]);
+
+  const selectTask = useCallback(
+    (taskId: string) => {
+      onSelectTask(taskId);
+      // 窄屏那一格是抽屉：作者点任务是为了看这一格的回答，列表还压在回答上等于白点
+      // （F02 第 3 片把这一刀推给 F06，量具当时就记着"选中之后抽屉仍然盖在正文上"）。
+      // 常驻栏不跟着收：那是作者自己的决定，不是选任务的副作用。
+      if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
+    },
+    [onSelectTask, setSidebarCollapsed],
+  );
 
   // The connection is owned here rather than inside the conversation pane: maximising
   // the document workspace unmounts that pane, and an author who is reading a file
@@ -164,10 +199,10 @@ export function ProjectShell({
           selectedTaskId={selectedTaskId}
           collapsed={sidebarCollapsed}
           onCollapsedChange={setSidebarCollapsed}
-          onSelectTask={onSelectTask}
+          onSelectTask={selectTask}
           onNewTask={onNewTask}
           onOpenDocuments={openDock}
-          onOpenSettings={() => setSettingsOpen(true)}
+          onOpenSettings={openSettings}
           searchValue={searchValue}
           onSearchChange={onSearchChange}
           archive={archive}
@@ -194,7 +229,7 @@ export function ProjectShell({
               sessionId={selectedTaskId}
               taskTitle={selected?.title ?? null}
               onOpenDocuments={openDock}
-              onOpenSettings={() => setSettingsOpen(true)}
+              onOpenSettings={openSettings}
             />
           </div>
         )}
@@ -269,10 +304,16 @@ export function ProjectShell({
       {settingsOpen ? (
         <div
           role="presentation"
+          data-testid="settings-backdrop"
+          // 只有点在遮罩自己身上才关：面板是这格的子节点，点在面板里会冒泡上来，
+          // 少了这层 target 判断就是"改到一半顺手把整个弹层关掉"。
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeSettings();
+          }}
           className="fixed inset-0 z-40 flex items-center justify-center bg-canvas/80 p-6"
         >
           <div className="h-[min(680px,90dvh)] w-full max-w-[720px]">
-            <SettingsPanel projectId={projectId} onClose={() => setSettingsOpen(false)} />
+            <SettingsPanel projectId={projectId} onClose={closeSettings} ref={settingsRef} />
           </div>
         </div>
       ) : null}
