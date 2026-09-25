@@ -98,6 +98,40 @@ describe('layout store', () => {
     expect(useLayoutStore.getState().pane).toBe('document');
   });
 
+  it('lets a deliberate expand win over an auto-collapse at the same width', () => {
+    // F01 实测到的那格坏按钮：1024–1279px 窗口里侧栏自动折叠，作者点「展开任务侧栏」
+    // 之后 `collapsed` 一字未变 —— 因为入口只改 authored，而 auto 仍为真。
+    const store = useLayoutStore.getState();
+    store.setProject('alpha');
+    store.setViewport(LAYOUT.narrowBreakpointPx - 1, 900);
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(true);
+
+    useLayoutStore.getState().setSidebarCollapsed(false);
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(false);
+    expect(useLayoutStore.getState().autoCollapsed).toBe(false);
+
+    // 作者的选择不是永久豁免：窗口再次变窄仍然按宽度折叠。
+    useLayoutStore.getState().setViewport(LAYOUT.narrowBreakpointPx - 40, 900);
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(true);
+  });
+
+  it('marks an expanded rail inside a narrow window as a drawer', () => {
+    // 390px 宽的面板放不下 240px 栏 + 360px 正文，所以窄窗口里的展开必须是浮层，
+    // 而不是把正文挤出去（F01 已量到 390px 本来就有 6px 页面级横溢）。
+    const store = useLayoutStore.getState();
+    store.setProject('alpha');
+    store.setViewport(1440, 900);
+    expect(useLayoutStore.getState().sidebarIsDrawer).toBe(false);
+
+    useLayoutStore.getState().setViewport(LAYOUT.narrowBreakpointPx - 1, 900);
+    useLayoutStore.getState().setSidebarCollapsed(false);
+    expect(useLayoutStore.getState().sidebarIsDrawer).toBe(true);
+
+    // 折叠回去就不该再有抽屉（也不该有一层挡住界面的遮罩）。
+    useLayoutStore.getState().setSidebarCollapsed(true);
+    expect(useLayoutStore.getState().sidebarIsDrawer).toBe(false);
+  });
+
   it('keeps a width chosen before the window was measured', () => {
     const store = useLayoutStore.getState();
     store.setProject('alpha');

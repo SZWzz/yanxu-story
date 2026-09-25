@@ -56,6 +56,24 @@ describe('SidebarNav', () => {
     expect(props.onCollapsedChange).toHaveBeenCalledWith(true);
   });
 
+  it('takes the hidden rail content out of the tab order when collapsed', () => {
+    // F01 在真浏览器里量到的：折叠成 36px 之后，搜索框与三条任务行仍然 tabIndex>=0，
+    // 键盘用户会 Tab 进一条看不见任何文字的窄栏（标题 opacity 0，只有「待处理」药丸还亮着）。
+    renderShell({ collapsed: true });
+    expect(document.getElementById('sidebar-task-list')?.hasAttribute('inert')).toBe(true);
+    expect(document.getElementById('sidebar-search')?.closest('[inert]')).not.toBeNull();
+
+    // 折叠时唯一必须可达的就是那个展开入口，否则这一栏是一条死路。
+    const toggle = screen.getByRole('button', { name: '展开任务侧栏' });
+    expect(toggle.closest('[inert]')).toBeNull();
+  });
+
+  it('keeps a wide rail fully reachable', () => {
+    renderShell({ collapsed: false });
+    expect(document.getElementById('sidebar-task-list')?.hasAttribute('inert')).toBe(false);
+    expect(document.getElementById('sidebar-search')?.closest('[inert]')).toBeNull();
+  });
+
   it('offers exactly one sidebar toggle in either state', () => {
     const { unmount } = render(
       <SidebarNav

@@ -3111,3 +3111,24 @@ src 摘要 114 份）、`git diff --check` 干净。浏览器门未重跑（`fro
 
 未闭合：unknown 那一格界面实测没造出来（真打死后端 + 等 78s lease，读数 `false` —— 只说明手法不成立，
 不能读成产品不会显示），与 U11 剩下两半一起压给 F04。G1/G3 等作者裁定；G1 未裁之前 F05 的核心判据给不出绿。
+
+
+## 2026-09-25 F02 第 1 片：侧栏「展开点不动」修完，隐形控件退出 Tab 顺序
+
+四条新判据先红（三条红在该红的位置，一条是对照防修过头），实现四处：
+`state/layout.ts#setSidebarCollapsed` 展开那一支同时清 `autoCollapsed`、派生 `sidebarIsDrawer`、
+`SidebarNav` 给搜索/归档/任务列表挂 `inert={collapsed}`、`ProjectShell` 在窄窗口把栏渲染成浮层加遮罩。
+
+真浏览器用同一把 F01 量具复量：1024 与 390 点展开之后 `collapsed` 由 `true` 变 `false`、栏宽 36 → 240；
+抽屉展开时页面级横溢 0px；折叠时真按 Tab 的栏内停靠点 9 → 5；1440 宽窗口一字未变。
+量具自己的 `focusables` 计数看不见 `inert`（前后都是 11），判据只能来自真按 Tab 的那条序列。
+
+浏览器门 67 passed / 2 failed，两条都做了 A/B 而不是归给"环境"：`perf-budget.spec.ts:107`
+把 `frontend/src` 换回 HEAD 重编译同口径单跑读出 **344 ms**，与带改动的 341/358 同档 ⇒ 这条红不是本片改出来的
+（§68 记的同一台 32 核 `judged` 读数是 198 ms，本机现在就是这个形状）；`story-face.spec.ts:215` 三趟两红一绿，
+是 §71 已改记为 flaky 的那一条。两条都记名保留，不改预算、不 skip。
+
+过程里自己造了一次事故并当场纠正：按 basename 平铺备份六个改动文件，`domain/layout.ts` 与 `state/layout.ts`
+同名撞掉，还原时把 state 的内容写进了 domain；用 `git diff --name-only` 发现、`git show HEAD:… > 文件` 取回、
+重补注释、build+typecheck+vitest 复验 51 文件 / 573 passed。另一次是把 `mainWidth` 第二个布尔参数原地改名成
+反义，两条既有 dock 判据立刻红 —— 退回原语义并把这条坑写进函数注释。

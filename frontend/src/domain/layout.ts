@@ -28,6 +28,10 @@ export function canSplit(availablePx: number): boolean {
  * the two gutters plus separator that sit between the panes. Measuring the split
  * against the whole window let a 1280 window open a 736px dock beside a 240px rail,
  * and the two overlapped.
+ *
+ * 第二个参数按字面读：栏此刻是不是收着的。抽屉态（`ProjectShell` 里浮在内容之上的那一层）
+ * 要传 `true`，那 240px 不该从正文里扣。别把它改名成意思相反的 `railTakesRoom` ——
+ * 原地翻转一个布尔参数的语义会让每个照旧传值的调用点悄悄反过来，两条 dock 宽度判据当场就是证据。
  */
 export function mainWidth(availablePx: number, sidebarCollapsed: boolean): number {
   if (availablePx <= 0) return 0;

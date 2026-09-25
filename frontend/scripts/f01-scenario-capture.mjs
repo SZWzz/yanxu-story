@@ -19,7 +19,7 @@ import {
   waitStubReady,
 } from './f01-capture-lib.mjs';
 
-const OUT = join(REPO_ROOT, 'docs/implementation/f01-baseline');
+const OUT = process.env.F01_OUT?.trim() || join(REPO_ROOT, 'docs/implementation/f01-baseline');
 const python = requireInterpreter();
 const backend = await bootBackend({ python, port: 4189, prefix: 'f01-scen' });
 const { api, projectId, origin } = backend;
