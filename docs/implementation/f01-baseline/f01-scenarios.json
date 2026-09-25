@@ -1,0 +1,209 @@
+{
+  "generatedAt": "2026-09-25T05:35:59.391Z",
+  "phasesRun": [
+    "C"
+  ],
+  "readings": [
+    {
+      "scenario": "s1-approval",
+      "note": "桩提出记忆 → 审批卡挂着",
+      "viewport": "1440x900",
+      "theme": "light",
+      "shot": "s1-approval--1440x900--light.png",
+      "summary": {
+        "cardFound": true,
+        "cardText": "作者记一下我的句式偏好。等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。等待你的确认拒绝批",
+        "detailText": "等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。",
+        "detailClipped": false,
+        "buttons": [
+          "拒绝",
+          "批准"
+        ],
+        "showsVersion": false,
+        "showsTarget": false
+      },
+      "composer": {
+        "tasksInRail": 1,
+        "contextChips": [],
+        "contextRowVisible": false,
+        "composer": {
+          "y": 779,
+          "width": 1152,
+          "distanceToViewportBottom": 60
+        }
+      }
+    },
+    {
+      "scenario": "s1-approval",
+      "note": "桩提出记忆 → 审批卡挂着",
+      "viewport": "1440x900",
+      "theme": "dark",
+      "shot": "s1-approval--1440x900--dark.png",
+      "summary": {
+        "cardFound": true,
+        "cardText": "作者记一下我的句式偏好。等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。等待你的确认拒绝批",
+        "detailText": "等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。",
+        "detailClipped": false,
+        "buttons": [
+          "拒绝",
+          "批准"
+        ],
+        "showsVersion": false,
+        "showsTarget": false
+      },
+      "composer": {
+        "tasksInRail": 1,
+        "contextChips": [],
+        "contextRowVisible": false,
+        "composer": {
+          "y": 779,
+          "width": 1152,
+          "distanceToViewportBottom": 60
+        }
+      }
+    },
+    {
+      "scenario": "s1-approval",
+      "note": "桩提出记忆 → 审批卡挂着",
+      "viewport": "390x844",
+      "theme": "light",
+      "shot": "s1-approval--390x844--light.png",
+      "summary": {
+        "cardFound": true,
+        "cardText": "作者记一下我的句式偏好。等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。等待你的确认拒绝批",
+        "detailText": "等待批准的操作（1 项） · 2026-09-25T05:59:41.190402+00:00 后过期propose_agent_memorykind: preference · content: 作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。作者喜欢短句：这一段参数故意写得很长，看审批卡在展开之前能不能读完整。",
+        "detailClipped": false,
+        "buttons": [
+          "拒绝",
+          "批准"
+        ],
+        "showsVersion": false,
+        "showsTarget": false
+      },
+      "composer": {
+        "tasksInRail": 1,
+        "contextChips": [],
+        "contextRowVisible": false,
+        "composer": {
+          "y": 723,
+          "width": 312,
+          "distanceToViewportBottom": 60
+        }
+      }
+    },
+    {
+      "scenario": "s2-selection",
+      "note": "编辑器里选一整行 → 上下文标签",
+      "viewport": "1440x900",
+      "theme": "light",
+      "shot": "s2-selection--1440x900--light.png",
+      "summary": {
+        "tasksInRail": 1,
+        "contextChips": [
+          "移除上下文 选段样例-1790314149679.md"
+        ],
+        "contextRowVisible": true,
+        "composer": {
+          "y": 329,
+          "width": 452,
+          "distanceToViewportBottom": 510
+        }
+      }
+    },
+    {
+      "scenario": "s4-long-answer",
+      "note": "模型回 40 段长正文",
+      "viewport": "1440x900",
+      "theme": "light",
+      "shot": "s4-long-answer--1440x900--light.png",
+      "summary": {
+        "paragraphsOver200": 1,
+        "widest": {
+          "width": 1164,
+          "fontSize": "13px",
+          "lineHeight": "19.5px",
+          "textLength": 1394
+        },
+        "approxCjkCharsPerLine": 89,
+        "viewportWidth": 1440,
+        "pageScrollHeight": 900
+      }
+    },
+    {
+      "scenario": "s4-long-answer",
+      "note": "模型回 40 段长正文",
+      "viewport": "390x844",
+      "theme": "light",
+      "shot": "s4-long-answer--390x844--light.png",
+      "summary": {
+        "paragraphsOver200": 1,
+        "widest": {
+          "width": 324,
+          "fontSize": "13px",
+          "lineHeight": "19.5px",
+          "textLength": 1394
+        },
+        "approxCjkCharsPerLine": 24,
+        "viewportWidth": 390,
+        "pageScrollHeight": 844
+      }
+    },
+    {
+      "scenario": "s5-unknown",
+      "note": "回合进行中打死后端，重启后看恢复",
+      "viewport": "1440x900",
+      "theme": "light",
+      "shot": "s5-unknown--1440x900--light.png",
+      "summary": {
+        "unknownCard": false,
+        "cardText": null,
+        "saysUnconfirmed": false,
+        "retryOffered": false,
+        "retryLabel": null
+      },
+      "listedOk": true
+    },
+    {
+      "scenario": "s3-offline",
+      "note": "流建立前就拦断，看状态条怎么说",
+      "viewport": "1440x900",
+      "theme": "light",
+      "shot": "s3-offline--1440x900--light.png",
+      "summary": {
+        "picked": true,
+        "last": {
+          "atSeconds": 10,
+          "text": "事件流中断，正在续传"
+        },
+        "sawInterruptCopy": true
+      },
+      "offlineTimeline": [
+        {
+          "atSeconds": 0,
+          "text": "事件流中断，正在续传"
+        },
+        {
+          "atSeconds": 2,
+          "text": "事件流中断，正在续传"
+        },
+        {
+          "atSeconds": 4,
+          "text": "事件流中断，正在续传"
+        },
+        {
+          "atSeconds": 6,
+          "text": "事件流中断，正在续传"
+        },
+        {
+          "atSeconds": 8,
+          "text": "事件流中断，正在续传"
+        },
+        {
+          "atSeconds": 10,
+          "text": "事件流中断，正在续传"
+        }
+      ],
+      "recoveredStatus": "已连接"
+    }
+  ]
+}

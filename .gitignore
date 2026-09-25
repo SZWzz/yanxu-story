@@ -89,3 +89,8 @@ frontend/vendor/source-han/
 /docs/implementation/fixtures/
 # canary 的一次性读数（含机器绝对路径与时间戳）：同样不入库、同样不删。
 /docs/implementation/canary/
+
+# F01 界面基线的原始截图：一次采集 64 张 / 3.3MB，且 F02–F07 每复采一次就是一批新二进制。
+# 按 #68 同一口径处理 —— 原始采集输出不入库、**也不删**（量具 frontend/scripts/f01-*.mjs 在原地重写它），
+# 入库的是旁边那份挑出来的代表图 keep/（十张）与两份逐格读数 JSON。
+/docs/implementation/f01-baseline/*.png

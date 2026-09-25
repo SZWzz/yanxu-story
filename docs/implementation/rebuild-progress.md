@@ -3073,3 +3073,41 @@ Phase 0 计划门禁已完成：评审快照已保存，当前服务为 `http://
 按作者要求新增 [故事知识与任务上下文 K01–K10 实施计划](../superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md) 与 [专项进度](story-knowledge-context-progress.md)，排在 F01–F07 前端优化之后，供后续 Qwen 执行。计划覆盖导航与语义关系分离、事件/关系阶段、人物认知与披露、任务相关上下文、统一预算/来源/工具范围、修订失效、数据迁移恢复、作者功能收敛及有界局部图谱；附测试夹具、阶段退出条件和可复制开工提示词。
 
 活动计划索引、PROJECT_PLAN、F 计划同步接续排期；不修改 P 的最新实施与阻塞结论，不恢复 B05/全局 L 分层。仅文档规划，没有实施或新建 Qwen 任务，未跑产品回归、未调用真实模型、未动真实 vault。文档验证结果见 story-knowledge-context-progress。
+
+
+## 2026-09-25 F01 前端界面基线与后端交接复核：完成（不改运行时代码）
+
+按 [F 计划](../superpowers/plans/2026-09-22-frontend-workspace-polish-plan.md) §F01 执行，专项记录见
+[v0.6.0-frontend-workspace-progress.md](v0.6.0-frontend-workspace-progress.md)。作者一次授权：范围 F01→F07、
+本机验证环境全开、实测对表后即提交不推送、后端 §8-4 真实 Provider 复跑**记名跳过**。
+
+采到的东西（全部是实测或源码直读，不是推断）：
+
+- **U06「侧边栏完全看不到」复现成立，根因是第四种形态**：1024–1279px 窗口下侧栏自动折叠成 36px，
+  展开入口可见也能命中，但**点它没有任何反应**（`railCollapsed = authored || auto`，入口只改 `authored`），
+  同时任务名 `opacity:0` 而「待处理」药丸仍 `opacity:1` ⇒ 那一栏正处在 F02 明令禁止的「只剩无意义色块」状态。
+  另有 4px 按钮被栏裁掉、折叠时 11 个隐形控件仍可 Tab 到达。手动折叠 + 刷新偏好正常、坏偏好 JSON 回退安全、
+  窄屏文稿最大化与返回任务都正常 —— 这三格排除了计划猜的另两种形态。
+- **U01 有了数字**：输入区在空态与工作态之间跳 **604px**（@1440×900；1280/1024/390 分别 504/472/471）。
+- **U10 元凶命名**：390×844 下 `section[aria-label="当前任务对话"]` 的 `min-w-[360px]` 顶出 6px 页面级横溢。
+- **U03 从「占位符没填」升级为「对作者说假话」**：桩 provider 已写进服务端配置且写入成功，
+  界面仍显示「未配置模型」，因为 `Composer.tsx:176` 硬传 `models={[]}`。
+- **U11 代码侧实证**：`Timeline.tsx:123` 的 `finished && outcome !== 'succeeded'` ⇒ **unknown 也拿到「重试」按钮**，
+  与 RTK §4「`outcome_unknown` 不得被普通 retry 覆盖」相抵。
+- **三条契约缺口回交**：G1 `public_session` 白名单没有任何待办字段 ⇒ F05 只能靠猜（要作者裁定补字段还是接受 N+1）；
+  G2 `GET /api/story/model-settings` 走 `get_global_story_store()` 且忽略 `project_id` ⇒ Composer 里不能放切模型；
+  G3 主题只有 light/dark、全仓库无 `prefers-color-scheme`，且 `config.defaultTheme` 前端从未消费
+  ⇒ 计划里「保留跟随系统」那一条的前提不成立。
+- **好消息一格**：断线态是真的 —— 流建立前拦断后，状态条 10 秒内每一格都写「事件流中断，正在续传」，放开回「已连接」。
+
+新增量具：`frontend/scripts/f01-capture-lib.mjs`（临时 vault 起后端 + 统一开页口径）、
+`f01-baseline-capture.mjs`（四视口×两主题×四状态 + 六个交互探针）、
+`f01-scenario-capture.mjs`（待审批/有选段/断线/长内容/unknown，可 `F01_PHASES` 分档重跑）。
+逐格读数入库，64 张原始 PNG 按 #68 口径不入库、也不删。
+
+本轮门禁：typecheck 干净、vitest **51 文件 / 569 passed**、build 通过（`index-*.js` 1,044.70 kB / gzip 341.61 kB，
+src 摘要 114 份）、`git diff --check` 干净。浏览器门未重跑（`frontend/src` 一行未改）。
+量具把起后端与开页收进共用模块后**重跑基线一趟，36 条读数逐格相同**。
+
+未闭合：unknown 那一格界面实测没造出来（真打死后端 + 等 78s lease，读数 `false` —— 只说明手法不成立，
+不能读成产品不会显示），与 U11 剩下两半一起压给 F04。G1/G3 等作者裁定；G1 未裁之前 F05 的核心判据给不出绿。
