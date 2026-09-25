@@ -37,10 +37,20 @@ export const TEST_LABEL: Record<TestState['kind'], string> = {
 
 export type SaveOutcome = 'ok' | 'refused' | 'unauthorized' | 'failed';
 
+/**
+ * 「读到了但没配」「还没读到」「读失败了」「要登录」是四件不同的事，必须分着存。
+ * 之前它们全塌成 `settings === null`，于是界面只可能说一句「未配置模型」——
+ * 而 F01 实测到的正是这句假话：服务端明明配好了，界面仍然这么写。
+ */
+export type SettingsStatus = 'idle' | 'loading' | 'ready' | 'unauthorized' | 'failed';
+
+export type { ModelSettings };
+
 interface SettingsState {
   projectId: string | null;
   generation: number;
   settings: ModelSettings | null;
+  status: SettingsStatus;
   loading: boolean;
   saving: boolean;
   detail: string;
@@ -61,6 +71,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
     projectId: null,
     generation: 0,
     settings: null,
+    status: 'idle',
     loading: false,
     saving: false,
     detail: '',
@@ -69,15 +80,19 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
 
     load: async (projectId) => {
       const generation = get().generation + 1;
-      set({ projectId, generation, loading: true, detail: '' });
+      set({ projectId, generation, loading: true, status: 'loading', detail: '' });
       const result = await fetchModelSettings(projectId);
       if (!mine(projectId, generation)) return;
       set({ loading: false });
-      if (result.kind !== 'ok') {
-        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+      if (result.kind === 'unauthorized') {
+        set({ status: 'unauthorized', detail: '需要登录' });
         return;
       }
-      set({ settings: result.settings });
+      if (result.kind !== 'ok') {
+        set({ status: 'failed', detail: result.detail });
+        return;
+      }
+      set({ settings: result.settings, status: 'ready' });
     },
 
     save: async (patch) => {
@@ -98,6 +113,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       }
       set({
         settings: result.settings,
+        status: 'ready',
         // A changed provider invalidates the previous answer about the old one.
         test: { kind: 'idle' },
         notice: patch.apiKey ? '已保存（密钥只写入，不回显）。' : null,
@@ -130,6 +146,7 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
         projectId: null,
         generation: state.generation + 1,
         settings: null,
+        status: 'idle',
         loading: false,
         saving: false,
         detail: '',

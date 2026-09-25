@@ -1,10 +1,27 @@
 import { useEffect, useMemo, useState } from 'react';
 
-import { PromptBar } from '../../components/ui/PromptBar';
+import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useAgentStore } from '../../state/agent';
+import { useSettingsStore } from '../../state/settings';
 import type { AgentWorkflow, AuthorizationMode } from '../../services/agent';
+import type { ModelSettings, SettingsStatus } from '../../state/settings';
+
+/**
+ * 「读到了但没配」「还没读到」「读失败了」「要登录」是四件不同的事，必须说四句话。
+ *
+ * 这一格原本是 `models={[]}` 一个字面量 —— 于是无论服务端配没配，界面都写「未配置模型」。
+ * F01 实测到最坏的一种：桩 provider 已经写进服务端配置且写入成功，屏幕上仍然是那句假话。
+ * 判据按服务端真形状来（空 vault 实测 `status:"offline"`、`model:""`），不靠"有没有数组"。
+ */
+export function modelSummaryOf(status: SettingsStatus, settings: ModelSettings | null): ModelSummary {
+  if (status === 'unauthorized') return { label: '需要登录才能读取模型配置', tone: 'warn' };
+  if (status === 'failed') return { label: '读取模型配置失败，可在设置里重试', tone: 'error' };
+  if (status !== 'ready' || settings === null) return { label: '模型配置读取中…', tone: 'neutral' };
+  if (settings.status === 'offline' || settings.model.trim() === '') return { label: '未配置模型', tone: 'warn' };
+  return { label: `${settings.provider} · ${settings.model}`, tone: 'ok' };
+}
 
 /**
  * The composer (T14): what the author types, which task it is for, which session it goes
@@ -59,8 +76,19 @@ const WORKFLOW_LABELS = Object.fromEntries(WORKFLOWS.map((item) => [item.id, ite
   string
 >;
 
-export function Composer({ projectId, sessionId }: { projectId: string; sessionId: string | null }) {
+export function Composer({
+  projectId,
+  sessionId,
+  onOpenSettings,
+}: {
+  projectId: string;
+  sessionId: string | null;
+  /** 摘要只读；要改模型就得去设置那一格（那里改的是安装级全局，见 G2）。 */
+  onOpenSettings: () => void;
+}) {
   const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
+  const settingsStatus = useSettingsStore((state) => state.status);
+  const settings = useSettingsStore((state) => state.settings);
   const setDraft = useAgentStore((state) => state.setDraft);
   const submit = useAgentStore((state) => state.submit);
   const setMode = useAgentStore((state) => state.setMode);
@@ -173,9 +201,8 @@ export function Composer({ projectId, sessionId }: { projectId: string; sessionI
         onSubmit={send}
         contexts={selection ? [{ id: selection.documentId, label: selection.path }] : []}
         onRemoveContext={() => useDocumentsStore.getState().setSelection(activeDocumentId ?? '', null)}
-        models={[]}
-        selectedModelId={null}
-        onModelChange={() => undefined}
+        modelSummary={modelSummaryOf(settingsStatus, settings)}
+        onOpenSettings={onOpenSettings}
         disabled={blocked !== null}
         disabledReason={blocked}
         submitting={submitting}

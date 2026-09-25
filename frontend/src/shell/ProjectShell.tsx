@@ -194,6 +194,7 @@ export function ProjectShell({
               sessionId={selectedTaskId}
               taskTitle={selected?.title ?? null}
               onOpenDocuments={openDock}
+              onOpenSettings={() => setSettingsOpen(true)}
             />
           </div>
         )}

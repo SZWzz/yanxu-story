@@ -41,7 +41,15 @@ export interface StreamState {
   sessionId: string;
 }
 
-export type SubmitOutcome = 'accepted' | 'failed' | 'unauthorized' | 'not-found' | 'request-conflict' | 'no-draft';
+export type SubmitOutcome =
+  | 'accepted'
+  | 'failed'
+  | 'unauthorized'
+  | 'not-found'
+  | 'request-conflict'
+  | 'no-draft'
+  /** 上一笔还在飞：这一次点击是空操作（F03 验收「请求待定不能重复提交」）。 */
+  | 'in-flight';
 export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
 
 const PAGE_SIZE = 20;
@@ -111,8 +119,17 @@ interface AgentState {
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
 }
 
-const base = create<AgentState>()((set, get) => {
-  // Every async result carries the generation it was produced under; a stale one
+/**
+ * 哪些「会话 + 项目」此刻真的有一笔提交在飞。
+ *
+ * 这一格不能由 `pending` 兼任：`pending` 是**幂等键**，响应丢失（sendMessage 抛出）时故意留着，
+ * 好让下一次点击复用同一个 request_id（服务端会答 `created: false` 而不是开第二笔回合）。
+ * 所以「在飞」与「有幂等键可复用」是两件事，混成一个标记就会要么允许连点两次发两笔，
+ * 要么把丢了响应的会话永久锁死。F03 实测到的是前者：连点两次，sendMessage 被调两次。
+ */
+const submitsInFlight = new Set<string>();
+
+const base = create<AgentState>()((set, get) => {  // Every async result carries the generation it was produced under; a stale one
   // is dropped instead of painting a project the author has already left.
   const current = (projectId: string) => {
     const state = get();
@@ -302,14 +319,19 @@ const base = create<AgentState>()((set, get) => {
     submit: async (projectId, sessionId, selection = null) => {
       const content = (get().drafts[sessionId] ?? '').trim();
       if (!content) return 'no-draft';
+      const flight = `${projectId} ${sessionId}`;
+      if (submitsInFlight.has(flight)) return 'in-flight';
       const workflow = get().workflow;
       const existing = get().pending[sessionId];
       const request = existing ?? { requestId: newRequestId(), content };
       // A retry of the same text reuses the id, which is what makes a lost response
       // idempotent: the server answers `created: false` with the same turn.
       set({ pending: { ...get().pending, [sessionId]: request } });
+      submitsInFlight.add(flight);
 
-      const result = await sendMessage(projectId, {
+      let result;
+      try {
+        result = await sendMessage(projectId, {
         sessionId,
         requestId: request.requestId,
         content,
@@ -331,7 +353,12 @@ const base = create<AgentState>()((set, get) => {
               },
             }
           : {}),
-      });
+        });
+      } finally {
+        // 抛出时也要放行：否则一次网络意外就把这个会话永久锁死。
+        // 注意这里**不清** `pending` —— 丢了响应的那一笔正是要留着幂等键的那一格。
+        submitsInFlight.delete(flight);
+      }
       if (get().pending[sessionId]?.requestId === request.requestId) {
         const pending = { ...get().pending };
         delete pending[sessionId];
