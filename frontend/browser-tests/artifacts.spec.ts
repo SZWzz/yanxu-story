@@ -173,7 +173,7 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     await page.keyboard.press('End');
     await page.keyboard.up('Shift');
     await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
-    await page.getByRole('tab', { name: '局部重写' }).click();
+    await page.getByLabel('任务类型').selectOption('rewrite_selection');
     await page.getByLabel('创作要求').fill('把这一句改得更有声音。');
     const sent = page.waitForRequest(
       (req) => req.method() === 'POST' && /\/api\/agent\/sessions\/[^/]+\/messages$/.test(new URL(req.url()).pathname),

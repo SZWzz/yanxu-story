@@ -12,6 +12,10 @@ vi.mock('../../services/agent', async () => {
     ...actual,
     fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
     sendMessage: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
+    setAuthorizationMode: vi.fn(async (_p: string, _s: string, mode: string) => ({
+      kind: 'ok',
+      session: { authorization_mode: mode },
+    })),
   };
 });
 
@@ -34,46 +38,46 @@ beforeEach(() => {
   useDocumentsStore.setState({ activeDocumentId: 'd1', openDocuments: [draft()] });
 });
 
-const tabs = () => Array.from(document.querySelectorAll('[aria-label="任务类型"] button'));
-const tab = (label: string) => tabs().find((node) => node.textContent === label);
+const taskMenu = () => screen.getByRole('combobox', { name: '任务类型' }) as HTMLSelectElement;
+const modeMenu = () => screen.getByRole('combobox', { name: '授权模式' }) as HTMLSelectElement;
+const optionTexts = (select: HTMLElement) =>
+  Array.from(select.querySelectorAll('option')).map((node) => node.textContent?.trim() ?? '');
 
 describe('composer task type', () => {
-  it('offers the three delivered tasks plus a plain answer', () => {
+  it('任务类型收进一个菜单，四项都在，当前值就写在菜单上', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    expect(tabs().map((node) => node.textContent)).toEqual([
-      '普通回答',
-      '续写本章',
-      '局部重写',
-      '连续性检查',
-    ]);
+    expect(optionTexts(taskMenu())).toEqual(['普通回答', '续写本章', '局部重写', '连续性检查']);
+    expect(taskMenu().value).toBe('');
+    // 计划要的是"开始写作前先别面对一张表单"：默认档不该常驻一行解释。
+    expect(screen.queryByText(/不绑定目标；成果可以读/)).toBeNull();
   });
 
   it('will not let a passage rewrite be chosen without a quoted range', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    const rewrite = tab('局部重写');
-    expect(rewrite?.getAttribute('aria-disabled')).toBe('true');
-    fireEvent.click(rewrite as Element);
+    const rewrite = taskMenu().querySelector('option[value="rewrite_selection"]') as HTMLOptionElement;
+    expect(rewrite.disabled).toBe(true);
+    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
     expect(useAgentStore.getState().workflow).toBe('');
-    // An inert option must not even start the fallback dance: nothing was chosen, so
-    // there is nothing to explain away.
+    // 选不上的那一档不许自己跳：什么都没发生，就没有需要解释掉的东西。
     expect(screen.queryByRole('alert')).toBeNull();
 
-    // With a real selection the same click works, and the hint says what will happen.
+    // 有了真实引用，同一项就能选，且解释按需要出现。
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
-    fireEvent.click(tab('局部重写') as Element);
+    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
-    expect(screen.getAllByRole('status').map((node) => node.textContent).join(' ')).toContain('只替换你引用的那一段');
+    // 解释按需出现：选了会改变结果的那一档才说，而不是常驻一行表单说明。
+    expect(screen.getByTestId('workflow-hint').textContent).toContain('只替换你引用的那一段');
   });
 
   it('falls back to a plain answer when the quote a task depended on disappears', () => {
     act(() => useDocumentsStore.getState().setSelection('d1', { start: 0, end: 5 }));
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.click(tab('局部重写') as Element);
+    fireEvent.change(taskMenu(), { target: { value: 'rewrite_selection' } });
     expect(useAgentStore.getState().workflow).toBe('rewrite_selection');
 
     act(() => useDocumentsStore.getState().setSelection('d1', null));
     expect(useAgentStore.getState().workflow).toBe('');
-    // The author must be told why the choice moved, not watch a control jump on its own.
+    // 作者必须被告知选择被谁挪走了，而不是眼看着控件自己跳。
     expect(screen.getByRole('alert').textContent).toContain('需要先选中一段文字');
   });
 
@@ -84,8 +88,67 @@ describe('composer task type', () => {
     // An empty draft never reaches the server, so seed one first.
     useAgentStore.getState().setDraft('s1', '检查伏笔');
     await useAgentStore.getState().submit('alpha', 's1');
+    vi.mocked(sendMessage).mockClear();
+    await useAgentStore.getState().submit('alpha', 's1');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(vi.mocked(sendMessage).mock.calls[0][1]).toMatchObject({ workflow: 'continuity_check' });
+  });
+});
+
+describe('composer 授权表达（F03 / U02）', () => {
+  it('当前授权值一直看得见，改它要走服务端', async () => {
+    const { setAuthorizationMode } = await import('../../services/agent');
+    useAgentStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          project_id: 'alpha',
+          agent_id: 'story',
+          chapter_id: null,
+          title: '续写',
+          context: {},
+          authorization_mode: 'ask',
+          created_at: '2026-09-25T00:00:00+00:00',
+          updated_at: '2026-09-25T00:00:00+00:00',
+          archived: false,
+        },
+      ],
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    expect(modeMenu().value).toBe('ask');
+    expect(optionTexts(modeMenu())).toEqual(['逐项确认', '自动执行', '完全授权']);
+    // 默认档不常驻解释行。
+    expect(screen.queryByText(/每一次写文件都要你批准/)).toBeNull();
+
+    fireEvent.change(modeMenu(), { target: { value: 'full' } });
+    expect(vi.mocked(setAuthorizationMode)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(setAuthorizationMode).mock.calls[0]).toEqual(['alpha', 's1', 'full']);
+  });
+
+  it('打开菜单本身不改变授权：不许因为默认项而提权', async () => {
+    const { setAuthorizationMode } = await import('../../services/agent');
+    vi.mocked(setAuthorizationMode).mockClear();
+    useAgentStore.setState({
+      sessions: [
+        {
+          id: 's1',
+          project_id: 'alpha',
+          agent_id: 'story',
+          chapter_id: null,
+          title: '续写',
+          context: {},
+          authorization_mode: 'ask',
+          created_at: '2026-09-25T00:00:00+00:00',
+          updated_at: '2026-09-25T00:00:00+00:00',
+          archived: false,
+        },
+      ],
+    });
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.click(modeMenu());
+    fireEvent.keyDown(modeMenu(), { key: 'ArrowDown' });
+    expect(setAuthorizationMode).not.toHaveBeenCalled();
+    expect(useAgentStore.getState().sessions[0].authorization_mode).toBe('ask');
   });
 });
 
@@ -191,5 +254,21 @@ describe('composer 提交与草稿（F03 验收）', () => {
     expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('');
     rerender(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
     expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('第一章的结尾');
+  });
+
+  it('会话还没落地时打的字不许丢', () => {
+    // 点「新建创作任务」到 sessionId 真的回来之间有一小段窗口。以前 onChange 是
+    // `if (sessionId) setDraft(...)`：那一段里打的字看起来进了框，实际一个字节都没存 ——
+    // 发送键永远灰着，作者写好的那句话凭空消失。浏览器规格 novel-workflow 撞在这上面
+    // （旧的 tab 控件慢一拍，把竞态掩盖了）。
+    const { rerender } = render(<Composer projectId="alpha" sessionId={null} onOpenSettings={vi.fn()} />);
+    const box = screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: '先把这句写下来' } });
+    expect(box.value).toBe('先把这句写下来');
+
+    // 同一条 Composer 等到 sessionId 落地（不是重新挂载一个）。
+    rerender(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    expect(useAgentStore.getState().drafts['s1']).toBe('先把这句写下来');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value).toBe('先把这句写下来');
   });
 });

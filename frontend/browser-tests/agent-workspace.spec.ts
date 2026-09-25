@@ -156,7 +156,7 @@ test('the authorization mode is a value on the wire, not a label', async ({ page
   await selectSession(page, title);
 
   const patch = page.waitForRequest((req) => req.url().includes('/authorization'));
-  await page.getByRole('tab', { name: '自动执行' }).click();
+  await page.getByLabel('授权模式').selectOption('auto');
   const sent = await patch;
   expect(sent.method()).toBe('PATCH');
   expect(JSON.parse(sent.postData() ?? '{}')).toEqual({ authorization_mode: 'auto' });
@@ -169,7 +169,7 @@ test('the authorization mode is a value on the wire, not a label', async ({ page
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
   await selectSession(page, title);
-  await expect(page.getByRole('tab', { name: '自动执行' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('授权模式')).toHaveValue('auto');
 });
 
 async function searchSessionId(
@@ -228,7 +228,7 @@ test('the chosen task type is sent and becomes part of the turn record', async (
   const sent = page
     .waitForRequest((req) => req.url().includes('/messages'), { timeout: 5_000 })
     .catch(() => null);
-  await page.getByRole('tab', { name: '连续性检查' }).click();
+  await page.getByLabel('任务类型').selectOption('continuity_check');
   await page.getByLabel('创作要求').fill('检查这一章的伏笔是否矛盾');
   await page.getByRole('button', { name: '发送' }).click();
   const message = await sent;

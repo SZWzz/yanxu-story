@@ -96,12 +96,21 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
           `${width}px 的「${face}」面说明文字高 ${measured.hint?.height}px，超过一行（≤20）`,
         ).toBeLessThanOrEqual(20);
 
-        // 同一处改动（分段控件全局 nowrap）影响的是所有使用者：composer 的任务类型与
-        // 授权模式、侧栏的归档筛选。nowrap 之后它们不许再竖排，也不许多占一行高度。
-        // 三个控件在两档宽度下都实测可见（`主题` 那个在设置对话框里，这里不打开），
-        // 所以不许"看不见就跳过"—— 那正是空跑的形状。
+        // 同一处改动影响的是所有使用者。F03 之后 composer 的任务类型与授权模式已经收成菜单，
+        // 「选项竖排成多行」那一格对它们不再成立（选项不在页面上铺开），所以判据换成
+        // 「控件自己只占一行、看得见」；分段控件的竖排检查留给还在用它的归档筛选。
+        // 三个控件在两档宽度下都必须实测存在，`checked` 就是防"看不见就跳过"的空跑形状。
         const checked: string[] = [];
-        for (const name of ['任务类型', '授权模式', '任务归档筛选'] as const) {
+        for (const name of ['任务类型', '授权模式'] as const) {
+          const menu = page.getByLabel(name);
+          await expect(menu, `${width}px 下找不到「${name}」菜单`).toBeVisible();
+          const box = await menu.boundingBox();
+          expect(box, `「${name}」菜单没有几何尺寸`).not.toBeNull();
+          expect(box!.height, `${width}px 下「${name}」菜单高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
+          checked.push(name);
+        }
+        {
+          const name = '任务归档筛选';
           const control = page.getByRole('tablist', { name });
           await expect(control, `${width}px 下找不到「${name}」控件`).toBeVisible();
           checked.push(name);

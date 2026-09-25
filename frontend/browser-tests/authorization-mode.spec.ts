@@ -94,9 +94,9 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
   const patched = page
     .waitForResponse((res) => /\/authorization$/.test(new URL(res.url()).pathname), { timeout: 20_000 })
     .catch(() => null);
-  await page.getByRole('tab', { name: '自动执行' }).click();
+  await page.getByLabel('授权模式').selectOption('auto');
   expect((await patched)?.status(), '界面上切授权模式被服务端挡回来了').toBe(200);
-  await expect(page.getByRole('tab', { name: '自动执行' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByLabel('授权模式')).toHaveValue('auto');
 
   // 以服务端为准，不以界面那个高亮为准。
   const listed = (await (await backend.api.get(`/api/agent/sessions/${session.id}?project_id=${scoped}`)).json()) as {
