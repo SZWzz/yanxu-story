@@ -53,6 +53,9 @@ DEFAULT_DOCS = [
     "docs/implementation/v0.6.0-p01-provider-capabilities.md",
     "docs/implementation/v0.6.0-p01-reference-lock.md",
     "docs/implementation/rebuild-progress.md",
+    # 追加在表尾：tests/test_docs_anchor_check.py 里有一条按 **位置** 取 DEFAULT_DOCS[2]
+    # 的用例，插在中间等于悄悄换掉它扫的语料。
+    "docs/implementation/v0.6.0-frontend-workspace-progress.md",
 ]
 # `path.py:123` / `path.py:123-456`；也吃中文冒号。同一行里跟在后面的第二个行号由
 # `TRAILING_RE` 负责（`/`、`,`、`，` 三种分隔符），它造出的是**独立的一格**，各自要过判定。
