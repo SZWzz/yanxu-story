@@ -1,6 +1,7 @@
 import { type KeyboardEvent } from 'react';
-import { ArrowDown, Plus, Xmark } from 'iconoir-react';
+import { Plus, Xmark } from 'iconoir-react';
 import { Button } from './Button';
+import { cn } from '../../lib/utils';
 
 /**
  * Adapted from beautiful-ui `components/primitives/PromptBar.tsx` @ ff0f74d.
@@ -22,10 +23,17 @@ export interface ComposerContext {
   label: string;
 }
 
-export interface ComposerModel {
-  id: string;
+export interface ModelSummary {
   label: string;
+  tone: 'ok' | 'warn' | 'error' | 'neutral';
 }
+
+const SUMMARY_TONE: Record<ModelSummary['tone'], string> = {
+  ok: 'text-ink-2',
+  warn: 'text-orange',
+  error: 'text-red',
+  neutral: 'text-ink-3',
+};
 
 export interface PromptBarProps {
   value: string;
@@ -34,9 +42,14 @@ export interface PromptBarProps {
   contexts: readonly ComposerContext[];
   onRemoveContext: (id: string) => void;
   onAttach?: () => void;
-  models: readonly ComposerModel[];
-  selectedModelId: string | null;
-  onModelChange: (id: string) => void;
+  /**
+   * 服务端配置的只读摘要（F03 / G2）。这里**没有**模型选择器：provider、base_url、model
+   * 与密钥都必须来自服务端那一份配置快照，而写它的那一格是安装级全局、不分项目
+   * （`backend/main.py` 的 `get_global_story_store()`，`project_id` 收下不用）——
+   * 所以在输入区放一个能改模型的控件，等于让一次点击跨项目改配置。
+   */
+  modelSummary: ModelSummary;
+  onOpenSettings: () => void;
   /** `null` with `disabledReason` renders the "模型未配置" guidance, not a fake send. */
   disabled?: boolean;
   disabledReason?: string | null;
@@ -53,9 +66,8 @@ export function PromptBar({
   contexts,
   onRemoveContext,
   onAttach,
-  models,
-  selectedModelId,
-  onModelChange,
+  modelSummary,
+  onOpenSettings,
   disabled = false,
   disabledReason = null,
   submitting = false,
@@ -76,8 +88,6 @@ export function PromptBar({
     event.preventDefault();
     submit();
   }
-
-  const selectedModel = models.find((model) => model.id === selectedModelId);
 
   return (
     <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2 shadow-card" data-testid="composer">
@@ -131,29 +141,20 @@ export function PromptBar({
           </Button>
         )}
 
-        <label className="sr-only" htmlFor="composer-model">
+        <span className="sr-only" id="composer-model-label">
           模型
-        </label>
-        <div className="relative">
-          <select
-            id="composer-model"
-            value={selectedModelId ?? ''}
-            onChange={(event) => onModelChange(event.target.value)}
-            disabled={models.length === 0}
-            className="h-7 max-w-[180px] appearance-none rounded-full bg-inset pr-7 pl-2.5 text-[12px] text-ink-2 disabled:opacity-50"
-          >
-            {models.length === 0 && <option value="">未配置模型</option>}
-            {models.map((model) => (
-              <option key={model.id} value={model.id}>
-                {model.label}
-              </option>
-            ))}
-          </select>
-          <ArrowDown
-            className="pointer-events-none absolute top-1/2 right-2 size-3 -translate-y-1/2 text-ink-3"
-            aria-hidden
-          />
-        </div>
+        </span>
+        <span
+          data-testid="model-summary"
+          role="status"
+          aria-labelledby="composer-model-label"
+          className={cn('max-w-[22ch] truncate text-[12px]', SUMMARY_TONE[modelSummary.tone])}
+        >
+          {modelSummary.label}
+        </span>
+        <Button variant="quiet" size="xs" onClick={onOpenSettings} aria-label="打开模型设置">
+          模型设置
+        </Button>
 
         <span className="ml-auto text-[11px] text-ink-3" aria-hidden>
           {value.length} 字
@@ -169,10 +170,6 @@ export function PromptBar({
           {submitting ? '提交中' : '发送'}
         </Button>
       </div>
-
-      {!selectedModel && models.length > 0 && (
-        <span className="sr-only">尚未选择模型，发送前请先选择一个模型。</span>
-      )}
     </div>
   );
 }

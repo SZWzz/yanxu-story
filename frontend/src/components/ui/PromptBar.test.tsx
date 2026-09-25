@@ -9,9 +9,8 @@ function renderBar(overrides: Partial<PromptBarProps> = {}) {
     onSubmit: vi.fn(),
     contexts: [],
     onRemoveContext: vi.fn(),
-    models: [{ id: 'm1', label: 'deepseek-chat' }],
-    selectedModelId: 'm1',
-    onModelChange: vi.fn(),
+    modelSummary: { label: 'deepseek · deepseek-chat', tone: 'ok' },
+    onOpenSettings: vi.fn(),
     ...overrides,
   };
   render(<PromptBar {...props} />);
@@ -77,10 +76,12 @@ describe('PromptBar', () => {
     expect(send.hasAttribute('disabled')).toBe(true);
   });
 
-  it('offers no model choice when none is configured', () => {
-    renderBar({ models: [], selectedModelId: null });
-    const select = screen.getByLabelText('模型') as HTMLSelectElement;
-    expect(select.disabled).toBe(true);
-    expect(select.options[0].textContent).toBe('未配置模型');
+  it('模型只以只读摘要出现，改它要去设置那一格', () => {
+    // 之前这里是一个永远点不动的下拉：`models={[]}` 之下它只可能禁用，作者点了什么也发生不了。
+    const props = renderBar({ modelSummary: { label: '未配置模型', tone: 'warn' } });
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByTestId('model-summary').textContent).toBe('未配置模型');
+    fireEvent.click(screen.getByRole('button', { name: '打开模型设置' }));
+    expect(props.onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });

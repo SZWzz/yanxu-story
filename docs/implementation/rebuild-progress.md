@@ -3180,3 +3180,33 @@ F02 验收逐格：输入区空态/工作态距底都在 16–24px 且差 ≤4�
 assistant 正文 13px 那一档归 F04（与 Markdown 排版、审批预览展开同一刀）。
 
 门禁：typecheck 干净、vitest 52 文件 / **579 passed**、`test:browser` **78 passed / 0 failed**。
+
+
+## 2026-09-25 F03 第 1 片：模型摘要四态与「连点两次提交两次」这条真缺陷
+
+按作者裁定的 G2（`model-settings` 是安装级全局、忽略 project_id）：输入区只给只读摘要 + 去设置的入口，
+不给切换控件。`state/settings.ts` 的 `status` 把「读到了但没配 / 还没读到 / 读失败了 / 要登录」分开存
+（以前全塌成 `settings === null`，界面只可能说一句「未配置模型」）；`Composer#modelSummaryOf` 说四句话，
+「未配置」按服务端真形状判（实测空 vault：`provider:"offline"`、`model:""`、`status:"offline"`）。
+`PromptBar` 那个在 `models={[]}` 下永远禁用的假下拉整个删掉，`AgentWorkspace` 在项目就绪时就 load，
+不等作者打开设置。
+
+真缺陷一条：**连点两次「发送」真的提交两次**（`submit` 只靠 UI 的 `submitting` 挡第二击，
+React 尚未重渲染时那一格仍是 false）。修法是把「在飞」与「幂等键」分成两个标记：
+`pending` 在响应丢失时故意留着好复用 `request_id`，`submitsInFlight` 只描述这一笔还在路上，
+`finally` 清前者不清后者。判据验过牙（摘掉守卫当场红、还原即绿）；
+测的过程里我自己错判过两次方向（`fireEvent` 会冲干净微任务导致测的不是"待定期间"；
+模块级 spy 不清零会把邻居用例的调用记到我头上），都写进记录。
+
+自造回归也记：新按钮可访问名含「设置」，四条用 `getByRole('button',{name:'设置'})` 子串匹配的旧规格
+一次命中两个元素 ⇒ 给那四条加 `exact: true`，不改按钮名。
+
+`perf-budget.spec.ts` 两条红做了 A/B 并**证明与本片无关**：单独跑该文件两条都红；
+把 `frontend/src` 换回 HEAD（`c051b2a`）重编译再单独跑，两条同样红且失败快照逐字相同
+（侧栏是 `status: 还没有创作任务` 而非"正在载入"，服务端确实回了空列表）。
+⇒ 这条量具是顺序依赖的：只在整门的某些顺序下通过。记为仪器自己的债，留给 F07，
+本轮不放宽预算也不 skip。
+
+门禁：typecheck 干净、vitest 52 文件 / 587 passed、`test:browser` 75 passed / 3 failed
+（三条全部归因完毕：perf×2 为 HEAD 同样红的顺序依赖、story-face:215 为 §71 记名 flaky）、
+`git diff --check` 干净。

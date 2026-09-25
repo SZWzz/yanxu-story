@@ -6,6 +6,7 @@ import { StoryPanel } from '../features/story/StoryPanel';
 import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
 import { Button } from '../components/ui/Button';
 import { useArtifactsStore } from '../state/artifacts';
+import { useSettingsStore } from '../state/settings';
 import type { AppConfig } from '../services/config';
 
 /**
@@ -19,12 +20,14 @@ export function AgentWorkspace({
   sessionId,
   taskTitle,
   onOpenDocuments,
+  onOpenSettings,
 }: {
   config: AppConfig;
   projectId: string;
   sessionId: string | null;
   taskTitle: string | null;
   onOpenDocuments: () => void;
+  onOpenSettings: () => void;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [storyOpen, setStoryOpen] = useState(false);
@@ -33,6 +36,11 @@ export function AgentWorkspace({
     if (!sessionId) return;
     void loadArtifacts(projectId, sessionId);
   }, [projectId, sessionId, loadArtifacts]);
+  useEffect(() => {
+    // 输入区那一格模型摘要要有真话可说：设置面在项目就绪时读一次，
+    // 而不是等作者打开设置面板才读（那时输入区已经说了半天的「未配置模型」）。
+    void useSettingsStore.getState().load(projectId);
+  }, [projectId]);
 
   return (
     <section
@@ -83,7 +91,7 @@ export function AgentWorkspace({
         ) : (
           <Timeline projectId={projectId} sessionId={sessionId} />
         )}
-        <Composer projectId={projectId} sessionId={sessionId} />
+        <Composer projectId={projectId} sessionId={sessionId} onOpenSettings={onOpenSettings} />
       </div>
     </section>
   );
