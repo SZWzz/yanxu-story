@@ -3210,3 +3210,79 @@ React 尚未重渲染时那一格仍是 false）。修法是把「在飞」与�
 门禁：typecheck 干净、vitest 52 文件 / 587 passed、`test:browser` 75 passed / 3 failed
 （三条全部归因完毕：perf×2 为 HEAD 同样红的顺序依赖、story-face:215 为 §71 记名 flaky）、
 `git diff --check` 干净。
+
+
+## 2026-09-25 F03 第 2 片：输入区收成两个菜单，并修掉「会话落地前打的字被静默丢弃」
+
+两组 SegmentedControl + 两行常驻说明换成两个 `<select>`（当前值持续可见、解释按需出现）。
+没有引入 Radix —— 计划写的是"按需选"，原生 select 已给到键盘/IME/读屏语义，
+而本仓库要求运行资产本地打包、不静默加依赖。七条依赖旧 tab 形态的浏览器规格改到新契约，
+`accessibility.spec.ts` 的竖排判据也按新形态重写（菜单改测"只占一行且看得见"，
+竖排检查留给还在用分段控件的归档筛选，`checked` 仍强制三个控件都在，防空跑）。
+
+改完后 novel-workflow 与 agent-runtime 在整门里红。A/B 后才定性：同一对跑在 HEAD 的独立 worktree
+（`f90622c`）是 3 passed，跑本片代码是红。根因是 `Composer` 的 `onChange` 写成
+`if (sessionId) setDraft(...)` —— 点「新建创作任务」到 sessionId 回来之间有一小段窗口，
+那一段里打的字看起来进了框、实际一个字节都没存，发送键永远灰着。旧的 tab 控件慢一拍把竞态掩盖了。
+这正撞在 F03 验收「不丢草稿」上。修法：未绑定窗口先寄存 `unboundDraft`，sessionId 落地时搬进该会话草稿；
+判据先红（expected undefined to be '先把这句写下来'）后绿。
+
+**一次操作事故必须交代**：做 A/B 时用 `git stash push -- $(git diff --name-only)`，
+而作者此刻正在同一棵树里并发编辑 PROJECT_PLAN.md / rebuild-progress.md / plans/README.md
+（新增 M01–M07 打磨计划与其专项进度），于是把作者未提交的在制工作一起卷进了 stash。
+当场 `git stash apply`（不是 pop）恢复，逐文件与事前 tar 备份比对确认内容一致
+（只差 git 行尾归一），作者那段新增在位，之后才 drop。
+教训：别人在同一棵树上工作时不要用 `git diff --name-only` 反推"我改了哪些"，
+A/B 一律开独立 worktree（后半程就是这么做的，完全不碰工作树）。
+
+门禁：typecheck 干净、vitest 52 文件 / 590 passed、`test:browser` 75 passed / 3 failed
+（perf-budget:107 与 story-face:215 先前已归因；perf-budget:298 在 HEAD worktree 单跑同样红、
+但在 F02 那一趟整门里过了 —— 两个方向都只有单次观测，**归因未定**，
+连同「量具能不能各跑各的」压给 F07，不 skip、不放宽、不假装解释清楚）。
+
+## 2026-09-25 F04 第 2–3 片：unknown 的出口换成服务端两笔真端点，回复接上安全排版
+
+第 1 片留了一句没有出口的话（「可以先查这一笔的 operation 记录」但界面上查不到）。这一片补客户端：
+`GET …/turns/{t}/operations` 与 `POST …/operations/{o}/reconcile` 服务端一直都在，契约一字未动。
+服务端语义决定界面能说什么：只有 `outcome_unknown` 且工具在 {write_file, apply_patch, write_chapter}
+里才有判定可言；判定不是作者说了算 —— 服务端自己重算目标哈希/章节 revision，证不上就 409 且
+**账本一行不改**；改的是 operation，回合状态不动，所以「对账成功后回合仍写着结果未确认」是判据。
+线级守卫 `tests/agent_runtime/test_interaction_wire_contract.py` 里那条「屏幕上从来没有这个按钮」的
+豁免随代码撤掉（留着就是一份会说谎的记录），并把 `reconcileOperation` 加进 body 键参数化。
+第 3 片把正文接上现成的 `domain/preview.ts#renderPreview`（不新造第二个 sanitizer），
+真浏览器量到 15px / 26.25px 行距 / 576px = 38.4 个中日韩字一行；技术读数收进「技术诊断」
+（`sr-only` 留一份在 DOM 里，perf-budget 靠那串游标数重放，删掉会把门禁变成假绿）；
+写文件审批卡的整段正文原先挤在一个 `truncate` 行里（作者批准的是自己读不到的东西），
+现在按参数成行、长的可展开。一次真崩溃回收 + 真浏览器同源发出那两个请求：读回 200、
+写回 409，同时量到 **U13**（回合报 succeeded 而它那一笔 operation 悬着，界面无出口）留给作者裁。
+
+## 2026-09-25 F05：G1 那格补上 `attention`，侧栏不再拿授权模式当待办
+
+计划 F05 第一句验收的前置条件作者已裁：服务端没有待办字段就先对齐契约。`agent_store.py#list_sessions`
+附带 `attention`，判据只有该会话**最新那一笔**回合的耐久状态（queued/running→running、
+waiting_user→waiting、outcome_unknown→unknown、failed→failed，其余含无回合→None；旧的失败不一直挂红）。
+一整页一次查不是每行一次；"最新那一笔"按 `rowid` 而不是只按 `created_at` 排。前端两处假话同时改掉：
+`needsAttention: authorization_mode === 'ask'` 与 `updatedAtLabel: session.updated_at`（直出 ISO）；
+四种真状态各有文案与语义色，时间走新的 `lib/time.ts`（三十天内说"多久以前"，再旧给本地日期，
+相对话不用 `Intl.RelativeTimeFormat` 以免随 locale 漂移）。三条真浏览器实测：新建 ask 任务不挂任何
+标记、真挂起批准的那格认得出来（先轮询服务端写下 `pending_interaction` 再读界面）、
+折叠后 Tab 连按 14 步走不进任务行与搜索框。全量 Python 一度 26 红 vs 基线 24：两条都查清且都不是
+产品回归（一条是我还没入库的新文件被 Dockerfile 守卫抓住；一条是我改 `agent_store.py` 让行号 +40，
+把 P 线记录里 5 处绝对行号引用挪漂，按 AGENTS.md 改成 `path#symbol`）。
+
+## 2026-09-25 F06–F07：设置弹层与窄屏收口，加离线资源与对比度分档
+
+F06：抽屉在选中任务后自己收起（F02 推给 F06 的那一刀），量的是几何而不是"存不存在"
+—— 我先前用 `toBeHidden()` 判"没盖住正文"，红了之后打出几何才发现收起时是 36px 常驻窄条；
+设置弹层补 `aria-modal` + 焦点进对话框 + Esc/遮罩关闭 + 焦点回到打开它的控件（变异验证：
+去掉还原焦点那一行，断言红在 `expected <body> to be <button>`）；文稿面把「放大再返回保住
+内容/撤销/滚动/选区/未保存」和「模型不可用时人工编辑可用」量成数；危险操作读的是文案
+（「移入回收区」）与服务端算出的影响清单，不是那一层红。
+F07：`scripts/vendor_assets.py` 跑通（5 个库 / 11.8MB），补上 `.gitignore` 缺的
+`frontend/public/vendor/` 一行（少它就是 280 个未入库文件 + Dockerfile 守卫红）；把 canvas 取像素的
+对比度算法抽成 `browser-tests/contrast.ts`，新增 `contrast-tiers.spec.ts` 量 F04–F06 新引入的每一档，
+四档实测不达标（浅色 ink-3 在选中行底 2.61/3.9、红字 3.55、页眉绿字 3.25、深色 ink-3 3.53）
+→ 改 token 字面量后 4.88 / 5.68 / 5.58 / 5.13，tint 与 token 名未动；两条"库不在就拒绝"的
+pytest 用例改成显式前提（新增 `unvendored_export_assets` fixture），不再靠工作树没跑过采集。
+perf-budget 两条仍红、预算一格未放宽；`dist` 包体对 F01 基线 +12.3 kB raw / +1.1 kB gzip。
+全量后端 24 红与干净 worktree 基线**逐条同名**，绿侧 +8 条是新判据。
