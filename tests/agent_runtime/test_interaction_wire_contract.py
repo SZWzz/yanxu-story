@@ -20,6 +20,7 @@ import pytest
 from backend.agent_contracts import (
     AgentInteractionRequest,
     AgentMessageRequest,
+    AgentOperationReconcileRequest,
     AgentSessionRequest,
 )
 
@@ -169,6 +170,8 @@ def _client_body_keys(fn_name: str) -> set[str]:
         ("resolveInteraction", AgentInteractionRequest),
         ("createSession", AgentSessionRequest),
         ("sendMessage", AgentMessageRequest),
+        # 0.6.0 F04 第 2 片：作者判定 in-doubt 写入的那一笔也上屏幕了，载荷同样只有服务端收的那一个键。
+        ("reconcileOperation", AgentOperationReconcileRequest),
     ],
 )
 def test_the_author_action_bodies_use_only_fields_the_server_accepts(fn_name, model) -> None:
@@ -188,14 +191,12 @@ def test_the_author_action_bodies_use_only_fields_the_server_accepts(fn_name, mo
 
 # 路由 → （为什么界面没有它，一句人话；那份「确实测到了」的证据 `文件::符号`）。
 # 豁免必须带符号：只写文件名是不够的 —— 那条线我在文档索引上踩过（索引指向一份我没写过的文件）。
-EXEMPT_MUTATING_ROUTES: dict[str, tuple[str, str]] = {
-    "POST /api/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile": (
-        "in-doubt 写入的收敛是给宿主/恢复路径用的：0.4.0 契约里作者那条路是「成果保持 staged、"
-        "由作者重新驱动 diff 面板」，屏幕上从来没有这个按钮，所以 §8 第 3 条要的「unknown 是显式状态」"
-        "并不等于「界面上必须有一个键」",
-        "tests/test_agent_release_hardening.py::reconcile_operation",
-    ),
-}
+#
+# 0.6.0 F04 第 2 片之前，这里挂着唯一一条豁免：`…/operations/{operation_id}/reconcile`，
+# 理由写的是「屏幕上从来没有这个按钮」。现在按钮有了（`agent.ts::reconcileOperation` +
+# `Timeline.tsx::UnknownRecovery`），那条理由已经和代码不符，所以整条撤销 ——
+# 留着它就是一份会说谎的记录，比少一条守卫更糟。
+EXEMPT_MUTATING_ROUTES: dict[str, tuple[str, str]] = {}
 
 
 def _client_corpus() -> str:

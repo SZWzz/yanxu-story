@@ -15,6 +15,9 @@ import {
   applyArtifact,
   previewArtifactApply,
   APPLY_STATUSES,
+  fetchTurnOperations,
+  reconcileOperation,
+  RECONCILE_DECISIONS,
   streamAgentEvents,
 } from './agent';
 import type { AgentEventPayload } from '../domain/agentStream';
@@ -535,5 +538,113 @@ describe('artifacts', () => {
     expect(await previewArtifactApply('alpha', 's1', 'a1', { artifactVersion: 1, targetVersion: 'fp' })).toEqual({
       kind: 'precondition-required',
     });
+  });
+});
+
+describe('unknown 回合的落盘记录与对账（F04 / U11）', () => {
+  it('按回合读 operation，缺 id 的行不算「这一笔没有记录」', async () => {
+    respond(200, {
+      operations: [
+        {
+          operation_id: 'op1',
+          turn_id: 't1',
+          tool_name: 'write_chapter',
+          status: 'outcome_unknown',
+          preview: { target: 'notes/ch08.md', summary: '替换第八章结尾', before_hash: 'be', after_hash: 'af' },
+        },
+      ],
+    });
+    const result = await fetchTurnOperations('alpha', 's1', 't1');
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/agent/sessions/s1/turns/t1/operations?project_id=alpha',
+      body: undefined,
+    });
+    // 字段名照服务端写的那样回来（本文件的规矩），UI 自己投影。
+    expect(result).toMatchObject({
+      kind: 'ok',
+      operations: [
+        {
+          operation_id: 'op1',
+          turn_id: 't1',
+          tool_name: 'write_chapter',
+          status: 'outcome_unknown',
+          preview: { target: 'notes/ch08.md', summary: '替换第八章结尾' },
+        },
+      ],
+    });
+
+    respond(404, { detail: 'agent turn not found' });
+    expect(await fetchTurnOperations('alpha', 's1', 'gone')).toEqual({ kind: 'not-found' });
+
+    respond(401, {});
+    expect(await fetchTurnOperations('alpha', 's1', 't1')).toEqual({ kind: 'unauthorized' });
+
+    // 少一个 operation_id 的行不能读成「没有落盘记录」：那等于把一笔可能已经写进文件的
+    // 操作说成「什么都没发生」，正是这一条要防的那类误报。
+    respond(200, { operations: [{ status: 'outcome_unknown' }] });
+    expect(await fetchTurnOperations('alpha', 's1', 't1')).toMatchObject({ kind: 'failed' });
+  });
+
+  it('对账只送作者选的那一个判定', async () => {
+    respond(200, {
+      operation: { operation_id: 'op1', status: 'reconciled', result: { reconciled_as: 'applied', verified: true } },
+      turn: { id: 't1', status: 'unknown' },
+    });
+    const result = await reconcileOperation('alpha', {
+      sessionId: 's1',
+      turnId: 't1',
+      operationId: 'op1',
+      decision: 'applied',
+    });
+    expect(calls[0].method).toBe('POST');
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/turns/t1/operations/op1/reconcile?project_id=alpha');
+    // 判定之外一个字都不带：目标、内容、哈希都由服务端自己从库里读、自己算。
+    expect(calls[0].body).toEqual({ decision: 'applied' });
+    expect(result).toMatchObject({ kind: 'ok', operation: { operation_id: 'op1', status: 'reconciled' } });
+    // 回合状态由服务端说了算，客户端不拿对账答案去改写成「成功」。
+    expect(result).toMatchObject({ turn: { status: 'unknown' } });
+  });
+
+  it('409 是「证不上、账本没动」，不是可以重来的失败', async () => {
+    // 服务端会重算目标文件哈希来核这个判定；对不上就是拒绝，operation 仍是 outcome_unknown。
+    respond(409, { detail: 'current target hash does not prove the requested reconcile decision' });
+    expect(
+      await reconcileOperation('alpha', {
+        sessionId: 's1',
+        turnId: 't1',
+        operationId: 'op1',
+        decision: 'not_applied',
+      }),
+    ).toEqual({
+      kind: 'refused',
+      detail: 'current target hash does not prove the requested reconcile decision',
+    });
+
+    respond(404, { detail: 'agent operation not found' });
+    expect(
+      await reconcileOperation('alpha', {
+        sessionId: 's1',
+        turnId: 't1',
+        operationId: 'gone',
+        decision: 'applied',
+      }),
+    ).toEqual({ kind: 'not-found' });
+
+    respond(401, {});
+    expect(
+      await reconcileOperation('alpha', {
+        sessionId: 's1',
+        turnId: 't1',
+        operationId: 'op1',
+        decision: 'applied',
+      }),
+    ).toEqual({ kind: 'unauthorized' });
+  });
+
+  it('判定集合与服务端那两种字面量对齐，多一个少一个都失败', async () => {
+    // `AgentOperationReconcileRequest.decision` 只有这两种；这里漂移一次，
+    // 下一次就是送一个服务端会 422 的值。
+    expect([...RECONCILE_DECISIONS].sort()).toEqual(['applied', 'not_applied']);
   });
 });

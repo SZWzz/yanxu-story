@@ -290,6 +290,105 @@ export function retryTurn(projectId: string, sessionId: string, turnId: string) 
   return turnAction('retry', projectId, sessionId, turnId);
 }
 
+/**
+ * One step the model asked the host to take on a turn — the durable ledger row behind
+ * `outcome_unknown`. `status` stays the server's own word: `outcome_unknown` is the only
+ * state a reconcile may start from, and folding it into `failed` would let a write that
+ * may have landed read as a harmless no-op.
+ */
+export interface AgentOperationPreview {
+  operation?: string;
+  summary?: string;
+  target?: string;
+  risk?: string;
+  reversible?: boolean;
+  before_hash?: string;
+  after_hash?: string;
+  diff?: string;
+  cwd?: string;
+  timeout_seconds?: number;
+}
+
+export interface AgentOperationRow {
+  operation_id: string;
+  turn_id: string;
+  tool_call_id?: string;
+  tool_name: string;
+  status: string;
+  preview?: AgentOperationPreview;
+  result?: unknown;
+  error?: unknown;
+  created_at?: string;
+  updated_at?: string;
+}
+
+/** `AgentOperationReconcileRequest.decision`: the server accepts exactly these two. */
+export const RECONCILE_DECISIONS = ['applied', 'not_applied'] as const;
+export type ReconcileDecision = (typeof RECONCILE_DECISIONS)[number];
+
+export type OperationsResult =
+  | { kind: 'ok'; operations: AgentOperationRow[] }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
+export type ReconcileResult =
+  | { kind: 'ok'; operation: AgentOperationRow; turn: AgentTurnRow }
+  /**
+   * The verdict did not hold and the ledger was not touched: the route recomputes the
+   * target's own evidence (file hash / chapter revision) and refuses before writing.
+   * Distinct from `failed`, because a failed call leaves the author not knowing whether
+   * the verdict was recorded.
+   */
+  | { kind: 'refused'; detail: string }
+  | { kind: 'not-found' }
+  | Unauthorized
+  | Failure;
+
+export async function fetchTurnOperations(
+  projectId: string,
+  sessionId: string,
+  turnId: string,
+): Promise<OperationsResult> {
+  const result = await send(
+    'GET',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/operations?${query(projectId)}`,
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const rows = (result.body as { operations?: unknown } | null)?.operations;
+  if (!Array.isArray(rows)) return { kind: 'failed', detail: '落盘记录返回得不完整' };
+  if (rows.some((row) => typeof (row as AgentOperationRow | null)?.operation_id !== 'string')) {
+    // A row with no id cannot be reconciled and cannot be named. Reading that as an
+    // empty list would tell the author nothing was registered when something was.
+    return { kind: 'failed', detail: '有一笔落盘记录没有 operation id' };
+  }
+  return { kind: 'ok', operations: rows as AgentOperationRow[] };
+}
+
+export async function reconcileOperation(
+  projectId: string,
+  args: { sessionId: string; turnId: string; operationId: string; decision: ReconcileDecision },
+): Promise<ReconcileResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(args.sessionId)}/turns/${encodeURIComponent(args.turnId)}/operations/${encodeURIComponent(args.operationId)}/reconcile?${query(projectId)}`,
+    // Only the verdict the author picked. Target, bytes and hashes all live server-side;
+    // sending them would let the browser assert its own evidence.
+    { body: { decision: args.decision } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.status === 409) return { kind: 'refused', detail: codes(result.body).detail };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const body = (result.body ?? {}) as { operation?: AgentOperationRow; turn?: AgentTurnRow };
+  if (typeof body.operation?.operation_id !== 'string' || typeof body.turn?.id !== 'string') {
+    return { kind: 'failed', detail: '对账应答不完整' };
+  }
+  return { kind: 'ok', operation: body.operation, turn: body.turn };
+}
+
 export async function resolveInteraction(
   projectId: string,
   args: { sessionId: string; turnId: string; decision: 'approve' | 'reject'; answer?: string },
