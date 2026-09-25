@@ -162,7 +162,7 @@ test.describe('T20 §10.1 必跑链路', () => {
 
     // ⑤ 新建任务 + 选「局部重写」+ 发送。会话 id 从这一笔请求上取，不靠"侧栏最新一条"猜。
     await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
-    await page.getByRole('tab', { name: '局部重写' }).click();
+    await page.getByLabel('任务类型').selectOption('rewrite_selection');
     await page.getByLabel('创作要求').fill('把这一段改紧一点，只留动作和声音。');
     const sent = page.waitForRequest(
       (req) => req.method() === 'POST' && /\/api\/agent\/sessions\/[^/]+\/messages$/.test(new URL(req.url()).pathname),

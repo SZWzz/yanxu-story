@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
-import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useAgentStore } from '../../state/agent';
 import { useSettingsStore } from '../../state/settings';
+import { cn } from '../../lib/utils';
 import type { AgentWorkflow, AuthorizationMode } from '../../services/agent';
 import type { ModelSettings, SettingsStatus } from '../../state/settings';
 
@@ -35,10 +35,9 @@ const MODES: ReadonlyArray<{ id: AuthorizationMode; label: string; hint: string 
   { id: 'full', label: '完全授权', hint: 'Agent 可直接写入项目文件（仍可取消）' },
 ];
 
-const MODE_LABELS = Object.fromEntries(MODES.map((mode) => [mode.id, mode.label])) as Record<
-  AuthorizationMode,
-  string
->;
+/** 两个菜单共用一版外观：单层输入面、当前值直接可读，不额外包一层卡片。 */
+const MENU_CLASS =
+  'h-8 max-w-[16ch] rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field';
 
 /**
  * The three tasks this version delivers, plus the plain answer they displaces
@@ -70,11 +69,6 @@ const WORKFLOWS: ReadonlyArray<{
     hint: '对照设定、事实与伏笔列出冲突条目和建议；报告不能「应用」到文件上',
   },
 ];
-
-const WORKFLOW_LABELS = Object.fromEntries(WORKFLOWS.map((item) => [item.id, item.label])) as Record<
-  AgentWorkflow,
-  string
->;
 
 export function Composer({
   projectId,
@@ -109,6 +103,17 @@ export function Composer({
   const workflow = useAgentStore((state) => state.workflow);
   const setWorkflow = useAgentStore((state) => state.setWorkflow);
   const [workflowNotice, setWorkflowNotice] = useState<string | null>(null);
+  /**
+   * 会话 id 落地之前打的字先寄存在这里，落地那一刻搬进这一条会话的草稿。
+   * 没有这一格，`onChange` 里的 `if (sessionId)` 会把作者刚敲的字丢掉 ——
+   * 框里看得见，发送键却永远灰着。
+   */
+  const [unboundDraft, setUnboundDraft] = useState('');
+  useEffect(() => {
+    if (!sessionId || unboundDraft === '') return;
+    setDraft(sessionId, unboundDraft);
+    setUnboundDraft('');
+  }, [sessionId, unboundDraft, setDraft]);
   const unavailableWorkflows = useMemo(
     () => WORKFLOWS.filter((item) => item.needsSelection && !selection).map((item) => item.id),
     [selection],
@@ -133,6 +138,7 @@ export function Composer({
             : null;
 
   const hint = MODES.find((mode) => mode.id === (session?.authorization_mode ?? 'ask'))?.hint ?? '';
+  const mode = session?.authorization_mode ?? 'ask';
 
   function send() {
     if (sessionId) void submit(projectId, sessionId, selection);
@@ -154,21 +160,58 @@ export function Composer({
         </p>
       ) : null}
 
+      {/* 两个开关都收成菜单：当前值就写在菜单上（授权那一格必须持续可见），
+          解释只在选了"会改变结果的那一档"时出现。之前是两组 SegmentedControl
+          加两行常驻说明 —— 作者开始写作前先面对一张表单（F01 的 U02）。 */}
       <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          ariaLabel="任务类型"
-          options={WORKFLOWS.map((item) => item.id)}
-          labels={WORKFLOW_LABELS}
+        <select
+          aria-label="任务类型"
           value={workflow}
-          onChange={(value) => {
-            setWorkflow(value);
+          onChange={(event) => {
+            const next = event.target.value as AgentWorkflow;
+            // 选不上的那一档不许被选中：真实浏览器不会给出这个值，但 store 可以被任何东西驱动，
+            // 这里再挡一次，免得「没有引用也能选局部重写」从别的路径进来。
+            if (unavailableWorkflows.includes(next)) return;
+            setWorkflow(next);
             setWorkflowNotice(null);
           }}
-          disabledOptions={unavailableWorkflows}
-        />
-        <span className="text-[11px] text-ink-3" role="status">
-          {workflowHint}
-        </span>
+          className={cn(MENU_CLASS)}
+        >
+          {WORKFLOWS.map((item) => (
+            <option
+              key={item.id || 'plain'}
+              value={item.id}
+              disabled={item.needsSelection !== undefined && unavailableWorkflows.includes(item.id)}
+            >
+              {item.label}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="授权模式"
+          value={session?.authorization_mode ?? 'ask'}
+          disabled={session === null}
+          onChange={(event) => {
+            if (sessionId) void setMode(projectId, sessionId, event.target.value as AuthorizationMode);
+          }}
+          className={cn(MENU_CLASS, session === null && 'opacity-50')}
+        >
+          {MODES.map((mode) => (
+            <option key={mode.id} value={mode.id}>
+              {mode.label}
+            </option>
+          ))}
+        </select>
+        {workflow !== '' ? (
+          <span data-testid="workflow-hint" className="text-[11px] text-ink-3">
+            {workflowHint}
+          </span>
+        ) : null}
+        {mode !== 'ask' ? (
+          <span data-testid="mode-hint" className={cn('text-[11px]', mode === 'full' ? 'text-orange' : 'text-ink-3')}>
+            {hint}
+          </span>
+        ) : null}
       </div>
 
       {workflowNotice ? (
@@ -177,26 +220,11 @@ export function Composer({
         </p>
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-2">
-        <SegmentedControl
-          ariaLabel="授权模式"
-          options={MODES.map((mode) => mode.id)}
-          labels={MODE_LABELS}
-          value={session?.authorization_mode ?? 'ask'}
-          onChange={(value) => {
-            if (sessionId) void setMode(projectId, sessionId, value);
-          }}
-          disabled={session === null}
-        />
-        <span className="text-[11px] text-ink-3" role="status">
-          {hint}
-        </span>
-      </div>
-
       <PromptBar
-        value={draft}
+        value={sessionId ? draft : unboundDraft}
         onChange={(value) => {
           if (sessionId) setDraft(sessionId, value);
+          else setUnboundDraft(value);
         }}
         onSubmit={send}
         contexts={selection ? [{ id: selection.documentId, label: selection.path }] : []}
