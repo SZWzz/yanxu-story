@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { Timeline } from './Timeline';
 import { useAgentStore } from '../../state/agent';
 import { useArtifactsStore, type ArtifactsState } from '../../state/artifacts';
-import type { AgentArtifactRow } from '../../services/agent';
-import { resolveInteraction, retryTurn } from '../../services/agent';
+import type { AgentArtifactRow, AgentOperationRow, ReconcileResult } from '../../services/agent';
+import { fetchTurnOperations, reconcileOperation, resolveInteraction, retryTurn } from '../../services/agent';
 import { emptyProjection, type AgentEventPayload } from '../../domain/agentStream';
 
 vi.mock('../../services/agent', () => ({
@@ -21,6 +21,8 @@ vi.mock('../../services/agent', () => ({
   cancelTurn: vi.fn(),
   retryTurn: vi.fn(async () => ({ kind: 'ok', turn: { id: 't1' } })),
   resolveInteraction: vi.fn(async () => ({ kind: 'ok', turn: { id: 't1' } })),
+  fetchTurnOperations: vi.fn(async () => ({ kind: 'ok', operations: [] })),
+  reconcileOperation: vi.fn(async () => ({ kind: 'ok', operation: {}, turn: { id: 't1' } })),
   streamAgentEvents: vi.fn(),
 }));
 
@@ -343,5 +345,155 @@ describe('unknown 不冒充普通重试（F04 / U11）', () => {
     ]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
+  });
+});
+
+const operation = (overrides: Partial<AgentOperationRow> = {}): AgentOperationRow => ({
+  operation_id: 'op1',
+  turn_id: 't1',
+  tool_name: 'write_chapter',
+  status: 'outcome_unknown',
+  preview: { target: 'notes/ch08.md', summary: '替换第八章结尾' },
+  ...overrides,
+});
+
+function seedUnknownTurn() {
+  seed([
+    { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '把这一章收掉' } },
+    { sequence: 2, type: 'run_unknown', turn_id: 't1', payload: { code: 'service_restarted' } },
+  ]);
+}
+
+describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
+  it('落盘记录要点开才读，界面自己不会碰任何写入', async () => {
+    seedUnknownTurn();
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    // 「不自动重发可能有副作用的动作」在这里是可测量的：挂载阶段连读请求都不该发出去，
+    // 更不用说 reconcile —— 那一笔会改账本。
+    expect(fetchTurnOperations).not.toHaveBeenCalled();
+    expect(reconcileOperation).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    await waitFor(() => expect(fetchTurnOperations).toHaveBeenCalledWith('alpha', 's1', 't1'));
+    expect(reconcileOperation).not.toHaveBeenCalled();
+  });
+
+  it('列出每一笔要动什么、动到哪里、现在算什么状态', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({
+      kind: 'ok',
+      operations: [operation(), operation({ operation_id: 'op2', tool_name: 'read_file', status: 'applied', preview: { target: 'notes/ch07.md' } })],
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+
+    expect(await screen.findByText('write_chapter')).toBeTruthy();
+    expect(screen.getByText('notes/ch08.md')).toBeTruthy();
+    expect(screen.getByText('替换第八章结尾')).toBeTruthy();
+    expect(screen.getByText('read_file')).toBeTruthy();
+    expect(screen.getAllByText(/结果未知|已落地|未落地/).length).toBeGreaterThan(0);
+  });
+
+  it('只有结果未知的那一笔写入操作给判定按钮，已落地的只读操作不给', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({
+      kind: 'ok',
+      operations: [
+        operation(),
+        operation({ operation_id: 'op2', tool_name: 'read_file', status: 'applied' }),
+        operation({ operation_id: 'op3', tool_name: 'write_file', status: 'failed' }),
+      ],
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    await screen.findByText('read_file');
+
+    expect(screen.getAllByRole('button', { name: '已经落地' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: '没有落地' })).toHaveLength(1);
+  });
+
+  it('这一笔没有可对账的记录时，说清楚而没有按钮可点', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'ok', operations: [] });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+
+    const empty = await screen.findByTestId('operation-list');
+    expect(empty.textContent).toContain('没有登记任何落盘操作');
+    expect(screen.queryByRole('button', { name: '已经落地' })).toBeNull();
+  });
+
+  it('读记录失败时说失败，不空成「没有记录」', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'failed', detail: 'boom' });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+
+    const failed = await screen.findByTestId('operation-read-failed');
+    expect(failed.textContent).toContain('读取落盘记录失败');
+    expect(failed.textContent).not.toContain('没有登记任何落盘操作');
+  });
+
+  it('判定送的是作者选的那一个，服务端证不上就照原话拒绝', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'ok', operations: [operation()] });
+    vi.mocked(reconcileOperation).mockResolvedValueOnce({
+      kind: 'refused',
+      detail: 'current target hash does not prove the requested reconcile decision',
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '没有落地' }));
+
+    await waitFor(() =>
+      expect(reconcileOperation).toHaveBeenCalledWith('alpha', {
+        sessionId: 's1',
+        turnId: 't1',
+        operationId: 'op1',
+        decision: 'not_applied',
+      }),
+    );
+    const refusal = await screen.findByTestId('reconcile-result');
+    expect(refusal.textContent).toContain('未对账');
+    expect(refusal.textContent).toContain('current target hash');
+    // 拒绝之后仍然可以继续判另一种，而不是把这一笔锁死。
+    expect(screen.getByRole('button', { name: '已经落地' })).toBeTruthy();
+  });
+
+  it('连点两次只送一个判定', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'ok', operations: [operation()] });
+    let release: (value: ReconcileResult) => void = () => {};
+    vi.mocked(reconcileOperation).mockImplementationOnce(
+      () => new Promise<ReconcileResult>((resolve) => { release = resolve; }),
+    );
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '已经落地' }));
+    // 判定是会改账本的那一类：第一笔还没回来之前，第二次点击不能把它变成两笔。
+    const again = screen.getByRole('button', { name: '已经落地' });
+    expect(again.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(again);
+    expect(reconcileOperation).toHaveBeenCalledTimes(1);
+    release({ kind: 'refused', detail: 'x' });
+  });
+
+  it('对账成功后回合仍然写着结果未确认，只有那一笔变了', async () => {
+    seedUnknownTurn();
+    vi.mocked(fetchTurnOperations).mockResolvedValueOnce({ kind: 'ok', operations: [operation()] });
+    vi.mocked(reconcileOperation).mockResolvedValueOnce({
+      kind: 'ok',
+      operation: operation({ status: 'reconciled' }),
+      turn: { id: 't1', session_id: 's1', status: 'unknown' },
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: /查这一笔的落盘记录/ }));
+    fireEvent.click(await screen.findByRole('button', { name: '已经落地' }));
+
+    const result = await screen.findByTestId('reconcile-result');
+    expect(result.textContent).toContain('已对账为已经落地');
+    // RTK §4：operation 被判定落地不等于这一回合成功了——回合仍由服务端事件说话。
+    expect(screen.getByText(/结果未确认/)).toBeTruthy();
+    expect(screen.queryByText('已完成')).toBeNull();
   });
 });
