@@ -6,6 +6,7 @@ import { ProjectShell } from './shell/ProjectShell';
 import { useLayoutStore } from './state/layout';
 import { useThemeStore } from './state/theme';
 import type { SidebarTask } from './components/ui/SidebarNav';
+import { updatedLabel } from './lib/time';
 
 type ConfigState =
   | { kind: 'loading' }
@@ -74,10 +75,10 @@ export function App() {
       sessions.map((session) => ({
         id: session.id,
         title: session.title || '未命名任务',
-        updatedAtLabel: session.updated_at,
-        // A session left in `ask` is waiting for the author somewhere; the rail is
-        // where that shows, because the timeline only opens once they select it.
-        needsAttention: session.authorization_mode === 'ask',
+        updatedAtLabel: updatedLabel(session.updated_at),
+        // 服务端那一格说它在等什么才算待办：`ask` 只是一种授权模式，一个空闲的 ask 任务
+        // 与一个空闲的 full 任务在这一格上必须一模一样（F05 / G1）。
+        attention: session.attention ?? null,
         archived: session.archived === true,
       })),
     [sessions],

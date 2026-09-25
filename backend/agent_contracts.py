@@ -142,7 +142,7 @@ def public_session(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return None
     allowed = (
         "id", "project_id", "agent_id", "chapter_id", "title", "context", "authorization_mode",
-        "created_at", "updated_at", "archived"
+        "created_at", "updated_at", "archived", "attention",
     )
     return bounded_value({key: value[key] for key in allowed if key in value}, 32_000)
 

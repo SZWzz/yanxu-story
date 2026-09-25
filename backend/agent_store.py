@@ -146,6 +146,18 @@ ATTEMPT_TERMINAL_STATUSES = TERMINAL_TURN_STATUSES | {"expired"}
 # 以前它不在任何集合里，于是 `cancel_attempt` 对它落到 raise 分支（批准后点取消 → 409）。
 HANDED_OFF_ATTEMPT_STATUSES = {"resolved"}
 ALL_ATTEMPT_STATUSES = ACTIVE_ATTEMPT_STATUSES | ATTEMPT_TERMINAL_STATUSES | HANDED_OFF_ATTEMPT_STATUSES
+# F05 / G1（作者裁定：后端补字段）：会话列表上要写「这一格真的在等什么」，
+# 而不是让前端拿 `authorization_mode` 猜待办。判据只有一个来源 —— 会话里**最新那一笔**
+# 回合的耐久状态；`succeeded` / `canceled` / `expired` 都不再需要作者动手，所以映射成 None。
+# 旧的失败不一直挂红：作者重跑成功之后，那一格就该安静下来。
+TURN_ATTENTION = {
+    "queued": "running",
+    "running": "running",
+    "waiting_user": "waiting",
+    "outcome_unknown": "unknown",
+    "failed": "failed",
+}
+ATTENTION_STATES = frozenset({"running", "waiting", "unknown", "failed"})
 MAX_ASSISTANT_TEXT_CHARS = 80_000
 MAX_INTERACTION_ITEMS = 48
 MAX_INTERACTION_ARGS_CHARS = 40_000
@@ -658,6 +670,8 @@ class AgentStore:
                 + " ORDER BY updated_at DESC, id DESC LIMIT ?",
                 params,
             ).fetchall()
+            page_ids = [str(row["id"]) for row in rows[:limit]]
+            attention = self._attention_flags(connection, page_ids)
 
         has_more = len(rows) > limit
         page = list(rows[:limit])
@@ -665,7 +679,12 @@ class AgentStore:
         return {
             "sessions": [
                 session
-                for session in (self.public_session(self._session_row(row)) for row in page)
+                for session in (
+                    self.public_session(
+                        {**self._session_row(row), "attention": attention.get(str(row["id"]))}
+                    )
+                    for row in page
+                )
                 if session is not None
             ],
             "next_cursor": (
@@ -675,6 +694,27 @@ class AgentStore:
             ),
             "has_more": has_more,
         }
+
+    def _attention_flags(self, connection, session_ids: list[str]) -> dict[str, str | None]:
+        """每个会话最新那一笔回合，映射成作者要做的事；一整页一次查，不做 N+1。
+
+        排序用 `rowid` 而不是只靠 `created_at`：同一秒里落库的两笔回合，按 id 排是随机的，
+        按插入顺序排才是「最新那一笔」。占位符只由 `?` 组成，会话 id 永远走参数。
+        """
+
+        if not session_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in session_ids)
+        rows = connection.execute(
+            f"SELECT session_id, status FROM agent_v2_turns"
+            f" WHERE project_id = ? AND session_id IN ({placeholders})"
+            f" ORDER BY session_id, created_at, rowid",
+            (self.project_id, *session_ids),
+        ).fetchall()
+        newest: dict[str, str] = {}
+        for row in rows:
+            newest[str(row["session_id"])] = str(row["status"])
+        return {session_id: TURN_ATTENTION.get(newest.get(session_id, "")) for session_id in session_ids}
 
     def live_turn_count(self, session_id: str, connection=None) -> int:
         """Turns that are not finished: archiving must never imply cancelling them."""

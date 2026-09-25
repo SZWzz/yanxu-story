@@ -4,7 +4,7 @@ import { SidebarNav, type SidebarTask } from './SidebarNav';
 
 const tasks: SidebarTask[] = [
   { id: 's1', title: '续写第八章', updatedAtLabel: '2026-09-20 11:00' },
-  { id: 's2', title: '清理人物线', updatedAtLabel: '2026-09-19 09:00', needsAttention: true },
+  { id: 's2', title: '清理人物线', updatedAtLabel: '2026-09-19 09:00', attention: 'waiting' },
 ];
 
 function renderShell(overrides: Partial<Parameters<typeof SidebarNav>[0]> = {}) {
@@ -42,9 +42,10 @@ describe('SidebarNav', () => {
     ).toBeNull();
   });
 
-  it('exposes a text state for tasks needing the author', () => {
+  it('names each real state instead of one blanket 待处理', () => {
     renderShell();
-    expect(screen.getByText('待处理')).toBeTruthy();
+    expect(screen.getByText('等你的确认')).toBeTruthy();
+    expect(screen.queryByText('待处理')).toBeNull();
   });
 
   it('toggles collapse through aria-expanded and a labelled control', () => {
