@@ -3162,3 +3162,21 @@ src 摘要 114 份）、`git diff --check` 干净。浏览器门未重跑（`fro
 `npm --prefix frontend run test:browser` **72 passed / 0 failed（2.6m）** —— 这台机器本轮第一次全绿，
 上一趟红的 `perf-budget:107` 与 `story-face:215` 这趟都过，与之前那次 A/B（HEAD 构建上 perf-budget
 同样 344ms 超预算）互相印证：那两条是负载/时序敏感，不是产品缺陷。
+
+
+## 2026-09-25 F02 第 4 片与收口：主题三态接上服务端 defaultTheme，验收逐格有数
+
+`state/theme.ts` 改三态，优先级写死为「作者存过的偏好 > 服务端 `config.defaultTheme` > 浅」；
+「跟随系统」存的是选择本身而非当下解析出的颜色，且 `matchMedia` change 实时跟随、无该 API 时退回浅。
+`App.tsx:27` 真的开始读 `defaultTheme`（F01 记的 G3 死字段就此闭合）。实测到它的取值有两种合法写法
+（`config.yaml` 让填主题 id `storyide-dark`，后端兜底是裸 `'light'`）：第一版按全等判被自己的浏览器判据
+当场抓红（真值 `light`），改成按"含不含 dark"归一并各留一条用例。新增 `browser-tests/theme.spec.ts` 四格。
+
+F02 验收逐格：输入区空态/工作态距底都在 16–24px 且差 ≤4；阅读列 ≤800px 且左右留白差 ≤2；
+390px 与 640×400（200% 的**等效布局**，Playwright 按不到界面缩放，口径写进记录）横溢都是 0；
+折叠时栏内真按 Tab 的停靠点 9→5；记录列表底沿不压输入区顶沿；旧 `light`/`dark` 偏好一字不改仍然有效。
+
+两处明写还欠：窄屏选中任务后抽屉不自动收起（按 F06 的交互一起裁，不在这里顺手改行为）；
+assistant 正文 13px 那一档归 F04（与 Markdown 排版、审批预览展开同一刀）。
+
+门禁：typecheck 干净、vitest 52 文件 / **579 passed**、`test:browser` **78 passed / 0 failed**。

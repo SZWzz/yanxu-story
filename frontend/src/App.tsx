@@ -21,8 +21,11 @@ export function App() {
     const controller = new AbortController();
     fetchAppConfig(controller.signal)
       .then((result) => {
-        if (result.kind === 'ok') setState({ kind: 'ready', config: result.config });
-        else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
+        if (result.kind === 'ok') {
+          setState({ kind: 'ready', config: result.config });
+          // 服务端的 defaultTheme 以前没人读；现在它只在作者没存过偏好时预置一次。
+          useThemeStore.getState().applyServerDefault(result.config.defaultTheme);
+        } else if (result.kind === 'unauthorized') setState({ kind: 'unauthorized' });
         else setState({ kind: 'failed', detail: 'detail' in result ? result.detail : result.kind });
       })
       .catch((error: unknown) => {
