@@ -64,7 +64,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
     <section
       aria-label="模型与连接设置"
       role="dialog"
-      className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-lg border border-hair bg-panel p-4 text-[13px]"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-lg border border-line bg-surface p-4 text-[13px]"
       data-testid="settings-panel"
     >
       <header className="flex items-center gap-2">
@@ -93,7 +93,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
           Provider
           <input
             aria-label="provider"
-            className="rounded border border-hair bg-inset px-2 py-1"
+            className="rounded border border-line bg-inset px-2 py-1"
             value={draft.provider}
             onChange={(event) => setDraft((current) => ({ ...current, provider: event.target.value }))}
           />
@@ -102,7 +102,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
           Model
           <input
             aria-label="model"
-            className="rounded border border-hair bg-inset px-2 py-1"
+            className="rounded border border-line bg-inset px-2 py-1"
             value={draft.model}
             onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
           />
@@ -111,7 +111,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
           Base URL
           <input
             aria-label="base url"
-            className="rounded border border-hair bg-inset px-2 py-1"
+            className="rounded border border-line bg-inset px-2 py-1"
             value={draft.baseUrl}
             onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
           />
@@ -122,7 +122,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
           <input
             type="password"
             autoComplete="off"
-            className="rounded border border-hair bg-inset px-2 py-1"
+            className="rounded border border-line bg-inset px-2 py-1"
             value={draft.apiKey}
             onChange={(event) => setDraft((current) => ({ ...current, apiKey: event.target.value }))}
           />
@@ -145,7 +145,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
         </label>
       </div>
 
-      <div className="flex items-center gap-2 border-t border-hair pt-2 text-[12px]" data-testid="theme-row">
+      <div className="flex items-center gap-2 border-t border-line pt-2 text-[12px]" data-testid="theme-row">
         <span>主题</span>
         <SegmentedControl
           ariaLabel="主题"
@@ -155,7 +155,7 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
         />
       </div>
 
-      <div className="flex flex-wrap items-center gap-2 border-t border-hair pt-2">
+      <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
         <Button size="sm" onClick={() => void submit()} disabled={saving}>
           保存
         </Button>

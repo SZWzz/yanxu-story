@@ -80,7 +80,7 @@ export function PromptBar({
   const selectedModel = models.find((model) => model.id === selectedModelId);
 
   return (
-    <div className="flex flex-col gap-2 rounded-window bg-surface p-2 shadow-card">
+    <div className="flex shrink-0 flex-col gap-2 rounded-window bg-surface p-2 shadow-card" data-testid="composer">
       {contexts.length > 0 && (
         <ul className="flex flex-wrap gap-1.5" aria-label="本次请求的上下文">
           {contexts.map((context) => (

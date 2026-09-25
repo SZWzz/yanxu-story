@@ -211,11 +211,15 @@ describe('ProjectShell', () => {
     expect(screen.queryByRole('separator')).toBeNull();
   });
 
-  it('keeps the conversation reachable at its minimum width', () => {
+  it('lets the conversation shrink instead of forcing the page wider', () => {
+    // §3.2 的 360px 对话下限由 store 保证：split 时 `clampDockWidth` 把文稿最宽压到「余量 − 360」
+    // （state/layout.test.ts 里那条 dock 判据守着）。section 上再挂一道硬 `min-w-[360px]` 是第二份真相，
+    // 而单面模式下窗口可能只有 390px —— 那道硬下限正是 F01 量到的 6px 页面级横溢的来源。
     useLayoutStore.getState().openDock();
     useLayoutStore.getState().setDockWidth(1240);
     renderShell();
     const workspace = screen.getByRole('region', { name: '当前任务对话' });
-    expect(workspace.className).toContain('min-w-[360px]');
+    expect(workspace.className).toContain('min-w-0');
+    expect(workspace.className).not.toContain('min-w-[360px]');
   });
 });
