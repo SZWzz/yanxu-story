@@ -18,11 +18,12 @@ import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from '.
 
 const STUB_PORT = 4603;
 const BACKEND_PORT = 4613;
-/** 132 个中日韩字：够排满两三行，量得出每行多少字。 */
+/** 一段够长的中日韩正文：量得出每行多少字，也让记录区在 480px 高的视口里真的溢出。 */
 const ANSWER =
   '她把稿子推回去重写了一遍，又在末尾添了一句天气。窗外的雨从傍晚下到天亮，' +
   '走廊尽头的门轴响了一声，她屏住呼吸听完，才发觉自己一直攥着笔。第二天清晨，' +
-  '楼下传来第一声车喇叭，她才把最后一行的逗号改成句号，把稿子递给编辑，什么都没说。';
+  '楼下传来第一声车喇叭，她才把最后一行的逗号改成句号，把稿子递给编辑，什么都没说。' +
+  '编辑读完只问了一句：这一章里谁在等谁？她想了想，说：没有人等，是她们都学会了不回头。';
 const PAYLOAD = '<img src=x onerror="window.__pwned = 1"><script>window.__pwned2 = 1<\/script> [危险](javascript:alert(1))';
 
 const repoRoot = join(process.cwd(), '..');
@@ -103,6 +104,35 @@ test('回复正文：15px 与一行 35–45 个中日韩字，都是量出来的
   const charsPerLine = Math.round(metric.width / Number.parseFloat(metric.fontSize));
   expect(charsPerLine, `量到 ${metric.width}px ÷ 15px = ${charsPerLine} 字/行`).toBeGreaterThanOrEqual(34);
   expect(charsPerLine, `量到 ${metric.width}px ÷ 15px = ${charsPerLine} 字/行`).toBeLessThanOrEqual(42);
+});
+
+test('流式落地不抢焦点、也不动作者滚到的位置', async ({ page }) => {
+  // 计划把这一句写在 F04 的验收里，所以它是量出来的：产品侧本来就没有
+  // `scrollIntoView` / 强制 focus（`grep` 只找到编辑器恢复滚动位置与树的键盘导航两处有意为之），
+  // 但"没有"要靠一次真到达来证明，不靠我读代码读得安心。
+  await page.setViewportSize({ width: 1440, height: 480 });
+  await ask(page, '不抢焦点', '这一段的到达不该把光标与视口抢走。');
+  const box = page.getByRole('textbox', { name: '创作要求' });
+  await box.click();
+  const scroller = page.locator('ol[aria-label="任务记录"]');
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+
+  await expect(page.locator('[data-testid="answer-body"]').last()).toBeVisible({ timeout: 60_000 });
+  await page.waitForTimeout(800);
+  const after = await scroller.evaluate((el) => ({
+    scrollTop: el.scrollTop,
+    overflowing: el.scrollHeight > el.clientHeight,
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    activeLabel: document.activeElement?.getAttribute('aria-label') ?? document.activeElement?.tagName ?? '',
+  }));
+  // 溢出这条判据要在正文到达**之后**量：到达前那是一格空的（208/208），拿它当前提会把这条
+  // 判据变成永远量不到东西的自证。
+  expect(after.overflowing, `记录区没溢出（${after.scrollHeight}/${after.clientHeight}）`).toBe(true);
+  expect(after.scrollTop, `正文到达把视口滚到了 ${after.scrollTop}px`).toBe(0);
+  expect(after.activeLabel).toBe('创作要求');
 });
 
 test('技术读数收在「技术诊断」里：默认看不见，展开才看得见，且没被删掉', async ({ page }) => {
