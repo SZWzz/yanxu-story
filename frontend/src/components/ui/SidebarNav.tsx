@@ -127,7 +127,9 @@ export function SidebarNav({
         </Button>
       </div>
 
-      <div className="sidebar-row sidebar-copy px-2">
+      {/* 折叠时这些内容整块隐形（标题 opacity 0），但控件本身还留在 Tab 序列里 ——
+          F01 在真浏览器里量到键盘用户会走进一条看不见文字的 36px 窄栏。隐形就退出可达。 */}
+      <div className="sidebar-row sidebar-copy px-2" inert={collapsed}>
         <label className="sr-only" htmlFor="sidebar-search">
           搜索任务
         </label>
@@ -158,7 +160,7 @@ export function SidebarNav({
       </div>
 
       {onArchiveChange && (
-        <div className="sidebar-row sidebar-copy px-2">
+        <div className="sidebar-row sidebar-copy px-2" inert={collapsed}>
           <SegmentedControl
             ariaLabel="任务归档筛选"
             options={['active', 'archived', 'all'] as const}
@@ -173,6 +175,7 @@ export function SidebarNav({
       <nav
         id="sidebar-task-list"
         aria-label="当前项目的创作任务"
+        inert={collapsed}
         className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
       >
         {error ? (

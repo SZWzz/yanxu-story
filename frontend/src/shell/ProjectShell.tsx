@@ -50,6 +50,7 @@ export function ProjectShell({
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
+  const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
   const dockWidthPx = useLayoutStore((state) => state.dockWidthPx);
   const mode = useLayoutStore((state) => state.mode);
@@ -128,8 +129,9 @@ export function ProjectShell({
   const showSeparator = mode === 'split' && showDock;
 
   const selected = tasks.find((task) => task.id === selectedTaskId) ?? null;
-  // The panes divide what is left after the rail, not the whole window.
-  const roomPx = mainWidth(viewportWidth, sidebarCollapsed);
+  // The panes divide what is left after the rail, not the whole window — and a rail that
+  // floats as a drawer takes nothing at all.
+  const roomPx = mainWidth(viewportWidth, sidebarCollapsed || sidebarIsDrawer);
   const maxDock = Math.max(LAYOUT.dockMinPx, roomPx - LAYOUT.conversationMinPx);
 
   return (
@@ -138,8 +140,23 @@ export function ProjectShell({
       data-resizing={dragging ? 'true' : 'false'}
       className="flex h-dvh bg-canvas text-ink"
     >
+      {/* 窄窗口里展开侧栏是一层浮起来的抽屉：240px 栏 + 360px 正文放不下 390px 的窗口
+          （F01 量到那一档本来就有 6px 页面级横溢）。点遮罩收起，作者永远有一条出路。 */}
+      {sidebarIsDrawer ? (
+        <button
+          type="button"
+          aria-label="关闭任务侧栏"
+          onClick={() => setSidebarCollapsed(true)}
+          className="fixed inset-0 z-20 bg-canvas/70"
+        />
+      ) : null}
       <div
-        className={`shrink-0 overflow-hidden ${sidebarCollapsed ? 'w-9' : 'w-60'}`}
+        data-rail-mode={sidebarIsDrawer ? 'drawer' : 'inline'}
+        className={
+          sidebarIsDrawer
+            ? 'fixed inset-y-0 left-0 z-30 w-60 shadow-overlay'
+            : `shrink-0 overflow-hidden ${sidebarCollapsed ? 'w-9' : 'w-60'}`
+        }
       >
         <SidebarNav
           projectName={config.name}

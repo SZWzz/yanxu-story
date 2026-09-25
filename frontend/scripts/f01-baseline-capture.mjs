@@ -19,7 +19,9 @@ import {
   requireInterpreter,
 } from './f01-capture-lib.mjs';
 
-const OUT = join(REPO_ROOT, 'docs/implementation/f01-baseline');
+// F01 的基线 JSON 已经入库，之后的每一次修复复采都要写到旁边那一格去 ——
+// 直接覆写会让「前后对比」变成「只有后」。
+const OUT = process.env.F01_OUT?.trim() || join(REPO_ROOT, 'docs/implementation/f01-baseline');
 const PORT = Number(process.env.F01_PORT ?? 4188);
 
 const VIEWPORTS = [

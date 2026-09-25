@@ -48,6 +48,8 @@ interface LayoutState extends ProjectLayout {
    */
   authoredSidebarCollapsed: boolean;
   autoCollapsed: boolean;
+  /** Derived, never persisted: an open rail in a narrow window floats over the panes. */
+  sidebarIsDrawer: boolean;
   /** Widths the dock had before maximizing, so 返回任务 restores the layout. */
   byProject: Record<string, ProjectLayout>;
 
@@ -85,6 +87,14 @@ function railCollapsed(authored: boolean, auto: boolean): boolean {
 }
 
 /**
+ * An open rail in a window below the breakpoint floats: the same 240px that reads as a
+ * task list on a desktop would otherwise leave a 390px phone with no conversation at all.
+ */
+function railIsDrawer(rail: boolean, viewportWidth: number): boolean {
+  return !rail && shouldAutoCollapseSidebar(viewportWidth);
+}
+
+/**
  * The width the conversation and the dock can actually divide. Every dock decision is
  * measured against this, not against the window: a 1280 window with a 240px rail does
  * not have 1280px of pane in it, and the two columns overlapped when they were sized
@@ -95,10 +105,9 @@ function roomOf(state: {
   authoredSidebarCollapsed: boolean;
   autoCollapsed: boolean;
 }): number {
-  return mainWidth(
-    state.viewportWidth,
-    railCollapsed(state.authoredSidebarCollapsed, state.autoCollapsed),
-  );
+  const rail = railCollapsed(state.authoredSidebarCollapsed, state.autoCollapsed);
+  // 抽屉态按「栏已折叠」算宽：那 240px 浮在内容之上，不从正文里扣。
+  return mainWidth(state.viewportWidth, rail || railIsDrawer(rail, state.viewportWidth));
 }
 
 /**
@@ -157,6 +166,7 @@ const initial = {
   byProject: {} as Record<string, ProjectLayout>,
   authoredSidebarCollapsed: false,
   autoCollapsed: false,
+  sidebarIsDrawer: false,
   ...defaultProjectLayout(0),
   mode: 'task-only' as WorkspaceMode,
 };
@@ -171,6 +181,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
     // A viewport the caller is about to apply has to be the one this decision uses,
     // or a resize derives its mode from the window the author just left.
     const viewportWidth = extra.viewportWidth ?? state.viewportWidth;
+    const drawer = railIsDrawer(rail, viewportWidth);
     const merged: ProjectLayout = {
       dockOpen: patch.dockOpen ?? state.dockOpen,
       dockWidthPx: patch.dockWidthPx ?? state.dockWidthPx,
@@ -187,8 +198,9 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       authoredSidebarCollapsed: authored,
       autoCollapsed: auto,
       sidebarCollapsed: rail,
+      sidebarIsDrawer: drawer,
       byProject,
-      mode: deriveMode(merged, mainWidth(viewportWidth, rail)),
+      mode: deriveMode(merged, mainWidth(viewportWidth, rail || drawer)),
       ...extra,
     });
     persist(byProject);
@@ -206,13 +218,15 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       if (active && byProject[active]) {
         const layout = byProject[active];
         const auto = get().autoCollapsed;
+        const viewportWidth = get().viewportWidth;
         const rail = railCollapsed(layout.sidebarCollapsed, auto);
         set({
           ...layout,
           authoredSidebarCollapsed: layout.sidebarCollapsed,
           autoCollapsed: auto,
           sidebarCollapsed: rail,
-          mode: deriveMode(layout, mainWidth(get().viewportWidth, rail)),
+          sidebarIsDrawer: railIsDrawer(rail, viewportWidth),
+          mode: deriveMode(layout, mainWidth(viewportWidth, rail || railIsDrawer(rail, viewportWidth))),
         });
       }
     },
@@ -225,15 +239,17 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
         stored ?? { ...defaultProjectLayout(mainWidth(state.viewportWidth, auto)), sidebarCollapsed: false };
       const byProject = stored ? state.byProject : { ...state.byProject, [projectId]: layout };
       const rail = railCollapsed(layout.sidebarCollapsed, auto);
+      const drawer = railIsDrawer(rail, state.viewportWidth);
       set({
         activeProjectId: projectId,
         byProject,
         ...layout,
-        mode: deriveMode(layout, mainWidth(state.viewportWidth, rail)),
+        mode: deriveMode(layout, mainWidth(state.viewportWidth, rail || drawer)),
         pane: 'task',
         autoCollapsed: auto,
         authoredSidebarCollapsed: layout.sidebarCollapsed,
         sidebarCollapsed: rail,
+        sidebarIsDrawer: drawer,
       });
       persist(byProject);
     },
@@ -242,7 +258,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       const state = get();
       const auto = shouldAutoCollapseSidebar(width);
       const rail = railCollapsed(state.authoredSidebarCollapsed, auto);
-      const roomPx = mainWidth(width, rail);
+      const roomPx = mainWidth(width, rail || railIsDrawer(rail, width));
       // A dock width saved from a wider window must be re-clamped to this one.
       const dockWidthPx = state.dockOpen
         ? fitDockWidth(roomPx, state.dockWidthPx || defaultDockWidth(roomPx))
@@ -277,7 +293,14 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       commit({ dockMaximized: !state.dockMaximized, dockOpen: true });
     },
 
-    setSidebarCollapsed: (collapsed) => commit({ sidebarCollapsed: collapsed }),
+    /**
+     * 作者按下「展开任务侧栏」是一次明确的表态，那次因为窗口窄而发生的自动折叠必须让位。
+     * 之前它只改 `authored`，`auto` 仍为真 ⇒ 折叠状态一字不变，按钮看起来是坏的
+     * （F01 在 1024–1279px 实测：点了没有任何反应，也没有一句解释）。
+     * 下一次真正的 resize 仍按窗口宽度重新判。
+     */
+    setSidebarCollapsed: (collapsed) =>
+      commit({ sidebarCollapsed: collapsed }, collapsed ? {} : { autoCollapsed: false }),
 
     // The author's own flag, not the effective one: while the window is narrow the
     // rail stays shut whatever they press, so toggling the visible state would

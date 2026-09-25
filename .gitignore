@@ -94,3 +94,5 @@ frontend/vendor/source-han/
 # 按 #68 同一口径处理 —— 原始采集输出不入库、**也不删**（量具 frontend/scripts/f01-*.mjs 在原地重写它），
 # 入库的是旁边那份挑出来的代表图 keep/（十张）与两份逐格读数 JSON。
 /docs/implementation/f01-baseline/*.png
+# 修复后复采那一趟的截图：同上，只入库逐格读数。
+/docs/implementation/f02-sidebar-after/*.png
