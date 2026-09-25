@@ -191,6 +191,77 @@ test('切换标签不丢草稿和撤销历史', async ({ page, request }) => {
   await expect(editor).toHaveText('第一章原文');
 });
 
+test('放大文稿再返回：撤销、未保存、滚动位置与选区都不丢', async ({ page, request }) => {
+  // F06 验收里那句"调整宽度、最大化、收起/展开保留内容、撤销、选区、滚动及未保存状态"
+  // 四个词都要有数：内容=缓冲区文本，撤销=Mod-Z 还能回到原文，未保存=那一格状态没说谎，
+  // 滚动=作者看的那一行没被弹回顶部，选区=双击选中的那个词还在。
+  const body = Array.from({ length: 90 }, (_, index) => `第 ${index + 1} 行 静水`).join(String.fromCharCode(10));
+  const seeded = await seedAndOpen(page, request, body, '放大');
+  await seeded.editor.click();
+  await page.keyboard.type('（作者补的一句）');
+  await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
+
+  await page.evaluate(() => {
+    const scroller = document.querySelector('.cm-scroller');
+    if (scroller) scroller.scrollTop = 1200;
+  });
+  // 双击选词：选区要能在放大/返回之后还在，CodeMirror 会把原生 selection 同步过去，
+  // 所以这里量的是作者真的能"接着上一眼继续改"。
+  await page.getByText('第 42 行 静水', { exact: true }).dblclick();
+  const selected = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selected).not.toBe('');
+
+  const before = await seeded.editor.evaluate((node) => ({
+    top: (node.closest('.cm-scroller') as HTMLElement).scrollTop,
+    text: (node as HTMLElement).textContent?.slice(0, 40) ?? '',
+  }));
+
+  // `exact: true` 是必需的：不加它时「放大」还顺带匹配到界面上另外几处更长的标签
+  // （Playwright 的名字匹配默认是子串），5 个命中会让这一刀砍在错的按钮上。
+  const dock = page.getByRole('region', { name: '文稿工作区' });
+  await dock.getByRole('button', { name: '放大', exact: true }).click();
+  await expect(page.getByRole('region', { name: '文稿工作区' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '当前任务对话' })).toHaveCount(0);
+  await dock.getByRole('button', { name: '返回任务', exact: true }).click();
+  await expect(page.getByRole('region', { name: '当前任务对话' })).toBeVisible();
+
+  const editor = page.getByRole('textbox', { name: '文档正文' });
+  const after = await editor.evaluate((node) => ({
+    top: (node.closest('.cm-scroller') as HTMLElement).scrollTop,
+    text: (node as HTMLElement).textContent?.slice(0, 40) ?? '',
+  }));
+  expect(after.text).toBe(before.text);
+  expect(after.top, `滚动位置从 ${before.top} 掉到 ${after.top}`).toBe(before.top);
+  await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe(selected);
+
+  // 撤销栈还在：一次 Mod-Z 就该回到作者进来之前。
+  await editor.click();
+  await page.keyboard.press(chord('z'));
+  await expect(editor).not.toHaveText(/作者补的一句/);
+  await page.keyboard.press(chord('z'));
+  await expect(editor).not.toHaveText(/作者补的一句/);
+});
+
+test('模型没配好也不挡人工编辑：能打字、能保存、服务端真的收到', async ({ page, request }) => {
+  // 这一格钉的是"AI 不可用 ≠ 编辑器不可用"：浏览器门的后端从头到尾没有可用 provider
+  // （settings-memory 那条会把它留在离线档），所以这里量的就是作者自己的字。
+  const seeded = await seedAndOpen(page, request, '原文一段', '无模型');
+  await seeded.editor.click();
+  // 两次回车而不是写 `'\n\n'`：这一族字符串在工具链里被换行符转义坑过一次（同一份文件里
+  // 那处 join 也一样），用真实按键序列既没有转义问题，也更接近作者的手。
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('作者自己补的第二段。');
+  await expect(page.getByRole('status').filter({ hasText: '未保存' })).toBeVisible();
+
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: /已保存/ })).toBeVisible({ timeout: 15_000 });
+  const stored = await serverContent(request, seeded.name);
+  expect(stored).toContain('作者自己补的第二段。');
+  expect(stored).toContain('原文一段');
+});
+
 test('十万字文档：打开、输入与滚动实测', async ({ page, request }) => {
   const unit = '一二三四五六七。';
   const body = Array.from({ length: 25 }, () => unit.repeat(500)).join('\n\n');
