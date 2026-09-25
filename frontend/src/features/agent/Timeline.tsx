@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
@@ -121,13 +122,24 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
               取消
             </Button>
           ) : null}
-          {finished && turn.outcome !== 'succeeded' ? (
+          {finished && turn.outcome !== 'succeeded' && turn.outcome !== 'unknown' ? (
             <Button size="xs" variant="quiet" onClick={() => void retry(projectId, sessionId, turn.turnId)}>
               重试
             </Button>
           ) : null}
         </span>
       </p>
+
+      {/* unknown 不是"失败了再试一次"：那一笔可能已经落地，重试就是第二次写入。
+          RTK §4 写明 outcome_unknown 不得被普通 retry 覆盖，所以这里既不给重试，
+          也不许把它写成成功 —— 只说清楚现在知道什么，并把诊断留给作者带走。 */}
+      {turn.outcome === 'unknown' ? (
+        <p role="status" className="rounded-control bg-orange-tint px-2 py-1 text-[12px] text-ink">
+          服务端没有确认这一版是否落地。重试可能造成第二次写入，所以这里不提供重试；
+          可以先查这一笔的 operation 记录，确认没落地之后再决定是否重发。
+          <CopyDiagnosticsButton projectId={projectId} sessionId={sessionId} turn={turn} />
+        </p>
+      ) : null}
 
       <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} />
     </li>
@@ -139,6 +151,118 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
  * so this renders whatever the durable turn row supplied and says nothing about what
  * it does not have — an approval with no visible effect would be a rubber stamp.
  */
+/** 到期时间要说人话；原始 ISO 仍然可取用，因为它是要贴进工单里的东西。 */
+function relativeFromNow(iso: string, now = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return '过期时间无法解析';
+  const seconds = Math.round((then - now) / 1000);
+  if (seconds <= 0) return '已经过期';
+  if (seconds < 60) return `${seconds} 秒后过期`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟后过期`;
+  return `${Math.round(minutes / 60)} 小时后过期`;
+}
+
+function ApprovalItem({ item }: { item: Record<string, unknown> }) {
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const args = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : {};
+  const path = typeof args.path === 'string' ? args.path : null;
+  const boundVersion =
+    typeof args.expected_hash === 'string'
+      ? args.expected_hash
+      : typeof item.version === 'number'
+        ? String(item.version)
+        : null;
+  const preview = typeof item.preview === 'string' ? item.preview : null;
+  const otherArgs = Object.entries(args).filter(([key]) => key !== 'path' && key !== 'expected_hash');
+
+  return (
+    <li className="flex flex-col gap-0.5" data-testid="approval-item">
+      <span className="font-mono">{String(item.tool_name ?? item.kind ?? '未知操作')}</span>
+      {/* 批准之前作者要看得见"这一笔改哪里、绑的是哪一版"：这两个值服务端本来就发下来了
+          （`public_pending` 的 args/version/preview），之前前端只把字符串参数拼成一行。 */}
+      {path ? (
+        <span className="text-ink-2">
+          目标 <span className="font-mono">{path}</span>
+        </span>
+      ) : null}
+      {boundVersion ? (
+        <span className="text-ink-2">
+          版本 <span className="font-mono">{boundVersion}</span>
+        </span>
+      ) : null}
+      {otherArgs.length > 0 ? (
+        <span className="truncate text-ink-2">
+          {otherArgs
+            .filter(([, value]) => typeof value === 'string')
+            .map(([key, value]) => `${key}: ${value}`)
+            .join(' · ')}
+        </span>
+      ) : null}
+      {preview ? (
+        <>
+          <button
+            type="button"
+            onClick={() => setPreviewOpen((open) => !open)}
+            aria-expanded={previewOpen}
+            className="self-start text-[11px] text-ink-2 underline"
+          >
+            {previewOpen ? '收起完整预览' : `展开完整预览（${preview.length} 字）`}
+          </button>
+          {/* 收起时不渲染那一段，而不是渲染了再用 CSS 藏起来：
+              作者批准前要看的是"这一笔改哪里"，整篇预览铺开只会把批准按钮顶出视野。 */}
+          {previewOpen ? (
+            <span data-testid="approval-preview" className="whitespace-pre-wrap text-ink-2">
+              {preview}
+            </span>
+          ) : null}
+        </>
+      ) : null}
+    </li>
+  );
+}
+
+/** 作者带走的一串事实：只有定位用的 id、码与次数，不含模型原文。 */
+export function turnDiagnostics(projectId: string, sessionId: string | null, turn: TurnView): string {
+  return [
+    `project=${projectId}`,
+    `session=${sessionId ?? ''}`,
+    `turn=${turn.turnId}`,
+    `outcome=${turn.outcome}`,
+    `code=${turn.errorCode ?? ''}`,
+    `message=${turn.errorMessage ?? ''}`,
+    `attempts=${turn.attemptCount}`,
+  ].join('\n');
+}
+
+/**
+ * 复制失败不许说"已复制"：这一串是作者拿去查问题的，静默失败等于给了一个假凭据。
+ */
+function CopyDiagnosticsButton({ projectId, sessionId, turn }: { projectId: string; sessionId: string | null; turn: TurnView }) {
+  const [outcome, setOutcome] = useState<'idle' | 'copied' | 'refused'>('idle');
+  return (
+    <Button
+      size="xs"
+      variant="quiet"
+      className="ml-1"
+      onClick={() => {
+        const text = turnDiagnostics(projectId, sessionId, turn);
+        const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+        if (!clipboard?.writeText) {
+          setOutcome('refused');
+          return;
+        }
+        clipboard.writeText(text).then(
+          () => setOutcome('copied'),
+          () => setOutcome('refused'),
+        );
+      }}
+    >
+      {outcome === 'copied' ? '已复制' : outcome === 'refused' ? '复制失败，请手动记录' : '复制诊断信息'}
+    </Button>
+  );
+}
+
 function InteractionDetail({ waiting }: { waiting: Record<string, unknown> | null }) {
   const items = Array.isArray(waiting?.items) ? (waiting.items as Record<string, unknown>[]) : [];
   const expiresAt = typeof waiting?.expires_at === 'string' ? waiting.expires_at : null;
@@ -147,26 +271,18 @@ function InteractionDetail({ waiting }: { waiting: Record<string, unknown> | nul
     <ul className="flex flex-col gap-1 rounded-control bg-inset px-2 py-1.5 text-[12px]" data-testid="interaction-detail">
       <li className="text-ink-3">
         等待批准的操作{items.length ? `（${items.length} 项）` : ''}
-        {expiresAt ? ` · ${expiresAt} 后过期` : ''}
+        {expiresAt ? (
+          <>
+            <span data-testid="interaction-expires">{` · ${relativeFromNow(expiresAt)}`}</span>
+            <span data-testid="interaction-expires-raw" className="sr-only">
+              {expiresAt}
+            </span>
+          </>
+        ) : null}
       </li>
-      {items.map((item, index) => {
-        const args = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : null;
-        const text = args
-          ? Object.entries(args)
-              .filter(([, value]) => typeof value === 'string')
-              .map(([key, value]) => `${key}: ${value}`)
-              .join(' · ')
-          : '';
-        return (
-          <li key={String(item.interaction_id ?? index)} className="flex flex-col gap-0.5">
-            <span className="font-mono">{String(item.tool_name ?? item.kind ?? '未知操作')}</span>
-            {text ? <span className="truncate text-ink-2">{text}</span> : null}
-            {typeof item.preview === 'string' ? (
-              <span className="max-h-24 overflow-hidden whitespace-pre-wrap text-ink-2">{item.preview}</span>
-            ) : null}
-          </li>
-        );
-      })}
+      {items.map((item, index) => (
+        <ApprovalItem key={String(item.interaction_id ?? index)} item={item} />
+      ))}
     </ul>
   );
 }
