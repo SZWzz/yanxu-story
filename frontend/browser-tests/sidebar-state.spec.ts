@@ -16,6 +16,7 @@ import { join } from 'node:path';
 import type { ChildProcess } from 'node:child_process';
 
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+import { measureContrast } from './contrast';
 
 const STUB_PORT = 4605;
 const BACKEND_PORT = 4614;
@@ -134,6 +135,20 @@ test('真挂在批准上的那一格，侧栏认得出来', async ({ page }) => 
   // 列表是服务端算的：重新读一遍，那一格该写着"等你的确认"。
   const row = page.getByRole('button', { name: /F05-等批准的任务/ });
   await expect(row).toContainText('等你的确认', { timeout: 30_000 });
+
+  // F07 顺手把橙档也量一遍：F05 新加的状态药丸用的就是 `--orange` on `--orange-tint`，
+  // 而这一路的浅色橙/红/绿三档都被实测判过 4.5:1 不达（改完要有一处能证明改动生效）。
+  for (const theme of ['light', 'dark'] as const) {
+    await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme);
+    await page.reload();
+    const pill = page.getByRole('button', { name: /F05-等批准的任务/ }).getByText('等你的确认');
+    await expect(pill).toBeVisible();
+    const sample = await measureContrast(pill);
+    expect(
+      sample.ratio,
+      `${theme}｜等你的确认药丸 ${sample.fontSize} ${sample.foreground} on ${sample.background} = ${sample.ratio}:1`,
+    ).toBeGreaterThanOrEqual(4.5);
+  }
 });
 
 test('折叠侧栏之后，Tab 走不进那些看不见的任务行与搜索框', async ({ page }) => {

@@ -32,3 +32,19 @@ def vendored_export_assets(monkeypatch, tmp_path):
         target.write_text("/* vendored for the test */\n", encoding="utf-8")
     monkeypatch.setattr(main_module, "static_path", tmp_path)
     return tmp_path
+
+@pytest.fixture
+def unvendored_export_assets(monkeypatch, tmp_path):
+    """把静态根指到一个空目录：这一族的拒绝用例要的是**库真的不在**。
+
+    以前它们靠"工作树里没跑过 `scripts/vendor_assets.py`"来成立。那是一次隐式前提 ——
+    谁在本机跑过一次采集（F07 为了 U12 就跑了一次），这三条会立刻变成假失败，
+    而作者本机 *应该* 是装着离线库的那一台。前提要写出来，不能靠运气。
+    """
+
+    from backend import main as main_module
+
+    empty = tmp_path / "static-without-vendor"
+    empty.mkdir()
+    monkeypatch.setattr(main_module, "static_path", empty)
+    return empty
