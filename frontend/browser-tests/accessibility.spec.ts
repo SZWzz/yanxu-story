@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
+import { expectAccessibleContrast, measureContrast } from './contrast';
 
 /**
  * T20 §10.1：视觉与可访问性必须在真浏览器里量出来，不能靠"看起来没问题"。
@@ -142,61 +143,16 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
       const tree = await openWorkspace(page);
       const label = tree.getByRole('treeitem', { name: /对比度样张/ }).locator('span[title]').first();
       await expect(label).toBeVisible();
-      const sample = await label.evaluate((node) => {
-        // Tailwind v4 的颜色是 oklch()，getComputedStyle 原样返回；只有画进 canvas
-        // 再取像素，才拿得到能算 WCAG 的 sRGB 三分量。
-        const rgb = (value: string): [number, number, number, number] => {
-          const canvas = document.createElement('canvas');
-          canvas.width = 1;
-          canvas.height = 1;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) return [0, 0, 0, 0];
-          ctx.clearRect(0, 0, 1, 1);
-          ctx.fillStyle = value;
-          ctx.fillRect(0, 0, 1, 1);
-          const [r, g, b, a] = Array.from(ctx.getImageData(0, 0, 1, 1).data);
-          return [r ?? 0, g ?? 0, b ?? 0, (a ?? 0) / 255];
-        };
-        const channel = (raw: number) => {
-          const value = raw / 255;
-          return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
-        };
-        const luminance = (color: [number, number, number, number]) =>
-          0.2126 * channel(color[0]) + 0.7152 * channel(color[1]) + 0.0722 * channel(color[2]);
-        const styles = getComputedStyle(node as HTMLElement);
-        let background = 'rgba(0, 0, 0, 0)';
-        let current: HTMLElement | null = node as HTMLElement;
-        while (current) {
-          const candidate = getComputedStyle(current).backgroundColor;
-          if (candidate && rgb(candidate)[3] > 0.96) {
-            background = candidate;
-            break;
-          }
-          current = current.parentElement;
-        }
-        const foreground = rgb(styles.color);
-        const back = rgb(background);
-        const high = Math.max(luminance(foreground), luminance(back));
-        const low = Math.min(luminance(foreground), luminance(back));
-        return {
-          ratio: Number(((high + 0.05) / (low + 0.05)).toFixed(2)),
-          background,
-          fontSize: styles.fontSize,
-        };
-      });
+      // 算法与门槛都在 `contrast.ts` 里（F07 起多处共用），这一格只负责挑样张与字号判断据。
+      const sample = await measureContrast(label);
       // 4.5:1 是正文尺寸的门槛；样张要是被量成大字（≥18.66px），这把尺子就得换 3:1。
       expect(parseFloat(sample.fontSize), `样张字号 ${sample.fontSize} 不是正文尺寸`).toBeLessThan(18);
+      expectAccessibleContrast(sample, `${theme}主题下树标签正文`);
       measured[theme] = { ratio: sample.ratio, background: sample.background };
     }
 
     // 主题没生效时两处背景会一样：那样这一条要先失败，免得对比度数字是同一张脸读了两遍。
     expect(measured['深色'].background).not.toBe(measured['浅色'].background);
-    for (const theme of ['浅色', '深色'] as const) {
-      expect(
-        measured[theme].ratio,
-        `${theme}主题下树标签正文对比度 ${measured[theme].ratio}:1 低于 4.5:1`,
-      ).toBeGreaterThanOrEqual(4.5);
-    }
     console.log(`[a11y-theme] ${JSON.stringify(measured)}`);
   });
 

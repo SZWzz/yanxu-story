@@ -65,7 +65,11 @@ Thumbs.db
 video/
 
 # Browser libraries, downloaded by scripts/vendor_assets.py
+# 2026-09-25 F07 量 U12 时发现这一族有第二个落点：脚本实际写进 frontend/public/vendor
+# （构建时随 public/ 拷进 dist，服务端从那里以 /static/vendor/ 发出去）。少这一行就是 280 个
+# 未入库文件挂在 git status 里，并把 test_release_paths 那条 Dockerfile 守卫撑红。
 frontend/vendor/
+frontend/public/vendor/
 frontend/.agent-build/
 frontend/agent-react.js
 frontend/dist-app/

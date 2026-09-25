@@ -48,7 +48,7 @@ def _make_share(client) -> str:
     return create_share_token(str(notes), "对外.md", "light")
 
 
-def test_a_served_share_page_refuses_to_ship_an_empty_frame(client):
+def test_a_served_share_page_refuses_to_ship_an_empty_frame(client, unvendored_export_assets):
     """正文是浏览器里由 marked.js 拼出来的，库不在就等于发一个空壳 —— 那要说清楚。"""
 
     token = _make_share(client)
@@ -86,7 +86,7 @@ def test_a_vendored_install_previews_from_local_libraries(client, vendored_expor
     assert "cdn.jsdelivr.net" not in served.text
 
 
-def test_the_print_preview_refuses_without_the_offline_libraries(client):
+def test_the_print_preview_refuses_without_the_offline_libraries(client, unvendored_export_assets):
     notes = Path(main.get_project_notes_dir(main._story_project_id, create=True))
     (notes / "预览.md").write_text("# 预览\n正文\n", encoding="utf-8")
 

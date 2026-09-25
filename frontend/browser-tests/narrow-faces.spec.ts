@@ -10,7 +10,9 @@
 import { expect, test } from '@playwright/test';
 
 let project = '';
-let stamp = 0;
+// 名字一律带时间戳：`shell.spec.ts` 会把服务端列出的每个会话标题当正则去点侧栏，
+// 短而通用的名字（`…-1`）会撞上别人的匹配，让别的规格红在我留下的行上。
+const stamp = Date.now();
 
 test.beforeEach(async ({ request }) => {
   project = (await (await request.get('/api/config')).json()).story.projectId;
@@ -39,7 +41,7 @@ async function openTask(page: import('@playwright/test').Page, title: string) {
 
 test('390px 的长任务名：名字收着，输入区与发送键仍然点得到', async ({ page, request }) => {
   const created = await request.post(`/api/agent/sessions?project_id=${project}`, {
-    data: { title: `${LONG_TASK}-${(stamp += 1)}` },
+    data: { title: `${LONG_TASK}-${stamp}` },
   });
   expect(created.ok()).toBe(true);
   const title = (await created.json()).title as string;
@@ -74,7 +76,7 @@ test('390px 的长任务名：名字收着，输入区与发送键仍然点得�
 });
 
 test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ page, request }) => {
-  const name = `${LONG_FILE}-${(stamp += 1)}`;
+  const name = `${LONG_FILE}-${stamp}`;
   const seeded = await request.post(`/api/notes/${encodeURIComponent(`${name}.md`)}?project_id=${project}`, {
     data: { content: '# 长文件名\n\n正文一句。\n', if_absent: true, operation_id: `f06-long-${stamp}` },
   });
@@ -103,7 +105,7 @@ test('长文件名收在树里，不遮挡工具栏的主要动作', async ({ pa
 test('危险操作说出的是话而不是颜色，目录那一笔还要先算影响再问', async ({ page, request }) => {
   // 单个文件的「移入回收区」由服务端判成"可恢复、直接做"（不需要确认框），目录那一笔才是
   // `needs-confirmation` + 影响清单 —— 这两种都是契约里的显式状态，界面不许自己决定。
-  const folder = `深度-${(stamp += 1)}`;
+  const folder = `深度-${stamp}`;
   for (const leaf of ['甲', '乙']) {
     const seeded = await request.post(
       `/api/notes/${encodeURIComponent(`${folder}/${leaf}.md`)}?project_id=${project}`,
