@@ -11,11 +11,84 @@ beforeEach(() => {
   useThemeStore.setState({ theme: 'light' });
 });
 
+/** 给 jsdom 造一个能改口的 matchMedia：它默认根本没有这个 API。 */
+function stubMatchMedia(initiallyDark: boolean) {
+  const listeners = new Set<() => void>();
+  const media = {
+    matches: initiallyDark,
+    addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+    removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    set(value: boolean) {
+      media.matches = value;
+      for (const cb of listeners) cb();
+    },
+  };
+  const previous = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+  Object.defineProperty(window, 'matchMedia', {
+    configurable: true,
+    writable: true,
+    value: (query: string) => (query.includes('prefers-color-scheme') ? media : { matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  return {
+    media,
+    restore: () => {
+      if (previous) Object.defineProperty(window, 'matchMedia', previous);
+      else delete (window as unknown as { matchMedia?: unknown }).matchMedia;
+    },
+  };
+}
+
 describe('theme preference', () => {
   it('boots light and leaves no dark class behind', () => {
     root.classList.add('dark');
     expect(useThemeStore.getState().hydrate()).toBe('light');
     expect(root.classList.contains('dark')).toBe(false);
+  });
+
+  it('跟随系统：没有已存偏好时读操作系统的深浅，并且换系统设置就当场跟着换', () => {
+    const stub = stubMatchMedia(true);
+    try {
+      useThemeStore.getState().hydrate();
+      useThemeStore.getState().setTheme('system');
+      expect(root.classList.contains('dark')).toBe(true);
+      // 存的是「跟随系统」这个选择本身，不是它当下解析出的颜色 —— 否则下次开机就变成硬编码深色。
+      expect(localStorage.getItem('storyide.theme.v1')).toBe('system');
+
+      stub.media.set(false);
+      expect(root.classList.contains('dark')).toBe(false);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it('跟随系统在没有 matchMedia 的环境里退回浅色，而不是抛', () => {
+    const previous = Object.getOwnPropertyDescriptor(window, 'matchMedia');
+    Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: undefined });
+    try {
+      useThemeStore.getState().hydrate();
+      expect(() => useThemeStore.getState().setTheme('system')).not.toThrow();
+      expect(root.classList.contains('dark')).toBe(false);
+    } finally {
+      if (previous) Object.defineProperty(window, 'matchMedia', previous);
+    }
+  });
+
+  it('服务端 defaultTheme 只在作者没存过偏好时说话', () => {
+    stubMatchMedia(false);
+    useThemeStore.getState().applyServerDefault('storyide-dark');
+    expect(root.classList.contains('dark')).toBe(true);
+    // 它是一次预置，不是一条偏好：不许替作者写下任何东西。
+    expect(localStorage.getItem('storyide.theme.v1')).toBeNull();
+
+    useThemeStore.getState().setTheme('light');
+    useThemeStore.getState().applyServerDefault('storyide-dark');
+    expect(root.classList.contains('dark')).toBe(false);
+
+    // 服务端那一格有两种合法写法：主题 id（storyide-dark）或裸的 dark（后端兜底是 'light'）。
+    useThemeStore.setState({ theme: 'light', resolved: 'light' });
+    localStorage.clear();
+    useThemeStore.getState().applyServerDefault('dark');
+    expect(root.classList.contains('dark')).toBe(true);
   });
 
   it('the choice reaches the DOM and survives a reload', () => {

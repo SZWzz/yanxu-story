@@ -35,8 +35,23 @@ async function newTask(request: import('@playwright/test').APIRequestContext, ta
 async function openTask(page: import('@playwright/test').Page, title: string) {
   await page.goto('/');
   await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  // 窄视口下侧栏是折叠的，而折叠后那一列已经 inert（F02 第 1 片：隐形控件退出焦点序列），
+  // 所以这里必须先把它展开 —— 直接点会撞在"根本点不到"上。
+  const expand = page.getByRole('button', { name: '展开任务侧栏' });
+  if (await expand.count()) {
+    await expand.click();
+    await page.waitForTimeout(500);
+  }
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await page.waitForTimeout(700);
+  // 选中之后抽屉仍然盖在正文上（那是 F06 要裁的一条交互，不在这里顺手改行为），
+  // 所以量几何关系之前先收起。用栏里那个「折叠任务侧栏」而不是遮罩：遮罩铺满整屏，
+  // 它的中心点落在抽屉自己身上，Playwright 会判成"被别的元素挡住"。
+  const collapse = page.getByRole('button', { name: '折叠任务侧栏' });
+  if (await collapse.count()) {
+    await collapse.click();
+    await page.waitForTimeout(500);
+  }
 }
 
 test.describe('阅读栏与稳定的输入区', () => {
@@ -89,5 +104,44 @@ test.describe('窄屏', () => {
     await page.waitForTimeout(500);
     const afterExpand = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(afterExpand, `展开抽屉后页面级横溢 ${afterExpand}px`).toBeLessThanOrEqual(0);
+  });
+
+  test('正文不被输入区压住：记录列表底沿在输入区之上', async ({ page, request }) => {
+    await openTask(page, await newTask(request, 'overlap'));
+    const transcript = page.getByRole('list', { name: '任务记录' });
+    await expect(transcript).toBeVisible();
+    const rows = await transcript.boundingBox();
+    const box = await composer(page).boundingBox();
+    expect(rows && box, '记录列表或输入区没渲染出来').toBeTruthy();
+    expect(
+      rows!.y + rows!.height <= box!.y + 1,
+      `记录列表底沿 ${Math.round(rows!.y + rows!.height)} 压在输入区顶沿 ${Math.round(box!.y)} 之下`,
+    ).toBe(true);
+  });
+});
+
+test.describe('200% 缩放（等效布局）', () => {
+  // 计划要的是「200% 缩放」那一格。Chromium 的界面缩放改变的是每 CSS 像素占多少设备像素，
+  // 布局视口因此等价于减半 —— 所以这里量的是 640×400 的等效 CSS 视口，
+  // 而不是假装 Playwright 能按下 Ctrl+ +。这一条是**等效布局代理**，不是字面缩放，
+  // 记录里也按这个口径写。
+  test.use({ viewport: { width: 640, height: 400 } });
+
+  test('等效 200% 缩放：不溢出，且展开入口仍然可用', async ({ page }) => {
+    await page.goto('/');
+    await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `页面级横溢 ${overflow}px`).toBeLessThanOrEqual(0);
+
+    const toggle = page.getByRole('button', { name: '展开任务侧栏' });
+    await expect(toggle).toBeVisible();
+    await toggle.click();
+    await page.waitForTimeout(500);
+    const aside = page.getByRole('complementary', { name: '项目与创作任务' });
+    const box = await aside.boundingBox();
+    expect(box?.width, '展开后侧栏宽度').toBeGreaterThanOrEqual(200);
+    // 展开之后正文仍然完整可见（浮层不把它挤出去）。
+    const afterOverflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(afterOverflow, `展开后页面级横溢 ${afterOverflow}px`).toBeLessThanOrEqual(0);
   });
 });

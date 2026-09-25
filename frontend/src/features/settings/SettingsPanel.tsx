@@ -149,9 +149,9 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
         <span>主题</span>
         <SegmentedControl
           ariaLabel="主题"
-          options={['浅色', '深色']}
-          value={theme === 'dark' ? '深色' : '浅色'}
-          onChange={(label) => setTheme(label === '深色' ? 'dark' : 'light')}
+          options={['浅色', '深色', '跟随系统']}
+          value={theme === 'dark' ? '深色' : theme === 'system' ? '跟随系统' : '浅色'}
+          onChange={(label) => setTheme(label === '深色' ? 'dark' : label === '跟随系统' ? 'system' : 'light')}
         />
       </div>
 
