@@ -1,0 +1,52 @@
+{
+  "instrument": "f04-unknown-proof",
+  "basis": {
+    "leaseWaitMs": 80000,
+    "unknownTurnProducer": "真 SIGKILL 持有 lease 的后端，重启后由服务端回收"
+  },
+  "rounds": {
+    "card": {
+      "session": "agent_session_0dd5d45125cb490d8679e88182705148",
+      "turn": "agent_turn_99330fac7a3941e6b88baf5b8c4cd98b",
+      "picked": true,
+      "cardFound": true,
+      "card": {
+        "before": {
+          "text": "作者把这一段记到 notes/f04-approval-card.md。等待批准的操作（1 项） · 30 分钟后过期2026-09-25T12:30:05.984821+00:00write_file目标 notes/f04-approval-card.md版本 1content（510 字）展开完整正文mode: replace等待你的确认拒绝批准",
+          "showsTarget": true,
+          "showsVersion": true,
+          "buttons": [
+            "展开完整正文",
+            "拒绝",
+            "批准"
+          ],
+          "previewChars": 177
+        },
+        "expanded": null,
+        "expandOffered": true
+      },
+      "afterExpand": {
+        "previewChars": 687,
+        "mentionsContent": true,
+        "collapseOffered": true,
+        "approveStillThere": true
+      },
+      "durable": {
+        "turnStatus": "waiting_user",
+        "pendingKind": "approval",
+        "toolNames": [
+          "write_file"
+        ],
+        "targets": [
+          "notes/f04-approval-card.md"
+        ],
+        "versions": [
+          1
+        ],
+        "previewLengths": [
+          15
+        ]
+      }
+    }
+  }
+}

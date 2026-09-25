@@ -1,0 +1,57 @@
+{
+  "instrument": "f04-unknown-proof",
+  "basis": {
+    "leaseWaitMs": 80000,
+    "unknownTurnProducer": "真 SIGKILL 持有 lease 的后端，重启后由服务端回收"
+  },
+  "rounds": {
+    "bash": {
+      "turnBash": "agent_turn_9482306210414837bdf7a42457964c13",
+      "caughtWhile": null,
+      "tool": null
+    },
+    "A": {
+      "sessionA": "agent_session_0cf56b2eabd145689111697ec5aa05c9",
+      "turnA": "agent_turn_9482306210414837bdf7a42457964c13",
+      "operationsAfterRecovery": [
+        {
+          "tool_name": "run_bash",
+          "status": "outcome_unknown",
+          "target": "sleep 20"
+        }
+      ],
+      "disclosureMissing": "locator.click: Timeout 10000ms exceeded.\nCall log:\n\u001b[2m  - waiting for getByRole('button', { name: /查这一笔的落盘记录/ })\u001b[22m\n",
+      "screen": {
+        "pickedA": true,
+        "unknownVisible": false,
+        "beforeOpen": {
+          "cardText": null,
+          "retryOffered": false,
+          "disclosureButtons": []
+        },
+        "afterOpen": {
+          "listText": null,
+          "verdictButtons": [],
+          "readFailedText": null
+        },
+        "wire": {
+          "readStatus": 200,
+          "readOpStatuses": [
+            "run_bash:outcome_unknown"
+          ],
+          "writeStatus": 409,
+          "writeBody": "{\"detail\":\"this operation type cannot be reconciled automatically\"}"
+        }
+      }
+    },
+    "turnStatusesAfterRecovery": [
+      "964c13:succeeded"
+    ],
+    "succeededRow": {
+      "present": true,
+      "hasDisclosure": false,
+      "answerFontSize": "15px",
+      "answerWidth": 576
+    }
+  }
+}
