@@ -31,8 +31,8 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 | [项目规划](../../PROJECT_PLAN.md) | 当前排期摘要；其历史汇编不能覆盖本入口 |
 | [0.4.0 工作区主计划](2026-09-20-storyide-0.4.0-agent-workspace-plan.md) / [T 交接](2026-09-20-storyide-0.4.0-qwen-handoff.md) | 已交付产品/契约基线，不重跑 T01 或重建 frontend |
 | [B04/B05 后端计划](2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md) | B04 由 T 任务吸收；B05-01…05 全部延期，包括 B05-04 |
-| [Python core P 计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) | **P01→P10 已实施完毕并入库推送**（`284c325`，评审三条在 `49b0f82`）；§8 六条 1/2/3/5/6 成立（5 的进度交付预算经作者重裁为 P95 ≤ 50 ms，整回合那一格仍按移交记），验收 4 仍未跑 —— 需作者授权 + 一份临时凭据（#69）。`main` 上 CI 的三族红已在第五十九次逐条复现并收口：一份被 `.gitignore` 裸 `lib/` 吃掉的前端源码、两扇从未在 CI 跑过的构建产物门、尺子在非 Mac 机器上的上游判据（专项进度 §67）。**推送之后的 CI 复验仍未证明**：本轮按作者裁定只提交未推送。版本已按作者 2026-09-24 核准抬到 `0.6.0` |
-| [前端工作区改进 F 计划](2026-09-22-frontend-workspace-polish-plan.md) | 后端 P 主线已入库、CI 三族红已收 → F01 的开工前置只剩 §8-4 canary 与推送后的 CI 复验两格记名阻塞；当前仅规划，不重建前端，也不从浏览器注入 Provider 权威字段 |
+| [Python core P 计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) | **P01→P10 已实施完毕并入库推送**（`284c325`，评审三条在 `49b0f82`）；§8 六条 1/2/3/5/6 成立（5 的进度交付预算经作者重裁为 P95 ≤ 50 ms，整回合那一格仍按移交记）。**验收 4 第一次真跑过**（第六十二次，作者给临时凭据并授权）：provider 可达、拿到终态正文，但报告量出 `text_delta` 为 0 —— 混合帧丢通道那个真缺陷已在第六十三次修完（`MX122` 钉住）。**验收 4 仍不算结**：修完之后复跑一次才算，而复跑要**新的凭据 + 重新授权**（给过的那份出现在对话里，建议已按轮换处理）。`main` 上 CI 的三族红已逐条收口，且**推送后的 CI 复验已到位**：`ead4138` 那一趟五个 job 全绿，`[perf]` 行里 `"cores":2` / `budgetVerdict:"withheld"` 真走过，a11y 装 CJK 字体后整门 69 passed（专项进度 §69）。版本已按作者 2026-09-24 核准抬到 `0.6.0` |
+| [前端工作区改进 F 计划](2026-09-22-frontend-workspace-polish-plan.md) | 后端 P 主线已入库、CI 三族红已收且五 job 全绿 → F01 的开工前置只剩 §8-4 **复跑**那一格记名阻塞（要新凭据 + 重新授权）；当前仅规划，不重建前端，也不从浏览器注入 Provider 权威字段 |
 | [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md) / [专项进度](../../implementation/story-knowledge-context-progress.md) | F01–F07 收口后执行；K01–K10 未实施，含 Qwen 开工提示词 |
 | [旧 L 分层计划](2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md) | 顶部任务处置表有效；历史 L 正文不执行；剩余全局分层 P10 后重估 |
 | [旧 H / 0.7.0 方案](2026-09-21-storyide-0.7.0-harness-qwen-plan.md) | 历史撤销方案；不恢复 Node 或 TS 插件源码兼容承诺 |

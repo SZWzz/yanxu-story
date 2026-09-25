@@ -1,3 +1,9 @@
 # 上游参考源码必须逐字节保真：既不做行尾转换，也不让空白门禁逼我们改动它。
 # 校验命令见 docs/reference/pi-0.86.1/MANIFEST.md
 docs/reference/** -whitespace -text
+
+# 可提交的证据副本按 sha256 钉死（`tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256`），
+# 钉子记的是仓库里的 blob（LF）。Git for Windows 的 system 配置带 `core.autocrlf=true`，检出时会把
+# LF 翻成 CRLF —— 于是本机工作树的字节**永远核不过**那张表（48 个文件全报"字节变了"）。
+# `eol=lf` 关掉这条转换，让"干净检出"在三个平台上都是同一串字节。
+docs/implementation/fixtures-for-commit/** text eol=lf

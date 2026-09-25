@@ -575,7 +575,11 @@ def save_note(notes_dir: str, note_path: str, content: str) -> bool:
         return False
 
     full_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(full_path, 'w', encoding='utf-8') as f:
+    # newline=""：正文里就是正文的字节。默认的文本写模式在 Windows 上把每个 `\n` 翻成 `\r\n`，
+    # 于是同一章在 Windows 与 macOS/Linux 的作者库里不是同一串字节 —— 指纹、大小、版本探测
+    # 全跟上一次记录对不上（实测本机 3 条 `conflict_fingerprint` / `13 != 12` 就是这么来的）。
+    # 与 backend/document_service.py#_atomic_write 同一口径。
+    with open(full_path, 'w', encoding='utf-8', newline='') as f:
         f.write(content)
 
     # Refresh the per-file mtime caches with what we just wrote, so the next

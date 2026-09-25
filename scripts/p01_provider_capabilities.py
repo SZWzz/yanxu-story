@@ -12,6 +12,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 PI_REPO = Path("/Volumes/etx/coding/pi")
 COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
 AI_TYPES = "packages/ai/src/types.ts"
@@ -20,7 +28,7 @@ AI_TYPES = "packages/ai/src/types.ts"
 def show(path: str) -> str:
     r = subprocess.run(
         ["git", "-C", str(PI_REPO), "show", f"{COMMIT}:{path}"],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
     )
     return r.stdout
 
@@ -53,7 +61,7 @@ def main() -> int:
 
 
 def show_path(rel: str) -> str:
-    return (Path(__file__).resolve().parents[1] / rel).read_text()
+    return (Path(__file__).resolve().parents[1] / rel).read_text(encoding="utf-8")
 
 
 if __name__ == "__main__":

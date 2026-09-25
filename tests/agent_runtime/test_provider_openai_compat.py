@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from child_process import run_python_child
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -379,6 +380,47 @@ def test_no_usage_at_all_stays_unreported() -> None:
     assert final.usage.input is None and final.usage.output is None
 
 
+def test_one_frame_with_both_channels_delivers_both_channels() -> None:
+    """一帧同时带 `content` 与 `reasoning_content` 时，两条通道都要送到，正文不许被覆盖。
+
+    2026-09-25 §8-4 第一次真跑（NVIDIA 的 `z-ai/glm-5.3-flash`）量到的形状：终态 `stop`、
+    正文 3 字到位，可 `frame_kinds` 只有 `start / thinking_delta / done`，**`text_delta` 0 条**。
+    原因是适配器一帧只留一个标签，同帧的 reasoning 把刚贴上的 `text_delta` 覆盖了。
+    下面那条既有用例把正文与 reasoning 放在**不同帧**，所以桩路上一路绿 —— 覆盖只发生在真模型身上。
+    """
+    plan = stream_plan(delta(content="正文一", reasoning="想一"),
+                       delta(content="正文二", reasoning="想二"),
+                       delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        kinds, final = call_stream(fn_for(fixture), [UserMessage(content="问")])
+    assert kinds.count("text_delta") == 2, f"正文帧被同帧的 reasoning 吃掉了：{kinds}"
+    assert kinds.count("thinking_delta") == 2, f"thinking 那一半也不能丢：{kinds}"
+    assert "".join(b.text for b in final.content if isinstance(b, TextContent)) == "正文一正文二"
+
+
+def test_mixed_frames_still_reach_the_product_delta_events() -> None:
+    """同一个形状走到产品事件那一面：作者的流式界面要真收到字（不只在适配器里活着）。
+
+    这条与 `test_adapter_frames_project_into_product_deltas_that_rebuild_the_answer` 同一接缝，
+    差别只在**每帧同时带两个通道** —— 那正是作者看到的「界面不出字、最后蹦出全文」的形状。
+    """
+    from backend.agent_runtime.event_projection import EventProjector
+
+    plan = stream_plan(delta(content="第一段", reasoning="想一下第一段"),
+                       delta(content="第二段", reasoning="想一下第二段"),
+                       delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        config = AgentLoopConfig(stream_fn=fn_for(fixture), model=Model(id="fixture-model"))
+        sink = RecordingSink()
+        run(run_agent_loop([UserMessage(content="混合帧")], AgentContext(messages=[]), config, None, sink))
+
+    projector = EventProjector()
+    projected = [event for core_event in sink.events for event in projector.project(core_event)]
+    deltas = [str(e.payload.get("text_delta") or "") for e in projected if e.type == "assistant_message_delta"]
+    assert deltas == ["第一段", "第二段"], (
+        f"混合帧的正文没落到产品 delta 事件里：{deltas}；帧类型={[getattr(e, 'type', '?') for e in sink.events]}")
+
+
 def test_reasoning_content_becomes_a_thinking_delta_not_body_text() -> None:
     plan = stream_plan(delta(reasoning="先想一下"), delta(content="正文"), delta(finish_reason="stop"), done_frame())
     with WireFixture([plan]) as fixture:
@@ -699,8 +741,7 @@ def test_the_adapter_never_imports_pydantic_ai_or_vendor_http_clients() -> None:
         "print(json.dumps([m for m in sys.modules if m.split('.')[0] in "
         "{'pydantic_ai','httpx','httpx2','openai','requests','aiohttp','anyio'}]))"
     )
-    out = subprocess.run([sys.executable, "-c", probe], cwd=str(Path(__file__).resolve().parents[2]),
-                         capture_output=True, text=True)
+    out = run_python_child(["-c", probe], cwd=Path(__file__).resolve().parents[2])
     assert out.returncode == 0, out.stderr[-400:]
     assert json.loads(out.stdout.strip().splitlines()[-1]) == []
 

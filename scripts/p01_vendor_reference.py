@@ -18,6 +18,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 COMMIT = "c7cdb460aa8a0cebef3446c4166729b8a0d97ead"
 PI_REPO = Path("/Volumes/etx/coding/pi")
 REPO = Path("/Volumes/etx/coding/StoryIDE")
@@ -112,7 +120,7 @@ def vendor() -> int:
         "- `packages/ai/src/utils/{transcript,event-stream,validation,text}.ts` 是 core 那 9 个运行时值符号的**值依赖闭包**（4 文件 / 23,743 字节）。",
         "  若沿类型边展开会到 44 文件 / 549 KB（整棵 provider 树），对读语义无益，故不取。",
     ]
-    manifest.write_text("\n".join(lines) + "\n")
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     print(f"落盘 {len(rows)} 文件 / {total} 字节 → {DEST.parent}")
     print(f"清单：{manifest}")
     return 0

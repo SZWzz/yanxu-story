@@ -243,7 +243,8 @@ def _copy_sources() -> list[str]:
 
 
 def _git(*args: str) -> list[str]:
-    done = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True, check=True)
+    done = subprocess.run(["git", *args], cwd=REPO_ROOT, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", check=True)
     return [line for line in done.stdout.splitlines() if line]
 
 
@@ -302,7 +303,7 @@ def _ignored_paths(paths: list[str]) -> set[str]:
     if not paths:
         return set()
     done = subprocess.run(["git", "check-ignore", "--stdin"], cwd=REPO_ROOT, input="\n".join(paths),
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     return {line for line in done.stdout.splitlines() if line}
 
 
@@ -374,3 +375,160 @@ def test_the_perf_budget_verdict_cannot_widen_itself_into_slack():
         f"{text.count(chr(10) + '    expect(controlP95,')} 处 4 空格缩进的那一行）—— "
         "搬进条件分支就等于没有对照")
     assert "budgetVerdict:" in text, "读数里必须自带『这一趟属哪一档』，不然事后没人分得清"
+
+
+CHILD_CALLS = {"subprocess.run", "subprocess.Popen", "subprocess.check_output", "subprocess.check_call"}
+# 证据树与被测代码都要扫：这两族里「起一个子进程读回来」的写法一旦漂回 locale 解码，
+# 报出来的是一条与产品无关的 TypeError。
+SCAN_ROOTS = ("tests", "scripts", "mcp_server", "backend")
+
+
+def _unpinned_text_children() -> list[str]:
+    """文本模式起子进程、却没写 `encoding=` 的位置（AST，不是正则）。
+
+    只用正则会被两类东西骗到：一条 `capture_output=True` 不带 `text` 的根本不解码（字节就是
+    字节），而把参数分行写的调用会看漏半行 —— 第一版就在这两处各错过一次（一次假阳 14 条，
+    一次假阴整条）。判据因此收在「有没有真的解码」这一件事上。
+    """
+    import ast
+
+    def dotted(node) -> str:
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            return f"{node.value.id}.{node.attr}"
+        return node.id if isinstance(node, ast.Name) else ""
+
+    offenders: list[str] = []
+    for root in SCAN_ROOTS:
+        for path in sorted((REPO_ROOT / root).rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for call in ast.walk(tree):
+                if not isinstance(call, ast.Call) or dotted(call.func) not in CHILD_CALLS:
+                    continue
+                kwargs = {k.arg: k.value for k in call.keywords}
+                decodes = any(isinstance(kwargs.get(name), ast.Constant)
+                              and kwargs[name].value is True
+                              for name in ("text", "universal_newlines"))
+                if decodes and "encoding" not in kwargs:
+                    offenders.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{call.lineno}")
+    return offenders
+
+
+def _bare_python_children() -> list[str]:
+    """`tests/` 里除了 `child_process.py`，谁都不许自己 `sys.executable` 起子进程。"""
+    import ast
+
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
+        if path.name == "child_process.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Attribute) and node.attr == "executable"
+                    and isinstance(node.value, ast.Name) and node.value.id == "sys"):
+                offenders.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{node.lineno}")
+                break
+    return offenders
+
+
+def test_no_child_process_is_decoded_by_the_machine_locale():
+    """子进程的 stdio 两端都得钉死 UTF-8，而不是听凭所在机器的语言区。
+
+    这条守卫是两次实测换来的：2026-09-24 有人在跑套件时导出 `PYTHONIOENCODING=utf-8`，
+    父进程还按 GBK 解，`tests/agent_runtime/test_contract_probe_guard.py` 凭空多出 23 条
+    `TypeError: argument of type 'NoneType' is not iterable`；2026-09-25 反过来只给父端补
+    `encoding=`，子端仍按 GBK 往外写，reader 线程一样死掉，这次红的是
+    `tests/test_commit_fixture_integrity.py`。中文 Windows 上两边都是 GBK 时看着没事 ——
+    错一个方向就红，而且红得像是产品缺陷。
+    """
+    unpinned = _unpinned_text_children()
+    assert unpinned == [], (
+        f"这些子进程调用是文本模式却没写 encoding（父端会按本地语言区解码）：{unpinned}；"
+        "起 Python 子进程请走 tests/child_process.py")
+    bare = _bare_python_children()
+    assert bare == [], (
+        f"这些测试绕开了统一入口，自己 `sys.executable` 起子进程：{bare}；"
+        "跑完就收用 run_python_child，常驻的用 popen_python_child")
+
+
+def _locale_dependent_file_io() -> list[str]:
+    """测量层里读写文本却不声明编码的位置（AST）。
+
+    `read_text` 带位置参数的跳过：pathlib 那个位置**就是** encoding（声明过了），
+    而 `importlib.metadata.Distribution.read_text("RECORD")` 自己按 UTF-8 读 —— 两种都不是
+    语言区依赖。第一版按正则扫，把跨行写的调用看漏、把纯字节的 `capture_output` 算成解码，
+    两头都错过。
+    """
+    import ast
+
+    offenders: list[str] = []
+    for root in ("tests", "scripts"):
+        for path in sorted((REPO_ROOT / root).rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+                    continue
+                if node.func.attr not in {"read_text", "write_text"}:
+                    continue
+                if any(k.arg == "encoding" for k in node.keywords):
+                    continue
+                if node.func.attr == "read_text" and node.args:
+                    continue
+                offenders.append(f"{path.relative_to(REPO_ROOT).as_posix()}:{node.lineno}")
+    return offenders
+
+
+def test_no_instrument_reads_or_writes_text_in_the_machine_locale():
+    """量具读写文件必须说定编码：`fixtures-for-commit` 那棵树是按**字节**钉的，
+    而 `prepare_commit_fixtures.py --check` 拿 `text.encode("utf-8")` 与磁盘字节对撞。
+
+    实测过的那次：Windows 上 `write_text` 默认把 `\n` 翻成 `\r\n`，48 个证据文件在本机全部
+    核不过外部钉子（`UnicodeDecodeError` 与"字节变了"两种报法都见过）。同一句话也适用于
+    读侧：`read_text()` 在中文 Windows 上是 GBK，读一份 UTF-8 的源码或日志会直接抛。
+    """
+    offenders = _locale_dependent_file_io()
+    assert offenders == [], f"这些读写没写 encoding，会随语言区变形：{offenders}"
+
+
+def _scripts_with_unpinned_stdout() -> list[str]:
+    """会打印非 ASCII、却没在入口把 stdout 钉成 UTF-8 的仪器。
+
+    判据是「模块级那条 `reconfigure(encoding="utf-8"…)` 出现在第一个 print 之前」——
+    只在文件里写一句 reconfigure 而位置在打印之后，等于没写。
+    """
+    import ast
+
+    offenders: list[str] = []
+    for path in sorted((REPO_ROOT / "scripts").glob("*.py")):
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(path))
+        prints: list[int] = []
+        pinned: list[int] = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            called = node.func.id if isinstance(node.func, ast.Name) else getattr(node.func, "attr", "")
+            if called in {"print", "_log", "log"} and any(
+                    isinstance(c, ast.Constant) and isinstance(c.value, str) and not c.value.isascii()
+                    for arg in node.args for c in ast.walk(arg)):
+                prints.append(node.lineno)
+            if called == "reconfigure" and any(
+                    k.arg == "encoding" and isinstance(k.value, ast.Constant)
+                    and k.value.value == "utf-8" for k in node.keywords):
+                pinned.append(node.lineno)
+        if prints and (not pinned or min(pinned) > min(prints)):
+            offenders.append(f"{path.relative_to(REPO_ROOT).as_posix()}"
+                             f"（第一个非 ASCII print 在 {min(prints)} 行，reconfigure 在 "
+                             f"{min(pinned) if pinned else '没有'} 行）")
+    return offenders
+
+
+def test_every_script_that_prints_chinese_pins_its_stdout():
+    """仪器打印自己那条判据时崩在编码上，等于这一趟白跑，而且**缺陷反而看不见**。
+
+    实测 2026-09-25：变异电池跑到 `MX107` 那行，描述里的「↔」(U+2194) 在 GBK 语言区的
+    控制台上直接 `UnicodeEncodeError`，进程死在 print 上，20 分钟一趟全废 —— 而崩的位置在
+    **打印判据**，不在判定，所以谁也不会以为是自己少写了一行 reconfigure。
+    中文 Windows 就是这样一个语言区；`scripts/docs_anchor_check.py` 早就为此钉过。
+    """
+    offenders = _scripts_with_unpinned_stdout()
+    assert offenders == [], f"这些仪器会打印非 ASCII 却没钉 stdout：{offenders}"

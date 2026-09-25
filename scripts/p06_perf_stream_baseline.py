@@ -37,6 +37,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO = Path(__file__).resolve().parents[1]
 FIXTURE_DIR = REPO / "docs/implementation/fixtures/p01-perf"
 sys.path.insert(0, str(REPO))
@@ -180,7 +188,8 @@ def _finish(report: dict[str, Any], quiet: dict[str, Any], out: Path) -> int:
         report["verdict_withheld"] = (f"环境阻塞：窗口内峰值负载 {quiet['peak_load1']} "
                                       f"≥ 阈值 {quiet['threshold']}")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps(report, ensure_ascii=False, indent=2))
+    out.write_text(json.dumps(report, ensure_ascii=False, indent=2),
+                   encoding="utf-8", newline="\n")
     where = out.relative_to(REPO) if out.is_relative_to(REPO) else out
     _log(f"原始样本落 {where}")
     if empty:
@@ -748,7 +757,7 @@ def _run_pass(shape: str, answer: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 def _tail(path: Path, lines: int = 20) -> str:
     try:
-        return "\n".join(path.read_text(errors="replace").splitlines()[-lines:])
+        return "\n".join(path.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError as exc:
         return f"<读不到日志: {exc}>"
 

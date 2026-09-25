@@ -40,6 +40,14 @@ import pathlib
 import re
 import sys
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO = pathlib.Path(__file__).resolve().parents[1]
 SRC = REPO / "docs/implementation/fixtures"
 DST = REPO / "docs/implementation/fixtures-for-commit"
@@ -132,8 +140,11 @@ def verify_cleaned_tree(root: pathlib.Path = DST) -> list[str]:
         if provenance.get("generator") != GENERATOR_NAME:
             problems.append(f"{rel}：没写明是谁生成的清理版")
     for path in sorted(p for p in root.rglob("*") if p.is_file() and p.name != "MANIFEST.json"):
-        if str(path.relative_to(root)) not in entries:
-            problems.append(f"{path.relative_to(root)}：在树里但 manifest 不认（多出来的文件没人钉）")
+        # as_posix 而不是 str：manifest 的键是正斜杠（那份清单要在 macOS/Linux/Windows 之间搬），
+        # Windows 上 `str(relative_to)` 给反斜杠 → 每个文件都被判成"多出来的文件"。
+        rel = path.relative_to(root).as_posix()
+        if rel not in entries:
+            problems.append(f"{rel}：在树里但 manifest 不认（多出来的文件没人钉）")
     return problems
 
 
@@ -157,7 +168,10 @@ def build(check_only: bool = False) -> int:
     manifest: dict[str, dict] = {}
     failures: list[str] = []
     for source in sorted(p for p in SRC.rglob("*") if p.is_file()):
-        rel = source.relative_to(SRC)
+        # as_posix：manifest 的键与 `_provenance.cleaned_from` 都是**写进字节里**的路径，
+        # 换机器必须逐字不变。Windows 上 `str(relative_to)` 给反斜杠，会在本机重新生成时
+        # 造出一棵键名不同、且与外部钉版表对不上的树。
+        rel = source.relative_to(SRC).as_posix()
         raw = source.read_bytes()
         try:
             data = json.loads(raw.decode("utf-8"))
@@ -169,7 +183,7 @@ def build(check_only: bool = False) -> int:
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)      # 非 JSON（采集脚本等）原样复制，不改内容
-            manifest[str(rel)] = {"copied": "byte-identical", "cleaned_sha256": hashlib.sha256(raw).hexdigest()}
+            manifest[rel] = {"copied": "byte-identical", "cleaned_sha256": hashlib.sha256(raw).hexdigest()}
             continue
         counters = {"lease_token": 0, "machine_path": 0}
         cleaned = _clean(data, counters)
@@ -197,8 +211,10 @@ def build(check_only: bool = False) -> int:
                 failures.append(f"{rel} 的清理版与原件重新生成的结果不一致")
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
-        manifest[str(rel)] = {"original_sha256": hashlib.sha256(raw).hexdigest(),
+        # newline="\n"：write_text 在 Windows 上会把每个 \n 翻成 \r\n，而哈希是**按字节**钉的
+        # （外部钉子表 + MANIFEST 都记的是 LF 版）。本机重新生成一次就会 48 个文件全变红。
+        target.write_text(text, encoding="utf-8", newline="\n")
+        manifest[rel] = {"original_sha256": hashlib.sha256(raw).hexdigest(),
                               "cleaned_sha256": cleaned_digest,
                               "transforms": counters}
 
@@ -212,10 +228,10 @@ def build(check_only: bool = False) -> int:
         json.dumps({"generated_by": GENERATOR_NAME,
                     "note": "原始证据仍在 docs/implementation/fixtures/；本目录是可提交副本",
                     "files": manifest}, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8")
+        encoding="utf-8", newline="\n")
     changed = sum(1 for v in manifest.values() if isinstance(v, dict) and v.get("transforms", {})
                   and (v["transforms"].get("lease_token") or v["transforms"].get("machine_path")))
-    print(f"生成 {len(manifest)} 个文件到 {DST.relative_to(REPO)}，其中 {changed} 个真的改过值")
+    print(f"生成 {len(manifest)} 个文件到 {DST.relative_to(REPO).as_posix()}，其中 {changed} 个真的改过值")
     for rel, info in manifest.items():
         t = info.get("transforms") if isinstance(info, dict) else None
         if t and (t.get("lease_token") or t.get("machine_path")):

@@ -56,6 +56,7 @@ from backend.agent_service import AgentService  # noqa: E402
 from backend.ai import update_model_settings  # noqa: E402
 from backend.document_service import DocumentService  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
+from child_process import popen_python_child  # noqa: E402
 from stub_openai_server import StubProvider, requests_seen  # noqa: E402
 from wire_fixture import WireFixture, delta, requests_of, stream_plan  # noqa: E402
 
@@ -493,7 +494,6 @@ def test_the_stub_cli_can_be_told_to_answer_with_a_tool_call(tmp_path) -> None:
     而 `startStubProvider`（Playwright 侧）走的正是 CLI —— 所以审批那一面在浏览器里此前测不了。
     """
     import socket
-    import subprocess
     import time
     import urllib.request
 
@@ -507,10 +507,9 @@ def test_the_stub_cli_can_be_told_to_answer_with_a_tool_call(tmp_path) -> None:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 
-    proc = subprocess.Popen(
-        [sys.executable, str(ROOT / "tests" / "stub_openai_server.py"),
+    proc = popen_python_child(
+        [str(ROOT / "tests" / "stub_openai_server.py"),
          "--port", str(port), "--text", "好的，记下了。", "--tool-plan-file", str(plan_file)],
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
 
     def ask() -> str:

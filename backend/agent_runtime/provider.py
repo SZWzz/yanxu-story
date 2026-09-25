@@ -181,8 +181,11 @@ class _Parser:
     usage: Usage = field(default_factory=Usage)
     raw_finish: str | None = None
     saw_frame: bool = False
-    delta_kind: str | None = None
-    delta_text: str = ""
+    # 一帧**可以带多条增量**：真 provider（2026-09-25 实测 NVIDIA 的 `z-ai/glm-5.3-flash`）
+    # 会在一帧里同时送 `content` 与 `reasoning_content`。这里以前是一个槽
+    # （`delta_kind` / `delta_text`），后贴的 thinking 把正文覆盖掉 → 流式界面一个字都不出，
+    # 全文只在终态出现。槽换成列表，两条通道各留各的。
+    deltas: list[tuple[str, str]] = field(default_factory=list)
 
     def apply(self, payload: Mapping[str, Any]) -> None:
         self.saw_frame = True
@@ -197,20 +200,17 @@ class _Parser:
             content = patch.get("content")
             if isinstance(content, str) and content:
                 self.text.append(content)
-                self.delta_kind = "text_delta"
-                self.delta_text = content
+                self.deltas.append(("text_delta", content))
             reasoning = patch.get("reasoning_content")
             if isinstance(reasoning, str) and reasoning:
                 self.thinking.append(reasoning)
-                self.delta_kind = "thinking_delta"
-                self.delta_text = reasoning
+                self.deltas.append(("thinking_delta", reasoning))
             fragments = patch.get("tool_calls")
             if isinstance(fragments, list) and fragments:
                 self._apply_tool_call_fragments(fragments)
-                self.delta_kind = "toolcall_delta"
-                # 工具参数增量没有「这一帧的文字」这一说：不显式清空，
-                # 同一帧里既带 content 又带 tool_calls 时会把正文塞进工具帧。
-                self.delta_text = ""
+                # 工具参数增量没有「这一帧的文字」这一说，所以那一条的文本载荷是空的 ——
+                # 它是独立的一条，不再需要「显式清空」来防同帧正文串进来（那是单槽才有的病）。
+                self.deltas.append(("toolcall_delta", ""))
         finish = choice.get("finish_reason")
         if isinstance(finish, str) and finish:
             self.raw_finish = finish
@@ -653,12 +653,11 @@ class OpenAICompatStreamFn:
                                      code="provider_failed")
             return "error"
         parser.apply(payload)
-        if not parser.delta_kind:
-            return "skip"
-        stream._push("delta", (parser.delta_kind, parser.delta_text))
-        parser.delta_kind = None
-        parser.delta_text = ""
-        return "ok"
+        # 一帧多条增量就推多条（正文在前、thinking 在后）：只推一条会把另一条通道丢掉。
+        frame_deltas, parser.deltas = parser.deltas, []
+        for delta_kind, delta_text in frame_deltas:
+            stream._push("delta", (delta_kind, delta_text))
+        return "ok" if frame_deltas else "skip"
 
 
 # --- transcript → wire 消息 ---------------------------------------------------

@@ -41,6 +41,14 @@ import sys
 import tempfile
 from pathlib import Path
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO = Path(__file__).resolve().parents[1]
 TMP_CACHE = Path(tempfile.mkdtemp(prefix="p02-mutation-pycache-"))
 
@@ -1188,10 +1196,11 @@ MUTATIONS = [
         "tests/agent_runtime/test_history_codec.py::test_an_approved_legacy_call_that_never_landed_is_still_owed",
     ),
     (
-        "H16 临时凭据文件的权限不再检查（全局可读的密钥文件也被当成「临时凭据」用）",
+        "H16 临时凭据文件的私有性不再检查（别人也读得到的密钥文件也被当成「临时凭据」用）—— "
+        "第六十一次跟着改了锚点：Windows 上判的是 DACL，旧的 `if mode & 0o077:` 那行已不在",
         CANARY,
-        "        if mode & 0o077:",
-        "        if False:",
+        "        private, credential_check = _credential_file_is_private(path)",
+        "        private, credential_check = True, \"H16：不查了\"",
         "tests/test_p10_provider_canary.py::test_a_loose_key_file_or_a_command_line_key_is_refused_before_any_request",
     ),
     (
@@ -2494,8 +2503,10 @@ MUTATIONS = [
         'MX97 拆掉子进程环境的清字节码接线：CPython 用「秒级 mtime + 大小」判缓存是否有效，'
         '而等长改名是移植里最常见的变异 —— 接线一断，被杀死的变异就会被报成「守卫无效」',
         SELF_BATTERY,
-        '            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE)}\n            result = subprocess.run(',
-        '            env = {**os.environ}  # MX97：不再禁写字节码、也不再指临时缓存目录\n            result = subprocess.run(',
+        '            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE),\n'
+        '                   "PYTHONIOENCODING": "utf-8"}',
+        '            env = {**os.environ,\n'
+        '                   "PYTHONIOENCODING": "utf-8"}  # MX97：不再禁写字节码、也不再指临时缓存目录',
         'tests/test_p02_mutation_proof_guard.py::test_a_mutation_run_never_reads_stale_bytecode',
     ),
     (
@@ -2653,6 +2664,15 @@ MUTATIONS = [
         'test_a_baseline_commit_that_is_not_in_the_clone_is_not_reported_as_a_missing_file',
     ),
     (
+        'MX122 一帧只推第一条增量：混合帧（同帧既带 content 又带 reasoning_content）里后到的那条'
+        '通道又被丢掉 —— 真实 provider 上作者的流式界面重新变成「不出字，最后蹦全文」（§70）',
+        PROVIDER,
+        '        for delta_kind, delta_text in frame_deltas:',
+        '        for delta_kind, delta_text in frame_deltas[:1]:  # MX122：一帧只推一条',
+        'tests/agent_runtime/test_provider_openai_compat.py::'
+        'test_one_frame_with_both_channels_delivers_both_channels',
+    ),
+    (
         'MX116 让「不可核对」那一档不再先看本地折不折得出同名文件：本工程 `agentStream.ts` 这种'
         '上游整包与 vendored 样本里都没有的文件，会被一起说成「按定义没法判」——判不了不等于没缺陷，'
         '但把本来验得出的一格报成判不了同样是丢证据',
@@ -2741,10 +2761,11 @@ def check_anchors(restrict: set[str] | None = None) -> int:
             # 就是要让同文的第二行保持原样）就没问题，不是故意的就会把变异打到隔壁去 ——
             # 这一格只报数不改判据，但要把数摆在明面上。
             repeated.append(f"{name}（{_shown(path)} 出现 {hits} 次）")
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE)}
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE),
+           "PYTHONIOENCODING": "utf-8"}
     collected = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "--collect-only", "tests"],
-        cwd=str(REPO), capture_output=True, text=True, env=env,
+        cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env,
     )
     if collected.returncode != 0:
         broken.append(f"收集测试本身就失败，节点名无法核对：{collected.stdout.strip()[-300:]}")
@@ -2857,10 +2878,12 @@ def main() -> int:
             if stale.is_dir():
                 for pyc in stale.glob(f"{path.stem}.*.pyc"):
                     pyc.unlink()
-            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE)}
+            env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPYCACHEPREFIX": str(TMP_CACHE),
+                   "PYTHONIOENCODING": "utf-8"}
             result = subprocess.run(
                 [sys.executable, "-m", "pytest", "-q", target],
-                cwd=str(REPO), capture_output=True, text=True, env=env,
+                cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                env=env,
             )
             if "-v" in sys.argv:
                 print(f"--- {name} rc={result.returncode} ---")

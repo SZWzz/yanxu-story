@@ -14,6 +14,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from child_process import run_python_child
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "p10_legacy_vault_proof.py"
@@ -69,15 +70,14 @@ def _report(*, tree: str, reader: str, event_types: list[str], engine: object) -
 
 def _write(tmp_path: Path, name: str, doc: dict) -> Path:
     path = tmp_path / f"{name}.json"
-    path.write_text(json.dumps(doc, ensure_ascii=False))
+    path.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
     return path
 
 
 def _compare(tmp_path: Path, old: dict, new: dict) -> subprocess.CompletedProcess:
     a = _write(tmp_path, "old", old)
     b = _write(tmp_path, "new", new)
-    return subprocess.run([sys.executable, str(SCRIPT), "--compare", str(a), str(b)],
-                          capture_output=True, text=True, cwd=str(REPO))
+    return run_python_child([str(SCRIPT), "--compare", str(a), str(b)], cwd=REPO)
 
 
 def _with(doc: dict, over: dict) -> dict:
@@ -170,7 +170,7 @@ def test_planted_regressions_each_turn_the_diff_red(tmp_path):
 def test_conditions_block_reports_what_the_reader_actually_did(tmp_path):
     """读侧的桩配置必须是**记下来的**，不是手写的旁白：旁白曾经写着「一笔 propose_agent_memory」，
     而 read() 实际传的是空计划。验收文档引用 conditions 时不该读到一句假话。"""
-    source = SCRIPT.read_text()
+    source = SCRIPT.read_text(encoding="utf-8")
     assert '"tool_plan": "一笔' not in source, "conditions.stub 又变回手写旁白了"
     read_body = source.split("def read(")[1]
     call = re.search(r"StubProvider\(text=(\w+), tool_plan=(\w+)", read_body)

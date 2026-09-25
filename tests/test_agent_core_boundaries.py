@@ -22,6 +22,7 @@ import subprocess
 import pytest
 import sys
 from pathlib import Path
+from child_process import run_python_child
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 CORE_DIR = REPO_ROOT / "backend" / "agent_core"
@@ -139,7 +140,8 @@ def test_core_imports_no_application_storage_or_engine_symbols() -> None:
     offenders: list[str] = []
     for path in py_files(CORE_DIR):
         rel = path.relative_to(REPO_ROOT)
-        for module, symbol in imported_names(ast.parse(path.read_text(), filename=str(path)), _package_of(path)):
+        for module, symbol in imported_names(
+                ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), _package_of(path)):
             if not module:
                 continue
             top = module.split(".", 1)[0]
@@ -161,9 +163,7 @@ def test_core_is_importable_in_a_process_with_no_application_layer() -> None:
         "bad=sorted({m.split('.')[0] for m in sys.modules if m.split('.')[0] in forbidden});"
         "print(json.dumps(bad))"
     )
-    result = subprocess.run(
-        [sys.executable, "-c", script], cwd=str(REPO_ROOT), capture_output=True, text=True
-    )
+    result = run_python_child(["-c", script], cwd=REPO_ROOT)
     assert result.returncode == 0, f"core 单独导入失败：{result.stderr[-800:]}"
     assert json.loads(result.stdout.strip().splitlines()[-1]) == []
 
@@ -176,7 +176,7 @@ def test_core_and_runtime_stay_on_declared_python_floor() -> None:
             continue
         for path in py_files(directory):
             rel = path.relative_to(REPO_ROOT)
-            tree = ast.parse(path.read_text(), filename=str(path))
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
                     if (node.value.id, node.attr) in FORBIDDEN_311_ATTRS:
@@ -193,14 +193,16 @@ def test_core_and_runtime_stay_on_declared_python_floor() -> None:
 def test_pyproject_declares_every_backend_package() -> None:
     """显式清单漏项时 setuptools 不报错，只是 wheel 里没有这个子包。"""
     actual = {"backend"} | {
-        str(p.parent.relative_to(REPO_ROOT)).replace("/", ".")
+        # as_posix 再换点：`str(relative_to)` 在 Windows 上给的是反斜杠，那份键与
+        # pyproject 里声明的 `backend.agent_core` 永远对不上 —— 清单看着"漏了两个包"。
+        p.parent.relative_to(REPO_ROOT).as_posix().replace("/", ".")
         for p in REPO_ROOT.glob("backend/**/__init__.py")
         if "__pycache__" not in p.parts
     }
     line = next(
         (
             raw
-            for raw in (REPO_ROOT / "pyproject.toml").read_text().splitlines()
+            for raw in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8").splitlines()
             if raw.strip().startswith("packages = [")
         ),
         "",
@@ -953,12 +955,16 @@ def _declared_without_toml_module(source: str) -> str:
         "for mod in list(sys.modules):\n"
         "    if mod in ('tomllib', 'tomli'):\n        del sys.modules[mod]\n"
         "sys.path.insert(0, %r)\n"
+        # 本文件所在目录也要插上：pytest 的 prepend 导入模式平时就是这么让顶层那句
+        # `from child_process import ...` 成立的，而这里是自己 exec_module，没有那层照顾。
+        "sys.path.insert(0, %r)\n"
         "import importlib.util\n"
         "spec = importlib.util.spec_from_file_location('boundary', %r)\n"
         "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
-        "print(m._pyproject_declared())\n" % (str(REPO_ROOT), str(Path(__file__).resolve()))
+        "print(m._pyproject_declared())\n"
+        % (str(REPO_ROOT), str(Path(__file__).resolve().parent), str(Path(__file__).resolve()))
     )
-    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, cwd=REPO_ROOT)
+    done = run_python_child(["-c", script], cwd=REPO_ROOT)
     assert done.returncode == 0, done.stderr[-1200:]
     return done.stdout.strip()
 

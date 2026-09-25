@@ -354,6 +354,37 @@ def test_an_api_key_that_cannot_be_sent_is_refused_at_the_boundary(tmp_path, mon
     assert ok.json()["has_api_key"] is True
 
 
+def test_a_committed_delivery_lands_as_lf_bytes_on_every_platform(tmp_path, monkeypatch):
+    """交付物是作者会带走、会 diff 的文本：同一份稿子在 macOS / Linux / Windows 上得是同一串字节。
+
+    `document_service._atomic_write` 早就用 `newline=""` 关掉了换行翻译，而 `commit_delivery`
+    那一路还在用会翻译的 `write_text(content, encoding="utf-8")` —— Windows 上每个 `\n` 变成
+    `\r\n`，同一份稿子的字节数与 sha256 就跟作者机上不一样（本轮 Windows 上那 6 条同族红就是
+    这种翻译的形状：夹具那一侧已修，这一条钉的是产品这一侧）。
+    """
+    client = _http(tmp_path, monkeypatch)
+    for path, title, body in (
+            ("01.md", "第一章", "她推门进来。\n屋里很暗。"),
+            ("02.md", "第二章", "雨停在四点。")):
+        created = client.post(
+            "/api/story/chapters",
+            json={"note_path": path, "title": title, "content": body, "status": "completed"},
+        )
+        assert created.status_code == 200, created.text
+    delivery = client.post("/api/story/deliveries", json={"format": "markdown"})
+    assert delivery.status_code == 200, delivery.text
+
+    artifacts = list((Path(tmp_path) / ".storyide" / "deliveries" / "default").glob("*.md"))
+    assert len(artifacts) == 1, artifacts
+    # 按字节读，不按 `read_text()`：文本模式会把 `\r\n` 翻译回 `\n`，那样这条永远核不出真相。
+    raw = artifacts[0].read_bytes()
+    text = raw.decode("utf-8")
+    assert "她推门进来" in text, text[:200]            # 真的写出了内容，不是一份空文件在糊弄
+    assert b"\r\n" not in raw, (
+        f"交付物带着 CRLF（{raw.count(bytes((13, 10)))} 处）—— 同一份稿子在 Windows 上与 macOS/Linux"
+        "不是同一串字节")
+
+
 def test_a_delivery_download_refuses_to_serve_anything_outside_its_own_folder(tmp_path, monkeypatch):
     """下载入口的边界：记录说自己指向哪不重要，必须仍在 `<vault>/.storyide/deliveries/<project>/` 里。
 

@@ -37,6 +37,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 SCRIPTS = Path(__file__).resolve().parent
 PROBE_PATH = SCRIPTS / "p10_engine_contract_probe.py"
 
@@ -111,14 +119,16 @@ def seed(vault: Path) -> int:
         manifest = {
             "seeded_by": str(probe.REPO),
             "seeded_head": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(probe.REPO),
-                                           capture_output=True, text=True).stdout.strip(),
+                                           capture_output=True, text=True,
+                                           encoding="utf-8").stdout.strip(),
             "pending_session": pend_id, "pending_turn": turn_id, "quiet_session": done_id,
             "provider_port": provider_port, "provider_base_url": stub.base_url,
             "seed_stub": {"tool_plan": MEMORY_PLAN, "text": STUB_TEXT},
             "pending_post_status": post_status, "pending_event_types": [row.get("type") for row in stored_p],
             "quiet_event_types": [row.get("type") for row in stored_d],
         }
-        (vault / "seed-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        (vault / "seed-manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                                                  encoding="utf-8")
         target = vault / "vault"
         if target.exists():
             shutil.rmtree(target)
@@ -141,7 +151,7 @@ def read(vault: Path, out: Path) -> int:
     if not source.is_dir():
         print(f"[legacy] 库不存在：{source}", file=sys.stderr)
         return 2
-    manifest = json.loads((vault / "seed-manifest.json").read_text())
+    manifest = json.loads((vault / "seed-manifest.json").read_text(encoding="utf-8"))
     work = Path(tempfile.mkdtemp(prefix="legacy-read-")).resolve()
     copy = work / "vault"
     shutil.copytree(source, copy)
@@ -168,7 +178,8 @@ def read(vault: Path, out: Path) -> int:
         report: dict[str, Any] = {
             "tree": str(probe.REPO),
             "reader_tree": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=str(probe.REPO),
-                                          capture_output=True, text=True).stdout.strip(),
+                                          capture_output=True, text=True,
+                                          encoding="utf-8").stdout.strip(),
             "seeded_by": manifest["seeded_by"],
             "conditions": {
                 "vault": "复制副本后打开；原库只读，不被迁移写脏；data/.storyide 不在射程内",
@@ -246,7 +257,8 @@ def read(vault: Path, out: Path) -> int:
         for line in report["server_log_errors"]:
             print(f"[log] {line}")
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n")
+        out.write_text(json.dumps(report, ensure_ascii=False, indent=2, default=str) + "\n",
+                       encoding="utf-8")
         print(f"[legacy] 读到 {len(sessions)} 个会话；审批卡{'还在' if report['pending_card_still_there'] else '不见了'}"
               f"；批准之后 tool_finished {report['resume']['event_types'].count('tool_finished')} 次 → {out}")
         return 0
@@ -263,7 +275,7 @@ def _log_errors(path: Path) -> list[str]:
     故 compare 里点名跳过；它是给人看的诊断，不是契约面。"""
     if not path.is_file():
         return ["<没有日志文件>"]
-    lines = path.read_text(errors="replace").splitlines()
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     picked = [line.rstrip() for line in lines
               if any(token in line for token in ("Traceback", "Error", "Exception", "raise ", "失败"))]
     start = next((i for i in range(len(lines) - 1, -1, -1)
@@ -344,8 +356,8 @@ def _allowed_list_diff(path: str, left: list, right: list, pairing_clean: bool) 
 
 def compare(old_path: Path, new_path: Path) -> int:
     probe = _probe()
-    old = json.loads(old_path.read_text())
-    new = json.loads(new_path.read_text())
+    old = json.loads(old_path.read_text(encoding="utf-8"))
+    new = json.loads(new_path.read_text(encoding="utf-8"))
     if "conditions" not in old or "conditions" not in new:
         print("两侧都不是读完报告，差分无效")
         return 2
