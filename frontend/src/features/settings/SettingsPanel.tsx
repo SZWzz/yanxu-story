@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type Ref, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
@@ -14,7 +14,16 @@ import { useThemeStore } from '../../state/theme';
  * including "this was a simulated reply", which is not the same sentence as 连接成功.
  */
 
-export function SettingsPanel({ projectId, onClose }: { projectId: string; onClose: () => void }) {
+export function SettingsPanel({
+  projectId,
+  onClose,
+  ref,
+}: {
+  projectId: string;
+  onClose: () => void;
+  /** 弹层要把焦点送进对话框本体，所以容器由外面递进来（React 19：ref 就是一个 prop）。 */
+  ref?: Ref<HTMLElement>;
+}) {
   const settings = useSettingsStore((state) => state.settings);
   const loading = useSettingsStore((state) => state.loading);
   const saving = useSettingsStore((state) => state.saving);
@@ -64,6 +73,9 @@ export function SettingsPanel({ projectId, onClose }: { projectId: string; onClo
     <section
       aria-label="模型与连接设置"
       role="dialog"
+      aria-modal="true"
+      tabIndex={-1}
+      ref={ref}
       className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-lg border border-line bg-surface p-4 text-[13px]"
       data-testid="settings-panel"
     >

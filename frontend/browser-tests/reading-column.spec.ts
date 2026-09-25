@@ -44,15 +44,48 @@ async function openTask(page: import('@playwright/test').Page, title: string) {
   }
   await page.getByRole('button', { name: new RegExp(title) }).click();
   await page.waitForTimeout(700);
-  // 选中之后抽屉仍然盖在正文上（那是 F06 要裁的一条交互，不在这里顺手改行为），
-  // 所以量几何关系之前先收起。用栏里那个「折叠任务侧栏」而不是遮罩：遮罩铺满整屏，
-  // 它的中心点落在抽屉自己身上，Playwright 会判成"被别的元素挡住"。
+  // F06 第 1 片之后，窄屏抽屉在选中任务时**自己收起**（`ProjectShell.selectTask`），
+  // 所以这里这次显式收起只是安全网：常驻栏那一档不会自动收，几何还得靠它。
+  // 用栏里那个「折叠任务侧栏」而不是遮罩：遮罩铺满整屏，它的中心点落在抽屉自己身上，
+  // Playwright 会判成"被别的元素挡住"。
   const collapse = page.getByRole('button', { name: '折叠任务侧栏' });
   if (await collapse.count()) {
     await collapse.click();
     await page.waitForTimeout(500);
   }
 }
+
+test('窄屏抽屉：选中一格之后抽屉自己收起，正文不被自己的列表盖住', async ({ page, request }) => {
+  // 这一条把 F06 裁下来的交互钉住：作者点任务是为了看这一格的回答。
+  const title = await newTask(request, 'drawer');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  await page.getByRole('button', { name: '展开任务侧栏' }).click();
+  await expect(page.getByRole('navigation', { name: '当前项目的创作任务' })).toBeVisible();
+
+  await page.getByRole('button', { name: new RegExp(title) }).click();
+
+  await expect(page.getByRole('button', { name: '展开任务侧栏' })).toBeVisible({ timeout: 8_000 });
+  await expect(page.getByRole('region', { name: '当前任务对话' })).toBeVisible();
+  // 列表收起之后不许还盖在正文上：抽屉是 fixed 浮层，展开时才存在。
+  // 量的不是"存不存在"而是"盖不盖"：收起之后侧栏退回 36px 的常驻条（`data-rail-mode=inline`），
+  // 它的右沿不许越过正文的左沿。`toBeHidden()` 量不到这件事 —— 那一条窄条本来就还在屏幕上。
+  const geometry = await page.evaluate(() => {
+    const box = (selector: string) => {
+      const rect = document.querySelector(selector)?.getBoundingClientRect();
+      return rect ? { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) } : null;
+    };
+    return {
+      railMode: document.querySelector('[data-rail-mode]')?.getAttribute('data-rail-mode') ?? '',
+      rail: box('[data-rail-mode]'),
+      conversation: box('[aria-label="当前任务对话"]'),
+    };
+  });
+  expect(geometry.railMode).toBe('inline');
+  expect(geometry.rail?.right ?? 9999).toBeLessThanOrEqual(geometry.conversation?.left ?? -1);
+  expect(geometry.conversation?.width ?? 0).toBeGreaterThan(300);
+});
 
 test.describe('阅读栏与稳定的输入区', () => {
   test.use({ viewport: { width: 1440, height: 900 } });
