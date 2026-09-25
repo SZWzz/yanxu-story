@@ -382,3 +382,110 @@ def test_a_patch_without_a_version_is_refused_before_anything_is_written(client)
     )
     assert response.status_code == 400
     assert response.json()["detail"]["code"] == "precondition_required"
+
+
+# ── F05 / G1：会话页要说出"这一格真的在等什么" ──────────────────────────────
+# 作者裁定（0.6.0 前端专项 G1）：后端补字段，而不是前端拿 authorization_mode 猜待办。
+# 判据只有一处来源：会话里**最新那一笔**回合的耐久状态。旧的失败不该一直挂着红点，
+# 授权模式更不是待办 —— ask 模式的一个空闲任务与 full 模式的一个空闲任务在这格上应当一模一样。
+
+def _add_turn(tmp_path, session_id, turn_id, status, project_id="alpha", offset_minutes=0):
+    with _db(tmp_path, project_id) as connection:
+        connection.execute(
+            """
+            INSERT INTO agent_v2_turns (
+                id, session_id, project_id, request_id, prompt, status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                turn_id,
+                session_id,
+                project_id,
+                f"req-{turn_id}",
+                "一笔",
+                status,
+                _iso(offset_minutes),
+                _iso(offset_minutes),
+            ),
+        )
+
+
+def test_attention_names_what_the_newest_turn_is_actually_doing(tmp_path):
+    store = _store(tmp_path)
+    rows = {
+        title: store.create_session(title=title)
+        for title in ("没有回合", "在跑", "等批准", "结果没确认", "失败了", "已完成", "已取消", "批准过期")
+    }
+    _add_turn(tmp_path, rows["在跑"]["id"], "t-run", "running")
+    _add_turn(tmp_path, rows["等批准"]["id"], "t-wait", "waiting_user")
+    _add_turn(tmp_path, rows["结果没确认"]["id"], "t-unk", "outcome_unknown")
+    _add_turn(tmp_path, rows["失败了"]["id"], "t-fail", "failed")
+    _add_turn(tmp_path, rows["已完成"]["id"], "t-ok", "succeeded")
+    _add_turn(tmp_path, rows["已取消"]["id"], "t-cancel", "canceled")
+    _add_turn(tmp_path, rows["批准过期"]["id"], "t-exp", "expired")
+
+    listed = {row["title"]: row for row in store.list_sessions(limit=20)["sessions"]}
+    assert listed["没有回合"]["attention"] is None
+    assert listed["在跑"]["attention"] == "running"
+    assert listed["等批准"]["attention"] == "waiting"
+    assert listed["结果没确认"]["attention"] == "unknown"
+    assert listed["失败了"]["attention"] == "failed"
+    # 跑完、被作者取消、批准过期都是"不用再管"的一格：红点留着就是狼来了。
+    assert listed["已完成"]["attention"] is None
+    assert listed["已取消"]["attention"] is None
+    assert listed["批准过期"]["attention"] is None
+
+
+def test_attention_follows_the_newest_turn_not_the_worst_one_ever(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session(title="先失败后跑完")
+    _add_turn(tmp_path, session["id"], "t-old", "failed", offset_minutes=0)
+    _add_turn(tmp_path, session["id"], "t-new", "succeeded", offset_minutes=10)
+
+    row = next(item for item in store.list_sessions(limit=10)["sessions"] if item["id"] == session["id"])
+    assert row["attention"] is None
+
+    # 反过来也一样：新的一笔在等批准，旧的已完成不算数。
+    other = store.create_session(title="先完成后等批准")
+    _add_turn(tmp_path, other["id"], "u-old", "succeeded", offset_minutes=0)
+    _add_turn(tmp_path, other["id"], "u-new", "waiting_user", offset_minutes=10)
+    row = next(item for item in store.list_sessions(limit=10)["sessions"] if item["id"] == other["id"])
+    assert row["attention"] == "waiting"
+
+
+def test_attention_is_per_project_and_never_wider_than_the_page(tmp_path):
+    store = _store(tmp_path)
+    mine = store.create_session(title="本项目的一格")
+    _add_turn(tmp_path, mine["id"], "p-mine", "waiting_user")
+
+    other = _store(tmp_path, project_id="beta")
+    theirs = other.create_session(title="别的项目的一格")
+    _add_turn(tmp_path, theirs["id"], "p-theirs", "waiting_user", project_id="beta")
+
+    rows = store.list_sessions(limit=10)["sessions"]
+    assert [(row["title"], row["attention"]) for row in rows] == [(mine["title"], "waiting")]
+    assert [row["attention"] for row in other.list_sessions(limit=10)["sessions"]] == ["waiting"]
+
+
+def test_the_http_session_page_carries_attention_for_every_row(client):
+    alpha = _project(client, "meta-attention")
+    idle = client.post(f"/api/agent/sessions?project_id={alpha}", json={"title": "闲着的"}).json()
+    busy = client.post(f"/api/agent/sessions?project_id={alpha}", json={"title": "在跑的"}).json()
+    # 走 HTTP 建一笔真回合，再把它推到 running：这一格要量的是"页面上的字段来自服务端"，
+    # 不是我在测试里手工拼一个形状。
+    message = client.post(
+        f"/api/agent/sessions/{busy['id']}/messages?project_id={alpha}",
+        json={"request_id": "att-1", "content": "写一段"},
+    )
+    assert message.status_code in (200, 202), message.text
+
+    rows = {row["title"]: row for row in client.get(
+        f"/api/agent/sessions?project_id={alpha}"
+    ).json()["sessions"]}
+    assert rows["闲着的"]["attention"] is None
+    assert rows["在跑的"]["attention"] in {"running", "waiting", "failed", "unknown"}
+    # 新字段不带走任何 provider 侧的东西：这一页仍然是那份白名单投影。
+    assert set(rows["在跑的"]) <= {
+        "id", "project_id", "agent_id", "chapter_id", "title", "context",
+        "authorization_mode", "created_at", "updated_at", "archived", "attention",
+    }

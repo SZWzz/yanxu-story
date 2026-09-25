@@ -23,6 +23,7 @@ export interface AgentSessionRow {
   created_at: string;
   updated_at: string;
   archived: boolean;
+  attention?: SessionAttention | null;
 }
 
 export interface AgentTurnRow {
@@ -38,6 +39,12 @@ export interface AgentTurnRow {
 }
 
 export type AuthorizationMode = 'ask' | 'auto' | 'full';
+
+/**
+ * G1（作者裁定：后端补字段）：这一格真正在等什么，来自会话里**最新那一笔**回合的耐久状态。
+ * `null` / 缺失 = 不用再管。授权模式不是待办，所以它不在这里出现。
+ */
+export type SessionAttention = 'waiting' | 'running' | 'unknown' | 'failed';
 
 /**
  * The task the author picked for this message. `''` means "no task type" — a plain answer,

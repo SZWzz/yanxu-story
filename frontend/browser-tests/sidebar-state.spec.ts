@@ -1,0 +1,177 @@
+/**
+ * F05 的侧栏实测：那一格说的状态要与服务端一致，折叠之后键盘走不进看不见的控件。
+ *
+ * 两条都在真浏览器里量，理由不同：
+ *  ─ 状态标记：jsdom 能验组件怎么渲染，但"新建一个 ask 任务屏幕上有没有多出一个待处理"
+ *    要看真列表真取到的 DTO —— 那个字段是 G1 刚补的，前端拿不到就等于没有。
+ *  ─ Tab 走位：`inert` 退出焦点序列是浏览器行为，Playwright 的 Tab 才算数。
+ *
+ * 用自己的后端与桩（会写安装级 model-settings），与 `agent-runtime.spec.ts` 同一个理由。
+ */
+
+import { expect, test } from '@playwright/test';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+
+import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
+
+const STUB_PORT = 4605;
+const BACKEND_PORT = 4614;
+
+const repoRoot = join(process.cwd(), '..');
+let stub: ChildProcess;
+let backend: IsolatedBackend;
+let project = '';
+
+test.use({ actionTimeout: 15_000, viewport: { width: 1440, height: 900 } });
+
+test.beforeAll(async () => {
+  const planDir = mkdtempSync(join(tmpdir(), 'storyide-f05-plan-'));
+  const planFile = join(planDir, 'plan.json');
+  writeFileSync(
+    planFile,
+    JSON.stringify([
+      [
+        {
+          id: 'call_mem_wait',
+          function: {
+            name: 'propose_agent_memory',
+            arguments: { kind: 'preference', content: '这一笔要等作者批准，所以它会挂在侧栏那一格上。' },
+          },
+        },
+      ],
+    ]),
+    'utf8',
+  );
+  backend = await startIsolatedBackend(BACKEND_PORT);
+  stub = startStubProvider(repoRoot, STUB_PORT, '先记一条偏好。', 0.2, planFile);
+  const deadline = Date.now() + 30_000;
+  for (;;) {
+    try {
+      if ((await backend.api.get(`http://127.0.0.1:${STUB_PORT}/v1/models`)).ok()) break;
+    } catch {
+      // still starting
+    }
+    if (Date.now() > deadline) throw new Error(`桩 provider 没起来：${STUB_PORT}`);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  project = (await (await backend.api.get('/api/config')).json()).story.projectId;
+  expect(
+    (
+      await backend.api.put(`/api/story/model-settings?project_id=${project}`, {
+        data: {
+          provider: 'openai',
+          base_url: `http://127.0.0.1:${STUB_PORT}/v1`,
+          model: 'stub-writer',
+          api_key: 'sk-f05-sidebar',
+          timeout_seconds: 30,
+        },
+      })
+    ).status(),
+  ).toBe(200);
+});
+
+test.afterAll(async () => {
+  stub?.kill('SIGTERM');
+  await backend?.stop();
+});
+
+let stamp = 0;
+async function newTask(title: string, mode: 'ask' | 'full' = 'ask') {
+  const created = await backend.api.post(`/api/agent/sessions?project_id=${project}`, {
+    data: { title, authorization_mode: mode },
+  });
+  expect(created.ok()).toBe(true);
+  return (await created.json()).id as string;
+}
+
+test('侧栏那一格说的是服务端的真状态：新建的 ask 任务不挂任何标记', async ({ page }) => {
+  await newTask('F05-闲着的ask任务');
+  await page.goto(`${backend.origin}/`);
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  const row = page.getByRole('button', { name: /F05-闲着的ask任务/ });
+  await expect(row).toBeVisible();
+
+  // 这一格修的就是"ask 被当成待办"：一个刚从没有审批请求的服务端回来的任务，屏幕上
+  // 不许出现任何状态药丸。
+  const text = (await row.textContent()) ?? '';
+  expect(text).not.toContain('待处理');
+  expect(text).not.toContain('等你的确认');
+  expect(text).not.toContain('正在执行');
+  // 时间读数本地化：原始 ISO 不许再出现在这一行上。
+  expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
+  expect(text).toContain('刚刚');
+
+  // 顶栏的项目名是**一个**配置的读数，不是被伪装成已接入的多项目切换器。
+  await expect(page.getByRole('button', { name: /切换项目|选择项目|所有项目/ })).toHaveCount(0);
+});
+
+test('真挂在批准上的那一格，侧栏认得出来', async ({ page }) => {
+  const session = await newTask('F05-等批准的任务');
+  const sent = await backend.api.post(`/api/agent/sessions/${session}/messages?project_id=${project}`, {
+    data: { request_id: `f05-wait-${(stamp += 1)}`, content: '记一条偏好。' },
+  });
+  expect(sent.status() === 202 || sent.ok()).toBe(true);
+
+  // 等服务端真的把这一回合挂起来（耐久行上的 pending_interaction），再刷新界面：
+  // 量的顺序反过来就会读到"还没挂上"的空态，那是一次假绿。
+  await expect
+    .poll(
+      async () => {
+        const body = await (
+          await backend.api.get(`/api/agent/sessions/${session}?project_id=${project}`)
+        ).json();
+        return (body.turns ?? []).some((turn: Record<string, unknown>) => turn.pending_interaction != null);
+      },
+      { timeout: 40_000, intervals: [400] },
+    )
+    .toBe(true);
+
+  await page.goto(`${backend.origin}/`);
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  // 列表是服务端算的：重新读一遍，那一格该写着"等你的确认"。
+  const row = page.getByRole('button', { name: /F05-等批准的任务/ });
+  await expect(row).toContainText('等你的确认', { timeout: 30_000 });
+});
+
+test('折叠侧栏之后，Tab 走不进那些看不见的任务行与搜索框', async ({ page }) => {
+  for (const title of ['F05-折叠走位甲', 'F05-折叠走位乙', 'F05-折叠走位丙']) await newTask(title);
+
+  await page.goto(`${backend.origin}/`);
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+  const expand = page.getByRole('button', { name: '展开任务侧栏' });
+  if (await expand.count()) {
+    await expand.click();
+    await page.waitForTimeout(400);
+  }
+  const collapse = page.getByRole('button', { name: '折叠任务侧栏' });
+  await expect(collapse).toBeVisible();
+  await collapse.click();
+  await page.waitForTimeout(500);
+
+  const stops: { id: string; label: string; inTaskList: boolean; inSearchRow: boolean; moved: boolean }[] = [];
+  for (let step = 0; step < 14; step += 1) {
+    await page.keyboard.press('Tab');
+    stops.push(
+      await page.evaluate(() => {
+        const node = document.activeElement as HTMLElement | null;
+        const nav = document.getElementById('sidebar-task-list');
+        const search = document.getElementById('sidebar-search');
+        return {
+          id: node?.id ?? '',
+          label: node?.getAttribute('aria-label') ?? '',
+          inTaskList: !!nav?.contains(node),
+          inSearchRow: !!search?.contains(node),
+          moved: !!node && node !== document.body,
+        };
+      }),
+    );
+  }
+
+  // 至少要真的走过几步，否则"一步都没进"可能只是键盘根本没动。
+  expect(stops.filter((stop) => stop.moved).length).toBeGreaterThan(3);
+  expect(stops.filter((stop) => stop.inTaskList), '折叠后 Tab 还进得去任务行').toHaveLength(0);
+  expect(stops.filter((stop) => stop.inSearchRow), '折叠后 Tab 还进得去搜索框').toHaveLength(0);
+});

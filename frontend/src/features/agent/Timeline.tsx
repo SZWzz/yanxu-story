@@ -168,7 +168,11 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
  * so this renders whatever the durable turn row supplied and says nothing about what
  * it does not have — an approval with no visible effect would be a rubber stamp.
  */
-/** 到期时间要说人话；原始 ISO 仍然可取用，因为它是要贴进工单里的东西。 */
+/**
+ * 到期时间要说人话；原始 ISO 仍然可取用，因为它是要贴进工单里的东西。
+ * 这一格与 `lib/time` 那条不同口径：审批到期量的是秒级倒计时，侧栏量的是"哪一版多久没动"，
+ * 合成一条就会有一边说假话。
+ */
 function relativeFromNow(iso: string, now = Date.now()): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return '过期时间无法解析';

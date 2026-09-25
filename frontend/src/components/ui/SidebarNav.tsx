@@ -14,7 +14,22 @@ import { Button } from './Button';
 import { SegmentedControl } from './SegmentedControl';
 import { StatusPill } from './StatusPill';
 import { cn } from '../../lib/utils';
-import type { ArchiveFilter } from '../../services/agent';
+import type { ArchiveFilter, SessionAttention } from '../../services/agent';
+
+/** 四种真状态各说各的话：一句"待处理"把"等你点一下"和"服务端没确认"混成了同一格。 */
+const ATTENTION_LABEL: Record<SessionAttention, string> = {
+  waiting: '等你的确认',
+  running: '正在执行',
+  unknown: '结果未确认',
+  failed: '失败了',
+};
+
+const ATTENTION_TONE: Record<SessionAttention, 'orange' | 'red' | 'neutral'> = {
+  waiting: 'orange',
+  running: 'neutral',
+  unknown: 'orange',
+  failed: 'red',
+};
 
 /**
  * Ported from beautiful-ui `components/primitives/SidebarNav.tsx` @ ff0f74d.
@@ -34,7 +49,8 @@ export interface SidebarTask {
   title: string;
   /** ISO string; formatted by the caller so the timezone stays a product choice. */
   updatedAtLabel: string;
-  needsAttention?: boolean;
+  /** 服务端说这一格在等什么（G1 补的字段）；null 就是不用再管，不挂任何标记。 */
+  attention?: SessionAttention | null;
   /** Out of the working set but still listed — the rail must not pretend it vanished. */
   archived?: boolean;
 }
@@ -207,11 +223,15 @@ export function SidebarNav({
                         {task.updatedAtLabel}
                       </span>
                     </span>
-                    {task.needsAttention && (
-                      <StatusPill tone="orange" dot={false} className="shrink-0 text-[11px]">
-                        待处理
+                    {task.attention ? (
+                      <StatusPill
+                        tone={ATTENTION_TONE[task.attention]}
+                        dot={false}
+                        className="shrink-0 text-[11px]"
+                      >
+                        {ATTENTION_LABEL[task.attention]}
                       </StatusPill>
-                    )}
+                    ) : null}
                     {task.archived && (
                       <StatusPill dot={false} className="shrink-0 text-[11px]">
                         已归档

@@ -118,6 +118,67 @@ describe('<App>', () => {
     expect(await screen.findByRole('button', { name: /续写第八章/ })).toBeTruthy();
   });
 
+  // F05 / G1：侧栏那一格说的是"这一笔真的在等什么"，判据来自服务端的 `attention`，
+  // 不是前端拿授权模式猜的。ask 模式的一个空闲任务与 full 模式的一个空闲任务必须长得一样。
+  it('ask 模式但没有服务端待办时，不挂"待处理"', async () => {
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/agent/sessions?': pageOf([
+        sessionRow('s1', { title: '闲着的 ask 任务', authorization_mode: 'ask' }),
+        sessionRow('s2', { title: '闲着的 full 任务', authorization_mode: 'full' }),
+      ]),
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: /闲着的 ask 任务/ });
+
+    expect(screen.queryByText('待处理')).toBeNull();
+    expect(screen.queryByText(/等你的确认|正在执行|失败了|结果未确认/)).toBeNull();
+  });
+
+  it('四种真状态各说各的话', async () => {
+    const recent = new Date(Date.now() - 5 * 60_000).toISOString();
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/agent/sessions?': pageOf([
+        sessionRow('w', { title: '甲等待', attention: 'waiting', updated_at: recent }),
+        sessionRow('r', { title: '乙执行', attention: 'running', updated_at: recent }),
+        sessionRow('u', { title: '丙未知', attention: 'unknown', updated_at: recent }),
+        sessionRow('f', { title: '丁失败', attention: 'failed', updated_at: recent }),
+      ]),
+    });
+
+    render(<App />);
+    await screen.findByRole('button', { name: /甲等待/ });
+
+    expect(screen.getByText('等你的确认')).toBeTruthy();
+    expect(screen.getByText('正在执行')).toBeTruthy();
+    expect(screen.getByText('结果未确认')).toBeTruthy();
+    expect(screen.getByText('失败了')).toBeTruthy();
+    // 时间是相对读数：作者扫一眼知道哪一格是刚动过的。
+    expect(screen.getAllByText('5 分钟前').length).toBe(4);
+  });
+
+  it('相对话说到三十天以内，再旧给本地日期，绝不直出原始 ISO', async () => {
+    const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60_000).toISOString();
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/agent/sessions?': pageOf([
+        sessionRow('s1', { title: '上周的一格', updated_at: new Date(Date.now() - 5 * 24 * 60 * 60_000).toISOString() }),
+        sessionRow('s2', { title: '六月的一格', updated_at: longAgo }),
+      ]),
+    });
+
+    render(<App />);
+    const recent = await screen.findByRole('button', { name: /上周的一格/ });
+    expect(recent.textContent).toContain('5 天前');
+
+    const old = await screen.findByRole('button', { name: /六月的一格/ });
+    const label = (old.textContent ?? '').replace('六月的一格', '');
+    expect(label).not.toContain(longAgo);
+    expect(label).toMatch(/\d{1,2}.\d{1,2}.\d{2}:\d{2}/);
+  });
+
   it('asks for login rather than rendering a fake workspace when unauthenticated', async () => {
     stubRoutes({ '/api/config': status(401) });
 
