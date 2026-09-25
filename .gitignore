@@ -96,3 +96,5 @@ frontend/vendor/source-han/
 /docs/implementation/f01-baseline/*.png
 # 修复后复采那一趟的截图：同上，只入库逐格读数。
 /docs/implementation/f02-sidebar-after/*.png
+# F04 unknown 那一趟的截图：同一口径，入库的只有旁边那份逐格读数 JSON。
+/docs/implementation/f04-unknown-proof/*.png

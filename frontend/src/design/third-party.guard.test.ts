@@ -74,14 +74,17 @@ describe('third-party import guard', () => {
 });
 
 describe('rendering boundary', () => {
-  it('keeps dangerouslySetInnerHTML to the sanitized preview component', () => {
+  it('keeps dangerouslySetInnerHTML to the sanitized preview consumers', () => {
     // Anything else injecting markup would bypass domain/preview.ts's sanitizer.
     // node's relative() yields backslashes on Windows, so the comparison is made on
     // POSIX separators — otherwise this guard fails on a machine that ships nothing wrong.
+    // 0.6.0 F04 第 3 片起有第二个使用者：Agent 回复正文（Timeline 的 AnswerBody）——
+    // 它注入的是 `renderPreview` 的产物，与文稿预览同一条 marked → DOMPurify 管线。
+    // 再加使用者必须在这里点名，并带一份真把危险载荷挡在外面的判据。
     const users = files
       .filter((file) => codeOf(file).includes('dangerouslySetInnerHTML'))
       .map((file) => relative(SRC, file).replaceAll('\\', '/'));
-    expect(users).toEqual(['components/editor/MarkdownPreview.tsx']);
+    expect(users).toEqual(['components/editor/MarkdownPreview.tsx', 'features/agent/Timeline.tsx']);
   });
 
   it('ships no remote font, script or stylesheet URL', () => {

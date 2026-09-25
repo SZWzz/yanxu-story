@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
+import { renderPreview } from '../../domain/preview';
 import { fetchTurnOperations, reconcileOperation } from '../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
@@ -18,6 +19,7 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
   const stream = useAgentStore((state) => (sessionId ? state.streams[sessionId] : undefined));
   const detail = useAgentStore((state) => state.detail);
   const sessions = useAgentStore((state) => state.sessions);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const session = sessions.find((row) => row.id === sessionId) ?? null;
 
   if (!sessionId) {
@@ -37,18 +39,40 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
+      {/* 游标与事件数留在 DOM 里但不占住阅读区：`perf-budget.spec.ts` 数重放靠读这一串，
+          所以它是「收起」不是「删掉」—— 收进 aria-hidden 的隐藏格里，展开技术诊断才看得见。 */}
+      <span data-testid="stream-cursor" className="sr-only" aria-hidden>
+        游标 #{stream.projection.lastSequence}
+      </span>
+      <div
+        data-testid="stream-header"
+        className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3"
+      >
         <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
           {streamLabel(stream.status, status)}
         </span>
-        <span>游标 #{stream.projection.lastSequence}</span>
         {stream.projection.missingFrom !== null && (
           <span role="status" className="text-orange">
             第 {stream.projection.missingFrom}–{stream.projection.missingTo} 条事件缺失，正在从持久记录补齐
           </span>
         )}
         {session?.chapter_id ? <span>章节 {session.chapter_id}</span> : null}
+        <Button
+          size="xs"
+          variant="quiet"
+          aria-expanded={diagnosticsOpen}
+          onClick={() => setDiagnosticsOpen((open) => !open)}
+        >
+          {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+        </Button>
       </div>
+
+      {diagnosticsOpen ? (
+        <div data-testid="stream-diagnostics" className="rounded-control bg-inset px-2 py-1 font-mono text-[11px] text-ink-2">
+          游标 #{stream.projection.lastSequence} · {stream.projection.events.length} 条事件 ·{' '}
+          {turns.length} 个回合 · 项目 {projectId} · 任务 {sessionId}
+        </div>
+      ) : null}
 
       {detail ? (
         <p role="alert" className="rounded-control border border-red/40 bg-red-tint px-2 py-1 text-[12px] text-red">
@@ -79,18 +103,13 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
   return (
     <li className="flex flex-col gap-1" data-turn={turn.turnId} data-outcome={turn.outcome}>
       {turn.prompt ? (
-        <p className="self-start rounded-control bg-inset px-3 py-2 text-[13px]">
+        <p className="max-w-[var(--answer-max)] self-start rounded-control bg-inset px-3 py-2 text-[15px] leading-[1.75]">
           <span className="mr-2 text-[11px] uppercase text-ink-3">作者</span>
           {turn.prompt}
         </p>
       ) : null}
 
-      {turn.assistantText ? (
-        <p className="whitespace-pre-wrap px-1 py-1 text-[13px]">
-          <span className="mr-2 text-[11px] uppercase text-ink-3">Agent</span>
-          {turn.assistantText}
-        </p>
-      ) : null}
+      {turn.assistantText ? <AnswerBody projectId={projectId} text={turn.assistantText} /> : null}
 
       {turn.outcome === 'waiting' ? <InteractionDetail waiting={turn.waiting} /> : null}
 
@@ -161,6 +180,34 @@ function relativeFromNow(iso: string, now = Date.now()): string {
   return `${Math.round(minutes / 60)} 小时后过期`;
 }
 
+/** 超过这个长度的字符串参数收着，给展开出口；短的就直接排。 */
+const ARG_FOLD = 120;
+const isLongString = (value: unknown): value is string => typeof value === 'string' && value.length > ARG_FOLD;
+
+function ArgLine({ label, value }: { label: string; value: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span className="text-ink-2">
+        {label}（{value.length} 字）
+      </span>
+      <button
+        type="button"
+        onClick={() => setOpen((opened) => !opened)}
+        aria-expanded={open}
+        className="self-start text-[11px] text-ink-2 underline"
+      >
+        {open ? '收起完整正文' : '展开完整正文'}
+      </button>
+      {open ? (
+        <span data-testid={`approval-arg-${label}`} className="whitespace-pre-wrap text-ink-2">
+          {value}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function ApprovalItem({ item }: { item: Record<string, unknown> }) {
   const [previewOpen, setPreviewOpen] = useState(false);
   const args = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : {};
@@ -173,6 +220,10 @@ function ApprovalItem({ item }: { item: Record<string, unknown> }) {
         : null;
   const preview = typeof item.preview === 'string' ? item.preview : null;
   const otherArgs = Object.entries(args).filter(([key]) => key !== 'path' && key !== 'expected_hash');
+  // 长的那一类（写文件的正文）单独成行并可展开：把它们挤进一个 `truncate` 的行，
+  // 作者批准的就是自己没读到的东西 —— 这一格是真后端量出来的（见进度记录 card 那一档）。
+  const stringArgs = otherArgs.filter(([, value]) => isLongString(value));
+  const restArgs = otherArgs.filter(([, value]) => !isLongString(value));
 
   return (
     <li className="flex flex-col gap-0.5" data-testid="approval-item">
@@ -189,12 +240,12 @@ function ApprovalItem({ item }: { item: Record<string, unknown> }) {
           版本 <span className="font-mono">{boundVersion}</span>
         </span>
       ) : null}
-      {otherArgs.length > 0 ? (
+      {stringArgs.map(([key, value]) => (
+        <ArgLine key={key} label={key} value={String(value)} />
+      ))}
+      {restArgs.length > 0 ? (
         <span className="truncate text-ink-2">
-          {otherArgs
-            .filter(([, value]) => typeof value === 'string')
-            .map(([key, value]) => `${key}: ${value}`)
-            .join(' · ')}
+          {restArgs.map(([key, value]) => `${key}: ${String(value)}`).join(' · ')}
         </span>
       ) : null}
       {preview ? (
@@ -405,6 +456,50 @@ function UnknownRecovery({
           {verdict}
         </p>
       ) : null}
+    </div>
+  );
+}
+
+/** 回复正文的排版面：15px、1.75 行距、行长由 `--answer-max` 收（实测在浏览器门里量）。 */
+const ANSWER_CLASS = cn(
+  'answer-body max-w-[var(--answer-max)] px-1 py-1 text-[15px] leading-[1.75] break-words',
+  '[&_h1]:text-[19px] [&_h2]:text-[17px] [&_h3]:text-[16px] [&_h1]:mt-2 [&_h1]:mb-1 [&_h2]:mt-2 [&_h2]:mb-1 [&_h3]:mt-1.5 [&_h3]:mb-0.5',
+  '[&_p]:my-1 [&_ul]:my-1 [&_ol]:my-1 [&_ul]:list-disc [&_ol]:list-decimal [&_ul]:pl-5 [&_ol]:pl-5',
+  '[&_code]:font-mono [&_code]:text-[13px] [&_pre]:my-1 [&_pre]:overflow-x-auto [&_blockquote]:border-l-2 [&_blockquote]:pl-2 [&_a]:underline',
+);
+
+/**
+ * The assistant's own words, typeset instead of dumped.
+ *
+ * The renderer is the document preview's: marked → an inert <template> → the project's
+ * link/asset policy → DOMPurify, so a model answer cannot smuggle a script or a live
+ * `javascript:` link into the reading column, and a `storyide:` link stays inert the same
+ * way it does in a document. A chat answer is anchored to no file, so relative targets
+ * resolve against nothing and get blocked — that is the safe direction for a mistake.
+ * If the pipeline itself throws, the author's text still has to reach the screen: the
+ * fallback is the plain string, never an error box and never the HTML source.
+ */
+function AnswerBody({ projectId, text }: { projectId: string; text: string }) {
+  const html = useMemo(() => {
+    try {
+      return renderPreview(text, { currentPath: '', projectId });
+    } catch {
+      return null;
+    }
+  }, [text, projectId]);
+
+  if (html === null) {
+    return (
+      <p data-testid="answer-body" className={cn(ANSWER_CLASS, 'whitespace-pre-wrap')}>
+        <span className="mr-2 text-[11px] uppercase text-ink-3">Agent</span>
+        {text}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="answer-body" className={ANSWER_CLASS}>
+      <span className="mr-2 align-middle text-[11px] uppercase text-ink-3">Agent</span>
+      <span dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }

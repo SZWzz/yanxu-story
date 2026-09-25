@@ -324,6 +324,51 @@ describe('审批详情（F04 / U11）', () => {
   });
 });
 
+describe('写文件那一笔的正文也要能读全（F04 第 3 片，真后端量出来的缺口）', () => {
+  // `frontend/scripts/f04-unknown-proof.mjs` 的 card 那一档量到：write_file 的审批卡上
+  // 服务端 `preview` 只有 15 字（一句摘要），真正要批准的正文整段在 `args.content` 里，
+  // 旧实现把它拼进一个 `truncate` 的行 —— 作者批准的是一个自己读不到的东西。
+  const BODY = '审批卡要说出这一笔的目标与版本。\n'.repeat(30);
+
+  function seedWriteApproval() {
+    seedApproval({
+      interaction_id: 'int_write',
+      kind: 'approval',
+      tool_name: 'write_file',
+      version: 1,
+      args: { path: 'notes/f04-approval-card.md', content: BODY, mode: 'replace' },
+      preview: '将替换 1 个文件',
+    });
+  }
+
+  it('正文默认收着一行，但给出展开的出口', () => {
+    seedWriteApproval();
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const item = screen.getByTestId('approval-item');
+    expect(item.textContent).not.toContain(BODY);
+    expect(screen.getByRole('button', { name: /展开完整正文/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /展开完整正文/ }));
+    expect(screen.getByTestId('approval-arg-content').textContent).toContain(BODY);
+    // 展开之后批准/拒绝不能被顶走：收起的出口要在同一格里。
+    expect(screen.getByRole('button', { name: /收起完整正文/ })).toBeTruthy();
+  });
+
+  it('短参数不需要展开这一层（别给一切内容都加一刀）', () => {
+    seedApproval({
+      interaction_id: 'int_short',
+      kind: 'approval',
+      tool_name: 'write_file',
+      version: 1,
+      args: { path: 'notes/a.md', mode: 'append' },
+      preview: '追加一小段',
+    });
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    expect(screen.queryByRole('button', { name: /展开完整正文/ })).toBeNull();
+    expect(screen.getByTestId('approval-item').textContent).toContain('append');
+  });
+});
+
 describe('unknown 不冒充普通重试（F04 / U11）', () => {
   it('结果未确认时不给「重试」，并说明为什么', () => {
     seed([
@@ -495,5 +540,72 @@ describe('unknown 的出口是服务端对账（F04 第 2 片 / U11）', () => {
     // RTK §4：operation 被判定落地不等于这一回合成功了——回合仍由服务端事件说话。
     expect(screen.getByText(/结果未确认/)).toBeTruthy();
     expect(screen.queryByText('已完成')).toBeNull();
+  });
+});
+
+/** 走到 projection 的真事件形状：`text_delta` 是线上一致的键（`event_projection.py`）。 */
+function seedAnswer(text: string) {
+  seed([
+    { sequence: 1, type: 'run_queued', turn_id: 't1', payload: { prompt: '给这一段排版。' } },
+    { sequence: 2, type: 'assistant_message_delta', turn_id: 't1', payload: { text_delta: text } },
+    { sequence: 3, type: 'run_succeeded', turn_id: 't1', payload: {} },
+  ]);
+}
+
+describe('回复的安全排版与技术诊断收起（F04 第 3 片）', () => {
+  it('正文按 Markdown 排：标题与粗体成了真元素，字号是可读档', () => {
+    seedAnswer('## 结尾处理\n\n她把稿子**推回去**重写了一遍。');
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    expect(body.querySelector('h2')?.textContent).toBe('结尾处理');
+    expect(body.querySelector('strong')?.textContent).toBe('推回去');
+    // 字号真正的实测在浏览器门（reading-column.spec.ts），这里只钉住"别退回 13px"。
+    expect(body.className).toContain('text-[15px]');
+  });
+
+  it('危险载荷进不来：onerror、script、javascript: 一个都不留', () => {
+    seedAnswer(
+      '<img src=x onerror="alert(1)"> <script>alert(2)<\/script> [点我](javascript:alert(3)) [外链](https://example.com/a.png)',
+    );
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    expect(body.querySelector('script')).toBeNull();
+    expect(body.innerHTML).not.toContain('onerror');
+    const links = [...body.querySelectorAll('a')];
+    expect(links.some((a) => (a.getAttribute('href') ?? '').startsWith('javascript:'))).toBe(false);
+    // 白名单内的 http(s) 仍然能走：安全排版不等于把链接全杀了。
+    expect(links.some((a) => a.getAttribute('href') === 'https://example.com/a.png')).toBe(true);
+  });
+
+  it('排版失败时退回纯文本，作者的字一个字都不丢', async () => {
+    const preview = await import('../../domain/preview');
+    const spy = vi.spyOn(preview, 'renderPreview').mockImplementation(() => {
+      throw new Error('marked 坏了');
+    });
+    seedAnswer('这一句必须原样出现在屏幕上。');
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const body = screen.getByTestId('answer-body');
+    expect(body.textContent).toContain('这一句必须原样出现在屏幕上。');
+    // 退回的是文本节点，不是把 HTML 源码当字面量显示出来。
+    expect(body.textContent).not.toContain('<p>');
+    spy.mockRestore();
+  });
+
+  it('游标等技术读数默认收起，但仍在 DOM 里（perf-budget 靠它数重放）', () => {
+    seedAnswer('正文。');
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+    const header = screen.getByTestId('stream-header');
+    // 页眉只留「连接状态 + 缺失告警」这类作者要即时知道的，技术读数收起来。
+    expect(header.contains(screen.getByTestId('stream-status'))).toBe(true);
+    expect(screen.getByTestId('stream-status').textContent).toBeTruthy();
+    expect(header.textContent).not.toContain('游标 #');
+    const carried = screen.getByTestId('stream-cursor');
+    expect(carried.textContent).toBe('游标 #3');
+    expect(carried.hasAttribute('aria-hidden')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /技术诊断/ }));
+    const panel = screen.getByTestId('stream-diagnostics');
+    expect(panel.textContent).toContain('游标 #3');
+    expect(panel.textContent).toContain('3 条事件');
   });
 });
