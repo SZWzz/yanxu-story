@@ -22,6 +22,14 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DEST = REPO_ROOT / "frontend" / "public" / "vendor"
 LOCK_PATH = Path(__file__).resolve().parent / "vendor_lock.json"
@@ -169,7 +177,7 @@ def vendor_npm(spec, package_dir, lock_entry, force):
     """Extract selected trees out of a registry tarball."""
     known_hash = lock_entry.get("hashes", {}).get("tarball")
     marker = package_dir / ".complete"
-    if not force and marker.exists() and known_hash and marker.read_text().strip() == known_hash:
+    if not force and marker.exists() and known_hash and marker.read_text(encoding="utf-8").strip() == known_hash:
         return {"tarball": known_hash}
 
     url = npm_tarball_url(spec["npm"], spec["version"])

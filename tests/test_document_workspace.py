@@ -28,7 +28,9 @@ def make_service(vault_root, project_id, notes_root=None):
 def write(root, relative, content="# 标题\n"):
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    # newline=""：夹具要写出**产品自己会写出的那些字节**。默认的文本模式在 Windows 上把每个
+    # `\n` 翻成 `\r\n`，于是指纹、大小、版本探测全跟上文对不上（本轮 Windows 那 6 条同族红）。
+    target.write_text(content, encoding="utf-8", newline="")
     return target
 
 

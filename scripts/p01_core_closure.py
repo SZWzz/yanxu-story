@@ -13,6 +13,14 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 PI_AGENT_SRC = Path("<UPSTREAM>/agent/src")
 DEFAULT_ENTRIES = ["types.ts", "agent.ts", "agent-loop.ts", "stream-fn.ts"]
 
@@ -36,7 +44,7 @@ def closure(src: Path, entries: list[str]) -> set[str]:
         if rel in seen or not (src / rel).exists():
             continue
         seen.add(rel)
-        text = (src / rel).read_text()
+        text = (src / rel).read_text(encoding="utf-8")
         for spec in REL_IMPORT.findall(text):
             resolved = resolve_relative(src, src / rel, spec)
             if resolved:
@@ -49,7 +57,7 @@ def external_symbols(src: Path, files: set[str]) -> tuple[int, set, set]:
     all_syms: set[tuple[str, str]] = set()
     value_syms: set[tuple[str, str]] = set()
     for rel in sorted(files):
-        for m in IMPORT_STMT.finditer((src / rel).read_text()):
+        for m in IMPORT_STMT.finditer((src / rel).read_text(encoding="utf-8")):
             mod = m.group(3)
             if mod.startswith("."):
                 continue

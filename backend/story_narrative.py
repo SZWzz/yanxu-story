@@ -1397,7 +1397,7 @@ class NarrativeStore:
         destination_root.mkdir(parents=True, exist_ok=True)
         artifact_id = f"delivery_{uuid.uuid4().hex}"
         destination = destination_root / f"{artifact_id}.{extension}"
-        destination.write_text(content, encoding="utf-8")
+        destination.write_text(content, encoding="utf-8", newline="")
         manifest = {
             "project_id": self.store.project_id,
             "title": resolved_title,

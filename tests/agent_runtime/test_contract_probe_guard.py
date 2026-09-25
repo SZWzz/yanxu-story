@@ -12,6 +12,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from child_process import run_python_child
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "p10_engine_contract_probe.py"
@@ -177,10 +178,10 @@ def _report(*, tree: str, head: str, engine: str, retry: dict, probe_sha: str = 
 def _compare(tmp_path: Path, old: dict, new: dict) -> subprocess.CompletedProcess:
     for name, payload in (("old", old), ("new", new)):
         (tmp_path / f"{name}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), "--compare", str(tmp_path / "old.json"), str(tmp_path / "new.json")],
-        cwd=str(REPO), capture_output=True, text=True, check=False,
-    )
+    # 走 run_python_child：两端都钉 UTF-8。只给父端补 encoding= 反而更糟 —— 子进程仍按语言区
+    # 写 GBK，父端按 UTF-8 解，reader 线程一崩 stdout 就是 None（2026-09-25 实测）。
+    return run_python_child([str(SCRIPT), "--compare", str(tmp_path / "old.json"), str(tmp_path / "new.json")],
+                            cwd=REPO)
 
 
 _FIXED = _retry(status="succeeded", requests=1, code=None, text_len=14)

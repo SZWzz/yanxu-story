@@ -87,3 +87,5 @@ frontend/vendor/source-han/
 # tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256）。
 # 这条只让 git 不去看它，**不删文件**：采集与确定性校验（--check）仍在原地读写它。
 /docs/implementation/fixtures/
+# canary 的一次性读数（含机器绝对路径与时间戳）：同样不入库、同样不删。
+/docs/implementation/canary/

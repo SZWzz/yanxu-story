@@ -71,6 +71,18 @@ references only and must not be restored as parallel runtimes.
   precondition (`P06_SHAPES=short` keeps that window affordable; it is recorded in `conditions.shapes_run`).
 - Real-provider canary: `STORYIDE_PROVIDER_CANARY=1 .venv/bin/python scripts/p10_provider_canary.py` — author-gated,
   must stay unrun without explicit authorization; credential/network shortage is recorded as an environment blocker,
-  never substituted with a fake provider.
+  never substituted with a fake provider. Its report is `docs/implementation/canary/p10-provider-canary.json` —
+  deliberately **outside** `fixtures/`, because the commit-fixture sweep treats any stray file there as a defect.
+- Text encoding of the measurement layer is declared, never inherited: tests spawn Python children through
+  `tests/child_process.py` (only entry allowed to use `sys.executable`, and it pins `PYTHONIOENCODING` child-side
+  plus `encoding="utf-8"` parent-side — *not* `PYTHONUTF8`, which would also change the child's filesystem
+  encoding and so edit the behaviour under test), instruments that print non-ASCII pin their own stdout, and
+  file I/O in `tests/`/`scripts/` names `encoding=`. `tests/test_release_paths.py` guards all three; a stray
+  locale-decoded child reads back as `TypeError: … NoneType is not iterable`, which looks like a product bug.
+- Byte-exact evidence stays LF on every platform: `.gitattributes` pins `eol=lf` for
+  `docs/implementation/fixtures-for-commit/**`, because the digests in
+  `tests/test_commit_fixture_integrity.py#PINNED_CLEANED_SHA256` are the *blob* bytes and Git for Windows ships
+  `core.autocrlf=true` in its system config (without that pin line a Windows checkout fails all 48 files).
+  Relative paths that become keys or provenance strings go through `as_posix()`.
 
 If a command is unavailable in the current environment, record the exact error and continue with the strongest available static or focused verification.

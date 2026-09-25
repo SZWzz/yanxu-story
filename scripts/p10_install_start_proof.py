@@ -33,6 +33,14 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO = Path(__file__).resolve().parents[1]
 REPORT_PATH = REPO / "docs" / "implementation" / "fixtures" / "p01-perf" / "p10-install-start.json"
 START_TIMEOUT_S = 40.0
@@ -50,7 +58,8 @@ def claim(name: str, ok: bool, detail: Any) -> None:
 
 
 def run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=600)
+    return subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", timeout=600)
 
 
 def free_port() -> int:
@@ -126,11 +135,11 @@ def main() -> int:
         # 并写进报告的 git_worktree_blind_spot —— 判据不做红绿，因为那是作者的提交决定。
         untracked = subprocess.run(
             ["git", "ls-files", "--others", "--exclude-standard", "backend/agent_core", "backend/agent_runtime"],
-            cwd=str(REPO), capture_output=True, text=True,
+            cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
         ).stdout.split()
         tracked = subprocess.run(
             ["git", "ls-files", "backend/agent_core", "backend/agent_runtime"],
-            cwd=str(REPO), capture_output=True, text=True,
+            cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
         ).stdout.split()
         blind_spot = {"tracked_runtime_files": len(tracked), "untracked_runtime_files": len(untracked)}
         print(f"[3/6] 版本库覆盖：已跟踪 {len(tracked)} / 未跟踪 {len(untracked)}"

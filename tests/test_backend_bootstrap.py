@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from child_process import run_python_child
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 # 只在这份临时 dist-info 里出现的版本号：万一读到了别的发行物（仓库 venv 里那份
@@ -39,14 +40,7 @@ def _import_backend(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
 
 
 def _run_child(env: dict[str, str], cwd: Path, code: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, "-c", code],
-        cwd=cwd,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=180,
-    )
+    return run_python_child(["-c", code], cwd=cwd, env=env, timeout=180)
 
 
 def _installed_layout(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:

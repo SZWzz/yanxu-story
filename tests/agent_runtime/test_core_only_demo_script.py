@@ -14,20 +14,16 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from child_process import run_python_child
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "p10_core_only_demo.py"
 
 
 def _run_demo(workspace: Path) -> dict:
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--workspace", str(workspace)],
-        cwd=str(REPO),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin", "HOME": str(workspace)},
-    )
+    result = run_python_child([str(SCRIPT), "--workspace", str(workspace)], cwd=REPO, timeout=120,
+                              extra_env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin",
+                                         "HOME": str(workspace)})
     assert result.returncode == 0, f"脚本退出码 {result.returncode}\nSTDOUT:\n{result.stdout[-2000:]}\nSTDERR:\n{result.stderr[-2000:]}"
     return json.loads(result.stdout.strip().splitlines()[-1])
 
@@ -66,13 +62,8 @@ def test_the_script_fails_loudly_when_a_novel_tool_would_leak(tmp_path):
 
     不然「它今天打印了正确的 JSON」就只是又一次替身 —— 一个永远不会失败的检查器不算门禁。
     """
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--workspace", str(tmp_path), "--with-novel"],
-        cwd=str(REPO),
-        capture_output=True,
-        text=True,
-        timeout=120,
-        env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
-    )
+    result = run_python_child([str(SCRIPT), "--workspace", str(tmp_path), "--with-novel"], cwd=REPO,
+                              timeout=120, extra_env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin",
+                                                      "HOME": str(tmp_path)})
     assert result.returncode == 1, f"--with-novel 那一次本该失败，却是 {result.returncode}\n{result.stdout[-800:]}"
     assert "novel" in (result.stdout + result.stderr), result.stdout[-800:]

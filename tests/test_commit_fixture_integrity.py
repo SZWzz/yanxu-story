@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from child_process import run_python_child
 
 REPO = Path(__file__).resolve().parents[1]
 CLEANED = REPO / "docs/implementation/fixtures-for-commit"
@@ -116,16 +117,16 @@ def _pin_problems(root: Path, pinned: dict[str, str]) -> list[str]:
         got = _sha256(target)
         if got != want:
             problems.append(f"{rel}：字节变了（实际 {got}，钉的 {want}）")
-    unpinned = sorted(str(p.relative_to(root)) for p in root.rglob("*")
+    unpinned = sorted(p.relative_to(root).as_posix() for p in root.rglob("*")
                       if p.is_file() and p.name != "MANIFEST.json"
-                      and str(p.relative_to(root)) not in pinned)
+                      and p.relative_to(root).as_posix() not in pinned)
     problems.extend(f"{rel}：树里多出来的文件，没钉版" for rel in unpinned)
     return problems
 
 
 def test_every_cleaned_fixture_is_pinned_by_this_guard():
     """清理版每一个文件都得被这张表钉住 —— 表漏一个，那个文件就等于没有外部锚。"""
-    on_disk = sorted(str(p.relative_to(CLEANED)) for p in CLEANED.rglob("*")
+    on_disk = sorted(p.relative_to(CLEANED).as_posix() for p in CLEANED.rglob("*")
                      if p.is_file() and p.name != "MANIFEST.json")
     assert PINNED_CLEANED_SHA256, "钉子表是空的：这条用例就成了自己骗自己"
     assert set(on_disk) == set(PINNED_CLEANED_SHA256), (
@@ -133,6 +134,17 @@ def test_every_cleaned_fixture_is_pinned_by_this_guard():
         f"只在树里：{sorted(set(on_disk) - set(PINNED_CLEANED_SHA256))[:5]}；"
         f"只在表里：{sorted(set(PINNED_CLEANED_SHA256) - set(on_disk))[:5]}")
     assert _pin_problems(CLEANED, PINNED_CLEANED_SHA256) == []
+
+
+def test_the_pinned_bytes_arrive_as_lf_on_every_platform():
+    """钉子记的是仓库里的 blob（LF）。Git for Windows 的 system 配置带 `core.autocrlf=true`，
+    检出时会把 LF 翻成 CRLF —— 那时本机 48 个文件**全部**报"字节变了"，一条真缺陷都读不出来。
+    `.gitattributes` 里 `docs/implementation/fixtures-for-commit/** eol=lf` 关掉这条转换；
+    这一条是它还生效的证据，也是下次有人手改那行时唯一的哨兵。"""
+    crlf = [path.relative_to(CLEANED).as_posix() for path in sorted(CLEANED.rglob("*"))
+            if path.is_file() and b"\r\n" in path.read_bytes()]
+    assert crlf == [], (f"这些证据文件在本机带着 CRLF，逐字节钉子必然核不过：{crlf[:5]}"
+                        "（检查 .gitattributes 的 eol=lf 是否还在）")
 
 
 def test_manifest_and_the_external_pin_agree():
@@ -237,7 +249,7 @@ def test_the_transform_is_deterministic_from_the_originals():
         pytest.skip("原件 docs/implementation/fixtures/ 不在这棵树里：确定性校验只能在生成侧跑，"
                     "干净检出请核 PINNED_CLEANED_SHA256 与 --verify-pinned")
     for source in sorted(p for p in ORIGINALS.rglob("*") if p.is_file()):
-        rel = str(source.relative_to(ORIGINALS))
+        rel = source.relative_to(ORIGINALS).as_posix()
         target = CLEANED / rel
         assert target.is_file(), f"原件 {rel} 没有对应的清理版"
         raw = source.read_bytes()
@@ -284,10 +296,10 @@ def test_the_provenance_fallback_rejects_a_wrong_original_digest(tmp_path):
     data["_provenance"]["original_sha256"] = "0" * 64        # 声称来自另一份原件
     victim.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    env = {**os.environ, "STORYIDE_FIXTURE_DIR": str(copied), "PYTHONDONTWRITEBYTECODE": "1"}
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-k", "fixture",
-                           "tests/agent_runtime/test_history_codec.py"],
-                          cwd=REPO, env=env, capture_output=True, text=True)
+    done = run_python_child(["-m", "pytest", "-q", "-k", "fixture",
+                             "tests/agent_runtime/test_history_codec.py"], cwd=REPO,
+                             extra_env={"STORYIDE_FIXTURE_DIR": str(copied),
+                                        "PYTHONDONTWRITEBYTECODE": "1"})
     assert done.returncode != 0, "provenance 被换掉还能过 —— 那处放宽就是没牙的"
     assert "original_sha256" in done.stdout, done.stdout[-800:]
 
@@ -297,12 +309,12 @@ def test_history_regression_reads_the_cleaned_copies_without_any_env_override():
 
     作者对 item 3 的原话要点：干净检出里不许依赖临时 env 才能找到样本。
     """
-    env = {k: v for k, v in os.environ.items() if k != "STORYIDE_FIXTURE_DIR"}
-    env["PYTHONDONTWRITEBYTECODE"] = "1"
-    done = subprocess.run([sys.executable, "-m", "pytest", "-q",
-                           "tests/agent_runtime/test_history_codec.py",
-                           "tests/agent_runtime/test_history_store.py"],
-                          cwd=REPO, env=env, capture_output=True, text=True)
+    # 这一条的前提就是「不设 STORYIDE_FIXTURE_DIR」，所以在继承来的环境里显式删掉它
+    done = run_python_child(["-m", "pytest", "-q",
+                             "tests/agent_runtime/test_history_codec.py",
+                             "tests/agent_runtime/test_history_store.py"], cwd=REPO,
+                             env={k: v for k, v in os.environ.items()
+                                  if k not in {"STORYIDE_FIXTURE_DIR", "PYTHONUTF8", "PYTHONIOENCODING"}})
     assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-800:]
     # 场景真的被跑到，而不是"夹具目录空了 → 参数化成 0 条 → 绿色空转"
     passed = re.search(r"(\d+) passed", done.stdout)

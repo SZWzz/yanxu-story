@@ -27,13 +27,23 @@ JSON，并且明确写清在什么条件下它拒绝发请求。`RTK.md:123` 要
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
@@ -43,7 +53,10 @@ from backend.agent_runtime.provider import OpenAICompatStreamFn  # noqa: E402
 from backend.provider_credentials import get_provider_api_key, normalize_provider_name  # noqa: E402
 
 AUTHORIZATION_ENV = "STORYIDE_PROVIDER_CANARY"
-REPORT_PATH = REPO / "docs/implementation/fixtures/p01-perf/p10-provider-canary.json"
+# 不放在 `fixtures/` 底下：那棵树是「每个原件都要有对应清理版」的判据范围，
+# 一份一次性仪器报告掉进去会让 `prepare_commit_fixtures --check` 无缘由地红
+# （2026-09-25 真跑 §8-4 时实测撞到）。它也不是夹具，是**这一次** canary 的读数。
+REPORT_PATH = REPO / "docs/implementation/canary/p10-provider-canary.json"
 EXIT = {
     "ok": 0,                  # 打到真服务、拿到终态且正文非空、并且看见了 delta 帧
     "not_authorized": 2,      # 没给授权，或配置/凭据不全 —— 一次请求都没发
@@ -93,6 +106,78 @@ async def _drive(adapter: OpenAICompatStreamFn, model: Model, prompt: str) -> di
     }
 
 
+def _acl_principals(raw: str) -> list[tuple[str, str]]:
+    """把 PowerShell 给的 `主体|允许/拒绝` 行读成列表（坏行丢掉，不猜）。"""
+    rules: list[tuple[str, str]] = []
+    for line in raw.splitlines():
+        identity, _, kind = line.strip().partition("|")
+        if identity and kind:
+            rules.append((identity, kind.strip().lower()))
+    return rules
+
+
+def _acl_is_private(rules: list[tuple[str, str]], current: str) -> bool:
+    """ACL 里除了我自己（与系统/管理员）以外还有别人能读，就不算私有。
+
+    空 ACL 也判「不私有」：读不出主体就等于没证据，**读不到不当合规**（fail closed）。
+    """
+    allowed = {current.lower(), "nt authority\\system", "builtin\\administrators", "nt authority\\self"}
+    # `getpass.getuser()` 给裸名（shenz），而 ACL 里通常是限定名（DOMAIN\\shenz）—— 同一个账号
+    # 的两种写法，比较最后一段才对得上。只认这一条等价，不放宽成「名字里含我就算」。
+    me = current.split("\\")[-1].lower()
+
+    def _is_me(identity: str) -> bool:
+        lowered = identity.lower()
+        return lowered in allowed or lowered.split("\\")[-1] == me
+
+    # 归一大小写在这里做，不在调用方：PowerShell 给的是 `Allow`，别人传 `allow` 也一样算。
+    grantees = [(identity, kind) for identity, kind in rules if kind.lower().startswith("allow")]
+    return bool(grantees) and all(_is_me(identity) for identity, _kind in grantees)
+
+
+def _read_acl_rules(path: Path) -> tuple[list[tuple[str, str]], str]:
+    """读 NTFS DACL。读不出来就返回 (空, 原因) —— 调用方按「不私有」处理。
+
+    那句 `[Console]::OutputEncoding=UTF8` 不是装饰：PowerShell 5.1 往管道里写的是**控制台
+    代码页**（中文 Windows 上 cp936），而账户名完全可能带中文，父端按 UTF-8 解就会死在
+    reader 线程上（实测：`icacls` 的"已处理…"第一句的 0xd2 就是这个形状）。解码死掉的后果
+    是 `stdout` 变 None → 规则为空 → 判「不私有」，一个本来合规的凭据文件被误拒。
+    `errors="replace"` 兜的是另一半：万一某台机器改不了控制台编码，坏字节也只毁一个名字，
+    不毁整条判断链。
+    """
+    script = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+              "(Get-Acl -LiteralPath $env:STORYIDE_ACL_TARGET).Access | ForEach-Object { "
+              "$_.IdentityReference.Value + '|' + $_.AccessControlType }")
+    try:
+        proc = subprocess.run(["powershell", "-NoProfile", "-Command", script],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=45,
+                              env={**os.environ, "STORYIDE_ACL_TARGET": str(path)})
+    except (OSError, subprocess.SubprocessError) as exc:
+        return [], f"读 ACL 失败（{type(exc).__name__}）"
+    if proc.returncode != 0:
+        return [], f"读 ACL 退出码 {proc.returncode}"
+    return _acl_principals(proc.stdout or ""), "acl"
+
+
+def _credential_file_is_private(path: Path) -> tuple[bool, str]:
+    """凭据文件的「只有我读得到」按**本机真正生效的那套机制**判。
+
+    POSIX 看 mode 的 group/other 位。Windows 不看 mode：CPython 对任何可写文件一律报
+    `0o666`，那几位与 NTFS ACL 毫无关系 —— 旧写法（只看 mode）在 NTFS 上**永远拒**，
+    于是这道门在非 POSIX 机器上根本进不去，还会误导人以为「chmod 600 就够了」
+    （Git Bash 的 `chmod` 同样不改 ACL，实测 `icacls` 里 `BUILTIN\\Users:(I)(RX)` 原样在）。
+    所以这里读 DACL，只允许当前用户与系统/管理员；**读不出来也拒**。
+    """
+    if os.name != "nt":
+        mode = path.stat().st_mode & 0o777
+        return not (mode & 0o077), f"mode {oct(mode)}"
+    rules, why = _read_acl_rules(path)
+    if why != "acl":
+        return False, why
+    return _acl_is_private(rules, getpass.getuser()), "acl " + "、".join(i for i, _k in rules)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="StoryIDE 真实 Provider canary（默认不发请求）")
     parser.add_argument("--vault", default=str(REPO / "data/.storyide"), help="只读 provider 配置的来源目录")
@@ -117,15 +202,16 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT["not_authorized"]
     key_file = args.api_key_file or os.environ.get("STORYIDE_CANARY_API_KEY_FILE") or ""
     credential_source = "app-config"
+    credential_check = "none"
     if key_file:
         path = Path(key_file)
-        mode = path.stat().st_mode & 0o777 if path.is_file() else None
-        if mode is None:
+        if not path.is_file():
             _log(f"拒绝：--api-key-file 指向的文件不存在（{path}）。")
             return EXIT["not_authorized"]
-        if mode & 0o077:
-            # 同一次体检里也要守住凭据的落地形态：一个全局可读的密钥文件不是「临时」。
-            _log(f"拒绝：凭据文件权限 {oct(mode)} 对其他用户可读（要 0600 或 0400）。")
+        private, credential_check = _credential_file_is_private(path)
+        if not private:
+            # 凭据的落地形态也是这次体检的一项：一个别人也读得到的密钥文件不是「临时」。
+            _log(f"拒绝：无法证明凭据文件只对当前用户可读（{credential_check}）。")
             return EXIT["not_authorized"]
         api_key = path.read_text(encoding="utf-8").strip()
         credential_source = "ephemeral-file"
@@ -141,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
         "timeout_seconds": timeout,
         "key_present": bool(api_key),
         "credential_source": credential_source,
+        # 私有性是**按本机机制**证的（POSIX mode / NTFS DACL），报告里写下证的是哪一种，
+        # 免得下一次有人以为「Windows 上那个 chmod 600 真的存在」。不含凭据本身。
+        "credential_check": credential_check,
         "config_error": config.get("error"),
         "authorized": os.environ.get(AUTHORIZATION_ENV) == "1",
         "request": None,

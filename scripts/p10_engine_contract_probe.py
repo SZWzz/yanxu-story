@@ -40,6 +40,14 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+# 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
+# 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
+# print，一趟 20 分钟白跑）。输出编码在入口写死，与 scripts/docs_anchor_check.py 同一个理。
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 REPO = Path(__file__).resolve().parents[1]
 INSTRUMENT = Path(os.environ.get("P10_INSTRUMENT_FILE", REPO / "tests/stub_openai_server.py")).resolve()
 READY_TIMEOUT_S = 45.0
@@ -257,7 +265,7 @@ def _boot(vault: Path, port: int) -> subprocess.Popen:
     deadline = time.time() + READY_TIMEOUT_S
     while time.time() < deadline:
         if proc.poll() is not None:
-            raise RuntimeError(f"uvicorn 提前退出 rc={proc.returncode}；日志尾：\n{(vault / 'uvicorn.log').read_text(errors='replace')[-1200:]}")
+            raise RuntimeError(f"uvicorn 提前退出 rc={proc.returncode}；日志尾：\n{(vault / 'uvicorn.log').read_text(encoding='utf-8', errors='replace')[-1200:]}")
         status, _ = _http("GET", f"http://127.0.0.1:{port}/health")
         if status == 200:
             return proc
@@ -1118,7 +1126,7 @@ def run_probe(out: Path, only: list[str] | None = None) -> int:
                     results[name] = fn(base, port, stub, work)
                 else:
                     results[name] = fn(base, port)
-                results[name]["server_log_tail"] = (vault / "uvicorn.log").read_text(errors="replace")[-1500:]
+                results[name]["server_log_tail"] = (vault / "uvicorn.log").read_text(encoding="utf-8", errors="replace")[-1500:]
                 try:
                     seen = stub_module.requests_seen()
                     results[name]["provider_requests"] = [
@@ -1153,11 +1161,13 @@ def run_probe(out: Path, only: list[str] | None = None) -> int:
                 stub.__exit__(None, None, None)
         report = {
             "tree": str(REPO),
-            "git_head": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True, text=True).stdout.strip(),
+            "git_head": subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=REPO, capture_output=True,
+                                       text=True, encoding="utf-8", errors="replace").stdout.strip(),
             "engine_probe": {
                 "imports_pydantic_ai": subprocess.run(
                     [sys.executable, "-c", "import backend.main; import sys; print('pydantic_ai' in sys.modules)"],
-                    cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True,
+                    cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO), "PYTHONIOENCODING": "utf-8"},
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
                 ).stdout.strip(),
             },
             "instrument": {"path": str(INSTRUMENT), "sha256": hashlib.sha256(INSTRUMENT.read_bytes()).hexdigest()},

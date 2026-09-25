@@ -91,7 +91,7 @@ def test_an_authorized_run_drives_the_shipped_adapter_end_to_end(monkeypatch, tm
         code = canary.main(_args(tmp_path, base_url=stub.base_url))
     printed = capsys.readouterr().out
 
-    assert code == canary.EXIT["ok"], (printed, json.loads(canary.REPORT_PATH.read_text()))
+    assert code == canary.EXIT["ok"], (printed, json.loads(canary.REPORT_PATH.read_text(encoding="utf-8")))
     report = json.loads(canary.REPORT_PATH.read_text(encoding="utf-8"))
     assert report["request"]["delta_frames"] >= 1, "交付物依赖的流式形状在真适配器上不成立"
     assert report["request"]["stop_reason"] == "stop"
@@ -129,9 +129,31 @@ EPHEMERAL_SECRET = "sk-ca-ny-temp-9f3c1a"
 
 
 def _key_file(tmp_path, *, mode=0o600, secret=EPHEMERAL_SECRET):
+    """造临时凭据文件；`mode` 要私有时就得在**本机真私有**。
+
+    POSIX 上 `chmod` 就够了；NTFS 上它不够 —— canary 现在按 DACL 判私有，夹具只 chmod 会造出
+    一个「看着 0600、实际 Users 组可读」的文件（实测：`chmod 600` 之后 `icacls` 里
+    `BUILTIN\\Users:(I)(RX)` 原样在）。所以调用方要私有档位时这里真去收紧 ACL，收不动就直接
+    失败 —— 一条用例不该因为夹具造不出前提而红在别处。要「松」档位（专测拒绝路径）时保持松，
+    也别去断言私有。
+    """
+    import os
+    import subprocess
+
     path = tmp_path / "canary.key"
     path.write_text(secret + "\n", encoding="utf-8")
     path.chmod(mode)
+    if mode & 0o077:
+        return path  # 这一格要的就是一个别人也读得到的文件
+    if os.name == "nt":
+        done = subprocess.run(["icacls", str(path), "/inheritance:r",
+                               "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=60)
+        if done.returncode != 0:
+            pytest.fail(f"icacls 没能收紧夹具的 ACL，canary 按 DACL 判会拒这道夹具：{done.stdout[:200]}")
+    private, why = canary._credential_file_is_private(path)
+    assert private, f"夹具自己造不出「对本机私有的凭据文件」（{why}）"
     return path
 
 
@@ -192,3 +214,83 @@ def test_a_loose_key_file_or_a_command_line_key_is_refused_before_any_request(mo
     printed = capsys.readouterr().out
     assert EPHEMERAL_SECRET not in printed
     assert "拒绝" in printed
+
+
+def test_the_report_lands_outside_the_fixture_sweep_and_stays_untracked() -> None:
+    """canary 的读数既不能撞清理版那道门，也不能被顺手提交上去。
+
+    2026-09-25 真跑 §8-4 时它落在 `docs/implementation/fixtures/` 底下，而那份树是
+    「每个原件都要有对应清理版」的判据范围 —— 跑一次 canary 就让
+    `prepare_commit_fixtures --check` 红一条，症状和当时的改动毫无关系，最难查。
+    现在它有自己的目录，并且和 `fixtures/` 一样被 git 忽略（报告含机器绝对路径与时间戳）。
+
+    判的是**脚本里那份真常量**：本文件有个 autouse 夹具会把 `canary.REPORT_PATH`
+    换到 tmp_path 下，读属性就只能量到夹具的形状。
+    """
+    import re
+    import subprocess
+
+    source = (ROOT / "scripts/p10_provider_canary.py").read_text(encoding="utf-8")
+    declared = re.search(r'REPORT_PATH = REPO / "([^"]+)"', source)
+    assert declared, "脚本里 REPORT_PATH 不再用 `REPO / \"…\"` 的写法了，这条守卫要看住的那件事就跑空了"
+    relative = declared.group(1)
+    report = ROOT / relative
+    assert not report.is_relative_to(ROOT / "docs/implementation/fixtures"), (
+        f"报告又回到被清理版扫描的那棵树里：{relative}")
+    assert list(report.parts[-2:]) == ["canary", "p10-provider-canary.json"], relative
+    done = subprocess.run(["git", "check-ignore", "-q", relative],
+                          cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+    assert done.returncode == 0, f"一次性仪器读数必须被 git 忽略，否则下一次真跑会污染提交集：{done.stderr[:160]}"
+
+
+class _OnlyMode:
+    """假文件：只提供 `_credential_file_is_private` 在 POSIX 那一支需要的 stat。"""
+
+    def __init__(self, mode: int) -> None:
+        self._mode = mode
+
+    def stat(self):
+        return type("S", (), {"st_mode": self._mode})()
+
+
+def test_posix_still_judges_the_credential_file_by_mode(monkeypatch) -> None:
+    """非 Windows 那一支一字未改：0600 私有、0644 不私有。"""
+    monkeypatch.setattr(canary.os, "name", "posix")
+    assert canary._credential_file_is_private(_OnlyMode(0o600))[0] is True
+    assert canary._credential_file_is_private(_OnlyMode(0o644))[0] is False
+
+
+def test_ntfs_credentials_are_judged_by_the_dacl_not_by_st_mode() -> None:
+    """Windows 上 mode 那三位与 ACL 无关 —— 旧写法只看它，等于这道门在 NTFS 上永远进不去。
+
+    2026-09-25 实测：作者给的临时凭据文件收紧 ACL 之后 `st_mode` 仍是 0o666，
+    Git Bash 的 `chmod 600` 也不改 ACL（`icacls` 里 Users 组的继承 ACE 原样在）。
+    所以判私有必须看 DACL，而且别的主体一旦有 Allow 就不算私有。
+    """
+    me = "SHENZY-INTEL" + chr(92) + "shenz"
+    other = "BUILTIN" + chr(92) + "Users"
+    system = "NT AUTHORITY" + chr(92) + "SYSTEM"
+    assert canary._acl_is_private([(me, "Allow")], me) is True
+    assert canary._acl_is_private([(me, "Allow"), (other, "Allow")], me) is False
+    assert canary._acl_is_private([(system, "Allow")], me) is True
+    assert canary._acl_is_private([], me) is False, "读不出主体就等于没证据，不许当合规"
+    assert canary._acl_is_private([("stranger", "Deny")], me) is False, "没有 Allow 主体 = 没证据"
+
+
+def test_acl_lines_that_do_not_parse_are_dropped_not_guessed() -> None:
+    """PowerShell 输出里坏行不猜成「没人能读」也不猜成「只有我能读」。"""
+    NL = chr(10)
+    rules = canary._acl_principals("me" + chr(92) + "x|Allow" + NL + NL + "garbage-no-separator" + NL)
+    assert rules == [("me" + chr(92) + "x", "allow")], rules
+
+
+def test_an_unreadable_dacl_refuses_the_credential_file(monkeypatch, tmp_path) -> None:
+    """ACL 读不出来 → 拒（fail closed）。读不到不等于合规。"""
+    monkeypatch.setattr(canary.os, "name", "nt")
+
+    def boom(*_a, **_k):
+        raise OSError("no powershell here")
+
+    monkeypatch.setattr(canary.subprocess, "run", boom)
+    ok, why = canary._credential_file_is_private(tmp_path / "key")
+    assert ok is False and "读 ACL 失败" in why, why
