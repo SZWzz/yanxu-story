@@ -3132,3 +3132,33 @@ src 摘要 114 份）、`git diff --check` 干净。浏览器门未重跑（`fro
 同名撞掉，还原时把 state 的内容写进了 domain；用 `git diff --name-only` 发现、`git show HEAD:… > 文件` 取回、
 重补注释、build+typecheck+vitest 复验 51 文件 / 573 passed。另一次是把 `mainWidth` 第二个布尔参数原地改名成
 反义，两条既有 dock 判据立刻红 —— 退回原语义并把这条坑写进函数注释。
+
+
+## 2026-09-25 F02 第 2–3 片：死类名收成守卫（57 处）、阅读栏与输入区贴底
+
+**第 2 片**：新增 `frontend/src/design/token-guard.test.ts`，判据是色板只有一处真相
+（`globals.css` 的 `--color-*`），任何颜色前缀类名都必须在表里。它报出计划与 F01 都没数全的三族，
+死类名合计 **57 处**（`border-hair` 37、`bg-panel` 3、danger 族 8、warn 族 3、`bg-surface-2` 4、
+`bg-accent-soft` 1）。映射到 red/orange/hover-2/accent-tint/line/surface 之后，
+**判据取"产物 CSS 里现在生成得出规则"**：重编译核到 `.border-line`/`.bg-surface`/`.text-red`/
+`.bg-hover-2`/`.bg-accent-tint`/`.bg-red\/10`/`.border-orange\/40` 全部有规则，改之前这四个死类名生成数是 0。
+守卫自己也拦下一次真阳性 `text-white`（Tailwind 自带色，实测有规则）⇒ 补内置色白名单，不放宽判据。
+
+**第 3 片**：新增 `frontend/browser-tests/reading-column.spec.ts` 三格浏览器判据。RED：空态输入区距底
+**594px**（预算 16–24）、390px 页面级横溢 **6px**、阅读列 **1164px**（上限 800）。
+根因比计划写的更具体：`Timeline` 在「没有会话」「读取中」两支提前 return 裸 `<p>`，那一格不带 `flex-1`，
+输入区就浮到页面上四分之一处。修法是让所有状态从同一条可伸缩阅读列长出来
+（`--reading-max: 768px` 只住在 globals.css 一处，组件用 `var()`），两支提前 return 补 `min-h-0 flex-1`，
+`PromptBar` 补 `shrink-0` + `data-testid="composer"`。390 那 6px 的元凶是 section 上那道硬
+`min-w-[360px]` —— 360 的下限在 split 下由 store 的 `clampDockWidth` 保证，section 再挂一道是第二份真相，
+改成 `min-w-0`，并把那条"断言类名字符串"的旧判据改成"断言这里不许再有硬下限"。
+
+两处自造事故原样记：① 新规格第一版走「新建创作任务」按钮建任务，两条用例各造一条同名 session，
+而整门共用临时 vault、`shell.spec.ts` 拿服务端标题当正则匹配侧栏按钮 ⇒ strict mode violation；
+那两条相隔 935ms 的时间戳起初看着像"一次点击建两条"的产品缺陷，实为量具污染共享状态，改用唯一标题。
+② 改完测试文件没重编译，被 `dist-staleness.setup.ts` 当场拦下（守卫尽职）。
+
+门禁：typecheck 干净、vitest 52 文件 / **576 passed**（+3 守卫 +1 阅读列判据改写）、
+`npm --prefix frontend run test:browser` **72 passed / 0 failed（2.6m）** —— 这台机器本轮第一次全绿，
+上一趟红的 `perf-budget:107` 与 `story-face:215` 这趟都过，与之前那次 A/B（HEAD 构建上 perf-budget
+同样 344ms 超预算）互相印证：那两条是负载/时序敏感，不是产品缺陷。

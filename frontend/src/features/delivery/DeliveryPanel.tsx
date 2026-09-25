@@ -89,7 +89,7 @@ export function DeliveryPanel({ projectId }: { projectId: string }) {
       ) : null}
 
       {preview && preview.status !== 'ready' ? (
-        <ul className="rounded border border-hair bg-inset p-2 text-[12px]" data-testid="delivery-issues">
+        <ul className="rounded border border-line bg-inset p-2 text-[12px]" data-testid="delivery-issues">
           {preview.issues.map((issue, index) => (
             <li key={`${issue.code}-${issue.chapter_id ?? index}`}>
               {ISSUE_TEXT[issue.code] ?? issue.code}
@@ -107,7 +107,7 @@ export function DeliveryPanel({ projectId }: { projectId: string }) {
             <li
               key={artifact.id}
               data-testid="delivery-artifact-row"
-              className="flex items-center gap-2 border-b border-hair py-1.5"
+              className="flex items-center gap-2 border-b border-line py-1.5"
             >
               <span className="font-medium">{artifact.format}</span>
               <span className="text-ink-3">{artifact.chapterCount} 章</span>

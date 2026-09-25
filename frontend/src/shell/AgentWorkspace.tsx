@@ -37,7 +37,7 @@ export function AgentWorkspace({
   return (
     <section
       aria-label="当前任务对话"
-      className="flex h-full min-w-[360px] flex-col gap-3 overflow-hidden p-4"
+      className="flex h-full min-w-0 flex-col gap-3 overflow-hidden p-4"
     >
       <header className="flex shrink-0 items-center gap-3">
         <h1 className="truncate text-[17px] font-semibold">{taskTitle ?? config.name}</h1>
@@ -72,14 +72,19 @@ export function AgentWorkspace({
         </Button>
       </header>
 
-      {storyOpen ? (
-        <StoryPanel projectId={projectId} />
-      ) : deliveryOpen ? (
-        <DeliveryPanel projectId={projectId} />
-      ) : (
-        <Timeline projectId={projectId} sessionId={sessionId} />
-      )}
-      <Composer projectId={projectId} sessionId={sessionId} />
+      {/* 阅读列：正文与输入区共享同一条居中的宽度上限，且**所有界面状态都从这里长出去** ——
+          之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
+          （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
+      <div className="mx-auto flex min-h-0 w-full max-w-[var(--reading-max)] flex-1 flex-col gap-3">
+        {storyOpen ? (
+          <StoryPanel projectId={projectId} />
+        ) : deliveryOpen ? (
+          <DeliveryPanel projectId={projectId} />
+        ) : (
+          <Timeline projectId={projectId} sessionId={sessionId} />
+        )}
+        <Composer projectId={projectId} sessionId={sessionId} />
+      </div>
     </section>
   );
 }

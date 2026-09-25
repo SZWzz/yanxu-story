@@ -262,13 +262,13 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       {search.status !== 'idle' ? (
         <section aria-label="全文匹配" className="mx-1 rounded border border-line px-2 py-1 text-[12px]">
           {search.status === 'loading' ? <p className="text-ink-3">服务端检索中…</p> : null}
-          {search.status === 'failed' ? <p className="text-danger">全文检索失败：{search.detail}</p> : null}
+          {search.status === 'failed' ? <p className="text-red">全文检索失败：{search.detail}</p> : null}
           {search.status === 'ready' && !search.hits.length ? <p className="text-ink-3">没有匹配到「{search.query}」</p> : null}
           {search.hits.map((hit) => (
             <button
               key={`${hit.path}:${hit.line}`}
               type="button"
-              className="block w-full truncate text-left hover:bg-surface-2"
+              className="block w-full truncate text-left hover:bg-hover-2"
               onClick={() => void openPath(hit.path)}
             >
               {hit.path} 第 {hit.line} 行：{hit.context}
@@ -278,7 +278,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       ) : null}
 
       {lastError ? (
-        <p role="status" className="mx-1 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[12px] text-danger">
+        <p role="status" className="mx-1 rounded border border-red/40 bg-red/10 px-2 py-1 text-[12px] text-red">
           {lastError}
         </p>
       ) : null}
@@ -291,7 +291,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
           {imported.map((item) => (
             <li key={item.path} className="flex justify-between gap-2">
               <span className="truncate">{item.path}</span>
-              <span className={item.status === 'imported' ? 'text-ink-2' : 'text-danger'}>
+              <span className={item.status === 'imported' ? 'text-ink-2' : 'text-red'}>
                 {IMPORT_LABELS[item.status] ?? item.status}
                 {item.error_code ? `（${item.error_code}）` : ''}
               </span>
@@ -309,7 +309,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
         className="min-h-0 flex-1 overflow-auto outline-none"
       >
         {status === 'loading' && !tree ? <p className="px-2 py-1 text-ink-3">读取文件…</p> : null}
-        {status === 'failed' ? <p className="px-2 py-1 text-danger">文件列表读取失败：{detail}</p> : null}
+        {status === 'failed' ? <p className="px-2 py-1 text-red">文件列表读取失败：{detail}</p> : null}
         {status === 'unauthorized' ? <p className="px-2 py-1 text-ink-3">需要登录后才能查看项目文件。</p> : null}
         {tree && !rows.length ? (
           <p className="px-2 py-1 text-ink-3">{filter ? '没有匹配的文件' : '还没有文件'}</p>
@@ -343,7 +343,7 @@ export function DocumentTree({ projectId, onOpenDocument }: Props) {
       </div>
 
       {tree?.orphaned.length ? (
-        <p className="mx-1 rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[12px] text-warn">
+        <p className="mx-1 rounded border border-orange/40 bg-orange/10 px-2 py-1 text-[12px] text-orange">
           {tree.orphaned.length} 份文档的文件已不在原路径（可能在外部被改名），其身份与历史仍保留。
         </p>
       ) : null}
@@ -417,8 +417,8 @@ function Row(props: RowProps) {
           props.onMenu(entry.path);
         }}
         className={cn(
-          'flex h-6 items-center gap-1 rounded px-1 hover:bg-surface-2 focus-visible:ring-1 focus-visible:ring-accent',
-          selected && 'bg-accent-soft',
+          'flex h-6 items-center gap-1 rounded px-1 hover:bg-hover-2 focus-visible:ring-1 focus-visible:ring-accent',
+          selected && 'bg-accent-tint',
           props.dropTarget === entry.path && 'ring-1 ring-accent',
           unregistered && 'text-ink-3',
         )}
@@ -464,7 +464,7 @@ function Row(props: RowProps) {
             event.stopPropagation();
             props.onMenu(entry.path);
           }}
-          className="size-5 shrink-0 rounded text-ink-3 hover:bg-surface-2 hover:text-ink"
+          className="size-5 shrink-0 rounded text-ink-3 hover:bg-hover-2 hover:text-ink"
         >
           ⋯
         </button>
@@ -514,8 +514,8 @@ function MenuItem({ label, onSelect, tone }: { label: string; onSelect: () => vo
       role="menuitem"
       onClick={onSelect}
       className={cn(
-        'rounded border border-line px-1.5 py-0.5 hover:bg-surface-2',
-        tone === 'danger' && 'border-danger/40 text-danger',
+        'rounded border border-line px-1.5 py-0.5 hover:bg-hover-2',
+        tone === 'danger' && 'border-red/40 text-red',
       )}
     >
       {label}

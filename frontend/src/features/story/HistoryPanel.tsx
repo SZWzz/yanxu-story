@@ -79,10 +79,10 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-[13px]" data-testid="history-panel">
-      <div className="flex items-end gap-2 border-b border-hair pb-2">
+      <div className="flex items-end gap-2 border-b border-line pb-2">
         <input
           aria-label="本版说明"
-          className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+          className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
           placeholder="记一句话：这一版为什么值得留下"
           value={message}
           onChange={(event) => setMessage(event.target.value)}
@@ -118,7 +118,7 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
 
       <ul className="min-h-0 flex-1 overflow-auto" aria-label="故事版本列表">
         {commits.map((row) => (
-          <li key={row.id} className="border-b border-hair py-1.5" data-testid="history-commit-row">
+          <li key={row.id} className="border-b border-line py-1.5" data-testid="history-commit-row">
             <div className="flex items-center gap-2">
               <span className="truncate font-medium">{row.message}</span>
               <span className="shrink-0 text-ink-3">{row.author}</span>
@@ -144,7 +144,7 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
             <p className="text-[11px] text-ink-3">{row.id}</p>
 
             {openDiffFor === row.id ? (
-              <div className="mt-1 rounded border border-hair bg-inset p-2" data-testid="history-diff">
+              <div className="mt-1 rounded border border-line bg-inset p-2" data-testid="history-diff">
                 {diffLoading ? <p className="text-ink-3">服务端正在算差异…</p> : null}
                 {diffDetail ? <p className="text-orange">{diffDetail}</p> : null}
                 {diff && !diffLoading ? (
@@ -181,7 +181,7 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
           aria-label="确认回到这一版"
           tabIndex={-1}
           ref={dialogRef}
-          className="rounded-lg border border-hair bg-panel p-3 shadow-md"
+          className="rounded-lg border border-line bg-surface p-3 shadow-md"
         >
           <p className="font-medium">回到「{pending.message}」这一版？</p>
           <p className="mt-1 text-[12px] text-ink-2">

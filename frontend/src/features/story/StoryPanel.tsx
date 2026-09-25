@@ -130,7 +130,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   return (
     <section
       aria-label="故事设定"
-      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-lg border border-hair bg-panel p-3"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-lg border border-line bg-surface p-3"
       data-testid="story-panel"
     >
       <div className="flex items-center gap-2">
@@ -211,7 +211,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             </label>
             <input
               aria-label="搜索设定"
-              className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+              className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
               placeholder="按名字或简介搜索"
               value={filters.q}
               onChange={(event) => setFilters({ q: event.target.value })}
@@ -226,7 +226,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
               return (
                 <li
                   key={row.id}
-                  className="flex items-center gap-2 border-b border-hair py-1.5"
+                  className="flex items-center gap-2 border-b border-line py-1.5"
                   data-testid="story-entity-row"
                 >
                   <span className="font-medium">{row.name}</span>
@@ -249,7 +249,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             })}
             {entities.length === 0 ? <li className="py-2 text-ink-3">{emptyText(entities.length)}</li> : null}
           </ul>
-          <div className="flex items-end gap-2 border-t border-hair pt-2 text-[12px]">
+          <div className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
             <label className="flex items-center gap-1">
               类型
               <select value={kind} onChange={(event) => setKind(event.target.value)}>
@@ -262,14 +262,14 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             </label>
             <input
               aria-label="新设定名称"
-              className="w-32 rounded border border-hair bg-inset px-2 py-1"
+              className="w-32 rounded border border-line bg-inset px-2 py-1"
               value={name}
               onChange={(event) => setName(event.target.value)}
               placeholder="名字"
             />
             <input
               aria-label="新设定简介"
-              className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+              className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
               value={summary}
               onChange={(event) => setSummary(event.target.value)}
               placeholder="一句话简介"
@@ -285,7 +285,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
         <>
           <ul className="min-h-0 flex-1 overflow-auto text-[13px]">
             {relationships.map((row) => (
-              <li key={row.id} className="flex items-center gap-2 border-b border-hair py-1.5">
+              <li key={row.id} className="flex items-center gap-2 border-b border-line py-1.5">
                 <span className="font-medium">{namesById.get(row.source_entity_id) ?? row.source_entity_id}</span>
                 <span className="text-ink-2">{row.relation_type}</span>
                 <span className="font-medium">{namesById.get(row.target_entity_id) ?? row.target_entity_id}</span>
@@ -297,11 +297,11 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             ) : null}
           </ul>
           {entities.length < 2 ? (
-            <p className="border-t border-hair pt-2 text-[12px] text-ink-3">
+            <p className="border-t border-line pt-2 text-[12px] text-ink-3">
               登记关系需要两条已读取的设定：先切到「设定」读到至少两条，再回来。
             </p>
           ) : (
-            <div className="flex items-end gap-2 border-t border-hair pt-2 text-[12px]">
+            <div className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
               <select
                 aria-label="关系起点"
                 value={pair.source}
@@ -356,7 +356,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             {facts.map((row) => (
               <li
                 key={row.id}
-                className="flex items-center gap-2 border-b border-hair py-1.5"
+                className="flex items-center gap-2 border-b border-line py-1.5"
                 data-testid="story-fact-row"
               >
                 <span className="font-medium">{namesById.get(row.subject_entity_id) ?? row.subject_entity_id}</span>
@@ -385,11 +385,11 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             {facts.length === 0 ? <li className="py-2 text-ink-3">{emptyText(facts.length)}</li> : null}
           </ul>
           {entities.length === 0 ? (
-            <p className="border-t border-hair pt-2 text-[12px] text-ink-3">
+            <p className="border-t border-line pt-2 text-[12px] text-ink-3">
               登记事实要先有主体：切到「设定」读到至少一条设定，再回来 —— 主体只能从服务端列出的设定里挑。
             </p>
           ) : (
-          <div className="flex items-end gap-2 border-t border-hair pt-2 text-[12px]">
+          <div className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
             <label className="flex items-center gap-1">
               主体
               <select
@@ -407,14 +407,14 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             </label>
             <input
               aria-label="事实谓语"
-              className="w-24 rounded border border-hair bg-inset px-2 py-1"
+              className="w-24 rounded border border-line bg-inset px-2 py-1"
               value={factForm.predicate}
               onChange={(event) => setFactForm((current) => ({ ...current, predicate: event.target.value }))}
               placeholder="守着 / 认识"
             />
             <input
               aria-label="事实对象"
-              className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+              className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
               value={factForm.object}
               onChange={(event) => setFactForm((current) => ({ ...current, object: event.target.value }))}
               placeholder="对象（设定名或一句话）"
@@ -441,7 +441,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             {threads.map((row) => (
               <li
                 key={row.id}
-                className="flex items-center gap-2 border-b border-hair py-1.5"
+                className="flex items-center gap-2 border-b border-line py-1.5"
                 data-testid="story-thread-row"
               >
                 <span className="font-medium">{row.title}</span>
@@ -451,17 +451,17 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             ))}
             {threads.length === 0 ? <li className="py-2 text-ink-3">{emptyText(threads.length)}</li> : null}
           </ul>
-          <div className="flex items-end gap-2 border-t border-hair pt-2 text-[12px]">
+          <div className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
             <input
               aria-label="伏笔标题"
-              className="w-40 rounded border border-hair bg-inset px-2 py-1"
+              className="w-40 rounded border border-line bg-inset px-2 py-1"
               value={threadForm.title}
               onChange={(event) => setThreadForm((current) => ({ ...current, title: event.target.value }))}
               placeholder="还没收束的那件事"
             />
             <input
               aria-label="伏笔简介"
-              className="min-w-0 flex-1 rounded border border-hair bg-inset px-2 py-1"
+              className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
               value={threadForm.summary}
               onChange={(event) => setThreadForm((current) => ({ ...current, summary: event.target.value }))}
               placeholder="一句话：它现在停在哪里"

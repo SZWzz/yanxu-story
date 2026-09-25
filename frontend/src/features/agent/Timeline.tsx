@@ -19,13 +19,14 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
 
   if (!sessionId) {
     return (
-      <p className="text-[13px] text-ink-3">
+      // flex-1 不是装饰：这一格不生长，输入区就会跟着浮上去（见 AgentWorkspace 的阅读列注释）。
+      <p className="min-h-0 flex-1 text-[13px] text-ink-3">
         还没有打开任务。左侧选一个，或直接新建一个创作任务——正文、设定和回收区都不会被顺带改动。
       </p>
     );
   }
   if (!stream) {
-    return <p className="text-[13px] text-ink-3">读取任务记录…</p>;
+    return <p className="min-h-0 flex-1 text-[13px] text-ink-3">读取任务记录…</p>;
   }
 
   const status = streamStatus(stream.projection);
