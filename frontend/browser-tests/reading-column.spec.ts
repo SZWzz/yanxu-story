@@ -145,3 +145,27 @@ test.describe('200% 缩放（等效布局）', () => {
     expect(afterOverflow, `展开后页面级横溢 ${afterOverflow}px`).toBeLessThanOrEqual(0);
   });
 });
+
+test.describe('单面模式下的草稿存活', () => {
+  test('打开文稿再回来，草稿还在', async ({ page, request }) => {
+    // ProjectShell 在 single-pane 下是 `{showTask && <AgentWorkspace/>}`：任务面会被**卸载**。
+    // 草稿存在 store 里理论上不丢，但这一句必须量不能推（F03 验收原文：切任务、打开文稿
+    // 及折叠输入辅助区不丢草稿）。
+    await page.setViewportSize({ width: 700, height: 900 });
+    await openTask(page, await newTask(request, 'pane'));
+    const box = page.getByRole('textbox', { name: '创作要求' });
+    await box.fill('这一段要在两面之间活下来');
+
+    await page.getByRole('button', { name: '打开文稿', exact: true }).click();
+    await page.waitForTimeout(700);
+    await expect(page.getByRole('region', { name: '文稿工作区' })).toBeVisible();
+
+    // 切回任务面：切换条自己有名字，按它的作用域点，别用裸「任务」二字（会连新建任务一起命中）。
+    await page
+      .getByRole('navigation', { name: '工作面切换' })
+      .getByRole('button', { name: '任务', exact: true })
+      .click();
+    await page.waitForTimeout(700);
+    await expect(box).toHaveValue('这一段要在两面之间活下来');
+  });
+});
