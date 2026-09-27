@@ -24,6 +24,10 @@ JOB_STATUSES = {
     "stale",
 }
 
+# 讨活那一路一次最多跳过多少条"被抢先"的候选（`#DurableJobService.claim`）。
+# 有了上限，`claim` 在最坏情形下也是 O(上限) 条 UPDATE，而不是跟着队列长度无界转。
+_CLAIM_SCAN_LIMIT = 200
+
 
 class JobError(RuntimeError):
     pass
@@ -296,6 +300,16 @@ class DurableJobService:
         lease_seconds: int = 60,
         job_id: str | None = None,
     ) -> tuple[dict[str, Any], str] | None:
+        """领一条活来干；`job_id` 给定就是"就要这一条"，没给就是"手边有活就给一条"。
+
+        两种问法在**抢输的时候**必须不同：
+        - 点名那一条被别人抢先 ⇒ `JobError("already_claimed")`。调用方要的就是那条，换一条是替它做决定。
+        - 讨活 ⇒ 跳过被抢走的那条，接着看下一条。一次 `claim` 仍然只给一条活（这是性质），
+          但"我刚才看见它还在排队"与落笔之间被人拿走了不该把 worker 撵出去 ——
+          2026-09-27 实测：8 个线程各要一条活时 6 个吃到 `already_claimed`，队列在竞争下**排不空**
+          （判据 `tests/test_job_late_result.py#test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error`）。
+        """
+
         worker_id = str(worker_id or "").strip()
         if not worker_id:
             raise JobError("worker_id is required")
@@ -305,42 +319,63 @@ class DurableJobService:
         expires = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
         with self.store._connect() as connection:
             self._recover_expired(connection, now_text)
-            if job_id:
-                row = connection.execute(
-                    """
-                    SELECT * FROM story_jobs
-                    WHERE project_id = ? AND id = ? AND status = 'queued'
-                    """,
-                    (self.store.project_id, job_id),
-                ).fetchone()
-            else:
-                row = connection.execute(
-                    """
-                    SELECT * FROM story_jobs
-                    WHERE project_id = ? AND status = 'queued'
-                    ORDER BY created_at, id LIMIT 1
-                    """,
-                    (self.store.project_id,),
-                ).fetchone()
-            if row is None:
-                return None
-            token = uuid.uuid4().hex
-            claimed = connection.execute(
+            tried: list[str] = []
+            while True:
+                row = self._claim_candidate(connection, job_id=job_id, tried=tried)
+                if row is None:
+                    return None
+                token = uuid.uuid4().hex
+                if not self._write_claim(connection, row, worker_id=worker_id, token=token, expires=expires, now_text=now_text):
+                    if job_id:
+                        # 同一条 guarded-UPDATE 的道理：看过"还在排队"与落笔之间被人抢走了，
+                        # 这次领取必须拒，而不是发一把注定失效的租约再让 worker 去跑一整段模型请求。
+                        raise JobError("already_claimed")
+                    tried.append(str(row["id"]))
+                    if len(tried) >= _CLAIM_SCAN_LIMIT:
+                        # 输到上限就收手：这一趟不做无界循环，worker 的泵循环下一轮再来
+                        return None
+                    continue
+                self._append_event(connection, row["id"], "running", {"worker_id": worker_id, "attempt": row["attempt"]})
+                fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (row["id"],)).fetchone()
+                return self._row(fresh), token
+
+    def _claim_candidate(
+        self, connection: Any, *, job_id: str | None, tried: list[str]
+    ) -> Any | None:
+        """这一趟要试着领的那条 job；`tried` 是这一趟已经输给他人的那些，不再回头看。"""
+
+        if job_id:
+            return connection.execute(
                 """
-                UPDATE story_jobs
-                SET status = 'running', worker_id = ?, lease_token = ?,
-                    lease_expires_at = ?, updated_at = ?
-                WHERE id = ? AND project_id = ? AND status = 'queued'
+                SELECT * FROM story_jobs
+                WHERE project_id = ? AND id = ? AND status = 'queued'
                 """,
-                (worker_id, token, expires, now_text, row["id"], self.store.project_id),
-            )
-            # 同一条 guarded-UPDATE 的道理：看过"还在排队"与落笔之间被人抢走了，
-            # 这次领取必须拒，而不是发一把注定失效的租约再让 worker 去跑一整段模型请求。
-            if int(claimed.rowcount or 0) == 0:
-                raise JobError("already_claimed")
-            self._append_event(connection, row["id"], "running", {"worker_id": worker_id, "attempt": row["attempt"]})
-            fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (row["id"],)).fetchone()
-        return self._row(fresh), token
+                (self.store.project_id, job_id),
+            ).fetchone()
+        placeholders = ",".join("?" for _ in tried)
+        exclusion = f" AND id NOT IN ({placeholders})" if tried else ""
+        return connection.execute(
+            "SELECT * FROM story_jobs"
+            f" WHERE project_id = ? AND status = 'queued'{exclusion}"
+            " ORDER BY created_at, id LIMIT 1",
+            (self.store.project_id, *tried),
+        ).fetchone()
+
+    def _write_claim(
+        self, connection: Any, row: Any, *, worker_id: str, token: str, expires: str, now_text: str
+    ) -> bool:
+        """落笔领那条 job：`rowcount` 为 0 就是被人抢先，这一次什么都没改。"""
+
+        claimed = connection.execute(
+            """
+            UPDATE story_jobs
+            SET status = 'running', worker_id = ?, lease_token = ?,
+                lease_expires_at = ?, updated_at = ?
+            WHERE id = ? AND project_id = ? AND status = 'queued'
+            """,
+            (worker_id, token, expires, now_text, row["id"], self.store.project_id),
+        )
+        return int(claimed.rowcount or 0) == 1
 
     def heartbeat(self, job_id: str, lease_token: str, *, lease_seconds: int = 60) -> bool:
         expires = (datetime.now(timezone.utc) + timedelta(seconds=max(1, int(lease_seconds)))).isoformat(timespec="microseconds")

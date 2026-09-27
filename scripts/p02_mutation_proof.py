@@ -73,6 +73,7 @@ STORY_BACKUP = REPO / "backend/story_backup.py"
 STORY_STATE = REPO / "backend/story_state.py"
 CONTEXT_PREP = REPO / "backend/context_prep.py"  # K05 那个唯一的打包入口
 STORY_RAG = REPO / "backend/story_rag.py"  # 检索通道：摘要窗口与嵌块标记的交界处
+STORY_JOBS = REPO / "backend/story_jobs.py"  # durable job 的领取/结算那几处 guarded-UPDATE
 HISTORY_PANEL = REPO / "frontend/src/features/story/HistoryPanel.tsx"  # 历史面那张标签表
 PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
 EVENT_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
@@ -2794,6 +2795,14 @@ MUTATIONS = [
         '            return match.start()\n',
         '            return match.end()  # MX130：退错方向，标记整段掉出窗口\n',
         'tests/test_context_prep_service.py::test_a_retrieval_snippet_never_splits_a_canon_marker',
+    ),
+    (
+        'MX131 把"讨活抢输就换下一条"退回成"抢输就抛 already_claimed"：8 个 worker 各要一条活时 6 个被撵出去，'
+        '队列在竞争下排不空（DEV-20260927-044 量到的正是这一族；线程版与跨进程版同时红）',
+        STORY_JOBS,
+        '                    tried.append(str(row["id"]))\n',
+        '                    raise JobError("already_claimed")  # MX131：换下一条那一步退回成撵走 worker\n',
+        'tests/test_job_late_result.py::test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error',
     ),
 ]
 
