@@ -86,6 +86,29 @@ def _story_commit_routes() -> set[str]:
     return routes
 
 
+def _frontend_collection_labels() -> set[str]:
+    match = re.search(
+        r"const COLLECTION_LABELS: Record<string, string> = \{(.*?)\n\};", _read(HISTORY_PANEL), re.S
+    )
+    assert match, "COLLECTION_LABELS 不再是 HistoryPanel.tsx 里的字面量对象：这道门要看的是清单本身"
+    return set(re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", match.group(1), re.M))
+
+
+def test_every_diff_collection_has_an_author_label() -> None:
+    """`DIFF_COLLECTIONS` 里每一族都要有作者看得懂的标签 —— 面板那句 `?? item.name` 是兜底，不是许可。
+
+    片 36 加 `visibility_grants` 时就只加了清单没加标签：两侧对齐那道门照样绿，
+    作者在差异面板上读到的是英文键名。这一格量的正是"在册却没牙"那一种，方向两个都要管：
+    少标签＝面板说行话，多标签＝标签表里留着服务端不再答的一族（读起来像"这一族永远不会变"）。
+    """
+    client = _frontend_diff_collections()
+    labels = _frontend_collection_labels()
+    missing = sorted(set(client) - labels)
+    assert not missing, f"差异面板会把这些族显示成英文键名（把 `?? item.name` 的兜底当成了许可）：{missing}"
+    stale = sorted(labels - set(client))
+    assert not stale, f"标签表里留着 `DIFF_COLLECTIONS` 没有的一族：{stale}"
+
+
 def test_the_history_client_knows_every_collection_the_server_diffs() -> None:
     server_keys = _diff_commit_return_keys() - DIFF_ENVELOPE
     client = _frontend_diff_collections()

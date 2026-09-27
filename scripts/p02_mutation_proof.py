@@ -71,6 +71,8 @@ AGENT_STORE = REPO / "backend/agent_store.py"
 RUNTIME_CHECKPOINT = REPO / "backend/agent_runtime/checkpoint.py"
 STORY_BACKUP = REPO / "backend/story_backup.py"
 STORY_STATE = REPO / "backend/story_state.py"
+CONTEXT_PREP = REPO / "backend/context_prep.py"  # K05 那个唯一的打包入口
+HISTORY_PANEL = REPO / "frontend/src/features/story/HistoryPanel.tsx"  # 历史面那张标签表
 PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
 EVENT_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
 RUNTIME_PROVIDER = REPO / "backend/agent_runtime/provider.py"
@@ -2722,6 +2724,59 @@ MUTATIONS = [
         '    probe = _tree_for(cited, start, stop, tokens, basis, rev, "")',
         '    source = _source_lines(cited, basis, rev)',
         'tests/test_docs_anchor_check.py::test_the_cause_bucket_uses_the_same_tree_path_as_the_verdict',
+    ),
+    (
+        'MX123 把单条 getter 的作者档短路放回来：`private` 那条关系又能被 `get_story_fact` 一族的同一形状读回模型输入 —— '
+        'DEC-007 写的是"含作者档模型"，凡带 record 身份的行两档都要问判定（DEV-20260927-041）',
+        AGENT_TOOLS,
+        '    if not str(record_id or "").strip():\n        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，\n',
+        '    if not active["filtered"]:\n        return None  # MX123：作者档的短路回来\n'
+        '    if not str(record_id or "").strip():\n        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，\n',
+        'tests/test_tool_scope_inventory.py::test_a_private_record_never_enters_model_input_in_either_tier',
+    ),
+    (
+        'MX124 把清单面（`_scope_partition`）的作者档短路放回来：`list_story_relationships` 那一族又在作者档整份端出 '
+        '`private` 的自由文本。与 MX123 是两个入口 —— 单条 getter 与批量清单各自一处，撤一处另一处仍然绿',
+        AGENT_TOOLS,
+        '    # 空串、别的项目的 id、已被删掉的引用都不是"本项目的可判记录"：直接送进判定会换来\n',
+        '    if not active["filtered"]:\n        return [payload for _type, _id, payload in rows], []  '
+        '# MX124：作者档的短路回来\n'
+        '    # 空串、别的项目的 id、已被删掉的引用都不是"本项目的可判记录"：直接送进判定会换来\n',
+        'tests/test_tool_scope_inventory.py::test_a_private_record_never_enters_model_input_in_either_tier',
+    ),
+    (
+        'MX125 让打包层重新按用途整段关闸：作者档的包里又能长出 `private` 那一行。这一格与 MX123/MX124 不同面 —— '
+        '那两条量的是读工具，这一条量的是"包就是模型输入"（DEV-20260927-041 新量到的第五处）',
+        CONTEXT_PREP,
+        '    if not enabled:\n        return rows, [], 0, 0, 0, 0\n',
+        '    if not enabled:\n        return rows, [], 0, 0, 0, 0\n'
+        '    if purpose != "pov_generation" or not viewer_entity_id:\n        return rows, [], 0, 0, 0, 0  # MX125\n',
+        'tests/test_context_prep_service.py::test_a_private_record_stays_out_of_the_author_tier_package',
+    ),
+    (
+        'MX126 把 `private` 那道门整个摘掉（判定自己不再挡）：三条判据同时红 —— 两档的读工具面、打包层，'
+        '还有 DEC-007 第 1 片那八条里的这一条。归因落在门上，不在接线（接线由 MX123–MX125 分别量）',
+        STORY_STATE,
+        '        if visibility == "private":\n'
+        '            return ["visibility is private: it never enters model input, author scope included"]\n',
+        '        if visibility == "private":\n            return []  # MX126：第三道门自己不再说话\n',
+        'tests/test_story_visibility_grants.py::test_private_keeps_a_relationship_out_of_model_input_even_for_the_author_view',
+    ),
+    (
+        'MX127 把 `git status` 那一面的闸摘掉：状态行回的是文件名，而"有这一章、还改了"本身就是那一章的消息。'
+        '这一条今天补，是因为片 24 接闸时没留证明，而那格判据在 POSIX 上还一度量的是空读数（DEV-20260927-042）',
+        AGENT_TOOLS,
+        '    stdout, withheld = _filter_git_status_by_scope(ctx, active, str(result.get("stdout") or ""))\n',
+        '    stdout, withheld = str(result.get("stdout") or ""), []  # MX127：状态面又不问判定\n',
+        'tests/test_agent_tool_scope.py::test_the_git_status_face_does_not_name_a_chapter_the_reader_has_not_reached',
+    ),
+    (
+        'MX128 摘掉差异面板里某一族的中文标签：清单两侧仍然对齐（那道旧门照绿），作者读到的却是 `visibility_grants` '
+        '这种键名 —— 面板那句 `?? item.name` 的兜底被当成了许可。片 36 就是这么漏过一次，守卫在 DEV-20260927-042 补上',
+        HISTORY_PANEL,
+        "  visibility_grants: 'POV 名单',\n",
+        "  // MX128：这一族的标签被摘掉，面板该红而不是显示键名\n",
+        'tests/test_story_history_gates.py::test_every_diff_collection_has_an_author_label',
     ),
 ]
 
