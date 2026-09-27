@@ -31,7 +31,11 @@
 "整套里才红"的那条线程判据**不是 flake，是真缺陷** —— 负载下 8 个 worker 一轮只消化 1~2 条活、其余全被 `already_claimed` 撵走，
 6 条 job 四轮排不空（读数在记录里）。`claim` 的两种问法分开：点名抢输仍报错，讨活抢输换下一条（上限 200）；
 新增插桩判据 + 线程版"讨活讨到没有为止且不报错" + **补上跨进程版在 HEAD 上漏掉的那句断言**（那里只有 `refused = …` 赋值，
-仓库没有 lint 门所以没人报）。电池 MX131 有牙；"进程级双领"那一格**仍未证**，不借本片改口 | DEV-20260926-020、-021、-022、DEV-20260927-044 |
+仓库没有 lint 门所以没人报）。电池 MX131 有牙；"进程级双领"那一格**仍未证**，不借本片改口。**片 6（2026-09-27，DEV-20260927-045）**：`heartbeat`/`retry` 那一格从读码升级成六条判据（产码一行未动）——
+持票人才续得到期、错票连 `updated_at` 都不许碰、到期回收落 `outcome_unknown`（不是换人接着跑）、重试带齐五项绑定并前进 attempt、
+四种拒答各有各的理由。**一条牙检活了下来**：把 heartbeat 的 `status='running'` 改哑判据照绿 ⇒ 真正挡事的是"进终态即清租约"，
+状态那一半是重复层；判据改成量机制，并写明留着它是防御、不冒充实测覆盖。新登记 **OPEN-034**（没有血缘列 ⇒ 两次重试都自称 attempt=2，现状已钉）。
+电池 MX132–MX135 四条点名全杀死；全量 **1501 passed / 0 failed**。§5.3 的"只重算受影响项 / 定向失效 / 按需重建"那一格仍未动 ⇒ K07 继续不关闭 | DEV-20260926-020、-021、-022、DEV-20260927-044、-045 |
 | K06–K10 | 归档时没有逐项验收完成证据；文件存在或工作树修改不代表阶段完成（K07 片 1 是新增记录，其余仍以本表上一行为准） | [K 计划](superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md) |
 | R / N / M | 计划已列，尚无本轮验收记录 | [计划索引](superpowers/plans/README.md) |
 | 作者工作流前端补充 UX01–UX05 | 仍未实施：UX01 在当前切片完成后独立修复；UX02–UX04 并入 K08；UX03-V 已有前端设计审查交接；UX05 并入 M02。主线 K → R → N → M 与原依赖不变 | DEV-20260926-009、DEV-20260926-024、[Qwen 计划](superpowers/plans/2026-09-26-author-workflow-frontend-qwen-plan.md) |
@@ -87,6 +91,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 这是 `_clip_embedded_records` 既有的"标记→下一个标记或结尾算一块"的语义，本片没改它。 | DEV-20260927-037 |
 | OPEN-032 | **`pov-limited` 在"没有视角"那一支怎么读，裁定没写**（2026-09-27 `#DEV-20260927-039` 撞上）。DEC-007 明写 `private` 不进模型"含作者档模型"，对 `pov-limited` 只写了"要求人物在显式名单中且两轴通过" —— 而作者档那一支根本没有视角可问。实施侧今天按"名单管的是视角"放行（`visibility` 与 `pov_grant_count` 照样报出来，不静默），并把这一格登记在这里；不类推 `private` 那句，也不把它写成已裁。 | 作者点一句：A＝维持今天这样（作者档可给，名单只约束有视角的那一趟）；B＝`pov-limited` 连作者档也不给（与 `private` 同一形状，作者本地界面照读）；C＝作者档要给"点名时"另设一个默认名单（比如章内视角人物自动入单，但这与"端点身份不自动授予知情"那句要一起重读）。点之前不动 `#record_scope` 里那一支。 | **已裁定并实施：DEC-009 选 A**（2026-09-27，作者授权本聊天代裁）。判据＝清单表里那张 `POV_LIMITED_IN_AUTHOR_TIER` 面名集合（作者档照带、且只在册那三面），`#DEV-20260927-041`。本行上半句"实施侧今天按…放行"是发现时的事实，不改写。 | DEV-20260927-039 |
 | OPEN-033 | **vitest 有一格是"设了 locale 才绿"**：`frontend/src/App.test.tsx`「相对话说到三十天以内，再旧给本地日期，绝不直出原始 ISO」断言 `/\d{1,2}.\d{1,2}.\d{2}:\d{2}/`，而 shell 里不带 `LANG`/`LC_ALL` 时 Node 按 en-US 打印成 `08/18, 08:13 PM` ⇒ 同一份测试本机两种读数：不设 locale **1 failed / 620 passed**，`LANG=zh_CN.UTF-8` **620 passed**（两组都是 52 个文件，2026-09-27 实测）。**不挡**任何 K 实施（本片只跑过 zh_CN 那一档并如实标注）；**挡**的是"前端门与机器无关"这句 —— CI 那一侧今天没量过，不写"CI 也红"。 | 独立一轮：先定契约在哪一侧（作者看的是界面，界面走的是浏览器 locale，测试跑的是 Node locale），再决定是产品代码显式绑 locale、还是判据收两种形状。**不许只把正则放宽** —— 那是拿判据去凑读数。同一族的环境事实见 [[project-storyide-verification-environment]] 里"未设 locale == CI 形状"那条 | DEV-20260927-042 |
+| OPEN-034 | **同一行 `failed` 被点两次重试，会造出两条都自称 `attempt = 2` 的可领任务**（2026-09-27 实测，`tests/test_job_late_result.py#test_two_retries_of_one_failed_job_currently_both_claim_attempt_two` 钉住现状）。机制：`story_jobs` 只有行内 `attempt` 列，**没有血缘列**，而 `#DurableJobService.retry` 的 attempt 是"从那一行读出来 +1"；两次重试各带新的幂等键 ⇒ 各自插一行、各自算成 2。另有一层同源的：`retry` 的状态检查在它自己的事务里读、`enqueue` 在另一个事务里写 —— 与 `#DEV-20260926-020` 修掉的那族"看过与落笔之间被人改过"是同一个形状。**不挡**任何实施（每次重试本身是幂等键控的、账上每行状态都对）；**挡**的是"attempt 读起来是第几回"这句 —— 作者与排障都靠它判断"这一稿跑了几次"。 | 三个处置，不在这轮替作者定：① 补血缘列（`root_job_id` 之类）⇒ 属 K02 那 11 处登记的形状（迁移/备份/恢复/删除/快照/差分/隔离），代价最大、语义最干净；② attempt 改成"同一血缘内 `max+1`"（没有血缘列就退化成按 `input_fingerprint` 归组，那是**猜血缘**）；③ 挡住并发的第二次重试（同一 job 已有 queued 的重试行 ⇒ 报"已在队列里"）——最小、且不动表结构。选 ③ 我可以立刻做，选 ① 要一句授权。 | DEV-20260927-045 |
 ## 决策登记
 
 | ID | 日期 | 类型 / 来源 | 内容与适用范围 |
@@ -4189,6 +4194,46 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 未做 / 下一步：① `heartbeat` / `retry` 仍只有读码证据（`#DEV-20260926-022` 点名的第二格），下一片补判据；
   ② §5.3 的"定向失效 / 按需重建"那一格仍未动 —— 那是 K07 阶段验收的最后一条。
 - 提交状态：本片改动**已本地提交、未推送**。
+
+### DEV-20260927-045 — K07 片 6：`heartbeat`/`retry` 从"读码看过"变成六条判据 —— 一处牙检活下来，暴露我这条判据量错了对象
+
+- 实施者：Qoder（主 agent）；日期：2026-09-27（macOS）。
+- 依据：`#DEV-20260926-022` 点名的第二格（"`heartbeat`/`retry` 仍只读码看过"）。**产码一行未动** ——
+  这一格今天就有据，缺的是判据。
+- 新增六条（`tests/test_job_late_result.py`）：
+  1. `test_a_heartbeat_only_moves_the_lease_of_the_worker_that_holds_it` —— 持票人续期成功且租约往后；
+     拿错票续期 ⇒ `False` 且**整行逐字节不变**（不是"状态没变"那么松：`updated_at` 被碰过，作者读到的"什么时候动过"就开始说谎）。
+  2. `test_a_heartbeat_cannot_reach_a_job_that_is_already_over` —— 取消/结算之后续期被拒、行不被救回。
+  3. `test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover` —— 到期回收落的是
+     `outcome_unknown` + `reason=lease_expired` + 清 worker/租约 + 一笔事件，**不是**"换个人接着跑"；
+     旧持票人此后既不能续期也不能结算；事件流与账同为 `queued → running → outcome_unknown`。
+  4. `test_retry_carries_the_bindings_forward_and_counts_the_attempt` —— 重试另起一行，`task`/`input_fingerprint`/
+     `chapter_id`/`chapter_revision_id`/`input` 五项原样带过去，attempt 前进，旧行仍留在 `failed`。
+  5. `test_retry_refuses_the_statuses_that_are_not_mine_to_retry` —— `succeeded`/`running` 各回 `job_not_retryable`、
+     `outcome_unknown` 回 `outcome_unknown_requires_manual_review`、不存在的 job 回 `job_not_found`（四种理由不许混成一句）。
+  6. `test_two_retries_of_one_failed_job_currently_both_claim_attempt_two` —— **现状钉**，见新登记 OPEN-034。
+- **我自己写错的三处前提**（都改成按实测的形状，没动产码）：
+  ① 第 3 条第一版把"租约到期"演成"另一个 worker 领到同一条"，红在 `claim` 返回 `None` 上 ——
+     `_recover_expired` 从来不重排队，它写 `outcome_unknown`。前提假了，判据整个换成量真正的语义。
+  ② 第 3 条里我用 sqlite 的 `datetime('now','-30 seconds')` 造过期 —— 那是"空格分隔、无时区后缀"，
+     而列里存的是 ISO 微秒带偏移，混用之后"到没到期"变成字符串比大小的巧合。改成按产品自己的格式造。
+  ③ 第 4 条读 `again["input_json"]` —— `#_row` 早把它解码成 `input` 了（KeyError 红在我自己身上）。
+- **牙检里的一条存活（N2），按"等价变异"处理而不是按"缺陷"处理**：把 `heartbeat` 的 `status = 'running'` 改成永不匹配，
+  第 2 条判据照绿 —— 真正挡住旧持票人的是"进终态即清 `lease_token`"，状态那一半在此是**重复层**。
+  处置：把第 2 条改成把机制写出来（终态后 `lease_token`/`worker_id` 为 NULL + 续期被拒），并在 docstring 里说明
+  "状态条件留着是防御将来新增'不清租约的终态'，不冒充实测覆盖"。与 `#DEV-20260926-022` 那条
+  "进程级双领无牙 ⇒ 按未证记名"是同一条纪律。其余四组都有牙（N1 心跳不比对票面 / N3 到期比较反了 /
+  N4 retry 不再单独挡 unknown / N5 attempt 不前进），并常设成电池 **MX132–MX135**：点名跑 4/4 杀死、还原 sha256 一致 True。
+- **新登记 OPEN-034**（发现于第 6 条的形状）：`story_jobs` 没有血缘列，`retry` 的 attempt 是从那一行读出来 +1 算的 ⇒
+  同一行 `failed` 点两次重试（各带新幂等键）会造出两条都自称 `attempt = 2` 的可领任务。
+- 验证命令与结果：`tests/test_job_late_result.py` **12 passed**；全量 **1501 passed / 0 failed**（开工 3 红 → 0 红，
+  绿的一侧 +6 是这六条新判据）；`PYTHONPATH=tests … -p vaultguard` 对 `test_job_late_result / test_backend_bootstrap /
+  test_agent_workflows` **55 passed** 且不碰真实 vault；`--check-anchors` 378 条 / 0 问题；锚点门与 `git diff --check` 复跑见下条回填。
+- 退出条件逐项：K07 §6 那串"先测…另测取消和迟到重算结果"里，**取消 / 迟到重算 / 租约与重试**这一族今天各有判据了；
+  仍未动的是 §5.3 那句"**只重算受影响项** + 定向失效 + 按需重建 + 回退"（片 2 只收了检索索引那一臂）⇒
+  **K07 阶段验收仍未关闭**，且 OPEN-001(b)/003/017/018/029/030 那几句仍在等。
+- 提交状态：本片改动**已本地提交、未推送**。
+- 下一步：§5.3 那一格（正文/设定改动之后，摘要/嵌入块/派生候选的定向失效与按需重建），以及 OPEN-034 的处置。
 
 ## 记录与归档规则
 
