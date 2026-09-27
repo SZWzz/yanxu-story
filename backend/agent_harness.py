@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal, Mapping
 
-from .agent_tools import AgentToolContext
+from .agent_tools import AgentToolContext, _project_skill_material_hidden
 from .agent_skills import SkillError, SkillRuntime
 from .agent_limits import bounded_value
 
@@ -408,7 +408,10 @@ def instructions_for(
         index = SkillRuntime(
             context.workspace_root or context.notes_root,
             available_tools=context.available_tool_names,
-        ).system_prompt_index()
+        ).system_prompt_index(
+            # 索引走的是系统指令那条路，不经过工具结果那个网关出口 ⇒ 这一格要自己接同一个判定
+            include_project_skills=not _project_skill_material_hidden(context)
+        )
     except SkillError:
         index = ""
     if not index:

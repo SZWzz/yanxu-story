@@ -440,3 +440,93 @@ def test_a_restored_run_is_not_retried_on_its_own(tmp_path):
     row = restored_agent.get_turn(turn["id"])
     assert row["status"] == "outcome_unknown"
     assert row["error_code"] == "recovery_required"
+
+
+def test_a_restored_project_answers_the_position_queries_it_was_backed_up_with(tmp_path, monkeypatch):
+    """K07 的最后一跳：ZIP → 恢复到新目录 → 恢复出来的项目当场能用 K03 那几张新表。
+
+    归档侧（从副本直接读 SQL）早有证据；**发布侧**在 Windows 上一直走不到 ——
+    最终目录改名那步停在 WinError 5（根因见 DEV-20260926-016），所以
+    "新表端到端恢复"这句话此前不能在本机说。这一条把它写成判据，并且只用
+    产品自己的读法问（位置、先后/因果边、关系阶段、事件、故事线节点），
+    不去手扒 SQL —— 扒得到 SQL 不等于答得回来。
+    """
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    alpha, _beta, notes = _two_projects(tmp_path)
+    chapter = alpha.create_chapter(note_path="章节/0001.md", title="第1章", status="completed")
+    first = alpha.create_position(label="第1章·灯灭", ordinal=10, chapter_id=chapter["id"])
+    second = alpha.create_position(label="第2章·开舱", ordinal=20)
+    alpha.add_position_precedence(before_position_id=first["id"], after_position_id=second["id"])
+    alpha.add_position_cause(source_position_id=first["id"], target_position_id=second["id"], note="灯灭迫使开舱")
+    left = alpha.create_entity(kind="faction", name="潮线帮")["id"]
+    right = alpha.create_entity(kind="faction", name="盐帮")["id"]
+    relationship = alpha.create_relationship(
+        source_entity_id=left, target_entity_id=right, relation_type="allied_with", status="active"
+    )
+    alpha.add_relationship_episode(
+        relationship["id"], status="ended", start_position_id=first["id"], end_position_id=second["id"]
+    )
+    event = alpha.create_event(title="账簿被翻出", position_id=second["id"])
+    thread = alpha.create_thread(title="盐债线")
+    plant = alpha.add_thread_node(thread["id"], stage="plant", position_id=first["id"])
+    payoff = alpha.add_thread_node(thread["id"], stage="payoff", event_id=event["id"], position_id=second["id"])
+
+    artifact = create_story_backup(alpha, notes, tmp_path / "positions.zip")
+    # 先记下打包前产品自己怎么答（`end_position_id` 是**排他**的：到第二幕那一点关系已经结束，
+    # 所以 at=second 答 unknown 是对的语义，不是丢数据）。恢复后必须答得一模一样。
+    before_covered = alpha.relationship_episode_at(relationship["id"], at_position_id=first["id"])
+    before_gap = alpha.relationship_episode_at(relationship["id"], at_position_id=second["id"])
+    restored = tmp_path / "restored-positions"
+    restore_story_backup(artifact, restored, project_id="alpha")
+
+    reopened = StoryStateStore(restored, project_id="alpha")
+    assert [item["label"] for item in reopened.list_positions()] == ["第1章·灯灭", "第2章·开舱"], (
+        "位置表回来了但顺序/内容不对：恢复后的导航面会讲成另一个故事"
+    )
+    order = reopened.position_order(first["id"])
+    assert [item["id"] for item in order["causes"]] == [second["id"]], "因果边没跟过来（它与先后边分开存）"
+    assert [item["id"] for item in order["after"]] == [second["id"]], "先后边没跟过来"
+    assert reopened.relationship_episode_at(relationship["id"], at_position_id=first["id"]) == before_covered
+    assert reopened.relationship_episode_at(relationship["id"], at_position_id=second["id"]) == before_gap
+    assert before_covered["status"] == "ended", "夹具没造出被覆盖的那一段，上面两条相等就是空断言"
+    assert reopened.get_event(event["id"])["title"] == "账簿被翻出"
+    assert reopened.get_thread(thread["id"])["title"] == "盐债线"
+    for node_id, stage in ((plant["id"], "plant"), (payoff["id"], "payoff")):
+        node = reopened.get_thread_node(node_id)
+        assert node is not None and node["stage"] == stage, f"故事线节点没跟着恢复：{node_id} / {stage}"
+
+
+def test_a_restored_project_still_reads_its_conversation_and_its_commit_history(tmp_path, monkeypatch):
+    """K01 §8-1 那句"恢复承诺覆盖到哪一层"要正面证据：行数对上 ≠ **读得回来**。
+
+    对账清单看的是每张表有几行；这一条读的是两处"必须按原样问得回来"的界面 ——
+    会话时间线（session / turn / 事件 / 产物）与 Story Commit 历史（提交列表 + 一次差分）。
+    缺任何一层，作者看到的就是一份"清单说完整、界面却是空的"的恢复。
+    """
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    store = _project(tmp_path, "gate-history")
+    agent, session_id, artifact_id = _stage_artifact(store)
+    # 顺序照 `diff_commit` 的语义来：它比的是"那次提交 → 现在的库"，所以先立基线再改动，
+    # 否则差分是空的，这条判据就只是在量"什么也没发生"。
+    commit = store.create_commit(message="恢复门禁的起点")
+    entity = store.create_entity(kind="character", name="示例人物")
+    before_commits = [row["id"] for row in store.list_commits()]
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "history.zip")
+    restored = tmp_path / "restored-history"
+    restore_story_backup(artifact, restored, project_id="gate-history")
+
+    back = StoryStateStore(restored, project_id="gate-history")
+    timeline = AgentStore(back).get_timeline(session_id, after=0, limit=50)
+    assert [turn["prompt"] for turn in timeline["turns"]] == ["写一段"], timeline["turns"]
+    assert ARTIFACT_BODY in json.dumps(timeline, ensure_ascii=False), (
+        "恢复后的时间线读不回那一轮的正文：作者会看到一条空的对话"
+    )
+    assert timeline["events"], "恢复后事件流是空的（对外读的那半没跟过来）"
+    assert commit["id"] in [row["id"] for row in back.list_commits()], "Story Commit 历史没跟着恢复"
+    assert [row["id"] for row in back.list_commits()] == before_commits, "提交顺序变了"
+    diff = back.diff_commit(commit["id"])
+    assert [row["id"] for row in diff["entities"]["added"]] == [entity["id"]], (
+        f"差分读不回那一笔新增：{diff['entities']}"
+    )

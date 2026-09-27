@@ -41,10 +41,10 @@ def _scope_snapshot(database: Path, project_id: str) -> None:
     handed around as *that project's* data, so anything else it carries is a leak, and
     restoring it into a new directory would republish those rows.
 
-    Measured here and deliberately not claimed: deleting rows leaves the file size and
-    the freed pages unchanged at this scale, so no assertion in this repo proves that
-    other projects' bytes are gone. What is proven is that no other project's *rows*
-    survive (``tests/test_backup_restore_gates.py``).
+    What is proven is that no other project's *rows* survive
+    (``tests/test_backup_restore_gates.py``), and since the VACUUM below, that no
+    other project's *bytes* survive either: the archive is handed around as this one
+    project's data, so a deleted row that can still be read out of the file is a leak.
     """
 
     connection = sqlite3.connect(database)
@@ -67,6 +67,11 @@ def _scope_snapshot(database: Path, project_id: str) -> None:
             elif table == "projects":
                 connection.execute("DELETE FROM \"projects\" WHERE id NOT IN (?, ?)", (project_id, _GLOBAL_SCOPE_ID))
         connection.commit()
+        # DELETE 只把页标成 free page，字节还在文件里：实测一条别的项目的事实
+        # （"乙的秘密"）能从打包出来的 story.sqlite3 里原样读到 —— 而这个项目包是被
+        # 当成"这一个项目的数据"递来递去的，删掉的行还能被读出来就等于没删。
+        # VACUUM 重建文件，free page 随之消失；它不许在事务里跑，所以放在 commit 之后。
+        connection.execute("VACUUM")
     finally:
         connection.close()
 
@@ -88,41 +93,104 @@ def _safe_member(name: str) -> bool:
     )
 
 
+_CORE_COUNTED_TABLES = (
+    "chapters",
+    "chapter_revisions",
+    "entities",
+    "facts",
+    "relationships",
+    "threads",
+    "proposals",
+)
+
+# 懒建表也一律要对账：清单缺一条，恢复时就等于"这张表丢了也没人看"。
+_OPTIONAL_COUNTED_TABLES = (
+    "story_audits",
+    "story_findings",
+    "story_waivers",
+    "story_proposal_meta",
+    "story_jobs",
+    "story_job_events",
+    "card_sets",
+    "story_cards",
+    "narrative_runs",
+    "draft_candidates",
+    "setting_candidates",
+    "delivery_artifacts",
+    "agent_v2_sessions",
+    "agent_v2_turns",
+    "agent_v2_events",
+    "agent_v2_attempts",
+    "agent_v2_interactions",
+    "agent_v2_operations",
+    "agent_v2_checkpoints",
+    "agent_v2_history_envelopes",
+    "agent_profiles",
+    "agent_memory_items",
+    "agent_memory_chunks",
+    "agent_memory_events",
+    "agent_v2_artifacts",
+    "story_model_settings",
+    # Document identity and its operation journal: without these two a restore
+    # would verify every table except the ones that decide which file is which
+    # document, so a lost identity row would pass as a healthy backup.
+    "documents",
+    "document_operations",
+    # K01 数出来的漏账：提交历史整份在 story.sqlite3 里，却从没进过对账清单，
+    # 于是"一次恢复少了若干 commit"读起来像健康备份。
+    "story_commits",
+    # K02 §4.1 的导航层级：投影也是项目数据，丢了目录与引用同样是数据丢失。
+    "story_catalogs",
+    "story_catalog_members",
+    # K03 §4.2 的故事位置与关系阶段：丢了它们，多阶段关系会退回"一条当前值"，
+    # 也就是把作者写下的结盟→决裂→再结盟压平。
+    "story_positions",
+    "story_position_edges",
+    "relationship_episodes",
+    "story_events",
+    "story_thread_nodes",
+    # K04 §4.3 的认知与披露：丢了它们，恢复完"人物知道什么"会整体退回"没人知道"，
+    # 而这正是 POV 生成最要命的一类静默失真。
+    "story_cognitions",
+    "story_disclosures",
+    # DEC-007 的 POV 名单：丢了它，恢复完"这条只给谁看"会整体退回"没人被点过名"，
+    # 而那一格在 POV 生成里读起来就是"作者还没写许可"，不是"许可被丢了"。
+    "story_visibility_grants",
+)
+
+
+def counted_table_names() -> tuple[str, ...]:
+    """One source of truth for what a manifest claims to have counted.
+
+    ``_counts`` reads this list, and `tests/test_story_navigation.py` checks every
+    project-scoped table against it, so a new table cannot be added on one side only.
+    """
+
+    return _CORE_COUNTED_TABLES + _OPTIONAL_COUNTED_TABLES
+
+
+# 不进对账清单的 project-scoped 表必须写明理由（作者 2026-09-25 第 7 条）。
+# 空理由或没登记过的缺口都会让那条守卫红。
+BACKUP_EXCLUSIONS = {
+    # 派生缓存：内容随时可以从 Markdown 正文与嵌入服务重建，按行数对账会把
+    # "缓存尚未重建"误判成正文丢失；正文与文档身份另有对账条目。
+    "story_rag_chunks": "派生的检索分块与嵌入缓存，可从正文重建；行数对账量的是缓存而非正典",
+    # 以 __global__ 作用域共享的配置行：同一份全局行会被每个项目各数一次，
+    # 别的项目改了配置就会让本项目的恢复对账凭空多出/少掉差异。
+    "story_rag_settings": "按 __global__ 共享的检索配置，逐项目行数不对应本项目正典",
+    "story_embedding_settings": "按 __global__ 共享的嵌入配置，同上",
+    "story_reranker_settings": "按 __global__ 共享的重排配置，同上",
+    "story_agentic_rag_settings": "按 __global__ 受控检索编排配置，同上",
+    # 幂等账本记的是"这笔请求别重放"，恢复路径会按 job lease/attempt 状态重建；
+    # 把它当正典对账，等于允许一次恢复去为一个已结束请求的重放结果负责。
+    "story_review_idempotency": "评审侧重放防护账本，恢复后由 lease/attempt 状态重新建立",
+    "story_job_idempotency": "作业侧重放防护账本，恢复时租约本就按 story_jobs 一起重置",
+}
+
+
 def _counts(store: StoryStateStore) -> dict[str, int]:
-    names = ("chapters", "chapter_revisions", "entities", "facts", "relationships", "threads", "proposals")
-    optional_names = (
-        "story_audits",
-        "story_findings",
-        "story_waivers",
-        "story_proposal_meta",
-        "story_jobs",
-        "story_job_events",
-        "card_sets",
-        "story_cards",
-        "narrative_runs",
-        "draft_candidates",
-        "setting_candidates",
-        "delivery_artifacts",
-        "agent_v2_sessions",
-        "agent_v2_turns",
-        "agent_v2_events",
-        "agent_v2_attempts",
-        "agent_v2_interactions",
-        "agent_v2_operations",
-        "agent_v2_checkpoints",
-        "agent_v2_history_envelopes",
-        "agent_profiles",
-        "agent_memory_items",
-        "agent_memory_chunks",
-        "agent_memory_events",
-        "agent_v2_artifacts",
-        "story_model_settings",
-        # Document identity and its operation journal: without these two a restore
-        # would verify every table except the ones that decide which file is which
-        # document, so a lost identity row would pass as a healthy backup.
-        "documents",
-        "document_operations",
-    )
+    names = _CORE_COUNTED_TABLES
+    optional_names = _OPTIONAL_COUNTED_TABLES
     with store._connect() as connection:
         def count_project_rows(table: str) -> int:
             quoted_table = '"' + table.replace('"', '""') + '"'

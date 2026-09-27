@@ -16,6 +16,7 @@ from typing import Any, Iterable, Mapping
 import unicodedata
 
 from .agent_memory import AgentMemoryStore
+from .scope_projection import visible_projection
 from .story_rag import retrieve_story_context
 from .story_state import StoryStateError, StoryStateStore
 from .story_knowledge import STORY_ENTRY_DEFINITIONS, normalize_tag
@@ -158,6 +159,7 @@ def _story_sources(
     scene: str,
     chapter: Mapping[str, Any] | None,
     scope: str,
+    at_position_id: str | None = None,
 ) -> list[dict[str, Any]]:
     sources: list[dict[str, Any]] = []
     entities = {item["id"]: item for item in store.list_entities(status=None)}
@@ -219,7 +221,34 @@ def _story_sources(
         )
 
     for relationship in store.list_relationships():
-        if relationship.get("status") not in {"active", "confirmed", "proposed"}:
+        # K03 片 4：这条关系在**所读的那一幕**是什么状态，决定它算不算现场材料。
+        # 只看关系行上的当前投影会在两个方向上都答反：行已被旧接口改成 ended 而那一幕仍在同盟 ⇒ 少给；
+        # 行还 active 而那一幕早已决裂 ⇒ 多给。问不到阶段（没有时点的 legacy 基线、区间没覆盖、争议）
+        # 时沿用当前投影，但要把"这是沿用不是阶段答案"写进 reason —— 未知不等于"已知就是活跃"。
+        status = _text(relationship.get("status"))
+        reason = "已记录的故事关系"
+        if at_position_id:
+            phase = store.relationship_episode_at(relationship["id"], at_position_id=at_position_id)
+            phase_status = _text(phase.get("status"))
+            # "有没有已发生的那一段"要遍历候选来判，不能读查到的第一条：
+            # 同一时点上并排挂着 occurred + planned 两段（状态相同）时，head 是哪一段取决于行序，
+            # 按 head 写文案会让同一份材料在两种说法之间漂。
+            occurrence = "occurred" if any(
+                _text(item.get("occurrence")) == "occurred" for item in (phase.get("candidates") or [])
+            ) else _text(phase.get("occurrence"))
+            if phase_status == "disputed":
+                reason = f"已记录的故事关系（所读那一幕有争议阶段，沿用关系行当前投影 {status}，不替作者挑一答）"
+            elif occurrence == "planned":
+                # K03 §先测第四条"计划事件不作为既成事实"：`RELATION_STATUSES` 里没有 proposed/confirmed，
+                # "还在计划里"只由 occurrence 表达，所以**不能**拿计划阶段改写那一幕的现值 ——
+                # 否则一段"作者打算让它在第9幕破裂"的关系会直接被挤出材料，或反过来把没发生的当已发生。
+                reason = f"已记录的故事关系（所读那一幕只有计划中的阶段，未当既成事实采用，按关系行当前投影 {status}）"
+            elif phase_status and phase_status not in {"unknown", "disputed"}:
+                status = phase_status
+                reason = f"已记录的故事关系（按所读那一幕已发生的阶段：{status}）"
+            else:
+                reason = f"已记录的故事关系（所读那一幕问不到阶段，沿用关系行当前投影 {status}）"
+        if status not in {"active", "confirmed", "proposed"}:
             continue
         source_entity = entities.get(relationship.get("source_entity_id"), {})
         target_entity = entities.get(relationship.get("target_entity_id"), {})
@@ -231,9 +260,9 @@ def _story_sources(
                 relationship.get("relation_type", "关系"),
                 text,
                 priority=30,
-                reason="已记录的故事关系",
+                reason=reason,
                 project_id=store.project_id,
-                status=relationship.get("status", ""),
+                status=status,
             )
         )
 
@@ -326,7 +355,10 @@ def _note_sources(
             )
 
     if chapter:
-        chapter_list = store.list_chapters()
+        # "之前各章"问的是稿件顺序，不是最后改动过哪一篇：这里必须用 `chapter_sequence`，
+        # 用 `list_chapters`（`updated_at` 序）的话作者重排一次，前文就随"最近编辑的那篇"漂
+        # （实测重排后前文漂成空集，DEV-20260926-019）。
+        chapter_list = store.chapter_sequence()
         try:
             current_index = next(index for index, item in enumerate(chapter_list) if item["id"] == chapter["id"])
         except StopIteration:
@@ -492,42 +524,38 @@ def _project_inventory(notes_root: str | Path, store: StoryStateStore) -> dict[s
     }
 
 
-def build_context(
+# 旧 `scene` 词表到 §5.2 四类任务的映射：`relationship_analysis` 走检查，
+# 因为它要的是一大半对照证据，不是续写现场。
+TASK_TYPE_BY_SCENE = {
+    "chapter_generation": "continue",
+    "continuity_review": "check",
+    "outline_direction": "plan",
+    "relationship_analysis": "check",
+}
+
+
+def collect_context_candidates(
     notes_root: str | Path,
     store: StoryStateStore,
     *,
     scene: str,
-    chapter_id: str | None = None,
+    chapter: dict[str, Any] | None,
     query: str = "",
     tag_filters: Iterable[str] = (),
     source_ids: Iterable[str] = (),
-    max_chars: int = 12_000,
-    max_tokens: int | None = None,
     scope: str = "pov",
-) -> dict[str, Any]:
-    """Build a bounded, traceable and author-reviewable ContextBundle."""
+    story_position_id: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """发现候选资料 —— **只有一个所有者**。
 
-    scene = _text(scene)
-    if scene not in SCENES:
-        raise StoryStateError("unsupported scene")
-    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 128 <= max_chars <= MAX_CONTEXT_CHARS:
-        raise StoryStateError(f"max_chars must be between 128 and {MAX_CONTEXT_CHARS}")
-    if max_tokens is not None and (
-        isinstance(max_tokens, bool)
-        or not isinstance(max_tokens, int)
-        or not MIN_CONTEXT_TOKENS <= max_tokens <= MAX_CONTEXT_TOKENS
-    ):
-        raise StoryStateError(
-            f"max_tokens must be between {MIN_CONTEXT_TOKENS} and {MAX_CONTEXT_TOKENS}"
-        )
-    scope = _text(scope) or "pov"
-    if scope not in {"pov", "author", "project"}:
-        raise StoryStateError("unsupported context scope")
+    §5.1 要求"避免两套选择策略长期并行"，所以候选发现（当前章、故事记录、笔记与标签、RAG、
+    Agent 记忆、作者固定来源）全部走这里，`build_context` 与 `context_prep` 都是它的调用方：
+    第二个入口若自己再发现一遍，两处就会对"什么算相关"各说一套，而这类分叉只在产物里看得见。
+    返回按 `source_id` 合并过的候选（同优先级取最高、理由合并）与本次的检索轨迹。
 
-    chapter = store.get_chapter(chapter_id) if chapter_id else None
-    if chapter_id and chapter is None:
-        raise StoryStateError("chapter not found")
-
+    `story_position_id` 是**所读的那一幕**：关系要按那一幕的阶段决定算不算现场材料（K03 片 4），
+    所以它必须跟发现走，不能只在后面的判定里被用上 —— 那样两个方向都会答反。
+    """
     rag_context = retrieve_story_context(
         notes_root,
         store,
@@ -560,6 +588,7 @@ def build_context(
             scene=scene,
             chapter=chapter,
             scope=scope,
+            at_position_id=_text(story_position_id) or None,
         )
     )
     candidates.extend(
@@ -603,98 +632,246 @@ def build_context(
                 existing["excerpt"] = item["excerpt"]
 
     requested_source_ids = {str(item).strip() for item in source_ids if str(item).strip()}
-    for source_id in requested_source_ids:
+    pin_report: dict[str, list[Any]] = {"resolved": [], "refused": []}
+    for source_id in sorted(requested_source_ids):
         if source_id in merged:
             merged[source_id]["priority"] = -1
             merged[source_id]["reason"] = "作者固定来源；" + merged[source_id].get("reason", "")
-        elif source_id.startswith("entity:"):
-            entity_source = _entity_source(store, source_id.split(":", 1)[1], priority=-1, reason="作者固定来源")
-            if entity_source:
-                merged[source_id] = entity_source
-        elif source_id.startswith("note:"):
-            path = source_id.split(":", 1)[1]
-            content = get_note_content(str(Path(notes_root).expanduser().resolve()), path)
-            if content is not None:
-                merged[source_id] = _source(
-                    source_id,
-                    "note",
-                    Path(path).stem,
-                    content,
-                    priority=-1,
-                    reason="作者固定来源",
-                    project_id=store.project_id,
-                    path=path,
-                )
-
-    ordered = sorted(merged.values(), key=lambda item: (int(item["priority"]), item["source_id"]))
-    used = 0
-    used_tokens = 0
-    selected: list[dict[str, Any]] = []
-    for item in ordered:
-        text = item.get("text", "")
-        block = "\n".join(
-            part
-            for part in (
-                f"[{item['type']}] {item['label']}",
-                f"来源：{item['path']}" if item.get("path") else "",
-                text,
-            )
-            if part
-        )
-        separator = "\n\n" if selected else ""
-        available = max_chars - used - len(separator)
-        if available <= 0:
-            item["omitted_reason"] = "超出上下文预算"
+            pin_report["resolved"].append(source_id)
             continue
-        if len(block) > available:
-            block = block[:available]
-        separator_tokens = estimate_context_tokens(separator)
-        if max_tokens is not None:
-            available_tokens = max_tokens - used_tokens - separator_tokens
-            if available_tokens <= 0:
-                item["omitted_reason"] = "超出上下文 Token 预算"
+        kind, _, identifier = source_id.partition(":")
+        if kind == "note":
+            path = identifier
+            content = get_note_content(str(Path(notes_root).expanduser().resolve()), path)
+            if content is None:
+                pin_report["refused"].append({"source_id": source_id, "reason": "missing"})
                 continue
-            block = truncate_context_tokens(block, available_tokens)
-            if not block:
-                item["omitted_reason"] = "超出上下文 Token 预算"
-                continue
-        item["selected"] = True
-        item["included_chars"] = len(block)
-        item["included_tokens"] = estimate_context_tokens(block)
-        item["_model_block"] = block
-        selected.append(item)
-        used += len(separator) + len(block)
-        used_tokens += separator_tokens + item["included_tokens"]
+            merged[source_id] = _source(
+                source_id,
+                "note",
+                Path(path).stem,
+                content,
+                priority=-1,
+                reason="作者固定来源",
+                project_id=store.project_id,
+                path=path,
+            )
+            pin_report["resolved"].append(source_id)
+            continue
+        # 作者点名的结构化资料也要能钉住。今天只认 `entity:`/`note:` 两个前缀，
+        # 其余前缀**静默丢掉**（K01 的 N1）：点名一条事实，包里既没有它也没有一句为什么。
+        pinned = _story_record_source(store, kind, identifier, priority=-1, reason="作者固定来源")
+        if pinned is None:
+            pin_report["refused"].append({"source_id": source_id, "reason": "missing_or_other_project"})
+            continue
+        merged[source_id] = pinned
+        pin_report["resolved"].append(source_id)
+    return list(merged.values()), rag_context, pin_report
 
-    model_input = "\n\n".join(str(item.get("_model_block") or "") for item in selected)[:max_chars]
-    if max_tokens is not None:
-        model_input = truncate_context_tokens(model_input, max_tokens)
-    # The final string is the actual provider-facing payload. Recalculate the
-    # counter after both guards so the audit budget never reports the pre-cut
-    # candidate total.
-    used_tokens = estimate_context_tokens(model_input)
 
-    manifest = []
-    for item in ordered:
-        public = {
-            key: value
-            for key, value in item.items()
-            if key not in {"text", "_model_block"}
+def _story_record_source(
+    store: StoryStateStore, kind: str, record_id: str, *, priority: int, reason: str
+) -> dict[str, Any] | None:
+    """把一条结构化记录读成候选来源；不存在或不属于本项目就返回 None（不猜）。"""
+    record_id = _text(record_id)
+    if not record_id:
+        return None
+    try:
+        owner = store.locate_record(kind, record_id)
+    except StoryStateError:
+        return None
+    if owner is None or owner != store.project_id:
+        return None
+    if kind == "entity":
+        return _entity_source(store, record_id, priority=priority, reason=reason)
+    if kind == "chapter":
+        chapter = store.get_chapter(record_id)
+        if chapter is None:
+            return None
+        return _source(
+            f"chapter:{record_id}",
+            "chapter",
+            chapter.get("title", record_id),
+            json.dumps(chapter.get("contract") or {}, ensure_ascii=False),
+            priority=priority,
+            reason=reason,
+            project_id=store.project_id,
+            path=chapter.get("note_path", ""),
+        )
+    readers = {
+        "fact": lambda: next((item for item in store.list_facts() if item["id"] == record_id), None),
+        "relationship": lambda: store.get_relationship(record_id),
+        "event": lambda: store.get_event(record_id),
+        "thread": lambda: store.get_thread(record_id),
+    }
+    reader = readers.get(kind)
+    if reader is None:
+        return None
+    record = reader()
+    if record is None:
+        return None
+    label = str(record.get("title") or record.get("name") or record.get("relation_type") or record.get("predicate") or record_id)
+    body = json.dumps(
+        {key: value for key, value in record.items() if key not in {"metadata", "evidence"}},
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return _source(
+        f"{kind}:{record_id}",
+        kind,
+        label,
+        body,
+        priority=priority,
+        reason=reason,
+        project_id=store.project_id,
+    )
+
+
+def build_context(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    *,
+    scene: str,
+    chapter_id: str | None = None,
+    query: str = "",
+    tag_filters: Iterable[str] = (),
+    source_ids: Iterable[str] = (),
+    max_chars: int = 12_000,
+    max_tokens: int | None = None,
+    scope: str = "pov",
+    viewer_entity_id: str | None = None,
+    story_position_id: str | None = None,
+    editor_selection: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a bounded, traceable and author-reviewable ContextBundle."""
+
+    scene = _text(scene)
+    if scene not in SCENES:
+        raise StoryStateError("unsupported scene")
+    if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not 128 <= max_chars <= MAX_CONTEXT_CHARS:
+        raise StoryStateError(f"max_chars must be between 128 and {MAX_CONTEXT_CHARS}")
+    if max_tokens is not None and (
+        isinstance(max_tokens, bool)
+        or not isinstance(max_tokens, int)
+        or not MIN_CONTEXT_TOKENS <= max_tokens <= MAX_CONTEXT_TOKENS
+    ):
+        raise StoryStateError(
+            f"max_tokens must be between {MIN_CONTEXT_TOKENS} and {MAX_CONTEXT_TOKENS}"
+        )
+    scope = _text(scope) or "pov"
+    if scope not in {"pov", "author", "project"}:
+        raise StoryStateError("unsupported context scope")
+
+    chapter = store.get_chapter(chapter_id) if chapter_id else None
+    if chapter_id and chapter is None:
+        raise StoryStateError("chapter not found")
+
+    # 这一条 import 必须在函数里：`context_prep` 在模块级用本模块的发现通道（它拥有打包，
+    # 本模块拥有发现），放到文件头会形成循环导入 —— 依赖方向是"适配层 → 服务"，不是反向。
+    from .context_prep import prepare_task_context
+
+    artifact = prepare_task_context(
+        store,
+        task_type=TASK_TYPE_BY_SCENE[scene],
+        notes_root=str(notes_root),
+        chapter_id=chapter["id"] if chapter else None,
+        query=_text(query),
+        tag_filters=tag_filters,
+        purpose="pov_generation" if scope == "pov" else "author_view",
+        fixed_source_ids=source_ids,
+        budget={"max_chars": max_chars, "max_tokens": max_tokens},
+        # K06 翻向：这一格从"只换打包"变成"换包里有什么"。
+        # `include_scene_window=True` —— 生成场景要的就是章末现场（以前只端上章首）；
+        # `apply_viewer_filter=(scope == "pov")` —— 作者/项目档按 §5.2 第 3 步仍不越权，
+        # POV 档在进模型之前先过那唯一一处范围判定。
+        editor_selection=editor_selection,
+        viewer_entity_id=viewer_entity_id,
+        story_position_id=story_position_id,
+        include_scene_window=True,
+        apply_viewer_filter=scope == "pov",
+    )
+    rag_context = artifact.get("retrieval_source") or {}
+    requested_source_ids = {str(item).strip() for item in source_ids if str(item).strip()}
+
+    legacy_reasons = {
+        "budget": "超出上下文预算",
+        "token_budget": "超出上下文 Token 预算",
+        "char_ceiling": "超出上下文预算（整块退让）",
+        "token_ceiling": "超出上下文 Token 预算（整块退让）",
+        "excluded_by_author": "作者排除来源",
+        "empty": "内容为空",
+        "missing": "固定来源不存在或不属于本项目",
+        "missing_or_other_project": "固定来源不存在或不属于本项目",
+        "cross_project": "固定来源属于另一个项目",
+        # K06 翻向之后这一格会在现役包里出现：兜底文案，真正文案取判定给的 detail
+        "scope": "范围判定挡下",
+    }
+
+    def _legacy_row(row: Mapping[str, Any], *, kept: bool) -> dict[str, Any]:
+        reason_code = str(row.get("reason") or "") if not kept else ""
+        return {
+            "source_id": row["source_id"],
+            "type": row.get("type", ""),
+            "label": row.get("label", ""),
+            "path": row.get("path", ""),
+            "locator": row.get("locator", ""),
+            "status": row.get("status", ""),
+            "priority": row.get("priority") if row.get("priority") is not None else 99,
+            "reason": row.get("reason", "") if kept else str(row.get("detail") or row.get("reason", "")),
+            "project_id": row.get("project_id") or store.project_id,
+            "excerpt": row.get("excerpt", "") if kept else "",
+            "content_fingerprint": row.get("content_fingerprint", ""),
+            "selected": kept,
+            # 机器码与给人看的那句分开给：旧字段只有中文文案，判据要么按文案比（一改文案就碎），
+            # 要么把码原样端出去（作者对着 `scope` 猜）。两个字段各管一头。
+            "omitted_code": "" if kept else reason_code,
+            # 范围判定那一格要说判定给的理由（"没被标过知道"与"作者标过他不知道"不是一回事），
+            # 只回一个机器码等于让作者对着 `scope` 猜
+            "omitted_reason": ""
+            if kept
+            else (
+                str(row.get("detail") or legacy_reasons["scope"])
+                if reason_code == "scope"
+                else legacy_reasons.get(reason_code, reason_code)
+            ),
+            "included_chars": int(row.get("included_chars") or 0),
+            "included_tokens": int(row.get("included_tokens") or 0),
+            # 新层才有的信息，旧键之上叠加（旧消费者读不到也不影响）
+            "bucket": row.get("bucket", ""),
+            "relevance": int(row.get("relevance") or 0),
+            "proximity": int(row.get("proximity") or 0),
+            "authority": int(row.get("authority") or 0),
+            "borrowed": bool(row.get("borrowed", False)),
+            "partial": bool(row.get("partial", False)),
+            "missing_range": row.get("missing_range"),
+            # 这一行里嵌着的、被同一判定裁掉的别条记录数：不发出去的那几块也要能从清单上看见
+            "embedded_withheld": int(row.get("embedded_withheld") or 0),
         }
-        manifest.append(public)
+
+    manifest = [_legacy_row(row, kept=True) for row in artifact["included"]] + [
+        _legacy_row(row, kept=False) for row in artifact["omitted"]
+    ]
+    manifest.sort(key=lambda row: (int(row["priority"]), str(row["source_id"])))
     visible_sources = [
         {
-            "source_id": item["source_id"],
-            "type": item["type"],
-            "label": item["label"],
-            "path": item.get("path", ""),
-            "locator": item.get("locator", ""),
-            "excerpt": item.get("excerpt", ""),
-            "content_fingerprint": item.get("content_fingerprint", ""),
-            "project_id": store.project_id,
+            "source_id": row["source_id"],
+            "type": row["type"],
+            "label": row["label"],
+            "path": row["path"],
+            "locator": row["locator"],
+            "excerpt": row["excerpt"],
+            "content_fingerprint": row["content_fingerprint"],
+            "project_id": row["project_id"],
         }
-        for item in ordered
+        for row in manifest
     ]
+    model_input = str(artifact["model_input"])
+    # DEC-004（`#DEV-20260927-033` 把"产出可见投影并只对投影算指纹"判给打包层）：
+    # 原先这里把**整份原始 manifest**喂进哈希，被挡那些行的 `content_fingerprint` 就是
+    # 被挡正文自己的 sha256（实测：只改视角读不到的那条事实，`model_input` 一字不变而 `fingerprint` 变了）。
+    # 现在哈希的对象与送出去的材料是同一份投影；规则本体在 `#backend/scope_projection.py`，
+    # 网关那一道幂等校验共用它，不各写一遍。
+    visible_manifest = visible_projection(manifest)
     fingerprint = _fingerprint(
         {
             "project_id": store.project_id,
@@ -705,19 +882,20 @@ def build_context(
             "tag_filters": sorted(normalize_tag(tag) for tag in tag_filters if normalize_tag(tag)),
             "source_ids": sorted(requested_source_ids),
             "scope": scope,
-            "retrieval": rag_context.get("trace", {}),
-            "retrieval_input_fingerprint": rag_context.get("input_fingerprint", ""),
-            "retrieval_index": rag_context.get("index", {}),
+            # 检索那三样是**裁之前**的产物（RAG 的 `input_fingerprint` 是对整份语料算的，
+            # 含视角读不到的那些块）⇒ 按 DEC-004 不许进模型侧投影的哈希输入。
+            # 可见材料变了照样会改下面的 `manifest`，K05/K07 的修订失效判据不依赖这一项。
             "manifest": [
                 (
-                    item["source_id"],
-                    item.get("content_fingerprint", ""),
-                    item["selected"],
-                    item["included_chars"],
-                    item.get("included_tokens", 0),
-                    item["omitted_reason"],
+                    # 摘过身份的那几行没有 `source_id` / 指纹了 —— 这正是"投影与哈希同一份材料"的意思
+                    row.get("source_id", ""),
+                    row.get("content_fingerprint", ""),
+                    row["selected"],
+                    row["included_chars"],
+                    row["included_tokens"],
+                    row["omitted_reason"],
                 )
-                for item in manifest
+                for row in visible_manifest
             ],
         }
     )
@@ -742,9 +920,28 @@ def build_context(
             "max_chars": max_chars,
             "used_chars": len(model_input),
             "max_tokens": max_tokens,
-            "used_tokens": used_tokens,
-            "candidate_count": len(ordered),
-            "selected_count": len(selected),
-            "omitted_count": sum(1 for item in ordered if item.get("omitted_reason")),
+            "used_tokens": estimate_context_tokens(model_input),
+            "candidate_count": len(manifest),
+            "selected_count": sum(1 for row in manifest if row["selected"]),
+            "omitted_count": sum(1 for row in manifest if row["omitted_reason"]),
+            # 旧键之上新增的分桶账：作者视图与 K05 的缺口判定读这一份
+            "buckets": artifact["budget"]["buckets"],
+            "packable_chars": artifact["budget"]["packable_chars"],
+            "reserved_chars": artifact["budget"]["reserved_chars"],
+            "borrowed_rows": artifact["budget"]["borrowed_rows"],
+            "unused_chars": artifact["budget"]["unused_chars"],
+            "estimated": True,
         },
+        "coverage_gaps": artifact["coverage_gaps"],
+        "context_prep_version": artifact["policy_version"],
+        "preparation_id": artifact["preparation_id"],
+        # 适配层今天只换了"怎么打包"，没换"包里有什么"。这两格翻向排在 K06，
+        # 先把没翻这件事写进产物：不然作者只能读 manifest 猜是不是又漏了一层。
+        "scene_window_included": artifact["request"]["include_scene_window"],
+        "viewer_filter_applied": artifact["viewer_filter_applied"],
+        # 这次到底用了谁的钥匙、钥匙是从哪来的：POV 档被降级成作者范围读时，消费方要看这一格
+        "purpose_applied": artifact["purpose_applied"],
+        "viewer_entity_id": artifact["viewer_entity_id"],
+        "viewer_entity_source": artifact["viewer_entity_source"],
+        "partial_count": sum(1 for row in manifest if row["partial"]),
     }

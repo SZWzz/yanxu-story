@@ -1633,6 +1633,7 @@ def test_registered_story_tools_read_project_scoped_state(tmp_path):
             "candidates": await call(
                 "list_story_draft_candidates", {"chapter_id": chapter["id"]}
             ),
+            "setting_candidates": await call("list_story_setting_candidates", {"limit": 10}),
             "deliveries": await call("list_story_deliveries", {}),
         }
 
@@ -1649,7 +1650,15 @@ def test_registered_story_tools_read_project_scoped_state(tmp_path):
     assert result["search"]["results"][0]["id"] == entity["id"]
     assert any(node["id"] == chapter["id"] for node in result["graph"]["nodes"])
     assert result["diagnostics"]["project_id"] == "alpha"
-    assert result["proposals"] == {"project_id": "alpha", "proposals": []}
+    assert result["diagnostics"]["withheld"] == [] and result["diagnostics"]["scope"]["filtered"] is False, (
+        "诊断行也换成同一种形状：作者档那一份要写着「这一趟没挡任何东西」，"
+        "否则读的人分不出「没有诊断」与「诊断行被范围判定挡下」"
+    )
+    assert result["proposals"]["project_id"] == "alpha"
+    assert result["proposals"]["proposals"] == [] and result["proposals"]["withheld"] == [], (
+        "提案清单也换成同一种形状：空的 `withheld` 必须在场，"
+        "否则读的人分不出「这一趟没有挂起提案」与「有，但被范围判定挡下」"
+    )
     assert result["card_sets"]["project_id"] == "alpha"
     assert result["card_sets"]["card_sets"] == []
     assert result["card_sets"]["selection_contract"]["required_for"] == []
@@ -1658,6 +1667,20 @@ def test_registered_story_tools_read_project_scoped_state(tmp_path):
         "outline",
         "draft",
     ]
-    assert result["runs"] == {"project_id": "alpha", "runs": []}
+    assert result["runs"]["project_id"] == "alpha"
+    assert result["runs"]["runs"] == [] and result["runs"]["withheld"] == [], (
+        "叙事运行清单换成同一种形状：空的 `withheld` 必须在场，"
+        "否则读的人分不出「这一趟没有运行」与「有，但它属于读者没翻到的那一章」"
+    )
+    assert result["runs"]["scope"]["filtered"] is False
     assert result["candidates"] == {"project_id": "alpha", "candidates": []}
-    assert result["deliveries"] == {"project_id": "alpha", "deliveries": []}
+    assert result["setting_candidates"]["candidates"] == [] and result["setting_candidates"]["withheld"] == [], (
+        "设定候选清单也换成同一种形状：空的 `withheld` 必须在场，"
+        "否则读的人分不出「没有候选」与「有候选，但它属于读者没翻到的那一章」"
+    )
+    deliveries = result["deliveries"]
+    assert deliveries["project_id"] == "alpha"
+    assert deliveries["deliveries"] == [] and deliveries["withheld"] == [], (
+        "交付物清单与其余清单面同一种形状：空的 `withheld` 也得在场，"
+        "读的人才分得清\"这一趟没有交付物\"与\"有，但被范围判定挡下\""
+    )

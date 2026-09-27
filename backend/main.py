@@ -1252,6 +1252,9 @@ def build_story_narrative_context(project_id: str | None, data: dict, chapter_id
         source_ids=data.get("source_ids", []),
         max_chars=data.get("max_chars", 12_000),
         scope=data.get("scope", "pov"),
+        # 视角与故事时点由作者这一侧显式给；不筛与"筛不动"由产物自己说
+        viewer_entity_id=data.get("viewer_entity_id"),
+        story_position_id=data.get("story_position_id"),
     )
     return {
         "fingerprint": context["fingerprint"],
@@ -1596,6 +1599,8 @@ async def preview_story_context(data: dict, project_id: str | None = None):
             source_ids=data.get("source_ids", []),
             max_chars=data.get("max_chars", 12_000),
             scope=data.get("scope", "pov"),
+            viewer_entity_id=data.get("viewer_entity_id"),
+            story_position_id=data.get("story_position_id"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -2918,6 +2923,454 @@ async def get_story_thread(thread_id: str, project_id: str | None = None):
         if thread is None:
             raise HTTPException(status_code=404, detail="thread not found")
         return thread
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/catalogs", tags=["Story"])
+async def list_story_catalogs(project_id: str | None = None):
+    """K02 §4.1 的导航投影读取面：目录树与成员引用都是投影，不是第二套正典。"""
+    try:
+        store = get_story_store(project_id)
+        return {"catalogs": store.list_catalogs()}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/catalogs", tags=["Story"])
+async def create_story_catalog(data: dict, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).create_catalog(
+            name=data.get("name", ""),
+            parent_id=data.get("parent_id"),
+            position=data.get("position"),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/catalogs/{catalog_id}", tags=["Story"])
+async def move_story_catalog(catalog_id: str, data: dict, project_id: str | None = None):
+    """只动挂父与顺序：目录归类不改故事中的"位于/包含"，那些走 relationships。"""
+    try:
+        if "parent_id" not in data:
+            # 少了这个键就默认"移到根"，等于一次笔误把目录顶层化：要求显式传 null。
+            raise StoryStateError("parent_id is required; send null to move a catalog to the root")
+        return get_story_store(project_id).move_catalog(
+            catalog_id,
+            parent_id=data.get("parent_id"),
+            position=data.get("position"),
+            expected_revision_id=data.get("expected_revision_id"),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/catalogs/{catalog_id}", tags=["Story"])
+async def delete_story_catalog(catalog_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).delete_catalog(catalog_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/catalogs/{catalog_id}/members", tags=["Story"])
+async def list_story_catalog_members(catalog_id: str, project_id: str | None = None):
+    try:
+        return {"members": get_story_store(project_id).list_catalog_members(catalog_id)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/catalogs/{catalog_id}/members", tags=["Story"])
+async def add_story_catalog_member(catalog_id: str, data: dict, project_id: str | None = None):
+    """挂一条引用。类型与所指记录必须对得上，且必须落在本项目内。"""
+    try:
+        return get_story_store(project_id).add_catalog_member(
+            catalog_id,
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            position=data.get("position"),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/catalog-members/{member_id}", tags=["Story"])
+async def remove_story_catalog_member(member_id: str, project_id: str | None = None):
+    """删导航引用：权威记录原样留着。"""
+    try:
+        return get_story_store(project_id).remove_catalog_member(member_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/positions", tags=["Story"])
+async def list_story_positions(project_id: str | None = None):
+    """K03 §4.2 的故事位置：显式顺序 + 可选虚构日历标签，序号允许为空。"""
+    try:
+        return {"positions": get_story_store(project_id).list_positions()}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/positions", tags=["Story"])
+async def create_story_position(data: dict, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).create_position(
+            label=data.get("label", ""),
+            chapter_id=data.get("chapter_id"),
+            ordinal=data.get("ordinal"),
+            calendar_label=data.get("calendar_label", ""),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/positions/precedence", tags=["Story"])
+async def add_story_position_precedence(data: dict, project_id: str | None = None):
+    """"A 早于 B"。成环是 400，不是悄悄收下之后让顺序问不出来。"""
+    try:
+        return get_story_store(project_id).add_position_precedence(
+            before_position_id=data.get("before_position_id", ""),
+            after_position_id=data.get("after_position_id", ""),
+            note=data.get("note", ""),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/positions/cause", tags=["Story"])
+async def add_story_position_cause(data: dict, project_id: str | None = None):
+    """"A 导致 B"：与先后边分开写、各自查环 —— 早于不等于导致。"""
+    try:
+        return get_story_store(project_id).add_position_cause(
+            source_position_id=data.get("source_position_id", ""),
+            target_position_id=data.get("target_position_id", ""),
+            note=data.get("note", ""),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/positions/{position_id}/order", tags=["Story"])
+async def get_story_position_order(position_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).position_order(position_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/relationships/{relationship_id}/episodes", tags=["Story"])
+async def list_story_relationship_episodes(relationship_id: str, project_id: str | None = None):
+    """一条关系的全部故事阶段：当前投影与历史阶段是两件事，这里只给历史。"""
+    try:
+        return {"episodes": get_story_store(project_id).list_relationship_episodes(relationship_id)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/relationships/{relationship_id}/episodes", tags=["Story"])
+async def add_story_relationship_episode(relationship_id: str, data: dict, project_id: str | None = None):
+    """挂一段阶段。互相矛盾的区间重叠要么 400，要么显式带 `allow_overlap` 记成争议。"""
+    try:
+        return get_story_store(project_id).add_relationship_episode(
+            relationship_id,
+            status=data.get("status", ""),
+            start_position_id=data.get("start_position_id"),
+            end_position_id=data.get("end_position_id"),
+            occurrence=data.get("occurrence", "occurred"),
+            notes=data.get("notes", ""),
+            evidence=data.get("evidence"),
+            metadata=data.get("metadata", {}),
+            allow_overlap=bool(data.get("allow_overlap", False)),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/relationships/{relationship_id}/episode-at", tags=["Story"])
+async def read_story_relationship_episode_at(
+    relationship_id: str,
+    position_id: str,
+    only_occurred: bool = False,
+    project_id: str | None = None,
+):
+    """按故事位置问"这一刻这条关系是什么状态"。未知就是 `unknown`，不挑一段顶上去。"""
+    try:
+        return get_story_store(project_id).relationship_episode_at(
+            relationship_id, at_position_id=position_id, only_occurred=only_occurred
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/episodes/{episode_id}", tags=["Story"])
+async def remove_story_relationship_episode(episode_id: str, project_id: str | None = None):
+    """删一段历史阶段：关系行的当前投影不受影响。"""
+    try:
+        return get_story_store(project_id).remove_relationship_episode(episode_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/events", tags=["Story"])
+async def list_story_events(project_id: str | None = None):
+    try:
+        return {"events": get_story_store(project_id).list_events()}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/events", tags=["Story"])
+async def create_story_event(data: dict, project_id: str | None = None):
+    """一条事件：多条故事线各挂一个节点指回**同一条**，不每条线各抄一份。"""
+    try:
+        return get_story_store(project_id).create_event(
+            title=data.get("title", ""),
+            summary=data.get("summary", ""),
+            position_id=data.get("position_id"),
+            occurrence=data.get("occurrence", "occurred"),
+            evidence=data.get("evidence"),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/threads/{thread_id}/nodes", tags=["Story"])
+async def list_story_thread_nodes(thread_id: str, project_id: str | None = None):
+    try:
+        return {"nodes": get_story_store(project_id).list_thread_nodes(thread_id)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/threads/{thread_id}/nodes", tags=["Story"])
+async def add_story_thread_node(thread_id: str, data: dict, project_id: str | None = None):
+    """埋设 / 推进 / 兑现。`occurrence` 不给就跟随所连事件；显式矛盾要拒，不静默改档。"""
+    try:
+        return get_story_store(project_id).add_thread_node(
+            thread_id,
+            stage=data.get("stage", ""),
+            event_id=data.get("event_id"),
+            position_id=data.get("position_id"),
+            occurrence=data.get("occurrence"),
+            note=data.get("note", ""),
+            evidence=data.get("evidence"),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/threads/{thread_id}/roadmap", tags=["Story"])
+async def read_story_thread_roadmap(thread_id: str, project_id: str | None = None):
+    """这条线三档各走到哪、还缺哪几档。"""
+    try:
+        return get_story_store(project_id).thread_roadmap(thread_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/threads/{thread_id}/progress-at", tags=["Story"])
+async def read_story_thread_progress_at(
+    thread_id: str,
+    position_id: str,
+    only_occurred: bool = False,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_store(project_id).thread_progress_at(
+            thread_id, at_position_id=position_id, only_occurred=only_occurred
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/thread-nodes/{node_id}", tags=["Story"])
+async def remove_story_thread_node(node_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).remove_thread_node(node_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/cognitions", tags=["Story"])
+async def list_story_cognitions(
+    knower_entity_id: str | None = None,
+    record_type: str | None = None,
+    record_id: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "cognitions": get_story_store(project_id).list_cognitions(
+                knower_entity_id=knower_entity_id, record_type=record_type, record_id=record_id
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/cognitions", tags=["Story"])
+async def record_story_cognition(data: dict, project_id: str | None = None):
+    """记一条"谁相信什么"。误解写在这里，不写回正典。"""
+    try:
+        return get_story_store(project_id).record_cognition(
+            data.get("knower_entity_id", ""),
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            stance=data.get("stance", ""),
+            content=data.get("content", ""),
+            from_position_id=data.get("from_position_id"),
+            until_position_id=data.get("until_position_id"),
+            evidence=data.get("evidence"),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/cognitions/{cognition_id}", tags=["Story"])
+async def remove_story_cognition(cognition_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).remove_cognition(cognition_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/disclosures", tags=["Story"])
+async def list_story_disclosures(
+    record_type: str | None = None,
+    record_id: str | None = None,
+    audience: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "disclosures": get_story_store(project_id).list_disclosures(
+                record_type=record_type, record_id=record_id, audience=audience
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/disclosures", tags=["Story"])
+async def record_story_disclosure(data: dict, project_id: str | None = None):
+    """读者（或某人物）在第几幕被告知 —— 与事情发生在第几幕各存各的。"""
+    try:
+        return get_story_store(project_id).record_disclosure(
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            audience=data.get("audience", "reader"),
+            position_id=data.get("position_id"),
+            evidence=data.get("evidence"),
+            metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/disclosures/{disclosure_id}", tags=["Story"])
+async def remove_story_disclosure(disclosure_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).remove_disclosure(disclosure_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/visibility-grants", tags=["Story"])
+async def list_story_visibility_grants(
+    record_type: str | None = None,
+    record_id: str | None = None,
+    project_id: str | None = None,
+):
+    """DEC-007：作者本地界面读得到"这条 `pov-limited` 点名给了谁"。
+
+    这一族是**作者侧的名单**，不是模型输入：模型那一面只问 `#record_scope` 得到的
+    `visibility` / `pov_grant_count`（报数不报名），没有读名单成员、也没有写名单的工具。
+    """
+
+    try:
+        return {
+            "grants": get_story_store(project_id).list_visibility_grants(
+                record_type=record_type, record_id=record_id
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/visibility-grants", tags=["Story"])
+async def add_story_visibility_grant(data: dict, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).add_visibility_grant(
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            entity_id=data.get("entity_id", ""),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/visibility-grants/{grant_id}", tags=["Story"])
+async def remove_story_visibility_grant(grant_id: str, project_id: str | None = None):
+    """撤名是"作者改了主意"，不是"没这东西" ⇒ 找不到要报 4xx，静默 200 会让界面以为撤成功了。"""
+
+    try:
+        removed = get_story_store(project_id).remove_visibility_grant(grant_id)
+        if removed is None:
+            raise StoryStateError(f"POV grant not found: {grant_id}")
+        return removed
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/scope", tags=["Story"])
+async def read_story_record_scope(
+    record_type: str,
+    record_id: str,
+    viewer_entity_id: str | None = None,
+    at_position_id: str | None = None,
+    reader_position_id: str | None = None,
+    project_id: str | None = None,
+):
+    """**一处**范围判定：这条资料此刻对这个视角能不能用。
+
+    `at_position_id` 是写到哪一幕（故事轴），`reader_position_id` 是读者读到哪（披露轴）——
+    两条轴不共用一个数，否则插叙永远判不可用。
+    """
+    try:
+        return get_story_store(project_id).record_scope(
+            record_type=record_type,
+            record_id=record_id,
+            viewer_entity_id=viewer_entity_id,
+            at_position_id=at_position_id,
+            reader_position_id=reader_position_id,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/scope/check", tags=["Story"])
+async def filter_story_records_by_scope(data: dict, project_id: str | None = None):
+    """批量判定。排除项只带类型、id 与理由，**不带正文**。"""
+    try:
+        records = [
+            (str(item.get("record_type") or ""), str(item.get("record_id") or ""))
+            for item in (data.get("records") or [])
+            if isinstance(item, Mapping)
+        ]
+        return get_story_store(project_id).filter_records_for_scope(
+            records,
+            viewer_entity_id=data.get("viewer_entity_id"),
+            at_position_id=data.get("at_position_id"),
+            reader_position_id=data.get("reader_position_id"),
+        )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -4965,7 +5418,11 @@ async def get_document(document_id: str, project_id: str | None = None, include:
                 document["content"] = None
             else:
                 raw = target.read_bytes()[:DOCUMENT_CONTENT_LIMIT_BYTES]
-                document["content"] = raw.decode("utf-8", errors="replace")
+                # 与 `document_service` 用同一个读法：`read_text` 把 CRLF/CR 归一成 LF，
+                # 而 `content_fingerprint` 算的正是归一后的那串文本。原来这里直接解字节，
+                # 于是同一份回包里的正文与它自己的版本戳对不上 —— 前端没法核对"盘上没变"。
+                text = raw.decode("utf-8", errors="replace")
+                document["content"] = text.replace("\r\n", "\n").replace("\r", "\n")
                 document["content_truncated"] = target.stat().st_size > len(raw)
         return {"project_id": service.store.project_id, "document": document}
     except StoryStateError as exc:

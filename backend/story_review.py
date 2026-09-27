@@ -290,19 +290,24 @@ class ReviewService:
         *,
         chapter_id: str | None = None,
         limit: int = 50,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
+        """按创建时间倒排取审计。`offset` 供"先判范围再截断"那条链往下走：
+        视角档里被挡下的审计行不占名额，只取前 N 条再过闸会把可读的那几次挤掉。"""
         if not isinstance(limit, int) or not 1 <= limit <= 200:
             raise ReviewError("limit must be between 1 and 200")
+        if not isinstance(offset, int) or offset < 0:
+            raise ReviewError("offset must be a non-negative integer")
         clauses = ["project_id = ?"]
         params: list[Any] = [self.store.project_id]
         if chapter_id:
             clauses.append("chapter_id = ?")
             params.append(str(chapter_id))
-        params.append(limit)
+        params.extend([limit, offset])
         with self.store._connect() as connection:
             rows = connection.execute(
                 f"SELECT * FROM story_audits WHERE {' AND '.join(clauses)} "
-                "ORDER BY created_at DESC, id DESC LIMIT ?",
+                "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
         return [self._audit(row) for row in rows]

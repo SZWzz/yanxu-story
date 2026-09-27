@@ -227,6 +227,26 @@ class _SkillRecord:
         }
 
 
+# 作者放进这个项目的技能住在这些目录里：`SkillRuntime` 的发现路径与文件/检索面的排除路径**共用这一份**
+PROJECT_SKILL_ROOT_RELATIVES: tuple[str, ...] = (
+    ".storyide/skills",
+    ".agents/skills",
+    ".claude/skills",
+    "skills",
+)
+
+
+def project_skill_roots(workspace_root: str | Path) -> tuple[Path, ...]:
+    """把上面那份相对形状翻译成绝对根。
+
+    为什么单独成一个函数：技能文本"不进 POV 模型输入"这条规则（DEC-005）要在清单、正文、
+    系统索引、**文件遍历与检索语料**五种入口上成立。目录名各写一遍就是改一处漏一处 ——
+    与"范围判定只留一个 owner"是同一条纪律。
+    """
+    root = Path(workspace_root).expanduser().resolve(strict=False)
+    return tuple(root / relative for relative in PROJECT_SKILL_ROOT_RELATIVES)
+
+
 class SkillRuntime:
     """Discover and load Agent Skills without expanding tool authority."""
 
@@ -248,12 +268,7 @@ class SkillRuntime:
         self.available_tools = None if available_tools is None else frozenset(str(item) for item in available_tools)
         self.max_skill_chars = max(1_000, int(max_skill_chars))
         self.max_resource_chars = max(1_000, int(max_resource_chars))
-        project_roots = list(skill_roots or (
-            self.workspace_root / ".storyide" / "skills",
-            self.workspace_root / ".agents" / "skills",
-            self.workspace_root / ".claude" / "skills",
-            self.workspace_root / "skills",
-        ))
+        project_roots = list(skill_roots or project_skill_roots(self.workspace_root))
         app_root = Path(__file__).resolve().parent.parent / "skills"
         roots = project_roots + list(builtin_roots or (app_root,))
         self._roots: list[tuple[Path, str]] = []
@@ -328,10 +343,25 @@ class SkillRuntime:
                 try:
                     record = self._load_record(directory, source=source)
                 except _SkillSkipped as exc:
-                    skipped.append({"name": directory.name, "path": self._display_path(directory, source=source), "reason": exc.reason})
+                    skipped.append(
+                        {
+                            "name": directory.name,
+                            "path": self._display_path(directory, source=source),
+                            "source": source,
+                            "reason": exc.reason,
+                        }
+                    )
                     continue
                 except SkillError as exc:
-                    skipped.append({"name": directory.name, "path": self._display_path(directory, source=source), "reason": "invalid_skill", "error": str(exc)})
+                    skipped.append(
+                        {
+                            "name": directory.name,
+                            "path": self._display_path(directory, source=source),
+                            "source": source,
+                            "reason": "invalid_skill",
+                            "error": str(exc),
+                        }
+                    )
                     continue
                 records.append(record)
                 if len(records) >= _MAX_CATALOG_ITEMS:
@@ -386,14 +416,24 @@ class SkillRuntime:
             result["metadata"] = record.descriptor()
         return result
 
-    def system_prompt_index(self) -> str:
+    def system_prompt_index(self, *, include_project_skills: bool = True) -> str:
+        """拼进系统指令的那份索引。`include_project_skills=False` 时把作者放进这个项目的技能整格摘掉。
+
+        DEC-005：项目技能的名字与描述都是作者写的自由文本，没有任何可判挂点 ⇒ 判不动就不进模型输入。
+        平台自带的（`source == "builtin"`）不受这一条牵连。
+        """
         catalog = self.list_skills()
-        if not catalog["skills"]:
+        skills = [
+            item
+            for item in catalog["skills"]
+            if include_project_skills or str(item.get("source") or "") != "project"
+        ]
+        if not skills:
             return ""
         lines = [
             "Available Agent Skills (metadata only; use view_skill to load one when relevant):",
         ]
-        for item in catalog["skills"]:
+        for item in skills:
             line = f"- {item['name']}: {item['description']}"
             if item.get("requires_tools"):
                 line += f" [requires: {', '.join(item['requires_tools'])}]"

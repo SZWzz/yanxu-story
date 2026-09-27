@@ -1231,10 +1231,7 @@ class NarrativeStore:
             raise NarrativeError("draft candidate revision does not match the expected revision", code="stale_result")
         if chapter["current_revision_id"] != candidate["base_revision_id"]:
             with self.store._connect() as connection:
-                connection.execute(
-                    "UPDATE draft_candidates SET status = 'stale', updated_at = ? WHERE id = ? AND project_id = ?",
-                    (_now(), candidate_id, self.store.project_id),
-                )
+                self._mark_candidate_stale(connection, candidate_id)
             raise NarrativeError("draft candidate is stale for the current chapter revision")
         try:
             updated = adapter.update(
@@ -1247,22 +1244,38 @@ class NarrativeStore:
         except (StoryStateError, OSError, ValueError) as exc:
             if "revision conflict" in str(exc):
                 with self.store._connect() as connection:
-                    connection.execute(
-                        "UPDATE draft_candidates SET status = 'stale', updated_at = ? WHERE id = ? AND project_id = ?",
-                        (_now(), candidate_id, self.store.project_id),
-                    )
+                    self._mark_candidate_stale(connection, candidate_id)
                 raise NarrativeError("draft candidate is stale for the current chapter revision") from exc
             raise
         with self.store._connect() as connection:
-            connection.execute(
-                "UPDATE draft_candidates SET status = 'applied', applied_revision_id = ?, author_message = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-                (updated["current_revision_id"], str(author_message or "").strip(), _now(), candidate_id, self.store.project_id),
+            self._mark_candidate_applied(
+                connection, candidate_id, updated["current_revision_id"], str(author_message or "").strip()
             )
         return {"draft": self.get_candidate(candidate_id), "chapter": updated}
 
-    @staticmethod
-    def _natural_key(value: str) -> list[Any]:
-        return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
+    # 预检（`get_candidate` 看 `status == 'staged'`）挡不住"预检之后、落笔之前"那一段：
+    # 并发的另一个写者若已经落了终态，不带条件的写法就会把赢家的 `applied` 改回 `stale`，
+    # 行里却还留着赢家的 `applied_revision_id` —— 一处自相矛盾的终态（实测两判据皆红）。
+    # 所以两条落笔都只允许从 `staged` 走一次，改到 0 行就报"已经定过了"，不静默回写。
+    def _mark_candidate_stale(self, connection: Any, candidate_id: str) -> None:
+        stale = connection.execute(
+            "UPDATE draft_candidates SET status = 'stale', updated_at = ?"
+            " WHERE id = ? AND project_id = ? AND status = 'staged'",
+            (_now(), candidate_id, self.store.project_id),
+        )
+        if int(stale.rowcount or 0) == 0:
+            raise NarrativeError("draft candidate is already resolved")
+
+    def _mark_candidate_applied(
+        self, connection: Any, candidate_id: str, applied_revision_id: str, author_message: str
+    ) -> None:
+        applied = connection.execute(
+            "UPDATE draft_candidates SET status = 'applied', applied_revision_id = ?, author_message = ?,"
+            " updated_at = ? WHERE id = ? AND project_id = ? AND status = 'staged'",
+            (applied_revision_id, author_message, _now(), candidate_id, self.store.project_id),
+        )
+        if int(applied.rowcount or 0) == 0:
+            raise NarrativeError("draft candidate is already resolved")
 
     def _chapter_content(self, chapter: Mapping[str, Any]) -> str | None:
         raw = str(chapter.get("note_path") or "").replace("\\", "/")
@@ -1278,8 +1291,10 @@ class NarrativeStore:
             return None
 
     def _ordered_delivery_chapters(self) -> list[dict[str, Any]]:
-        chapters = self.store.list_chapters()
-        return sorted(chapters, key=lambda item: self._natural_key(str(item.get("note_path") or item["id"])))
+        # 顺序归一处管：`StoryStateStore.chapter_sequence`（note_path 的自然序）。
+        # 这里以前自己排一遍 —— 两处口径迟早分叉，而分叉的方向是"投递交付的顺序"与
+        # "送给模型的前文顺序"不是同一个顺序。
+        return self.store.chapter_sequence()
 
     def _delivery_workflow_issues(self) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []

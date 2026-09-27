@@ -207,3 +207,29 @@ def test_semantic_reference_search_scans_only_the_current_project_chapters(tmp_p
     references = find_story_references(store, entity["id"])
     assert [item["chapter_id"] for item in references] == [first["id"], second["id"]]
     assert all(item["project_id"] == "alpha" for item in references)
+def test_reference_search_offset_continues_where_limit_stopped(tmp_path):
+    """可核引用是逐章抽出来的：`offset` 让"先判范围再截断"能往后走，被挡那一章的指认不占名额。"""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    entity = store.create_entity(kind="character", name="顾宁")
+    first = store.create_chapter(note_path="第一章.md", title="第一章")
+    second = store.create_chapter(note_path="第二章.md", title="第二章")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    for chapter in (first, second):
+        adapter.update(
+            chapter["id"],
+            content=f"[[{entity['id']}|顾宁]]",
+            content_supplied=True,
+            expected_revision_id=chapter["current_revision_id"],
+        )
+
+    every = [item["chapter_id"] for item in find_story_references(store, entity["id"])]
+    assert every == [first["id"], second["id"]]
+    assert [item["chapter_id"] for item in find_story_references(store, entity["id"], limit=1)] == [first["id"]]
+    assert [
+        item["chapter_id"]
+        for item in find_story_references(store, entity["id"], limit=1, offset=1)
+    ] == [second["id"]]
+    assert find_story_references(store, entity["id"], limit=2, offset=len(every)) == []
+
+    with pytest.raises(SemanticError, match="offset"):
+        find_story_references(store, entity["id"], offset=-1)
