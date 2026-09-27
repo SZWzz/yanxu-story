@@ -12,7 +12,9 @@ import json
 import hashlib
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -47,6 +49,67 @@ RELATION_STATUSES = {"active", "ended", "rumored", "secret", "disputed", "unknow
 RELATION_VISIBILITIES = {"public", "private", "pov-limited"}
 RELATION_SOURCES = {"author", "text-explicit", "text-inferred", "ai-proposal"}
 RELATION_CONFIDENCES = {"confirmed", "probable", "uncertain"}
+# K03 §4.2：一段关系在故事时间里的一个阶段。occurrence 把"已经发生的"与"计划要发生的"
+# 分开 —— 计划不能当正典回答给续写；origin 把作者显式写的阶段与迁移出来的基线分开。
+EPISODE_OCCURRENCES = {"occurred", "planned"}
+EPISODE_ORIGINS = {"authored", "legacy"}
+# 先后边与因果边各查各的环：A 早于 B 不等于 A 导致 B。
+POSITION_EDGE_KINDS = {"precedence", "cause"}
+# 故事线节点的三档（§6 K03"埋设、推进和兑现"）。词表封闭：写错一档要么按别名归一，
+# 要么拒 —— 长出一个没人认的状态，等于给作者一个界面不显示的进度。
+THREAD_NODE_STAGES = ("plant", "progress", "payoff")
+THREAD_NODE_STAGE_ALIASES = {
+    "埋设": "plant",
+    "埋伏": "plant",
+    "推进": "progress",
+    "发展": "progress",
+    "兑现": "payoff",
+    "回收": "payoff",
+}
+THREAD_NODE_STAGE_LABELS = {"plant": "埋设", "progress": "推进", "payoff": "兑现"}
+# K04 §4.2：谁知道 / 相信 / 误解 / 怀疑，以及作者**显式写过**"他还不知道"。
+# `unaware` 与"没有认知行"必须分开：后者是覆盖不足，前者是作者裁定过的事实，两者都不能当"已知"。
+COGNITION_STANCES = {"knows", "believes", "misbelieves", "doubts", "unaware"}
+COGNITION_STANCE_ALIASES = {
+    "知道": "knows",
+    "相信": "believes",
+    "误解": "misbelieves",
+    "误会": "misbelieves",
+    "怀疑": "doubts",
+    "不知道": "unaware",
+    "不知情": "unaware",
+}
+# 信念读法到"这一条材料此刻是什么性质"的映射（写给范围判定用）。
+COGNITION_STANCE_EPISTEMICS = {
+    "knows": "confirmed",
+    "believes": "believed",
+    "misbelieves": "misbelieved",
+    "doubts": "doubted",
+    "unaware": "unaware",
+}
+# 有类型的 record_ref 能指向哪些权威记录（K04 的认知与披露用这一张表）。
+SCOPE_RECORD_TYPES = {
+    "entity": "entities",
+    "fact": "facts",
+    "relationship": "relationships",
+    "relationship_episode": "relationship_episodes",
+    "event": "story_events",
+    "thread": "threads",
+    "thread_node": "story_thread_nodes",
+    "chapter": "chapters",
+}
+# §4.3 的原话是「**断言**认知与披露」：能被判"他不知道"的只有一条条断言。
+# `entity` 与 `chapter` 是"故事讲谁、讲在哪"的载体 —— 给它们套认知轴等于要求作者为每个名词
+# 各写一条"某人知道自己存在"。K06 把视角过滤翻到现役链上时实测到的形状就是：
+# POV 生成包里连"本章视角人物自己的卡片"和"正在写的这一章"都被挡下，包被掏空。
+# 载体仍然受披露轴与证据新鲜度约束，只是不参加"谁知道什么"这一判。
+COGNITION_BEARING_RECORD_TYPES = frozenset(
+    {"fact", "relationship", "relationship_episode", "event", "thread", "thread_node"}
+)
+# `visibility` 这一列今天只长在 `relationships` 上（全库唯一的持久化可见性列，实测）。
+# 判定与名单都按 (record_type, record_id) 走 ⇒ 别的记录类型以后要带可见性，扩这一处就够了，
+# 不在判定里再抄一遍表名。
+VISIBILITY_CARRIER_TABLES = {"relationship": "relationships"}
 CHAPTER_STATUSES = {"planned", "drafting", "review", "completed", "archived"}
 FACT_STATUSES = {"active", "superseded", "disputed", "archived"}
 THREAD_STATUSES = {"open", "resolved", "dormant", "archived"}
@@ -68,6 +131,26 @@ RELATION_TYPES = {
     "hostile_to": {"label": "Hostile to", "direction": "directed"},
     "informant_of": {"label": "Informant of", "direction": "directed", "source_kinds": ("character",), "target_kinds": ("character", "organization", "faction")},
     "former_member_of": {"label": "Former member of", "direction": "directed", "source_kinds": ("character",), "target_kinds": ("organization", "faction")},
+    # K02 §4.2 的最小词表增量：位置包含与"谁参与了哪件事"。目录归类**不走**这些语义类型
+    # （导航在 story_catalogs / story_catalog_members 里），这两组只是故事内的多对多关系。
+    "located_in": {
+        "label": "Located in",
+        "direction": "directed",
+        "source_kinds": ("character", "place", "organization", "faction", "object", "event"),
+        "target_kinds": ("place", "world"),
+    },
+    "contains": {
+        "label": "Contains",
+        "direction": "directed",
+        "source_kinds": ("place", "world", "organization", "faction"),
+        "target_kinds": ("character", "place", "organization", "faction", "object", "event", "world"),
+    },
+    "participates_in": {
+        "label": "Participates in",
+        "direction": "directed",
+        "source_kinds": ("character", "organization", "faction", "place"),
+        "target_kinds": ("event", "organization", "faction", "world"),
+    },
 }
 
 # The structured graph stores stable English IDs, while the author-facing
@@ -90,6 +173,9 @@ RELATION_TYPE_ALIASES_BY_ID = {
     "hostile_to": ("敌对", "敌人", "敌对关系"),
     "informant_of": ("线人", "线人关系", "情报提供者"),
     "former_member_of": ("曾属于", "前成员", "曾是成员"),
+    "located_in": ("位于", "坐落于", "地处"),
+    "contains": ("包含", "内含", "下辖"),
+    "participates_in": ("参与", "参加", "参与事件"),
 }
 
 
@@ -133,6 +219,86 @@ def _json_value(value: Any, default: Any) -> Any:
     if value is None:
         return default
     return json.loads(value)
+
+
+def _schema_shape(db_path: Path) -> dict[str, Any]:
+    """一座库现在的形状：表→列集合、索引、每张表的行数、`schema_meta` 全部键。"""
+
+    connection = sqlite3.connect(db_path, factory=_ClosingConnection)
+    try:
+        tables = {
+            str(row[0]): {
+                str(column[1])
+                for column in connection.execute(f'PRAGMA table_info("{row[0]}")')
+            }
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+        indexes = {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%'"
+            )
+        }
+        counts = {
+            name: int(connection.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0])
+            for name in tables
+            if name != "schema_meta"
+        }
+    finally:
+        connection.close()
+    return {"tables": tables, "indexes": indexes, "counts": counts}
+
+
+def _schema_pending_work(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
+    """两份形状差 → "下一次开库会改什么"的名字清单（建表、加列、建索引、补写的行）。
+
+    新建的表也要报行数：K03 那条"给旧关系补一段无时点的 episode"落在一张刚建出来的表里，
+    只报 `create_table` 会让人以为开库只是多了几张空表。
+    """
+
+    pending: list[str] = []
+    for name in sorted(set(after["tables"]) - set(before["tables"])):
+        pending.append(f"create_table:{name}")
+        created_rows = int(after["counts"].get(name) or 0)
+        if created_rows > 0:
+            pending.append(f"backfill_rows:{name}+{created_rows}")
+    for table in sorted(set(before["tables"]) & set(after["tables"])):
+        for column in sorted(after["tables"][table] - before["tables"][table]):
+            pending.append(f"add_column:{table}.{column}")
+    for name in sorted(after["indexes"] - before["indexes"]):
+        pending.append(f"create_index:{name}")
+    for table in sorted(set(before["counts"]) & set(after["counts"])):
+        delta = int(after["counts"][table]) - int(before["counts"][table])
+        if delta > 0:
+            pending.append(f"backfill_rows:{table}+{delta}")
+    return pending
+
+
+class _ClosingConnection(sqlite3.Connection):
+    """`with conn:` 只提交、不关闭 —— 于是每次调用都留下一条要等垃圾回收才关的句柄。
+
+    POSIX 允许改名"里面还有打开文件"的目录，Windows 不许（WinError 5）：备份恢复的
+    发布那一步正是被这种句柄挡住的。这里把"用完即关"从回收时机交还给代码本身。
+    事务那一支拿到的是 `_TransactionConnectionProxy`，`__exit__` 走代理（外层拥有
+    commit/rollback/close），不会被这里提前关掉。
+    """
+
+    def __exit__(  # type: ignore[override]
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        exc_traceback: Any,
+    ) -> bool:
+        try:
+            if exc_type is None:
+                self.commit()
+            else:
+                self.rollback()
+        finally:
+            self.close()
+        return False
 
 
 class _TransactionConnectionProxy:
@@ -183,7 +349,7 @@ class StoryStateStore:
         active = self._transaction_connection.get()
         if active is not None:
             return _TransactionConnectionProxy(active)
-        connection = sqlite3.connect(self.db_path)
+        connection = sqlite3.connect(self.db_path, factory=_ClosingConnection)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
@@ -372,6 +538,190 @@ class StoryStateStore:
                     created_at TEXT NOT NULL
                 );
 
+                /* K02 §4.1 的导航层级：目录树与成员引用。
+                   目录是**投影**，不是第二套事实 —— 成员只存 `record_type + record_id`，
+                   同一条记录可以出现在多个目录下，权威行仍然只有一份。
+                   目录归类与故事内的"位于/包含"是分开的两件事：后者在 relationships 里。 */
+                CREATE TABLE IF NOT EXISTS story_catalogs (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    parent_id TEXT,
+                    name TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(parent_id) REFERENCES story_catalogs(id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS story_catalog_members (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    catalog_id TEXT NOT NULL,
+                    record_type TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(catalog_id, record_type, record_id),
+                    FOREIGN KEY(catalog_id) REFERENCES story_catalogs(id) ON DELETE CASCADE
+                );
+
+                /* K03 §4.2 的故事位置：显式顺序 + 可选虚构日历标签。
+                   ordinal 允许为空 —— "不知道发生在第几"是合法答案，
+                   拿现实日期或章节序去顶就是编造（三条轴各归各：故事发生、读者披露、数据库修订）。 */
+                CREATE TABLE IF NOT EXISTS story_positions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    chapter_id TEXT,
+                    ordinal REAL,
+                    calendar_label TEXT NOT NULL DEFAULT '',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(chapter_id) REFERENCES chapters(id) ON DELETE SET NULL
+                );
+
+                /* 先后边与因果边**分开存**，同一张表用 kind 分栏：
+                   "A 早于 B"不等于"A 导致 B"。两类边各自拒绝成环。 */
+                CREATE TABLE IF NOT EXISTS story_position_edges (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    from_position_id TEXT NOT NULL,
+                    to_position_id TEXT NOT NULL,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    UNIQUE(kind, from_position_id, to_position_id),
+                    FOREIGN KEY(from_position_id) REFERENCES story_positions(id) ON DELETE CASCADE,
+                    FOREIGN KEY(to_position_id) REFERENCES story_positions(id) ON DELETE CASCADE
+                );
+
+                /* 关系阶段：原关系行保留稳定身份与 current 投影，多阶段挂在这里。
+                   旧的一条关系迁移成 origin='legacy' 且**时点留空**的一段。 */
+                CREATE TABLE IF NOT EXISTS relationship_episodes (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    relationship_id TEXT NOT NULL,
+                    start_position_id TEXT,
+                    end_position_id TEXT,
+                    status TEXT NOT NULL,
+                    occurrence TEXT NOT NULL DEFAULT 'occurred',
+                    origin TEXT NOT NULL DEFAULT 'authored',
+                    overlap_accepted INTEGER NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(relationship_id) REFERENCES relationships(id) ON DELETE CASCADE,
+                    FOREIGN KEY(start_position_id) REFERENCES story_positions(id) ON DELETE SET NULL,
+                    FOREIGN KEY(end_position_id) REFERENCES story_positions(id) ON DELETE SET NULL
+                );
+
+                /* 事件详情与故事线节点（§6 K03"同一事件推进多条线"、"埋设→推进→兑现"）：
+                   事件是**一条记录**，多条线各挂一个节点指回它，而不是每条线各抄一份事件；
+                   occurrence 与 episode 同义 —— 计划中的事件不能当既成事实回给续写。 */
+                CREATE TABLE IF NOT EXISTS story_events (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    summary TEXT NOT NULL DEFAULT '',
+                    position_id TEXT,
+                    occurrence TEXT NOT NULL DEFAULT 'occurred',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(position_id) REFERENCES story_positions(id) ON DELETE SET NULL
+                );
+
+                /* 节点上不放唯一键：一条线在同一个事件上再推进一次是合法叙事，
+                   身份只由 id 承担 —— 名字与组合都不该替身份背书。 */
+                CREATE TABLE IF NOT EXISTS story_thread_nodes (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    event_id TEXT,
+                    position_id TEXT,
+                    occurrence TEXT NOT NULL DEFAULT 'occurred',
+                    note TEXT NOT NULL DEFAULT '',
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(thread_id) REFERENCES threads(id) ON DELETE CASCADE,
+                    FOREIGN KEY(event_id) REFERENCES story_events(id) ON DELETE SET NULL,
+                    FOREIGN KEY(position_id) REFERENCES story_positions(id) ON DELETE SET NULL
+                );
+
+                /* K04 §4.2「断言认知与披露」：人物的信念挂在**谁**身上，
+                   针对**哪一条**记录（有类型的 record_ref），相信成什么样，以及从哪一幕到哪一幕。
+                   正典与信念是两回事：`content` 只住在这张表里，永不写回 fact/relationship。 */
+                CREATE TABLE IF NOT EXISTS story_cognitions (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    knower_entity_id TEXT NOT NULL,
+                    record_type TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    stance TEXT NOT NULL,
+                    content TEXT NOT NULL DEFAULT '',
+                    from_position_id TEXT,
+                    until_position_id TEXT,
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(knower_entity_id) REFERENCES entities(id) ON DELETE CASCADE,
+                    FOREIGN KEY(from_position_id) REFERENCES story_positions(id) ON DELETE SET NULL,
+                    FOREIGN KEY(until_position_id) REFERENCES story_positions(id) ON DELETE SET NULL
+                );
+
+                /* 读者被告知的位置与事情发生的位置**各自独立** —— 插叙就是靠这一格分开的：
+                   第 3 章可以让读者知道第 20 章那一幕才发生的事。 */
+                CREATE TABLE IF NOT EXISTS story_disclosures (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    record_type TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    audience TEXT NOT NULL DEFAULT 'reader',
+                    position_id TEXT,
+                    evidence_json TEXT NOT NULL DEFAULT '[]',
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    revision_id TEXT NOT NULL DEFAULT '1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(position_id) REFERENCES story_positions(id) ON DELETE SET NULL
+                );
+
+                /* DEC-007（OPEN-024 选 B）：`pov-limited` 要的是一份**显式名单**。
+                   形状跟着认知/披露那两张表：按 (record_type, record_id) 指回权威记录，
+                   人物是 `entities` 引用并随它 CASCADE —— 人没了，点过的许可也跟着没。
+                   记录那一侧是间接引用（今天 `delete_relationship` 不清认知/披露子表，实测），
+                   所以孤儿许可不会再给谁放行：id 是一次性 uuid，永不重用。 */
+                CREATE TABLE IF NOT EXISTS story_visibility_grants (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    record_type TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, record_type, record_id, entity_id),
+                    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_story_visibility_grants_project_record
+                    ON story_visibility_grants(project_id, record_type, record_id, entity_id);
+
                 CREATE INDEX IF NOT EXISTS idx_entities_project_kind
                     ON entities(project_id, kind, name);
                 CREATE INDEX IF NOT EXISTS idx_facts_project_subject
@@ -388,6 +738,24 @@ class StoryStateStore:
                     ON proposals(project_id, status, updated_at);
                 CREATE INDEX IF NOT EXISTS idx_story_commits_project_created
                     ON story_commits(project_id, created_at, id);
+                CREATE INDEX IF NOT EXISTS idx_story_catalogs_project_parent
+                    ON story_catalogs(project_id, parent_id, position, id);
+                CREATE INDEX IF NOT EXISTS idx_story_catalog_members_project_catalog
+                    ON story_catalog_members(project_id, catalog_id, position, id);
+                CREATE INDEX IF NOT EXISTS idx_story_positions_project_ordinal
+                    ON story_positions(project_id, ordinal, id);
+                CREATE INDEX IF NOT EXISTS idx_story_position_edges_project_kind
+                    ON story_position_edges(project_id, kind, from_position_id, to_position_id);
+                CREATE INDEX IF NOT EXISTS idx_relationship_episodes_project_relationship
+                    ON relationship_episodes(project_id, relationship_id, start_position_id, id);
+                CREATE INDEX IF NOT EXISTS idx_story_events_project_position
+                    ON story_events(project_id, position_id, id);
+                CREATE INDEX IF NOT EXISTS idx_story_thread_nodes_project_thread
+                    ON story_thread_nodes(project_id, thread_id, stage, id);
+                CREATE INDEX IF NOT EXISTS idx_story_cognitions_project_knower
+                    ON story_cognitions(project_id, knower_entity_id, record_type, record_id, id);
+                CREATE INDEX IF NOT EXISTS idx_story_disclosures_project_record
+                    ON story_disclosures(project_id, record_type, record_id, position_id, id);
                 """
             )
             connection.execute(
@@ -505,6 +873,20 @@ class StoryStateStore:
                     "ALTER TABLE relationships ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'"
                 )
 
+            # K03 §6：旧的一条关系迁移成**一段没有时点的 legacy episode**。
+            # 每次打开都跑，靠"这条关系一段阶段都没有"当条件，因此重跑不会长出第二段。
+            # 不拿 valid_from 那串裸 ISO 去顶故事位置 —— 未知就是未知（K 计划 §6 K03）。
+            unphased = connection.execute(
+                """
+                SELECT r.id, r.status FROM relationships r
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM relationship_episodes e WHERE e.relationship_id = r.id
+                )
+                """
+            ).fetchall()
+            for row in unphased:
+                self._insert_legacy_relationship_episode(connection, str(row[0]), str(row[1] or "active"))
+
             # Every project owns exactly one Agent identity.  This is an
             # additive migration for existing vaults; the profile is not a
             # session and remains stable when the author starts a new chat.
@@ -525,22 +907,78 @@ class StoryStateStore:
             "path": str(self.db_path),
         }
 
+    @classmethod
+    def probe_schema(
+        cls,
+        vault_root: str | Path,
+        project_id: str = "default",
+        *,
+        default_project_id: str = "default",
+    ) -> dict[str, Any]:
+        """不动用户那座库，量"下一次开库会改什么"。
+
+        为什么不能用版本号比：`SCHEMA_VERSION` 自 0.3.0 重建起一直是 1，前进兼容全部由
+        `_initialize` 每次开库跑一遍幂等建表/加列/marker 承担 —— 于是"整数相等"对一座
+        **形状落后**的库也会回一句 `up_to_date`，那是句没量过的话。
+        这里的做法是把**真迁移**放到一份临时副本上跑，再把两份形状差回来报：
+        以后多一步迁移不需要有人记得回来改这张清单（那份"记得改"的清单本身就会腐烂）。
+        代价是一份库副本 + 一遍开库；预检是运维/恢复前的动作，不挂在每次开库上。
+        """
+
+        root = Path(vault_root).expanduser().resolve()
+        database = root / ".storyide" / "story.sqlite3"
+        probe_root = Path(tempfile.mkdtemp(prefix="storyide-schema-probe-"))
+        try:
+            staged = probe_root / ".storyide" / "story.sqlite3"
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            if not database.exists():
+                return {
+                    "status": "new_vault",
+                    "pending": ["create_database"],
+                    "schema_name": SCHEMA_NAME,
+                    "current_version": None,
+                    "target_version": SCHEMA_VERSION,
+                    "project_id": cls._validate_project_id(project_id),
+                    "path": str(database),
+                }
+            source = sqlite3.connect(database, factory=_ClosingConnection)
+            copy = sqlite3.connect(staged, factory=_ClosingConnection)
+            try:
+                with copy:
+                    source.backup(copy)
+            finally:
+                copy.close()
+                source.close()
+            before = _schema_shape(staged)
+            # 构造这份副本就是把真迁移跑一遍：库比代码新那一句仍由 `_initialize` 拒开
+            migrated = cls(probe_root, project_id=project_id, default_project_id=default_project_id)
+            pending = _schema_pending_work(before, _schema_shape(migrated.db_path))
+            current_version = int(migrated.schema_info()["schema_version"])
+            return {
+                "status": "up_to_date" if not pending else "upgrade_required",
+                "pending": pending,
+                "schema_name": SCHEMA_NAME,
+                "current_version": current_version,
+                "target_version": SCHEMA_VERSION,
+                "project_id": migrated.project_id,
+                "path": str(database),
+            }
+        finally:
+            shutil.rmtree(probe_root, ignore_errors=True)
+
     def dry_run_migration(self) -> dict[str, Any]:
-        """Describe the pending schema work without changing the database."""
-        info = self.schema_info()
-        current_version = info["schema_version"]
-        if current_version > SCHEMA_VERSION:
-            raise StoryStateError(
-                f"unsupported story state schema version: {current_version}"
-            )
-        return {
-            "status": "up_to_date" if current_version == SCHEMA_VERSION else "upgrade_required",
-            "schema_name": info["schema_name"],
-            "current_version": current_version,
-            "target_version": SCHEMA_VERSION,
-            "project_id": self.project_id,
-            "path": str(self.db_path),
-        }
+        """这座**已经开着**的库还要不要迁移 —— 由 `probe_schema` 量出来，不是比常量。
+
+        构造本对象时 `_initialize` 已经跑完，所以这里通常回 `up_to_date`；区别在于这句现在是
+        观察值：另一份构建把库留在旧形状时（多构建共用一个 vault 目录、或从旧包恢复出来的库），
+        它会点名待迁移的那几项。
+        """
+
+        return type(self).probe_schema(
+            self.vault_root,
+            self.project_id,
+            default_project_id=self.default_project_id,
+        )
 
     def backup_to(self, destination: str | Path) -> dict[str, Any]:
         """Create an atomic SQLite state backup without touching the source DB."""
@@ -857,6 +1295,25 @@ class StoryStateStore:
             raise StoryStateError("default project cannot be deleted")
 
         deletion_priority = (
+            # K04 的认知与披露挂在实体、位置与任意权威记录上，先于它们删。
+            "story_cognitions",
+            "story_disclosures",
+            # DEC-007 的 POV 名单：与认知同侧，先于实体与关系删，逐表计数才说实话。
+            "story_visibility_grants",
+            # K03 的关系阶段与故事位置：episode 先于关系，边先于位置（外键是刻意保留的 ——
+            # 阶段不能比它所依附的关系活得久）。节点先于事件与故事线。
+            "story_thread_nodes",
+            "story_events",
+            "relationship_episodes",
+            "story_position_edges",
+            "story_positions",
+            # K02 的导航层级：成员引用先于目录本身，目录又先于被引用的权威记录。
+            # 为什么顺序要紧 —— 实测（DEV-20260927-025，`E:\tmp\fk_order_probe.py`）不是"反过来删会撞外键报错"：
+            # 这些子表的外键是 `ON DELETE CASCADE` / `ON DELETE SET NULL`，父表先删**不会抛错**，
+            # 而是把子表静默清空（于是 `deleted_rows` 少报一张）或把引用悄悄摘成 NULL。
+            # 先删子表要的正是这两件：逐表计数说实话，链接不在没人看见的情况下断掉。
+            "story_catalog_members",
+            "story_catalogs",
             # Agent v2 rows are durable runtime state, but remain project
             # scoped.  Delete children before turns/sessions when foreign-key
             # enforcement is enabled on an existing database.
@@ -1115,6 +1572,43 @@ class StoryStateStore:
                 params,
             ).fetchall()
         return [self._chapter(row) for row in rows]
+
+    @staticmethod
+    def _note_path_key(value: str) -> list[Any]:
+        # 路径里的数字段按数值比：`0010` 要排在 `0002` 之后，字符串序会把它排到前面。
+        return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
+
+    def chapter_sequence(self, *, status: str | None = None) -> list[dict[str, Any]]:
+        """章节的**稿件顺序**（`note_path` 的自然序），与"最后动过哪一篇"无关。
+
+        `list_chapters()` 排的是 `updated_at, id` —— 那是"最近改动"这一问的答案。
+        两问共用一个读法会出事：打包层原先拿列表位置当"这一章之前的正文"，
+        于是作者重排（改名 + `update_chapter_note_path`）之后，"前文"会随最后编辑的那一篇漂，
+        实测能把前文漂成空集（DEV-20260926-019）。
+        """
+
+        return sorted(
+            self.list_chapters(status=status),
+            key=lambda item: self._note_path_key(str(item.get("note_path") or item["id"])),
+        )
+
+    def chapter_id_by_note_path(self) -> dict[str, str]:
+        """笔记路径 → 章节 id。正文有两条入口（按章读、按文件读），身份只能在这一处认。
+
+        检索与打包回来的笔记块只带 `path`，没有记录身份；不给它补上"这是哪一章"，
+        同一份正文就会绕开按章那道闸 —— DEV-20260926-027 在工具面和打包层各实测到一处。
+        """
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT id, note_path FROM chapters WHERE project_id = ?", (self.project_id,)
+            ).fetchall()
+        index: dict[str, str] = {}
+        for row in rows:
+            note_path = str(row["note_path"] or "").strip().replace("\\", "/")
+            if note_path:
+                index[note_path] = str(row["id"])
+        return index
 
     def list_chapter_revisions(self, chapter_id: str) -> list[dict[str, Any]]:
         if self.get_chapter(chapter_id) is None:
@@ -1522,8 +2016,19 @@ class StoryStateStore:
         fact_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
         **changes: Any,
     ) -> dict[str, Any]:
+        """Update one fact, optionally guarded by a token the caller has seen.
+
+        `expected_updated_at` 是给"手上没有版本、只有刚读到的那一行"的调用方用的第二道守卫：
+        `revision_id` 今天由调用方自填（`story_knowledge` 还拿它当设定文档的来源戳），服务端写一次
+        不会让它前进 —— 实测：并发改过 `notes` 之后，旧快照带的 `revision_id` 与库里那行仍然相等，
+        那道守卫对丢更新没有牙（DEV-20260927-020，与 `threads` 同一形状）。
+        `updated_at` 由服务端每次写入置新，所以现在只有它真能挡住丢更新。
+        版本列该不该改成服务端生成属盘点 §8 第 2 条待裁，这里不动那套语义。
+        """
+
         allowed = {
             "subject_entity_id",
             "predicate",
@@ -1549,6 +2054,10 @@ class StoryStateStore:
             raise StoryStateError(
                 f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
             )
+        if expected_updated_at is not None and expected_updated_at != current["updated_at"]:
+            raise StoryStateError(
+                f"revision conflict: expected {expected_updated_at}, current {current['updated_at']}"
+            )
         merged = {
             "subject_entity_id": current["subject_entity_id"],
             "predicate": current["predicate"],
@@ -1565,7 +2074,7 @@ class StoryStateStore:
             "metadata": current["metadata"],
         }
         merged.update(changes)
-        return self._replace_fact(fact_id, current, merged, expected_revision_id)
+        return self._replace_fact(fact_id, current, merged, expected_revision_id, expected_updated_at)
 
     def _replace_fact(
         self,
@@ -1573,6 +2082,7 @@ class StoryStateStore:
         current: Mapping[str, Any],
         merged: Mapping[str, Any],
         expected_revision_id: str | None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
         subject = self._validate_entity_reference(merged["subject_entity_id"], "subject_entity_id")
         object_entity = self._validate_entity_reference(merged["object_entity_id"], "object_entity_id")
@@ -1601,6 +2111,7 @@ class StoryStateStore:
                     updated_at = ?
                 WHERE id = ? AND project_id = ?
                   AND (? IS NULL OR revision_id = ?)
+                  AND (? IS NULL OR updated_at = ?)
                 """,
                 (
                     subject, predicate, object_entity, object_value, merged["status"],
@@ -1609,6 +2120,7 @@ class StoryStateStore:
                     revision_id, str(merged["notes"] or "").strip(),
                     json.dumps(metadata, ensure_ascii=False), _now(), fact_id,
                     self.project_id, expected_revision_id, expected_revision_id,
+                    expected_updated_at, expected_updated_at,
                 ),
             )
             if cursor.rowcount != 1:
@@ -1620,8 +2132,14 @@ class StoryStateStore:
         fact_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
-        """Delete one project-scoped fact after an optional revision check."""
+        """Delete one project-scoped fact after an optional revision check.
+
+        K02 删除侧：`revision_id` 由调用方自填、服务端写一次不前进（DEV-20260927-020 实测），
+        只拿它当守卫时"作者刚改过这一行"挡不住。补一枚**会前进**的 `expected_updated_at`，
+        与 `#delete_entity` 同一形状：守卫进 SQL，没命中就查行数报错，不静默删。
+        """
         current = self.get_fact(fact_id)
         if current is None:
             raise StoryStateError("fact not found")
@@ -1631,8 +2149,16 @@ class StoryStateStore:
                 DELETE FROM facts
                 WHERE id = ? AND project_id = ?
                   AND (? IS NULL OR revision_id = ?)
+                  AND (? IS NULL OR updated_at = ?)
                 """,
-                (fact_id, self.project_id, expected_revision_id, expected_revision_id),
+                (
+                    fact_id,
+                    self.project_id,
+                    expected_revision_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
+                ),
             )
         if cursor.rowcount != 1:
             raise StoryStateError("revision conflict: fact changed before it was deleted")
@@ -1724,9 +2250,18 @@ class StoryStateStore:
         thread_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
         **changes: Any,
     ) -> dict[str, Any]:
-        """Update a story line while preserving its project boundary."""
+        """Update a story line while preserving its project boundary.
+
+        `expected_updated_at` 是另一道守卫，给"手上没有版本、只有刚读到的那一行"的调用方用：
+        `revision_id` 今天由调用方自填（`story_knowledge` 还拿它当设定文档的来源戳），
+        服务端写一次**不会**让它前进 —— 实测：并发改过 `entity_ids` 之后，旧快照带的
+        `revision_id` 与库里那行仍然相等，守卫形同不存在（DEV-20260926-023）。
+        `updated_at` 由服务端在每次写入时置新，所以它是现在唯一真能挡住丢更新的令牌。
+        版本列该不该改成服务端生成属盘点 §8 第 2 条待裁空白，这里不动那套语义。
+        """
 
         allowed = {
             "title",
@@ -1746,6 +2281,10 @@ class StoryStateStore:
         if expected_revision_id is not None and expected_revision_id != current["revision_id"]:
             raise StoryStateError(
                 f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
+            )
+        if expected_updated_at is not None and expected_updated_at != current["updated_at"]:
+            raise StoryStateError(
+                f"revision conflict: expected {expected_updated_at}, current {current['updated_at']}"
             )
 
         merged = {
@@ -1771,13 +2310,15 @@ class StoryStateStore:
         revision_id = self._required_text(merged["revision_id"], "revision_id")
 
         with self._connect() as connection:
-            connection.execute(
+            cursor = connection.execute(
                 """
                 UPDATE threads SET title = ?, summary = ?, status = ?,
                     entity_ids_json = ?, chapter_ids_json = ?, revision_id = ?,
                     metadata_json = ?,
                     updated_at = ?
                 WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR revision_id = ?)
+                  AND (? IS NULL OR updated_at = ?)
                 """,
                 (
                     title,
@@ -1790,8 +2331,16 @@ class StoryStateStore:
                     _now(),
                     thread_id,
                     self.project_id,
+                    expected_revision_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
                 ),
             )
+            if cursor.rowcount != 1:
+                # 读后预检挡不住"预检之后、写入之前"这一段的并发写，守卫在 SQL 这一层，
+                # 没命中就是冲突 —— 不能把没写进去当成成功返回。
+                raise StoryStateError("revision conflict: story line changed before it was saved")
         return self.get_thread(thread_id)  # type: ignore[return-value]
 
     def delete_thread(
@@ -1799,8 +2348,12 @@ class StoryStateStore:
         thread_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
-        """Delete one project-scoped story line after an optional revision check."""
+        """Delete one project-scoped story line after an optional revision check.
+
+        `expected_updated_at` 的来由与 `#delete_fact` 同一句：`revision_id` 那枚令牌服务端不前进。
+        """
         current = self.get_thread(thread_id)
         if current is None:
             raise StoryStateError("thread not found")
@@ -1810,12 +2363,434 @@ class StoryStateStore:
                 DELETE FROM threads
                 WHERE id = ? AND project_id = ?
                   AND (? IS NULL OR revision_id = ?)
+                  AND (? IS NULL OR updated_at = ?)
                 """,
-                (thread_id, self.project_id, expected_revision_id, expected_revision_id),
+                (
+                    thread_id,
+                    self.project_id,
+                    expected_revision_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
+                ),
             )
         if cursor.rowcount != 1:
             raise StoryStateError("revision conflict: story line changed before it was deleted")
         return current
+
+    # —— K02 §4.1 导航层级：目录与成员 ——————————————————————————————————————
+    #
+    # 目录树是**投影**：成员行只存 `record_type + record_id`，指向已有的权威记录。
+    # 同一条记录可以挂在两个目录下，权威行仍是一份；移动/删除导航引用一律不碰正典，
+    # 也不往 `relationships` 写任何行（目录归类与故事内的"位于/包含"是两件事）。
+    # 新表的服务端版本从 '1' 起自增：调用方**不能**自填，所以这里不受
+    # "`revision_id` 语义待裁"那一格的影响（盘点文档 §8 第 2 条）。
+
+    CATALOG_RECORD_TYPES = ("entity", "fact", "relationship", "thread")
+
+    def _next_catalog_revision(current: Any) -> str:
+        try:
+            return str(int(str(current)) + 1)
+        except (TypeError, ValueError):
+            return "1"
+
+    def _catalog(self, connection: sqlite3.Connection, catalog_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT * FROM story_catalogs WHERE id = ? AND project_id = ?",
+            (catalog_id, self.project_id),
+        ).fetchone()
+        return self._catalog_row(row) if row is not None else None
+
+    def _catalog_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "parent_id": row["parent_id"],
+            "name": row["name"],
+            "position": int(row["position"]),
+            "revision_id": row["revision_id"],
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _member_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "catalog_id": row["catalog_id"],
+            "record_type": row["record_type"],
+            "record_id": row["record_id"],
+            "position": int(row["position"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _resolve_navigation_reference(
+        self, connection: sqlite3.Connection, record_type: str, record_id: str
+    ) -> None:
+        """有类型的 record_ref：类型与所指记录必须对得上，且必须在本项目内。"""
+        if record_type not in self.CATALOG_RECORD_TYPES:
+            raise StoryStateError(
+                f"unsupported navigation record type: {record_type} "
+                f"(expected one of {', '.join(self.CATALOG_RECORD_TYPES)})"
+            )
+        clean_id = self._required_text(record_id, "record_id")
+        table = {"entity": "entities", "fact": "facts", "relationship": "relationships", "thread": "threads"}[
+            record_type
+        ]
+        row = connection.execute(
+            f"SELECT project_id FROM {table} WHERE id = ?",  # noqa: S608 - 表名来自上面的白名单
+            (clean_id,),
+        ).fetchone()
+        if row is None:
+            raise StoryStateError(f"navigation reference points at a missing record: {record_type}:{clean_id}")
+        if row["project_id"] != self.project_id:
+            raise StoryStateError(
+                f"navigation reference crosses projects: {record_type}:{clean_id} belongs to another project"
+            )
+
+    def create_catalog(
+        self,
+        *,
+        name: str,
+        parent_id: str | None = None,
+        position: int | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        title = self._required_text(name, "name")
+        with self._connect() as connection:
+            parent: str | None = None
+            if parent_id is not None and str(parent_id).strip():
+                parent = self._required_text(parent_id, "parent_id")
+                if self._catalog(connection, parent) is None:
+                    raise StoryStateError("parent catalog not found in this project")
+            resolved_position = (
+                int(position)
+                if position is not None
+                else int(
+                    connection.execute(
+                        "SELECT COALESCE(MAX(position), 0) + 1 FROM story_catalogs"
+                        " WHERE project_id = ? AND parent_id IS ?",
+                        (self.project_id, parent),
+                    ).fetchone()[0]
+                )
+            )
+            catalog_id = self._new_id("cat")
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO story_catalogs (
+                    id, project_id, parent_id, name, position, revision_id, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, '1', ?, ?, ?)
+                """,
+                (
+                    catalog_id,
+                    self.project_id,
+                    parent,
+                    title,
+                    resolved_position,
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_catalog(catalog_id)  # type: ignore[return-value]
+
+    def get_catalog(self, catalog_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            return self._catalog(connection, catalog_id)
+
+    def list_catalogs(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_catalogs WHERE project_id = ? ORDER BY position, id", (self.project_id,)
+            ).fetchall()
+        return [self._catalog_row(row) for row in rows]
+
+    def move_catalog(
+        self,
+        catalog_id: str,
+        *,
+        parent_id: str | None,
+        position: int | None = None,
+        expected_revision_id: str | None = None,
+    ) -> dict[str, Any]:
+        """重新挂父。目录层级**必须无环**（计划 §4.2：目录/层级包含拒绝环）。"""
+        with self._connect() as connection:
+            current = self._catalog(connection, catalog_id)
+            if current is None:
+                raise StoryStateError("catalog not found")
+            if expected_revision_id is not None and expected_revision_id != current["revision_id"]:
+                raise StoryStateError(
+                    f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
+                )
+            target_parent: str | None = None
+            if parent_id is not None and str(parent_id).strip():
+                target_parent = self._required_text(parent_id, "parent_id")
+                if self._catalog(connection, target_parent) is None:
+                    raise StoryStateError("parent catalog not found in this project")
+                # 从新父亲往上走：撞上自己（或自己的子孙）就是成环
+                walker: str | None = target_parent
+                seen: set[str] = set()
+                while walker is not None:
+                    if walker == catalog_id:
+                        raise StoryStateError("catalog cycle refused: a catalog cannot nest under itself")
+                    if walker in seen:
+                        raise StoryStateError("catalog cycle refused: the existing parent chain already loops")
+                    seen.add(walker)
+                    ancestor = self._catalog(connection, walker)
+                    if ancestor is None:
+                        raise StoryStateError("catalog cycle check stopped at a missing catalog")
+                    walker = ancestor["parent_id"]
+            cursor = connection.execute(
+                """
+                UPDATE story_catalogs SET parent_id = ?, position = ?, revision_id = ?, updated_at = ?
+                WHERE id = ? AND project_id = ?
+                  AND (? IS NULL OR revision_id = ?)
+                """,
+                (
+                    target_parent,
+                    int(position) if position is not None else current["position"],
+                    self._next_catalog_revision(current["revision_id"]),
+                    _now(),
+                    catalog_id,
+                    self.project_id,
+                    expected_revision_id,
+                    expected_revision_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise StoryStateError("revision conflict: catalog changed before it was moved")
+        return self.get_catalog(catalog_id)  # type: ignore[return-value]
+
+    def delete_catalog(self, catalog_id: str, *, expected_revision_id: str | None = None) -> dict[str, Any]:
+        """删目录就是删导航投影：子目录、成员引用都还在权威侧，绝不级联删记录。"""
+        with self._connect() as connection:
+            current = self._catalog(connection, catalog_id)
+            if current is None:
+                raise StoryStateError("catalog not found")
+            if expected_revision_id is not None and expected_revision_id != current["revision_id"]:
+                raise StoryStateError(
+                    f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
+                )
+            children = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM story_catalogs WHERE project_id = ? AND parent_id = ?",
+                    (self.project_id, catalog_id),
+                ).fetchone()[0]
+            )
+            members = int(
+                connection.execute(
+                    "SELECT COUNT(*) FROM story_catalog_members WHERE project_id = ? AND catalog_id = ?",
+                    (self.project_id, catalog_id),
+                ).fetchone()[0]
+            )
+            if children or members:
+                raise StoryStateError(
+                    f"catalog still holds {children} sub-catalog(s) and {members} navigation reference(s); "
+                    "move them elsewhere before deleting the catalog"
+                )
+            cursor = connection.execute(
+                "DELETE FROM story_catalogs WHERE id = ? AND project_id = ? AND (? IS NULL OR revision_id = ?)",
+                (catalog_id, self.project_id, expected_revision_id, expected_revision_id),
+            )
+            if cursor.rowcount != 1:
+                raise StoryStateError("revision conflict: catalog changed before it was deleted")
+        return current
+
+    def add_catalog_member(
+        self, catalog_id: str, *, record_type: str, record_id: str, position: int | None = None
+    ) -> dict[str, Any]:
+        """挂一条导航引用。同一 (目录, 类型, 记录) 重复挂不产生第二行（迁移可重跑）。"""
+        clean_type = self._required_text(record_type, "record_type").lower()
+        with self._connect() as connection:
+            catalog = self._catalog(connection, catalog_id)
+            if catalog is None:
+                raise StoryStateError("catalog not found in this project")
+            self._resolve_navigation_reference(connection, clean_type, record_id)
+            existing = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE catalog_id = ? AND record_type = ? AND record_id = ?",
+                (catalog_id, clean_type, record_id.strip()),
+            ).fetchone()
+            if existing is not None:
+                return self._member_row(existing)
+            resolved_position = (
+                int(position)
+                if position is not None
+                else int(
+                    connection.execute(
+                        "SELECT COALESCE(MAX(position), 0) + 1 FROM story_catalog_members WHERE catalog_id = ?",
+                        (catalog_id,),
+                    ).fetchone()[0]
+                )
+            )
+            member_id = self._new_id("catm")
+            now = _now()
+            connection.execute(
+                """
+                INSERT INTO story_catalog_members (
+                    id, project_id, catalog_id, record_type, record_id, position, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (member_id, self.project_id, catalog_id, clean_type, record_id.strip(), resolved_position, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE id = ?", (member_id,)
+            ).fetchone()
+        return self._member_row(row)  # type: ignore[arg-type]
+
+    def list_catalog_members(self, catalog_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE project_id = ? AND catalog_id = ? ORDER BY position, id",
+                (self.project_id, catalog_id),
+            ).fetchall()
+        return [self._member_row(row) for row in rows]
+
+    def _all_catalog_members(self) -> list[dict[str, Any]]:
+        """整份投影的行，供 Story 提交快照用（作者改动要能在历史里看见并随恢复回来）。"""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE project_id = ? ORDER BY catalog_id, position, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._member_row(row) for row in rows]
+
+    def move_catalog_member(
+        self, member_id: str, *, target_catalog_id: str, position: int | None = None
+    ) -> dict[str, Any]:
+        """把引用挪到另一个目录下 —— 只动投影，权威行与 relationships 都不碰。"""
+        with self._connect() as connection:
+            member = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE id = ? AND project_id = ?", (member_id, self.project_id)
+            ).fetchone()
+            if member is None:
+                raise StoryStateError("navigation reference not found")
+            target = self._catalog(connection, target_catalog_id)
+            if target is None:
+                raise StoryStateError("target catalog not found in this project")
+            clash = connection.execute(
+                "SELECT id FROM story_catalog_members WHERE catalog_id = ? AND record_type = ? AND record_id = ?",
+                (target_catalog_id, member["record_type"], member["record_id"]),
+            ).fetchone()
+            if clash is not None and clash["id"] != member_id:
+                raise StoryStateError("target catalog already holds this navigation reference")
+            cursor = connection.execute(
+                """
+                UPDATE story_catalog_members SET catalog_id = ?, position = ?, updated_at = ?
+                WHERE id = ? AND project_id = ?
+                """,
+                (
+                    target_catalog_id,
+                    int(position) if position is not None else int(member["position"]),
+                    _now(),
+                    member_id,
+                    self.project_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise StoryStateError("navigation reference changed before it was moved")
+            row = connection.execute("SELECT * FROM story_catalog_members WHERE id = ?", (member_id,)).fetchone()
+        return self._member_row(row)  # type: ignore[arg-type]
+
+    def remove_catalog_member(self, member_id: str) -> dict[str, Any]:
+        """删导航引用：权威记录必须原样留着。"""
+        with self._connect() as connection:
+            member = connection.execute(
+                "SELECT * FROM story_catalog_members WHERE id = ? AND project_id = ?", (member_id, self.project_id)
+            ).fetchone()
+            if member is None:
+                raise StoryStateError("navigation reference not found")
+            removed = self._member_row(member)
+            connection.execute(
+                "DELETE FROM story_catalog_members WHERE id = ? AND project_id = ?", (member_id, self.project_id)
+            )
+        return removed
+
+    def _restore_catalog_rows(self, connection: sqlite3.Connection, snapshot: Mapping[str, Any]) -> None:
+        """把导航投影恢复到提交时那一版。
+
+        两件事不能省：目录要按父在子先的顺序回来（自引用外键），
+        而每条引用都必须指向**这一次恢复出来的**权威记录 —— 恢复出一个悬空引用，
+        等于给作者一个点开就报错的目录。
+        """
+        catalogs = [dict(item) for item in snapshot.get("catalogs", []) or []]
+        members = [dict(item) for item in snapshot.get("catalog_members", []) or []]
+
+        placed: set[str] = set()
+        pending = catalogs
+        while pending:
+            progressed = False
+            for catalog in list(pending):
+                if catalog.get("project_id") != self.project_id:
+                    raise StoryStateError("commit contains a cross-project catalog")
+                parent = catalog.get("parent_id") or None
+                if parent is not None and parent not in placed:
+                    continue
+                catalog_id = self._required_text(catalog.get("id"), "catalog.id")
+                connection.execute(
+                    """
+                    INSERT INTO story_catalogs (
+                        id, project_id, parent_id, name, position, revision_id, metadata_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        catalog_id,
+                        self.project_id,
+                        parent,
+                        self._required_text(catalog.get("name"), "catalog.name"),
+                        int(catalog.get("position") or 0),
+                        str(catalog.get("revision_id") or "1"),
+                        json.dumps(dict(catalog.get("metadata") or {}), ensure_ascii=False),
+                        catalog.get("created_at", _now()),
+                        catalog.get("updated_at", _now()),
+                    ),
+                )
+                placed.add(catalog_id)
+                pending.remove(catalog)
+                progressed = True
+            if not progressed:
+                raise StoryStateError("commit contains a catalog cycle; the projection cannot be restored")
+
+        for member in members:
+            if member.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project navigation reference")
+            record_type = self._required_text(member.get("record_type"), "member.record_type").lower()
+            if record_type not in self.CATALOG_RECORD_TYPES:
+                raise StoryStateError(f"commit contains an unsupported navigation record type: {record_type}")
+            record_id = self._required_text(member.get("record_id"), "member.record_id")
+            table = {"entity": "entities", "fact": "facts", "relationship": "relationships", "thread": "threads"}[
+                record_type
+            ]
+            if (
+                connection.execute(
+                    f"SELECT 1 FROM {table} WHERE id = ? AND project_id = ?",  # noqa: S608 - 表名来自上面的白名单
+                    (record_id, self.project_id),
+                ).fetchone()
+                is None
+            ):
+                raise StoryStateError(f"commit contains a dangling navigation reference: {record_type}:{record_id}")
+            catalog_id = self._required_text(member.get("catalog_id"), "member.catalog_id")
+            if catalog_id not in placed:
+                raise StoryStateError("commit contains a navigation reference for a missing catalog")
+            connection.execute(
+                """
+                INSERT INTO story_catalog_members (
+                    id, project_id, catalog_id, record_type, record_id, position, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(member.get("id"), "member.id"),
+                    self.project_id,
+                    catalog_id,
+                    record_type,
+                    record_id,
+                    int(member.get("position") or 0),
+                    member.get("created_at", _now()),
+                    member.get("updated_at", _now()),
+                ),
+            )
 
     def story_graph(self) -> dict[str, list[dict[str, Any]]]:
         nodes: list[dict[str, Any]] = []
@@ -1880,12 +2855,19 @@ class StoryStateStore:
                 })
         return {"nodes": nodes, "edges": edges}
 
-    def search_story(self, query: str, *, limit: int = 50) -> list[dict[str, Any]]:
+    def search_story(self, query: str, *, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
+        """四张表按各自的顺序拼成一列命中。
+
+        `offset` 是给"先判范围再截断"那条链往下走的：命中列是**确定顺序**（实体、章节、事实、伏线，
+        各按各表的排序键），同一趟里翻页不重不漏。视角档被挡下的那条不许占掉可给那条的名额。
+        """
         needle = str(query or "").strip().casefold()
         if not needle:
             return []
         if not isinstance(limit, int) or not 1 <= limit <= 200:
             raise StoryStateError("limit must be between 1 and 200")
+        if not isinstance(offset, int) or offset < 0:
+            raise StoryStateError("offset must be a non-negative integer")
         results: list[dict[str, Any]] = []
         for entity in self.list_entities(status=None):
             haystack = " ".join([entity["name"], entity["summary"], *entity["aliases"]]).casefold()
@@ -1914,7 +2896,7 @@ class StoryStateStore:
                     "id": thread["id"], "type": "thread", "label": thread["title"],
                     "summary": thread["summary"],
                 })
-        return results[:limit]
+        return results[offset : offset + limit]
 
     @staticmethod
     def _new_id(prefix: str) -> str:
@@ -2012,7 +2994,13 @@ class StoryStateStore:
         query: str | None = None,
         status: str | None = None,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
+        """按 `lower(name), id` 取人物。
+
+        `offset` 是给"先判范围再截断"那条链用的（`agent_tools._scope_window`）：视角档里被挡下的行
+        不占名额，所以要能继续往下走，而不是只把前 N 条拿去过闸。排序键稳定，翻页不会重也不会漏。
+        """
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
         if kind:
@@ -2029,10 +3017,17 @@ class StoryStateStore:
             params.extend([pattern, pattern, pattern])
         if limit is not None and (not isinstance(limit, int) or not 1 <= limit <= 200):
             raise StoryStateError("limit must be between 1 and 200")
-        limit_clause = f" LIMIT {limit}" if limit is not None else ""
+        if not isinstance(offset, int) or offset < 0:
+            raise StoryStateError("offset must be a non-negative integer")
+        window = ""
+        if limit is not None:
+            window = f" LIMIT {limit}" + (f" OFFSET {offset}" if offset else "")
+        elif offset:
+            # SQLite 要 OFFSET 就必须同时给 LIMIT：-1 就是"不限"，只往后挪那一格
+            window = f" LIMIT -1 OFFSET {offset}"
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM entities WHERE {' AND '.join(clauses)} ORDER BY lower(name), id{limit_clause}",
+                f"SELECT * FROM entities WHERE {' AND '.join(clauses)} ORDER BY lower(name), id{window}",
                 params,
             ).fetchall()
         return [self._entity(row) for row in rows]
@@ -2114,10 +3109,13 @@ class StoryStateStore:
         assignments = ", ".join(f"{key} = ?" for key in values)
         try:
             with self._connect() as connection:
-                connection.execute(
-                    f"UPDATE entities SET {assignments} WHERE id = ? AND project_id = ?",
-                    (*values.values(), entity_id, self.project_id),
+                cursor = connection.execute(
+                    f"UPDATE entities SET {assignments} WHERE id = ? AND project_id = ?"
+                    " AND (? IS NULL OR updated_at = ?)",
+                    (*values.values(), entity_id, self.project_id, expected_updated_at, expected_updated_at),
                 )
+                if cursor.rowcount != 1:
+                    raise StoryStateError("revision conflict: entity changed before it was saved")
         except sqlite3.IntegrityError as exc:
             raise StoryStateError("entity update would create a duplicate") from exc
         return self.get_entity(entity_id)  # type: ignore[return-value]
@@ -2329,6 +3327,8 @@ class StoryStateStore:
                 row = connection.execute(
                     "SELECT * FROM relationships WHERE id = ?", (relationship_id,)
                 ).fetchone()
+                # 新建的关系同样带一段无时点的基线阶段：有阶段可问不等于作者必须写阶段。
+                self._insert_legacy_relationship_episode(connection, relationship_id, status)
             except sqlite3.IntegrityError as exc:
                 raise StoryStateError("relationship already exists") from exc
         return self._relationship(row)
@@ -2338,8 +3338,15 @@ class StoryStateStore:
         relationship_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
         **changes: Any,
     ) -> dict[str, Any]:
+        """Update one relationship, optionally guarded by a token the caller has seen.
+
+        第二道守卫的理由与 `update_fact` 完全同一条：`revision_id` 由调用方自填、服务端写一次
+        不前进，对丢更新没有牙；`updated_at` 每次写入由服务端置新（DEV-20260927-020）。
+        """
+
         allowed = {
             "source_entity_id",
             "target_entity_id",
@@ -2365,6 +3372,10 @@ class StoryStateStore:
         if expected_revision_id is not None and expected_revision_id != current["revision_id"]:
             raise StoryStateError(
                 f"revision conflict: expected {expected_revision_id}, current {current['revision_id']}"
+            )
+        if expected_updated_at is not None and expected_updated_at != current["updated_at"]:
+            raise StoryStateError(
+                f"revision conflict: expected {expected_updated_at}, current {current['updated_at']}"
             )
         merged = {
             "source_entity_id": current["source_entity_id"],
@@ -2398,7 +3409,7 @@ class StoryStateStore:
         ) = self._validate_relationship_values(**merged)
         with self._connect() as connection:
             try:
-                connection.execute(
+                cursor = connection.execute(
                     """
                     UPDATE relationships SET
                         source_entity_id = ?, target_entity_id = ?, relation_type = ?,
@@ -2406,6 +3417,8 @@ class StoryStateStore:
                         valid_to = ?, visibility = ?, source = ?, confidence = ?,
                         revision_id = ?, notes = ?, metadata_json = ?, updated_at = ?
                     WHERE id = ? AND project_id = ?
+                      AND (? IS NULL OR revision_id = ?)
+                      AND (? IS NULL OR updated_at = ?)
                     """,
                     (
                         merged["source_entity_id"],
@@ -2425,8 +3438,14 @@ class StoryStateStore:
                         _now(),
                         relationship_id,
                         self.project_id,
+                        expected_revision_id,
+                        expected_revision_id,
+                        expected_updated_at,
+                        expected_updated_at,
                     ),
                 )
+                if cursor.rowcount != 1:
+                    raise StoryStateError("revision conflict: relationship changed before it was saved")
             except sqlite3.IntegrityError as exc:
                 raise StoryStateError("relationship update would create a duplicate") from exc
         return self.get_relationship(relationship_id)  # type: ignore[return-value]
@@ -2436,8 +3455,12 @@ class StoryStateStore:
         relationship_id: str,
         *,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
     ) -> dict[str, Any]:
-        """Delete one project-scoped relationship after an optional revision check."""
+        """Delete one project-scoped relationship after an optional revision check.
+
+        `expected_updated_at` 的来由与 `#delete_fact` 同一句：`revision_id` 那枚令牌服务端不前进。
+        """
         current = self.get_relationship(relationship_id)
         if current is None:
             raise StoryStateError("relationship not found")
@@ -2447,8 +3470,16 @@ class StoryStateStore:
                 DELETE FROM relationships
                 WHERE id = ? AND project_id = ?
                   AND (? IS NULL OR revision_id = ?)
+                  AND (? IS NULL OR updated_at = ?)
                 """,
-                (relationship_id, self.project_id, expected_revision_id, expected_revision_id),
+                (
+                    relationship_id,
+                    self.project_id,
+                    expected_revision_id,
+                    expected_revision_id,
+                    expected_updated_at,
+                    expected_updated_at,
+                ),
             )
         if cursor.rowcount != 1:
             raise StoryStateError("revision conflict: relationship changed before it was deleted")
@@ -2488,6 +3519,2088 @@ class StoryStateStore:
                 params,
             ).fetchall()
         return [self._relationship(row) for row in rows]
+
+    # ---------------------------------------------------------------------------
+    # K03 §4.2：故事位置（显式顺序）与关系阶段（episode）
+    # ---------------------------------------------------------------------------
+
+    def _position_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "label": row["label"],
+            "chapter_id": row["chapter_id"],
+            "ordinal": None if row["ordinal"] is None else float(row["ordinal"]),
+            "calendar_label": row["calendar_label"],
+            "revision_id": row["revision_id"],
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _episode_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "relationship_id": row["relationship_id"],
+            "start_position_id": row["start_position_id"],
+            "end_position_id": row["end_position_id"],
+            "status": row["status"],
+            "occurrence": row["occurrence"],
+            "origin": row["origin"],
+            "overlap_accepted": bool(row["overlap_accepted"]),
+            "notes": row["notes"],
+            "evidence": json.loads(row["evidence_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "revision_id": row["revision_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _position(self, connection: sqlite3.Connection, position_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT * FROM story_positions WHERE id = ? AND project_id = ?",
+            (position_id, self.project_id),
+        ).fetchone()
+        return self._position_row(row) if row is not None else None
+
+    def _episode(self, connection: sqlite3.Connection, episode_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT * FROM relationship_episodes WHERE id = ? AND project_id = ?",
+            (episode_id, self.project_id),
+        ).fetchone()
+        return self._episode_row(row) if row is not None else None
+
+    def _episode_rows(self, connection: sqlite3.Connection, relationship_id: str) -> list[dict[str, Any]]:
+        rows = connection.execute(
+            "SELECT * FROM relationship_episodes WHERE project_id = ? AND relationship_id = ?"
+            " ORDER BY created_at, id",
+            (self.project_id, relationship_id),
+        ).fetchall()
+        return [self._episode_row(row) for row in rows]
+
+    def _ordinals(self, connection: sqlite3.Connection, position_ids: Iterable[str]) -> dict[str, float]:
+        """没排序号的位置**不出现**在结果里：未知不是 0。"""
+        clean = sorted({str(item) for item in position_ids if item})
+        if not clean:
+            return {}
+        rows = connection.execute(
+            "SELECT id, ordinal FROM story_positions WHERE project_id = ? AND id IN ({})".format(
+                ",".join("?" for _ in clean)
+            ),
+            (self.project_id, *clean),
+        ).fetchall()
+        return {row["id"]: float(row["ordinal"]) for row in rows if row["ordinal"] is not None}
+
+    @staticmethod
+    def _interval(
+        start_position_id: Any,
+        end_position_id: Any,
+        ordinals: Mapping[str, float],
+    ) -> tuple[float, float | None] | None:
+        """把一段阶段换成故事序号区间 **[start, end)**；换不出来就是没有区间，不参与定位回答。"""
+        if not start_position_id or start_position_id not in ordinals:
+            return None
+        end: float | None = None
+        if end_position_id:
+            if end_position_id not in ordinals:
+                return None
+            end = ordinals[end_position_id]
+        return (ordinals[start_position_id], end)
+
+    @staticmethod
+    def _intervals_conflict(
+        left: tuple[float, float | None], right: tuple[float, float | None]
+    ) -> bool:
+        a_start, a_end = left
+        b_start, b_end = right
+        if a_end is not None and not (b_start < a_end):
+            return False
+        if b_end is not None and not (a_start < b_end):
+            return False
+        return True
+
+    def _insert_legacy_relationship_episode(
+        self, connection: sqlite3.Connection, relationship_id: str, status: str
+    ) -> None:
+        """一条关系至少有一段"无时点"的基线阶段。
+
+        `origin='legacy'` 记的是"这条关系还没被分成若干故事阶段"，不是作者写的阶段；
+        两端留 NULL —— 旧数据里那串 `valid_from` 是历史遗留值，不映射成故事位置。
+        """
+        now = _now()
+        connection.execute(
+            """
+            INSERT INTO relationship_episodes (
+                id, project_id, relationship_id, start_position_id, end_position_id,
+                status, occurrence, origin, overlap_accepted, notes, evidence_json,
+                metadata_json, revision_id, created_at, updated_at
+            ) VALUES (?, ?, ?, NULL, NULL, ?, 'occurred', 'legacy', 0, '', '[]', '{}', '1', ?, ?)
+            """,
+            (self._new_id("ep"), self.project_id, relationship_id, status, now, now),
+        )
+
+    def create_position(
+        self,
+        *,
+        label: str,
+        chapter_id: str | None = None,
+        ordinal: float | None = None,
+        calendar_label: str = "",
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """登记一个故事位置。`ordinal` 允许为空：不知道排在第几是合法答案，
+        不拿章节序号或虚构日历顶上去（三条轴各归各）。"""
+        text = self._required_text(label, "label")
+        chapter: str | None = None
+        if chapter_id is not None and str(chapter_id).strip():
+            chapter = self._required_text(chapter_id, "chapter_id")
+        rank: float | None = None
+        if ordinal is not None:
+            try:
+                rank = float(ordinal)
+            except (TypeError, ValueError) as exc:
+                raise StoryStateError("ordinal must be a number or None") from exc
+        position_id = self._new_id("pos")
+        now = _now()
+        with self._connect() as connection:
+            if chapter is not None and connection.execute(
+                "SELECT 1 FROM chapters WHERE id = ? AND project_id = ?", (chapter, self.project_id)
+            ).fetchone() is None:
+                raise StoryStateError(f"story position chapter reference is not in this project: {chapter}")
+            connection.execute(
+                """
+                INSERT INTO story_positions (
+                    id, project_id, label, chapter_id, ordinal, calendar_label,
+                    revision_id, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '1', ?, ?, ?)
+                """,
+                (
+                    position_id,
+                    self.project_id,
+                    text,
+                    chapter,
+                    rank,
+                    str(calendar_label or "").strip(),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_position(position_id)  # type: ignore[return-value]
+
+    def get_position(self, position_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            return self._position(connection, position_id)
+
+    def list_positions(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_positions WHERE project_id = ?"
+                " ORDER BY (ordinal IS NULL), ordinal, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._position_row(row) for row in rows]
+
+    def _connected(
+        self, connection: sqlite3.Connection, *, kind: str, start: str, direction: str
+    ) -> set[str]:
+        """沿同一类边传递可达的位置集合；`direction='out'` 顺着边看，`'in'` 逆着边看。
+
+        用去重的 `UNION` 而不是 `UNION ALL`：图里万一已经有环，递归也收得住。
+        """
+        head, tail = (
+            ("from_position_id", "to_position_id")
+            if direction == "out"
+            else ("to_position_id", "from_position_id")
+        )
+        rows = connection.execute(
+            f"""
+            WITH RECURSIVE reach(id) AS (
+                SELECT {tail} FROM story_position_edges
+                 WHERE project_id = ? AND kind = ? AND {head} = ?
+                UNION
+                SELECT e.{tail} FROM story_position_edges e
+                  JOIN reach r ON e.{head} = r.id
+                 WHERE e.project_id = ? AND e.kind = ?
+            )
+            SELECT id FROM reach
+            """,  # noqa: S608 - 列名来自上面两个固定值，不来自调用方
+            (self.project_id, kind, start, self.project_id, kind),
+        ).fetchall()
+        return {str(row[0]) for row in rows}
+
+    def _load_positions(
+        self, connection: sqlite3.Connection, position_ids: set[str]
+    ) -> list[dict[str, Any]]:
+        if not position_ids:
+            return []
+        rows = connection.execute(
+            "SELECT * FROM story_positions WHERE project_id = ? AND id IN ({})".format(
+                ",".join("?" for _ in position_ids)
+            ),
+            (self.project_id, *sorted(position_ids)),
+        ).fetchall()
+        found = {row["id"]: self._position_row(row) for row in rows}
+        return [
+            found[key]
+            for key in sorted(
+                found,
+                key=lambda key: (found[key]["ordinal"] is None, found[key]["ordinal"], key),
+            )
+        ]
+
+    def _add_position_edge(
+        self, *, kind: str, from_position_id: str, to_position_id: str, note: str = ""
+    ) -> dict[str, Any]:
+        if kind not in POSITION_EDGE_KINDS:
+            raise StoryStateError(f"unsupported position edge kind: {kind}")
+        source = self._required_text(from_position_id, "from_position_id")
+        target = self._required_text(to_position_id, "to_position_id")
+        if source == target:
+            raise StoryStateError(f"position {kind} cycle refused: a position cannot point at itself")
+        with self._connect() as connection:
+            for value in (source, target):
+                if self._position(connection, value) is None:
+                    raise StoryStateError(f"position edge endpoint is not in this project: {value}")
+            if source in self._connected(connection, kind=kind, start=target, direction="out"):
+                raise StoryStateError(
+                    f"position {kind} cycle refused: {target} already reaches {source}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_position_edges (
+                    id, project_id, kind, from_position_id, to_position_id, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(kind, from_position_id, to_position_id) DO NOTHING
+                """,
+                (
+                    self._new_id("edge"),
+                    self.project_id,
+                    kind,
+                    source,
+                    target,
+                    str(note or "").strip(),
+                    _now(),
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM story_position_edges WHERE project_id = ? AND kind = ?"
+                " AND from_position_id = ? AND to_position_id = ?",
+                (self.project_id, kind, source, target),
+            ).fetchone()
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "kind": row["kind"],
+            "from_position_id": row["from_position_id"],
+            "to_position_id": row["to_position_id"],
+            "note": row["note"],
+            "created_at": row["created_at"],
+        }
+
+    def add_position_precedence(
+        self, *, before_position_id: str, after_position_id: str, note: str = ""
+    ) -> dict[str, Any]:
+        """"A 早于 B"：先后边是显式约束，成环要拒（§4.2）。"""
+        return self._add_position_edge(
+            kind="precedence",
+            from_position_id=before_position_id,
+            to_position_id=after_position_id,
+            note=note,
+        )
+
+    def add_position_cause(
+        self, *, source_position_id: str, target_position_id: str, note: str = ""
+    ) -> dict[str, Any]:
+        """"A 导致 B"：与先后边分开存、各自查环 —— 早于不等于导致。"""
+        return self._add_position_edge(
+            kind="cause",
+            from_position_id=source_position_id,
+            to_position_id=target_position_id,
+            note=note,
+        )
+
+    def position_order(self, position_id: str) -> dict[str, Any]:
+        """一个位置的显式故事顺序，返回**传递闭包**而不是直接邻居：
+        作者问"这件事之前发生过什么"，要的是一条链上的全部。"""
+        clean = self._required_text(position_id, "position_id")
+        with self._connect() as connection:
+            current = self._position(connection, clean)
+            if current is None:
+                raise StoryStateError("story position not found")
+            return {
+                "position": current,
+                "before": self._load_positions(
+                    connection,
+                    self._connected(connection, kind="precedence", start=clean, direction="in"),
+                ),
+                "after": self._load_positions(
+                    connection,
+                    self._connected(connection, kind="precedence", start=clean, direction="out"),
+                ),
+                "causes": self._load_positions(
+                    connection,
+                    self._connected(connection, kind="cause", start=clean, direction="out"),
+                ),
+            }
+
+    def add_relationship_episode(
+        self,
+        relationship_id: str,
+        *,
+        status: str,
+        start_position_id: str | None = None,
+        end_position_id: str | None = None,
+        occurrence: str = "occurred",
+        notes: str = "",
+        evidence: Iterable[Mapping[str, Any]] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        allow_overlap: bool = False,
+    ) -> dict[str, Any]:
+        """给一条关系挂一段故事阶段（结盟→决裂→再结盟就是三段）。
+
+        区间是**左闭右开** `[start, end)`：第一段到"决裂"那一幕为止，那一幕本身归第二段，
+        两段不会在边界上互相指认。同一条关系上区间重叠而状态不同的阶段，要么拒，
+        要么由作者显式 `allow_overlap` 承认它是争议 —— 不能悄悄并存让读取端随便挑一答。
+        """
+        clean_relationship = self._required_text(relationship_id, "relationship_id")
+        if status not in RELATION_STATUSES:
+            raise StoryStateError(f"unsupported episode status: {status}")
+        if occurrence not in EPISODE_OCCURRENCES:
+            raise StoryStateError(f"unsupported episode occurrence: {occurrence}")
+        start = str(start_position_id).strip() if start_position_id else None
+        end = str(end_position_id).strip() if end_position_id else None
+        episode_id = self._new_id("ep")
+        now = _now()
+        payload = dict(metadata or {})
+        if allow_overlap:
+            payload["overlap_accepted"] = True
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM relationships WHERE id = ? AND project_id = ?",
+                (clean_relationship, self.project_id),
+            ).fetchone()
+            if row is None:
+                raise StoryStateError("relationship not found")
+            for value in (start, end):
+                if value is not None and self._position(connection, value) is None:
+                    raise StoryStateError(f"episode position reference is not in this project: {value}")
+
+            existing = self._episode_rows(connection, clean_relationship)
+            ordinals = self._ordinals(
+                connection,
+                [
+                    start,
+                    end,
+                    *(item["start_position_id"] for item in existing),
+                    *(item["end_position_id"] for item in existing),
+                ],
+            )
+            new_interval = self._interval(start, end, ordinals)
+            if new_interval is not None:
+                lower, upper = new_interval
+                if upper is not None and upper <= lower:
+                    raise StoryStateError(
+                        "episode interval is inverted: its end position is not after its start position"
+                    )
+                if not allow_overlap:
+                    for item in existing:
+                        other = self._interval(
+                            item["start_position_id"], item["end_position_id"], ordinals
+                        )
+                        if other is None or item["status"] == status:
+                            continue
+                        if self._intervals_conflict(new_interval, other):
+                            raise StoryStateError(
+                                f"episode overlap refused: it contradicts existing episode {item['id']} "
+                                f"({item['status']}) over the same story range; "
+                                "pass allow_overlap to record it as disputed"
+                            )
+            connection.execute(
+                """
+                INSERT INTO relationship_episodes (
+                    id, project_id, relationship_id, start_position_id, end_position_id,
+                    status, occurrence, origin, overlap_accepted, notes, evidence_json,
+                    metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 'authored', ?, ?, ?, ?, '1', ?, ?)
+                """,
+                (
+                    episode_id,
+                    self.project_id,
+                    clean_relationship,
+                    start,
+                    end,
+                    status,
+                    occurrence,
+                    1 if allow_overlap else 0,
+                    str(notes or "").strip(),
+                    json.dumps(list(evidence or []), ensure_ascii=False),
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_relationship_episode(episode_id)  # type: ignore[return-value]
+
+    def get_relationship_episode(self, episode_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            return self._episode(connection, episode_id)
+
+    def list_relationship_episodes(self, relationship_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            return self._episode_rows(
+                connection, self._required_text(relationship_id, "relationship_id")
+            )
+
+    def remove_relationship_episode(self, episode_id: str) -> dict[str, Any]:
+        clean = self._required_text(episode_id, "episode_id")
+        with self._connect() as connection:
+            current = self._episode(connection, clean)
+            if current is None:
+                raise StoryStateError("relationship episode not found")
+            connection.execute(
+                "DELETE FROM relationship_episodes WHERE id = ? AND project_id = ?",
+                (clean, self.project_id),
+            )
+        return current
+
+    def relationship_episode_at(
+        self,
+        relationship_id: str,
+        *,
+        at_position_id: str,
+        only_occurred: bool = False,
+    ) -> dict[str, Any]:
+        """按故事位置问"这一刻这条关系是什么状态"。
+
+        没有时点的阶段（包括迁移出来的 legacy 基线）**不参与**这一答：拿"最早那段"或
+        "最后一段"顶替未知就是编造。作者显式承认的争议带着全部候选返回，交给 K04 的
+        范围判定和界面核查，这里不替作者挑一答。
+        """
+        clean_relationship = self._required_text(relationship_id, "relationship_id")
+        clean_position = self._required_text(at_position_id, "at_position_id")
+        with self._connect() as connection:
+            target = self._position(connection, clean_position)
+            if target is None:
+                raise StoryStateError("story position not found")
+            episodes = self._episode_rows(connection, clean_relationship)
+            ordinals = self._ordinals(
+                connection,
+                [
+                    clean_position,
+                    *(item["start_position_id"] for item in episodes),
+                    *(item["end_position_id"] for item in episodes),
+                ],
+            )
+
+        def unknown(reason: str) -> dict[str, Any]:
+            return {
+                "relationship_id": clean_relationship,
+                "at_position_id": clean_position,
+                "status": "unknown",
+                "episode": None,
+                "candidates": [],
+                "occurrence": None,
+                "reason": reason,
+            }
+
+        if target["ordinal"] is None:
+            return unknown("position has no story order")
+        rank = float(target["ordinal"])
+        candidates: list[dict[str, Any]] = []
+        for item in episodes:
+            if only_occurred and item["occurrence"] != "occurred":
+                continue
+            interval = self._interval(item["start_position_id"], item["end_position_id"], ordinals)
+            if interval is None:
+                continue
+            lower, upper = interval
+            if lower <= rank and (upper is None or rank < upper):
+                candidates.append(item)
+        if not candidates:
+            return unknown("no episode covers this position")
+        statuses = {item["status"] for item in candidates}
+        if len(statuses) > 1 or "disputed" in statuses:
+            return {
+                "relationship_id": clean_relationship,
+                "at_position_id": clean_position,
+                "status": "disputed",
+                "episode": None,
+                "candidates": candidates,
+                "occurrence": None,
+                "reason": "several episodes cover this position with different statuses",
+            }
+        head = candidates[0]
+        return {
+            "relationship_id": clean_relationship,
+            "at_position_id": clean_position,
+            "status": head["status"],
+            "episode": head,
+            "candidates": candidates,
+            "occurrence": head["occurrence"],
+            "reason": "",
+        }
+
+    def _all_relationship_episodes(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM relationship_episodes WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._episode_row(row) for row in rows]
+
+    def _all_position_edges(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_position_edges WHERE project_id = ? ORDER BY kind, created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "project_id": row["project_id"],
+                "kind": row["kind"],
+                "from_position_id": row["from_position_id"],
+                "to_position_id": row["to_position_id"],
+                "note": row["note"],
+                "created_at": row["created_at"],
+            }
+            for row in rows
+        ]
+
+    def _restore_story_phase_rows(
+        self, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+    ) -> None:
+        """故事位置、顺序边与关系阶段按提交那一版回来（位置 → 边 → 阶段）。
+
+        每一步都核对"指向的记录就在这一次恢复出来的集合里"，否则作者恢复完会得到
+        一条点开就报错的历史。
+        """
+        restored_positions: set[str] = set()
+        for item in snapshot.get("positions", []) or []:
+            position = dict(item)
+            if position.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project story position")
+            position_id = self._required_text(position.get("id"), "position.id")
+            chapter = position.get("chapter_id") or None
+            if chapter is not None and connection.execute(
+                "SELECT 1 FROM chapters WHERE id = ? AND project_id = ?", (chapter, self.project_id)
+            ).fetchone() is None:
+                raise StoryStateError(f"commit contains a dangling story position chapter: {chapter}")
+            ordinal = position.get("ordinal")
+            connection.execute(
+                """
+                INSERT INTO story_positions (
+                    id, project_id, label, chapter_id, ordinal, calendar_label,
+                    revision_id, metadata_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    position_id,
+                    self.project_id,
+                    self._required_text(position.get("label"), "position.label"),
+                    chapter,
+                    None if ordinal is None else float(ordinal),
+                    str(position.get("calendar_label") or ""),
+                    str(position.get("revision_id") or "1"),
+                    json.dumps(dict(position.get("metadata") or {}), ensure_ascii=False),
+                    position.get("created_at", _now()),
+                    position.get("updated_at", _now()),
+                ),
+            )
+            restored_positions.add(position_id)
+
+        for item in snapshot.get("position_edges", []) or []:
+            edge = dict(item)
+            if edge.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project position edge")
+            kind = self._required_text(edge.get("kind"), "edge.kind")
+            if kind not in POSITION_EDGE_KINDS:
+                raise StoryStateError(f"commit contains an unsupported position edge kind: {kind}")
+            from_id = self._required_text(edge.get("from_position_id"), "edge.from_position_id")
+            to_id = self._required_text(edge.get("to_position_id"), "edge.to_position_id")
+            if not {from_id, to_id}.issubset(restored_positions):
+                raise StoryStateError(
+                    f"commit contains a dangling position edge: {kind} {from_id}->{to_id}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_position_edges (
+                    id, project_id, kind, from_position_id, to_position_id, note, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(edge.get("id"), "edge.id"),
+                    self.project_id,
+                    kind,
+                    from_id,
+                    to_id,
+                    str(edge.get("note") or ""),
+                    edge.get("created_at", _now()),
+                ),
+            )
+
+        restored_relationships: set[str] | None = None
+        for item in snapshot.get("relationship_episodes", []) or []:
+            episode = dict(item)
+            if episode.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project relationship episode")
+            if restored_relationships is None:
+                restored_relationships = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT id FROM relationships WHERE project_id = ?", (self.project_id,)
+                    )
+                }
+            relationship_id = self._required_text(
+                episode.get("relationship_id"), "episode.relationship_id"
+            )
+            if relationship_id not in restored_relationships:
+                raise StoryStateError(
+                    f"commit contains an episode for a missing relationship: {relationship_id}"
+                )
+            status = self._required_text(episode.get("status"), "episode.status")
+            if status not in RELATION_STATUSES:
+                raise StoryStateError(f"commit contains an unsupported episode status: {status}")
+            origin = str(episode.get("origin") or "authored")
+            if origin not in EPISODE_ORIGINS:
+                raise StoryStateError(f"commit contains an unsupported episode origin: {origin}")
+            occurrence = str(episode.get("occurrence") or "occurred")
+            if occurrence not in EPISODE_OCCURRENCES:
+                raise StoryStateError(
+                    f"commit contains an unsupported episode occurrence: {occurrence}"
+                )
+            for field in ("start_position_id", "end_position_id"):
+                value = episode.get(field) or None
+                if value is not None and value not in restored_positions:
+                    raise StoryStateError(
+                        f"commit contains an episode pointing at a missing position: {value}"
+                    )
+            connection.execute(
+                """
+                INSERT INTO relationship_episodes (
+                    id, project_id, relationship_id, start_position_id, end_position_id,
+                    status, occurrence, origin, overlap_accepted, notes, evidence_json,
+                    metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(episode.get("id"), "episode.id"),
+                    self.project_id,
+                    relationship_id,
+                    episode.get("start_position_id") or None,
+                    episode.get("end_position_id") or None,
+                    status,
+                    occurrence,
+                    origin,
+                    1 if episode.get("overlap_accepted") else 0,
+                    str(episode.get("notes") or ""),
+                    json.dumps(list(episode.get("evidence") or []), ensure_ascii=False),
+                    json.dumps(dict(episode.get("metadata") or {}), ensure_ascii=False),
+                    str(episode.get("revision_id") or "1"),
+                    episode.get("created_at", _now()),
+                    episode.get("updated_at", _now()),
+                ),
+            )
+
+        restored_events: set[str] = set()
+        for item in snapshot.get("events", []) or []:
+            event = dict(item)
+            if event.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project story event")
+            occurrence = str(event.get("occurrence") or "occurred")
+            if occurrence not in EPISODE_OCCURRENCES:
+                raise StoryStateError(f"commit contains an unsupported event occurrence: {occurrence}")
+            position = event.get("position_id") or None
+            if position is not None and position not in restored_positions:
+                raise StoryStateError(
+                    f"commit contains an event pointing at a missing position: {position}"
+                )
+            event_id = self._required_text(event.get("id"), "event.id")
+            connection.execute(
+                """
+                INSERT INTO story_events (
+                    id, project_id, title, summary, position_id, occurrence,
+                    evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id,
+                    self.project_id,
+                    self._required_text(event.get("title"), "event.title"),
+                    str(event.get("summary") or ""),
+                    position,
+                    occurrence,
+                    json.dumps(list(event.get("evidence") or []), ensure_ascii=False),
+                    json.dumps(dict(event.get("metadata") or {}), ensure_ascii=False),
+                    str(event.get("revision_id") or "1"),
+                    event.get("created_at", _now()),
+                    event.get("updated_at", _now()),
+                ),
+            )
+            restored_events.add(event_id)
+
+        for item in snapshot.get("thread_nodes", []) or []:
+            node = dict(item)
+            if node.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project storyline node")
+            if node.get("stage") not in THREAD_NODE_STAGES:
+                raise StoryStateError(f"commit contains an unsupported storyline stage: {node.get('stage')}")
+            occurrence = str(node.get("occurrence") or "occurred")
+            if occurrence not in EPISODE_OCCURRENCES:
+                raise StoryStateError(
+                    f"commit contains an unsupported storyline node occurrence: {occurrence}"
+                )
+            thread_id = self._required_text(node.get("thread_id"), "node.thread_id")
+            if (
+                connection.execute(
+                    "SELECT 1 FROM threads WHERE id = ? AND project_id = ?", (thread_id, self.project_id)
+                ).fetchone()
+                is None
+            ):
+                raise StoryStateError(f"commit contains a node for a missing thread: {thread_id}")
+            event_id = node.get("event_id") or None
+            if event_id is not None and event_id not in restored_events:
+                raise StoryStateError(
+                    f"commit contains a node pointing at a missing event: {event_id}"
+                )
+            position = node.get("position_id") or None
+            if position is not None and position not in restored_positions:
+                raise StoryStateError(
+                    f"commit contains a node pointing at a missing position: {position}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_thread_nodes (
+                    id, project_id, thread_id, stage, event_id, position_id, occurrence,
+                    note, evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(node.get("id"), "node.id"),
+                    self.project_id,
+                    thread_id,
+                    node["stage"],
+                    event_id,
+                    position,
+                    occurrence,
+                    str(node.get("note") or ""),
+                    json.dumps(list(node.get("evidence") or []), ensure_ascii=False),
+                    json.dumps(dict(node.get("metadata") or {}), ensure_ascii=False),
+                    str(node.get("revision_id") or "1"),
+                    node.get("created_at", _now()),
+                    node.get("updated_at", _now()),
+                ),
+            )
+
+    def _event_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "title": row["title"],
+            "summary": row["summary"],
+            "position_id": row["position_id"],
+            "occurrence": row["occurrence"],
+            "evidence": json.loads(row["evidence_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "revision_id": row["revision_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _node_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "thread_id": row["thread_id"],
+            "stage": row["stage"],
+            "event_id": row["event_id"],
+            "position_id": row["position_id"],
+            "occurrence": row["occurrence"],
+            "note": row["note"],
+            "evidence": json.loads(row["evidence_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "revision_id": row["revision_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _event(self, connection: sqlite3.Connection, event_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT * FROM story_events WHERE id = ? AND project_id = ?", (event_id, self.project_id)
+        ).fetchone()
+        return self._event_row(row) if row is not None else None
+
+    def _node_rows(self, connection: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
+        rows = connection.execute(
+            "SELECT * FROM story_thread_nodes WHERE project_id = ? AND thread_id = ? ORDER BY created_at, id",
+            (self.project_id, thread_id),
+        ).fetchall()
+        return [self._node_row(row) for row in rows]
+
+    def _thread_row(self, connection: sqlite3.Connection, thread_id: str) -> dict[str, Any] | None:
+        row = connection.execute(
+            "SELECT * FROM threads WHERE id = ? AND project_id = ?", (thread_id, self.project_id)
+        ).fetchone()
+        return self._thread(row) if row is not None else None
+
+    def create_event(
+        self,
+        *,
+        title: str,
+        summary: str = "",
+        position_id: str | None = None,
+        occurrence: str = "occurred",
+        evidence: Iterable[Mapping[str, Any]] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """一条事件记录。多条故事线可以各挂一个节点指回**同一条**事件，而不是各抄一份。
+
+        `position_id` 允许为空：事件已经写下但还没定发生在哪一幕是常态，空就是空。
+        """
+        text = self._required_text(title, "title")
+        position: str | None = None
+        if position_id is not None and str(position_id).strip():
+            position = self._required_text(position_id, "position_id")
+        if occurrence not in EPISODE_OCCURRENCES:
+            raise StoryStateError(f"unsupported event occurrence: {occurrence}")
+        event_id = self._new_id("evt")
+        now = _now()
+        with self._connect() as connection:
+            if position is not None and self._position(connection, position) is None:
+                raise StoryStateError(f"event position reference is not in this project: {position}")
+            connection.execute(
+                """
+                INSERT INTO story_events (
+                    id, project_id, title, summary, position_id, occurrence,
+                    evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)
+                """,
+                (
+                    event_id,
+                    self.project_id,
+                    text,
+                    str(summary or "").strip(),
+                    position,
+                    occurrence,
+                    json.dumps(list(evidence or []), ensure_ascii=False),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_event(event_id)  # type: ignore[return-value]
+
+    def get_event(self, event_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            return self._event(connection, event_id)
+
+    def list_events(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_events WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._event_row(row) for row in rows]
+
+    def _resolve_thread_node_stage(self, value: Any) -> str:
+        raw = str(value or "").strip()
+        if raw in THREAD_NODE_STAGES:
+            return raw
+        mapped = THREAD_NODE_STAGE_ALIASES.get(raw) or THREAD_NODE_STAGE_ALIASES.get(raw.lower())
+        if mapped:
+            return mapped
+        raise StoryStateError(
+            f"unsupported storyline node stage: {value} "
+            f"(expected one of {', '.join(THREAD_NODE_STAGES)} or their Chinese labels)"
+        )
+
+    def add_thread_node(
+        self,
+        thread_id: str,
+        *,
+        stage: str,
+        event_id: str | None = None,
+        position_id: str | None = None,
+        occurrence: str | None = None,
+        note: str = "",
+        evidence: Iterable[Mapping[str, Any]] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """给一条故事线挂一个节点（埋设 / 推进 / 兑现）。
+
+        `occurrence` 不给时**跟随所连事件**的存否状态；给了而与事件不一致则拒 ——
+        把计划中的事件登记成"已发生的兑现"就是编造，悄悄改成作者没要的那一档也一样。
+        """
+        clean_thread = self._required_text(thread_id, "thread_id")
+        resolved_stage = self._resolve_thread_node_stage(stage)
+        event: str | None = None
+        if event_id is not None and str(event_id).strip():
+            event = self._required_text(event_id, "event_id")
+        position: str | None = None
+        if position_id is not None and str(position_id).strip():
+            position = self._required_text(position_id, "position_id")
+        if occurrence is not None and occurrence not in EPISODE_OCCURRENCES:
+            raise StoryStateError(f"unsupported storyline node occurrence: {occurrence}")
+        node_id = self._new_id("node")
+        now = _now()
+        with self._connect() as connection:
+            if self._thread_row(connection, clean_thread) is None:
+                raise StoryStateError("thread not found")
+            if position is not None and self._position(connection, position) is None:
+                raise StoryStateError(f"storyline node position reference is not in this project: {position}")
+            linked_event: dict[str, Any] | None = None
+            if event is not None:
+                linked_event = self._event(connection, event)
+                if linked_event is None:
+                    raise StoryStateError(f"storyline node event reference is not in this project: {event}")
+            resolved_occurrence = str(occurrence or (linked_event or {}).get("occurrence") or "occurred")
+            if linked_event is not None and occurrence is not None and occurrence != linked_event["occurrence"]:
+                raise StoryStateError(
+                    f"storyline node cannot claim a {linked_event['occurrence']} event as {occurrence}: "
+                    "a planned event is not something that already happened"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_thread_nodes (
+                    id, project_id, thread_id, stage, event_id, position_id, occurrence,
+                    note, evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)
+                """,
+                (
+                    node_id,
+                    self.project_id,
+                    clean_thread,
+                    resolved_stage,
+                    event,
+                    position,
+                    resolved_occurrence,
+                    str(note or "").strip(),
+                    json.dumps(list(evidence or []), ensure_ascii=False),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_thread_node(node_id)  # type: ignore[return-value]
+
+    def get_thread_node(self, node_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_thread_nodes WHERE id = ? AND project_id = ?", (node_id, self.project_id)
+            ).fetchone()
+        return self._node_row(row) if row is not None else None
+
+    def list_thread_nodes(self, thread_id: str) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            return self._node_rows(connection, self._required_text(thread_id, "thread_id"))
+
+    def remove_thread_node(self, node_id: str) -> dict[str, Any]:
+        clean = self._required_text(node_id, "node_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_thread_nodes WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError("storyline node not found")
+            removed = self._node_row(row)
+            connection.execute(
+                "DELETE FROM story_thread_nodes WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            )
+        return removed
+
+    def thread_roadmap(self, thread_id: str) -> dict[str, Any]:
+        """这条线走到哪一格了：三档各自有哪些节点、还缺哪几档。"""
+        clean = self._required_text(thread_id, "thread_id")
+        with self._connect() as connection:
+            if self._thread_row(connection, clean) is None:
+                raise StoryStateError("thread not found")
+            nodes = self._node_rows(connection, clean)
+        stages: dict[str, list[str]] = {stage: [] for stage in THREAD_NODE_STAGES}
+        for node in nodes:
+            stages[node["stage"]].append(node["id"])
+        return {
+            "thread_id": clean,
+            "nodes": nodes,
+            "stages": stages,
+            "missing_stages": sorted(stage for stage, ids in stages.items() if not ids),
+            "labels": dict(THREAD_NODE_STAGE_LABELS),
+        }
+
+    def thread_progress_at(
+        self,
+        thread_id: str,
+        *,
+        at_position_id: str,
+        only_occurred: bool = False,
+    ) -> dict[str, Any]:
+        """问到某个故事位置，这条线已经推进到哪几档。
+
+        没有时点（或时点没排序号）的节点进 `unranked` 单独报，**不顶替**这一答；
+        被 `only_occurred` 挡下的计划节点进 `deferred`，让作者看得见"这里有但还没发生"。
+        """
+        clean_thread = self._required_text(thread_id, "thread_id")
+        clean_position = self._required_text(at_position_id, "at_position_id")
+        with self._connect() as connection:
+            if self._thread_row(connection, clean_thread) is None:
+                raise StoryStateError("thread not found")
+            target = self._position(connection, clean_position)
+            if target is None:
+                raise StoryStateError("story position not found")
+            nodes = self._node_rows(connection, clean_thread)
+            ordinals = self._ordinals(
+                connection, [clean_position, *(node["position_id"] for node in nodes)]
+            )
+        reached: list[dict[str, Any]] = []
+        unranked: list[str] = []
+        deferred: list[str] = []
+        if target["ordinal"] is None:
+            return {
+                "thread_id": clean_thread,
+                "at_position_id": clean_position,
+                "status": "unknown",
+                "reason": "position has no story order",
+                "reached": [],
+                "stages_present": [],
+                "unranked": [node["id"] for node in nodes],
+                "deferred": [],
+            }
+        rank = float(target["ordinal"])
+        for node in nodes:
+            node_rank = ordinals.get(str(node["position_id"] or ""))
+            if node_rank is None:
+                unranked.append(node["id"])
+                continue
+            if node_rank > rank:
+                continue
+            if only_occurred and node["occurrence"] != "occurred":
+                deferred.append(node["id"])
+                continue
+            reached.append(node)
+        return {
+            "thread_id": clean_thread,
+            "at_position_id": clean_position,
+            "status": "answered" if reached else "unknown",
+            "reason": "" if reached else "no occurred node covers this position",
+            "reached": reached,
+            "stages_present": sorted({node["stage"] for node in reached}),
+            "unranked": unranked,
+            "deferred": deferred,
+        }
+
+    def _all_events(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_events WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._event_row(row) for row in rows]
+
+    def _all_thread_nodes(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_thread_nodes WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._node_row(row) for row in rows]
+
+    # ---------------------------------------------------------------------------
+    # K04 §4.2/§4.3：认知、披露与**一处**统一范围判定
+    # ---------------------------------------------------------------------------
+
+    def _cognition_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "knower_entity_id": row["knower_entity_id"],
+            "record_type": row["record_type"],
+            "record_id": row["record_id"],
+            "stance": row["stance"],
+            "content": row["content"],
+            "from_position_id": row["from_position_id"],
+            "until_position_id": row["until_position_id"],
+            "evidence": json.loads(row["evidence_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "revision_id": row["revision_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _disclosure_row(self, row: Any) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "record_type": row["record_type"],
+            "record_id": row["record_id"],
+            "audience": row["audience"],
+            "position_id": row["position_id"],
+            "evidence": json.loads(row["evidence_json"] or "[]"),
+            "metadata": json.loads(row["metadata_json"] or "{}"),
+            "revision_id": row["revision_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _resolve_scope_reference(
+        self, connection: sqlite3.Connection, record_type: Any, record_id: Any
+    ) -> tuple[str, str]:
+        """有类型的 record_ref：类型、所指、本项目三样都要对上才对。"""
+        clean_type = str(record_type or "").strip().lower()
+        if clean_type not in SCOPE_RECORD_TYPES:
+            raise StoryStateError(
+                f"unsupported record type: {record_type} "
+                f"(expected one of {', '.join(sorted(SCOPE_RECORD_TYPES))})"
+            )
+        clean_id = self._required_text(record_id, "record_id")
+        table = SCOPE_RECORD_TYPES[clean_type]
+        row = connection.execute(
+            f"SELECT project_id FROM {table} WHERE id = ?", (clean_id,)  # noqa: S608 - 表名来自白名单
+        ).fetchone()
+        if row is None:
+            raise StoryStateError(
+                f"scope reference points at a missing record: {clean_type}:{clean_id}"
+            )
+        if row["project_id"] != self.project_id:
+            raise StoryStateError(
+                f"scope reference crosses projects: {clean_type}:{clean_id} belongs to another project"
+            )
+        return clean_type, clean_id
+
+    def _resolve_cognition_stance(self, value: Any) -> str:
+        raw = str(value or "").strip()
+        if raw in COGNITION_STANCES:
+            return raw
+        mapped = COGNITION_STANCE_ALIASES.get(raw) or COGNITION_STANCE_ALIASES.get(raw.lower())
+        if mapped:
+            return mapped
+        raise StoryStateError(
+            f"unsupported cognition stance: {value} "
+            f"(expected one of {', '.join(sorted(COGNITION_STANCES))} or their Chinese labels)"
+        )
+
+    def _record_evidence(self, connection: sqlite3.Connection, table: str, record_id: str) -> list[Any]:
+        columns = {row[1] for row in connection.execute(f"PRAGMA table_info({table})")}
+        if "evidence_json" not in columns:
+            return []
+        row = connection.execute(
+            f"SELECT evidence_json FROM {table} WHERE id = ?",  # noqa: S608 - 表名来自白名单
+            (record_id,),
+        ).fetchone()
+        return json.loads(row["evidence_json"] or "[]") if row else []
+
+    def _record_position(self, connection: sqlite3.Connection, record_type: str, record_id: str) -> str | None:
+        """记录自己在故事时间上的位置（事件、节点、阶段各有；fact/entity 没有就是没有）。"""
+        column = {
+            "event": "position_id",
+            "thread_node": "position_id",
+            "relationship_episode": "start_position_id",
+        }.get(record_type)
+        if column is None:
+            return None
+        row = connection.execute(
+            f"SELECT {column} FROM {SCOPE_RECORD_TYPES[record_type]} WHERE id = ?",  # noqa: S608
+            (record_id,),
+        ).fetchone()
+        return str(row[column]) if row and row[column] else None
+
+    def _evidence_state(self, connection: sqlite3.Connection, blobs: Iterable[Iterable[Mapping[str, Any]]]) -> str:
+        """证据还能不能用，逐条量出来：`chapter:<id>` 比的是章节当前修订号。
+
+        探测不到（来源不是章节、没记修订号、章节已不在）算 `unverifiable`，**不算 fresh**；
+        章节改过一版就是 `stale`，不能继续当最新事实。
+        """
+        states: list[str] = []
+        for entries in blobs:
+            for entry in entries or []:
+                source = str(entry.get("source") or "")
+                revision = str(entry.get("revision_id") or "").strip()
+                if not source.startswith("chapter:") or not revision:
+                    states.append("unverifiable")
+                    continue
+                row = connection.execute(
+                    "SELECT current_revision_id FROM chapters WHERE id = ?",
+                    (source[len("chapter:"):].strip(),),
+                ).fetchone()
+                if row is None:
+                    states.append("unverifiable")
+                    continue
+                states.append("fresh" if str(row["current_revision_id"] or "") == revision else "stale")
+        if not states:
+            return "none"
+        if "stale" in states:
+            return "stale"
+        if "unverifiable" in states:
+            return "unverifiable"
+        return "fresh"
+
+    def record_cognition(
+        self,
+        knower_entity_id: str,
+        *,
+        record_type: str,
+        record_id: str,
+        stance: str,
+        content: str = "",
+        from_position_id: str | None = None,
+        until_position_id: str | None = None,
+        evidence: Iterable[Mapping[str, Any]] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """记下"某个人物在此刻相信什么"。
+
+        信念不改写正典：`content` 只住在这张表里，误解与真相可以并存。
+        两端位置都可为空 —— 空表示作者没写过他什么时候开始/结束这样想，
+        读取时按"无时区的认知"处理，不拿创建时间冒充故事时间。
+        """
+        knower = self._required_text(knower_entity_id, "knower_entity_id")
+        resolved_stance = self._resolve_cognition_stance(stance)
+        start = str(from_position_id).strip() if from_position_id else None
+        stop = str(until_position_id).strip() if until_position_id else None
+        cognition_id = self._new_id("cog")
+        now = _now()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (knower, self.project_id)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError(f"knower entity reference is not in this project: {knower}")
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            for value in (start, stop):
+                if value is not None and self._position(connection, value) is None:
+                    raise StoryStateError(f"cognition position reference is not in this project: {value}")
+            connection.execute(
+                """
+                INSERT INTO story_cognitions (
+                    id, project_id, knower_entity_id, record_type, record_id, stance, content,
+                    from_position_id, until_position_id, evidence_json, metadata_json,
+                    revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)
+                """,
+                (
+                    cognition_id,
+                    self.project_id,
+                    knower,
+                    resolved_type,
+                    resolved_id,
+                    resolved_stance,
+                    str(content or "").strip(),
+                    start,
+                    stop,
+                    json.dumps(self._normalize_evidence(evidence), ensure_ascii=False),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_cognition(cognition_id)  # type: ignore[return-value]
+
+    def get_cognition(self, cognition_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_cognitions WHERE id = ? AND project_id = ?",
+                (cognition_id, self.project_id),
+            ).fetchone()
+        return self._cognition_row(row) if row is not None else None
+
+    def list_cognitions(
+        self,
+        *,
+        knower_entity_id: str | None = None,
+        record_type: str | None = None,
+        record_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            return [
+                self._cognition_row(row)
+                for row in self._cognition_rows(
+                    connection, knower_entity_id=knower_entity_id, record_type=record_type, record_id=record_id
+                )
+            ]
+
+    def _cognition_rows(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        knower_entity_id: str | None = None,
+        record_type: str | None = None,
+        record_id: str | None = None,
+    ) -> list[sqlite3.Row]:
+        clauses = ["project_id = ?"]
+        params: list[Any] = [self.project_id]
+        if knower_entity_id:
+            clauses.append("knower_entity_id = ?")
+            params.append(knower_entity_id)
+        if record_type:
+            clauses.append("record_type = ?")
+            params.append(record_type)
+        if record_id:
+            clauses.append("record_id = ?")
+            params.append(record_id)
+        return connection.execute(
+            f"SELECT * FROM story_cognitions WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
+            params,
+        ).fetchall()
+
+    def remove_cognition(self, cognition_id: str) -> dict[str, Any]:
+        clean = self._required_text(cognition_id, "cognition_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_cognitions WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError("cognition record not found")
+            removed = self._cognition_row(row)
+            connection.execute(
+                "DELETE FROM story_cognitions WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            )
+        return removed
+
+    def record_disclosure(
+        self,
+        *,
+        record_type: str,
+        record_id: str,
+        audience: str = "reader",
+        position_id: str | None = None,
+        evidence: Iterable[Mapping[str, Any]] | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """读者（或某个人物）在第几幕被告知这条资料。
+
+        这一格与"事情发生在第几幕"**各存各的**：插叙就是靠这两列分开才成立。
+        """
+        clean_audience = str(audience or "").strip() or "reader"
+        position = str(position_id).strip() if position_id else None
+        disclosure_id = self._new_id("disc")
+        now = _now()
+        with self._connect() as connection:
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            if clean_audience != "reader":
+                if connection.execute(
+                    "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (clean_audience, self.project_id)
+                ).fetchone() is None:
+                    raise StoryStateError(
+                        f"disclosure audience must be 'reader' or an entity in this project: {clean_audience}"
+                    )
+            if position is not None and self._position(connection, position) is None:
+                raise StoryStateError(f"disclosure position reference is not in this project: {position}")
+            connection.execute(
+                """
+                INSERT INTO story_disclosures (
+                    id, project_id, record_type, record_id, audience, position_id,
+                    evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)
+                """,
+                (
+                    disclosure_id,
+                    self.project_id,
+                    resolved_type,
+                    resolved_id,
+                    clean_audience,
+                    position,
+                    json.dumps(self._normalize_evidence(evidence), ensure_ascii=False),
+                    json.dumps(dict(metadata or {}), ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_disclosure(disclosure_id)  # type: ignore[return-value]
+
+    def get_disclosure(self, disclosure_id: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_disclosures WHERE id = ? AND project_id = ?",
+                (disclosure_id, self.project_id),
+            ).fetchone()
+        return self._disclosure_row(row) if row is not None else None
+
+    def list_disclosures(
+        self, *, record_type: str | None = None, record_id: str | None = None, audience: str | None = None
+    ) -> list[dict[str, Any]]:
+        clauses = ["project_id = ?"]
+        params: list[Any] = [self.project_id]
+        if record_type:
+            clauses.append("record_type = ?")
+            params.append(record_type)
+        if record_id:
+            clauses.append("record_id = ?")
+            params.append(record_id)
+        if audience:
+            clauses.append("audience = ?")
+            params.append(audience)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM story_disclosures WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
+                params,
+            ).fetchall()
+        return [self._disclosure_row(row) for row in rows]
+
+    def remove_disclosure(self, disclosure_id: str) -> dict[str, Any]:
+        clean = self._required_text(disclosure_id, "disclosure_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_disclosures WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            ).fetchone()
+            if row is None:
+                raise StoryStateError("disclosure record not found")
+            removed = self._disclosure_row(row)
+            connection.execute(
+                "DELETE FROM story_disclosures WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            )
+        return removed
+
+    def _cognition_is_active(
+        self, cognition: Mapping[str, Any], at_rank: float | None, ordinals: Mapping[str, float]
+    ) -> bool | None:
+        """True=此刻他知道；False=此刻不在区间内；None=排不出来，不能猜。
+
+        两端都没位置的认知是"无时区"的：作者没写过起点终点，就当一直成立。
+        """
+        start_id = str(cognition.get("from_position_id") or "")
+        stop_id = str(cognition.get("until_position_id") or "")
+        if not start_id and not stop_id:
+            return True
+        if at_rank is None:
+            return None
+        start = ordinals.get(start_id) if start_id else None
+        stop = ordinals.get(stop_id) if stop_id else None
+        if start_id and start is None:
+            return None
+        if stop_id and stop is None:
+            return None
+        lower = float("-inf") if start is None else start
+        return lower <= at_rank and (stop is None or at_rank < stop)
+
+    def record_scope(
+        self,
+        *,
+        record_type: str,
+        record_id: str,
+        viewer_entity_id: str | None = None,
+        at_position_id: str | None = None,
+        reader_position_id: str | None = None,
+    ) -> dict[str, Any]:
+        """**唯一**的范围判定：这条材料在这个视角、这两个位置上能不能进模型输入。
+
+        两条轴分开传：`at_position_id` 是故事发生/写到哪一幕（管认知区间），
+        `reader_position_id` 是读者读到哪（管披露进度）。§4.3 的三条硬规则都在这里：
+        缺认知标注 **不等于** 人物已知；证据过期不当最新事实；
+        排除项只带类型与理由，**不带秘密正文**。
+        """
+        clean_viewer = str(viewer_entity_id or "").strip() or None
+        clean_at = str(at_position_id or "").strip() or None
+        clean_reader = str(reader_position_id or "").strip() or None
+        with self._connect() as connection:
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            own_cognitions = [
+                self._cognition_row(row)
+                for row in self._cognition_rows(
+                    connection,
+                    knower_entity_id=clean_viewer,
+                    record_type=resolved_type,
+                    record_id=resolved_id,
+                )
+            ]
+            every_cognition = (
+                own_cognitions
+                if clean_viewer
+                else [
+                    self._cognition_row(row)
+                    for row in self._cognition_rows(
+                        connection, record_type=resolved_type, record_id=resolved_id
+                    )
+                ]
+            )
+            disclosures = [
+                self._disclosure_row(row)
+                for row in connection.execute(
+                    "SELECT * FROM story_disclosures WHERE project_id = ? AND record_type = ? AND record_id = ?"
+                    " ORDER BY created_at, id",
+                    (self.project_id, resolved_type, resolved_id),
+                ).fetchall()
+            ]
+            if clean_viewer and connection.execute(
+                "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (clean_viewer, self.project_id)
+            ).fetchone() is None:
+                raise StoryStateError(f"viewer entity reference is not in this project: {clean_viewer}")
+            evidence_state = self._evidence_state(
+                connection,
+                [
+                    self._record_evidence(connection, SCOPE_RECORD_TYPES[resolved_type], resolved_id),
+                    *(cognition["evidence"] for cognition in every_cognition),
+                    *(disclosure["evidence"] for disclosure in disclosures),
+                ],
+            )
+            own_position = self._record_position(connection, resolved_type, resolved_id)
+            # DEC-007 的第三道门：`visibility` 与它那份显式名单，跟两轴一起在这里问（判定只此一处）
+            visibility = self._record_visibility(connection, resolved_type, resolved_id)
+            pov_grants = (
+                self._visibility_grant_entities(connection, resolved_type, resolved_id)
+                if visibility == "pov-limited"
+                else []
+            )
+            ordinals = self._ordinals(
+                connection,
+                [
+                    clean_at,
+                    clean_reader,
+                    own_position,
+                    *(cognition["from_position_id"] for cognition in own_cognitions),
+                    *(cognition["until_position_id"] for cognition in own_cognitions),
+                    *(disclosure["position_id"] for disclosure in disclosures),
+                ],
+            )
+        at_rank = ordinals.get(clean_at) if clean_at else None
+        reader_rank = ordinals.get(clean_reader) if clean_reader else None
+        disclosed_at = next(
+            (disclosure["position_id"] for disclosure in disclosures if disclosure["position_id"]), None
+        )
+        answer: dict[str, Any] = {
+            "record_type": resolved_type,
+            "record_id": resolved_id,
+            "viewer_entity_id": clean_viewer,
+            "purpose": "author_view" if clean_viewer is None else "pov_generation",
+            "at_position_id": clean_at,
+            "reader_position_id": clean_reader,
+            "occurred_at_position_id": own_position,
+            "disclosed_at_position_id": disclosed_at,
+            "evidence_state": evidence_state,
+            "degraded": evidence_state in {"stale", "unverifiable"},
+            # 这道门自己报得出来：哪一档可见性、名单上有几个人（0 就是"作者还没点名"）
+            "visibility": visibility or "",
+            "pov_grant_count": len(pov_grants),
+            "coverage_gap": False,
+            "reason": "",
+            "reasons": [],
+        }
+
+        # `private` 与未知值这一档连作者档也不给进模型（DEC-007 明写"含作者档模型"）；
+        # `pov-limited` 在无视角那一支按"名单管的是视角"放行，并把这件事登记成待裁（OPEN-032），
+        # 不自己发明第三种读法。
+        visibility_block = self._visibility_gate_reason(visibility)
+        if clean_viewer is None:
+            beliefs: list[str] = []
+            for cognition in every_cognition:
+                label = COGNITION_STANCE_EPISTEMICS[cognition["stance"]]
+                if label not in beliefs:
+                    beliefs.append(label)
+            if own_position is None:
+                answer["occurred_at_position_id"] = next(
+                    (
+                        cognition["from_position_id"]
+                        for cognition in every_cognition
+                        if cognition["from_position_id"]
+                    ),
+                    None,
+                )
+            author_reasons = list(visibility_block)
+            answer.update(
+                {
+                    # 作者档只被 `visibility` 这道门挡；证据过期在那一支只是说出来，不撤读（既有语义，
+                    # 由 `tests/test_story_cognition_scope.py` 钉着："作者视图仍然看得见这条正典"）
+                    "allowed": not author_reasons,
+                    "epistemic": "canon",
+                    "viewer_beliefs": beliefs,
+                    "reasons": author_reasons
+                    + ([f"evidence is {evidence_state}"] if answer["degraded"] else []),
+                }
+            )
+            answer["reason"] = "; ".join(answer["reasons"])
+            return answer
+
+        reasons: list[str] = list(visibility_block)
+        reasons.extend(self._pov_grant_reasons(visibility, pov_grants, clean_viewer))
+        # 门关着的时候不再问两轴：交集里已经有一项为假，再报一次"缺认知标注"会把作者点过的
+        # 限制混进缺标注那个计数里（那格是 K04 的账，`coverage_gap`）。
+        gate_blocked = bool(reasons)
+        # 读者披露轴：只有作者显式管过这件事才设闸
+        if not gate_blocked and disclosures:
+            told = [
+                rank
+                for rank in (
+                    ordinals.get(str(disclosure["position_id"] or "")) for disclosure in disclosures
+                )
+                if rank is not None
+            ]
+            if reader_rank is None:
+                reasons.append("reader disclosure position is unknown")
+            elif not any(rank <= reader_rank for rank in told):
+                reasons.append("not disclosed to the reader at this position")
+        # 认知轴（只作用于断言，见 `COGNITION_BEARING_RECORD_TYPES`）
+        epistemic = "unknown"
+        believed_content = ""
+        active: list[dict[str, Any]] = []
+        undeterminable = False
+        if gate_blocked:
+            # 门已经关上：认知状态无从谈起，也不谎称"载体默认可给"
+            pass
+        elif resolved_type in COGNITION_BEARING_RECORD_TYPES:
+            for cognition in own_cognitions:
+                verdict = self._cognition_is_active(cognition, at_rank, ordinals)
+                if verdict is None:
+                    undeterminable = True
+                elif verdict:
+                    active.append(cognition)
+            if not own_cognitions:
+                reasons.append("no cognition recorded for this viewer")
+                answer["coverage_gap"] = True
+            elif active:
+                head = active[0]
+                epistemic = COGNITION_STANCE_EPISTEMICS[head["stance"]]
+                believed_content = head["content"]
+                if head["stance"] == "unaware":
+                    reasons.append("the author recorded this viewer as unaware")
+            elif undeterminable:
+                reasons.append("cognition interval cannot be resolved at this position")
+            else:
+                reasons.append("no active cognition at this position")
+        else:
+            # 载体（人物/章节）：作者没写、也不该写"某人知道自己存在"这类认知行
+            epistemic = "canon"
+        if evidence_state == "stale" and not gate_blocked:
+            reasons.append("evidence is stale")
+        if own_position is None and active:
+            answer["occurred_at_position_id"] = active[0]["from_position_id"]
+
+        answer.update(
+            {
+                "allowed": not reasons,
+                "epistemic": epistemic,
+                "believed_content": believed_content,
+                "reasons": reasons,
+            }
+        )
+        answer["reason"] = "; ".join(reasons)
+        return answer
+
+    def filter_records_for_scope(
+        self,
+        records: Iterable[tuple[str, str]],
+        *,
+        viewer_entity_id: str | None = None,
+        at_position_id: str | None = None,
+        reader_position_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按统一范围判定把候选切成两堆。
+
+        排除那一堆**只带类型、id 与理由**，不带正文 —— §4.3 要的是"不要揭露"的约束
+        尽量不把秘密本身塞进上下文，连"顺带回声"都不该有。
+        """
+        allowed: list[dict[str, Any]] = []
+        excluded: list[dict[str, Any]] = []
+        gaps = 0
+        for record_type, record_id in records:
+            scope = self.record_scope(
+                record_type=record_type,
+                record_id=record_id,
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=at_position_id,
+                reader_position_id=reader_position_id,
+            )
+            if scope["allowed"]:
+                allowed.append(scope)
+            else:
+                gaps += 1 if scope["coverage_gap"] else 0
+                excluded.append(
+                    {
+                        key: scope[key]
+                        for key in (
+                            "record_type",
+                            "record_id",
+                            "epistemic",
+                            "reason",
+                            "evidence_state",
+                            "coverage_gap",
+                        )
+                    }
+                )
+        return {"allowed": allowed, "excluded": excluded, "coverage_gaps": gaps}
+
+    def add_visibility_grant(
+        self, *, record_type: str, record_id: str, entity_id: str
+    ) -> dict[str, Any]:
+        """把一条 `pov-limited` 资料点名给某个人物 —— DEC-007 里那份"显式名单"的一项。
+
+        只有**断言类**记录能进名单：`entity` / `chapter` 是载体，给它们点名等于要求作者
+        为每个名词各写一份"谁能看见他存在"（与 `COGNITION_BEARING_RECORD_TYPES` 同一句理由）。
+        重复点名同一个人不产生第二行 —— 许可的身份是 (记录, 人物)，不是"第几次点"。
+        """
+
+        clean_entity = self._required_text(entity_id, "entity_id")
+        now = _now()
+        with self._connect() as connection:
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            if resolved_type not in COGNITION_BEARING_RECORD_TYPES:
+                raise StoryStateError(
+                    f"{resolved_type} is not a judgement-bearing record, so a POV grant list has nothing to gate"
+                )
+            if connection.execute(
+                "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (clean_entity, self.project_id)
+            ).fetchone() is None:
+                raise StoryStateError(f"POV grant entity is not in this project: {clean_entity}")
+            existing = connection.execute(
+                "SELECT * FROM story_visibility_grants WHERE project_id = ? AND record_type = ?"
+                " AND record_id = ? AND entity_id = ?",
+                (self.project_id, resolved_type, resolved_id, clean_entity),
+            ).fetchone()
+            if existing is not None:
+                return self._visibility_grant_row(existing)
+            grant_id = self._new_id("grant")
+            connection.execute(
+                """
+                INSERT INTO story_visibility_grants (
+                    id, project_id, record_type, record_id, entity_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (grant_id, self.project_id, resolved_type, resolved_id, clean_entity, now, now),
+            )
+            row = connection.execute(
+                "SELECT * FROM story_visibility_grants WHERE id = ?", (grant_id,)
+            ).fetchone()
+        return self._visibility_grant_row(row)
+
+    def list_visibility_grants(
+        self, *, record_type: str | None = None, record_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        clean_type = str(record_type or "").strip() or None
+        clean_id = str(record_id or "").strip() or None
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM story_visibility_grants WHERE project_id = ?
+                  AND (? IS NULL OR record_type = ?) AND (? IS NULL OR record_id = ?)
+                ORDER BY created_at, id
+                """,
+                (self.project_id, clean_type, clean_type, clean_id, clean_id),
+            ).fetchall()
+        return [self._visibility_grant_row(row) for row in rows]
+
+    def remove_visibility_grant(self, grant_id: str) -> dict[str, Any] | None:
+        """撤回一次点名；没这一条就回 None —— 撤回一个不存在的许可不是数据事故。"""
+
+        clean = self._required_text(grant_id, "grant_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_visibility_grants WHERE id = ? AND project_id = ?",
+                (clean, self.project_id),
+            ).fetchone()
+            if row is None:
+                return None
+            connection.execute(
+                "DELETE FROM story_visibility_grants WHERE id = ? AND project_id = ?",
+                (clean, self.project_id),
+            )
+        return self._visibility_grant_row(row)
+
+    @staticmethod
+    def _visibility_grant_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "record_type": row["record_type"],
+            "record_id": row["record_id"],
+            "entity_id": row["entity_id"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _all_visibility_grants(self) -> list[dict[str, Any]]:
+        return self.list_visibility_grants()
+
+    def _record_visibility(
+        self, connection: sqlite3.Connection, record_type: str, record_id: str
+    ) -> str | None:
+        """这条材料自己写着给谁看；没有这一列的记录类型回 None（＝这道门不适用，照两轴判）。"""
+
+        table = VISIBILITY_CARRIER_TABLES.get(record_type)
+        if table is None:
+            return None
+        row = connection.execute(
+            f"SELECT visibility FROM {table} WHERE id = ? AND project_id = ?",  # noqa: S608
+            (record_id, self.project_id),
+        ).fetchone()
+        return None if row is None else str(row["visibility"] or "")
+
+    def _visibility_grant_entities(
+        self, connection: sqlite3.Connection, record_type: str, record_id: str
+    ) -> list[str]:
+        return [
+            row["entity_id"]
+            for row in connection.execute(
+                "SELECT entity_id FROM story_visibility_grants WHERE project_id = ? AND record_type = ?"
+                " AND record_id = ? ORDER BY created_at, id",
+                (self.project_id, record_type, record_id),
+            ).fetchall()
+        ]
+
+    @staticmethod
+    def _visibility_gate_reason(visibility: str | None) -> list[str]:
+        """`visibility` 那道门自己说得出为什么挡；`public` 与没有这一列的记录类型＝不挡。"""
+
+        if visibility == "private":
+            return ["visibility is private: it never enters model input, author scope included"]
+        if visibility is not None and visibility not in RELATION_VISIBILITIES:
+            return [
+                f"visibility value is not recognised ({visibility}): unknown values are refused instead of"
+                " being read as permission"
+            ]
+        return []
+
+    @staticmethod
+    def _pov_grant_reasons(
+        visibility: str | None, grants: list[str], viewer_entity_id: str | None
+    ) -> list[str]:
+        """`pov-limited` 要的是**显式名单**：端点身份不自动授予知情（DEC-007 选 B 的那句）。"""
+
+        if visibility != "pov-limited":
+            return []
+        if not grants:
+            return [
+                "this record is pov-limited but nobody is named on its POV grant list: the author has to mark"
+                " who may see it (no inference from endpoints, no fallback to public)"
+            ]
+        if viewer_entity_id not in grants:
+            return ["this viewer is not named on the record's POV grant list"]
+        return []
+
+    def _all_cognitions(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            return [self._cognition_row(row) for row in self._cognition_rows(connection)]
+
+    def _all_disclosures(self) -> list[dict[str, Any]]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM story_disclosures WHERE project_id = ? ORDER BY created_at, id",
+                (self.project_id,),
+            ).fetchall()
+        return [self._disclosure_row(row) for row in rows]
+
+    def _restore_visibility_grant_rows(
+        self, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+    ) -> None:
+        """名单随提交历史回来，且引用必须指向**这一次恢复出来的**记录（与认知行同一句理由）。"""
+
+        def present(table: str, record_id: str) -> bool:
+            return (
+                connection.execute(
+                    f"SELECT 1 FROM {table} WHERE id = ? AND project_id = ?",  # noqa: S608
+                    (record_id, self.project_id),
+                ).fetchone()
+                is not None
+            )
+
+        for item in snapshot.get("visibility_grants", []) or []:
+            grant = dict(item)
+            if grant.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project POV grant")
+            entity_id = self._required_text(grant.get("entity_id"), "grant.entity_id")
+            if not present("entities", entity_id):
+                raise StoryStateError(f"commit contains a POV grant for a missing entity: {entity_id}")
+            record_type = self._required_text(grant.get("record_type"), "grant.record_type")
+            if record_type not in COGNITION_BEARING_RECORD_TYPES:
+                raise StoryStateError(
+                    f"commit contains an unsupported POV grant record type: {record_type}"
+                )
+            record_id = self._required_text(grant.get("record_id"), "grant.record_id")
+            if not present(SCOPE_RECORD_TYPES[record_type], record_id):
+                raise StoryStateError(
+                    f"commit contains a POV grant about a missing record: {record_type}:{record_id}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_visibility_grants (
+                    id, project_id, record_type, record_id, entity_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(grant.get("id"), "grant.id"),
+                    self.project_id,
+                    record_type,
+                    record_id,
+                    entity_id,
+                    grant.get("created_at", _now()),
+                    grant.get("updated_at", _now()),
+                ),
+            )
+
+    def _restore_cognition_rows(
+        self, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+    ) -> None:
+        """认知与披露随提交历史一起回来。
+
+        恢复出来的引用必须指向**这一次恢复出来的**记录：人物的信念挂到一条已经不存在的
+        事实上，等于凭空造出一段他从未有过的认知。
+        """
+
+        def present(table: str, record_id: str) -> bool:
+            return (
+                connection.execute(
+                    f"SELECT 1 FROM {table} WHERE id = ? AND project_id = ?",  # noqa: S608
+                    (record_id, self.project_id),
+                ).fetchone()
+                is not None
+            )
+
+        for item in snapshot.get("cognitions", []) or []:
+            cognition = dict(item)
+            if cognition.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project cognition record")
+            knower = self._required_text(cognition.get("knower_entity_id"), "cognition.knower_entity_id")
+            if not present("entities", knower):
+                raise StoryStateError(f"commit contains a cognition for a missing knower: {knower}")
+            record_type = self._required_text(cognition.get("record_type"), "cognition.record_type")
+            if record_type not in SCOPE_RECORD_TYPES:
+                raise StoryStateError(
+                    f"commit contains an unsupported cognition record type: {record_type}"
+                )
+            record_id = self._required_text(cognition.get("record_id"), "cognition.record_id")
+            if not present(SCOPE_RECORD_TYPES[record_type], record_id):
+                raise StoryStateError(
+                    f"commit contains a cognition about a missing record: {record_type}:{record_id}"
+                )
+            stance = self._required_text(cognition.get("stance"), "cognition.stance")
+            if stance not in COGNITION_STANCES:
+                raise StoryStateError(f"commit contains an unsupported cognition stance: {stance}")
+            for field in ("from_position_id", "until_position_id"):
+                value = cognition.get(field) or None
+                if value is not None and not present("story_positions", value):
+                    raise StoryStateError(
+                        f"commit contains a cognition pointing at a missing position: {value}"
+                    )
+            connection.execute(
+                """
+                INSERT INTO story_cognitions (
+                    id, project_id, knower_entity_id, record_type, record_id, stance, content,
+                    from_position_id, until_position_id, evidence_json, metadata_json,
+                    revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(cognition.get("id"), "cognition.id"),
+                    self.project_id,
+                    knower,
+                    record_type,
+                    record_id,
+                    stance,
+                    str(cognition.get("content") or ""),
+                    cognition.get("from_position_id") or None,
+                    cognition.get("until_position_id") or None,
+                    json.dumps(list(cognition.get("evidence") or []), ensure_ascii=False),
+                    json.dumps(dict(cognition.get("metadata") or {}), ensure_ascii=False),
+                    str(cognition.get("revision_id") or "1"),
+                    cognition.get("created_at", _now()),
+                    cognition.get("updated_at", _now()),
+                ),
+            )
+
+        for item in snapshot.get("disclosures", []) or []:
+            disclosure = dict(item)
+            if disclosure.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project disclosure record")
+            record_type = self._required_text(disclosure.get("record_type"), "disclosure.record_type")
+            if record_type not in SCOPE_RECORD_TYPES:
+                raise StoryStateError(
+                    f"commit contains an unsupported disclosure record type: {record_type}"
+                )
+            record_id = self._required_text(disclosure.get("record_id"), "disclosure.record_id")
+            if not present(SCOPE_RECORD_TYPES[record_type], record_id):
+                raise StoryStateError(
+                    f"commit contains a disclosure of a missing record: {record_type}:{record_id}"
+                )
+            audience = str(disclosure.get("audience") or "reader")
+            if audience != "reader" and not present("entities", audience):
+                raise StoryStateError(f"commit contains a disclosure to a missing audience: {audience}")
+            position = disclosure.get("position_id") or None
+            if position is not None and not present("story_positions", position):
+                raise StoryStateError(
+                    f"commit contains a disclosure at a missing position: {position}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_disclosures (
+                    id, project_id, record_type, record_id, audience, position_id,
+                    evidence_json, metadata_json, revision_id, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(disclosure.get("id"), "disclosure.id"),
+                    self.project_id,
+                    record_type,
+                    record_id,
+                    audience,
+                    position,
+                    json.dumps(list(disclosure.get("evidence") or []), ensure_ascii=False),
+                    json.dumps(dict(disclosure.get("metadata") or {}), ensure_ascii=False),
+                    str(disclosure.get("revision_id") or "1"),
+                    disclosure.get("created_at", _now()),
+                    disclosure.get("updated_at", _now()),
+                ),
+            )
+
+    def record_types_for_ids(self, record_ids: list[str]) -> dict[str, str]:
+        """这些 id 里哪些**确实是一条可判记录**、是哪一类。
+
+        给"整行嵌在别人快照里"的形状用的：审计报告的 `context.entities` / `.facts`
+        端的是存储层原始行，只有 `id` 没有 `type` —— 通用过滤器原本认不出那是一条事实还是一个人物，
+        认不出就等于不判（DEV-20260926-033 实测到未登场人物的名字这样从审计里回来）。
+        类型只能在这一处回答：按 id 前缀猜会把实现细节写进判定，前缀一改判据就漂。
+        """
+
+        wanted = {str(item or "").strip() for item in record_ids} - {""}
+        if not wanted:
+            return {}
+        found: dict[str, str] = {}
+        placeholders = ", ".join("?" for _ in wanted)
+        values = tuple(sorted(wanted))
+        with self._connect() as connection:
+            for record_type, table in SCOPE_RECORD_TYPES.items():
+                rows = connection.execute(
+                    f"SELECT id FROM {table} WHERE project_id = ? AND id IN ({placeholders})",  # noqa: S608 - 表名来自 SCOPE_RECORD_TYPES 白名单
+                    (self.project_id, *values),
+                ).fetchall()
+                for row in rows:
+                    found.setdefault(str(row["id"]), record_type)
+        return found
+
+    def judgeable_records(self, records: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+        """这些引用里哪些**确实是本项目的一条可判记录**。
+
+        回包与记忆里会出现复合 id、别的项目的 id、已被删掉的引用 —— 那些拿去问
+        `#record_scope` 不会得到"挡下"，而是直接抛错：一次读或一次打包不该被一条旧引用炸掉。
+        判不动的引用留在原处（它们不带正文），真正要判的那几条仍然一条条过判定。
+        """
+
+        out: list[tuple[str, str]] = []
+        for record_type, record_id in sorted(set(records)):
+            try:
+                owner = self.locate_record(record_type, record_id)
+            except StoryStateError:
+                continue
+            if owner == self.project_id:
+                out.append((record_type, record_id))
+        return out
+
+    def locate_record(self, record_type: str, record_id: str) -> str | None:
+        """这条记录住在哪个项目里？只回项目 id，不回内容。
+
+        为的是把"跨项目"与"根本不存在"分清楚：两者的处置不同（前者是边界违规要明说，
+        后者是引用悬空），含糊成一句"找不到"会让适配层没法判断该报错还是该跳过。
+        """
+        clean_type = str(record_type or "").strip().lower()
+        table = SCOPE_RECORD_TYPES.get(clean_type)
+        if table is None:
+            raise StoryStateError(
+                f"unsupported record type: {record_type} "
+                f"(expected one of {', '.join(sorted(SCOPE_RECORD_TYPES))})"
+            )
+        clean_id = self._required_text(record_id, "record_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                f"SELECT project_id FROM {table} WHERE id = ?",  # noqa: S608 - 表名来自白名单
+                (clean_id,),
+            ).fetchone()
+        return str(row["project_id"]) if row is not None else None
 
     def list_diagnostics(self) -> list[dict[str, Any]]:
         """Run cheap deterministic checks without invoking a model or provider."""
@@ -2918,6 +6031,22 @@ class StoryStateStore:
             "proposal_meta": self._workflow_snapshot_rows("story_proposal_meta"),
             "jobs": self._workflow_snapshot_rows("story_jobs"),
             "job_events": self._workflow_snapshot_rows("story_job_events"),
+            # K02 的导航投影也进提交历史：目录与引用被改动 must 在作者的历史视图里看得见，
+            # 也要能随一次恢复一起回来 —— 否则恢复正典会把目录拖回一个不存在的形状。
+            "catalogs": self.list_catalogs(),
+            "catalog_members": self._all_catalog_members(),
+            # K03 §4.2：故事位置与关系阶段同样进提交历史 —— 恢复不能把多阶段压回一条当前值。
+            "positions": self.list_positions(),
+            "position_edges": self._all_position_edges(),
+            "relationship_episodes": self._all_relationship_episodes(),
+            "events": self._all_events(),
+            "thread_nodes": self._all_thread_nodes(),
+            # K04 §4.3：认知与披露也是正典的一部分，恢复时不能把人物的信念抹成"没人知道"。
+            "cognitions": self._all_cognitions(),
+            "disclosures": self._all_disclosures(),
+            # DEC-007：作者点过的 POV 名单也是正典的一部分 —— 恢复把许可抹掉，等于在作者
+            # 没动手的情况下把某个人物从"能看这批材料的人"里拿出去。
+            "visibility_grants": self._all_visibility_grants(),
             "narrative": narrative,
         }
 
@@ -3054,6 +6183,39 @@ class StoryStateStore:
             "job_events": self._diff_collection(
                 base_snapshot.get("job_events", []), target_snapshot.get("job_events", [])
             ),
+            "catalogs": self._diff_collection(
+                base_snapshot.get("catalogs", []), target_snapshot.get("catalogs", [])
+            ),
+            "catalog_members": self._diff_collection(
+                base_snapshot.get("catalog_members", []), target_snapshot.get("catalog_members", [])
+            ),
+            "positions": self._diff_collection(
+                base_snapshot.get("positions", []), target_snapshot.get("positions", [])
+            ),
+            "position_edges": self._diff_collection(
+                base_snapshot.get("position_edges", []), target_snapshot.get("position_edges", [])
+            ),
+            "relationship_episodes": self._diff_collection(
+                base_snapshot.get("relationship_episodes", []),
+                target_snapshot.get("relationship_episodes", []),
+            ),
+            "events": self._diff_collection(
+                base_snapshot.get("events", []), target_snapshot.get("events", [])
+            ),
+            "thread_nodes": self._diff_collection(
+                base_snapshot.get("thread_nodes", []), target_snapshot.get("thread_nodes", [])
+            ),
+            "cognitions": self._diff_collection(
+                base_snapshot.get("cognitions", []), target_snapshot.get("cognitions", [])
+            ),
+            "disclosures": self._diff_collection(
+                base_snapshot.get("disclosures", []), target_snapshot.get("disclosures", [])
+            ),
+            # 许可的增减是作者动过手的那一格：历史视图看不见就等于漏了一整类变更
+            "visibility_grants": self._diff_collection(
+                base_snapshot.get("visibility_grants", []),
+                target_snapshot.get("visibility_grants", []),
+            ),
             "card_sets": self._diff_collection(
                 (base_snapshot.get("narrative") or {}).get("card_sets", []),
                 (target_snapshot.get("narrative") or {}).get("card_sets", []),
@@ -3123,6 +6285,14 @@ class StoryStateStore:
                 # Remove dependent state before entities.  The explicit order
                 # keeps restores valid even when foreign-key enforcement is
                 # enabled on a database created by a later schema version.
+                # K03：阶段先于关系、边先于位置 —— 关系一删，挂在它身上的阶段就没有归属了。
+                connection.execute("DELETE FROM story_cognitions WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_disclosures WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_thread_nodes WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_events WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM relationship_episodes WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_position_edges WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_positions WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM facts WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM relationships WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM threads WHERE project_id = ?", (self.project_id,))
@@ -3130,6 +6300,9 @@ class StoryStateStore:
                 connection.execute("DELETE FROM chapters WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM entities WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM proposals WHERE project_id = ?", (self.project_id,))
+                # 导航投影先清后建：引用先于目录（目录有自引用外键，父在子之前回来）。
+                connection.execute("DELETE FROM story_catalog_members WHERE project_id = ?", (self.project_id,))
+                connection.execute("DELETE FROM story_catalogs WHERE project_id = ?", (self.project_id,))
 
                 entity_ids: set[str] = set()
                 for entity in snapshot.get("entities", []):
@@ -3362,6 +6535,10 @@ class StoryStateStore:
                     proposal_ids=proposal_ids,
                 )
                 narrative.restore_snapshot(connection, snapshot.get("narrative"))
+                self._restore_catalog_rows(connection, snapshot)
+                self._restore_story_phase_rows(connection, snapshot)
+                self._restore_cognition_rows(connection, snapshot)
+                self._restore_visibility_grant_rows(connection, snapshot)
         except (KeyError, sqlite3.IntegrityError) as exc:
             raise StoryStateError("commit restore failed; current state was not published") from exc
 

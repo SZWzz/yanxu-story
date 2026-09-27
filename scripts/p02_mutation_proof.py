@@ -1022,7 +1022,7 @@ MUTATIONS = [
     (
         "C8 新表不登记进备份清单（恢复后静默丢 checkpoint）",
         STORY_BACKUP,
-        "        \"agent_v2_checkpoints\",",
+        '    "agent_v2_checkpoints",',
         "",
         "tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion",
     ),
@@ -1389,7 +1389,7 @@ MUTATIONS = [
     (
         "K10 envelope 没登记进备份清单（恢复后少一张表没人报）",
         STORY_BACKUP,
-        "        \"agent_v2_history_envelopes\",\n",
+        '    "agent_v2_history_envelopes",\n',
         "",
         "tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion",
     ),

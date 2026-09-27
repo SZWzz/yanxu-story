@@ -237,6 +237,103 @@ def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool]:
     return result, True
 
 
+MEMORY_SOURCE_TYPES = {
+    "agent_short_term_memory",
+    "agent_memory",
+    "agent_long_term_memory",
+}
+
+
+def partition_memory_sources(
+    store: StoryStateStore,
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    viewer_entity_id: str | None,
+    story_position_id: str | None,
+) -> tuple[
+    list[Mapping[str, Any]],
+    list[tuple[Mapping[str, Any], Mapping[str, Any]]],
+    int,
+    list[Mapping[str, Any]],
+]:
+    """按一条记忆**引用的记录**判它能不能进本回合 —— 引用与悬空引用这两条规则各只有一处。
+
+    记忆自己不是可判记录（没有 `visibility`，也没人给它写认知行），能判的只有"它引了什么"
+    （`#memory_reference_records` 与 `#StoryStateStore.judgeable_records`）。
+    这一层组合被两个调用方共用：打包层的范围过滤、运行时拼给模型的那一段记忆；
+    工具面的记忆检索组合同样这两条规则，只是它还要把多条命中的理由并成一句。
+    回四样：留下的行（非记忆行原样带着）、`[(被挡的行, 判定)]`、判不动的条数、判不动**是哪些行**。
+    判不动有两种（没有引用可判、引用的记录已删或类型不可判），都与"判过且放行"分开计 ——
+    一个空的挡住清单不许被模型或作者读成"这一批已按视角核过"。
+
+    2026-09-27 DEC-005（OPEN-022 那句裁定）之后，判不动的那些**不再留在 kept**："没有可判引用"
+    不等于"在范围内"，而这类文本是作者写的自由材料，判定对它没有答案 ⇒ 默认不进这一趟模型输入。
+    条数照旧单独报，第四样给打包层去写缺口行。作者档不进这个函数（两个调用方各自挡在更前面），
+    所以这一条不会把作者自己的记忆段裁掉。
+    """
+
+    memory_rows = [
+        row
+        for row in rows
+        if isinstance(row, Mapping) and str(row.get("type") or "") in MEMORY_SOURCE_TYPES
+    ]
+    references = {
+        str(row.get("source_id") or ""): [
+            record for record in memory_reference_records(row)
+        ]
+        for row in memory_rows
+    }
+    judgeable = store.judgeable_records(
+        [record for refs in references.values() for record in refs]
+    )
+    verdicts = store.filter_records_for_scope(
+        judgeable,
+        viewer_entity_id=viewer_entity_id or None,
+        at_position_id=story_position_id or None,
+        reader_position_id=story_position_id or None,
+    )
+    blocked = {
+        (str(item["record_type"]), str(item["record_id"])): item
+        for item in verdicts["excluded"]
+    }
+    judgeable_keys = set(judgeable)
+    kept: list[Mapping[str, Any]] = []
+    withheld: list[tuple[Mapping[str, Any], Mapping[str, Any]]] = []
+    unjudged_rows: list[Mapping[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping) or str(row.get("type") or "") not in MEMORY_SOURCE_TYPES:
+            kept.append(row)
+            continue
+        refs = references.get(str(row.get("source_id") or ""), [])
+        hits = [blocked[key] for key in refs if key in blocked]
+        if hits:
+            withheld.append((row, hits[0]))
+            continue
+        if not any(key in judgeable_keys for key in refs):
+            unjudged_rows.append(row)
+            continue
+        kept.append(row)
+    return kept, withheld, len(unjudged_rows), unjudged_rows
+
+
+def memory_reference_records(memory: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """一条记忆**引用**了哪些可判记录 —— 这条规则只在这一处（工具面与打包层共用）。
+
+    记忆自己不是正典记录：没有 `visibility`，也没人给它写认知行，能判的只有"它引了什么"。
+    引用为空（工作记忆那种自由文本）就是判不动，调用方要如实报缺口，不许让空的挡住清单冒充已核。
+    """
+
+    found: list[tuple[str, str]] = []
+    for reference in memory.get("source_refs") or []:
+        if not isinstance(reference, Mapping):
+            continue
+        record_type = str(reference.get("record_type") or reference.get("type") or "").strip()
+        record_id = str(reference.get("record_id") or reference.get("id") or "").strip()
+        if record_type and record_id:
+            found.append((record_type, record_id))
+    return found
+
+
 class AgentMemoryStore:
     """Memory storage bound to one project-owned Agent identity."""
 
@@ -889,7 +986,14 @@ class AgentMemoryStore:
             self._record_event("long_term_deleted", memory_id=memory_id)
             return self.get_long_term(memory_id)  # type: ignore[return-value]
 
-    def search(self, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
+    def search(self, query: str, *, limit: int = 20, offset: int = 0) -> list[dict[str, Any]]:
+        """按融合分数排好的长期记忆，取第 `offset` 格往后的 `limit` 条。
+
+        `offset` 是给"先判范围再截断"那条链往下走的：本回合读不到的那几条不许占掉可给那几条的名额。
+        排序是 `score` 倒排 + 稳定排序（同分保持 `list_long_term` 的顺序），所以同一趟里翻页不重不漏。
+        """
+        if not isinstance(offset, int) or offset < 0:
+            raise AgentMemoryError("offset must be a non-negative integer")
         needle = str(query or "").strip().casefold()
         results = self.list_long_term(status="active", limit=MAX_MEMORY_SEARCH_RESULTS)
         query_terms = set(_WORD_RE.findall(needle))
@@ -963,7 +1067,7 @@ class AgentMemoryStore:
             )
         ranked.sort(key=lambda item: float(item.get("score") or 0), reverse=True)
         results = ranked
-        return results[: max(1, min(int(limit), MAX_MEMORY_SEARCH_RESULTS))]
+        return results[offset : offset + max(1, min(int(limit), MAX_MEMORY_SEARCH_RESULTS))]
 
     def context_sources(self, query: str = "", *, limit: int = 8) -> list[dict[str, Any]]:
         """Return bounded Agent-memory sources for ContextBuilder composition."""
@@ -1015,6 +1119,9 @@ class AgentMemoryStore:
                     "retrieval_channel": str(item.get("retrieval_channel") or "lexical"),
                     "retrieval_score": item.get("score", 0),
                     "memory_id": item["id"],
+                    # 这条记忆引了哪些可判记录：打包层要在**进包之前**按同一道判定裁它，
+                    # 而 `search()` 之外的形状里没有别的地方带着这个信息
+                    "source_refs": list(item.get("source_refs") or []),
                     "selected": False,
                     "omitted_reason": "",
                     "included_chars": 0,

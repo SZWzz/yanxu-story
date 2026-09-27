@@ -56,6 +56,9 @@ DEFAULT_DOCS = [
     # 追加在表尾：tests/test_docs_anchor_check.py 里有一条按 **位置** 取 DEFAULT_DOCS[2]
     # 的用例，插在中间等于悄悄换掉它扫的语料。
     "docs/implementation/v0.6.0-frontend-workspace-progress.md",
+    # 2026-09-26 起记录统一到这份主档案（规则 2：唯一记录入口）。入口不在语料里，
+    # 等于新写的每一条引用都免检 —— 由 test_the_record_entry_itself_is_inside_the_scanned_corpus 钉住。
+    "docs/DEVELOPMENT.md",
 ]
 # `path.py:123` / `path.py:123-456`；也吃中文冒号。同一行里跟在后面的第二个行号由
 # `TRAILING_RE` 负责（`/`、`,`、`，` 三种分隔符），它造出的是**独立的一格**，各自要过判定。

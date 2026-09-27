@@ -372,19 +372,30 @@ def find_story_references(
     entity_id: str,
     *,
     limit: int = 200,
+    offset: int = 0,
     notes_root: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Find explicit references to one entity across current project chapters."""
+    """Find explicit references to one entity across current project chapters.
+
+    `offset` 供"先判范围再截断"那条链往下走：指认按 `store.list_chapters()` 的顺序（`updated_at, id`）
+    逐章抽出，同一趟里是确定顺序，翻页不重不漏。
+    """
     entity_id = _normalize(entity_id)
     if store.get_entity(entity_id) is None:
         raise SemanticError("entity not found")
     if not isinstance(limit, int) or not 1 <= limit <= 1000:
         raise SemanticError("limit must be between 1 and 1000")
+    if not isinstance(offset, int) or offset < 0:
+        raise SemanticError("offset must be a non-negative integer")
     results: list[dict[str, Any]] = []
+    skipped = 0
     for chapter in store.list_chapters():
         analysis = analyze_story_document(store, chapter["id"], notes_root=notes_root)
         for reference in analysis["references"]:
             if reference["entity_id"] != entity_id:
+                continue
+            if skipped < offset:
+                skipped += 1
                 continue
             results.append(
                 {

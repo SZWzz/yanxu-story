@@ -24,7 +24,7 @@ from .agent_harness import (
     instructions_for,
 )
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
-from .agent_memory import AgentMemoryStore
+from .agent_memory import AgentMemoryStore, partition_memory_sources
 from .agent_core.types import AssistantMessage, Model, ToolCall, ToolResultMessage
 from .agent_runtime.checkpoint import (
     as_record,
@@ -56,6 +56,8 @@ from .agent_tools import (
     _workspace_path,
     build_story_tool_registry,
     operation_identity,
+    resolve_turn_scope,
+    scope_history_for_turn,
 )
 from .agent_contracts import public_operation
 from .ai import (
@@ -1680,6 +1682,30 @@ class AgentService:
                 self._core_history_payload(store, session_id, attempt, turn, session),
                 max_chars=char_budget,
             )
+            # §6 K06：上一回合按更宽的一档读进来的东西，不许因为"它已经在历史里"就跟着进本轮 POV 输入。
+            # 这条判在宿主这一层，不下进 core 的通用循环（§5.2 "业务范围与预算留在宿主"）。
+            # 注意这一带的 `store` 是 AgentStore（会话/回合/事件），范围判定要的是故事库。
+            story_store = store.story_store
+            turn_scope = resolve_turn_scope(story_store, dict(turn.get("context") or {}))
+            history, history_scope_actions = scope_history_for_turn(
+                story_store,
+                history,
+                purpose_applied=turn_scope["purpose_applied"],
+                viewer_entity_id=turn_scope["viewer_entity_id"] or None,
+                story_position_id=turn_scope["story_position_id"] or None,
+            )
+            if history_scope_actions:
+                store.append_event(
+                    session_id,
+                    turn_id=turn_id,
+                    run_id=run_id,
+                    attempt_id=attempt_id,
+                    event_type="history_scope",
+                    status="withheld"
+                    if any(item["kind"] == "history_withheld" for item in history_scope_actions)
+                    else "reported",
+                    payload={"scope": turn_scope, "actions": history_scope_actions},
+                )
             answered = {
                 str(item.get("tool_call_id")): dict(item.get("decision") or {})
                 for item in interactions
@@ -1703,6 +1729,42 @@ class AgentService:
                     ),
                     key=lambda source: (int(source.get("priority") or 0), str(source.get("source_id") or "")),
                 )
+                # Agent 记忆是**另一条**进模型的路：它不经过打包层那道 `_apply_scope`，
+                # 所以这一段要自己过同一处判定（DEV-20260926-035 实测到未披露材料的正文
+                # 从工作记忆/长期记忆两侧照样进 system 消息）。
+                memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
+                    partition_memory_sources(
+                        store.story_store,
+                        memory_sources,
+                        viewer_entity_id=turn_scope["viewer_entity_id"] or None,
+                        story_position_id=turn_scope["story_position_id"] or None,
+                    )
+                )
+                if memory_blocked or memory_unjudged:
+                    # 与 `history_scope` 同一形状：挡了几条、为什么挡、几条判不动，都要能被事后读到，
+                    # 否则"这一段记忆没发出去"与"这一段记忆根本没生成"在事件流里长得一样
+                    store.append_event(
+                        session_id,
+                        turn_id=turn_id,
+                        run_id=run_id,
+                        attempt_id=attempt_id,
+                        event_type="memory_scope",
+                        # 判不动的那些今天也是"裁掉"（DEC-005），不再是"照带但自报" ⇒ 光自报也算 withheld
+                        status="withheld" if (memory_blocked or memory_unjudged) else "reported",
+                        payload={
+                            "scope": turn_scope,
+                            "withheld": [
+                                {
+                                    "source_id": str(row.get("source_id") or ""),
+                                    "record_type": str(verdict.get("record_type") or ""),
+                                    "record_id": str(verdict.get("record_id") or ""),
+                                    "reason": str(verdict.get("reason") or ""),
+                                }
+                                for row, verdict in memory_blocked
+                            ],
+                            "unjudged_prose": memory_unjudged,
+                        },
+                    )
                 memory_char_budget = max(
                     2_000,
                     min(
@@ -1733,6 +1795,9 @@ class AgentService:
                     "agent_memory_status": "available",
                     "agent_memory_prompt": memory_prompt,
                     "agent_memory_source_count": len(memory_sources),
+                    # 挡了几条、几条判不动：不写进快照，作者与后面读事件的人都只能看到"发了一段记忆"
+                    "agent_memory_withheld": len(memory_blocked),
+                    "agent_memory_unjudged": memory_unjudged,
                 }
             except Exception as exc:
                 # Agent memory is an enhancement around the core story Agent.

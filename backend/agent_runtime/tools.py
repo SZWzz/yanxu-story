@@ -24,11 +24,13 @@ from pydantic import ValidationError
 from ..agent_core.types import TextContent, ToolSpec
 from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred
 from ..agent_tools import (
+    SCOPE_AUDIT_KEY,
     AgentLoopCircuitOpen,
     AgentPlanBudgetExceeded,
     AgentPlanPhaseViolation,
     AgentToolContext,
     AgentToolRegistry,
+    withheld_for_model,
 )
 
 __all__ = [
@@ -89,12 +91,19 @@ async def run_gateway_tool(
             "usage": None,
             "terminate": True,
         }
-    return {
-        "content": [TextContent(text=_model_text(result))],
+    safe_result, scope_audit = withheld_for_model(result)
+    payload: dict[str, Any] = {
+        "content": [TextContent(text=_model_text(safe_result))],
         "details": {"kind": "ok"},
         "usage": None,
         "terminate": None,
     }
+    if scope_audit is not None:
+        # DEC-003：带身份的留痕只交给作者侧。core 的 `_result_message` 与续跑侧的 runner 都只把
+        # content/details/usage 抄进消息 —— 消息才会进历史、才会被下一轮重放给模型，
+        # 所以这个顶层键进不了模型那一侧，只随 `tool_execution_end` 事件落进会话事件表给作者读。
+        payload[SCOPE_AUDIT_KEY] = {"tool_name": name, **scope_audit}
+    return payload
 
 
 def argument_validator_for(registry: AgentToolRegistry):

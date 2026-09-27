@@ -16,7 +16,7 @@ import os
 import re
 from pathlib import Path
 from threading import RLock
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 from urllib import error as urllib_error
 from urllib import request as urllib_request
 from urllib.parse import urlsplit
@@ -1071,7 +1071,33 @@ def _snippet(content: str, query: str, *, width: int = 180) -> str:
     return content[start : start + width].replace("\n", " ")
 
 
-def lexical_search(notes_root: str | Path, query: str, *, limit: int = 20) -> list[dict[str, Any]]:
+def _within_any_root(candidate: Path, roots: Sequence[Path]) -> bool:
+    target = Path(candidate)
+    return any(target == root or target.is_relative_to(root) for root in roots)
+
+
+def _note_is_excluded(
+    root: Path, relative: str, roots: Sequence[Path], counter: dict[str, int] | None
+) -> bool:
+    """这一条笔记路径是不是"这一趟不许进模型输入"的那些；顺手把数记进 `counter`。
+
+    只在**取数层**用：裁掉的名额要留给可给的那一条，不许等到截断之后再丢（片 16/17 同一族）。
+    """
+    if not roots or not _within_any_root(root / str(relative or ""), roots):
+        return False
+    if counter is not None:
+        counter["project_text_chunks"] = counter.get("project_text_chunks", 0) + 1
+    return True
+
+
+def lexical_search(
+    notes_root: str | Path,
+    query: str,
+    *,
+    limit: int = 20,
+    exclude_paths: Iterable[Path] = (),
+    excluded_counter: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     query = str(query or "").strip()
     if not query:
         return []
@@ -1082,8 +1108,11 @@ def lexical_search(notes_root: str | Path, query: str, *, limit: int = 20) -> li
     results: list[dict[str, Any]] = []
     if not root.exists():
         return []
+    excluded_roots = tuple(exclude_paths)
     for path in sorted(root.rglob("*.md")):
         if any(part.startswith(".") for part in path.relative_to(root).parts):
+            continue
+        if _note_is_excluded(root, path.relative_to(root).as_posix(), excluded_roots, excluded_counter):
             continue
         if not path.is_file() or not validate_path_security(str(root), path):
             continue
@@ -1210,9 +1239,18 @@ def _graph_retrieval(
         frontier = next_frontier
 
     note_evidence: dict[str, dict[str, Any]] = {}
+    dangling: set[str] = set()
+    vault_root = Path(notes_root).expanduser().resolve()
 
     def add_note(path: str, score: float, channel: str, evidence: Mapping[str, Any]) -> None:
         if not path:
+            return
+        # 图上还挂着这一篇，不代表盘上有这一篇。外部删掉或改名之后，DB 里的引用与
+        # 反向链接还在，图这一臂就会把**已经不存在的稿子**当可用材料答回来 ——
+        # 实测形状是 `snippet` 与 `content_fingerprint` 都空、分数却照样排进结果。
+        # 挡在这里而不是去删图数据：引用本身是历史事实，能不能当"现行材料"才是这一格要判的。
+        if not (vault_root / path).is_file():
+            dangling.add(path)
             return
         item = note_evidence.setdefault(path, {"score": 0.0, "channels": set(), "graph_evidence": []})
         item["score"] = max(float(item["score"]), float(score))
@@ -1273,6 +1311,10 @@ def _graph_retrieval(
             "edge_count": len(edges),
             "backlink_count": backlink_count,
             "matched_node_count": len(matched),
+            # 挡下的那些要看得见：静默少答一篇与"这篇已经不在盘上"是两件事，
+            # 前者会被读成"故事里没有这一条"（§4.3 的 unknown ≠ known absent）。
+            "dangling_reference_count": len(dangling),
+            "dangling_paths": sorted(dangling)[:20],
         },
     }
 
@@ -1283,8 +1325,11 @@ def _dense_search(
     query: str,
     *,
     limit: int,
+    exclude_paths: Iterable[Path] = (),
+    excluded_counter: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
     try:
+        root = Path(notes_root).expanduser().resolve()
         index = ensure_rag_index(notes_root, store)
         query_vector, provider = _embed_texts(store, [query])
         vector = query_vector[0]
@@ -1294,14 +1339,19 @@ def _dense_search(
                 (store.project_id,),
             ).fetchall()
         best: dict[str, dict[str, Any]] = {}
+        excluded_roots = tuple(exclude_paths)
+        counted: set[str] = set()
         for row in rows:
+            path = str(row["path"])
+            if path not in counted and _note_is_excluded(root, path, excluded_roots, excluded_counter):
+                counted.add(path)
+                continue
             try:
                 candidate_vector = tuple(float(value) for value in json.loads(row["embedding_json"]))
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
             similarity = max(-1.0, min(1.0, _cosine(vector, candidate_vector)))
             score = max(0.0, (similarity + 1.0) / 2.0)
-            path = str(row["path"])
             current = best.get(path)
             if current is None or score > current["dense_score"]:
                 best[path] = {
@@ -1439,9 +1489,24 @@ def _hybrid_note_retrieval(
     *,
     limit: int,
     settings: Mapping[str, Any],
+    exclude_paths: Iterable[Path] = (),
+    excluded_counter: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    lexical = lexical_search(notes_root, query, limit=min(200, max(limit * 5, 50)))
-    dense, dense_trace, index = _dense_search(notes_root, store, query, limit=min(200, max(limit * 5, 50)))
+    lexical = lexical_search(
+        notes_root,
+        query,
+        limit=min(200, max(limit * 5, 50)),
+        exclude_paths=exclude_paths,
+        excluded_counter=excluded_counter,
+    )
+    dense, dense_trace, index = _dense_search(
+        notes_root,
+        store,
+        query,
+        limit=min(200, max(limit * 5, 50)),
+        exclude_paths=exclude_paths,
+        excluded_counter=excluded_counter,
+    )
     seed_paths = {str(item.get("path") or "") for item in lexical + dense if item.get("path")}
     graph = _graph_retrieval(notes_root, store, query, seed_paths=seed_paths)
     merged: dict[str, dict[str, Any]] = {}
@@ -1820,8 +1885,10 @@ def retrieve_story_context(
     *,
     limit: int = 20,
     include_story_data: bool = True,
+    exclude_paths: Iterable[Path] = (),
 ) -> dict[str, Any]:
     settings = _rag_values(store)
+    excluded_counter: dict[str, int] = {}
     query = str(query or "").strip()
     mode = str(settings.get("retrieval_mode") or RAG_RETRIEVAL_MODE)
     if mode not in RAG_RETRIEVAL_MODES:
@@ -1844,10 +1911,21 @@ def retrieve_story_context(
             "trace": {"mode": mode, "status": "disabled"},
         }
     if mode == "hybrid" and query:
-        hybrid = _hybrid_note_retrieval(notes_root, store, query, limit=effective_limit, settings=settings)
+        hybrid = _hybrid_note_retrieval(
+            notes_root,
+            store,
+            query,
+            limit=effective_limit,
+            settings=settings,
+            exclude_paths=exclude_paths,
+            excluded_counter=excluded_counter,
+        )
         notes = hybrid["results"]
     else:
-        notes = lexical_search(notes_root, query, limit=effective_limit)
+        notes = lexical_search(
+            notes_root, query, limit=effective_limit, exclude_paths=exclude_paths,
+            excluded_counter=excluded_counter,
+        )
         hybrid = {
             "results": notes,
             "graph_results": [],
@@ -1892,4 +1970,6 @@ def retrieve_story_context(
         "trace": hybrid["trace"],
         "agentic_rag": agentic["trace"],
         "embedding_provider": str(_embedding_values(store).get("provider") or "builtin-local"),
+        # 裁掉了多少**要说**（不留名字）：否则模型会把"这一趟没带"读成"项目里没有这份材料"
+        "excluded": dict(excluded_counter),
     }

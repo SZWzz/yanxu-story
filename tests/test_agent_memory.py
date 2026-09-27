@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
-from backend.agent_memory import AgentMemoryStore  # noqa: E402
+from backend.agent_memory import AgentMemoryError, AgentMemoryStore  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness  # noqa: E402
 from backend.agent_service import AgentService  # noqa: E402
@@ -73,7 +73,9 @@ def test_short_term_memory_is_agent_level_markdown_with_a_hard_byte_cap(tmp_path
         + "## 已完成操作\n- 读取上下文并确认作者方向。\n\n" * 80
     )
 
-    assert result["path"].endswith(".storyide/projects/alpha/agent/memory/working.md")
+    # 断的是"这条记忆落在本项目自己的 agent/memory 底下"，不是分隔符长什么样：
+    # 生产端返回本机绝对路径（Windows 是反斜杠），比较前先归一成 POSIX 形状。
+    assert Path(result["path"]).as_posix().endswith(".storyide/projects/alpha/agent/memory/working.md")
     assert result["byte_size"] <= 512
     assert result["content_fingerprint"]
     assert memory.read_short_term()["content"]
@@ -365,3 +367,84 @@ def test_agent_memory_http_contract_exposes_profile_and_author_confirmation(monk
         )
         assert activated.status_code == 200
         assert activated.json()["memory"]["status"] == "active"
+def test_memory_search_offset_continues_where_limit_stopped(tmp_path):
+    """记忆检索列按融合分数排（同分稳定）：`offset` 是"先判后切"能往后走的前提。"""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store)
+    made = []
+    for index in range(3):
+        proposed = memory.propose_long_term(
+            kind="lesson", content=f"记住灯座第{index}次", title=f"灯座记忆{index}"
+        )
+        made.append(
+            memory.activate_long_term(proposed["id"], expected_revision=int(proposed["revision"]))["id"]
+        )
+
+    every = [row["id"] for row in memory.search("灯座", limit=20)]
+    assert len(every) == 3, f"夹具：三条记忆没都被检索到（{every}）"
+    assert [row["id"] for row in memory.search("灯座", limit=1, offset=0)] == every[:1]
+    assert [row["id"] for row in memory.search("灯座", limit=2, offset=1)] == every[1:3]
+    assert memory.search("灯座", limit=2, offset=len(every)) == []
+
+    with pytest.raises(AgentMemoryError, match="offset"):
+        memory.search("灯座", offset=-1)
+
+
+def test_a_project_skill_description_no_longer_enters_the_pov_system_prompt_measured(tmp_path):
+    """已处置登记（原为片 19 的"只钉读数不处置"）：项目技能不再进 POV 档的系统指令。
+
+    原句（片 19 量到的读数，2026-09-27 之前为真）：`agent_harness` 把 `system_prompt_index()`
+    （每行 `名字: 描述`）拼在指令尾部，这一路不经过任何工具、也不经过打包层的清单，
+    所以两档指令里那一行**逐字相同** —— 这条通道从来就不问范围。
+    当时留的问题（"整份不给 / 只给名字 / 照给但自报"，OPEN-022）已由作者 2026-09-27 裁成 DEC-005：
+    项目技能的名字、描述、正文与系统指令里的索引都不进有范围过滤的那一趟，作者档原文照给。
+
+    本条按原 docstring 的约定改成"已处置"，且保留片 19 那把**两档对比**的尺子：
+    只断言"POV 没有"会被"哪里都没有技能索引"糊过去（我在片 19 就写过那句自我循环的教训）。
+    工具结果那一面的同一条规则另有判据（`test_the_system_prompt_index_omits_project_skills_for_a_pov_run`），
+    两条各测一个载体：这一条测系统指令，那一条测 `list_skills` / `view_skill` 与平台技能不受牵连。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    shen = store.create_entity(kind="character", name="沈砚")["id"]
+    workspace = tmp_path / "ws"
+    skill_dir = workspace / "skills" / "reveal-pacing"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        "name: reveal-pacing\n"
+        "description: 写灯翁时记住他是沈砚的父亲，第9幕才揭晓\n"
+        "---\n\n"
+        "# 揭法\n\n每一步都按那句来。\n",
+        encoding="utf-8",
+    )
+
+    def _instructions(snapshot):
+        return instructions_for(
+            AgentToolContext(
+                project_id="alpha",
+                session_id="session-1",
+                turn_id="turn-1",
+                run_id="run-1",
+                attempt_id="attempt-1",
+                store=store,
+                notes_root=workspace,
+                workspace_root=workspace,
+                context_snapshot=snapshot,
+            )
+        )
+
+    author_instructions = _instructions({"scope": "author", "viewer_entity_id": shen})
+    # 先钉夹具：这一份技能确实会被索引出来 —— 否则下面那句"POV 里搜不到"是空的
+    author_lines = [line for line in author_instructions.splitlines() if "reveal-pacing" in line]
+    assert author_lines == ["- reveal-pacing: 写灯翁时记住他是沈砚的父亲，第9幕才揭晓"], (
+        f"夹具前提变了：作者档本来就没把这份技能写进索引，{author_instructions[:400]}"
+    )
+
+    pov_instructions = _instructions(
+        {"scope": "pov", "viewer_entity_id": shen, "agent_memory_status": "available"}
+    )
+    assert "reveal-pacing" not in pov_instructions, "名字还留在 POV 的系统指令里"
+    assert "写灯翁时记住他是沈砚的父亲" not in pov_instructions, "描述整条跟着索引进了 POV 的系统指令"
+    assert [line for line in pov_instructions.splitlines() if "reveal-pacing" in line] == [], (
+        "两档对比：这一行按视角变了才算处置，POV 一档必须整行没有"
+    )

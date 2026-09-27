@@ -1,5 +1,64 @@
 # StoryIDE 重建实施进度
 
+> 历史记录（2026-09-26 起）：后续开发记录、当前状态及更正统一维护在 [开发档案](../DEVELOPMENT.md)。本文件保留原始正文，不再追加阶段流水账；下文的“当前/下一步/待裁”是当时记述，不能作为最新开工或授权依据。
+
+## 2026-09-26 K01 收口三轮：盘点修正、浏览器门后端隔离证明、合成上下文基线
+
+按作者 2026-09-25 的 11 条技术处理意见与指定顺序推进，三轮都在
+[K 专项进度](story-knowledge-context-progress.md)与[K01 契约盘点](k01-contract-inventory.md)里记名：
+
+1. **撤回一处我造出来的假阳性**：N1 原文"Agent 路径把 `source_ids`/`tag_filters` 静默丢掉"是错的，
+   参数在 `backend/agent_tools.py:2200` 明确传入。根因是我用跳行的 `sed` 区间读函数，
+   把没打印的中间三行当成"没有代码"。立下的规矩：断言"某处没做 X"必须连续读全或 grep 计数。
+   改写后的语义核验是：`source_ids` 只加不减、且只有 `entity:`/`note:` 前缀会新建来源，
+   其它前缀钉不住时静默忽略且不进缺口报告；`tag_filters` 名为过滤实为以 priority 60 追加；
+   **"排除来源"这一档 API 全仓不存在**。
+2. **七个写入口全部连续读全**（作者要求"逐一核实、不能类推"）：三条 UPDATE（threads/relationships/entities）
+   只有读后预检、UPDATE 不带版本守卫也不查影响行数，而 `update_fact` 与三条 DELETE 都写了真守卫 ——
+   是"做了一半"，K02 按作者第 2 条统一成服务端生成版本。
+3. **浏览器门后端隔离证明**：先写会红的规格（假服务占端口时旧代码 `resolved`），再落地三条守卫
+   （端口先空 / listen PID 是本次 child 或其后代 / 服务端自己打的 `Notes directory` 等于本次临时 vault）。
+   整套门从 91 passed 2 failed 变 **96 passed / 0 failed**，两条 perf 红关洞后不复现；
+   `total` 正好 1000、展开 P95 211ms、十万字输入 P95 8ms、`budgetVerdict:"judged"`。
+   归因只写"机制可复现 + 关洞后不复现"，不当"已查明"。
+4. **合成夹具与选择基线**（`tests/synthetic_novel.py` + `scripts/k01_context_baseline.py`）：
+   两隔离项目 / 60 章 / 31810 字长章 / 502 条混合记录，缩放 100/1000/10000。
+   量到四格：长章章末关键约束**完全不在包里**、伏笔线被数百条事实挤掉、同一章内容经契约+正文
+   **进包两次**、`pov-limited` 的秘密在充足预算下**进了 POV 包**（`status=secret` 那条从不进，
+   挡它的是状态白名单不是可见性）。**C05 的记忆重复注入这一格降级为"未复现"**：
+   记忆通道返回了候选但 0 条入选。C07 由读唯一键变成可复现（第二次结盟被拒）。
+   采集器自带隔离自检：不起 HTTP、库文件必须在临时根内、作者真实 vault 的 sha256 前后不一致就判 INVALID。
+
+**验证**：`npm --prefix frontend run typecheck` 干净；浏览器门 96/0；`tests/test_backend_bootstrap.py` 21 passed；
+`tests/test_release_paths.py` 19 passed / 1 failed —— 红的那条报本轮两个**未入库**的新文件，
+按作者"先不 stage"保留，判据不为此放宽。`docs_anchor_check.py` 读 K01 文档：锚点 154 / OK 50 / 漂移 0。
+
+**K01 退出条件**：数据字典、字段/ID 映射、公开 DTO、模型输入入口清单、迁移代次与新增表 11 处登记 checklist、
+Markdown 同步规则、夹具与基线 ⇒ 交付；"契约无关键空白"⇒ 仍差 3 条（K07 恢复承诺层次、
+更新入口统一版本是否含对外 PATCH 契约、作者调查与 POV 生成的用途标注），都不改 K02 的表形状。
+**下一阶段 K02**：身份映射 + 导航目录/成员 + 最小语义关系词表 + 增量迁移 + 真 CAS。
+
+
+## 2026-09-25 原 B05 重新盘点并纳入排期（仅规划）
+
+作者要求重盘原 B05 五项并写新计划。新增[逐项去重台账](b05-reassessment-2026-09-25.md)、[N01–N10 Qwen 交接](../superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md)与[N 进度](backend-capabilities-progress.md)。正式接续改为 **F → K → R → N → M**：时间/视角归 K、API/lifespan 归 R；已实现的成果版本、审批恢复、lease/取消/usage/限额复用，N 补多目标长任务、安全暂停、容量调度、诊断、事件保留和升级交付。M 等 N10 后再做最终打磨。
+
+本轮只静态盘点与文档规划，不将“找到实现”写成“本轮验收通过”，未修改产品代码、运行测试或真实模型。下方早先“B05 仍延期”“R 后直接 M”是历史记录，以本节和最新索引为准。
+
+本轮文档验证：14 份文档、184 个本地链接、围栏、新 N 阶段顺序与主要排期一致性通过，`git diff --check -- docs` 通过。
+
+## 2026-09-25 后端整理重新排期与完整交接（仅文档）
+
+作者确认 **F → K → R → M**。新增[后端整理 R01–R09 Qwen 交接](../superpowers/plans/2026-09-25-backend-organization-qwen-handoff-plan.md)及[R 进度](backend-organization-progress.md)：K 后基线、装配/lifespan、HTTP 边界、文稿、故事/K、Agent 工具、项目/备份、兼容/wheel、最终回归。保留 core/runtime、唯一业务实现与原事务/恢复协议；旧 L 仅历史参考，B05 功能和完整插件化仍未启动。同步索引、总规划、旧 L 状态、K 接续与 M 前置。
+
+本轮只编制文档，未运行产品测试/真实 Provider、未修改产品代码或真实 vault。现有前端工作树修改保留。下方同日早先的“F→K→M”规划记录由本次作者确认的插入 R 排期取代。
+
+## 2026-09-25 后续整体打磨交接（仅规划）
+
+按作者要求新增 [Qwen 打磨交接 M01–M07](../superpowers/plans/2026-09-25-storyide-polish-qwen-handoff-plan.md) 与[专项进度](storyide-polish-progress.md)，接在 F01–F07 → K01–K10 之后。F/K 原范围不移交延期；M01 先按实际基线去重，后续覆盖文稿关闭、历史表单、交付/连接恢复、整体验收和跨平台发布收尾。未启动实施，未修改产品代码或运行产品门禁；现有工作树改动保留。
+
+文档校验尝试使用 `.venv/Scripts/python.exe`，报 `error: uv trampoline failed to spawn Python child process` / `permission denied (os error 5)`；改用 PowerShell 原生只读校验本地链接、阶段和代码围栏。未改用 PATH 中裸 Python。
+
 ## 2026-09-22 0.6.0 P10：PydanticAI 模型循环已经不在生产路径上（含两份 §8 报告）
 
 - 移除面：`AgentHarness`/`HarnessResult`/`ModelFactory`/`build_usage_limits`/`_default_model_factory` 等模型循环件、服务里的旧引擎分支与它的历史/攒帧助手、`registry.model_tools()`（换成引擎无关的 `visible_definitions()`）、框架→中立的唯一翻译点全部删掉；`pydantic-ai-slim[openai]` 与 `httpx2` 从 `requirements.txt`/`pyproject` 摘掉，`starlette>=0.46.0` 保留（`main.py` 直接用）。守卫：`test_no_production_module_imports_the_removed_model_engine`、`test_removed_model_engine_is_not_a_declared_dependency`、`test_every_third_party_module_the_backend_imports_is_declared`，CI 另加 `python-floor` job 真跑 3.10/3.11 全量。派发只剩一条路：`selection.decide_engine` → run/migrate/blocked。
@@ -239,7 +298,7 @@ MX48 恰好要打的就是第一处，但「恰好」不是守卫。`--check-anc
 - 新增 `backend/agent_runtime/event_projection.py`（投影产出 `agent_harness.HarnessEvent`，载荷键名照 `fb2e21e:backend/agent_harness.py:776-901` 抄死）+ `tests/agent_runtime/test_event_projection.py` **16 条**，变异 E 系列 10 条，整套 **147/147 全杀**。现网 `_record_harness_event` → 落库 → SSE 那条管线一行未改，1,024 合并与 `bounded_value` 上限继续自动成立。
 - **引用必须断开**：`ToolExecutionStart.args` / `ToolExecutionEnd.result` 是 core 的活对象，而 `bounded_value` 未超限时原样返回 —— 「过了 sanitizer」不等于「拷了一份」。`_public()` 先 JSON 往返再限界（E1 可杀），这是 P04 §5 点名那笔欠账的落地。
 - **E2 第一轮存活改写了用例**：摘掉「只认 `type == text_delta`」这个判据后测试照绿，因为喂的 thinking 帧恰好没有 `text_delta` 键 —— 守卫没承载任何东西。补了「同一帧同时带 thinking 与 text_delta」的形状，类型判据才真的挡住内部推理外发。**判据是帧类型，不是某个键恰好没值。**
-- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `agent_service.py:1907-1917` 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`agent_service.py:1583`） 是宿主事实。
+- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `backend/agent_service.py#_run_turn`（原引的是一段行号区间；K06 之后按符号认，行号会随插入移动） 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`agent_service.py:1583`） 是宿主事实。
 - 职责边界：`run_started`/`model_started`/`assistant_message_completed`/`artifact_*` 归服务与 finalize，投影重复发即第二个 `run_started`（E10）；`ToolExecutionUpdate` 没有对应产品事件类型 → 显式丢弃而不是新造；不认识的 core 事件直接 `ValueError`（E5）。
 - 门禁：全量 **882 passed / 1 xfailed**、`tests/agent_runtime` 88、vaultguard clean、`git diff --check` clean、未提交。投影尚未接任何运行路径（P09 切换时才有端到端 SSE 重放证据），`duration_ms` 时钟口径待与服务的 `started_at` 对齐。
 

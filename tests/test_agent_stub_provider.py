@@ -545,3 +545,77 @@ def test_the_stub_cli_can_be_told_to_answer_with_a_tool_call(tmp_path) -> None:
     finally:
         proc.terminate()
         proc.wait(timeout=10)
+
+
+def test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records(tmp_path):
+    """DEC-003 后半句端到端版：走完「网关 → 消息 → 历史 → 下一轮请求」，请求体里不许有被挡记录的身份。
+
+    单元那条判据（`tests/test_agent_tool_scope.py#test_the_model_face_of_a_tool_result_does_not_name_withheld_records`）
+    只到网关出口，而裁决写的是"**不能回流模型**" —— 那是这条链的性质，不是其中某一层自述的性质。
+    桩服务把每一笔请求体原样留下（`tests/stub_openai_server.py#requests_seen`），所以这里读的是
+    模型真正收到的那一串字节，而不是中间某一层的返回值。
+    """
+
+    plan = [[{"id": "call-search-1", "function": {"name": "search_story", "arguments": {"query": "钥匙"}}}]]
+    with StubProvider(text="这一段先不写。", tool_plan=plan) as stub:
+        store, service, documents = _wired(tmp_path, stub.base_url)
+        shen = store.create_entity(kind="character", name="沈砚")["id"]
+        ahe = store.create_entity(kind="character", name="阿禾")["id"]
+        body = "# 第1章\n\n灯座夹层里那把钥匙，是阿禾藏进去的。\n"
+        documents.save_path(
+            "章节/0001.md", body, expected_fingerprint=None, if_absent=True, operation_id="seed-pov"
+        )
+        chapter = store.create_chapter(
+            note_path="章节/0001.md", title="第1章 灯灭之夜", status="drafting", pov_entity_id=shen
+        )
+        secret = store.create_fact(
+            subject_entity_id=ahe, predicate="hid", object_value="灯座夹层里那把钥匙", status="active"
+        )
+        store.record_cognition(ahe, record_type="fact", record_id=secret["id"], stance="knows", content="在夹层")
+
+        async def exercise():
+            session = service.create_session("alpha")
+            await service.submit_message(
+                "alpha",
+                session["id"],
+                request_id="req-pov-withheld",
+                content="沈砚此刻知道什么？",
+                context={"chapter_id": chapter["id"], "scope": "pov"},
+            )
+            for _ in range(900):
+                turn = service.timeline("alpha", session["id"])["turns"][0]
+                if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                    return turn
+                await asyncio.sleep(0.01)
+            raise AssertionError("回合没有在预期时间内进入终态")
+
+        turn = _run(exercise())
+        seen = requests_seen()
+
+    assert turn["status"] == "succeeded", turn
+    assert len(seen) >= 2, f"没有第二笔请求 ⇒ 工具结果根本没回到模型，这一条量了空：{len(seen)} 笔"
+    tool_messages = [
+        message
+        for request in seen
+        for message in request["body"]["messages"]
+        if str(message.get("role")) == "tool"
+    ]
+    assert tool_messages, "请求里没有 tool 消息：这一跑没走到工具那一圈"
+    # tool 消息的 content 自己就是一段 JSON 文本（模型读到的就是这一串字节），
+    # 所以按整包字符串去比会连转义一起比进来 —— 先照模型那样把它解开再判。
+    contents = [str(message.get("content") or "") for message in tool_messages]
+    sent = json.dumps(contents, ensure_ascii=False)
+    assert secret["id"] not in sent, f"被挡那条事实的 id 原样送进了模型：{sent[:600]}"
+    assert "灯座夹层里那把钥匙" not in sent, f"正文跟着 id 一起回去了：{sent[:600]}"
+
+    # 摘掉身份不等于把"被挡过"这件事一起摘掉：模型那一侧仍要读得到聚合（§4.3）
+    aggregates = [
+        row["withheld"]
+        for row in (json.loads(text or "{}") for text in contents)
+        if isinstance(row.get("withheld"), dict)
+    ]
+    assert [item["count"] for item in aggregates] == [1], (
+        f"模型读不出「有 1 条按你的视角挡下了」⇒ 只能把空结果读成「书里没有这一条」：{aggregates}"
+    )
+    assert aggregates[0]["kinds"][0]["record_type"] == "fact", aggregates
+    assert aggregates[0]["kinds"][0]["reason"], aggregates

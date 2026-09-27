@@ -350,6 +350,33 @@ def test_scan_then_read_document_by_stable_id(monkeypatch, tmp_path):
     assert with_content["content_truncated"] is False
 
 
+def test_the_content_the_http_face_hands_out_hashes_to_the_fingerprint_it_returns(monkeypatch, tmp_path):
+    """同一份回包里，`content` 与 `content_fingerprint` 必须描述同一串文本。
+
+    盘上是 CRLF 的笔记（别的编辑器写的；Windows 上 `write_text` 也会写成那样）在服务侧
+    按"换行归一后的文本"算指纹，而 HTTP 面原来直接把字节解出来 —— 于是前端拿到的正文
+    重新哈希不等于它自己的版本戳，"盘上没变"这句话在 Windows 上根本没法核对。
+    """
+
+    client = _client_for_vault(monkeypatch, tmp_path)
+    project_id = _create_project(client, "doc-crlf")
+    (_notes_dir(tmp_path, project_id) / "潮水.md").write_bytes("# 潮水\r\n甲板上只剩风声\r\n".encode("utf-8"))
+
+    scanned = client.post("/api/documents/scan", params={"project_id": project_id})
+    assert scanned.json()["registered"] == 1, scanned.text
+    listed = client.get("/api/documents", params={"project_id": project_id}).json()
+    document_id = listed["documents"][0]["document_id"]
+
+    body = client.get(
+        f"/api/documents/{document_id}",
+        params={"project_id": project_id, "include": "content"},
+    ).json()["document"]
+    assert body["content"] == "# 潮水\n甲板上只剩风声\n", repr(body["content"])
+    assert hashlib.sha256(body["content"].encode("utf-8")).hexdigest() == body["content_fingerprint"], (
+        "正文与指纹对不上：指纹算的是归一后的文本，HTTP 面却把原始字节端出去"
+    )
+
+
 def test_second_scan_registers_nothing_new(monkeypatch, tmp_path):
     client = _client_for_vault(monkeypatch, tmp_path)
     project_id = _create_project(client, "doc-beta")
@@ -1956,7 +1983,13 @@ def test_a_document_saved_by_the_service_shows_the_new_size_in_the_listing(monke
     (notes / "稿.md").write_text("# 短\n", encoding="utf-8")
     client.post("/api/documents/scan", params={"project_id": project_id})
     assert client.get(f"/api/notes?project_id={project_id}").json()["notes"][0]["size"] > 0
-    fingerprint = hashlib.sha256((notes / "稿.md").read_bytes()).hexdigest()
+    # 版本戳的域是"文档的那串文本"（`backend/story_documents.py#content_fingerprint` 收 str，
+    # 服务侧用 `read_text` 喂它，换行已归一），不是文件的原始字节：
+    # Windows 上 `write_text` 落的是 CRLF，按字节哈希就和产品声明的那一格对不上，
+    # 于是导入被当成外部改动（conflict）。这里按同一个域算，断言本身不放宽。
+    fingerprint = hashlib.sha256(
+        (notes / "稿.md").read_text(encoding="utf-8").encode("utf-8")
+    ).hexdigest()
 
     saved = client.post(
         "/api/documents/import",

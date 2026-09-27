@@ -68,6 +68,8 @@ export const DIFF_COLLECTIONS = [
   'proposal_meta',
   'jobs',
   'job_events',
+  // DEC-007：作者点过的 POV 名单也是服务端会答的一族
+  'visibility_grants',
   'card_sets',
   'story_cards',
   'narrative_runs',

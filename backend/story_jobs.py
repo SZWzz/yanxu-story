@@ -325,7 +325,7 @@ class DurableJobService:
             if row is None:
                 return None
             token = uuid.uuid4().hex
-            connection.execute(
+            claimed = connection.execute(
                 """
                 UPDATE story_jobs
                 SET status = 'running', worker_id = ?, lease_token = ?,
@@ -334,6 +334,10 @@ class DurableJobService:
                 """,
                 (worker_id, token, expires, now_text, row["id"], self.store.project_id),
             )
+            # 同一条 guarded-UPDATE 的道理：看过"还在排队"与落笔之间被人抢走了，
+            # 这次领取必须拒，而不是发一把注定失效的租约再让 worker 去跑一整段模型请求。
+            if int(claimed.rowcount or 0) == 0:
+                raise JobError("already_claimed")
             self._append_event(connection, row["id"], "running", {"worker_id": worker_id, "attempt": row["attempt"]})
             fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (row["id"],)).fetchone()
         return self._row(fresh), token
@@ -373,12 +377,16 @@ class DurableJobService:
             ).fetchone()
             if row is None:
                 raise JobError("lease_invalid")
-            connection.execute(
+            # 落笔要重复它自己刚检查过的那两个条件：中间任何一次状态变更（作者取消、
+            # 租约到期被回收、另一个 worker 接手）都必须让这次结算作废，
+            # 否则迟到的结果会把已经成立的那一次变更盖掉（实测留下
+            # `queued → running → canceled → succeeded` 这种自相矛盾的账）。
+            settled = connection.execute(
                 """
                 UPDATE story_jobs
                 SET status = ?, result_json = ?, error_json = ?, lease_token = NULL,
                     lease_expires_at = NULL, worker_id = NULL, updated_at = ?
-                WHERE id = ? AND project_id = ?
+                WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
                 """,
                 (
                     final_status,
@@ -387,8 +395,11 @@ class DurableJobService:
                     now,
                     job_id,
                     self.store.project_id,
+                    lease_token,
                 ),
             )
+            if int(settled.rowcount or 0) == 0:
+                raise JobError("lease_invalid")
             self._append_event(connection, job_id, final_status, {"result": result, "error": error})
             fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row(fresh)
@@ -403,15 +414,20 @@ class DurableJobService:
             if row is None:
                 raise JobError("job_not_found")
             if row["status"] in {"queued", "running"}:
-                connection.execute(
+                canceled = connection.execute(
                     """
                     UPDATE story_jobs
                     SET status = 'canceled', lease_token = NULL, lease_expires_at = NULL,
                         worker_id = NULL, updated_at = ?
-                    WHERE id = ? AND project_id = ?
+                    WHERE id = ? AND project_id = ? AND status IN ('queued', 'running')
                     """,
                     (now, job_id, self.store.project_id),
                 )
+                # 取消也是读-改-写：期间那条 job 可能刚被结算掉，这时不许把
+                # `succeeded` 改写成 `canceled`（账要往前长，不能回头改终态）。
+                if int(canceled.rowcount or 0) == 0:
+                    fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
+                    return self._row(fresh)
                 self._append_event(connection, job_id, "canceled", {})
             fresh = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row(fresh)

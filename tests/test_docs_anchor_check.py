@@ -279,11 +279,17 @@ def test_the_neighbouring_anchor_still_gets_its_own_symbol_checked(tmp_path):
 def test_an_import_site_is_verified_as_a_registration_not_a_definition(tmp_path):
     """移植清单大量一格指的是「这个名字在这份文件里从哪行进来的」，不是定义。
 
-    `Button` 在 `Timeline.tsx` 里没有定义，只有第 5 行那条 import —— 以前这种格永远落
+    `Button` 在 `Timeline.tsx` 里没有定义，只有一条 import —— 以前这种格永远落
     「无从判断」（判据只认定义），而清单里 909 格量的正是这类导入/导出位。现在它算验过，
     但 note 必须说清验的是注册位，不能冒充「定义已核对」。
+
+    靶子的行号**从盘上算**，不硬写：上面加过几行 import 就会把硬写的 5 顶成 stale，
+    2026-09-26 那条基线红就是这么来的（`Button` 现在在第 9 行），而顶红的是尺子的自测，
+    不是被量的那判据。
     """
-    rows = _scan(tmp_path, "`Button` 从 `frontend/src/features/agent/Timeline.tsx:5` 进来。\n")
+    source = (REPO / "frontend/src/features/agent/Timeline.tsx").read_text(encoding="utf-8").splitlines()
+    line = next(index + 1 for index, row in enumerate(source) if "import { Button }" in row)
+    rows = _scan(tmp_path, f"`Button` 从 `frontend/src/features/agent/Timeline.tsx:{line}` 进来。\n")
     status, note = rows[0][:2]
     assert status == "OK", f"导入位应当算验过，实得 {status} / {note}"
     assert "注册" in note, f"通过时要说清验的是导入/导出位：{note}"
@@ -332,7 +338,18 @@ def test_a_name_only_used_in_the_file_still_verifies_the_line_it_sits_on(tmp_pat
     很大一块就是这个形状：调用行、上游的语句行、旧树里的使用行。尺子明明还能问一句
     「你说的那一行写着这个名字吗」—— 问了就是可核，不问了就是「我看不出对错」。
     """
-    ok = _scan(tmp_path, "`backend/agent_service.py:1515-1515` 在这里调用 `resolve_agent_endpoint`。\n")[0]
+    # 靶子行从盘上算，不硬写：同文件 `Timeline.tsx` 那条自测就是硬写行号被顶烂的先例
+    source = (REPO / "backend/agent_service.py").read_text(encoding="utf-8").splitlines()
+    hit = next(
+        index
+        for index, row in enumerate(source, start=1)
+        if "resolve_agent_endpoint(" in row and "import" not in row
+    )
+    miss = hit + 1
+    assert "resolve_agent_endpoint" not in source[miss - 1], (
+        "这一格的牙口靠『紧邻的下一行不含这个名字』；那一行变了就要换靶子，不许放宽成整文件"
+    )
+    ok = _scan(tmp_path, f"`backend/agent_service.py:{hit}-{hit}` 在这里调用 `resolve_agent_endpoint`。\n")[0]
     assert ok[0] == "OK", ok
     assert "行内含名" in ok[1], ok
 
@@ -343,7 +360,13 @@ def test_a_used_name_elsewhere_in_the_file_is_not_evidence_for_this_line(tmp_pat
     同名调用在 1515，这里引的是 1516 —— 那一行没有这个名字，必须仍然落「无从判断」。
     变异 MX63 就是把这一格的范围改成整文件，这条用例是它唯一的死法。
     """
-    off = _scan(tmp_path, "`backend/agent_service.py:1516-1516` 在这里调用 `resolve_agent_endpoint`。\n")[0]
+    source = (REPO / "backend/agent_service.py").read_text(encoding="utf-8").splitlines()
+    hit = next(
+        index
+        for index, row in enumerate(source, start=1)
+        if "resolve_agent_endpoint(" in row and "import" not in row
+    )
+    off = _scan(tmp_path, f"`backend/agent_service.py:{hit + 1}-{hit + 1}` 在这里调用 `resolve_agent_endpoint`。\n")[0]
     assert off[0] == "无从判断", off
 
 def test_a_comma_continuation_is_measured_as_its_own_cell(tmp_path):
@@ -534,6 +557,19 @@ def test_the_whole_corpus_is_clean_even_without_the_upstream_tree(tmp_path, monk
                 defects.append(f"{doc.split('/')[-1]}:{lineno} {status} {note[:70]}")
     assert checked > 2000, f"语料至少要扫到这么多格，否则这条断言是空的：{checked}"
     assert not defects, f"没有上游树的机器上不许报缺陷：{defects[:5]}"
+
+
+def test_the_record_entry_itself_is_inside_the_scanned_corpus():
+    """主档案 `docs/DEVELOPMENT.md` 必须在语料里 —— 它是规则 2 指定的唯一记录入口。
+
+    量出来的原委：2026-09-26 把记录统一到这份主档案之后，`DEFAULT_DOCS` 里仍然只有旧的四份
+    progress，所以 DEV-001…DEV-012 全部引用**一格没被扫过**（我数给它的 18 格里含一条我自己
+    写错的行号引用，是那趟"显式把它当参数传进去"才抓到的）。
+    入口不在尺子范围内，等于新写的每条引用都免检。
+    """
+    assert "docs/DEVELOPMENT.md" in CHECKER.DEFAULT_DOCS, "唯一记录入口被锚点门漏掉了"
+    # 追加必须在**表尾**：本文件按位置取 DEFAULT_DOCS[2] 的那条用例不能被我换掉语料
+    assert CHECKER.DEFAULT_DOCS[-1] == "docs/DEVELOPMENT.md"
 
 
 def test_a_bare_local_python_file_is_still_verified_without_the_upstream_tree(tmp_path, monkeypatch):

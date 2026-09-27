@@ -1,6 +1,8 @@
 import sqlite3
 
-from backend.story_state import StoryStateStore
+import pytest
+
+from backend.story_state import StoryStateError, StoryStateStore
 
 
 def test_story_state_is_scoped_to_project_and_persists(tmp_path):
@@ -29,6 +31,28 @@ def test_story_state_is_scoped_to_project_and_persists(tmp_path):
     beta = StoryStateStore(tmp_path, project_id="beta")
     assert beta.list_entities() == []
     assert beta.list_relationships() == []
+
+
+def test_list_entities_offset_continues_where_limit_stopped(tmp_path):
+    """`offset` 是给"先判范围再截断"那条链往下走的那一格：翻页不许重、不许漏。
+
+    排序键是 `lower(name), id`（稳定），所以第 2 页接的就是第 1 页断掉的地方。
+    只给 offset 不给 limit 那一支，工具面走不到（工具总带 limit），但它是公开签名的一部分，
+    而 SQLite 在那里必须写 `LIMIT -1` 才接得住 OFFSET —— 不钉就是没人核过的分支。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    for name in ("Aster", "Bram", "Cael", "Dune"):
+        store.create_entity(kind="character", name=name)
+
+    every = [entity["name"] for entity in store.list_entities()]
+    assert every == ["Aster", "Bram", "Cael", "Dune"]
+    assert [entity["name"] for entity in store.list_entities(limit=2, offset=0)] == every[:2]
+    assert [entity["name"] for entity in store.list_entities(limit=2, offset=2)] == every[2:]
+    assert [entity["name"] for entity in store.list_entities(offset=3)] == ["Dune"]
+    assert store.list_entities(offset=len(every)) == []
+
+    with pytest.raises(StoryStateError, match="offset"):
+        store.list_entities(offset=-1)
 
 
 def test_relationship_rules_reject_unregistered_types_and_reverse_time(tmp_path):
@@ -348,3 +372,51 @@ def test_story_commit_diff_compares_a_checkpoint_with_current_state(tmp_path):
     assert diff["entities"]["added"][0]["name"] == "The Archive"
     assert diff["entities"]["changed"][0]["before"]["summary"] == "Before"
     assert diff["entities"]["changed"][0]["after"]["summary"] == "After"
+
+
+def test_a_store_call_closes_its_connection_instead_of_leaving_it_for_the_collector(tmp_path):
+    """用完就关，不能等垃圾回收 —— Windows 不许改名"里面还有打开文件"的目录（POSIX 许）。
+
+    备份恢复的发布那一步正是这么被挡住的：暂存库里还挂着三条没人引用、
+    但也没被关闭的连接，`replace()` 当场 WinError 5（DEV-20260926-016）。
+    """
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    connection = store._connect()
+    with connection:
+        connection.execute("SELECT 1").fetchone()
+    with pytest.raises(sqlite3.ProgrammingError):
+        connection.execute("SELECT 1")
+
+
+def test_an_inner_connection_does_not_close_the_transaction_it_borrowed(tmp_path):
+    """事务里再取连接拿到的是代理：内层 `with` 退出只提交，不许把外层那扇门关了。"""
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    with store.transaction() as outer:
+        with store._connect() as inner:
+            inner.execute("SELECT 1").fetchone()
+        row = outer.execute("SELECT count(*) FROM projects").fetchone()
+    assert row[0] == 1
+def test_search_story_offset_continues_where_limit_stopped(tmp_path):
+    """检索列的 `offset`：命中列是确定顺序（四张表各按各的排序键拼），翻页不重不漏。"""
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    hero = store.create_entity(kind="character", name="顾宁")["id"]
+    for index in range(4):
+        store.create_fact(
+            subject_entity_id=hero,
+            predicate="holds",
+            object_value=f"灯座编号{index}",
+            status="active",
+        )
+
+    every = [row["id"] for row in store.search_story("灯座", limit=200)]
+    assert len(every) == 4, f"夹具：四条命中没都出来（{every}）"
+    assert [row["id"] for row in store.search_story("灯座", limit=2, offset=0)] == every[:2]
+    assert [row["id"] for row in store.search_story("灯座", limit=2, offset=2)] == every[2:]
+    assert [row["id"] for row in store.search_story("灯座", limit=1, offset=1)] == every[1:2]
+    assert store.search_story("灯座", limit=2, offset=len(every)) == []
+
+    with pytest.raises(StoryStateError, match="offset"):
+        store.search_story("灯座", offset=-1)

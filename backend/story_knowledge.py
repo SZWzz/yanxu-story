@@ -680,6 +680,17 @@ def read_story_rule_documents(notes_root: str | Path, project_id: str) -> dict[s
     }
 
 
+def story_rule_document_paths(notes_root: str | Path) -> tuple[Path, ...]:
+    """四份作者规则文档的绝对路径 —— 只从 `STORY_ENTRY_DEFINITIONS` 派生。
+
+    范围判定要按 DEC-005 把它们（判不动的项目自由文本）挡在模型输入之外，
+    而"哪四份"这个问题已经有主了；在这里再抄一遍文件名就是第二份口径。
+    """
+
+    root = Path(notes_root).expanduser().resolve(strict=False)
+    return tuple(root / str(definition["path"]) for definition in STORY_ENTRY_DEFINITIONS.values())
+
+
 def story_rule_module_for_path(note_path: str) -> str | None:
     """Return the rule module for an exact project-root Markdown path.
 
@@ -1240,25 +1251,12 @@ def _persist_story_record_source(
     if metadata.get("story_rule_source") == source_metadata["story_rule_source"]:
         return current
     metadata["story_rule_source"] = source_metadata["story_rule_source"]
-    if kind == "entity":
-        return store.update_entity(record_id, metadata=metadata)
-    if kind == "relationship":
-        return store.update_relationship(
-            record_id,
-            expected_revision_id=current.get("revision_id"),
-            metadata=metadata,
-        )
-    if kind == "fact":
-        return store.update_fact(
-            record_id,
-            expected_revision_id=current.get("revision_id"),
-            metadata=metadata,
-        )
-    return store.update_thread(
-        record_id,
-        expected_revision_id=current.get("revision_id"),
-        metadata=metadata,
-    )
+    # 四支走同一份 owner：守卫钉在**这一次读到的那一行**的 `updated_at` 上，撞车才重读重算
+    # （`_sync_write` 只 Own `story_rule_source` 那一格，别的是别人家的键）。
+    # 原来 relationship / fact / thread 三支带的是 `expected_revision_id`，而这三张表的 `revision_id`
+    # 由调用方自填、服务端写一次**不前进**（实测）—— 那是假牙，三支都实测丢过作者同时写的键；
+    # entity 那一支上一轮补的 bespoke 重试循环也收进同一处，同一件事不留四套写法（DEV-20260927-021）。
+    return _sync_write(store, kind, current, {"metadata": metadata})[0]
 
 
 def _story_record_note_path(notes_root: str | Path, record_type: str, record: Mapping[str, Any]) -> Path:
@@ -1283,6 +1281,41 @@ def _story_record_note_path(notes_root: str | Path, record_type: str, record: Ma
     if not validate_path_security(str(root), target):
         raise StoryStateError("invalid story rule document path")
     return target
+
+
+def _detach_entity_from_threads(store: StoryStateStore, entity_id: str) -> int:
+    """把某实体从所有线程成员里摘掉；返回动过几条线程。
+
+    `entity_ids` 是整列覆写：不带守卫时，作者刚加进来的成员会跟着被删的那个一起消失。
+    守卫用 `updated_at` 而不是 `revision_id`：后者由调用方自填、服务端写一次不会前进
+    （实测旧快照带的 `revision_id` 与库里仍相等，守卫形同虚设），前者每次写入都置新。
+    撞车时按**新读到的成员表**重算，幂等且不抹人。
+
+    两处删除路径共用这一份（`#_delete_story_record_impl` 与
+    `#sync_story_rule_documents` 里的 `remove_stale_record`）：以前各写一份，同步那一份
+    压根没带守卫，实测会把并发加进来的成员抹掉（DEV-20260927-022）。
+    """
+
+    detached = 0
+    for thread in store.list_threads():
+        if entity_id not in (thread.get("entity_ids") or []):
+            continue
+        row = thread
+        for attempt in (1, 2):
+            remaining = [item for item in row.get("entity_ids") or [] if item != entity_id]
+            try:
+                store.update_thread(
+                    thread["id"], expected_updated_at=row.get("updated_at"), entity_ids=remaining
+                )
+                break
+            except StoryStateError as exc:
+                if "revision conflict" not in str(exc) or attempt == 2:
+                    raise
+                row = store.get_thread(thread["id"]) or {}
+                if entity_id not in (row.get("entity_ids") or []):
+                    break  # 别人已经把它摘掉了，不必再写一次
+        detached += 1
+    return detached
 
 
 def _delete_story_record_impl(
@@ -1349,12 +1382,7 @@ def _delete_story_record_impl(
             _mark_ours(document_results[-1])
 
         if kind == "entity":
-            for thread in store.list_threads():
-                if normalized_id not in (thread.get("entity_ids") or []):
-                    continue
-                remaining = [item for item in thread.get("entity_ids") or [] if item != normalized_id]
-                store.update_thread(thread["id"], entity_ids=remaining)
-                detached_threads += 1
+            detached_threads += _detach_entity_from_threads(store, normalized_id)
 
         for child_type, child in dependents:
             if child_type == "relationship":
@@ -1903,6 +1931,64 @@ def _sync_result(project_id: str) -> dict[str, Any]:
     }
 
 
+_SYNC_OWNED_METADATA_KEY = "story_rule_source"
+
+
+def _sync_write(
+    store: StoryStateStore, kind: str, row: Mapping[str, Any], changes: Mapping[str, Any]
+) -> tuple[dict[str, Any], bool]:
+    """反向同步的写入：守卫钉在**调用方读过的那一行**上，撞车才重算。
+
+    为什么要有这一处（K01 §8 第 2 条"其它更新入口逐条核实、不许类推"量出来的，DEV-20260927-020）：
+    四个 upsert 都把 `metadata` 当**整列**写回，而那份值是调用方这一次读出来的 —— 读到过期快照
+    就等于把别人刚写进去的键一起写回去，且静默。
+
+    两半都得在，缺一不可（第一版只有后一半，V1 撤掉守卫时判据一条都不红，是我自己那处设计错了）：
+    - 守卫用 `row["updated_at"]`：拿**调用方读过的那一行**的令牌去写，才知道这一行在期间被人改过。
+      在这一处重新读一次现值是没用的 —— 那等于把"我手上这份是旧的"这件事当场抹掉。
+      令牌只能用 `updated_at`：`facts` / `relationships` / `threads` 的 `revision_id` 由调用方自填、
+      服务端写一次不前进（实测），拿它当守卫就是假牙。
+    - 撞车后按**新读到的那一行**重算：同步要落的只是它自己那一格（`story_rule_source`），
+      重算因此是幂等的；两次都撞才把冲突报出去，不静默覆盖作者手写
+      （与 `#_persist_story_record_source` 同一口径）。
+    """
+
+    updaters = {
+        "entity": (store.update_entity, store.get_entity),
+        "relationship": (store.update_relationship, store.get_relationship),
+        "fact": (store.update_fact, store.get_fact),
+        "thread": (store.update_thread, store.get_thread),
+    }
+    update, get = updaters[kind]
+    record_id = str(row["id"])
+    current = dict(row)
+    for attempt in (1, 2):
+        payload = dict(changes)
+        if "metadata" in payload:
+            # `changes["metadata"]` 里除了自己那一格，别的全是调用方那一次读带出来的旧值 —— 不许跟着写回去
+            owned = (payload["metadata"] or {}).get(_SYNC_OWNED_METADATA_KEY)
+            merged = dict(current.get("metadata") or {})
+            if owned is None or merged.get(_SYNC_OWNED_METADATA_KEY) == owned:
+                payload.pop("metadata")
+            else:
+                merged[_SYNC_OWNED_METADATA_KEY] = owned
+                payload["metadata"] = merged
+        if not payload:
+            return current, False
+        try:
+            return update(record_id, expected_updated_at=current["updated_at"], **payload), True
+        except StoryStateError as exc:
+            if "revision conflict" not in str(exc):
+                raise
+            if attempt == 2:
+                raise
+            fresh = get(record_id)  # 只有真撞车才多读这一次现值
+            if fresh is None:
+                raise StoryStateError(f"{kind} not found") from exc
+            current = fresh
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
 def sync_story_rule_documents(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -2009,8 +2095,7 @@ def sync_story_rule_documents(
                 }
                 if existing.get("metadata") != metadata:
                     changes["metadata"] = metadata
-                if changes:
-                    store.update_entity(existing["id"], **changes)
+                if changes and _sync_write(store, "entity", existing, changes)[1]:
                     mark_updated(module, "entities")
                 else:
                     result["documents"][module]["applied"] += 1
@@ -2091,8 +2176,7 @@ def sync_story_rule_documents(
                     }
                     if existing.get("metadata") != metadata:
                         changes["metadata"] = metadata
-                    if changes:
-                        store.update_relationship(existing["id"], **changes)
+                    if changes and _sync_write(store, "relationship", existing, changes)[1]:
                         mark_updated(module, "relationships")
                     else:
                         result["documents"][module]["applied"] += 1
@@ -2149,8 +2233,7 @@ def sync_story_rule_documents(
                     }
                     if existing.get("metadata") != metadata:
                         changes["metadata"] = metadata
-                    if changes:
-                        store.update_fact(existing["id"], **changes)
+                    if changes and _sync_write(store, "fact", existing, changes)[1]:
                         mark_updated(module, "facts")
                     else:
                         result["documents"][module]["applied"] += 1
@@ -2257,8 +2340,7 @@ def sync_story_rule_documents(
                         }
                         if existing.get("metadata") != metadata:
                             changes["metadata"] = metadata
-                        if changes:
-                            store.update_thread(existing["id"], **changes)
+                        if changes and _sync_write(store, "thread", existing, changes)[1]:
                             mark_updated("threads", "threads")
                         else:
                             result["documents"]["threads"]["applied"] += 1
@@ -2298,6 +2380,11 @@ def sync_story_rule_documents(
         def remove_stale_record(record_type: str, record: Mapping[str, Any]) -> None:
             """Remove state already deleted from Markdown.
 
+            删除为什么带两枚令牌（K02 删除侧，DEV-20260927-028）：`revision_id` 服务端写一次
+            不前进，只带它等于把作者刚改过的那一行静默删掉；`updated_at` 才是会前进的那枚。
+            撞车抛 StoryStateError，外层那圈本来就 `mark_skipped` 并写进 `errors` ——
+            "没删成"要报出来，不许藏。
+
             The target block is already gone. Dependent generated blocks still
             need removing, but positional hand-written blocks are left alone
             to avoid deleting a different block after indexes shift.
@@ -2310,33 +2397,47 @@ def sync_story_rule_documents(
                     if _record_source_key(relationship).startswith("relationship:") or not _record_source_key(relationship):
                         _remove_story_rule_block(notes_root, "relationship", relationship, store)
                     store.delete_relationship(
-                        relationship["id"], expected_revision_id=relationship.get("revision_id")
+                        relationship["id"],
+                        expected_revision_id=relationship.get("revision_id"),
+                        expected_updated_at=relationship.get("updated_at"),
                     )
                     mark_deleted("relations", "relationships")
                 for fact in facts:
                     if _record_source_key(fact).startswith("fact:") or not _record_source_key(fact):
                         _remove_story_rule_block(notes_root, "fact", fact, store)
-                    store.delete_fact(fact["id"], expected_revision_id=fact.get("revision_id"))
-                    mark_deleted("relations", "facts")
-                for thread in store.list_threads():
-                    if record["id"] not in (thread.get("entity_ids") or []):
-                        continue
-                    store.update_thread(
-                        thread["id"],
-                        entity_ids=[item for item in thread.get("entity_ids") or [] if item != record["id"]],
+                    store.delete_fact(
+                        fact["id"],
+                        expected_revision_id=fact.get("revision_id"),
+                        expected_updated_at=fact.get("updated_at"),
                     )
-                store.delete_entity(record["id"])
+                    mark_deleted("relations", "facts")
+                _detach_entity_from_threads(store, str(record["id"]))
+                # 上面几支子记录都带着会前进的令牌，实体自己也不能是裸的：
+                # 这一支此前一枚都不带，作者刚改过的人物会被静默删掉（DEV-20260927-033 的判据）
+                store.delete_entity(record["id"], expected_updated_at=record.get("updated_at"))
                 mark_deleted(_story_entity_module(record.get("kind")), "entities")
                 return
             if record_type == "relationship":
-                store.delete_relationship(record["id"], expected_revision_id=record.get("revision_id"))
+                store.delete_relationship(
+                    record["id"],
+                    expected_revision_id=record.get("revision_id"),
+                    expected_updated_at=record.get("updated_at"),
+                )
                 mark_deleted("relations", "relationships")
                 return
             if record_type == "fact":
-                store.delete_fact(record["id"], expected_revision_id=record.get("revision_id"))
+                store.delete_fact(
+                    record["id"],
+                    expected_revision_id=record.get("revision_id"),
+                    expected_updated_at=record.get("updated_at"),
+                )
                 mark_deleted("relations", "facts")
                 return
-            store.delete_thread(record["id"], expected_revision_id=record.get("revision_id"))
+            store.delete_thread(
+                record["id"],
+                expected_revision_id=record.get("revision_id"),
+                expected_updated_at=record.get("updated_at"),
+            )
             mark_deleted("threads", "threads")
 
         if can_reconcile("world") or can_reconcile("entities"):

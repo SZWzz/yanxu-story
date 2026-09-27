@@ -13,6 +13,7 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import signal
 import shutil
 import shlex
@@ -21,12 +22,16 @@ import tempfile
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Literal, Mapping
+from typing import Any, Awaitable, Callable, Literal, Mapping, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
-from .agent_memory import AgentMemoryConflict, AgentMemoryStore
+from .agent_memory import (
+    AgentMemoryConflict,
+    AgentMemoryStore,
+    memory_reference_records,
+)
 from .agent_tool_outcomes import (
     ToolArgsInvalid,
     ToolCancelled,
@@ -36,11 +41,17 @@ from .agent_tool_outcomes import (
 )
 from .context_builder import build_context
 from .agent_limits import bounded_value, payload_too_large, serialized_size
-from .agent_skills import SkillError, SkillRuntime
+from .agent_skills import SkillError, SkillRuntime, project_skill_roots
 from .agent_store import AgentConflict
 from .story_narrative import NarrativeError, NarrativeStore
 from .story_rag import retrieve_story_context
+from .scope_projection import (
+    HIDDEN_BUDGET_SCALAR_KEYS,
+    SCOPE_ROW_IDENTITY_KEYS,
+    trim_scope_rows,
+)
 from .story_knowledge import read_story_rule_documents
+from .project_text import inside_hidden_path, project_free_text_paths
 from .story_review import ReviewError, ReviewService
 from .story_semantics import SemanticError, analyze_story_document, find_story_references, preview_refactor
 from .story_documents import ChapterDocumentAdapter
@@ -374,6 +385,16 @@ def _workspace_root(ctx: AgentToolContext) -> Path:
     return root
 
 
+def _workspace_path_text(raw_path: str) -> str:
+    """`_workspace_path` 说"不存在"时回显的那一段文本 —— 只有这一份算法。
+
+    被视角隐掉的路径要复用**同一个句子**（DEC-003②：挡住与不存在不许有可分辨的外部状态），
+    所以拼接方式不能在各调用点各写一遍。
+    """
+
+    return str(raw_path or ".").strip() or "."
+
+
 def _workspace_path(
     ctx: AgentToolContext,
     raw_path: str,
@@ -384,7 +405,7 @@ def _workspace_path(
     """Resolve one user/model path without allowing workspace escape or dotfiles."""
 
     root = _workspace_root(ctx)
-    text = str(raw_path or ".").strip() or "."
+    text = _workspace_path_text(raw_path)
     candidate = Path(text).expanduser()
     if not candidate.is_absolute():
         candidate = root / candidate
@@ -418,6 +439,429 @@ def _reject_direct_chapter_write(ctx: AgentToolContext, path: Path) -> None:
             raise StoryStateError(
                 "chapter content must be written through write_chapter so the revision and Story Commit are recorded"
             )
+
+
+def _withheld_record(active: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
+    """挡下的那条只回身份与理由 —— §4.3 要的是"不揭露"，连顺带回声都不该有。"""
+
+    return {
+        "record_type": str(verdict.get("record_type") or ""),
+        "record_id": str(verdict.get("record_id") or ""),
+        "reason": str(verdict.get("reason") or ""),
+        "epistemic": str(verdict.get("epistemic") or ""),
+        "coverage_gap": bool(verdict.get("coverage_gap")),
+        "viewer_entity_id": active["viewer_entity_id"],
+    }
+
+
+def _scope_partition(
+    ctx: AgentToolContext,
+    active: Mapping[str, Any],
+    rows: list[tuple[str, str, Any]],
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """一次批量判定把候选切成两堆：`[(类型, id, 负载)]` → (可给, 挡下)。"""
+
+    if not active["filtered"]:
+        return [payload for _type, _id, payload in rows], []
+    # 空串、别的项目的 id、已被删掉的引用都不是"本项目的可判记录"：直接送进判定会换来
+    # 一句 `record_id is required`，一次清单调用整个炸掉（2026-09-27 实测到不绑章的 setting run 就是这样）
+    universe = _judgeable(
+        ctx.store, [(record_type, record_id) for record_type, record_id, _payload in rows]
+    )
+    if not universe:
+        return [payload for _type, _id, payload in rows], []
+    verdicts = ctx.store.filter_records_for_scope(
+        universe,
+        viewer_entity_id=active["viewer_entity_id"] or None,
+        at_position_id=active["story_position_id"] or None,
+        reader_position_id=active["story_position_id"] or None,
+    )
+    blocked = {
+        (str(item["record_type"]), str(item["record_id"])): item
+        for item in verdicts["excluded"]
+    }
+    allowed: list[Any] = []
+    withheld: list[dict[str, Any]] = []
+    for record_type, record_id, payload in rows:
+        verdict = blocked.get((record_type, record_id))
+        if verdict is None:
+            allowed.append(payload)
+        else:
+            withheld.append(_withheld_record(active, verdict))
+    if active["filtered"] and allowed:
+        # DEC-003（2026-09-27）：**允许给出的那一行不因为自己可见就豁免它的引用。**
+        # 名单面过去只裁"哪一行可给"，行里的 `participant_entity_ids` / `entity_ids` 这类
+        # 指向别处的 id 原样跟着走 —— 清单表那把尺子（列表元素 + 字典的键）量到过。
+        # 现在可给的那些行再过一遍同一份树过滤器，被挡的引用整格抹掉并留痕。
+        trimmed, inner = _scope_filter_tree(ctx, active, allowed, judge_rows=False)
+        return trimmed, _unique_withheld([*withheld, *inner])
+    return allowed, withheld
+
+
+def _sliced(rows: list[Any]) -> Callable[[int, int], list[Any]]:
+    """把"存储层一次就端全的那张表"包成分页接口（章节/事实/关系/伏线/发现/提案都没有 offset）。"""
+
+    def fetch(offset: int, size: int) -> list[Any]:
+        return rows[offset : offset + size]
+
+    return fetch
+
+
+def _scope_window(
+    active: Mapping[str, Any],
+    limit: int,
+    fetch_page: Callable[[int, int], list[Any]],
+    judge: Callable[[list[Any]], tuple[list[Any], list[dict[str, Any]]]],
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """**先判后切**：一页判一次，凑满名额就停 —— 被挡的那一行不许占掉可给那一行的名额。
+
+    原来各处写的都是 `store.list_*()[: args.limit]` 之后才判范围，两处不对：
+    1. 窗口里被挡的行把名额吃掉，POV 档拿到比 `limit` 少甚至空的列表，而窗口外明明有可给的行 ——
+       这些工具没有 offset，模型问不回来，只能把"没读到"当成"没有"。
+    2. `withheld` 因此只说窗口内挡下的那些，读起来像"这一趟能问的都问过了"。
+
+    也不是一次把整表判完：`filter_records_for_scope` 逐条要开好几次查询（2026-09-27 本机实测约
+    1.2 ms/条），几百行的表会把一次清单调用拖到几百毫秒。判到凑满即停，代价绑在 `limit` 上；
+    只有真被挡下行时才继续往下走。走满名额之后剩下的行既不给也不点名，那正是 `limit` 的含义。
+    """
+
+    if not active["filtered"]:
+        # 作者档：一次判定都不该跑，取一页就是一页（与改之前同价）
+        return list(fetch_page(0, max(1, int(limit)))), []
+    kept: list[Any] = []
+    withheld: list[dict[str, Any]] = []
+    previous_page: list[Any] | None = None
+    offset = 0
+    size = max(1, int(limit))
+    while len(kept) < size:
+        page = fetch_page(offset, size)
+        if not page or page == previous_page:
+            # 后半个条件不是防御性装饰：2026-09-27 反向抽查里把存储层的 `offset` 忽略掉，
+            # 这一圈就成了死循环 —— 取数层没走而窗口永远填不满。一次工具调用挂住比少给几行严重。
+            break
+        previous_page = page
+        allowed, blocked = judge(page)
+        kept.extend(allowed[: size - len(kept)])
+        withheld.extend(blocked)
+        offset += len(page)
+        if len(page) < size:
+            break
+    return kept, _unique_withheld(withheld)
+
+
+def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """这一趟（一个回合 / 一次工具读）用**谁的钥匙** —— 唯一一处规则。
+
+    §5.2 写得很直白："story search、图扩展、上下文工具与直接读文件都要携带同一任务范围"。
+    两条路径各判一次的结果不会一致：包挡住了、search 没挡住，模型换个工具就把秘密读回来。
+    提升到作者档必须是快照显式说的，不能是默认值 —— 这一格以前在生成入口里写死 `scope="author"`。
+    """
+
+    from .context_prep import resolve_reader
+
+    scope = str(snapshot.get("scope") or "pov").strip().lower()
+    if scope not in {"pov", "author", "project"}:
+        scope = "pov"
+    bound_id = str(snapshot.get("chapter_id") or "").strip()
+    chapter = store.get_chapter(bound_id) if bound_id else None
+    purpose_applied, viewer, source = resolve_reader(
+        store,
+        chapter=chapter,
+        scope=scope,
+        viewer_entity_id=str(snapshot.get("viewer_entity_id") or "").strip() or None,
+    )
+    position = str(snapshot.get("story_position_id") or "").strip() or None
+    return {
+        "scope": scope,
+        "purpose_applied": purpose_applied,
+        # 只有真的在按视角读才叫 filtered：认不出视角人物时这一格是 False，读得到但要说出来
+        "filtered": purpose_applied == "pov_generation",
+        "viewer_entity_id": viewer or "",
+        "viewer_entity_source": source,
+        "story_position_id": position or "",
+    }
+
+
+def _tool_scope(ctx: AgentToolContext, *, chapter_id: str | None = None) -> dict[str, Any]:
+    active = resolve_turn_scope(
+        ctx.store,
+        {**ctx.context_snapshot, "chapter_id": chapter_id or ctx.context_snapshot.get("chapter_id")},
+    )
+    return active
+
+
+# 旧历史里能被重判的身份：只到"哪条记录"这一格，不猜正文里提到了谁
+_HISTORY_RECORD_TYPES = {
+    "entity",
+    "fact",
+    "relationship",
+    "relationship_episode",
+    "event",
+    "thread",
+    "thread_node",
+    "chapter",
+}
+
+
+def _reference(kind: str, ident: str) -> tuple[str, str] | None:
+    """把一格指认归一成 `(类型, 纯 id)`。
+
+    实测里 RAG 的条目会同时给 `type="chapter"` 与 `id="chapter:chapter_xxx"`，
+    而 `source_id` 还带 `#scene` 这类片段后缀：不归一就会去问一个不存在的记录，
+    一次读工具因此整个报错（判据里那条 `scope reference points at a missing record`）。
+    """
+
+    clean_kind = str(kind or "").strip()
+    clean_id = str(ident or "").strip()
+    if not clean_kind or not clean_id or clean_kind not in _HISTORY_RECORD_TYPES:
+        return None
+    if clean_id.startswith(f"{clean_kind}:"):
+        clean_id = clean_id[len(clean_kind) + 1 :]
+    clean_id = clean_id.split("#", 1)[0].strip()
+    return (clean_kind, clean_id) if clean_id else None
+
+
+def _embedded_json(raw: Any) -> Any:
+    """把"看着是 JSON 的字符串格"解开来：解不出对象/数组就回 None，调用方按原样留着。
+
+    存储层有些列是**整份载荷装在一个字符串里**回来的（`preflight_json`、`payload_json`）。
+    通用树过滤器只走 Mapping/list，不解开就看不见里面写着哪一章（片 9、片 22 各实测到一格）。
+    """
+
+    if not isinstance(raw, str) or raw.lstrip()[:1] not in ("{", "["):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (Mapping, list)) else None
+
+
+def _records_inside(
+    node: Any,
+    note_index: Mapping[str, str] | None = None,
+    bare_types: Mapping[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    """从一份旧工具回包里抖出"它端过哪些记录"。
+
+    不看它自己声明的档位：上一回合的回包可能早于这一层（根本没有 `scope` 信封），
+    信它自报就等于让被审的那一方决定怎么审。
+
+    `note_index`（笔记路径→章节 id）是给"按文件回来的那一类条目"补身份的：
+    检索的笔记块只带 `path`，没有 `type/id`，通用过滤器原本认不出它读的是哪一章，
+    于是同一份正文 `read_chapter` 挡住了、检索片段却照样端出去。
+
+    `bare_types`（id→记录类型）是给"整行嵌在别人快照里"的那一类补身份的：
+    审计报告的 `context.entities` / `.facts` 端的是存储层原始行，只有 `id` 没有 `type`。
+    类型由存储层回答，不在这里按 id 前缀猜。
+    """
+
+    found: list[tuple[str, str]] = []
+    if isinstance(node, Mapping):
+        kind = str(node.get("type") or node.get("record_type") or "").strip()
+        ident = str(node.get("id") or node.get("record_id") or "").strip()
+        reference = _reference(kind, ident)
+        if reference is None and not kind and bare_types:
+            reference = _reference(bare_types.get(ident, ""), ident)
+        if reference is not None:
+            found.append(reference)
+        source_id = str(node.get("source_id") or "")
+        prefix, _, rest = source_id.partition(":")
+        reference = _reference(prefix, rest)
+        if reference is not None:
+            found.append(reference)
+        # 有些行不报自己的身份，只报"我这行活在哪一章里"（审计、发现、引用索引都是这形状）
+        located = str(node.get("chapter_id") or "").strip()
+        if located:
+            found.append(("chapter", located))
+        # 提案那一类把身份藏在 `payload` 里：键名自己说了它是哪一类记录（`fact_id`、`entity_id`…）
+        # —— 这是键名直说，不是按 id 前缀猜
+        for kind_name in _HISTORY_RECORD_TYPES - {"chapter"}:
+            subject = str(node.get(f"{kind_name}_id") or "").strip()
+            if subject:
+                found.append((kind_name, subject))
+        if note_index:
+            for raw in (node.get("path"), node.get("note_path"), rest if prefix == "note" else None):
+                chapter_id = note_index.get(str(raw or "").strip().replace("\\", "/"))
+                if chapter_id:
+                    found.append(("chapter", chapter_id))
+        for key, value in node.items():
+            if isinstance(value, (Mapping, list, tuple)):
+                found.extend(_records_inside(value, note_index, bare_types))
+            else:
+                # 有些行的身份装在字符串列里（`setting_candidates.payload_json` 写着 `chapter_id`）：
+                # 键名直说的这一层要能走进去，否则这一行在判定看来"没有身份"，就免检了
+                embedded = _embedded_json(value)
+                if embedded is not None:
+                    found.extend(_records_inside(embedded, note_index, bare_types))
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            found.extend(_records_inside(item, note_index, bare_types))
+    return found
+
+
+def _history_payloads_of(message: Mapping[str, Any]) -> list[Any]:
+    """一条工具回包里可能带着结果的几个地方，全都当候选读一遍。
+
+    实测形状（会话列里存的中立历史）：`content` 那段文本才是工具回包，而 `details` 是
+    `{"kind": "ok"}` 这样的**状态信封**。只看 `details` 会一行都读不到，
+    于是"挡下了"其实什么都没挡 —— 端到端那一趟就是这么抓到的。
+    """
+
+    payloads: list[Any] = []
+    content = message.get("content")
+    if isinstance(content, str):
+        texts = [content]
+    elif isinstance(content, list):
+        texts = [str(block.get("text") or "") for block in content if isinstance(block, Mapping)]
+    else:
+        texts = []
+    for text in texts:
+        try:
+            payloads.append(json.loads(text))
+        except (TypeError, json.JSONDecodeError):
+            continue
+    details = message.get("details")
+    if isinstance(details, Mapping):
+        payloads.append(details)
+    return payloads
+
+
+def _message_records(message: Mapping[str, Any]) -> list[tuple[str, str]]:
+    records: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for payload in _history_payloads_of(message):
+        for record in _records_inside(payload):
+            if record not in seen:
+                seen.add(record)
+                records.append(record)
+    return records
+
+
+def scope_history_for_turn(
+    store: StoryStateStore,
+    history: list[dict[str, Any]],
+    *,
+    purpose_applied: str,
+    viewer_entity_id: str | None,
+    story_position_id: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
+
+    只动 `toolResult` 那一格，且只动内容：角色序列与 `tool_call_id` 配对原样保留 ——
+    provider 把"有结果没调用"或反过来的历史当坏请求拒收，一次净化不该把整回合变成发不出去。
+
+    模型自己复述过的那段话（assistant/user 文本）**不擦**：按关键词改写会造出
+    "历史已净化"的假保证，而这一层恰恰给不出那个保证。那一格只报 `history_prose_unbounded`。
+    """
+
+    if purpose_applied != "pov_generation" or not viewer_entity_id:
+        return [dict(item) for item in history], []
+    kept: list[dict[str, Any]] = []
+    actions: list[dict[str, Any]] = []
+    position = story_position_id or None
+    for index, item in enumerate(history):
+        message = dict(item)
+        role = str(message.get("role") or "")
+        if role == "assistant" and str(_history_text_of(message) or "").strip():
+            actions.append(
+                {
+                    "kind": "history_prose_unbounded",
+                    "index": index,
+                    "note": "上一回合的模型自述里可能带着本回合视角不该看的内容：这一层不擦，只报",
+                }
+            )
+            kept.append(message)
+            continue
+        if role not in {"toolResult", "tool"}:
+            kept.append(message)
+            continue
+        records = _message_records(message)
+        if not records:
+            kept.append(message)
+            continue
+        try:
+            verdicts = store.filter_records_for_scope(
+                _judgeable(store, records),
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=position,
+                reader_position_id=position,
+            )
+        except StoryStateError:
+            # 判不动就当没这格？不行：那一格要留下"本轮没能重判历史"这句话
+            actions.append({"kind": "history_scope_unverifiable", "index": index})
+            kept.append(message)
+            continue
+        blocked = verdicts["excluded"]
+        if not blocked:
+            kept.append(message)
+            continue
+        placeholder = {
+            "withheld_by_history_scope": {
+                "reason": "；".join(
+                    dict.fromkeys(str(row.get("reason") or "") for row in blocked if row.get("reason"))
+                )
+                or "本回合的视角无权再看这一格",
+                "count": len(blocked),
+            },
+            "tool_name": str(message.get("tool_name") or ""),
+            "content": "",
+        }
+        # 占位里不留任何记录 id：那条 id 本身就是"存在这么一条"的线索
+        serialized = json.dumps(placeholder, ensure_ascii=False)
+        # provider 对 `role:"tool"` 期望的是**字符串**，对中立 `toolResult` 期望的是块列表：
+        # 换内容不许顺手换坏形状（一次净化不该把整回合变成发不出去的坏请求）
+        message["content"] = (
+            serialized if isinstance(item.get("content"), str) else [{"type": "text", "text": serialized}]
+        )
+        message["details"] = placeholder
+        kept.append(message)
+        actions.append(
+            {
+                "kind": "history_withheld",
+                "index": index,
+                "tool_name": str(message.get("tool_name") or ""),
+                "records": [f"{row['record_type']}:{row['record_id']}" for row in blocked],
+                "reason": placeholder["withheld_by_history_scope"]["reason"],
+            }
+        )
+    return kept, actions
+
+
+def _history_text_of(message: Mapping[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(block.get("text") or "") for block in content if isinstance(block, Mapping)
+        )
+    return ""
+
+
+def _note_chapter_index(store: StoryStateStore) -> dict[str, str]:
+    """笔记路径 → 章节 id：规则在存储层那一处（`#StoryStateStore.chapter_id_by_note_path`）。"""
+
+    return store.chapter_id_by_note_path()
+
+
+def _chapter_for_note(ctx: AgentToolContext, path: Path) -> dict[str, Any] | None:
+    """这次文件读读的是不是某一章的正文？是的话它得受和 `read_chapter` 同一道闸管。"""
+
+    target = path.resolve()
+    notes_root = Path(ctx.notes_root).expanduser().resolve()
+    try:
+        relative = target.relative_to(notes_root).as_posix()
+    except ValueError:
+        return None
+    chapter_id = _note_chapter_index(ctx.store).get(relative)
+    return ctx.store.get_chapter(chapter_id) if chapter_id else None
+
+
+def _chapter_verdict(ctx: AgentToolContext, active: Mapping[str, Any], chapter_id: str) -> dict[str, Any] | None:
+    """章这一格与其余读路径共用同一处判定（`#_record_verdict`），不再各写一份。"""
+
+    return _record_verdict(ctx, active, "chapter", chapter_id)
 
 
 def _skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
@@ -1681,6 +2125,10 @@ class PreviewStoryContextArgs(StrictToolArgs):
     max_chars: int = Field(default=12_000, ge=128, le=32_000)
     tag_filters: list[str] = Field(default_factory=list, max_length=20)
     source_ids: list[str] = Field(default_factory=list, max_length=100)
+    # 没绑本章的 preview 也要能按某个视角读：这时候视角人物只能由调用方给。
+    # 故事时点同理 —— 历史阶段过滤（K04 那条轴）没有它就只能报"无从判"。
+    viewer_entity_id: str | None = Field(default=None, max_length=200)
+    story_position_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("tag_filters", "source_ids")
     @classmethod
@@ -2183,14 +2631,32 @@ def _stage_typed_proposal(
     }
 
 
+def _arg_or_turn(args: Any, snapshot: Mapping[str, Any], field: str, default: str = "") -> str:
+    """这一格是**调用方显式给的**还是模型默认值？显式给的优先，没给就回到这一趟的范围。
+
+    为什么要用 `model_fields_set` 而不是"空串就算没给"：`scope` 的默认值是 `pov`，
+    按值判断分不清"调用方说了 pov"与"调用方没说过、这一趟其实是 author 档"，
+    于是快照里的 author 档永远传不进打包层（实测：作者档的包也被裁了同一刀）。
+    """
+
+    if field in getattr(args, "model_fields_set", set()):
+        return str(getattr(args, field, "") or "").strip()
+    return str(snapshot.get(field) or "").strip() or str(default)
+
+
 def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs) -> dict[str, Any]:
-    chapter_id = getattr(args, "chapter_id", None)
-    scene = str(getattr(args, "scene", "chapter_generation") or "chapter_generation")
+    # 参数没给的那些格回到**这一趟**的范围（`#_tool_scope` 读的就是这份快照）：
+    # 只读 args 时，一条 POV 生成回合里的 preview 会因为"模型没重复传视角"而整份降级成作者范围读。
+    snapshot = ctx.context_snapshot or {}
+    chapter_id = _arg_or_turn(args, snapshot, "chapter_id") or None
+    scene = _arg_or_turn(args, snapshot, "scene", "chapter_generation") or "chapter_generation"
     query = str(getattr(args, "query", "") or "")
-    scope = str(getattr(args, "scope", "pov") or "pov")
+    scope = _arg_or_turn(args, snapshot, "scope", "pov") or "pov"
     max_chars = int(getattr(args, "max_chars", 12_000) or 12_000)
     tag_filters = getattr(args, "tag_filters", []) or []
     source_ids = getattr(args, "source_ids", []) or []
+    viewer_entity_id = _arg_or_turn(args, snapshot, "viewer_entity_id") or None
+    story_position_id = _arg_or_turn(args, snapshot, "story_position_id") or None
     bundle = build_context(
         ctx.notes_root,
         ctx.store,
@@ -2201,6 +2667,8 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
         source_ids=source_ids,
         max_chars=max_chars,
         scope=scope,
+        viewer_entity_id=viewer_entity_id,
+        story_position_id=story_position_id,
     )
     return {
         "fingerprint": bundle["fingerprint"],
@@ -2209,6 +2677,11 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
         "model_input": bounded_value(bundle["model_input"], max_chars),
         "scene": bundle["scene"],
         "scope": bundle["scope"],
+        # 这一格必须自己说清：没筛是因为这一档不需要筛，还是因为认不出视角人物
+        "viewer_entity_id": bundle.get("viewer_entity_id", ""),
+        "viewer_entity_source": bundle.get("viewer_entity_source", ""),
+        "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
+        "coverage_gaps": bundle.get("coverage_gaps", []),
     }
 
 
@@ -2289,12 +2762,68 @@ def _preview_apply_patch(ctx: AgentToolContext, args: ApplyPatchArgs) -> Mapping
     }
 
 
+def _project_skill_material_hidden(ctx: AgentToolContext) -> bool:
+    """这一趟能不能把**项目自带技能**的文本给模型 —— DEC-005：默认排除。
+
+    作者写进 `<workspace>/skills/` 的指令文本没有任何可判挂点（不在 `SCOPE_RECORD_TYPES`，
+    也没有披露/认知），"按视角裁"这件事对它没有答案 ⇒ 按裁决走"判不动就不给"，
+    而不是拿一段模型改写的摘要冒充权限判定。平台自带技能不受牵连
+    （`source` 那一格是加载时算好的，不按目录前缀猜）。
+    """
+
+    return bool(_tool_scope(ctx)["filtered"])
+
+
+def _hidden_skill_roots(ctx: AgentToolContext) -> tuple[Path, ...]:
+    """这一趟要隐掉的项目技能根；不隐时回空元组（判定仍只有 `_project_skill_material_hidden` 一处）。
+
+    这一格把那个判定**翻译成路径形状**，供文件遍历与检索语料用 —— 目录清单、`read_file`、
+    `search_files`、`search_story_context` 四条入口都问同一处，不各写一遍前缀。
+    """
+
+    if not _project_skill_material_hidden(ctx):
+        return ()
+    return project_skill_roots(_workspace_root(ctx))
+
+
+def _hidden_project_text_paths(ctx: AgentToolContext) -> tuple[Path, ...]:
+    """这一趟不许进模型输入的**判不动项目文本**：项目技能整棵子树 + 四份规则文档（DEC-005）。
+
+    与 `_hidden_skill_roots` 同一个判定，只是多一档形状。路径集合本身只有一份
+    （`#backend/project_text.py#project_free_text_paths`）—— 打包层的装行判定问的是同一处，
+    两边各写一遍就会分叉成"工具面挡住了、包里照样带着"（片 33 量到的那一格）。
+    """
+
+    if not _project_skill_material_hidden(ctx):
+        return ()
+    return project_free_text_paths(ctx.notes_root, _workspace_root(ctx))
+
+
+def _inside_hidden_path(path: Path, hidden: Sequence[Path]) -> bool:
+    return inside_hidden_path(path, hidden)
+
+
 def _list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
     catalog = _skill_runtime(ctx).list_skills()
+    hidden = _project_skill_material_hidden(ctx)
+
+    def authored_by_project(item: Mapping[str, Any]) -> bool:
+        return str(item.get("source") or "") == "project"
+
+    # 主列表与 `skipped` 那几行是**两个载体**，都带着名字与路径：只挡前一个等于没挡（片 19 那族老形状）
+    visible = [item for item in catalog["skills"] if not (hidden and authored_by_project(item))]
+    visible_skipped = [item for item in catalog["skipped"] if not (hidden and authored_by_project(item))]
+    excluded_project_skills = (
+        sum(1 for item in catalog["skills"] if authored_by_project(item))
+        + sum(1 for item in catalog["skipped"] if authored_by_project(item))
+        if hidden
+        else 0
+    )
+
     query = args.query.strip().casefold()
     skills = [
         item
-        for item in catalog["skills"]
+        for item in visible
         if not query
         or query in str(item.get("name") or "").casefold()
         or query in str(item.get("description") or "").casefold()
@@ -2303,14 +2832,28 @@ def _list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
     return {
         "project_id": ctx.project_id,
         "skills": skills,
-        "skipped": catalog["skipped"],
+        "skipped": visible_skipped,
         "count": len(skills),
+        # 数目要说：全静默地少一格会让模型读成「这个项目没有技能」，而 §4.3 要的是"未知不等于不存在"
+        "excluded": {"project_skills": excluded_project_skills},
         "catalog_fingerprint": catalog["fingerprint"],
     }
 
 
 def _view_skill(ctx: AgentToolContext, args: ViewSkillArgs) -> dict[str, Any]:
-    result = _skill_runtime(ctx).view_skill(args.name, args.path)
+    hidden = _project_skill_material_hidden(ctx)
+    try:
+        result = _skill_runtime(ctx).view_skill(args.name, args.path)
+    except SkillError as exc:
+        if not hidden:
+            raise
+        # 视角档下"根本没有这一份"与"有但不给你"必须是同一句通用文案（DEC-003④）。
+        # 直接往上抛会把请求的名字回显出去 —— 那等于把"这个名字有没有"留在探针对里；
+        # `from None` 也不留链条，原因消息里带着同一个名字。
+        raise SkillError("skill unavailable") from None
+    if hidden and str(result.get("source") or "") == "project":
+        # DEC-005：项目自带技能的正文与名字都是作者材料，判不动就不给；措辞与不存在同一句的理由见上
+        raise SkillError("skill unavailable")
     result["project_id"] = ctx.project_id
     content, truncated = _bounded_text(str(result.get("content") or ""), args.max_chars)
     result["content"] = content
@@ -2394,7 +2937,7 @@ async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[st
     # Import lazily to keep the tools module independent from the harness at
     # import time while still sharing the exact runtime budget algorithm.
     from .agent_harness import context_budget_details, context_retrieval_token_budget
-    from .context_builder import estimate_context_tokens, truncate_context_tokens
+    from .context_builder import estimate_context_tokens
 
     chapter_id = str(ctx.context_snapshot.get("chapter_id") or "").strip() or None
     provider_context_window = int(
@@ -2416,14 +2959,10 @@ async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[st
         min(50_000, int(ctx.context_snapshot.get("context_char_budget") or 12_000)),
     )
     selection = str(ctx.context_snapshot.get("selection") or "").strip()[:4_000]
-    selection_block = ""
-    if selection:
-        selection_block = "[当前选中文本]\n" + selection + "\n\n"
-    selection_tokens = estimate_context_tokens(selection_block)
-    bundle_token_budget = max(
-        128,
-        retrieval_token_budget - min(selection_tokens, max(0, retrieval_token_budget - 128)),
-    )
+    # 这一趟用**谁的钥匙**：与 search/read_file/read_chapter 同一个解析（`#_tool_scope`）。
+    # 以前这里写死 `scope="author"`，等于给 Agent 的每条 POV 生成路径开了一扇免检门
+    # （§5.2 "POV 生成不得经另一条工具路径绕过限制"）。
+    active = _tool_scope(ctx)
     bundle = build_context(
         ctx.notes_root,
         ctx.store,
@@ -2431,25 +2970,33 @@ async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[st
         chapter_id=chapter_id,
         query=str(ctx.context_snapshot.get("query") or ""),
         max_chars=context_char_budget,
-        max_tokens=bundle_token_budget,
-        scope="author",
+        max_tokens=retrieval_token_budget,
+        scope=active["scope"],
+        viewer_entity_id=active["viewer_entity_id"] or None,
+        story_position_id=active["story_position_id"] or None,
+        # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
+        editor_selection={"text": selection} if selection else None,
     )
     model_input = str(bundle["model_input"] or "")
-    model_input = truncate_context_tokens(
-        selection_block + model_input,
-        retrieval_token_budget,
-    )[:context_char_budget]
     return {
         "project_id": ctx.project_id,
         "chapter_id": chapter_id,
         "fingerprint": bundle["fingerprint"],
+        "scope": active["scope"],
+        # 真正用得上的那一档与视角来源：POV 请求被降级时，模型与作者都看得见这一格
+        "scope_applied": active["purpose_applied"],
+        "viewer_entity_id": active["viewer_entity_id"],
+        "viewer_entity_source": active["viewer_entity_source"],
         "sources": bundle["visible_sources"],
+        "manifest": bounded_value(bundle.get("manifest", []), 12_000),
+        "coverage_gaps": bundle.get("coverage_gaps", []),
         "model_input": model_input,
             "budget": {
                 **dict(bundle["budget"] or {}),
                 "context_char_budget": context_char_budget,
                 "context_token_budget": retrieval_token_budget,
-                "bundle_token_budget": bundle_token_budget,
+                "bundle_token_budget": retrieval_token_budget,
+                "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
                 "used_tokens": estimate_context_tokens(model_input),
                 "selection_chars": len(selection),
                 "context_window_source": str(ctx.context_snapshot.get("context_window_source") or "unknown"),
@@ -2497,6 +3044,8 @@ async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dic
     candidates = target.rglob("*") if args.recursive else target.iterdir()
     entries: list[dict[str, Any]] = []
     truncated = False
+    hidden_roots = _hidden_skill_roots(ctx)
+    hidden_entries = 0
     for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
         try:
             resolved, relative = _workspace_path(ctx, str(candidate), must_exist=True)
@@ -2504,6 +3053,11 @@ async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dic
         except (OSError, StoryStateError):
             # Hidden files and symlinks that resolve outside the project are
             # intentionally omitted from a directory listing.
+            continue
+        # DEC-005：技能的名字也在排除之列 ⇒ 整棵子树按"不存在"处理。跳过发生在 `max_entries`
+        # 那一步**之前**，所以隐掉的那些不会占掉可给条目的名额。
+        if _inside_hidden_path(resolved, hidden_roots):
+            hidden_entries += 1
             continue
         if len(entries) >= args.max_entries:
             truncated = True
@@ -2522,11 +3076,32 @@ async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dic
         "path": display,
         "entries": entries,
         "truncated": truncated,
+        "excluded": {"project_skill_entries": hidden_entries},
     }
 
 
 async def _read_file(ctx: AgentToolContext, args: ReadFileArgs) -> dict[str, Any]:
     path, display = _workspace_path(ctx, args.path, must_exist=True, directory=False)
+    if _inside_hidden_path(path, _hidden_project_text_paths(ctx)):
+        # 与"这个路径根本没有"逐字同句：报错文案若有差别，模型就能拿它当存在性探针（DEC-003②）
+        raise StoryStateError(f"workspace path not found: {_workspace_path_text(args.path)}")
+    active = _tool_scope(ctx)
+    # 同一份正文的第二个入口。`read_chapter` 挡住了、`read_file` 放行，等于没有闸
+    if active["filtered"]:
+        chapter = _chapter_for_note(ctx, path)
+        if chapter is not None:
+            blocked = _chapter_verdict(ctx, active, str(chapter["id"]))
+            if blocked is not None:
+                return {
+                    "project_id": ctx.project_id,
+                    "path": display,
+                    "content": "",
+                    "line_start": 0,
+                    "line_end": 0,
+                    "truncated": False,
+                    "scope": active,
+                    "withheld": [blocked],
+                }
     text = _read_utf8_file(path)
     lines = text.splitlines()
     start = args.start_line or 1
@@ -2545,21 +3120,49 @@ async def _read_file(ctx: AgentToolContext, args: ReadFileArgs) -> dict[str, Any
         "line_start": start,
         "line_end": min(end, len(lines)) if lines else 0,
         "truncated": truncated,
+        "scope": active,
+        "withheld": [],
     }
 
 
 async def _search_files(ctx: AgentToolContext, args: SearchFilesArgs) -> dict[str, Any]:
     target, display = _workspace_path(ctx, args.path, must_exist=True)
+    active = _tool_scope(ctx)
+    gated: dict[str, dict[str, Any]] = {}
+    if active["filtered"]:
+        # 一次判定换掉整文件的逐行比对：路径→章的映射只算一遍
+        for chapter in ctx.store.list_chapters():
+            note_path = str(chapter.get("note_path") or "").strip().replace("\\", "/")
+            if not note_path:
+                continue
+            try:
+                resolved = (Path(ctx.notes_root).expanduser().resolve() / note_path).resolve()
+            except OSError:
+                continue
+            blocked = _chapter_verdict(ctx, active, str(chapter["id"]))
+            if blocked is not None:
+                gated[str(resolved)] = blocked
     query = args.query if args.case_sensitive else args.query.casefold()
     candidates = [target] if target.is_file() else target.rglob("*")
     matches: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
     files_scanned = 0
     truncated = False
+    hidden_roots = _hidden_project_text_paths(ctx)
+    hidden_files = 0
     for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
         if not candidate.is_file() or not fnmatch(candidate.name, args.pattern):
             continue
         try:
             resolved, relative = _workspace_path(ctx, str(candidate), must_exist=True, directory=False)
+            if _inside_hidden_path(resolved, hidden_roots):
+                # 在 `max_results` 与 `files_scanned` **之前**跳过：挡下的那些不许占可给那一行的名额
+                hidden_files += 1
+                continue
+            if str(resolved.resolve()) in gated:
+                # 命中的次数不报，报的是"这一份现在读不了"：命中数本身就是泄漏
+                withheld.append(gated[str(resolved.resolve())])
+                continue
             if resolved.stat().st_size > 1_000_000:
                 continue
             text = _read_utf8_file(resolved)
@@ -2584,6 +3187,9 @@ async def _search_files(ctx: AgentToolContext, args: SearchFilesArgs) -> dict[st
         "files_scanned": files_scanned,
         "matches": matches,
         "truncated": truncated,
+        "scope": active,
+        "withheld": withheld,
+        "excluded": {"project_text_files": hidden_files},
     }
 
 
@@ -2731,6 +3337,162 @@ async def _run_bash(ctx: AgentToolContext, args: RunBashArgs) -> dict[str, Any]:
     }
 
 
+_GIT_DIFF_HEADER = "diff --git "
+
+
+def _git_header_paths(line: str) -> tuple[str, ...]:
+    """从 `diff --git a/x b/x` 取出两侧相对路径（含 git 的引号与八进制转义）。
+
+    非 ASCII 或带空格的路径会被 git 写成 `"a/\\347\\253\\240\\344\\274\\232/0002.md"` 这种
+    **两个都带引号**的形式：先按引号切成 token 再还原转义，不能拿 `" b/"` 去切整行 ——
+    那样切出来的是一坨带引号的残片，认不出章节就等于"看着挡住了，其实是没读到"。
+    """
+
+    head = line[len(_GIT_DIFF_HEADER) :].strip()
+    paths: list[str] = []
+    index = 0
+    while index < len(head):
+        while index < len(head) and head[index] == " ":
+            index += 1
+        if index >= len(head):
+            break
+        if head[index] == '"':
+            closing = head.find('"', index + 1)
+            if closing == -1:
+                break
+            body = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), head[index + 1 : closing])
+            paths.append(body.encode("latin-1", "ignore").decode("utf-8", "replace"))
+            index = closing + 1
+            continue
+        space = head.find(" ", index)
+        if space == -1:
+            space = len(head)
+        paths.append(head[index:space])
+        index = space
+    cleaned: list[str] = []
+    for raw in paths:
+        relative = raw.replace("\\", "/")
+        for prefix in ("a/", "b/", "./"):
+            relative = relative.removeprefix(prefix)
+        if relative:
+            cleaned.append(relative)
+    return tuple(cleaned)
+
+
+def _chapter_id_for_git_path(ctx: AgentToolContext, relative: str) -> str | None:
+    """git 的路径按仓库根算，章节登记的路径按 notes 根算 —— 两处都认一次。"""
+
+    for base in (_workspace_root(ctx), Path(ctx.notes_root)):
+        chapter = _chapter_for_note(ctx, base / relative)
+        if chapter:
+            return str(chapter["id"])
+    return None
+
+
+def _filter_git_diff_by_scope(
+    ctx: AgentToolContext, active: Mapping[str, Any], stdout: str
+) -> tuple[str, list[dict[str, Any]], int]:
+    """`git diff` 是同一段正文的第三条入口：按文件分块，每块问一次"这是哪一章、这一趟读不读得到"。
+
+    读不到的那一章整块换掉 —— 差分里那几行 `+`/`-` 就是正文本身，只留 `withheld` 的身份与理由。
+    认不出章节的文件原样留着：这一层不猜内容。
+    """
+
+    if not active["filtered"] or not stdout:
+        return stdout, [], 0
+    blocks: list[tuple[list[str], str | None]] = []
+    preamble: list[str] = []
+    for line in stdout.splitlines(keepends=True):
+        if line.startswith(_GIT_DIFF_HEADER):
+            chapter_id = next(
+                (
+                    found
+                    for found in (_chapter_id_for_git_path(ctx, item) for item in _git_header_paths(line))
+                    if found
+                ),
+                None,
+            )
+            blocks.append(([line], chapter_id))
+        elif blocks:
+            blocks[-1][0].append(line)
+        else:
+            preamble.append(line)
+    kept: list[str] = list(preamble)
+    withheld: list[dict[str, Any]] = []
+    hidden = _hidden_project_text_paths(ctx)
+    hidden_blocks = 0
+    root = _workspace_root(ctx)
+    for lines, chapter_id in blocks:
+        blocked = None if chapter_id is None else _record_verdict(ctx, active, "chapter", chapter_id)
+        if blocked is not None:
+            withheld.append(blocked)
+            continue
+        # 认不出章节不等于不用管：项目技能与规则文档的原文就写在差分里（DEC-005 把这两族都排除了）。
+        # 块级丢弃发生在 `kept` 组装时，所以被挡那些不会占掉输出窗口。
+        if hidden and any(
+            _inside_hidden_path(root / item, hidden) for item in _git_header_paths(lines[0])
+        ):
+            hidden_blocks += 1
+            continue
+        kept.extend(lines)
+    return "".join(kept), _unique_withheld(withheld), hidden_blocks
+
+
+def _git_status_paths(line: str) -> tuple[str, ...]:
+    """`git status --short` 的一行 → 它点到的相对路径（`## main` 那种分支行没有路径）。
+
+    porcelain 的形状是 `XY <路径>`；重命名写成 `旧 -> 新`；非 ASCII 路径 git 默认加引号并
+    把字节写成八进制转义 —— 不解开就认不出章节，"看着是挡下了"其实是没读到（片 7 同一格错法）。
+    """
+
+    body = line.rstrip("\n")
+    if not body.strip() or body.startswith("## "):
+        return ()
+    tail = body[3:] if len(body) > 3 else ""
+    found: list[str] = []
+    for token in tail.split(" -> "):
+        clean = token.strip()
+        if clean.startswith('"'):
+            closing = clean.rfind('"')
+            if closing > 0:
+                clean = re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), clean[1:closing])
+                clean = clean.encode("latin-1", "ignore").decode("utf-8", "replace")
+        clean = clean.replace("\\", "/")
+        if clean:
+            found.append(clean)
+    return tuple(found)
+
+
+def _filter_git_status_by_scope(
+    ctx: AgentToolContext, active: Mapping[str, Any], stdout: str
+) -> tuple[str, list[dict[str, Any]]]:
+    """状态面回的是**文件名**：`M 章节/0002.md` 说的是"有这一章，而且改了"。
+
+    与 `git diff` 同一个 owner 认章节：读不到的那一章整行不给，只留 `withheld` 的身份与理由。
+    认不出章节的行原样留着 —— 文件名本身算不算披露是 OPEN-019 那句待裁，这一层不替作者定。
+    """
+
+    if not active["filtered"] or not stdout:
+        return stdout, []
+    kept: list[str] = []
+    withheld: list[dict[str, Any]] = []
+    for line in stdout.splitlines(keepends=True):
+        chapter_id = next(
+            (
+                found
+                for found in (_chapter_id_for_git_path(ctx, item) for item in _git_status_paths(line))
+                if found
+            ),
+            None,
+        )
+        blocked = None if chapter_id is None else _record_verdict(ctx, active, "chapter", chapter_id)
+        if blocked is None:
+            kept.append(line)
+        else:
+            withheld.append(blocked)
+    return "".join(kept), _unique_withheld(withheld)
+
+
 async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, Any]:
     root = _workspace_root(ctx)
     _, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
@@ -2756,7 +3518,19 @@ async def _git_status(ctx: AgentToolContext, args: GitStatusArgs) -> dict[str, A
         max_output_chars=args.max_output_chars,
         env=_safe_process_environment(root),
     )
-    return {"project_id": ctx.project_id, "workspace_root": ".", "path": display, "available": True, **result}
+    # 状态面此前一格判定都没跑：它回的是文件名，而"有这一章、还改了"本身就是那一章的消息
+    active = _tool_scope(ctx)
+    stdout, withheld = _filter_git_status_by_scope(ctx, active, str(result.get("stdout") or ""))
+    return {
+        "project_id": ctx.project_id,
+        "workspace_root": ".",
+        "path": display,
+        "available": True,
+        **result,
+        "stdout": stdout,
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
@@ -2786,68 +3560,852 @@ async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
         max_output_chars=args.max_output_chars,
         env=_safe_process_environment(root),
     )
+    active = _tool_scope(ctx)
+    stdout, withheld, hidden_blocks = _filter_git_diff_by_scope(
+        ctx, active, str(result.get("stdout") or "")
+    )
     return {
         "project_id": ctx.project_id,
         "workspace_root": ".",
         "path": display,
         "cached": args.cached,
         "available": True,
-        **result,
+        **{**result, "stdout": stdout},
+        "scope": active,
+        # 差分里换掉的是整段稿子：少一块就得说得出是哪一章挡下的
+        "withheld": withheld,
+        # 判不动的那两族（技能、规则文档）不报名字，只报裁掉几块
+        "excluded": {"project_text_blocks": hidden_blocks},
     }
 
 
 async def _search_story(ctx: AgentToolContext, args: SearchStoryArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        lambda offset, size: ctx.store.search_story(args.query, limit=size, offset=offset),
+        lambda page: _scope_partition(
+            ctx,
+            active,
+            [(str(row.get("type") or ""), str(row.get("id") or ""), row) for row in page],
+        ),
+    )
     return {
         "project_id": ctx.project_id,
         "query": args.query,
-        "results": ctx.store.search_story(args.query, limit=args.limit),
+        "scope": active,
+        "results": allowed,
+        # 空列表与"有但不许给你"是两件事：前者会让模型结论"故事里没有这把钥匙"
+        "withheld": withheld,
     }
 
 
 async def _get_story_project(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    project = ctx.store.get_project(create_if_missing=False)
+    if not _project_skill_material_hidden(ctx):
+        return {"project_id": ctx.project_id, "project": project}
+    # OPEN-028 裁成 B（`#DEV-20260927-033`）：项目行自己写的自由文本判不动 ⇒ 按 DEC-005 默认排除。
+    # 只裁这一格自由文本：项目身份与结构化那几格照给，否则"没有基调"会被读成"没有这本书"。
+    # 计数只在**真裁掉了字**时才报 1：空描述本来就没东西可挡，报数就成了虚报缺口。
+    withheld_text = str(project.get("description") or "").strip()
+    safe = dict(project)
+    safe["description"] = ""
     return {
         "project_id": ctx.project_id,
-        "project": ctx.store.get_project(create_if_missing=False),
+        "project": safe,
+        "excluded": {"project_description": int(bool(withheld_text))},
+        "scope": _tool_scope(ctx),
     }
 
 
 async def _get_story_rules(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
-    return read_story_rule_documents(ctx.notes_root, ctx.project_id)
+    documents = read_story_rule_documents(ctx.notes_root, ctx.project_id)
+    if not _project_skill_material_hidden(ctx):
+        return documents
+    hidden = _hidden_project_text_paths(ctx)
+    workspace = _workspace_root(ctx)
+    withheld = [
+        module
+        for module, document in documents["documents"].items()
+        if document.get("exists")
+        and _inside_hidden_path(workspace / str(document.get("path") or ""), hidden)
+    ]
+    # 不留四行空壳：那会被读成"作者还没写规则"。报"这一趟裁掉了 N 份"，不报名字（DEC-003③/DEC-005）
+    return {
+        "project_id": documents["project_id"],
+        "format_version": documents["format_version"],
+        "documents": {},
+        "summary": {},
+        "excluded": {"rule_documents": len(withheld)},
+        "scope": _tool_scope(ctx),
+    }
+
+
+def _judgeable(store: StoryStateStore, records: Any) -> list[tuple[str, str]]:
+    """只把"确实属于本项目的记录"交给范围判定（规则在存储层那一处）。"""
+
+    return store.judgeable_records(records)
+
+
+def _unique_withheld(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """同一条被挡的记录只报一次。
+
+    一条记录往往被一份回包提到好几处（`path`、`graph_evidence`、嵌套格子里的 id），
+    逐处报就成了"挡了十条"，而实际只有四条 —— 模型读到的数目与真实缺口不符，还白占包的空间。
+    """
+
+    seen: set[tuple[str, str]] = set()
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        key = (str(row.get("record_type") or ""), str(row.get("record_id") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    return unique
+
+
+SCOPE_AUDIT_KEY = "scope_audit"
+# 打包层 `#_omitted` 写上去的身份五格：稳定 id、名字/标题、文件路径、段内位置、内容指纹。
+# 身份五格的定义已经下沉到 `#backend/scope_projection.py#SCOPE_ROW_IDENTITY_KEYS`（打包层算投影指纹时用同一份）；
+# 这个名字留在原地是因为档案记录按 `backend/agent_tools.py#_SCOPE_ROW_IDENTITY_KEYS` 引用过它。
+_SCOPE_ROW_IDENTITY_KEYS = SCOPE_ROW_IDENTITY_KEYS
+
+
+def _row_is_blocked(row: Mapping[str, Any], blocked_ids: set[str]) -> bool:
+    """这一行**自己**就是那条被挡记录吗 —— 只看行自己的身份键。"""
+
+    return bool({str(row.get("id") or ""), str(row.get("record_id") or "")} & blocked_ids)
+
+
+def _drop_blocked_rows(node: Any, blocked_ids: set[str]) -> Any:
+    """把被挡记录**自己那份负载**从模型那一份里摘掉：单格换成 null，列表里整条删掉。
+
+    DEC-003② 那句列的是"名字、标题、路径、稳定 id"，而 `#_read_chapter` 挡下时端出的整行元数据
+    （含章标题）与单条 getter 那份 `#_scrub` 行（含稳定 id）都住在 `withheld` **之外**，
+    换成聚合碰不到它们。
+
+    这里只认行自己的 `id` / `record_id`：`pov_entity_id` 那一类**引用**是①在处理器里裁的
+    （`#_filter_record_id_refs` 抹引用不抹行），在这一层再核一遍会把"允许给出的那一行"整个误删。
+    两片各管一形，不互相代劳。
+    """
+
+    if isinstance(node, Mapping):
+        out: dict[str, Any] = {}
+        for key, value in node.items():
+            if isinstance(value, Mapping):
+                out[key] = None if _row_is_blocked(value, blocked_ids) else _drop_blocked_rows(value, blocked_ids)
+            elif isinstance(value, list):
+                out[key] = _drop_blocked_rows(value, blocked_ids)
+            else:
+                out[key] = value
+        return out
+    if isinstance(node, list):
+        return [
+            _drop_blocked_rows(item, blocked_ids)
+            for item in node
+            if not (isinstance(item, Mapping) and _row_is_blocked(item, blocked_ids))
+        ]
+    return node
+
+
+def withheld_for_model(
+    result: Any,
+) -> tuple[Any, dict[str, list[dict[str, Any]]] | None]:
+    """DEC-003（2026-09-27）：把 `withheld` 的逐条身份从"模型那一份"里摘出来，身份另交一份给作者侧。
+
+    为什么要有一个边界函数：处理器返回的 dict 会被网关整份 `json.dumps` 成一段文本喂给模型
+    （`backend/agent_runtime/tools.py#_model_text`）。"模型侧不逐条点名"若写在 50 个处理器里，
+    就是第二份实现，而且下一个新增的工具一定会漏 —— 所以只在出口改一次。
+
+    摘的是身份，不是"被挡过"这件事：§4.3 那句"未知不等于已知不存在"要求模型仍然读得到挡了
+    几条、哪一类、为什么挡，否则一个空 `withheld` 会被读成"书里没有这一条"（`_unique_withheld`
+    那条数过 10 条虚报 4 条的真数，也是同一句要求）。
+
+    带身份的那一份只往返回值外面交，交在网关结果的**顶层键**上（`SCOPE_AUDIT_KEY`）：
+    core 的 `#_result_message` 与续跑侧的 `#runner` 都只把 content/details/usage 抄进消息，
+    消息才会进历史、才会被下一轮重放给模型，所以这三键之外的那一份进不了模型，
+    只进 `tool_execution_end` 事件 —— 那正是"作者侧独立审计"读的地方。
+
+    今天交出去的有两族：`withheld` 那些行（③），以及打包清单里 `omitted_code == "scope"` 的那些行
+    （② 的打包面那一半 —— 实测每行都同时带着人名/章标题、文件路径、稳定 id 与内容指纹五格身份）。
+    """
+
+    if not isinstance(result, Mapping):
+        return result, None
+    safe = dict(result)
+    audit: dict[str, list[dict[str, Any]]] = {}
+
+    rows = result.get("withheld")
+    if isinstance(rows, list) and rows:
+        safe["withheld"] = _withheld_aggregate(rows)
+        audit["withheld"] = rows
+        blocked_ids = {str(row.get("record_id") or "") for row in rows} - {""}
+        if blocked_ids:
+            # ②：被挡记录**自己那份负载**（章标题、scrub 行的稳定 id）住在 withheld 之外，聚合盖不到它。
+            safe = _drop_blocked_rows(safe, blocked_ids)
+
+    manifest = result.get("manifest")
+    if isinstance(manifest, list):
+        trimmed, scope_rows = _trim_scope_manifest_rows(manifest)
+        if scope_rows:
+            safe["manifest"] = trimmed
+            audit["omitted_scope"] = scope_rows
+            # 同一个被挡的 `source_id` 往往还被这份回包用别的方式端了一遍（实测：`sources` 里那一行
+            # 只把 `excerpt` 留空，名字与稳定 id 原样带着）。认"哪些算被挡"仍然只问打包层自己的标记，
+            # 不在边界重跑判定。
+            blocked_refs = {str(row.get("source_id") or "") for row in scope_rows} - {""}
+            if blocked_refs:
+                safe = _strip_source_identities(safe, blocked_refs)
+
+    # DEC-004（`#DEV-20260927-033` 的澄清）：处理器们报的那些**真实条数**
+    # （`project_skill_entries` / `project_text_files` / `project_text_chunks` / `project_text_blocks` /
+    # `rule_documents` / `working_memory` …）不能进模型那一份 —— 数目本身就是隐藏材料的量，
+    # 多裁一份就多一个数。模型只知"这一趟按视角裁过"，作者审计保留真数。
+    excluded = result.get("excluded")
+    if isinstance(excluded, Mapping) and excluded:
+        audit["excluded"] = dict(excluded)
+        if any(int(value or 0) for value in excluded.values() if isinstance(value, int)):
+            safe["excluded"] = {"trimmed_by_scope": True}
+        else:
+            safe.pop("excluded", None)
+
+    # DEC-004 同一句的另一半：打包层那两个标量也等于把隐藏数量说给模型听。
+    # 模型侧换成的不是"少了几条"而是一个**不随隐藏材料增减变化**的布尔；作者侧那份 payload 一字不动。
+    budget = result.get("budget")
+    if isinstance(budget, Mapping) and any(key in budget for key in HIDDEN_BUDGET_SCALAR_KEYS):
+        audit["budget_hidden"] = {key: budget[key] for key in HIDDEN_BUDGET_SCALAR_KEYS if key in budget}
+        visible_budget = {key: value for key, value in budget.items() if key not in HIDDEN_BUDGET_SCALAR_KEYS}
+        scope = result.get("scope")
+        visible_budget["scope_limited"] = (
+            bool(scope.get("filtered")) if isinstance(scope, Mapping) else True
+        )
+        safe["budget"] = visible_budget
+
+    if not audit:
+        return result, None
+    return safe, audit
+
+
+def _withheld_aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """逐条点名 → 「挡了几条、哪一类、为什么」：数目与理由要留下，身份不留（§4.3）。
+
+    按 `(类型, 理由, 认知状态, 是否覆盖缺口)` 分组计数，而不是把 id 抹了留一堆空壳 ——
+    分组计数才不会随一次检索里被挡的同型条目数量线性变长（`_unique_withheld` 那次实测过 10 虚报 4，
+    模型读到的数目必须等于真实缺口数）。
+    """
+
+    grouped: dict[tuple[str, str, str, bool], int] = {}
+    for row in rows:
+        key = (
+            str(row.get("record_type") or ""),
+            str(row.get("reason") or ""),
+            str(row.get("epistemic") or ""),
+            bool(row.get("coverage_gap")),
+        )
+        grouped[key] = grouped.get(key, 0) + 1
+    return {
+        "count": len(rows),
+        "kinds": [
+            {"record_type": t, "reason": r, "epistemic": e, "coverage_gap": g, "count": c}
+            for (t, r, e, g), c in grouped.items()
+        ],
+    }
+
+
+def _trim_scope_manifest_rows(rows: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+    """打包清单里"被范围挡下"的那些行：理由与类型留着，身份那几格摘掉（DEC-003② 打包面）。
+
+    认行**只按打包层自己那个 `omitted_code == "scope"` 标记**，不在这里重跑一遍判定 ——
+    范围口径只有一处 owner（`StoryStateStore.record_scope`），在这儿再判一次就是第二份实现。
+    摘的五格是 `#_omitted` 自己写上去的：`source_id`（`entity:ent_…` 这种"类型:稳定 id"）、
+    `label`（人物记录就是人名、章节记录就是章标题）、`path`、`locator`、`content_fingerprint`。
+    """
+
+    return trim_scope_rows(rows)
+
+
+def _strip_source_identities(node: Any, blocked_refs: set[str]) -> Any:
+    """凡是**自己写着**某个已标记被挡的 `source_id` 的行，把身份那几格摘掉（其余键原样）。
+
+    与 `#_drop_blocked_rows` 同一条口径：只认行自己的身份键（那里是 `id`/`record_id`，这里是
+    `source_id`），不去猜别处的引用；引用那一半在处理器里已经裁过（`#_filter_record_id_refs`）。
+    整行留着而不是删掉，是因为这一份清单说的是"这一趟有哪些格子" —— 删了就把缺口也一起抹了。
+
+    **为什么按 `source_id` 等值匹配、不按 `path`/`label` 的值横扫**（实测出来的）：同一份被挡载体上
+    还挂着作者亲手交进来的那一格（`selection:` 选段，`path` 与被挡那条 note 相同）。
+    按值横扫会把那一格的身份也摘掉 —— 而它不是"别人家的身份"，是作者这一趟主动给的，
+    挡它就等于悄悄改掉作者看得见的那份选段。
+    """
+
+    if isinstance(node, Mapping):
+        row = {key: _strip_source_identities(value, blocked_refs) for key, value in node.items()}
+        if str(row.get("source_id") or "") in blocked_refs:
+            return {key: value for key, value in row.items() if key not in _SCOPE_ROW_IDENTITY_KEYS}
+        return row
+    if isinstance(node, list):
+        return [_strip_source_identities(item, blocked_refs) for item in node]
+    return node
+
+
+def _bare_record_types(ctx: AgentToolContext, rows: list[Any]) -> dict[str, str] | None:
+    """这一批行里那些**只有 `id`、没有 `type`** 的，去存储层问一次它是哪一类记录。
+
+    问而不是猜：id 前缀是实现细节，写进判定就会跟着实现漂。
+    只在真遇到这种形状时才查（图、章节列表那些行自己写着类型，不需要这一趟）。
+    嵌套在更深层的列表由 `_scope_filter_tree` 自己 recursed 下来，各拿各的索引。
+    """
+
+    bare = {
+        str(row.get("id") or row.get("record_id") or "").strip()
+        for row in rows
+        if isinstance(row, Mapping)
+        and not str(row.get("type") or row.get("record_type") or "").strip()
+    } - {""}
+    return ctx.store.record_types_for_ids(sorted(bare)) if bare else None
+
+
+def _scope_filter_list(
+    ctx: AgentToolContext, active: Mapping[str, Any], rows: list[Any]
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """一份任意形状的列表，按"这一格端了哪条记录"逐格过范围判定。
+
+    RAG 那类回包的条目形状不止一种（笔记块、结构化记录、图结果），逐格取身份比
+    按 key 猜形状可靠：以后多一种条目也不需要有人记得回来改这里。
+    """
+
+    if not active["filtered"]:
+        return rows, []
+    note_index = (
+        _note_chapter_index(ctx.store)
+        # 只有真的带着"文件形状"的条目才值得去查一次章节表（图与实体列表不需要）
+        if any(
+            isinstance(row, Mapping)
+            and ("path" in row or "note_path" in row or str(row.get("id") or "").startswith("note:"))
+            for row in rows
+        )
+        else None
+    )
+    bare_types = _bare_record_types(ctx, rows)
+    per_row = [_records_inside(row, note_index, bare_types) for row in rows]
+    universe = _judgeable(
+        ctx.store, list(dict.fromkeys(record for records in per_row for record in records))
+    )
+    if not universe:
+        return rows, []
+    verdicts = ctx.store.filter_records_for_scope(
+        universe,
+        viewer_entity_id=active["viewer_entity_id"] or None,
+        at_position_id=active["story_position_id"] or None,
+        reader_position_id=active["story_position_id"] or None,
+    )
+    blocked = {
+        (str(row["record_type"]), str(row["record_id"])): row for row in verdicts["excluded"]
+    }
+    kept: list[Any] = []
+    withheld: list[dict[str, Any]] = []
+    for row, records in zip(rows, per_row):
+        hits = [blocked[key] for key in records if key in blocked]
+        if not hits:
+            kept.append(row)
+            continue
+        for verdict in hits:
+            withheld.append(_withheld_record(active, verdict))
+    return kept, _unique_withheld(withheld)
+
+
+# 写着**一串笔记路径**的格子：交付物把整份章节文件名清单留在自己行里
+# （`preflight.chapter_order`、`manifest.chapter_order`，以及差分行的 `chapter_order_json` 列）。
+# 路径说的是"书里有这么一章" —— 树过滤器只裁"列表里的行"，一串字符串它原样留着，
+# 2026-09-27 由清单表新加的"被挡记录的路径整条回来"那把尺子量到。
+_NOTE_PATH_LIST_KEYS = frozenset({"chapter_order"})
+
+
+def _filter_note_path_list(
+    ctx: AgentToolContext, active: Mapping[str, Any], items: list[Any]
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """一串笔记路径也过同一道闸：被挡那一章的那一条整条抹掉，只留 `withheld` 的身份与理由。"""
+
+    if not active["filtered"] or not items or not all(isinstance(item, str) for item in items):
+        return items, []
+    index = _note_chapter_index(ctx.store)
+    kept: list[Any] = []
+    withheld: list[dict[str, Any]] = []
+    for item in items:
+        chapter_id = index.get(item.strip().replace("\\", "/"))
+        blocked = None if chapter_id is None else _record_verdict(ctx, active, "chapter", str(chapter_id))
+        if blocked is None:
+            kept.append(item)
+        else:
+            withheld.append(blocked)
+    return kept, _unique_withheld(withheld)
+
+
+# DEC-003（2026-09-27，`docs/DEVELOPMENT.md#DEV-20260927-026`）把下面这一层从"按几个键名裁"
+# 改成**通用**：回包里任何一段字符串，只要它确实是本项目一条可判记录的 id —— 无论是**一格列表**
+# （`participant_entity_ids`、`included_chapter_ids`、`manifest.chapters`）还是**字典的键**
+# （`manifest.revisions` = `{章id: 修订号id}`）—— 被挡就整格不给，不留"键名没在表里所以不裁"的免检。
+# 片 24 / 片 27 那两份键名白名单（`_RECORD_ID_LIST_KEYS` / `_RECORD_ID_MAP_KEYS`）就此作废。
+# 值本身是一个 id 的那种格（`chapter_id`、`entity_id`…）不在这里处理：那由 `_records_inside`
+# 那一处按整行判，同一条判据不留两处 owner。一串**笔记路径**也不同路：路径不是 id，
+# 它靠 `chapter_id_by_note_path` 换身份（`_NOTE_PATH_LIST_KEYS`）。
+
+
+def _looks_like_record_id(value: str) -> bool:
+    """这一串**有没有必要去问存储层**——它不是判定，只是问之前的粗筛。
+
+    类型仍然只由 `StoryStateStore.record_types_for_ids` 回答：前缀与长度都是实现细节，
+    这里用它们只为省掉"把整段中文标题也塞进 SQL 的 IN 列表"。
+    """
+
+    text = value.strip()
+    return len(text) >= 8 and "_" in text and " " not in text
+
+
+def _record_id_types(
+    ctx: AgentToolContext, candidates: Iterable[str], cache: dict[str, str]
+) -> dict[str, str]:
+    """这些字符串里哪些是本项目的可判记录、是哪一类（一份缓存走完整棵树，不逐格问库）。"""
+
+    missing = [item for item in {str(value).strip() for value in candidates} if item and item not in cache]
+    if missing:
+        found = ctx.store.record_types_for_ids(missing)
+        for item in missing:
+            cache[item] = str(found.get(item) or "")
+    return cache
+
+
+def _filter_record_id_refs(
+    ctx: AgentToolContext,
+    active: Mapping[str, Any],
+    key: Any,
+    value: Any,
+    cache: dict[str, str],
+) -> tuple[bool, Any, list[dict[str, Any]]]:
+    """这一格（键或列表）里躺着记录 id 吗？被挡的那些整格抹掉，并回留痕。
+
+    返回 `(接管了吗, 新值, 留痕)`：不接管就交回原格让递归继续处理。
+    """
+
+    if not active["filtered"]:
+        return False, value, []
+    if isinstance(value, Mapping):
+        candidates = [str(item) for item in value if _looks_like_record_id(str(item))]
+        if not candidates:
+            return False, value, []
+        types = _record_id_types(ctx, candidates, cache)
+        kept: dict[Any, Any] = {}
+        withheld: list[dict[str, Any]] = []
+        for item_key, item_value in value.items():
+            text = str(item_key).strip()
+            record_type = str(types.get(text) or "")
+            blocked = None if not record_type else _record_verdict(ctx, active, record_type, text)
+            if blocked is None:
+                kept[item_key] = item_value  # 问不到类型（复合键、别的项目的 id）= 判不动，原样留着
+            else:
+                withheld.append(blocked)
+        return withheld, kept, _unique_withheld(withheld)
+    if isinstance(value, (list, tuple)) and value and all(isinstance(item, str) for item in value):
+        candidates = [item for item in value if _looks_like_record_id(item)]
+        if not candidates:
+            return False, value, []
+        types = _record_id_types(ctx, candidates, cache)
+        kept_items: list[Any] = []
+        withheld: list[dict[str, Any]] = []
+        for item in value:
+            text = item.strip()
+            record_type = str(types.get(text) or "")
+            blocked = None if not record_type else _record_verdict(ctx, active, record_type, text)
+            if blocked is None:
+                kept_items.append(item)  # 判不动的原样留着：复合 id 与别的项目的 id 不是"被挡"
+            else:
+                withheld.append(blocked)
+        return withheld, kept_items, _unique_withheld(withheld)
+    return False, value, []
+
+
+def _scope_filter_tree(
+    ctx: AgentToolContext,
+    active: Mapping[str, Any],
+    node: Any,
+    cache: dict[str, str] | None = None,
+    *,
+    judge_rows: bool = True,
+) -> tuple[Any, list[dict[str, Any]]]:
+    """递归过滤：只裁"整格里带着被挡记录"的那几条，结构本身不动。
+
+    `judge_rows=False` 只用于"这一批行**刚刚**按各自的身份判过一遍"的那一侧（`_scope_partition`）：
+    那里再走一遍按行判会把行内引用的记录重新判一次（实测一次清单调用多判 5~10 条），
+    而要裁的只是**引用形状**（列表元素与字典的键），不是整行。
+    """
+
+    ids = cache if cache is not None else {}
+
+    if isinstance(node, list):
+        rows_are_mappings = all(isinstance(item, Mapping) for item in node) if node else False
+        kept_items, withheld = (
+            _scope_filter_list(ctx, active, node) if rows_are_mappings and judge_rows else (list(node), [])
+        )
+        nested: list[Any] = []
+        for item in kept_items:
+            cleaned, inner = _scope_filter_tree(ctx, active, item, ids, judge_rows=judge_rows)
+            nested.append(cleaned)
+            withheld.extend(inner)
+        return nested, _unique_withheld(withheld)
+    if isinstance(node, Mapping):
+        out: dict[str, Any] = {}
+        inner_withheld: list[dict[str, Any]] = []
+        # 先问"这一格的**键**是不是记录 id"——键不是值，逐格递归看不见它
+        taken, kept_map, map_withheld = _filter_record_id_refs(ctx, active, node, node, ids)
+        if taken:
+            out.update(kept_map)
+            inner_withheld.extend(map_withheld)
+            node = {k: v for k, v in node.items() if k in kept_map}
+        for key, value in node.items():
+            if key in _NOTE_PATH_LIST_KEYS and isinstance(value, list):
+                kept_paths, inner = _filter_note_path_list(ctx, active, value)
+                out[key] = kept_paths
+                inner_withheld.extend(inner)
+                continue
+            taken, kept_value, inner = _filter_record_id_refs(ctx, active, key, value, ids)
+            if taken:
+                out[key] = kept_value
+                inner_withheld.extend(inner)
+                continue
+            cleaned, inner = _scope_filter_tree(ctx, active, value, ids, judge_rows=judge_rows)
+            out[key] = cleaned
+            inner_withheld.extend(inner)
+        return out, _unique_withheld(inner_withheld)
+    return node, []
+
+
+_DIFF_RECORD_TYPES = {
+    # 差分回包里的集合名 → 范围判定认识的记录类型（按"这一行就是某条记录"裁）。
+    # 其余集合（audits / findings / jobs / card_sets / narrative_runs / setting_candidates …）
+    # 不对应任何可判记录，但不因此免检：那一份份**行里写着**它活在哪一章（含装在字符串列里的
+    # `payload_json`，2026-09-27 实测），由下面按内容判的那两遍裁。判不动的原样留着，
+    # 这件事由 `tests/test_tool_scope_inventory.py` 那张表点名（OPEN-020），不装作已过。
+    "entities": "entity",
+    "facts": "fact",
+    "relationships": "relationship",
+    "relationship_episodes": "relationship_episode",
+    "events": "event",
+    "threads": "thread",
+    "thread_nodes": "thread_node",
+    "chapters": "chapter",
+}
+
+# 这两族不是"这一行就是某条记录"，而是"**关于**某条记录的注解"：行的 `id` 是注解自己的，
+# 被注解的那条写在 `record_type` + `record_id` 里。2026-09-27 片 26 由清单表新加的事件量到：
+# `diff.events` 那道闸把被挡事件整行裁了，`diff.cognitions.added[0].record_id` 却还指着它，
+# 连注解正文（"他亲耳听过一次"）一起端出去 —— 上一本的映射按行 id 判，对这两族压根不成立。
+_DIFF_ANNOTATION_COLLECTIONS = ("cognitions", "disclosures")
+
+
+def _audit_chapter_map(ctx: AgentToolContext, audit_ids: list[Any]) -> dict[str, str]:
+    """发现行只写着"属于哪次审计"：这一跳把它绑回那一章，才谈得上按同一道闸裁。
+
+    审计被删掉的（引用悬空）给一个空串 —— 判不动的原样留着，不假装挡过了。
+    """
+
+    service = ReviewService(ctx.store, notes_root=ctx.notes_root)
+    mapping: dict[str, str] = {}
+    for audit_id in sorted({str(item or "").strip() for item in audit_ids} - {""}):
+        audit = service.get_audit(audit_id)
+        mapping[audit_id] = str((audit or {}).get("chapter_id") or "")
+    return mapping
+
+
+def _filter_embedded_json(
+    ctx: AgentToolContext, active: Mapping[str, Any], node: Any
+) -> tuple[Any, list[dict[str, Any]]]:
+    """差分行里有些格是**别人回包的字符串**：交付物的 `preflight_json` 把整行章节记录写在里面。
+
+    通用树过滤器只走 Mapping/list，字符串里的正文它看不见 —— 2026-09-26 实测到
+    `diff_story_commit` 就是这样把未披露章的标题与 `note_path` 整行端出去的（DEV-20260926-032）。
+    这一层把"看着是 JSON 的字符串"解开来按同一道闸过一遍，只有真挡下东西时才重新序列化，
+    没挡下就不动那一格的字节。
+    """
+
+    if isinstance(node, str):
+        if node.lstrip()[:1] not in ("{", "["):
+            return node, []
+        try:
+            parsed = json.loads(node)
+        except ValueError:
+            return node, []
+        if not isinstance(parsed, (Mapping, list)):
+            return node, []
+        inner_cleaned, _inner_withheld = _filter_embedded_json(ctx, active, parsed)
+        filtered, withheld = _scope_filter_tree(ctx, active, inner_cleaned)
+        if not withheld:
+            return node, []
+        return json.dumps(filtered, ensure_ascii=False, default=str, separators=(",", ":")), withheld
+    if isinstance(node, Mapping):
+        out: dict[str, Any] = {}
+        found: list[dict[str, Any]] = []
+        for key, value in node.items():
+            if key.removesuffix("_json") in _NOTE_PATH_LIST_KEYS and isinstance(value, str):
+                # 差分行里那一列 `chapter_order_json` 装的就是那串文件名：解开、裁、只在真挡下时重新序列化
+                parsed_paths = _embedded_json(value)
+                if isinstance(parsed_paths, list):
+                    kept_paths, inner = _filter_note_path_list(ctx, active, parsed_paths)
+                    if not inner:
+                        out[key] = value  # 没挡下就不动那一格的字节
+                        continue
+                    out[key] = json.dumps(kept_paths, ensure_ascii=False, separators=(",", ":"))
+                    found.extend(inner)
+                    continue
+            cleaned, inner = _filter_embedded_json(ctx, active, value)
+            out[key] = cleaned
+            found.extend(inner)
+        return out, found
+    if isinstance(node, list):
+        items: list[Any] = []
+        found_items: list[dict[str, Any]] = []
+        for item in node:
+            cleaned, inner = _filter_embedded_json(ctx, active, item)
+            items.append(cleaned)
+            found_items.extend(inner)
+        return items, found_items
+    return node, []
+
+
+def _scope_filter_diff(
+    ctx: AgentToolContext, active: Mapping[str, Any], diff: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """历史差分读的就是那些记录本身：被挡的那条，改前与改后一起丢，只留身份与理由。"""
+
+    if not active["filtered"]:
+        return []
+    withheld: list[dict[str, Any]] = []
+    for collection, record_type in _DIFF_RECORD_TYPES.items():
+        block = diff.get(collection)
+        if not isinstance(block, dict):
+            continue
+        for key in ("added", "removed", "changed"):
+            rows = block.get(key)
+            if not isinstance(rows, list):
+                continue
+            kept, blocked = _scope_partition(
+                ctx,
+                active,
+                [
+                    (record_type, str(row.get("id") or ""), row)
+                    for row in rows
+                    if isinstance(row, Mapping)
+                ],
+            )
+            block[key] = kept
+            withheld.extend(blocked)
+    for collection in _DIFF_ANNOTATION_COLLECTIONS:
+        # 注解行跟着**被注解的那条记录**走：判定问的是 `record_type` + `record_id`，
+        # 不是行自己的 id —— 那会判成"有一条认知/披露记录"，而它永远不在可判类型里。
+        block = diff.get(collection)
+        if not isinstance(block, dict):
+            continue
+        for key in ("added", "removed", "changed"):
+            rows = block.get(key)
+            if not isinstance(rows, list):
+                continue
+            kept, blocked = _scope_partition(
+                ctx,
+                active,
+                [
+                    (str(row.get("record_type") or ""), str(row.get("record_id") or ""), row)
+                    for row in rows
+                    if isinstance(row, Mapping)
+                ],
+            )
+            block[key] = kept
+            withheld.extend(blocked)
+    findings_block = diff.get("findings")
+    if isinstance(findings_block, dict):
+        # 发现行既没有记录身份也没有 `chapter_id`，只写着"属于哪次审计"——
+        # 2026-09-26 实测到它的 `message` 里带着未披露章的标题，而两把尺子都指不到那一格
+        for key in ("added", "removed", "changed"):
+            rows = findings_block.get(key)
+            if not isinstance(rows, list):
+                continue
+            chapter_of = _audit_chapter_map(
+                ctx, [row.get("audit_id") for row in rows if isinstance(row, Mapping)]
+            )
+            kept, blocked = _scope_partition(
+                ctx,
+                active,
+                [
+                    ("chapter", chapter_of.get(str(row.get("audit_id") or ""), ""), row)
+                    for row in rows
+                    if isinstance(row, Mapping)
+                ],
+            )
+            findings_block[key] = kept
+            withheld.extend(blocked)
+    for block in diff.values():
+        # 记录类型认不出的那些集合（`delivery_artifacts` / `audits` 等）不因此免检：
+        # 它们可能把可判记录的整行塞在字符串格子里（上面那道够不到），
+        # 也可能像审计那样嵌着一份**全项目**的记录快照（下面这一遍走进去裁）
+        if not isinstance(block, dict):
+            continue
+        for key in ("added", "removed", "changed"):
+            rows = block.get(key)
+            if not isinstance(rows, list):
+                continue
+            cleaned_rows: list[Any] = []
+            for row in rows:
+                cleaned, inner = _filter_embedded_json(ctx, active, row)
+                cleaned_rows.append(cleaned)
+                withheld.extend(inner)
+            block[key] = cleaned_rows
+    filtered, inner = _scope_filter_tree(ctx, active, diff)
+    diff.clear()
+    diff.update(filtered)
+    withheld.extend(inner)
+    return _unique_withheld(withheld)
 
 
 async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
     result = retrieve_story_context(
         ctx.notes_root,
         ctx.store,
         args.query,
         limit=args.limit,
         include_story_data=args.include_story_data,
+        # 语料层排除，不是拿到之后丢掉：被挡的那几块原本会占掉 `limit` 里可给的那一块
+        exclude_paths=_hidden_project_text_paths(ctx),
     )
-    return _bounded(result, 28_000)
+    filtered, withheld = _scope_filter_tree(ctx, active, result)
+    filtered["scope"] = active
+    # 检索那一档少了几块，也要说"是挡下的"：否则模型会把"没召回"当成"故事里没有"
+    filtered["withheld"] = withheld
+    return _bounded(filtered, 28_000)
+
+
+def _memory_gate(
+    ctx: AgentToolContext, active: Mapping[str, Any], rows: list[Any]
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """按一条记忆**引用的那些记录**判它能不能给本回合看。
+
+    记忆不是正典记录：没有 `visibility`，也没人会给它写认知行，所以能判的只有"它引了什么"。
+    判不动的那些（没有引用、或引用全都不可判）自 DEC-005 起**不进模型输入**，
+    但仍然单独计数报成 `unjudged_prose` —— 不许让一个空的 `withheld` 被模型或作者读成
+    "这一批已按视角核过"，也不许让"没带"被读成"项目里没有"。
+    "判不动"的定义与打包层、运行时那两处**同一个口径**：问的是"有没有一条引用是判得出的"，
+    不是"引用列表空不空"（工具面此前只看后者，悬空引用那条会被算成已放行 —— 本片按实测统一）。
+    """
+
+    if not active["filtered"]:
+        return [dict(row) for row in rows if isinstance(row, Mapping)], [], 0
+    universe = _judgeable(
+        ctx.store,
+        [
+            record
+            for row in rows
+            if isinstance(row, Mapping)
+            for record in memory_reference_records(row)
+        ],
+    )
+    blocked: set[tuple[str, str]] = set()
+    reasons: dict[tuple[str, str], str] = {}
+    if universe:
+        verdicts = ctx.store.filter_records_for_scope(
+            universe,
+            viewer_entity_id=active["viewer_entity_id"] or None,
+            at_position_id=active["story_position_id"] or None,
+            reader_position_id=active["story_position_id"] or None,
+        )
+        for row in verdicts["excluded"]:
+            key = (str(row["record_type"]), str(row["record_id"]))
+            blocked.add(key)
+            reasons[key] = str(row.get("reason") or "")
+    kept: list[dict[str, Any]] = []
+    withheld: list[dict[str, Any]] = []
+    unjudged = 0
+    judgeable_keys = set(universe)
+    for row in rows:
+        if not isinstance(row, Mapping):
+            kept.append(row)
+            continue
+        item = dict(row)
+        references = memory_reference_records(item)
+        hits = [record for record in references if record in blocked]
+        if hits:
+            withheld.append(
+                {
+                    "record_type": "agent_memory",
+                    "record_id": str(item.get("id") or ""),
+                    # 只说"引用了不可用的资料"，不把记忆正文、也不把那条被挡记录的名字带出来
+                    "reason": "；".join(
+                        dict.fromkeys(reasons[key] for key in hits if reasons.get(key))
+                    )
+                    or "该记忆引用的资料在本回合视角不可用",
+                    "epistemic": "unknown",
+                    "coverage_gap": False,
+                    "viewer_entity_id": active["viewer_entity_id"],
+                }
+            )
+            continue
+        if not any(record in judgeable_keys for record in references):
+            # DEC-005：判不动 ⇒ 计数之后丢掉（不留行、也不把正文留在回包里）
+            unjudged += 1
+            continue
+        kept.append(item)
+    return kept, withheld, unjudged
 
 
 async def _search_agent_memory(ctx: AgentToolContext, args: SearchAgentMemoryArgs) -> dict[str, Any]:
     """Search the current project's Agent memory without crossing projects."""
 
+    active = _tool_scope(ctx)
     memory = AgentMemoryStore(ctx.store)
     short_term = memory.read_short_term()
-    long_term = memory.search(args.query, limit=args.limit)
+    unjudged = 0
+
+    def judge(page: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+        nonlocal unjudged
+        kept, blocked, page_unjudged = _memory_gate(ctx, active, page)
+        unjudged += page_unjudged
+        return kept, blocked
+
+    # 检索列按融合分数排（同分稳定），所以这一格也能"往下走一格"：被挡的那条不许占掉可给那条的名额
+    long_term, withheld = _scope_window(
+        active,
+        args.limit,
+        lambda offset, size: memory.search(args.query, limit=size, offset=offset),
+        judge,
+    )
+    short_term_content = str(short_term.get("content") or "")
+    if active["filtered"] and short_term_content.strip():
+        # 工作记忆是一份自由文本，没有任何记录引用可判：它照样能抄进秘密
+        unjudged += 1
     return _bounded(
         {
             "project_id": ctx.project_id,
             "agent_id": memory.agent_id,
             "query": args.query,
             "short_term": {
-                "content": str(short_term.get("content") or "")[:12_000],
+                # DEC-005：工作记忆是一份没有任何引用的自由文本，判定对它没有答案 ⇒
+                # 被过滤的那一趟不带正文，只留指纹/修订号与一句"判不动"。
+                # 指纹留下是有意的：作者界面与模型都要能确认"那段确实存在、只是这一趟没给"，
+                # 而不是被读成"工作记忆是空的"。
+                "content": "" if _project_skill_material_hidden(ctx) else short_term_content[:12_000],
                 "content_fingerprint": short_term.get("content_fingerprint"),
                 "memory_revision": short_term.get("memory_revision"),
                 "status": short_term.get("status"),
             },
             "long_term": long_term,
+            "withheld": withheld,
+            "excluded": {
+                # 工作记忆那一段被裁掉时也要报数，不报名字也不报内容
+                "working_memory": 1 if short_term_content and _project_skill_material_hidden(ctx) else 0,
+            },
             "retrieval": {
                 "channels": ["working-memory", "lexical", "dense", "recency"],
                 "scope": "project_agent",
             },
+            "scope": {**active, "unjudged_prose": unjudged},
         },
         24_000,
     )
@@ -2858,7 +4416,34 @@ async def _get_agent_memory(ctx: AgentToolContext, args: GetAgentMemoryArgs) -> 
     item = memory.get_long_term(args.memory_id)
     if item is None:
         raise StoryStateError("Agent memory not found")
-    return {"project_id": ctx.project_id, "agent_id": memory.agent_id, "memory": item}
+    active = _tool_scope(ctx)
+    kept, withheld, unjudged = _memory_gate(ctx, active, [item])
+    if not kept and not withheld:
+        # 判不动 ⇒ 这一条整条不给。原来那句 `kept[0] if kept else item` 在这里会把整条原文
+        # 端回去 —— 那是本片把"判不动"从"照给"改成"裁掉"之后**新造出来的**一条漏，
+        # 不是既有缺陷；判据 `test_reading_one_unjudgeable_memory_by_id_does_not_fall_back_to_the_row` 钉住它。
+        return {
+            "project_id": ctx.project_id,
+            "agent_id": memory.agent_id,
+            "memory": None,
+            "scope": {**active, "unjudged_prose": unjudged},
+            "withheld": [],
+        }
+    if withheld:
+        return {
+            "project_id": ctx.project_id,
+            "agent_id": memory.agent_id,
+            "memory": None,
+            "scope": {**active, "unjudged_prose": unjudged},
+            "withheld": withheld,
+        }
+    return {
+        "project_id": ctx.project_id,
+        "agent_id": memory.agent_id,
+        "memory": kept[0] if kept else item,
+        "scope": {**active, "unjudged_prose": unjudged},
+        "withheld": [],
+    }
 
 
 def _preview_propose_agent_memory(
@@ -2952,32 +4537,102 @@ async def _preview_story_context(ctx: AgentToolContext, args: PreviewStoryContex
     return _bounded(_context_bundle(ctx, args), 32_000)
 
 
+def _record_verdict(
+    ctx: AgentToolContext, active: Mapping[str, Any], record_type: str, record_id: str
+) -> dict[str, Any] | None:
+    """单条记录的范围判定：None = 可给；否则回挡下的说明（只带身份与理由）。
+
+    拿着 id 再问一次，和从搜索里直接读到正文，是同一条泄漏的两半 —— 只堵前一半
+    等于允许模型用历史里那条 id 把秘密换回来。
+    """
+
+    if not active["filtered"]:
+        return None
+    if not str(record_id or "").strip():
+        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，
+        # 送去判定只会得到 `record_id is required` —— 让调用方按"这一层判不动"继续往下走
+        return None
+    verdict = ctx.store.record_scope(
+        record_type=record_type,
+        record_id=record_id,
+        viewer_entity_id=active["viewer_entity_id"] or None,
+        at_position_id=active["story_position_id"] or None,
+        reader_position_id=active["story_position_id"] or None,
+    )
+    return None if verdict["allowed"] else _withheld_record(active, verdict)
+
+
+def _scrub(row: Mapping[str, Any] | None, *, keep: tuple[str, ...]) -> dict[str, Any]:
+    """挡下之后仍要能说出"是哪一条"：只留白名单里的身份字段，正文一律不带。"""
+
+    return {key: value for key, value in (row or {}).items() if key in keep}
+
+
 async def _get_story_entity(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
     entity = ctx.store.get_entity(args.id)
     if entity is None:
         raise StoryStateError("entity not found")
-    return {"project_id": ctx.project_id, "entity": entity}
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "entity", str(entity["id"]))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "entity": _scrub(entity, keep=("id", "kind", "status")),
+            "scope": active,
+            "withheld": [blocked],
+        }
+    return {"project_id": ctx.project_id, "entity": entity, "scope": active, "withheld": []}
 
 
 async def _get_story_relationship(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
     relationship = ctx.store.get_relationship(args.id)
     if relationship is None:
         raise StoryStateError("relationship not found")
-    return {"project_id": ctx.project_id, "relationship": relationship}
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "relationship", str(relationship["id"]))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "relationship": _scrub(
+                relationship, keep=("id", "source_entity_id", "target_entity_id", "relation_type", "status")
+            ),
+            "scope": active,
+            "withheld": [blocked],
+        }
+    return {"project_id": ctx.project_id, "relationship": relationship, "scope": active, "withheld": []}
 
 
 async def _get_story_fact(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
     fact = ctx.store.get_fact(args.id)
     if fact is None:
         raise StoryStateError("fact not found")
-    return {"project_id": ctx.project_id, "fact": fact}
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "fact", str(fact["id"]))
+    if blocked is not None:
+        # 留 id/predicate 让模型知道"这一条被挡了"，但正文与备注一律不带
+        return {
+            "project_id": ctx.project_id,
+            "fact": _scrub(fact, keep=("id", "subject_entity_id", "predicate", "status")),
+            "scope": active,
+            "withheld": [blocked],
+        }
+    return {"project_id": ctx.project_id, "fact": fact, "scope": active, "withheld": []}
 
 
 async def _get_story_thread(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
     thread = ctx.store.get_thread(args.id)
     if thread is None:
         raise StoryStateError("thread not found")
-    return {"project_id": ctx.project_id, "thread": thread}
+    active = _tool_scope(ctx)
+    blocked = _record_verdict(ctx, active, "thread", str(thread["id"]))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "thread": _scrub(thread, keep=("id", "title", "status")),
+            "scope": active,
+            "withheld": [blocked],
+        }
+    return {"project_id": ctx.project_id, "thread": thread, "scope": active, "withheld": []}
 
 
 async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanticArgs) -> dict[str, Any]:
@@ -2987,6 +4642,17 @@ async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanti
     chapter = ctx.store.get_chapter(chapter_id)
     if chapter is None:
         raise SemanticError("chapter not found")
+    # 抽索引读的就是那一章的正文，所以它受和 `read_chapter` 同一道闸管；
+    # 挡下时连索引都不回，因为"从正文里抽出来的东西"和正文是同一段材料。
+    active = _tool_scope(ctx, chapter_id=chapter_id)
+    blocked = _chapter_verdict(ctx, active, chapter_id)
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "chapter_id": chapter_id,
+            "scope": active,
+            "withheld": [blocked],
+        }
     result = analyze_story_document(
         ctx.store,
         chapter_id,
@@ -2997,25 +4663,88 @@ async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanti
 
 
 async def _find_story_semantic_references(ctx: AgentToolContext, args: StoryReferenceArgs) -> dict[str, Any]:
+    """可核引用是**逐章**抽出来的：它自己会读每一章的正文，所以这一格也受同一道闸管。
+
+    两层：问的人物本身这一趟读不到 ⇒ 整条查询挡下（空列表会被模型读成"书里没有"）；
+    问的人物读得到 ⇒ 落在未披露那一章里的那几条还是要挡。
+    """
+
+    active = _tool_scope(ctx)
+    if ctx.store.get_entity(args.entity_id) is None:
+        raise SemanticError("entity not found")
+    blocked_entity = _record_verdict(ctx, active, "entity", args.entity_id)
+    if blocked_entity is not None:
+        return {
+            "project_id": ctx.project_id,
+            "entity_id": args.entity_id,
+            "references": [],
+            "scope": active,
+            "withheld": [blocked_entity],
+        }
+    kept, withheld = _scope_window(
+        active,
+        args.limit,
+        lambda offset, size: find_story_references(
+            ctx.store, args.entity_id, limit=size, offset=offset, notes_root=ctx.notes_root
+        ),
+        lambda page: _scope_partition(
+            ctx, active, [("chapter", str(row.get("chapter_id") or ""), row) for row in page]
+        ),
+    )
     return {
         "project_id": ctx.project_id,
         "entity_id": args.entity_id,
-        "references": _bounded(
-            find_story_references(ctx.store, args.entity_id, limit=args.limit, notes_root=ctx.notes_root),
-            20_000,
-        ),
+        "references": _bounded(kept, 20_000),
+        "scope": active,
+        "withheld": withheld,
     }
 
 
 async def _list_story_audits(ctx: AgentToolContext, args: ListAuditsArgs) -> dict[str, Any]:
     service = ReviewService(ctx.store, notes_root=ctx.notes_root)
-    return {"project_id": ctx.project_id, "audits": _bounded(service.list_audits(chapter_id=args.chapter_id, limit=args.limit), 20_000)}
+    active = _tool_scope(ctx)
+    # 一道通用的树过滤同时管两件事：这一行自己写着它属于哪一章（整行挡下），
+    # 以及留下的那一份里嵌着**全项目**的实体/事实快照（那一格里逐条裁）
+    kept, withheld = _scope_window(
+        active,
+        args.limit,
+        lambda offset, size: service.list_audits(
+            chapter_id=args.chapter_id, limit=size, offset=offset
+        ),
+        lambda page: _scope_filter_tree(ctx, active, page),
+    )
+    return {
+        "project_id": ctx.project_id,
+        "audits": _bounded(kept, 20_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _list_story_findings(ctx: AgentToolContext, args: ListFindingsArgs) -> dict[str, Any]:
     service = ReviewService(ctx.store, notes_root=ctx.notes_root)
     findings = service.list_findings(audit_id=args.audit_id, status=args.status)
-    return {"project_id": ctx.project_id, "findings": _bounded(findings[: args.limit], 20_000)}
+    active = _tool_scope(ctx)
+
+    def judge(page: list[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
+        # 发现行只写着"属于哪次审计"：要经 `audit_id` 跳回那一章才判得动
+        chapter_of = _audit_chapter_map(ctx, [row.get("audit_id") for row in page])
+        return _scope_partition(
+            ctx,
+            active,
+            [
+                ("chapter", chapter_of.get(str(row.get("audit_id") or ""), ""), row)
+                for row in page
+            ],
+        )
+
+    kept, withheld = _scope_window(active, args.limit, _sliced(findings), judge)
+    return {
+        "project_id": ctx.project_id,
+        "findings": _bounded(kept, 20_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _list_story_commits(ctx: AgentToolContext, args: CommitListArgs) -> dict[str, Any]:
@@ -3023,7 +4752,15 @@ async def _list_story_commits(ctx: AgentToolContext, args: CommitListArgs) -> di
 
 
 async def _diff_story_commit(ctx: AgentToolContext, args: CommitDiffArgs) -> dict[str, Any]:
-    return {"project_id": ctx.project_id, "diff": _bounded(ctx.store.diff_commit(args.commit_id, target_commit_id=args.target_commit_id), 24_000)}
+    diff = ctx.store.diff_commit(args.commit_id, target_commit_id=args.target_commit_id)
+    active = _tool_scope(ctx)
+    withheld = _scope_filter_diff(ctx, active, diff)
+    return {
+        "project_id": ctx.project_id,
+        "diff": _bounded(diff, 24_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _get_story_card_set(ctx: AgentToolContext, args: CardSetDetailArgs) -> dict[str, Any]:
@@ -3031,45 +4768,110 @@ async def _get_story_card_set(ctx: AgentToolContext, args: CardSetDetailArgs) ->
 
 
 async def _get_story_narrative_run(ctx: AgentToolContext, args: NarrativeRunDetailArgs) -> dict[str, Any]:
-    return {"project_id": ctx.project_id, "run": _bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_run(args.run_id), 24_000)}
+    run = NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_run(args.run_id)
+    active = _tool_scope(ctx)
+    # 详情面没有"清单里裁掉一行"可退：那一章读不到就整条不给，只留身份与理由
+    blocked = _record_verdict(ctx, active, "chapter", str(run.get("chapter_id") or ""))
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "run": _scrub(run, keep=("id", "kind", "status")),
+            "scope": active,
+            "withheld": [blocked],
+        }
+    # 留下的那一份里嵌着作业负载与运行输入：同一道闸跟着裁到那一格
+    payload, withheld = _scope_filter_tree(ctx, active, run)
+    return {
+        "project_id": ctx.project_id,
+        "run": _bounded(payload, 24_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _list_story_setting_candidates(ctx: AgentToolContext, args: ListSettingCandidatesArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    candidates = narrative.list_setting_candidates(run_id=args.run_id, status=args.status, limit=args.limit)
-    return {"project_id": ctx.project_id, "candidates": _bounded(candidates, 24_000)}
+    # 存储层的 200 是这张表的取数上限：先取满再判范围，被挡的那条候选才占不掉可给那条的名额
+    candidates = narrative.list_setting_candidates(run_id=args.run_id, status=args.status, limit=200)
+    active = _tool_scope(ctx)
+    # 候选行的身份嵌在 `payload` 里（`chapter_id` 与证据引文）：读这一面就等于读那一章的正文
+    kept, withheld = _scope_window(
+        active, args.limit, _sliced(candidates), lambda page: _scope_filter_tree(ctx, active, page)
+    )
+    return {
+        "project_id": ctx.project_id,
+        "candidates": _bounded(kept, 24_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _get_story_delivery(ctx: AgentToolContext, args: DeliveryDetailArgs) -> dict[str, Any]:
-    return {"project_id": ctx.project_id, "delivery": _bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_delivery(args.artifact_id), 20_000)}
+    # 已落库的交付物把整行章节记录嵌在 preflight 里：同一道闸要跟着裁到那一格
+    payload = NarrativeStore(ctx.store, notes_root=ctx.notes_root).get_delivery(args.artifact_id)
+    active = _tool_scope(ctx)
+    filtered, withheld = _scope_filter_tree(ctx, active, payload)
+    return {
+        "project_id": ctx.project_id,
+        "delivery": _bounded(filtered, 20_000),
+        "scope": active,
+        "withheld": withheld,
+    }
 
 
 async def _preview_story_delivery(ctx: AgentToolContext, args: DeliveryPreviewArgs) -> dict[str, Any]:
-    return {"project_id": ctx.project_id, **_bounded(NarrativeStore(ctx.store, notes_root=ctx.notes_root).preview_delivery(format=args.format), 28_000)}
+    payload = _bounded(
+        NarrativeStore(ctx.store, notes_root=ctx.notes_root).preview_delivery(format=args.format), 28_000
+    )
+    # 预览把整本书的章目按行端出来：这一格读的就是各章的标题与顺序，和 `read_chapter` 是同一段材料
+    active = _tool_scope(ctx)
+    rows = payload.get("chapters") if isinstance(payload, dict) else None
+    chapters = rows if isinstance(rows, list) else []
+    kept, withheld = _scope_partition(
+        ctx, active, [("chapter", str(row.get("id") or ""), row) for row in chapters if isinstance(row, Mapping)]
+    )
+    # 片 5 只裁了 `chapters` 这一格，预览其实还把**别的格子**一起端出去：
+    # `chapter_order`（一串文件名）与 `manifest.chapters`（嵌着的另一份章目）。
+    # 2026-09-27 由清单表第三把尺子（"被挡记录的路径整条回来"）量到 —— 整个回包再过一遍同一道闸。
+    filtered, inner = _scope_filter_tree(ctx, active, {**payload, "chapters": kept})
+    filtered["scope"] = active
+    filtered["withheld"] = _unique_withheld([*withheld, *inner])
+    return {"project_id": ctx.project_id, **filtered}
 
 
 async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) -> dict[str, Any]:
-    return {
-        "project_id": ctx.project_id,
-        "chapters": ctx.store.list_chapters(status=args.status)[: args.limit],
-    }
+    active = _tool_scope(ctx)
+    chapters = ctx.store.list_chapters(status=args.status)
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        _sliced(chapters),
+        lambda page: _scope_partition(
+            ctx, active, [("chapter", str(row["id"]), row) for row in page]
+        ),
+    )
+    return {"project_id": ctx.project_id, "chapters": allowed, "scope": active, "withheld": withheld}
 
 
 async def _list_story_entities(ctx: AgentToolContext, args: ListEntitiesArgs) -> dict[str, Any]:
-    return {
-        "project_id": ctx.project_id,
-        "entities": ctx.store.list_entities(
-            kind=args.kind,
-            query=args.query,
-            status=args.status,
-            limit=args.limit,
+    active = _tool_scope(ctx)
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        lambda offset, size: ctx.store.list_entities(
+            kind=args.kind, query=args.query, status=args.status, limit=size, offset=offset
         ),
-    }
+        lambda page: _scope_partition(
+            ctx, active, [("entity", str(row["id"]), row) for row in page]
+        ),
+    )
+    return {"project_id": ctx.project_id, "entities": allowed, "scope": active, "withheld": withheld}
 
 
 async def _list_story_relationships(
     ctx: AgentToolContext, args: ListRelationshipsArgs
 ) -> dict[str, Any]:
+    active = _tool_scope(ctx)
     relationships = ctx.store.list_relationships(
         entity_id=args.entity_id,
         source_entity_id=args.source_entity_id,
@@ -3077,7 +4879,15 @@ async def _list_story_relationships(
         relation_type=args.relation_type,
         status=args.status,
     )
-    return {"project_id": ctx.project_id, "relationships": relationships[: args.limit]}
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        _sliced(relationships),
+        lambda page: _scope_partition(
+            ctx, active, [("relationship", str(row["id"]), row) for row in page]
+        ),
+    )
+    return {"project_id": ctx.project_id, "relationships": allowed, "scope": active, "withheld": withheld}
 
 
 async def _list_story_relation_types(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
@@ -3096,15 +4906,23 @@ async def _list_story_relation_types(ctx: AgentToolContext, _args: _NoArgs) -> d
 
 
 async def _list_story_facts(ctx: AgentToolContext, args: ListFactsArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
     facts = ctx.store.list_facts(
         entity_id=args.entity_id,
         predicate=args.predicate,
         status=args.status,
     )
-    return {"project_id": ctx.project_id, "facts": facts[: args.limit]}
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        _sliced(facts),
+        lambda page: _scope_partition(ctx, active, [("fact", str(row["id"]), row) for row in page]),
+    )
+    return {"project_id": ctx.project_id, "facts": allowed, "scope": active, "withheld": withheld}
 
 
 async def _list_story_threads(ctx: AgentToolContext, args: ListThreadsArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
     threads = ctx.store.list_threads(status=args.status)
     needle = args.query.strip().casefold()
     if needle:
@@ -3113,29 +4931,73 @@ async def _list_story_threads(ctx: AgentToolContext, args: ListThreadsArgs) -> d
             for thread in threads
             if needle in f"{thread['title']} {thread['summary']}".casefold()
         ]
-    return {"project_id": ctx.project_id, "threads": threads[: args.limit]}
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        _sliced(threads),
+        lambda page: _scope_partition(ctx, active, [("thread", str(row["id"]), row) for row in page]),
+    )
+    return {"project_id": ctx.project_id, "threads": allowed, "scope": active, "withheld": withheld}
 
 
 async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
     graph = ctx.store.story_graph()
+    nodes = graph["nodes"][:200]
+    edges = graph["edges"][:400]
+    kept_nodes, withheld_nodes = _scope_partition(
+        ctx, active, [(str(row.get("type") or ""), str(row.get("id") or ""), row) for row in nodes]
+    )
+    judgeable: list[tuple[str, str, Any]] = []
+    structural: list[Any] = []
+    for row in edges:
+        ident = str(row.get("id") or "")
+        # 图上还有"thread↔章节"这类**复合 id** 的结构边：它不对应任何一条记录，
+        # 拿去问范围判定只会问错；它本身也不带正文，原样留着。
+        if not ident or ":" in ident:
+            structural.append(row)
+            continue
+        judgeable.append(("fact" if str(row.get("type") or "") == "fact" else "relationship", ident, row))
+    kept_edges, withheld_edges = _scope_partition(ctx, active, judgeable)
     return {
         "project_id": ctx.project_id,
-        "nodes": graph["nodes"][:200],
-        "edges": graph["edges"][:400],
+        "nodes": kept_nodes,
+        "edges": kept_edges + structural,
+        "scope": active,
+        # 图上少了几条边/几个点，必须同时说"是挡下的"而不是"本来就没有"
+        "withheld": withheld_nodes + withheld_edges,
     }
 
 
 async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
+    rows = ctx.store.list_diagnostics()
+    # 诊断行自己写着它说的是哪条记录（`relationship_id` 这类键）：那一格过同一道闸。
+    # 2026-09-27 实测：这一面此前一次判定都没跑，被挡那条关系的 id 连同"它缺证据"一起进了模型输入。
+    kept, withheld = _scope_window(
+        active, 200, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
+    )
     return {
         "project_id": ctx.project_id,
-        "diagnostics": ctx.store.list_diagnostics()[:200],
+        "diagnostics": kept,
+        "scope": active,
+        "withheld": withheld,
     }
 
 
 async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs) -> dict[str, Any]:
+    rows = ctx.store.list_proposals(status="pending")
+    active = _tool_scope(ctx)
+    # 挂起的提案里就是"将要写进正典的那一份"：正文在被挡那一章的新稿与那条事实的新值上，
+    # 绕开这道闸等于让模型先读到还没发生的正典改动
+    kept, withheld = _scope_window(
+        active, args.limit, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
+    )
     return {
         "project_id": ctx.project_id,
-        "proposals": ctx.store.list_proposals(status="pending")[: args.limit],
+        "proposals": kept,
+        "scope": active,
+        "withheld": withheld,
     }
 
 
@@ -3203,7 +5065,31 @@ async def _list_story_narrative_runs(
     runs = _narrative_store(ctx).list_runs(chapter_id=args.chapter_id, limit=200)
     if args.kind:
         runs = [run for run in runs if run.get("kind") == args.kind]
-    return {"project_id": ctx.project_id, "runs": runs[: args.limit]}
+    active = _tool_scope(ctx)
+    # 运行行自己写着它属于哪一章，`input` 里还嵌着那一章的标题与修订号：整行过同一道闸
+    allowed, withheld = _scope_window(
+        active,
+        args.limit,
+        _sliced(runs),
+        lambda page: _scope_partition(
+            ctx,
+            active,
+            [("chapter", str(row.get("chapter_id") or ""), row) for row in page],
+        ),
+    )
+    # 行级判完还要走一遍嵌套：项目级运行不绑章（`chapter_id` 是空串，判不动），
+    # 可它的 `result.output.candidates[*].payload` 一格一格写着动了哪一章
+    cleaned: list[Any] = []
+    for row in allowed:
+        payload, inner = _scope_filter_tree(ctx, active, row)
+        cleaned.append(payload)
+        withheld.extend(inner)
+    return {
+        "project_id": ctx.project_id,
+        "runs": cleaned,
+        "scope": active,
+        "withheld": _unique_withheld(withheld),
+    }
 
 
 async def _list_story_draft_candidates(
@@ -3217,24 +5103,43 @@ async def _list_story_draft_candidates(
 
 
 async def _list_story_deliveries(ctx: AgentToolContext, args: ListDeliveriesArgs) -> dict[str, Any]:
+    # 列表版带着同一份 preflight，闸不能只装在详情那一条上
+    rows = _narrative_store(ctx).list_deliveries(limit=args.limit)
+    active = _tool_scope(ctx)
+    kept, withheld = _scope_filter_tree(ctx, active, rows)
     return {
         "project_id": ctx.project_id,
-        "deliveries": _narrative_store(ctx).list_deliveries(limit=args.limit),
+        "deliveries": _bounded(kept, 20_000),
+        "scope": active,
+        "withheld": withheld,
     }
 
 
 async def _read_chapter(ctx: AgentToolContext, args: ReadChapterArgs) -> dict[str, Any]:
     chapter_id = args.chapter_id or str(ctx.context_snapshot.get("chapter_id") or "").strip()
     if not chapter_id:
-        return {"project_id": ctx.project_id, "chapter": None, "content": ""}
+        return {"project_id": ctx.project_id, "chapter": None, "content": "", "withheld": []}
     chapter = ctx.store.get_chapter(chapter_id)
     if chapter is None:
         raise StoryStateError("chapter not found")
+    active = _tool_scope(ctx, chapter_id=chapter_id)
+    blocked = _chapter_verdict(ctx, active, chapter_id)
+    if blocked is not None:
+        # 只回元数据与理由：读者还没读到的那一章，正文不许从这条路径进包
+        return {
+            "project_id": ctx.project_id,
+            "chapter": {key: value for key, value in chapter.items() if key != "note_path"},
+            "content": "",
+            "scope": active,
+            "withheld": [blocked],
+        }
     content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) or ""
     return {
         "project_id": ctx.project_id,
         "chapter": chapter,
         "content": content,
+        "scope": active,
+        "withheld": [],
     }
 
 
@@ -3774,13 +5679,23 @@ async def _create_story_audit(ctx: AgentToolContext, args: CreateAuditArgs) -> d
     chapter = ctx.store.get_chapter(args.chapter_id)
     if chapter is None:
         raise ReviewError("chapter_not_found")
+    # 审计读的是那一章的正文，还会把结果落成一份长期存在的记录 —— 挡下时**不真的产出**
+    active = _tool_scope(ctx, chapter_id=args.chapter_id)
+    blocked = _chapter_verdict(ctx, active, args.chapter_id)
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "chapter_id": args.chapter_id,
+            "scope": active,
+            "withheld": [blocked],
+        }
     revision_id = args.chapter_revision_id or str(chapter.get("current_revision_id") or "")
     audit = ReviewService(ctx.store, notes_root=ctx.notes_root).create_audit(
         chapter_id=args.chapter_id,
         chapter_revision_id=revision_id,
         run_rules=args.run_rules,
     )
-    return {"project_id": ctx.project_id, "audit": _bounded(audit, 28_000)}
+    return {"project_id": ctx.project_id, "audit": _bounded(audit, 28_000), "scope": active, "withheld": []}
 
 
 async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs) -> dict[str, Any]:
@@ -3804,8 +5719,11 @@ async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArg
     chapter_id = str(args.chapter_id or ctx.context_snapshot.get("chapter_id") or "").strip()
     if not chapter_id:
         raise StoryStateError("ask_story_direction requires a current chapter")
-    if ctx.store.get_chapter(chapter_id) is None:
-        raise StoryStateError("ask_story_direction chapter not found")
+    # DEC-003④：被挡与不存在必须是同一个外部状态、同一句通用文案 —— 两者差出来的一格事实
+    # 就是"书里有这么一章"，而那一章读者还没翻到。措辞不说"不存在"，也不说"被挡"（§4.3 未知不等于已知不存在）。
+    active = _tool_scope(ctx, chapter_id=chapter_id)
+    if ctx.store.get_chapter(chapter_id) is None or _chapter_verdict(ctx, active, chapter_id) is not None:
+        raise StoryStateError("ask_story_direction chapter unavailable")
     raise ToolDeferred(
         metadata={
             "kind": "story_direction",

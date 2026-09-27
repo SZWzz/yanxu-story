@@ -22,6 +22,29 @@ def _review_project(tmp_path):
     return store, adapter, chapter
 
 
+def test_list_audits_offset_continues_where_limit_stopped(tmp_path):
+    """审计清单接"先判范围再截断"时要能往下走：视角档里被挡的那几次不占名额。"""
+    store, _adapter, chapter = _review_project(tmp_path)
+    review = ReviewService(store, notes_root=tmp_path)
+    made = [
+        review.create_audit(
+            chapter_id=chapter["id"],
+            chapter_revision_id=chapter["current_revision_id"],
+            run_rules=False,
+        )["id"]
+        for _ in range(3)
+    ]
+
+    every = [row["id"] for row in review.list_audits(limit=200)]
+    assert every == list(reversed(made)), "审计按创建时间倒排"
+    assert [row["id"] for row in review.list_audits(limit=1, offset=0)] == every[:1]
+    assert [row["id"] for row in review.list_audits(limit=2, offset=1)] == every[1:3]
+    assert review.list_audits(limit=1, offset=len(every)) == []
+
+    with pytest.raises(ReviewError, match="offset"):
+        review.list_audits(offset=-1)
+
+
 def test_review_commit_gate_requires_verified_current_audit_and_is_idempotent(tmp_path):
     store, _adapter, chapter = _review_project(tmp_path)
     review = ReviewService(store, notes_root=tmp_path)
