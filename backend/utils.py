@@ -550,6 +550,14 @@ def _drop_prefix_caches(folder_full_path: Path) -> None:
 
 
 
+# 一份**嵌在笔记正文里**的正典记录块长这样：`<!-- storyide:<类型>:<id> -->` 起头，紧跟块正文。
+# 读它的人有两处（打包层的裁块判定、检索通道的摘要窗口），写它的人在 `story_knowledge.py` 里还是各写各的
+# f-string —— 那一份漂移另列一片收，这里先把"读"这一侧收成一处。
+EMBEDDED_MARKER_RE = re.compile(
+    r"<!--\s*storyide:(fact|relationship|relationship_episode|event|thread|thread_node):([0-9A-Za-z_]+)\s*-->"
+)
+
+
 def get_note_content(notes_dir: str, note_path: str) -> Optional[str]:
     """Get the content of a specific note"""
     full_path = Path(notes_dir) / note_path
