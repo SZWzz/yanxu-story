@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
@@ -27,7 +26,7 @@ from .context_builder import (
     truncate_context_tokens,
 )
 from .story_state import StoryStateError, StoryStateStore
-from .utils import get_note_content
+from .utils import EMBEDDED_MARKER_RE, get_note_content
 
 CONTEXT_POLICY_VERSION = "k05.1"
 
@@ -522,11 +521,6 @@ def resolve_reader(
     if wanted:
         return "pov_generation", wanted, source
     return "author_view", None, source
-
-
-EMBEDDED_MARKER_RE = re.compile(
-    r"<!--\s*storyide:(fact|relationship|relationship_episode|event|thread|thread_node):([0-9A-Za-z_]+)\s*-->"
-)
 
 
 def _clip_embedded_records(

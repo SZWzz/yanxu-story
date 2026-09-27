@@ -723,18 +723,15 @@ def test_a_pov_request_with_no_viewer_degrades_and_says_so(vault):
 
 
 
-def test_a_canon_block_whose_marker_is_cut_by_the_snippet_window_still_reaches_the_model(vault):
-    """OPEN-031 的**现状登记**（本片不动产码）：检索摘要的窗口会把标记的开头 `<` 切掉，剩下 `!-- storyide ...`。
+def test_a_retrieval_snippet_never_splits_a_canon_marker(vault):
+    """OPEN-031 的正面断言（片 39 处置之后）：检索摘要的窗口起点不许落在嵌块标记的中间。
 
-    归因（实测 + 算术，`#backend/story_rag.py#_snippet`）：窗口取"命中点前 `width // 3`＝60 字起、共 180 字"，
-    所以**同一份笔记、同一条被挡事实**，漏不漏只取决于查询词落在块的哪一侧：
-    落在块内或块之后（左边界 = 命中点前 60 字，正好掉进 60 字长的标记中间）⇒ 标记被切成 `!-- storyide ...`，
-    `EMBEDDED_MARKER_RE` 认不出 ⇒ 块里的正文原样进 `model_input`；落在块**之前** 180 字内 ⇒ 整个标记完整落进窗口
-    ⇒ `#_clip_embedded_records` 裁得动。实测两档都钉在这里（第一次我把反向对照的查询词也写成块之后，红在自己身上）。
-    两档都钉在这里，是因为只钉第一档会被读成"这道闸从来不管检索通道"，而它其实**大部分时候管得住** ——
-    真相是"挡不挡看在哪儿问"，这种位置敏感的漏比稳定漏更难发现。
-    **读数变了就回来改口**：`_snippet` 改成不切标记（选项 A）、或打包侧对被裁过的行按整份正文重扫（选项 B）之后，
-    第一档就该红 ⇒ 那时把它从"现状"改成"已处置"，并回 `docs/DEVELOPMENT.md#OPEN-031` 划掉那一格。
+    这一格原本是"现状登记"（`test_a_canon_block_whose_marker_is_cut_by_the_snippet_window_still_reaches_the_model`，
+    钉的是"半截标记 ⇒ 正文照旧进模型"），它自己的 docstring 写了"读数变了就回来改口" —— 片 38 的代裁 DEC-010
+    把 `_snippet` 修成不切标记，于是这一条从现状钉改成正面判据，两档都问：
+    ① 查询词落在块内/块之后（以前正是这一档漏）：窗口里的标记要么完整要么根本没有，被挡那条事实的正文不进 `model_input`；
+    ② 查询词落在块之前（原本就裁得动那一档）：读数不变；
+    ③ 反证：两档里笔记**自己的话**都留着 —— 否则"整行干脆不给"也能骗过①，而那不是这道闸要的形状。
     """
     store, notes = vault
     wen = store.create_entity(kind="character", name="沈砚")["id"]
@@ -766,24 +763,27 @@ def test_a_canon_block_whose_marker_is_cut_by_the_snippet_window_still_reaches_t
             store, **_request(store, notes, task_type="continue", chapter_id=chapter["id"], query=query, viewer_entity_id=wen)
         )
 
-    cut = ask("账簿")
-    note_rows = [row for row in cut["included"] if str(row.get("path") or "") == "目击记录.md"]
-    assert note_rows, cut["included"]
-    snippet = str(note_rows[0].get("excerpt") or "")
-    assert "<!-- storyide:fact:" not in snippet and "!-- storyide:fact:" in snippet, snippet
-    assert "账簿藏在灯塔底座" in cut["model_input"], (
-        "现状判据红了：这一格已经不漏了（`_snippet` 或嵌块判定改了口径）⇒ 回来改口：`docs/DEVELOPMENT.md#OPEN-031`"
-    )
+    # ① 以前正是这一档漏：窗口起点掉进标记中间
+    after = ask("账簿")
+    assert "账簿藏在灯塔底座" not in after["model_input"], "被挡事实的正文从检索通道回到了 POV 的模型输入"
+    assert "!-- storyide:" not in after["model_input"], "模型输入里出现了半截标记（那等于判定看不见它）"
+    after_rows = [row for row in after["included"] if str(row.get("path") or "") == "目击记录.md"]
+    assert not after_rows, after["included"]
+    dropped = [row for row in after["omitted"] if str(row.get("source_id") or "") == "note:目击记录.md"]
+    # 实测形状：窗口整段落在被挡的那一块里 ⇒ 整行省略（不是静默少答），理由说得出是嵌块
+    assert dropped and dropped[0]["reason"] == "scope", after["omitted"]
+    assert "嵌入块" in str(dropped[0].get("detail") or ""), dropped[0]
 
+    # ② 原本就裁得动那一档：读数一格没变（标记整段在窗口里 ⇒ 闸看得见它）
     intact = ask("那一夜的账")
     intact_rows = [row for row in intact["included"] if str(row.get("path") or "") == "目击记录.md"]
     assert intact_rows, intact["included"]
-    # 标记完整 ⇒ 那道闸看得见它：块被裁掉，笔记自己的话留着（裁的是那块，不是那一行）
     assert "那一夜的账" in str(intact_rows[0].get("excerpt") or ""), intact_rows[0]
-    assert int(intact_rows[0].get("embedded_withheld") or 0) >= 1, intact_rows[0]
-    assert int(note_rows[0].get("embedded_withheld") or 0) == 0, (
-        "两档差别没了：切成半截标记的那一档也开始裁 ⇒ `_snippet` 或嵌块判定已改口径，回 OPEN-031 改口"
-    )
+    assert int(intact_rows[0].get("embedded_withheld") or 0) == 1, intact_rows[0]
+    assert "账簿藏在灯塔底座" not in intact["model_input"]
+    # ③ 反证：裁的是那一块，不是那一行 —— 笔记自己的话在两档都还有可见的时候
+    #    （①那一档这次整行落在块里，所以是"整行不给"；②这一档块前的话留着。两种都不是"整篇笔记永远不许读"）
+    assert "海风" in intact["model_input"], "目标章的现场材料被顺带裁掉了"
     assert "账簿藏在灯塔底座" not in intact["model_input"], (
         "反向对照红了：标记完整时那道闸也不再裁块 ⇒ 是闸坏了，不是这一格漏了"
     )

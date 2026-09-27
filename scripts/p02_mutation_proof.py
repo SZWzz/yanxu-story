@@ -72,6 +72,7 @@ RUNTIME_CHECKPOINT = REPO / "backend/agent_runtime/checkpoint.py"
 STORY_BACKUP = REPO / "backend/story_backup.py"
 STORY_STATE = REPO / "backend/story_state.py"
 CONTEXT_PREP = REPO / "backend/context_prep.py"  # K05 那个唯一的打包入口
+STORY_RAG = REPO / "backend/story_rag.py"  # 检索通道：摘要窗口与嵌块标记的交界处
 HISTORY_PANEL = REPO / "frontend/src/features/story/HistoryPanel.tsx"  # 历史面那张标签表
 PORT_MATRIX = REPO / "docs/implementation/v0.6.0-p01-port-matrix.md"
 EVENT_PROJECTION = REPO / "backend/agent_runtime/event_projection.py"
@@ -2777,6 +2778,22 @@ MUTATIONS = [
         "  visibility_grants: 'POV 名单',\n",
         "  // MX128：这一族的标签被摘掉，面板该红而不是显示键名\n",
         'tests/test_story_history_gates.py::test_every_diff_collection_has_an_author_label',
+    ),
+    (
+        'MX129 让检索摘要的窗口重新可以切在嵌块标记中间：`!-- storyide:fact:x -->` 认不出来，'
+        '紧跟其后的被挡正文就绕过打包层那道裁块判定进了模型输入（OPEN-031 量到的就是这一族）',
+        STORY_RAG,
+        '    start = _outside_embedded_marker(content, max(0, position - width // 3))\n',
+        '    start = max(0, position - width // 3)  # MX129：不等标记边界了\n',
+        'tests/test_context_prep_service.py::test_a_retrieval_snippet_never_splits_a_canon_marker',
+    ),
+    (
+        'MX130 把"退到标记开头"改成"退到标记结尾"：窗口里只剩块正文、标记整段没了 —— 一样是判定看不见的形状，'
+        '而且它比 MX129 更像"我修过了"。这条钉的是**往哪边退**，不是退不退',
+        STORY_RAG,
+        '            return match.start()\n',
+        '            return match.end()  # MX130：退错方向，标记整段掉出窗口\n',
+        'tests/test_context_prep_service.py::test_a_retrieval_snippet_never_splits_a_canon_marker',
     ),
 ]
 

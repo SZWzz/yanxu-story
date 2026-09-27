@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from .story_state import StoryStateError, StoryStateStore
 from .provider_credentials import normalize_provider_name
-from .utils import validate_path_security
+from .utils import EMBEDDED_MARKER_RE, validate_path_security
 
 
 _WORD_RE = re.compile(r"[A-Za-z0-9_\-]+", re.UNICODE)
@@ -1067,8 +1067,27 @@ def _snippet(content: str, query: str, *, width: int = 180) -> str:
     position = folded.find(query.casefold())
     if position < 0:
         return content[:width].replace("\n", " ")
-    start = max(0, position - width // 3)
+    start = _outside_embedded_marker(content, max(0, position - width // 3))
     return content[start : start + width].replace("\n", " ")
+
+
+def _outside_embedded_marker(content: str, start: int) -> int:
+    """窗口起点掉进嵌块标记中间 ⇒ 退到那个标记的**开头**。
+
+    切开之后的 `!-- storyide:fact:x -->` 不再被 `EMBEDDED_MARKER_RE` 认出来，而块正文紧跟在后面 ——
+    于是"这一条按视角不该进模型"的那段正文绕过了打包层的裁块判定（2026-09-27 实测读数：
+    `!-- storyide:fact:fact_45… --> 账簿藏在灯塔底座 …`，见 `docs/DEVELOPMENT.md#OPEN-031`）。
+    退到开头之后只有两种形状：标记整段在窗口里（闸裁得动），或者整块根本不在窗口里。
+    宽度不变 —— 少给的是命中点**之后**那几个字，不是把秘密留在里面。
+    """
+
+    for match in EMBEDDED_MARKER_RE.finditer(content):
+        if match.start() >= start:
+            # finditer 按位置有序：后面的标记只会更靠后，再问就是白问
+            break
+        if start < match.end():
+            return match.start()
+    return start
 
 
 def _within_any_root(candidate: Path, roots: Sequence[Path]) -> bool:
