@@ -343,6 +343,187 @@ def _child_events(proc) -> list[dict]:
     return events
 
 
+def test_a_heartbeat_only_moves_the_lease_of_the_worker_that_holds_it(tmp_path):
+    """`heartbeat` 只许动持票人自己那一行 —— 拿错票的人连 `updated_at` 都不该碰。
+
+    DEV-20260926-022 记的是"heartbeat/retry 只读码看过"。这一格把它变成读数：
+    持票人续期 ⇒ `True` 且 `lease_expires_at` 往后走；换一把错票去续 ⇒ `False`，
+    并且**整行逐字节不变**（不是"状态没变"那么松：`updated_at` 一旦被人碰过，
+    作者读到的"这条 job 什么时候动过"就开始说谎）。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    job = service.enqueue(task="audit", input={"chapter": "h1"}, idempotency_key="hb-1")
+    row, token = service.claim(worker_id="w1", job_id=job["id"])
+
+    moved = service.heartbeat(job["id"], token, lease_seconds=120)
+    after = service.get(job["id"])
+    assert moved is True, after
+    assert str(after["lease_expires_at"]) > str(row["lease_expires_at"]), (
+        f"续期没把租约推后：{row['lease_expires_at']} → {after['lease_expires_at']}"
+    )
+
+    before = dict(after)
+    assert service.heartbeat(job["id"], "别人的票", lease_seconds=120) is False
+    untouched = service.get(job["id"])
+    assert {k: str(v) for k, v in untouched.items()} == {k: str(v) for k, v in before.items()}, (
+        f"拿错票的那一趟改了行：{ {k: (before[k], untouched[k]) for k in untouched if before.get(k) != untouched.get(k)} }"
+    )
+
+
+def test_a_heartbeat_cannot_reach_a_job_that_is_already_over(tmp_path):
+    """取消/结算之后的续期必须被拒，且不许把行拖回 running。
+
+    **牙检说明（N2 存活）**：把 heartbeat 的 `status = 'running'` 那一半改成永不匹配，这条判据仍然绿 ——
+    因为真正挡住旧持票人的是"进入终态时租约已被清空"（`cancel`/`finish` 都把 `lease_token` 写成 NULL），
+    状态那一半在此是**重复层**，不是被验到的那道。所以这条判据改成把**机制**写出来：
+    终态之后 `lease_token`/`worker_id` 都不在，续期与迟到结算各回各的拒。留着状态条件是防御将来新增"不清租约的终态"，
+    但那是读码理由，不冒充实测覆盖。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    canceled = service.enqueue(task="audit", input={"chapter": "h2"}, idempotency_key="hb-cancel")
+    _, cancel_token = service.claim(worker_id="w1", job_id=canceled["id"])
+    service.cancel(canceled["id"])
+    row = service.get(canceled["id"])
+    assert row["status"] == "canceled" and row["lease_token"] is None and row["worker_id"] is None, row
+    assert service.heartbeat(canceled["id"], cancel_token) is False, "取消之后的续期成功了"
+    assert service.get(canceled["id"])["status"] == "canceled", "续期把取消的行救回去了"
+
+    done = service.enqueue(task="audit", input={"chapter": "h3"}, idempotency_key="hb-done")
+    _, done_token = service.claim(worker_id="w1", job_id=done["id"])
+    service.finish(done["id"], done_token, result={"ok": True})
+    fresh = service.get(done["id"])
+    assert fresh["status"] == "succeeded" and fresh["lease_token"] is None and fresh["worker_id"] is None, fresh
+    assert service.heartbeat(done["id"], done_token) is False, "结算之后的续期成功了"
+
+
+def test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover(tmp_path):
+    """租约到期**不是**"换个人接着跑"：那一趟模型请求到底发生没发生，系统不知道，就得写成 `outcome_unknown`。
+
+    我第一版把这一格写成"过期 ⇒ 另一个 worker 领到同一条"，红在前提上 —— `_recover_expired` 落的是
+    `outcome_unknown` + 清 worker/租约，并且追加一笔事件（判据写错，不是产品缺陷；改成量真正的语义）。
+    这一族要钉的是三件事：状态与理由分得开、旧持票人从此既不能续期也不能结算、作者面读得到那一次到底怎么没了。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    job = service.enqueue(task="audit", input={"chapter": "h4"}, idempotency_key="hb-handover")
+    _, old_token = service.claim(worker_id="w1", job_id=job["id"])
+    # 过期要按**产品自己写的格式**造，不能用 sqlite 的 `datetime('now')`：
+    # 那是 "2026-09-27 13:13:39"（空格分隔、无时区后缀），而列里存的是 ISO 微秒带偏移，
+    # 混用之后"到没到期"变成字符串比大小的巧合，量的就不是那件事了。
+    expired = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat(timespec="microseconds")
+    with store._connect() as connection:
+        connection.execute("UPDATE story_jobs SET lease_expires_at = ? WHERE id = ?", (expired, job["id"]))
+
+    assert service.recover_expired() == [job["id"]], "过期租约没被回收"
+    fresh = service.get(job["id"])
+    assert fresh["status"] == "outcome_unknown", fresh
+    assert str((fresh.get("error") or {}).get("reason")) == "lease_expired", fresh
+    assert fresh["worker_id"] is None and fresh["lease_token"] is None, fresh
+    assert service.heartbeat(job["id"], old_token) is False, "旧持票人还能续一张已经作废的租约"
+    with pytest.raises(JobError, match="lease_invalid"):
+        service.finish(job["id"], old_token, result={"worker": "迟到的 w1"})
+    kinds = [event["event_type"] for event in service.events(job["id"])]
+    assert kinds == ["queued", "running", "outcome_unknown"], f"事件流与账不符：{kinds}"
+    # 结果不明不许由系统替作者决定重跑（同一句性质在 retry 那两条判据里）
+    with pytest.raises(JobError, match="outcome_unknown_requires_manual_review"):
+        service.retry(job["id"], idempotency_key="hb-handover-2")
+
+
+def test_retry_carries_the_bindings_forward_and_counts_the_attempt(tmp_path):
+    """重试是**新起一行**：章/版本/输入指纹必须原样带过去，attempt 前进一格，旧行留在 failed。
+
+    §5.3 要的是"只重算受影响项"与"账实相符"：如果重试把那次的输入绑定丢了，
+    第二次跑的就是另一份材料，而作者看到的是同一个任务。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    chapter = store.create_chapter(note_path="章节/h5.md", title="第5章", status="drafting")
+    failed = service.enqueue(
+        task="draft",
+        input={"chapter": "h5", "prompt": "续写"},
+        idempotency_key="rt-1",
+        input_fingerprint="fp-h5",
+        chapter_id=chapter["id"],
+        chapter_revision_id="rev-1",
+    )
+    _, token = service.claim(worker_id="w1", job_id=failed["id"])
+    service.finish(failed["id"], token, error={"code": "provider_unavailable", "message": "上游没答"})
+    assert service.get(failed["id"])["status"] == "failed"
+
+    again = service.retry(failed["id"], idempotency_key="rt-2")
+    assert again["status"] == "queued" and again["attempt"] == 2, again
+    for key, expected in (
+        ("task", "draft"),
+        ("input_fingerprint", "fp-h5"),
+        ("chapter_id", chapter["id"]),
+        ("chapter_revision_id", "rev-1"),
+    ):
+        assert again[key] == expected, f"重试把 {key} 弄丢了：{again[key]!r} != {expected!r}"
+    assert again["input"] == {"chapter": "h5", "prompt": "续写"}, again["input"]
+    assert service.get(failed["id"])["status"] == "failed", "重试顺手改了那一行失败的账"
+
+
+def test_retry_refuses_the_statuses_that_are_not_mine_to_retry(tmp_path):
+    """没失败的、正在跑的、结果不明的 —— 三种都要各自拒，理由还不能混成一句。
+
+    §8 那条纪律说的是 `unknown` 是**状态**不是错误：把"结果不明"当成可重试，
+    等于允许系统替作者猜那一次模型调用到底发生没发生。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    ok = service.enqueue(task="audit", input={"chapter": "r1"}, idempotency_key="rt-ok")
+    _, ok_token = service.claim(worker_id="w1", job_id=ok["id"])
+    service.finish(ok["id"], ok_token, result={"ok": True})
+    with pytest.raises(JobError, match="job_not_retryable"):
+        service.retry(ok["id"], idempotency_key="rt-ok-2")
+
+    running = service.enqueue(task="audit", input={"chapter": "r2"}, idempotency_key="rt-run")
+    service.claim(worker_id="w1", job_id=running["id"])
+    with pytest.raises(JobError, match="job_not_retryable"):
+        service.retry(running["id"], idempotency_key="rt-run-2")
+
+    unknown = service.enqueue(task="audit", input={"chapter": "r3"}, idempotency_key="rt-unk")
+    _, unknown_token = service.claim(worker_id="w1", job_id=unknown["id"])
+    service.finish(unknown["id"], unknown_token, status="outcome_unknown", error={"code": "timeout"})
+    with pytest.raises(JobError, match="outcome_unknown_requires_manual_review"):
+        service.retry(unknown["id"], idempotency_key="rt-unk-2")
+    assert service.get(unknown["id"])["status"] == "outcome_unknown"
+    with pytest.raises(JobError, match="job_not_found"):
+        service.retry("job_不存在", idempotency_key="rt-ghost")
+
+
+def test_two_retries_of_one_failed_job_currently_both_claim_attempt_two(tmp_path):
+    """**现状钉**（登记为 OPEN-034）：表里没有血缘列，`retry` 的 attempt 是从那一行读出来 +1 算的。
+
+    所以同一行 failed 被点两次重试（各自带新的幂等键）⇒ 两行都写着 `attempt = 2`。
+    这一条不是"这样对"，是把形状钉住：要么补一行 `root_job_id`（属 K02 那 11 处登记的形状），
+    要么把 attempt 改成"同一血缘里 max+1"，两者都会让这一格红。
+    不动它是因为它跨表结构与对外契约，不在本片顺手改。
+    """
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    failed = service.enqueue(task="audit", input={"chapter": "r4"}, idempotency_key="dbl-1")
+    _, token = service.claim(worker_id="w1", job_id=failed["id"])
+    service.finish(failed["id"], token, error={"code": "boom", "message": "炸了"})
+
+    first = service.retry(failed["id"], idempotency_key="dbl-2")
+    second = service.retry(failed["id"], idempotency_key="dbl-3")
+    assert (first["attempt"], second["attempt"]) == (2, 2), (
+        f"attempt 的算法变了：{(first['attempt'], second['attempt'])} ⇒ 回 OPEN-034 改口并划掉那一格"
+    )
+    assert first["id"] != second["id"], "两条重试共用了同一行：那才是真丢账"
+
+
 def test_two_real_processes_contending_never_both_own_the_same_job(tmp_path):
     """跨进程抢单：两个真 worker 进程各自一条连接，同一条 job 不许被两边都结算成自己的。
 

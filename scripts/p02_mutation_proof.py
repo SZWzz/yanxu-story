@@ -2804,6 +2804,35 @@ MUTATIONS = [
         '                    raise JobError("already_claimed")  # MX131：换下一条那一步退回成撵走 worker\n',
         'tests/test_job_late_result.py::test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error',
     ),
+    (
+        'MX132 heartbeat 不再比对票面（只要求"有张票"）：任何拿着旧票的人都能替现任 holder 续租约',
+        STORY_JOBS,
+        'WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token = ?\n                """,\n                (expires, _now(), job_id',
+        'WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token IS NOT NULL\n                """,\n                (expires, _now(), job_id',
+        'tests/test_job_late_result.py::test_a_heartbeat_only_moves_the_lease_of_the_worker_that_holds_it',
+    ),
+    (
+        'MX133 把到期回收的比较反过来：过期租约永远回收不到，迟到的那一趟会一直被当成"还在跑"',
+        STORY_JOBS,
+        "AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
+        "AND lease_expires_at IS NOT NULL AND lease_expires_at >= ?",
+        'tests/test_job_late_result.py::test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover',
+    ),
+    (
+        'MX134 retry 不再把"结果不明"单独挡住（换成一句通用拒答）：作者就分不清"不许重试"与"要人工核对"，'
+        '而 §8 要的是 unknown 当一个状态、不当一个错误',
+        STORY_JOBS,
+        'raise JobError("outcome_unknown_requires_manual_review")',
+        'raise JobError("job_not_retryable")',
+        'tests/test_job_late_result.py::test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover',
+    ),
+    (
+        'MX135 retry 不带 attempt 前进：第二次跑看起来像第一次，作者与后续排障都读不出这是第几回',
+        STORY_JOBS,
+        'attempt=int(row["attempt"]) + 1,',
+        'attempt=1,',
+        'tests/test_job_late_result.py::test_retry_carries_the_bindings_forward_and_counts_the_attempt',
+    ),
 ]
 
 
