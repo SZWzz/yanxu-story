@@ -608,14 +608,19 @@ def test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records(
     assert secret["id"] not in sent, f"被挡那条事实的 id 原样送进了模型：{sent[:600]}"
     assert "灯座夹层里那把钥匙" not in sent, f"正文跟着 id 一起回去了：{sent[:600]}"
 
-    # 摘掉身份不等于把"被挡过"这件事一起摘掉：模型那一侧仍要读得到聚合（§4.3）
+    # 摘掉身份不等于把"被挡过"这件事一起摘掉：模型那一侧仍要读得到聚合（§4.3）。
+    # 〔改判据的理由：DEV-20260927-046 / DEC-011〕原来这一格钉的是 `count == 1`，读的是**桩服务收到的真实请求体**；
+    # DEC-004 澄清之后，"随隐藏材料增减的精确条数"不许留在模型面（原始计数只留作者审计），
+    # 于是"有东西被挡"这句改由 `scope_limited` 承载 —— 这一格仍然量的是真实请求体，只是换了它该问的性质。
     aggregates = [
         row["withheld"]
         for row in (json.loads(text or "{}") for text in contents)
         if isinstance(row.get("withheld"), dict)
     ]
-    assert [item["count"] for item in aggregates] == [1], (
-        f"模型读不出「有 1 条按你的视角挡下了」⇒ 只能把空结果读成「书里没有这一条」：{aggregates}"
+    assert aggregates, "请求体里一个 withheld 聚合都没有 ⇒ 空结果会被模型读成「书里没有这一条」"
+    assert all(item.get("scope_limited") is True for item in aggregates), aggregates
+    assert not any("count" in item or any("count" in kind for kind in item["kinds"]) for item in aggregates), (
+        f"精确隐藏条数又回到模型面了：{aggregates}"
     )
     assert aggregates[0]["kinds"][0]["record_type"] == "fact", aggregates
     assert aggregates[0]["kinds"][0]["reason"], aggregates

@@ -2202,7 +2202,11 @@ def test_the_model_face_of_a_tool_result_does_not_name_withheld_records(tmp_path
     assert secret["id"] not in model_text, f"模型那一份还在点名被挡的事实：{model_text[:500]}"
     withheld = json.loads(model_text)["withheld"]
     assert isinstance(withheld, dict), f"模型侧还拿着逐条列表：{withheld}"
-    assert withheld["count"] == 1, withheld
+    assert withheld["scope_limited"] is True, withheld
+    # 〔改判据的理由：DEV-20260927-046 / DEC-011〕原来钉的是 `count == 1` ——
+    # DEC-003③ 要模型知道"有东西被挡"，DEC-004 又不让一枚随隐藏材料增减的数留在模型面，两句互相矛盾。
+    # 现在"被挡过"由 `scope_limited` 说，精确条数只留在下面那条 `scope_audit` 里。
+    assert "count" not in withheld, f"模型侧又拿到精确隐藏条数了：{withheld}"
     assert withheld["kinds"][0]["record_type"] == "fact", withheld
     assert withheld["kinds"][0]["reason"], "聚合里连理由都没有 ⇒ 模型只能把『被挡』读成『没有』"
 
@@ -2281,8 +2285,11 @@ def test_a_blocked_row_does_not_keep_its_own_title_or_stable_id_in_the_model_tex
     assert hidden["later_chapter"] not in chapter_text, (
         f"被挡那一章的稳定 id 还在模型那一份里：{chapter_text[:500]}"
     )
-    assert json.loads(chapter_text)["withheld"]["count"] == 1, (
-        f"摘掉行却连『有一条被挡』都不说 ⇒ 模型会读成『这本书只有 1 章』（§4.3）：{chapter_text[:500]}"
+    assert json.loads(chapter_text)["withheld"]["scope_limited"] is True, (
+        f"摘掉行却连『有东西被挡』都不说 ⇒ 模型会读成『这本书只有 1 章』（§4.3）：{chapter_text[:500]}"
+    )
+    assert "count" not in json.loads(chapter_text)["withheld"], (
+        f"章这一面也不许把精确隐藏条数交给模型（DEC-011）：{chapter_text[:500]}"
     )
 
     entity_result = asyncio.run(

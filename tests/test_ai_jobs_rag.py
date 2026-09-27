@@ -164,6 +164,46 @@ def test_hybrid_rag_fuses_local_dense_graph_and_backlinks_with_local_reranking(t
     assert any(item["type"] == "entity" and item["label"] == "顾宁" for item in context["graph_results"])
 
 
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "DEC-012 已裁「本地 dense 臂零重合当无信号」，但**先**要解耦一处冲突："
+        "图那一臂的 `dangling_reference_count`/`dangling_paths` 现在是从 `seed_paths`"
+        "（= 已经进了结果的那些路径）里数出来的（`story_rag.py#_graph_retrieval`），"
+        "所以任何相关度下限都会顺手把「这一篇已不在盘上」的留痕一起静默掉 —— "
+        "那是 `#DEV-20260926-018` 故意建的保证，比 0.5 底分更贵。"
+        "先把悬空引用检查搬到不依赖结果集的那一层（OPEN-035），再落地这一格；"
+        "搬完之后这一条会自己变 XPASS ⇒ strict 把它拉红，届时摘掉标记。"
+    ),
+)
+def test_the_local_dense_arm_treats_zero_overlap_as_no_signal(tmp_path):
+    """本地词袋那一臂不许给"一个字都不重合"的稿子发一张 0.5 的入场券（OPEN-017 的裁定 DEC-012）。
+
+    分数原来是 `(余弦 + 1) / 2` ⇒ 零重叠的余弦是 0，底分就是 0.5，任何查询都能带出接近 `limit` 篇 ——
+    2026-09-27 实测过：把一份笔记改成与"灯塔"一字不重合之后 `trace.dense.result_count` 仍是 2。
+    后果不是分数难看，是**交给模型的参考资料可以毫不相关**，而那一句是 §5.2 的契约。
+    远端语义向量这一臂**不在这里改**：字面不重合而语义相近是正当情形，要不要 `min_similarity` 得作者给数。
+    """
+    notes = tmp_path / "notes"
+    (notes / "chapters").mkdir(parents=True)
+    (notes / "chapters" / "relevant.md").write_text("灯塔规则：潮汐改变时，灯火必须熄灭。", encoding="utf-8")
+    (notes / "chapters" / "unrelated.md").write_text("盐帮在栈桥边点了三次卯，没人提账。", encoding="utf-8")
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    context = retrieve_story_context(notes, store, "灯塔规则")
+
+    paths = {str(item.get("path") or "") for item in context["results"]}
+    assert "chapters/relevant.md" in paths, f"该召回的那篇也没了：{sorted(paths)}"
+    assert (context.get("trace") or {}).get("dense", {}).get("result_count") == 1, context.get("trace")
+    # 反空读数：`trace.dense` 只有条数没有清单，所以"是哪一篇被挡在门外"要问结果项自己的通道。
+    # （第一版我拿 `trace.dense.results` 去比，那一格压根不存在 ⇒ "不含"永远成立，等于什么都没断言。）
+    unrelated = next(
+        (item for item in context["results"] if str(item.get("path") or "") == "chapters/unrelated.md"), None
+    )
+    assert unrelated is None or "dense" not in (unrelated.get("channels") or []), (
+        f"零重叠的那篇从 dense 那一臂被当成材料交了：{unrelated}"
+    )
+
+
 def test_hybrid_rag_can_use_cloud_reranker_contract_without_persisting_key(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     from backend.story_rag import get_reranker_settings, update_reranker_settings
