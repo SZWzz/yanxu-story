@@ -247,14 +247,13 @@ SECRET_EVENT = "老码头那一夜，押船的暗号第一次被念出口"
 # 于是这两格在 POV 档挡不挡得下，量的是**第三道门自己**，不是两轴碰巧挡的（归因分开的口径来自 DEV-20260927-013）。
 SECRET_POV_LIST = "这条线我只准备讲给阿禾一个人听"
 SECRET_PRIVATE = "沈砚与灯翁其实是同父异母的兄弟"
-# 现状（`#DEV-20260927-040` 量出来并钉住）：作者档那一趟今天有这四个面把 `private` 的正文端进模型输入。
-# 归因不在判定 —— `record_scope(viewer=None)` 现在就会把 private 判成不可给；是这四面**在作者档根本不问判定**。
-# 这张表别处的判据钉的都是"POV 档不许带、作者档照带"，`private` 是第一批两档都不许带的材料，
-# 所以它需要一个自己的读数格。四个面名一旦对不上就红：变多＝新漏；变零＝那片把作者档也接上同一处判定，
-# 届时把这条改成"两档都不许带"并划掉 DEC-007 剩下的那半句。
-PRIVATE_LEAK_IN_AUTHOR_TIER = frozenset(
-    {"diff_story_commit", "get_story_relationship", "list_story_audits", "list_story_relationships"}
-)
+# `private` 那一行在两档都不许进模型输入：判据是
+# `test_a_private_record_never_enters_model_input_in_either_tier`（片 37 换成的正面断言），
+# POV 档那一趟另外还在 `test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows` 里量。
+# 〔片 36 曾在这里钉一张现状表 `PRIVATE_LEAK_IN_AUTHOR_TIER`（作者档四面带出 `private` 正文），
+# 片 37 把作者档接上同一处判定之后它归零 —— 按 `#DEV-20260927-040` 下一步① 那句换成正面断言，
+# 原表里那四个面名（`diff_story_commit` / `get_story_relationship` / `list_story_audits` /
+# `list_story_relationships`）就是当时实测到的漏点，不静默抹掉。〕
 
 MARKERS = {
     "fact 正文": SECRET_FACT,
@@ -1051,49 +1050,67 @@ def test_the_probe_reaches_the_blocked_material(tmp_path):
         assert markers or rows, f"{name} 在作者档也问不出被挡材料：这条判据是空的，不许算通过"
 
 
+# 作者档在**这一格**的应然读数：`pov-limited` 那行的自由文本照带（名单管的是"给哪个视角"，
+# 不是"瞒着作者" —— DEC-009 把 OPEN-032 裁成这一读法）。多出来＝过度拦截，少了＝口径变了。
+POV_LIMITED_IN_AUTHOR_TIER = frozenset(
+    {"diff_story_commit", "list_story_audits", "list_story_relationships"}
+)
+
 
 def test_a_private_record_never_enters_model_input_in_either_tier(tmp_path):
-    """DEC-007 那句"含作者档模型"要有尺子：`private` 那一行在**两档**都不许被读面带出正文。
+    """片 37 换成的正面断言：`private` 那一行的正文在**两档**都不许进模型输入（DEC-007 后半句）。
 
-    这张表别处的判据量的都是"POV 档不许带、作者档照带"（那才是范围判定该长的样子）；
-    `private` 不一样 —— 它不是"给谁的视角"问题，作者档那一趟的模型输入同样不许带。
-    所以这一条按**作者档**把每个读面都问一遍，只看正文标记那把尺子
-    （第二把尺子"整条回来"在作者档不适用：那里本来就没有过滤，拿它问会一片假红）。
-    射程也说清楚：`ARGS` 每个面只对准一条被挡记录，这里另把 `get_story_relationship`
-    直接对准 `private` 那一行问一次 —— 否则"没有一个面问得到它"会被读成"没有一个面漏"，
-    那正是这张表第一次量错过的空读数形状。
+    这条判据在片 36 是一张"现状漏点表"（作者档四面带出 `private` 正文）。DEV-040 下一步①
+    写的是"改完把这条判据换成两档都不许带的正面断言" —— 换的是判据，**名字沿用**：
+    `docs/DEVELOPMENT.md#DEV-20260927-040` 里那句引用要还能落到活符号上（锚点门会盯这件事）。
+
+    三条一起量，缺一会读成别的东西：
+    ① 44 个面（外加对准 `private` 那一行直调的 `get_story_relationship`）在两档都问不出那段正文；
+    ② `pov-limited` 那行的正文在作者档**照带**，且就是在册那三个面 ——
+       把这条钉成集合相等，是为了让"顺手把作者档也变成 POV 档"这种修法当场红；
+    ③ 反证：作者档对**别的**被挡材料（POV 因缺认知挡下的那条事实）照旧读得到。
     """
 
     store, notes, ids = _vault(tmp_path)
     tools = _read_tools()
     private_marker = "private 那行的自由文本"
     pov_marker = "pov-limited 那行的自由文本"
-    missed = []
-    readings = {}
+    leaked_private = []
+    leaked_pov = []
     for name in sorted(tools):
         spec = tools[name]
-        payloads = [_invoke(store, notes, spec, ids, tmp_path, scope="author")]
+        payloads = []
+        for tier in ("author", "pov"):
+            try:
+                payloads.append(_invoke(store, notes, spec, ids, tmp_path, scope=tier))
+            except SkillError:
+                # 与 `test_pinned_gated_tools…` 同一句口径：拒答就是"这一趟没带材料"。
+                # 两档各问一遍以后这一支更容易碰到（`view_skill` 在 POV 档就是拒答）。
+                continue
         if name == "get_story_relationship":
-            # 这一面的参数名是 id（不是 record_id）—— 第一版写错，红在 pydantic 的字段校验上
-            direct = _invoke_named(store, notes, spec, tmp_path, id=ids["private_rel"])
-            payloads.append(direct)
-        found_private = set()
-        found_pov = set()
+            payloads.append(_invoke_named(store, notes, spec, tmp_path, id=ids["private_rel"]))
+        markers: set[str] = set()
         for payload in payloads:
-            markers = _scan(payload)
-            found_private |= {private_marker} if private_marker in markers else set()
-            found_pov |= {pov_marker} if pov_marker in markers else set()
-        readings[name] = (bool(found_private), bool(found_pov))
-        if found_private:
-            missed.append(name)
-    assert set(missed) == PRIVATE_LEAK_IN_AUTHOR_TIER, (
-        f"作者档带 `private` 正文的那一族面名变了：实测={sorted(set(missed))} 在册={sorted(PRIVATE_LEAK_IN_AUTHOR_TIER)}；"
-        "变多是新缺陷，变零说明已把作者档接上同一处判定 —— 两种都要回 `#DEV-20260927-040` 改口。"
+            markers |= _scan(payload)
+        if private_marker in markers:
+            leaked_private.append(name)
+        if pov_marker in markers:
+            leaked_pov.append(name)
+    assert not leaked_private, (
+        f"`private` 的正文仍进模型输入：{sorted(leaked_private)}；"
+        "这一族是 DEC-007 的硬约束（含作者档模型），见 `#DEV-20260927-040` 下一步①"
     )
-    # 反空读数：同一次作者档读数里，这三个面确实带得出 `pov-limited` 那行的正文
-    # ⇒ 它们对 `private` 的"带"不是碰巧，四面里唯一不带 pov-limited 的那一个是直调对准 private 那一行问的
-    carried_pov = {name for name, (private, limited) in readings.items() if limited}
-    assert carried_pov, readings
+    assert set(leaked_pov) == POV_LIMITED_IN_AUTHOR_TIER, (
+        f"作者档带 `pov-limited` 正文的面名对不上：实测={sorted(set(leaked_pov))} "
+        f"在册={sorted(POV_LIMITED_IN_AUTHOR_TIER)}；变少＝作者档被当成了 POV 档（越权拦截），"
+        "变多＝这一格的读法变了，两种都要回 DEC-009 改口"
+    )
+    # ③ 反证：`ids["secret"]` 那条事实在夹具里已被改过一轮，POV 档两把尺子都问不到它，
+    #    作者档必须照样读得到改后的正文（否则①可以靠"把作者档改成 POV 档"骗过去）
+    fact_markers = _scan(_invoke_named(store, notes, tools["get_story_fact"], tmp_path, id=ids["secret"]))
+    assert "改后的秘密正文" in fact_markers, (
+        "作者档连 POV 那几格挡下的普通材料也不带了 —— 这不是 DEC-007 要的那道门，是把作者档改成了 POV 档"
+    )
 
 
 def test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows(tmp_path):

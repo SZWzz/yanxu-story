@@ -459,10 +459,12 @@ def _scope_partition(
     active: Mapping[str, Any],
     rows: list[tuple[str, str, Any]],
 ) -> tuple[list[Any], list[dict[str, Any]]]:
-    """一次批量判定把候选切成两堆：`[(类型, id, 负载)]` → (可给, 挡下)。"""
+    """一次批量判定把候选切成两堆：`[(类型, id, 负载)]` → (可给, 挡下)。
 
-    if not active["filtered"]:
-        return [payload for _type, _id, payload in rows], []
+    两档都要问：`filtered` 说的是"这一趟按视角裁"，不是"可以完全不问判定" ——
+    `private` 那一类记录连作者档也不进模型（DEC-007），而作者档那一支的判定只会挡这一道门。
+    """
+
     # 空串、别的项目的 id、已被删掉的引用都不是"本项目的可判记录"：直接送进判定会换来
     # 一句 `record_id is required`，一次清单调用整个炸掉（2026-09-27 实测到不绑章的 setting run 就是这样）
     universe = _judgeable(
@@ -508,7 +510,6 @@ def _sliced(rows: list[Any]) -> Callable[[int, int], list[Any]]:
 
 
 def _scope_window(
-    active: Mapping[str, Any],
     limit: int,
     fetch_page: Callable[[int, int], list[Any]],
     judge: Callable[[list[Any]], tuple[list[Any], list[dict[str, Any]]]],
@@ -525,9 +526,6 @@ def _scope_window(
     只有真被挡下行时才继续往下走。走满名额之后剩下的行既不给也不点名，那正是 `limit` 的含义。
     """
 
-    if not active["filtered"]:
-        # 作者档：一次判定都不该跑，取一页就是一页（与改之前同价）
-        return list(fetch_page(0, max(1, int(limit)))), []
     kept: list[Any] = []
     withheld: list[dict[str, Any]] = []
     previous_page: list[Any] | None = None
@@ -3582,7 +3580,6 @@ async def _git_diff(ctx: AgentToolContext, args: GitDiffArgs) -> dict[str, Any]:
 async def _search_story(ctx: AgentToolContext, args: SearchStoryArgs) -> dict[str, Any]:
     active = _tool_scope(ctx)
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         lambda offset, size: ctx.store.search_story(args.query, limit=size, offset=offset),
         lambda page: _scope_partition(
@@ -3873,10 +3870,10 @@ def _scope_filter_list(
 
     RAG 那类回包的条目形状不止一种（笔记块、结构化记录、图结果），逐格取身份比
     按 key 猜形状可靠：以后多一种条目也不需要有人记得回来改这里。
+
+    与 `_scope_partition` 同一句口径：作者档也要问，只是那一支的判定只挡 `visibility`（DEC-007）。
     """
 
-    if not active["filtered"]:
-        return rows, []
     note_index = (
         _note_chapter_index(ctx.store)
         # 只有真的带着"文件形状"的条目才值得去查一次章节表（图与实体列表不需要）
@@ -3927,7 +3924,7 @@ def _filter_note_path_list(
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     """一串笔记路径也过同一道闸：被挡那一章的那一条整条抹掉，只留 `withheld` 的身份与理由。"""
 
-    if not active["filtered"] or not items or not all(isinstance(item, str) for item in items):
+    if not items or not all(isinstance(item, str) for item in items):
         return items, []
     index = _note_chapter_index(ctx.store)
     kept: list[Any] = []
@@ -3988,8 +3985,6 @@ def _filter_record_id_refs(
     返回 `(接管了吗, 新值, 留痕)`：不接管就交回原格让递归继续处理。
     """
 
-    if not active["filtered"]:
-        return False, value, []
     if isinstance(value, Mapping):
         candidates = [str(item) for item in value if _looks_like_record_id(str(item))]
         if not candidates:
@@ -4177,8 +4172,6 @@ def _scope_filter_diff(
 ) -> list[dict[str, Any]]:
     """历史差分读的就是那些记录本身：被挡的那条，改前与改后一起丢，只留身份与理由。"""
 
-    if not active["filtered"]:
-        return []
     withheld: list[dict[str, Any]] = []
     for collection, record_type in _DIFF_RECORD_TYPES.items():
         block = diff.get(collection)
@@ -4371,7 +4364,6 @@ async def _search_agent_memory(ctx: AgentToolContext, args: SearchAgentMemoryArg
 
     # 检索列按融合分数排（同分稳定），所以这一格也能"往下走一格"：被挡的那条不许占掉可给那条的名额
     long_term, withheld = _scope_window(
-        active,
         args.limit,
         lambda offset, size: memory.search(args.query, limit=size, offset=offset),
         judge,
@@ -4544,10 +4536,11 @@ def _record_verdict(
 
     拿着 id 再问一次，和从搜索里直接读到正文，是同一条泄漏的两半 —— 只堵前一半
     等于允许模型用历史里那条 id 把秘密换回来。
+
+    两档都要问：作者档那一支的判定只挡 `visibility`（`#StoryStateStore.record_scope` 里
+    `clean_viewer is None` 那一段），所以"作者能看到自己全部资料"这句不受影响（DEC-007）。
     """
 
-    if not active["filtered"]:
-        return None
     if not str(record_id or "").strip():
         # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，
         # 送去判定只会得到 `record_id is required` —— 让调用方按"这一层判不动"继续往下走
@@ -4682,7 +4675,6 @@ async def _find_story_semantic_references(ctx: AgentToolContext, args: StoryRefe
             "withheld": [blocked_entity],
         }
     kept, withheld = _scope_window(
-        active,
         args.limit,
         lambda offset, size: find_story_references(
             ctx.store, args.entity_id, limit=size, offset=offset, notes_root=ctx.notes_root
@@ -4706,7 +4698,6 @@ async def _list_story_audits(ctx: AgentToolContext, args: ListAuditsArgs) -> dic
     # 一道通用的树过滤同时管两件事：这一行自己写着它属于哪一章（整行挡下），
     # 以及留下的那一份里嵌着**全项目**的实体/事实快照（那一格里逐条裁）
     kept, withheld = _scope_window(
-        active,
         args.limit,
         lambda offset, size: service.list_audits(
             chapter_id=args.chapter_id, limit=size, offset=offset
@@ -4738,7 +4729,7 @@ async def _list_story_findings(ctx: AgentToolContext, args: ListFindingsArgs) ->
             ],
         )
 
-    kept, withheld = _scope_window(active, args.limit, _sliced(findings), judge)
+    kept, withheld = _scope_window(args.limit, _sliced(findings), judge)
     return {
         "project_id": ctx.project_id,
         "findings": _bounded(kept, 20_000),
@@ -4796,7 +4787,7 @@ async def _list_story_setting_candidates(ctx: AgentToolContext, args: ListSettin
     active = _tool_scope(ctx)
     # 候选行的身份嵌在 `payload` 里（`chapter_id` 与证据引文）：读这一面就等于读那一章的正文
     kept, withheld = _scope_window(
-        active, args.limit, _sliced(candidates), lambda page: _scope_filter_tree(ctx, active, page)
+        args.limit, _sliced(candidates), lambda page: _scope_filter_tree(ctx, active, page)
     )
     return {
         "project_id": ctx.project_id,
@@ -4843,7 +4834,6 @@ async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) ->
     active = _tool_scope(ctx)
     chapters = ctx.store.list_chapters(status=args.status)
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         _sliced(chapters),
         lambda page: _scope_partition(
@@ -4856,7 +4846,6 @@ async def _list_story_chapters(ctx: AgentToolContext, args: ListChaptersArgs) ->
 async def _list_story_entities(ctx: AgentToolContext, args: ListEntitiesArgs) -> dict[str, Any]:
     active = _tool_scope(ctx)
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         lambda offset, size: ctx.store.list_entities(
             kind=args.kind, query=args.query, status=args.status, limit=size, offset=offset
@@ -4880,7 +4869,6 @@ async def _list_story_relationships(
         status=args.status,
     )
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         _sliced(relationships),
         lambda page: _scope_partition(
@@ -4913,7 +4901,6 @@ async def _list_story_facts(ctx: AgentToolContext, args: ListFactsArgs) -> dict[
         status=args.status,
     )
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         _sliced(facts),
         lambda page: _scope_partition(ctx, active, [("fact", str(row["id"]), row) for row in page]),
@@ -4932,7 +4919,6 @@ async def _list_story_threads(ctx: AgentToolContext, args: ListThreadsArgs) -> d
             if needle in f"{thread['title']} {thread['summary']}".casefold()
         ]
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         _sliced(threads),
         lambda page: _scope_partition(ctx, active, [("thread", str(row["id"]), row) for row in page]),
@@ -4975,7 +4961,7 @@ async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict
     # 诊断行自己写着它说的是哪条记录（`relationship_id` 这类键）：那一格过同一道闸。
     # 2026-09-27 实测：这一面此前一次判定都没跑，被挡那条关系的 id 连同"它缺证据"一起进了模型输入。
     kept, withheld = _scope_window(
-        active, 200, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
+        200, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
     )
     return {
         "project_id": ctx.project_id,
@@ -4991,7 +4977,7 @@ async def _list_pending_proposals(ctx: AgentToolContext, args: ListProposalsArgs
     # 挂起的提案里就是"将要写进正典的那一份"：正文在被挡那一章的新稿与那条事实的新值上，
     # 绕开这道闸等于让模型先读到还没发生的正典改动
     kept, withheld = _scope_window(
-        active, args.limit, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
+        args.limit, _sliced(rows), lambda page: _scope_filter_tree(ctx, active, page)
     )
     return {
         "project_id": ctx.project_id,
@@ -5068,7 +5054,6 @@ async def _list_story_narrative_runs(
     active = _tool_scope(ctx)
     # 运行行自己写着它属于哪一章，`input` 里还嵌着那一章的标题与修订号：整行过同一道闸
     allowed, withheld = _scope_window(
-        active,
         args.limit,
         _sliced(runs),
         lambda page: _scope_partition(
