@@ -54,10 +54,10 @@ def test_an_edited_passage_answers_with_the_new_sentence_not_the_old_one(tmp_pat
     _write(notes, "章节/0001.md", "# 第1章\n\n信标整夜没灭，甲板上只剩风声。\n")
     second = retrieve_story_context(notes, store, "灯塔", limit=5)
     # 断的是"被改掉那句话不再被当成现行材料端出来"。
-    # 这篇**仍可能出现在结果里** —— 那不是本条要管的事：dense 那一臂对完全不相似的向量
-    # 也给 (0+1)/2 = 0.5 的底分、且没有下限，所以任何查询都会带出接近 limit 篇
-    # （实测：改到与"灯塔"一字不重合之后 `dense.result_count = 2`、score 0.55）。
-    # 那一格是检索精度问题，另记 OPEN-017 等作者定阈值口径，不在这里偷偷改判据对象。
+    # 这篇**还可能出现在结果里**（图/反链那一臂照样能走到它），那不是本条要管的事。
+    # 〔2026-09-27 更新：当时写下这段的原因是"dense 臂对零重合也给 0.5 底分、任何查询都带得动"，
+    # 那一格已按 DEC-012 收进 `#_dense_search`（本地臂按 token 有无交集判）；
+    # 当时它挡的是"别把检索精度问题混进失效判据"，这句仍然成立，只是不再有那个底分了。〕
     assert "灯塔" not in _snippets(second), (
         "改掉的句子还在被当作正文答案返回：向量块或图节点没跟着这次修订失效"
     )
@@ -86,6 +86,33 @@ def test_only_the_touched_note_is_recomputed_not_the_whole_vault(tmp_path):
     assert after["index"]["updated_chunks"] < total, (
         f"只改了一篇却重算了 {after['index']['updated_chunks']}/{total} 块：全库重算"
     )
+
+
+def test_a_dangling_reference_is_reported_even_with_no_seeds_at_all(tmp_path):
+    """"图上还挂着一篇已不在盘上的稿子"是一句**事实**，不许取决于这一趟检索到了谁（OPEN-035）。
+
+    第一版我把这一格放在整条检索链上量（删掉一篇、只留一篇毫不相关的稿子引用它）—— 结果**当场就绿**：
+    `matched` 那一圈会拿 token 重合去过每个节点的 `label/snippet/metadata`，而 metadata 里带着反向链接，
+    于是引用关系自己把那条路径带进了 `add_note`。那不是我要钉的性质，是另一条巧合的路径。
+    所以观察点搬到这里：直接问 `_graph_retrieval`，`seed_paths` 传空、查询词与所有节点都不重合 ⇒
+    今天 `dangling` 一格都不报（`dangling` 只在 `add_note` 被叫到时累加，而它是否被调用取决于种子与图扩展）。
+    真正的后果在 DEC-012 那一面：相关度一收，`test_a_deleted_note_stops_answering…` 的
+    `dangling_reference_count` 从 1 掉到 0 —— 一条失效保证的可见性不能靠"另一条臂恰好把无关稿子塞进结果"兑现。
+    """
+    from backend.story_rag import _graph_retrieval
+
+    store, notes = _project(tmp_path)
+    doomed = "章节/0001.md"
+    _write(notes, doomed, "# 第1章\n\n盐帮欠的是血债。\n")
+    _write(notes, "章节/0002.md", "# 第2章\n\n信标整夜没灭：[[章节/0001.md]]\n")
+    retrieve_story_context(notes, store, "信标", limit=3)  # 建索引，让图与 DB 那侧的引用先落下来
+    (notes / doomed).unlink()
+
+    arm = _graph_retrieval(notes, store, "毫无关系的问句", seed_paths=set())
+    assert arm["trace"]["dangling_reference_count"] >= 1, (
+        f"图上挂着一篇已不在盘上的稿子，却没有一格留痕（留痕被检索结果牵着走）：{arm['trace']}"
+    )
+    assert doomed in arm["trace"]["dangling_paths"], arm["trace"]
 
 
 def test_a_deleted_note_stops_answering_and_its_chunks_leave_the_index(tmp_path):

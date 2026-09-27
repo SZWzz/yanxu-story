@@ -164,18 +164,6 @@ def test_hybrid_rag_fuses_local_dense_graph_and_backlinks_with_local_reranking(t
     assert any(item["type"] == "entity" and item["label"] == "顾宁" for item in context["graph_results"])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "DEC-012 已裁「本地 dense 臂零重合当无信号」，但**先**要解耦一处冲突："
-        "图那一臂的 `dangling_reference_count`/`dangling_paths` 现在是从 `seed_paths`"
-        "（= 已经进了结果的那些路径）里数出来的（`story_rag.py#_graph_retrieval`），"
-        "所以任何相关度下限都会顺手把「这一篇已不在盘上」的留痕一起静默掉 —— "
-        "那是 `#DEV-20260926-018` 故意建的保证，比 0.5 底分更贵。"
-        "先把悬空引用检查搬到不依赖结果集的那一层（OPEN-035），再落地这一格；"
-        "搬完之后这一条会自己变 XPASS ⇒ strict 把它拉红，届时摘掉标记。"
-    ),
-)
 def test_the_local_dense_arm_treats_zero_overlap_as_no_signal(tmp_path):
     """本地词袋那一臂不许给"一个字都不重合"的稿子发一张 0.5 的入场券（OPEN-017 的裁定 DEC-012）。
 

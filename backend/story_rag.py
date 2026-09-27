@@ -1186,6 +1186,28 @@ def _graph_node_path(node: Mapping[str, Any]) -> str:
     return ""
 
 
+def _graph_note_paths(nodes: Mapping[str, Mapping[str, Any]], edges: list[dict[str, Any]]) -> set[str]:
+    """图自己知道的那些笔记路径：节点 id、节点上的 path 字段、边两端的 id 都算。
+
+    问"这一篇还在不在盘上"要拿全集去问，不能只问这一趟检索到的那几篇（OPEN-035）。
+    """
+
+    found: set[str] = set()
+    for node_id, node in nodes.items():
+        if str(node_id).startswith("note:"):
+            found.add(str(node_id)[len("note:") :])
+        for key in ("path", "note_path"):
+            value = str(node.get(key) or "").strip()
+            if value:
+                found.add(value)
+    for edge in edges:
+        for key in ("source", "target"):
+            endpoint = str(edge.get(key) or "")
+            if endpoint.startswith("note:"):
+                found.add(endpoint[len("note:") :])
+    return {path for path in found if path}
+
+
 def _graph_retrieval(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1260,6 +1282,12 @@ def _graph_retrieval(
     note_evidence: dict[str, dict[str, Any]] = {}
     dangling: set[str] = set()
     vault_root = Path(notes_root).expanduser().resolve()
+    # 先按图自己知道的那些路径问一遍"还在不在盘上"。这一格不能等 `add_note` 顺路发现 ——
+    # 那要求这一篇先被检索结果或图扩展走到，于是"引用悬空"这件事实的可见性会被相关度过滤牵着走
+    # （落地检索下限时实测到计数从 1 掉到 0，见 OPEN-035）。
+    for candidate in _graph_note_paths(nodes, edges):
+        if not (vault_root / candidate).is_file():
+            dangling.add(candidate)
 
     def add_note(path: str, score: float, channel: str, evidence: Mapping[str, Any]) -> None:
         if not path:
@@ -1360,10 +1388,17 @@ def _dense_search(
         best: dict[str, dict[str, Any]] = {}
         excluded_roots = tuple(exclude_paths)
         counted: set[str] = set()
+        # 本地那一臂的向量是 `cjk_tokens` 的**特征哈希**：两段毫无共同 token 的文本也会因碰撞得到
+        # 一个小而正的余弦（实测 0.0256），于是 `(余弦+1)/2` 给任何查询都发一张 ~0.5 的入场券，
+        # 毫不相关的稿子就这样被当成"交给模型的参考资料"（DEC-012 裁的不是阈值，是这向量自己的构造）。
+        # 远端语义向量不走这一步：字面不重合而意思相近是正当情形，要不要 `min_similarity` 得作者给数。
+        local_query_tokens = cjk_tokens(query) if provider == "builtin-local" else None
         for row in rows:
             path = str(row["path"])
             if path not in counted and _note_is_excluded(root, path, excluded_roots, excluded_counter):
                 counted.add(path)
+                continue
+            if local_query_tokens is not None and not (local_query_tokens & cjk_tokens(str(row["text"] or ""))):
                 continue
             try:
                 candidate_vector = tuple(float(value) for value in json.loads(row["embedding_json"]))
