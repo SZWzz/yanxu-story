@@ -2005,8 +2005,11 @@ def test_the_git_status_face_does_not_name_a_chapter_the_reader_has_not_reached(
     _git(git, notes, "add", "-A")
     _git(git, notes, "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
          "commit", "-q", "-m", "起点")
-    # 被挡那一章与一张能读的笔记各改一笔：状态面只该藏前一条
-    (notes / "章节" / "0002.md").write_text("# 第2章\n\n示例人物丙在第9幕才出场。\n", encoding="utf-8")
+    # 被挡那一章与一张能读的笔记各改一笔：状态面只该藏前一条。
+    # **这一笔必须真的换掉字节**：`_hidden` 写的就是"# 第2章\n\n示例人物丙在第9幕才出场。\n"，
+    # 原样重写等于没改 —— Windows 上 `write_text` 会把 "\n" 翻成 CRLF，于是"意外改了一笔"，
+    # POSIX 上字节完全一致，`git status` 根本不列那一行，红的会是自己的前置而不是被测的那道闸。
+    (notes / "章节" / "0002.md").write_text("# 第2章\n\n示例人物丙在第9幕才出场，随行的人记下了时间。\n", encoding="utf-8")
     (notes / "便签.md").write_text("作者自己的备忘：账本少了一页，第二行是新加的。\n", encoding="utf-8")
     readable_line = _git_quoted("便签.md")
 

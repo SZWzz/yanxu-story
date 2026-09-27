@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
+import { DIFF_COLLECTIONS } from '../src/services/history';
 import { startIsolatedBackend, startStubProvider, type IsolatedBackend } from './isolatedBackend';
 
 /**
@@ -278,7 +279,10 @@ test.describe('T20 §10.1 必跑链路', () => {
     // （源码级的那道门禁在 `tests/test_story_history_gates.py`，它管的是清单本身）。
     const envelope = new Set(['project_id', 'base_commit_id', 'target_commit_id', 'project_changed']);
     const groups = Object.keys(commitDiff).filter((key) => !envelope.has(key));
-    expect(groups).toHaveLength(19);
+    // 原来这一格写死 `toHaveLength(19)`。那个 19 是 0.4.0 时期的数：K02 目录、K03 位置/阶段/事件/节点、
+    // K04 认知/披露、DEC-007 名单各加一族之后它就一直是红的 —— 今天才量到，因为上一轮浏览器门没跑
+    // （DEV-20260927-040 的⑤）。换成按**同一份清单**比：数字会烂，清单不会，而且少一族/多一族都红。
+    expect(new Set(groups)).toEqual(new Set<string>(DIFF_COLLECTIONS));
     expect(
       groups.every(
         (key) =>

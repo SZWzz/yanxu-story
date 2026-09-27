@@ -68,6 +68,16 @@ export const DIFF_COLLECTIONS = [
   'proposal_meta',
   'jobs',
   'job_events',
+  // K02 导航层级 / K03 位置与阶段 / K04 认知与披露：`StoryStateStore.diff_commit` 真会答的族
+  'catalogs',
+  'catalog_members',
+  'positions',
+  'position_edges',
+  'relationship_episodes',
+  'events',
+  'thread_nodes',
+  'cognitions',
+  'disclosures',
   // DEC-007：作者点过的 POV 名单也是服务端会答的一族
   'visibility_grants',
   'card_sets',
