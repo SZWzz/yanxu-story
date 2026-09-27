@@ -2848,6 +2848,22 @@ MUTATIONS = [
         '            {"record_type": t, "epistemic": e, "coverage_gap": g}\n',
         'tests/test_agent_stub_provider.py::test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records',
     ),
+    (
+        'MX138 把"先按图知道的路径问一遍还在不在盘上"那一圈拿掉：悬空引用的留痕又变成'
+        '"只有这一趟恰好检索到它才报" —— 相关度一收就静默（OPEN-035 的机制）',
+        STORY_RAG,
+        '    for candidate in _graph_note_paths(nodes, edges):\n        if not (vault_root / candidate).is_file():\n            dangling.add(candidate)\n',
+        '    for candidate in ():  # MX138：不先扫全集，留痕退回被检索结果牵着\n        dangling.add(candidate)\n',
+        'tests/test_story_rag_invalidation.py::test_a_dangling_reference_is_reported_even_with_no_seeds_at_all',
+    ),
+    (
+        'MX139 把本地 dense 臂的"零重合当无信号"拿掉：`(余弦+1)/2` 又给任何查询发一张 ~0.5 的入场券，'
+        '毫不相关的稿子被当成"交给模型的参考资料"（DEC-012 裁的就是这一格）',
+        STORY_RAG,
+        '            if local_query_tokens is not None and not (local_query_tokens & cjk_tokens(str(row["text"] or ""))):\n                continue\n',
+        '            if local_query_tokens is None:\n                continue  # MX139：等于永远不裁，底分又回来了\n',
+        'tests/test_ai_jobs_rag.py::test_the_local_dense_arm_treats_zero_overlap_as_no_signal',
+    ),
 ]
 
 
