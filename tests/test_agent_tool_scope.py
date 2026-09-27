@@ -1447,16 +1447,23 @@ def test_the_scope_walk_stops_once_the_window_is_full(tmp_path):
         _list_story_facts(_ctx(store, notes, {"scope": "author"}, tmp_path), ListFactsArgs(limit=5))
     )
     assert len(author["facts"]) == 5, "作者档也要给满窗口"
-    assert len(judged) == author_calls, "作者档那一格范围判定都不许跑"
+    # 片 37 之后作者档也要问判定（DEC-007：`private` 连作者档的模型输入都不进），
+    # 这句钉的是**变了的那一半**与**没变的那一半**：作者档从"零次"变成"一次窗口"，
+    # 但"先判后切"的界仍然成立 —— 表里 21 条，作者档那一趟只许判凑满 5 格所需的那些。
+    assert judged[author_calls:] == [5], (
+        f"作者档那一路判了 {judged[author_calls:]} 条：既不许多到整表（21 条），"
+        "也不许掉回零次（那等于把 DEC-007 的 `private` 门又关上了）"
+    )
 
 
-def test_the_author_arm_never_enters_the_scope_walk(tmp_path, monkeypatch):
-    """作者档那一趟连"为判定而多问一次"都不该有 —— 这条量的才是快路径本身。
+def test_the_author_arm_asks_no_more_than_the_pov_arm(tmp_path, monkeypatch):
+    """作者档现在也走范围走查 —— 这条钉的是"它不比 POV 那一趟多问一次"。
 
-    上一判据那句"作者档不跑范围判定"量不到这条快路径：`_scope_partition` 自己就短路了，
-    撤掉快路径它也照样绿（2026-09-27 反向抽查 MX3 实测到的正是这个"无牙"）。
-    能分辨两派的只有那些**在 judge 里先跑掉的一问** —— 发现清单要经 `_audit_chapter_map`
-    才知道每条发现活在哪一章，作者档不需要这一问。
+    原来这一格写的是"作者档连为判定而多问一次都不该有"（快路径）。片 37 把那句作废了：
+    DEC-007 之后作者档也要问判定，撤掉快路径不再是缺陷而是**要求**。仍然留着可分辨的性质是
+    **代价的界**：发现清单要经 `_audit_chapter_map` 才知道每条发现活在哪一章，
+    作者档问的次数不许超过 POV 那一趟 —— 谁把作者档做成"整表先跳一遍映射再判"，这条当场红。
+    保留 spy 而不是读码：上一版反向抽查 MX3 量到的正是"读码看不见的快路径"。
     """
     from backend import agent_tools as tools
 
@@ -1481,7 +1488,11 @@ def test_the_author_arm_never_enters_the_scope_walk(tmp_path, monkeypatch):
         )
     )
     assert author["findings"], "夹具：作者档一条发现都没读到"
-    assert asked == [], f"作者档不该为判定去问「这条发现活在哪一章」：问了 {len(asked)} 次"
+    author_asks = len(asked)
+    assert author_asks == 1, (
+        f"作者档为判定问了 {author_asks} 次「这条发现活在哪一章」：片 37 之后应当恰好一次，"
+        "零次＝`private` 那道门又被关掉了，多次＝代价没绑在窗口上"
+    )
 
     asyncio.run(
         _list_story_findings(
@@ -1489,7 +1500,10 @@ def test_the_author_arm_never_enters_the_scope_walk(tmp_path, monkeypatch):
             ListFindingsArgs(limit=5),
         )
     )
-    assert asked, "反向对照：POV 档确实要问一次，否则上面那句只是 spy 没生效"
+    assert len(asked) - author_asks <= author_asks, (
+        f"作者档比 POV 那一趟问得还多（POV 只多问了 {len(asked) - author_asks} 次）：这一族要的是同价，不是加付"
+    )
+    assert author_asks, "反向对照：spy 没生效的话上面那句是空的"
 
 
 def test_a_fetcher_that_never_advances_cannot_hang_the_window_walk():
@@ -1521,7 +1535,7 @@ def test_a_fetcher_that_never_advances_cannot_hang_the_window_walk():
             for row in page
         ]
 
-    kept, withheld = _scope_window(active, 2, stuck, judge)
+    kept, withheld = _scope_window(2, stuck, judge)
 
     assert kept == []
     assert len(pages) <= 2, f"停当条件没起作用：走了 {len(pages)} 页"

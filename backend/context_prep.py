@@ -613,34 +613,43 @@ def _apply_scope(
     `notes_root` 用的是发现那一层同一个根（`#collect_context_candidates`）：按路径挡就得按
     行里那个相对路径被解释成绝对路径的那一挡来比，另起一个根会挡错方向。
     """
-    if not enabled or purpose != "pov_generation" or not viewer_entity_id:
-        # 没有视角人物时 `record_scope` 走的就是作者那一支：调它一次也筛不掉任何东西，
-        # 却会让产物看起来"按视角过滤过了"。这一格由调用方报 `pov_viewer_unknown`。
+    if not enabled:
         return rows, [], 0, 0, 0, 0
+    # 两档都要问判定，只是问的东西不一样：`private` 那一类记录连作者档也不进模型（DEC-007），
+    # 而 DEC-005 那些"判定给不出答案"的自由文本（记忆正文、作者规则文档、项目自带技能）只在按视角
+    # 读的那一趟裁 —— 那句裁定本身就写着"作者界面保留原文"。`enabled` 从这一片起只关后一类。
+    # 没有视角人物时判定走的就是作者那一支，它只会挡 `visibility`，所以产物不会假装"按视角筛过"。
+    pov_pass = purpose == "pov_generation" and bool(viewer_entity_id)
+    judge_viewer = viewer_entity_id if pov_pass else None
     record_rows = [row for row in rows if row.get("record")]
-    # Agent 记忆那类行自己不是可判记录，能判的只有"它引了什么" ——
-    # 那条规则只有一处（`#partition_memory_sources`），工具面、打包层与运行时记忆段都问它。
-    _, memory_blocked, unjudged_memories, memory_unjudged_rows = partition_memory_sources(
-        store,
-        rows,
-        viewer_entity_id=viewer_entity_id,
-        story_position_id=story_position_id,
-    )
-    blocked_memory = {str(row.get("source_id") or ""): verdict for row, verdict in memory_blocked}
-    # DEC-005：判不动的记忆文本不进这一趟的包。仍记成 omitted 行（与"判过且挡下"同一个形状），
-    # 且 `omitted_code` 复用 `scope` —— 网关那道"模型面不许点名被挡材料"的规则认的就是这个码，
-    # 新造一个码等于悄悄绕开那道闸（DEV-20260927-027 的②）。
-    unjudged_memory = {str(row.get("source_id") or "") for row in memory_unjudged_rows}
-    # DEC-005 在打包面的那一格（片 33）：四份规则文档与项目自带技能没有可判挂点，
-    # 而发现那一层是把它们整份端进来的（`_note_sources` 里 `scope in {"author","project"}` 说的是
-    # 发现口径，不是放行口径）⇒ 只能在这里、进模型之前挡。
-    hidden_project_text = project_free_text_paths(notes_root)
+    blocked_memory: dict[str, Mapping[str, Any]] = {}
+    unjudged_memory: set[str] = set()
+    unjudged_memories = 0
+    hidden_project_text: set[Path] = set()
+    if pov_pass:
+        # Agent 记忆那类行自己不是可判记录，能判的只有"它引了什么" ——
+        # 那条规则只有一处（`#partition_memory_sources`），工具面、打包层与运行时记忆段都问它。
+        _, memory_blocked, unjudged_memories, memory_unjudged_rows = partition_memory_sources(
+            store,
+            rows,
+            viewer_entity_id=viewer_entity_id,
+            story_position_id=story_position_id,
+        )
+        blocked_memory = {str(row.get("source_id") or ""): verdict for row, verdict in memory_blocked}
+        # DEC-005：这类文本连可判挂点都没有 ⇒ 判不动就不进这一趟的包。仍记成 omitted 行（与"判过且挡下"
+        # 同一个形状），且 `omitted_code` 复用 `scope` —— 网关那道"模型面不许点名被挡材料"的规则认的
+        # 就是这个码，新造一个码等于悄悄绕开那道闸（DEV-20260927-027 的②）。
+        unjudged_memory = {str(row.get("source_id") or "") for row in memory_unjudged_rows}
+        # DEC-005 在打包面的那一格（片 33）：四份规则文档与项目自带技能没有可判挂点，
+        # 而发现那一层是把它们整份端进来的（`_note_sources` 里 `scope in {"author","project"}` 说的是
+        # 发现口径，不是放行口径）⇒ 只能在这里、进模型之前挡。
+        hidden_project_text = project_free_text_paths(notes_root)
     dropped: dict[tuple[str, str], dict[str, Any]] = {}
     gaps = 0
     if record_rows:
         verdicts = store.filter_records_for_scope(
             [tuple(row["record"]) for row in record_rows],
-            viewer_entity_id=viewer_entity_id,
+            viewer_entity_id=judge_viewer,
             at_position_id=story_position_id,
             reader_position_id=story_position_id,
         )
@@ -710,7 +719,7 @@ def _apply_scope(
         kept.append(row)
     # 第二轮：note / 正文那一类没有 record 身份的行，把它们**嵌着**的别条记录也按同一判定裁掉
     clipped_rows, clip_omitted, clipped = _clip_embedded_records(
-        store, kept, viewer_entity_id=viewer_entity_id, story_position_id=story_position_id
+        store, kept, viewer_entity_id=judge_viewer, story_position_id=story_position_id
     )
     omitted.extend(clip_omitted)
     return clipped_rows, omitted, gaps, len(clipped), unjudged_memories, project_text_rows

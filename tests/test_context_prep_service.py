@@ -308,6 +308,55 @@ def test_author_purpose_sees_what_pov_does_not(vault):
     assert author["purpose"] == "author_view" and pov["purpose"] == "pov_generation"
 
 
+def test_a_private_record_stays_out_of_the_author_tier_package(vault):
+    """DEC-007 那句"private 不进模型（含作者档模型）"要管到打包层 —— 作者档的包也是模型输入。
+
+    片 36 那张清单表量的是 44 个读工具面，打包层不在表里：`#_apply_scope` 在作者档整个不跑
+    （`context_builder` 传的 `apply_viewer_filter=(scope == "pov")` 把它连记录判定一起关掉了）。
+    三条一起看，缺一会读成别的东西：
+    ① `private` 那一行关系不进作者档的 `model_input`，且要作为 `omitted` 报出来（理由说得出是可见性）；
+    ② `pov-limited` 那一行在作者档照进包（名单管"给哪个视角"，不是"瞒着作者"，DEC-009）；
+    ③ 反证：同一次作者档读数里，一条 POV 因缺认知挡下的事实照进包 ——
+       否则①可以靠"把作者档整个变成 POV 档"骗过去。
+    """
+    store, notes = vault
+    shen = store.create_entity(kind="character", name="示例人物")["id"]
+    ahe = store.create_entity(kind="character", name="示例人物乙")["id"]
+    deng = store.create_entity(kind="character", name="示例人物丙")["id"]
+    chapter = _chapter(store, notes, 41, body="栈桥上只有风。", pov=shen)
+    private_rel = store.create_relationship(
+        source_entity_id=shen, target_entity_id=deng, relation_type="siblings", status="active",
+        visibility="private", notes="示例人物与示例人物丙其实是同父异母的兄弟",
+    )["id"]
+    limited_rel = store.create_relationship(
+        source_entity_id=ahe, target_entity_id=deng, relation_type="mentor", status="active",
+        visibility="pov-limited", notes="这条线我只准备讲给示例人物乙一个人听",
+    )["id"]
+    secret_fact = store.create_fact(
+        subject_entity_id=ahe, predicate="hide", object_value="账簿藏在灯塔底座", status="active"
+    )
+    store.record_cognition(shen, record_type="fact", record_id=secret_fact["id"], stance="knows")
+
+    author = prepare_task_context(
+        store, **_request(store, notes, task_type="check", chapter_id=chapter["id"], purpose="author_view")
+    )
+    included = {str(item["source_id"]) for item in author["included"]}
+    omitted = {str(item["source_id"]): item for item in author["omitted"]}
+
+    assert f"relationship:{private_rel}" not in included, "作者档的包里带着一条 `private` 关系"
+    assert "示例人物 siblings 示例人物丙" not in author["model_input"], "被挡那行的渲染文本进了作者档模型输入"
+    dropped = omitted.get(f"relationship:{private_rel}")
+    assert dropped is not None, f"`private` 那一行要作为缺口报出来，不是静默少答：{sorted(omitted)}"
+    assert "visibility is private" in str(dropped.get("detail") or ""), dropped
+
+    # ② 同一趟作者档读数里，`pov-limited` 那一行照进包
+    assert f"relationship:{limited_rel}" in included, (
+        "作者档把 `pov-limited` 也拦了 —— 名单管的是给哪个视角，不是瞒着作者（DEC-009）"
+    )
+    # ③ 反证：POV 因缺认知挡下的那条事实，作者档读得到（否则①是"作者档变成 POV 档"骗过去的）
+    assert "账簿藏在灯塔底座" in author["model_input"], "作者档不该按视角裁掉普通正典材料"
+
+
 def test_excluded_sources_are_actually_excluded(vault):
     """§5.2：排除来源要真生效。K01 实测今天是"根本没有排除来源这个 API"，所以这一格必须有名字。"""
     store, notes = vault
