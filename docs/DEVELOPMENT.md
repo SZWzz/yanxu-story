@@ -27,7 +27,11 @@
 | K07 片 1（备份/恢复：Windows 发布根因 + 备份带走别的项目字节 + 正文与版本戳对不上） | 三处都按病因量出来后修掉：`backend/story_state.py#_ClosingConnection` 让 `with` 退出即关连接（Windows 不许改名内含打开文件的目录），`#_scope_snapshot` 补 `VACUUM`（删行不等于删字节），`backend/main.py` 的 `include=content` 与指纹同一个域。**新表端到端恢复第一次在本机成立**（ZIP→恢复到新目录→产品自己的读法答回来）。全量 A/B 从 24 红降到 11 红、新增 0 名，护栏 clean。**K07 阶段未收口**：修订失效/兼容那一格未动 | DEV-20260926-016 |
 | K07 片 2（检索派生物的修订失效：误命中 / 增量 / 删除残留 / provider 换型 / 外部编辑） | 这一片**起手就是量**：动手前 `grep ensure_rag_index tests/` 是空的，检索索引的失效面此前一格判据都没有。新写 5 条（`tests/test_story_rag_invalidation.py`），量出一真一开两件事：**图那一臂会把盘上已不存在的稿子当可用材料答回来**（空 snippet 空指纹照样排进结果；修在唯一漏斗 `backend/story_rag.py#_graph_retrieval` 的 `add_note`，并按 §4.3 把挡下的条数与路径报进 trace，不静默少答），以及 **dense 臂零重叠也给 0.5 底分**（与失效无关，属检索精度，不改判据对象、记 OPEN-017 等裁）。②④⑤ 一开始就绿 = 增量重算与外部编辑跟上这两句现在有据。全量 A/B **11 红逐条不变、1328 passed（+5）、护栏 clean**  | DEV-20260926-018 |
 | K07 片 3（章节重排：谁在谁前面） | 库里**没有章节顺序列**，而 `list_chapters()` 排的是 `updated_at` —— 打包层拿它的列表位置当「之前各章」。实测：把第一章挪到最后再挪上来，「前文」整段消失（`set()`），而不是排错序；不重排的那条基线当时是绿的（`updated_at` 与命名恰好同序，这就是洞能活着的原因）。修法是给「稿件顺序」一个 owner `backend/story_state.py#StoryStateStore.chapter_sequence`（`note_path` 自然序），打包层与投递交付都改走它，并删掉第二处自己排的 `_natural_key`。新判据 5 条，全量 A/B **11 红逐条不变、1333 passed（+5）**，护栏 clean。哪条轴该优先（载体命名 vs `story_positions.ordinal`）记 OPEN-018 等裁；「取消与迟到重算」那一格仍未测 ⇒ K07 阶段验收未完成 | DEV-20260926-019 |
-| K07 片 4（取消与迟到重算） | 三条判据量出来：`finish` 的落笔不重复它自己刚检查过的 `status='running' AND lease_token=?`，于是作者那次取消被迟到的结算盖掉、事件流读成 `queued → running → canceled → succeeded`；`claim` 抢到 0 行也照样发租约（= 发一把注定失效的）；反方向那格今天是绿的 —— `ensure_rag_index` 中途炸掉之后表与哈希逐条不变，没有"半新半旧还标着已刷新"，本轮第一次有据。修法是三处读-改-写都让落笔重复检查、把"改到 0 行"当成拒：`lease_invalid` / `already_claimed` / 取消抢到 0 行就回读返回（不回头改终态）。全量 A/B **11 红逐条不变、1336 passed（+3）**，护栏 clean。**并发证明分三层**（DEV-20260926-021/022 补写）：插桩与线程两层**有牙**（撤守卫后线程版 3/3 红），进程层判据写出来了但撤守卫后仍绿 = **无牙**，所以「进程级双领」按未证记名；`heartbeat`/`retry` 仍只读码看过 ⇒ K07 阶段验收未关闭（还差作者裁的 OPEN-001/003/017/018） | DEV-20260926-020、-021、-022 |
+| K07 片 4（取消与迟到重算） | 三条判据量出来：`finish` 的落笔不重复它自己刚检查过的 `status='running' AND lease_token=?`，于是作者那次取消被迟到的结算盖掉、事件流读成 `queued → running → canceled → succeeded`；`claim` 抢到 0 行也照样发租约（= 发一把注定失效的）；反方向那格今天是绿的 —— `ensure_rag_index` 中途炸掉之后表与哈希逐条不变，没有"半新半旧还标着已刷新"，本轮第一次有据。修法是三处读-改-写都让落笔重复检查、把"改到 0 行"当成拒：`lease_invalid` / `already_claimed` / 取消抢到 0 行就回读返回（不回头改终态）。全量 A/B **11 红逐条不变、1336 passed（+3）**，护栏 clean。**并发证明分三层**（DEV-20260926-021/022 补写）：插桩与线程两层**有牙**（撤守卫后线程版 3/3 红），进程层判据写出来了但撤守卫后仍绿 = **无牙**，所以「进程级双领」按未证记名；`heartbeat`/`retry` 仍只读码看过 ⇒ K07 阶段验收未关闭（还差作者裁的 OPEN-001/003/017/018）。**片 5（2026-09-27，DEV-20260927-044）**：
+"整套里才红"的那条线程判据**不是 flake，是真缺陷** —— 负载下 8 个 worker 一轮只消化 1~2 条活、其余全被 `already_claimed` 撵走，
+6 条 job 四轮排不空（读数在记录里）。`claim` 的两种问法分开：点名抢输仍报错，讨活抢输换下一条（上限 200）；
+新增插桩判据 + 线程版"讨活讨到没有为止且不报错" + **补上跨进程版在 HEAD 上漏掉的那句断言**（那里只有 `refused = …` 赋值，
+仓库没有 lint 门所以没人报）。电池 MX131 有牙；"进程级双领"那一格**仍未证**，不借本片改口 | DEV-20260926-020、-021、-022、DEV-20260927-044 |
 | K06–K10 | 归档时没有逐项验收完成证据；文件存在或工作树修改不代表阶段完成（K07 片 1 是新增记录，其余仍以本表上一行为准） | [K 计划](superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md) |
 | R / N / M | 计划已列，尚无本轮验收记录 | [计划索引](superpowers/plans/README.md) |
 | 作者工作流前端补充 UX01–UX05 | 仍未实施：UX01 在当前切片完成后独立修复；UX02–UX04 并入 K08；UX03-V 已有前端设计审查交接；UX05 并入 M02。主线 K → R → N → M 与原依赖不变 | DEV-20260926-009、DEV-20260926-024、[Qwen 计划](superpowers/plans/2026-09-26-author-workflow-frontend-qwen-plan.md) |
@@ -4138,6 +4142,53 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 提交状态：本片改动**已本地提交、未推送**。
 - 下一步：K07 收口 —— 那条并发红拿根因（`heartbeat`/`retry` 只读码、进程级双领无牙都在这格上），再补 §5.3 的
   修订失效/兼容那一格。
+
+### DEV-20260927-044 — K07 片 5：那条"整套里才红"的并发红不是 flake —— 讨活的 worker 抢输一次就被撵走，队列排不空
+
+- 实施者：Qoder（主 agent）；日期：2026-09-27（macOS）。
+- 依据：`#DEV-20260927-041` 开工基线③ 与 `#DEV-20260927-042`（第 2 次复现）、本片跑完整套第 3 次 ——
+  一条判据在 HEAD 上"单跑绿、整套红"复现三次，就不再能按 flake 记。
+- **先拿读数，不猜**：把那条判据的场景搬进一次性探针（`/tmp/k07_concurrency_probe.py`，不入库），
+  配 12 个忙等进程（`load 16.2`）跑一遍，打印每条 job 的终态与每轮的领取/报错数。读数（原文）：
+  `第1轮 领到 1 条 / 报错 7 条 …already_claimed`、`第2轮 领到 2 条 / 报错 6 条`、`第3轮 领到 1 条 / 报错 7 条`、
+  `第4轮 领到 1 条 / 报错 7 条`，最终 `job_ef4051d86d03: queued`。⇒ 机制不是"双领"，也不是租约到期（TTL 60 s，整趟 < 1 s），
+  而是 **`claim()` 一次只给一条活，且抢输的那一次以 `JobError("already_claimed")` 收场** —— 8 个 worker 一轮只消化 1~2 条，
+  6 条 job 在 4 轮里排不空。空机器上绿是因为抢输的次数少，不是性质不同。
+- 为什么这条以前没人看见：`#DEV-20260926-020` 那期把"落笔重复自己的检查"补成守卫时，同时把抢输当成了**要报出来的错误**，
+  而生产里 `story_job_worker.py#run_once` 是被泵循环反复调的 —— 对"手边有活就给一条"的问法，抢输是**正常路径**不是错误。
+  这条判据当时只断言"不许双领"，所以守卫的形状对了、worker 的语义错了。
+- **处置（常规实现决定，不改变对外契约词汇）**：`backend/story_jobs.py#DurableJobService.claim` 分成两种问法——
+  - 点名 `job_id`：抢输仍 `raise JobError("already_claimed")`（`test_a_stolen_claim_is_refused_instead_of_handing_out_a_dead_lease` 一字未动）；
+  - 讨活：跳过被抢走的那条，看下一条（`#_claim_candidate` 的 `id NOT IN (tried)`，参数化拼接，占位符由列表长度生成不是字符串插值），
+    上限 `#_CLAIM_SCAN_LIMIT = 200` —— 有上限才不做无界循环，到顶就回 `None` 让泵循环下一轮再来。
+  抽出 `#_write_claim` 一份（`rowcount == 1` 才算领到），两条问法共用，不再各写一份 UPDATE。
+- 判据三条（先红后绿）：
+  1. `tests/test_job_late_result.py#test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error`（新写）——
+     受控插桩演"扫描看见的那条在落笔前被人拿走"（新触发器 `steal-scan`，用**同一条 ORDER BY** 找受害者，不假设谁最早）。
+     RED 原文：`backend.story_jobs.JobError: already_claimed`。绿了钉：拿到的是下一条、被抢那条的 `worker_id`/`lease_token` 仍是别人的、
+     抢输那一趟**不留领取痕迹**。
+     我自己写错过一次断言：先写成"事件流里应有一笔 other-worker 的 `running`"，红在自己身上 ——
+     拦截器是拿裸 UPDATE 演对手的，不会替它写事件；实际形状是只有 `queued` 那一笔（判据写错，不是产品缺陷）。
+  2. 线程版 `test_real_threads_contending_for_jobs_never_both_own_the_same_one`：每条线程改成**讨活讨到没有为止**
+     （生产里就是这个形状），并新增 `assert errors == []`。RED 原文（**不加负载也红**）：
+     `第 1 轮有 worker 吃到异常：['w7: JobError: already_claimed', …共 6 条]`。
+     原有那三句（同轮不双领 / 同一把租约只结算一次 / 账实相符）一字未动。
+  3. 跨进程版 `test_two_real_processes_contending_never_both_own_the_same_job` 末尾那格 ——
+     **HEAD 上是半成品**：`refused = [event for event in events if …]` 赋值之后**没有断言**（`git show HEAD:tests/test_job_late_result.py` 末尾就是这一行）。
+     仓库没有 lint 门（`.venv/bin` 里 ruff/flake8 都没有），所以一个死变量不会为任何人报红。
+     补上它本来要断言的性质：`assert not refused`。这条现在既是新断言也是"进程级"那一档的证据。
+- 牙：电池新增 **MX131**（把"换下一条"退回成"撵走 worker"）⇒ 新判据红；`--check-anchors` 374 条 / 0 问题；点名跑 1/1 杀死、还原 sha256 一致 True。
+- **"进程级双领"那一格仍是未证**，不借这片改口：`#DEV-20260926-022` 记的反向抽查（撤掉守卫也撞不出来，因为
+  guarded-UPDATE 的 `WHERE status='queued'` 本身就挡住了第二条 UPDATE）在这里仍然成立 —— 我补的是**抢输不该报错**这一格，
+  不是"双领已验"。两件事分开记，别让一条判据替另一条背书。
+- 验证命令与结果：`tests/test_job_late_result.py` **6 passed**（负载下三趟同样绿，load 见上）；
+  `test_ai_jobs_rag / test_agent_capability_integration / test_agent_workflows` 合跑 **54 passed**；
+  全量 **1495 passed / 0 failed**（开工基线是 3 红 → 片 37 记的 2 红 → 本片起 0 红；绿的一侧 +3 是这三条新判据）、
+  `PYTHONPATH=tests … -p vaultguard tests/test_job_late_result.py tests/test_backend_bootstrap.py` **27 passed** 且不碰真实 vault、
+  锚点门 **2745 格 / OK 1885（符号位 417）/ 无从判断 768 / 缺陷 0 / exit 0**、`git diff --check` 干净。
+- 未做 / 下一步：① `heartbeat` / `retry` 仍只有读码证据（`#DEV-20260926-022` 点名的第二格），下一片补判据；
+  ② §5.3 的"定向失效 / 按需重建"那一格仍未动 —— 那是 K07 阶段验收的最后一条。
+- 提交状态：本片改动**已本地提交、未推送**。
 
 ## 记录与归档规则
 
