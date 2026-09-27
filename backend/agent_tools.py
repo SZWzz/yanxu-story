@@ -3786,11 +3786,14 @@ def withheld_for_model(
 
 
 def _withheld_aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """逐条点名 → 「挡了几条、哪一类、为什么」：数目与理由要留下，身份不留（§4.3）。
+    """逐条点名 → 「有东西按你的视角被挡、挡的是哪一类、为什么」：身份与**精确条数**都不留。
 
-    按 `(类型, 理由, 认知状态, 是否覆盖缺口)` 分组计数，而不是把 id 抹了留一堆空壳 ——
-    分组计数才不会随一次检索里被挡的同型条目数量线性变长（`_unique_withheld` 那次实测过 10 虚报 4，
-    模型读到的数目必须等于真实缺口数）。
+    DEC-003③/§4.3 要的是"空结果不许被读成『书里没有』"—— 这句由 `scope_limited` 说；
+    DEC-004 要的是"不许把随隐藏材料增减的精确条数留在模型面"—— 所以这里**不报 `count`**
+    （两句原来互相矛盾，按 `DEC-011` 裁成这一读法）。精确计数与身份都只在 `scope_audit` 那一侧，
+    由 `tests/test_agent_tool_scope.py` 里紧跟着的那条断言看着，不许回流到模型面。
+    分组仍按 `(类型, 理由, 认知状态, 是否覆盖缺口)`：同型的多条被挡材料折叠成一项，
+    模型读到的是"哪一类、为什么"，不是"几条"。
     """
 
     grouped: dict[tuple[str, str, str, bool], int] = {}
@@ -3803,10 +3806,10 @@ def _withheld_aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
         )
         grouped[key] = grouped.get(key, 0) + 1
     return {
-        "count": len(rows),
+        "scope_limited": True,
         "kinds": [
-            {"record_type": t, "reason": r, "epistemic": e, "coverage_gap": g, "count": c}
-            for (t, r, e, g), c in grouped.items()
+            {"record_type": t, "reason": r, "epistemic": e, "coverage_gap": g}
+            for (t, r, e, g) in sorted(grouped)
         ],
     }
 

@@ -2833,6 +2833,21 @@ MUTATIONS = [
         'attempt=1,',
         'tests/test_job_late_result.py::test_retry_carries_the_bindings_forward_and_counts_the_attempt',
     ),
+    (
+        'MX136 把精确隐藏条数放回模型面（DEC-011 裁掉的那一枚）：`withheld` 又随被挡材料增减变长，'
+        '而桩服务收到的真实请求体是这条性质唯一的端到端证据',
+        AGENT_TOOLS,
+        '        "scope_limited": True,\n',
+        '        "scope_limited": True,\n        "count": len(rows),  # MX136：精确条数回到模型面\n',
+        'tests/test_agent_stub_provider.py::test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records',
+    ),
+    (
+        'MX137 聚合里连"为什么挡"都抹掉：模型只剩一句空壳提示，就会把空结果读成「书里没有这一条」（§4.3）',
+        AGENT_TOOLS,
+        '            {"record_type": t, "reason": r, "epistemic": e, "coverage_gap": g}\n',
+        '            {"record_type": t, "epistemic": e, "coverage_gap": g}\n',
+        'tests/test_agent_stub_provider.py::test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records',
+    ),
 ]
 
 
