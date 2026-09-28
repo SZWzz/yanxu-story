@@ -17,6 +17,7 @@ SCOPE_ROW_IDENTITY_KEYS: tuple[str, ...] = (
     "path",
     "locator",
     "content_fingerprint",
+    "revision_id",
 )
 
 SCOPE_OMITTED_CODE = "scope"
@@ -24,6 +25,74 @@ SCOPE_OMITTED_CODE = "scope"
 # 打包层里等于"精确隐藏数量"的那两个标量：`omitted_count` 直接数出藏了几块，
 # `candidate_count` 是"含被挡那些的候选池大小"，两者都能被模型用来反推隐藏材料的量
 HIDDEN_BUDGET_SCALAR_KEYS: tuple[str, ...] = ("omitted_count", "candidate_count")
+
+_BELIEF_LABELS = {
+    "confirmed": "知道",
+    "believed": "相信",
+    "misbelieved": "误解",
+    "doubted": "怀疑",
+}
+
+
+def belief_projection_text(
+    canonical_text: str,
+    verdict: Mapping[str, Any],
+    *,
+    record_type: str,
+) -> tuple[str, str] | None:
+    """Return the POV-safe label and body for an allowed cognition-bearing record.
+
+    An allowed scope verdict is not permission to send its canonical row verbatim:
+    a character may have a belief, doubt, or misconception that differs from canon.
+    For uncertain stances, an absent projection fails closed instead of falling back
+    to the canonical title, summary, or body.
+    """
+
+    epistemic = str(verdict.get("epistemic") or "")
+    label = _BELIEF_LABELS.get(epistemic)
+    if label is None:
+        return None
+    belief = str(verdict.get("believed_content") or "").strip()
+    if belief:
+        body = belief
+    elif epistemic == "confirmed":
+        body = str(canonical_text or "").strip()
+    else:
+        return None
+    if not body:
+        return None
+    return f"人物认知（{label}）", f"人物认知状态：{label}（{epistemic}）\n{body}"
+
+
+def project_cognitive_record(
+    payload: Mapping[str, Any],
+    verdict: Mapping[str, Any],
+    *,
+    record_type: str,
+    record_id: str,
+    canonical_text: str = "",
+) -> dict[str, Any] | None:
+    """Replace a canonical tool/history row with its minimal POV belief projection."""
+
+    projection = belief_projection_text(canonical_text, verdict, record_type=record_type)
+    if projection is None:
+        return None
+    _label, body = projection
+    result = {
+        key: payload[key]
+        for key in ("id", "project_id", "revision_id")
+        if key in payload
+    }
+    result.update(
+        {
+            "id": record_id,
+            "record_type": record_type,
+            "epistemic": str(verdict.get("epistemic") or ""),
+            "belief": str(verdict.get("believed_content") or "").strip() or body.split("\n", 1)[-1],
+            "content": body,
+        }
+    )
+    return result
 
 
 def is_scope_omitted(row: Any) -> bool:

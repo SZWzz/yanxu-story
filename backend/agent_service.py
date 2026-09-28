@@ -21,6 +21,7 @@ from .agent_harness import (
     HarnessEvent,
     context_budget_details,
     context_input_char_budget,
+    context_retrieval_token_budget,
     instructions_for,
 )
 from .agent_authorization import decide_tool_authorization, normalize_authorization_mode
@@ -60,6 +61,7 @@ from .agent_tools import (
     scope_history_for_turn,
 )
 from .agent_contracts import public_operation
+from .context_builder import build_context
 from .ai import (
     ProviderError,
     ProviderUnavailable,
@@ -202,6 +204,14 @@ class AgentEngineBlocked(RuntimeError):
         self.detail = detail
 
 
+class AgentContextPreviewConflict(AgentConflict):
+    """The context shown to the author no longer matches the current sources."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class CoreRunCanceled(RuntimeError):
     """引擎交回「被作者停下」：走取消那一格，不许被空正文的兜底记成模型失败。"""
 
@@ -313,6 +323,169 @@ class AgentService:
         return store.public_session(
             store.update_session_authorization_mode(session_id, normalize_authorization_mode(mode))
         ) or {}
+
+    @staticmethod
+    def _context_bundle_for(
+        project_id: str,
+        notes_root: str | Path,
+        story_store: StoryStateStore,
+        session: Mapping[str, Any],
+        context: Mapping[str, Any],
+        *,
+        context_window: int | None,
+        max_output_tokens: int | None,
+        prompt: str | None = None,
+        scope_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Build the exact context bundle a turn will use and bind every input to its id."""
+
+        chapter_id = str(context.get("chapter_id") or session.get("chapter_id") or "").strip() or None
+        scene = str(context.get("scene") or "chapter_generation").strip()
+        query = str(prompt if prompt is not None else context.get("query") or "").strip()
+        scope = scope_override or str(context.get("scope") or "pov").strip().lower() or "pov"
+        if scope not in {"pov", "author", "project"}:
+            raise ValueError("unsupported context scope")
+        selection = context.get("selection")
+        if isinstance(selection, Mapping):
+            selection = dict(selection)
+        elif isinstance(selection, str):
+            # Older Composer clients sent the editor selection as a bare string.
+            selection = {"text": selection}
+        else:
+            selection = {}
+        selection_text = str(selection.get("text") or "").strip()[:4_000]
+        story_position_id = str(context.get("story_position_id") or "").strip() or None
+        reader_position_id = str(context.get("reader_position_id") or "").strip() or story_position_id
+        char_budget = max(128, min(50_000, context_input_char_budget(
+            context_window, max_output_tokens=max_output_tokens
+        )))
+        token_budget = context_retrieval_token_budget(
+            context_window, max_output_tokens=max_output_tokens
+        )
+        bundle = build_context(
+            notes_root,
+            story_store,
+            scene=scene,
+            chapter_id=chapter_id,
+            query=query,
+            tag_filters=context.get("tag_filters") or [],
+            source_ids=context.get("source_ids") or [],
+            excluded_source_ids=context.get("excluded_source_ids") or [],
+            max_chars=char_budget,
+            max_tokens=token_budget,
+            scope=scope,
+            viewer_entity_id=str(context.get("viewer_entity_id") or "").strip() or None,
+            story_position_id=story_position_id,
+            reader_position_id=reader_position_id,
+            editor_selection={"text": selection_text} if selection_text else None,
+        )
+        binding_payload = {
+            "project_id": project_id,
+            "session_id": str(session.get("id") or ""),
+            "chapter_id": chapter_id or "",
+            "scene": scene,
+            "query": query,
+            "scope": scope,
+            "story_position_id": story_position_id or "",
+            "reader_position_id": reader_position_id or "",
+            "viewer_entity_id": str(context.get("viewer_entity_id") or ""),
+            "source_ids": context.get("source_ids") or [],
+            "excluded_source_ids": context.get("excluded_source_ids") or [],
+            "tag_filters": context.get("tag_filters") or [],
+            "selection": selection,
+            "context_window": context_window,
+            "max_output_tokens": max_output_tokens,
+            "max_chars": char_budget,
+            "max_tokens": token_budget,
+            "bundle_preparation_id": bundle.get("preparation_id"),
+            "bundle_fingerprint": bundle.get("fingerprint"),
+        }
+        encoded = json.dumps(binding_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        bundle["agent_preparation_id"] = f"agentprep_{hashlib.sha256(encoded.encode('utf-8')).hexdigest()[:24]}"
+        bundle["context_char_budget"] = char_budget
+        bundle["context_token_budget"] = token_budget
+        bundle["chapter_id"] = chapter_id or ""
+        bundle["scene"] = scene
+        bundle["scope"] = scope
+        bundle["reader_position_id"] = reader_position_id or ""
+        return bundle
+
+    def preview_context(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        context: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Return the author-facing preview with the provider's actual context budget."""
+
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+        provider_snapshot = self._provider_snapshot(project_id)
+        bundle = self._context_bundle_for(
+            project_id,
+            self.notes_root_provider(project_id),
+            store.story_store,
+            session,
+            context,
+            context_window=int(provider_snapshot.get("context_window") or 0) or None,
+            max_output_tokens=int(provider_snapshot.get("max_output_tokens") or 0) or None,
+            scope_override="pov",
+        )
+        return {
+            "project_id": project_id,
+            "session_id": session_id,
+            "chapter_id": bundle["chapter_id"],
+            "scene": bundle["scene"],
+            "scope": bundle["scope"],
+            "fingerprint": bundle["fingerprint"],
+            "preparation_id": bundle["agent_preparation_id"],
+            "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
+            "purpose_applied": bundle.get("purpose_applied", ""),
+            "manifest": bundle.get("manifest", []),
+            "coverage_gaps": bundle.get("coverage_gaps", []),
+            "budget": bundle.get("budget", {}),
+            "pins": bundle.get("pins", {"resolved": [], "refused": []}),
+        }
+
+    def validate_context_preparation(
+        self,
+        project_id: str,
+        *,
+        session_id: str,
+        context: Mapping[str, Any],
+        preparation_id: str,
+        fingerprint: str,
+        context_window: int | None,
+        max_output_tokens: int | None,
+    ) -> dict[str, Any]:
+        """Rebuild and compare an author-visible preparation before accepting or running it."""
+
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+        bundle = self._context_bundle_for(
+            project_id,
+            self.notes_root_provider(project_id),
+            store.story_store,
+            session,
+            context,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            prompt=str(context.get("query") or ""),
+        )
+        if (
+            str(preparation_id or "") != str(bundle.get("agent_preparation_id") or "")
+            or str(fingerprint or "") != str(bundle.get("fingerprint") or "")
+        ):
+            raise AgentContextPreviewConflict(
+                "context_preview_stale",
+                "context preview is stale; refresh the preview before sending",
+            )
+        return bundle
 
     def list_sessions(
         self,
@@ -950,6 +1123,61 @@ class AgentService:
         provider_snapshot = self._provider_snapshot(project_id)
         authorization_mode = normalize_authorization_mode(session.get("authorization_mode"))
         provider_snapshot["authorization_mode"] = authorization_mode
+        turn_context = self._validate_context(context)
+        bound_chapter_id = str(
+            chapter_id or turn_context.get("chapter_id") or session.get("chapter_id") or ""
+        ).strip() or None
+        if bound_chapter_id:
+            turn_context["chapter_id"] = bound_chapter_id
+        turn_context["query"] = prompt
+        context_window = int(provider_snapshot.get("context_window") or 0) or None
+        max_output_tokens = int(provider_snapshot.get("max_output_tokens") or 0) or None
+        requested_preparation_id = str(turn_context.get("context_preparation_id") or "").strip()
+        requested_fingerprint = str(turn_context.get("context_fingerprint") or "").strip()
+        if bool(requested_preparation_id) != bool(requested_fingerprint):
+            raise AgentContextPreviewConflict(
+                "context_preview_required",
+                "send both the current context preparation id and fingerprint",
+            )
+        context_bundle = self._context_bundle_for(
+            project_id,
+            self.notes_root_provider(project_id),
+            store.story_store,
+            session,
+            turn_context,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            prompt=prompt,
+            # Only a preview created through the POV preview endpoint may bind a POV send.
+            scope_override="pov" if requested_preparation_id else None,
+        )
+        if requested_preparation_id and (
+            requested_preparation_id != context_bundle["agent_preparation_id"]
+            or requested_fingerprint != context_bundle["fingerprint"]
+        ):
+            raise AgentContextPreviewConflict(
+                "context_preview_stale",
+                "context preview is stale; refresh the preview before sending",
+            )
+        turn_context.update(
+            {
+                "scope": context_bundle["scope"],
+                "scene": context_bundle["scene"],
+                "query": prompt,
+                "context_char_budget": context_bundle["context_char_budget"],
+                "context_token_budget": context_bundle["context_token_budget"],
+            }
+        )
+        if requested_preparation_id:
+            # Only the Composer's author-visible preview is a strict user approval
+            # of these exact bytes. API/legacy callers without one get a fresh
+            # execution-time snapshot in prepare_claimed_run instead of a stale
+            # conflict for internal sources such as memory changed by a queued turn.
+            turn_context["context_preparation_id"] = context_bundle["agent_preparation_id"]
+            turn_context["context_fingerprint"] = context_bundle["fingerprint"]
+        else:
+            turn_context.pop("context_preparation_id", None)
+            turn_context.pop("context_fingerprint", None)
         if not str(session.get("title") or "").strip():
             session = store.update_session_title(session_id, prompt[:160])
         try:
@@ -957,8 +1185,8 @@ class AgentService:
                 session_id,
                 request_id=request_id,
                 prompt=prompt,
-                chapter_id=chapter_id,
-                context=self._validate_context(context),
+                chapter_id=bound_chapter_id,
+                context=turn_context,
                 provider=str(provider_snapshot["provider"]),
                 model=str(provider_snapshot["model"]),
                 reasoning_effort=str(provider_snapshot["reasoning_effort"]),
@@ -1673,6 +1901,39 @@ class AgentService:
                 context_window,
                 max_output_tokens=max_output_tokens,
             )
+            turn_context = dict(turn.get("context") or {})
+            preparation_id = str(turn_context.get("context_preparation_id") or "")
+            fingerprint = str(turn_context.get("context_fingerprint") or "")
+            if bool(preparation_id) != bool(fingerprint):
+                raise AgentEngineBlocked(
+                    "context_preview_required",
+                    "the queued turn has an incomplete context preparation binding",
+                )
+            if preparation_id:
+                try:
+                    prepared_context_bundle = self.validate_context_preparation(
+                        project_id,
+                        session_id=session_id,
+                        context=turn_context,
+                        preparation_id=preparation_id,
+                        fingerprint=fingerprint,
+                        context_window=context_window,
+                        max_output_tokens=max_output_tokens,
+                    )
+                except AgentContextPreviewConflict as exc:
+                    raise AgentEngineBlocked(exc.code, str(exc)) from exc
+            else:
+                # Compatibility for turns accepted before context preparation was bound.
+                prepared_context_bundle = self._context_bundle_for(
+                    project_id,
+                    self.notes_root_provider(project_id),
+                    store.story_store,
+                    session,
+                    turn_context,
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                    prompt=str(turn.get("prompt") or ""),
+                )
             self._require_core_engine(store, session_id)
             self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
             self._require_approved_batch_is_resumable(store, turn_id, interactions)
@@ -1693,6 +1954,7 @@ class AgentService:
                 purpose_applied=turn_scope["purpose_applied"],
                 viewer_entity_id=turn_scope["viewer_entity_id"] or None,
                 story_position_id=turn_scope["story_position_id"] or None,
+                reader_position_id=turn_scope["reader_position_id"] or None,
             )
             if history_scope_actions:
                 store.append_event(
@@ -1732,14 +1994,20 @@ class AgentService:
                 # Agent 记忆是**另一条**进模型的路：它不经过打包层那道 `_apply_scope`，
                 # 所以这一段要自己过同一处判定（DEV-20260926-035 实测到未披露材料的正文
                 # 从工作记忆/长期记忆两侧照样进 system 消息）。
-                memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
-                    partition_memory_sources(
-                        store.story_store,
-                        memory_sources,
-                        viewer_entity_id=turn_scope["viewer_entity_id"] or None,
-                        story_position_id=turn_scope["story_position_id"] or None,
+                if turn_scope.get("missing_viewer"):
+                    memory_blocked = []
+                    memory_unjudged = len(memory_sources)
+                    memory_sources = []
+                else:
+                    memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
+                        partition_memory_sources(
+                            store.story_store,
+                            memory_sources,
+                            viewer_entity_id=turn_scope["viewer_entity_id"] or None,
+                            story_position_id=turn_scope["story_position_id"] or None,
+                            reader_position_id=turn_scope["reader_position_id"] or None,
+                        )
                     )
-                )
                 if memory_blocked or memory_unjudged:
                     # 与 `history_scope` 同一形状：挡了几条、为什么挡、几条判不动，都要能被事后读到，
                     # 否则"这一段记忆没发出去"与"这一段记忆根本没生成"在事件流里长得一样
@@ -1823,7 +2091,7 @@ class AgentService:
                 notes_root=Path(self.notes_root_provider(project_id)).resolve(),
                 workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
                 context_snapshot={
-                    **dict(turn.get("context") or {}),
+                    **turn_context,
                     "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),
                     "context_window": context_window,
                     "context_window_source": str(config.get("context_window_source") or "unknown"),
@@ -1832,6 +2100,8 @@ class AgentService:
                         context_window,
                         max_output_tokens=max_output_tokens,
                     ),
+                    "context_token_budget": int(prepared_context_bundle.get("context_token_budget") or 0),
+                    "prepared_context_bundle": prepared_context_bundle,
                     **context_budget,
                     **memory_snapshot,
                     "completed_mutations": sum(

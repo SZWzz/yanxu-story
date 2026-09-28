@@ -602,6 +602,7 @@ export async function previewStoryContext(
     scene: 'chapter_generation' | 'continuity_review' | 'outline_direction' | 'relationship_analysis';
     chapterId?: string | null;
     storyPositionId?: string | null;
+    readerPositionId?: string | null;
     query?: string;
     scope?: 'pov' | 'author' | 'project';
     maxChars?: number;
@@ -614,6 +615,7 @@ export async function previewStoryContext(
     scene: args.scene,
     ...(args.chapterId ? { chapter_id: args.chapterId } : {}),
     ...(args.storyPositionId ? { story_position_id: args.storyPositionId } : {}),
+    ...(args.readerPositionId ? { reader_position_id: args.readerPositionId } : {}),
     query: args.query ?? '',
     scope: args.scope ?? 'pov',
     ...(args.maxChars === undefined ? {} : { max_chars: args.maxChars }),

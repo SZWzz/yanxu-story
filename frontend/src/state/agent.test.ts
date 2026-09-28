@@ -297,6 +297,9 @@ describe('composer and turn actions', () => {
       sourceIds: ['event:evt_1'],
       excludedSourceIds: ['fact:fact_1'],
       storyPositionId: 'pos_1',
+      readerPositionId: 'reader_20',
+      contextPreparationId: 'agentprep-ctx',
+      contextFingerprint: 'ctx-fp',
     });
 
     expect(vi.mocked(sendMessage).mock.calls.at(-1)![1].context).toEqual({
@@ -305,6 +308,9 @@ describe('composer and turn actions', () => {
       source_ids: ['event:evt_1'],
       excluded_source_ids: ['fact:fact_1'],
       story_position_id: 'pos_1',
+      reader_position_id: 'reader_20',
+      context_preparation_id: 'agentprep-ctx',
+      context_fingerprint: 'ctx-fp',
     });
   });
 

@@ -140,7 +140,7 @@ from .story_semantics import (
     find_story_references,
     preview_refactor,
 )
-from .agent_service import AgentService
+from .agent_service import AgentContextPreviewConflict, AgentService
 from .agent_store import AgentConflict, AgentExpired
 from .agent_memory import AgentMemoryConflict, AgentMemoryStore
 from .agent_contracts import (
@@ -1256,6 +1256,7 @@ def build_story_narrative_context(project_id: str | None, data: dict, chapter_id
         # 视角与故事时点由作者这一侧显式给；不筛与"筛不动"由产物自己说
         viewer_entity_id=data.get("viewer_entity_id"),
         story_position_id=data.get("story_position_id"),
+        reader_position_id=data.get("reader_position_id"),
     )
     return {
         "fingerprint": context["fingerprint"],
@@ -1616,6 +1617,7 @@ async def preview_story_context(data: dict, project_id: str | None = None):
             scope=data.get("scope", "pov"),
             viewer_entity_id=data.get("viewer_entity_id"),
             story_position_id=data.get("story_position_id"),
+            reader_position_id=data.get("reader_position_id"),
             editor_selection=data.get("editor_selection"),
         )
     except (StoryStateError, ValueError) as exc:
@@ -3804,6 +3806,11 @@ def _agent_http_error(error: Exception) -> HTTPException:
         return HTTPException(status_code=410, detail="agent interaction expired")
     if isinstance(error, AgentMemoryConflict):
         return HTTPException(status_code=409, detail=str(error) or "agent memory state conflict")
+    if isinstance(error, AgentContextPreviewConflict):
+        return HTTPException(
+            status_code=409,
+            detail={"code": error.code, "message": str(error)},
+        )
     if isinstance(error, AgentConflict):
         return HTTPException(status_code=409, detail=str(error) or "agent state conflict")
     if isinstance(error, KeyError):
@@ -4259,6 +4266,19 @@ async def send_agent_message(
         return JSONResponse(
             status_code=202 if submission.created else 200,
             content={"created": submission.created, "session": submission.session, "turn": submission.turn},
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/sessions/{session_id}/context-preview", tags=["Agent"])
+async def preview_agent_context(session_id: str, data: dict, project_id: str | None = None):
+    """Build the Agent's context preview with the same server budget used by its turn."""
+    try:
+        return get_story_agent_service().preview_context(
+            _agent_project_id(project_id),
+            session_id,
+            context=data.get("context") if isinstance(data.get("context"), dict) else {},
         )
     except Exception as exc:
         raise _agent_http_error(exc) from exc

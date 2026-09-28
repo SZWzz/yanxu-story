@@ -12,25 +12,16 @@ vi.mock('../../services/story', async () => {
     ...actual,
     fetchStoryPositions: vi.fn(async () => ({
       kind: 'ok',
-      positions: [{
-        id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: 'ch_1', ordinal: 1,
-        calendar_label: '', revision_id: 'rev_pos_1', metadata: {}, created_at: '', updated_at: '',
-      }],
-    })),
-    previewStoryContext: vi.fn(async () => ({
-      kind: 'ok',
-      preview: {
-        project_id: 'alpha', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
-        fingerprint: 'ctx-fp', viewer_filter_applied: true, purpose_applied: 'pov_generation',
-        manifest: [{
-          source_id: 'event:evt_1', type: 'event', label: '门外人现身', path: '',
-          excerpt: '发生状态：计划中，尚未发生', selected: true, omitted_reason: '', omitted_code: '',
-          included_chars: 16,
-        }],
-        coverage_gaps: [{ kind: 'scope_unannotated', detail: '存在未标认知资料' }],
-        budget: { selected_count: 1, used_chars: 16, max_chars: 12000 },
-        pins: { resolved: [], refused: [] },
-      },
+      positions: [
+        {
+          id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: 'ch_1', ordinal: 1,
+          calendar_label: '', revision_id: 'rev_pos_1', metadata: {}, created_at: '', updated_at: '',
+        },
+        {
+          id: 'pos_20', project_id: 'alpha', label: '读者读到第20章', chapter_id: null, ordinal: 20,
+          calendar_label: '', revision_id: 'rev_pos_20', metadata: {}, created_at: '', updated_at: '',
+        },
+      ],
     })),
   };
 });
@@ -40,6 +31,22 @@ vi.mock('../../services/agent', async () => {
   return {
     ...actual,
     fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
+    previewAgentContext: vi.fn(async () => ({
+      kind: 'ok',
+      preview: {
+        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
+        fingerprint: 'ctx-fp', preparation_id: 'agentprep-ctx', viewer_filter_applied: true,
+        purpose_applied: 'pov_generation',
+        manifest: [{
+          source_id: 'event:evt_1', type: 'event', label: '门外人现身', path: '',
+          excerpt: '发生状态：计划中，尚未发生', selected: true, omitted_reason: '', omitted_code: '',
+          included_chars: 16,
+        }],
+        coverage_gaps: [{ kind: 'scope_unannotated', detail: '存在未标认知资料' }],
+        budget: { selected_count: 1, used_chars: 16, max_chars: 50000 },
+        pins: { resolved: [], refused: [] },
+      },
+    })),
     sendMessage: vi.fn(async () => ({ kind: 'failed', detail: 'stubbed' })),
     setAuthorizationMode: vi.fn(async (_p: string, _s: string, mode: string) => ({
       kind: 'ok',
@@ -126,7 +133,7 @@ describe('composer task type', () => {
 
 describe('本次参考资料预览', () => {
   it('shows backend-filtered sources and gaps, and carries author pins/exclusions into the turn', async () => {
-    const { previewStoryContext } = await import('../../services/story');
+    const { previewAgentContext } = await import('../../services/agent');
     const { sendMessage } = await import('../../services/agent');
     useAgentStore.setState({
       sessions: [{
@@ -144,23 +151,63 @@ describe('本次参考资料预览', () => {
     );
     fireEvent.click(screen.getByText(/范围与覆盖缺口/));
     expect(screen.getByTestId('context-reference-panel').textContent).toContain('存在未标认知资料');
-    expect(vi.mocked(previewStoryContext)).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
-      chapterId: 'ch_1', query: '检查门外的人', scope: 'pov', storyPositionId: 'pos_1',
+    expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
+      query: '检查门外的人', scope: 'pov', story_position_id: 'pos_1',
     }));
 
     fireEvent.click(screen.getByRole('button', { name: '固定来源 门外人现身' }));
-    expect(vi.mocked(previewStoryContext)).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
-      storyPositionId: 'pos_1', sourceIds: ['event:evt_1'], excludedSourceIds: [],
+    expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
+      story_position_id: 'pos_1', source_ids: ['event:evt_1'], excluded_source_ids: [],
     }));
     await screen.findByRole('button', { name: '排除来源 门外人现身' });
     fireEvent.click(screen.getByRole('button', { name: '排除来源 门外人现身' }));
 
+    fireEvent.change(screen.getByRole('combobox', { name: '读者披露位置' }), { target: { value: 'pos_20' } });
+    await waitFor(() =>
+      expect(vi.mocked(previewAgentContext).mock.calls.at(-1)?.[2]).toMatchObject({
+        story_position_id: 'pos_1', reader_position_id: 'pos_20',
+      }),
+    );
+
     fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(sendMessage).toHaveBeenCalled());
     expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
       scene: 'chapter_generation', query: '检查门外的人',
       source_ids: [], excluded_source_ids: ['event:evt_1'],
-      story_position_id: 'pos_1',
+      story_position_id: 'pos_1', reader_position_id: 'pos_20',
+      context_preparation_id: 'agentprep-ctx', context_fingerprint: 'ctx-fp',
     });
+  });
+
+  it('blocks sending when the server preview changes after the visible preview', async () => {
+    const { previewAgentContext, sendMessage } = await import('../../services/agent');
+    vi.mocked(sendMessage).mockClear();
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '继续写');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /本次参考资料/ }));
+    expect(await screen.findByText('门外人现身')).toBeTruthy();
+    await waitFor(() => expect(vi.mocked(previewAgentContext).mock.calls.length).toBeGreaterThan(0));
+
+    vi.mocked(previewAgentContext).mockResolvedValueOnce({
+      kind: 'ok',
+      preview: {
+        project_id: 'alpha', session_id: 's1', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
+        fingerprint: 'changed-fingerprint', preparation_id: 'agentprep-changed', viewer_filter_applied: true,
+        purpose_applied: 'pov_generation', manifest: [], coverage_gaps: [],
+        budget: { selected_count: 0, used_chars: 0, max_chars: 50000 }, pins: { resolved: [], refused: [] },
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+
+    expect(await screen.findByText('参考资料在预览后发生了变化；请检查更新后的清单，再次发送。')).toBeTruthy();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
 

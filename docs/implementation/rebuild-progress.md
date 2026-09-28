@@ -298,7 +298,7 @@ MX48 恰好要打的就是第一处，但「恰好」不是守卫。`--check-anc
 - 新增 `backend/agent_runtime/event_projection.py`（投影产出 `agent_harness.HarnessEvent`，载荷键名照 `fb2e21e:backend/agent_harness.py:776-901` 抄死）+ `tests/agent_runtime/test_event_projection.py` **16 条**，变异 E 系列 10 条，整套 **147/147 全杀**。现网 `_record_harness_event` → 落库 → SSE 那条管线一行未改，1,024 合并与 `bounded_value` 上限继续自动成立。
 - **引用必须断开**：`ToolExecutionStart.args` / `ToolExecutionEnd.result` 是 core 的活对象，而 `bounded_value` 未超限时原样返回 —— 「过了 sanitizer」不等于「拷了一份」。`_public()` 先 JSON 往返再限界（E1 可杀），这是 P04 §5 点名那笔欠账的落地。
 - **E2 第一轮存活改写了用例**：摘掉「只认 `type == text_delta`」这个判据后测试照绿，因为喂的 thinking 帧恰好没有 `text_delta` 键 —— 守卫没承载任何东西。补了「同一帧同时带 thinking 与 text_delta」的形状，类型判据才真的挡住内部推理外发。**判据是帧类型，不是某个键恰好没值。**
-- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `backend/agent_service.py#_run_turn`（原引的是一段行号区间；K06 之后按符号认，行号会随插入移动） 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`agent_service.py:1583`） 是宿主事实。
+- 终态不许粉饰：core 把失败编码成 `stop_reason=error|aborted` 消息，投影必须变成 `run_failed`/`run_canceled`（E4）；`retryable` 沿用服务那条既有规则，中文可读消息仍由 `backend/agent_service.py#_run_turn`（原引的是一段行号区间；K06 之后按符号认，行号会随插入移动） 那个分类器独家产出。usage 有任何一次没报就是 `None`（E3），`requests`/`tool_calls`（`backend/agent_service.py#_core_checkpoint`）是宿主事实。
 - 职责边界：`run_started`/`model_started`/`assistant_message_completed`/`artifact_*` 归服务与 finalize，投影重复发即第二个 `run_started`（E10）；`ToolExecutionUpdate` 没有对应产品事件类型 → 显式丢弃而不是新造；不认识的 core 事件直接 `ValueError`（E5）。
 - 门禁：全量 **882 passed / 1 xfailed**、`tests/agent_runtime` 88、vaultguard clean、`git diff --check` clean、未提交。投影尚未接任何运行路径（P09 切换时才有端到端 SSE 重放证据），`duration_ms` 时钟口径待与服务的 `started_at` 对齐。
 

@@ -19,6 +19,7 @@ import {
   reconcileOperation,
   RECONCILE_DECISIONS,
   streamAgentEvents,
+  previewAgentContext,
 } from './agent';
 import type { AgentEventPayload } from '../domain/agentStream';
 
@@ -158,6 +159,32 @@ describe('session mutations', () => {
     respond(202, { created: true, session: sessionPayload, turn: { id: 't3', status: 'queued' } });
     await sendMessage('alpha', { sessionId: 's1', requestId: 'req-3', content: '随便', workflow: '' });
     expect(calls[2].body).not.toHaveProperty('workflow');
+  });
+
+  it('previews Agent context through the session with a server preparation binding', async () => {
+    respond(200, {
+      project_id: 'alpha', session_id: 's1', chapter_id: 'ch_1', scene: 'chapter_generation', scope: 'pov',
+      fingerprint: 'ctx-fp', preparation_id: 'agentprep-ctx', viewer_filter_applied: true,
+      purpose_applied: 'pov_generation', manifest: [], coverage_gaps: [],
+      budget: { selected_count: 0, used_chars: 0, max_chars: 50000 }, pins: { resolved: [], refused: [] },
+    });
+    const context = { scene: 'chapter_generation', story_position_id: 'past', reader_position_id: 'reader-now' };
+    expect(await previewAgentContext('alpha', 's1', context)).toMatchObject({
+      kind: 'ok', preview: { fingerprint: 'ctx-fp', preparation_id: 'agentprep-ctx' },
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions/s1/context-preview?project_id=alpha',
+      body: { context },
+    });
+  });
+
+  it('returns stale-context conflicts as a separate send outcome', async () => {
+    respond(409, { detail: { code: 'context_preview_stale', message: 'context preview is stale' } });
+    expect(await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-stale', content: '续写',
+      context: { context_preparation_id: 'old', context_fingerprint: 'old-fp' },
+    })).toEqual({ kind: 'context-stale', message: 'context preview is stale' });
   });
 
   it('reads a replayed submission as the same turn, not a second run', async () => {

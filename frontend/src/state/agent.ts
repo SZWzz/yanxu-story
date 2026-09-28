@@ -47,6 +47,7 @@ export type SubmitOutcome =
   | 'unauthorized'
   | 'not-found'
   | 'request-conflict'
+  | 'context-stale'
   | 'no-draft'
   /** 上一笔还在飞：这一次点击是空操作（F03 验收「请求待定不能重复提交」）。 */
   | 'in-flight';
@@ -57,6 +58,9 @@ export interface AgentContextSelection {
   sourceIds: string[];
   excludedSourceIds: string[];
   storyPositionId?: string;
+  readerPositionId?: string;
+  contextPreparationId?: string;
+  contextFingerprint?: string;
 }
 
 const PAGE_SIZE = 20;
@@ -361,6 +365,15 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
             ...(contextSelection?.storyPositionId
               ? { story_position_id: contextSelection.storyPositionId }
               : {}),
+            ...(contextSelection?.readerPositionId
+              ? { reader_position_id: contextSelection.readerPositionId }
+              : {}),
+            ...(contextSelection?.contextPreparationId
+              ? { context_preparation_id: contextSelection.contextPreparationId }
+              : {}),
+            ...(contextSelection?.contextFingerprint
+              ? { context_fingerprint: contextSelection.contextFingerprint }
+              : {}),
             ...(selection
               ? {
                   selection: {
@@ -399,6 +412,10 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (result.kind === 'request-conflict') {
         set({ detail: result.message });
         return 'request-conflict';
+      }
+      if (result.kind === 'context-stale') {
+        set({ detail: result.message });
+        return 'context-stale';
       }
       set({ detail: result.kind === 'failed' ? result.detail : result.kind });
       return result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'not-found' ? 'not-found' : 'failed';

@@ -114,8 +114,34 @@ def test_a_wider_scope_read_does_not_ride_history_into_a_pov_turn(tmp_path):
     assert "withheld_by_history_scope" in kept[1]["content"][0]["text"]
 
 
-def test_a_read_this_viewer_may_see_stays_in_history_untouched(tmp_path):
-    """不许把这条控制做成「看见工具回包就删」：视角读得到的那些必须原样留着。"""
+def test_allowed_misbelief_in_history_is_projected_without_canonical_text(tmp_path):
+    store, _notes, shen, _ahe, _chapter, fact = _novel(tmp_path)
+    store.record_cognition(
+        shen,
+        record_type="fact",
+        record_id=fact["id"],
+        stance="misbelieves",
+        content="BELIEF_钥匙在窗台",
+    )
+    history = [_tool_message(_read_payload(store, fact, value=SECRET))]
+
+    kept, actions = scope_history_for_turn(
+        store,
+        history,
+        purpose_applied="pov_generation",
+        viewer_entity_id=shen,
+        story_position_id=None,
+    )
+
+    serialized = json.dumps(kept, ensure_ascii=False)
+    assert "BELIEF_钥匙在窗台" in serialized
+    assert SECRET not in serialized
+    assert "人物认知状态：误解（misbelieved）" in serialized
+    assert [item["kind"] for item in actions] == ["history_projected"], actions
+
+
+def test_a_known_record_in_history_keeps_the_belief_projection(tmp_path):
+    """允许重用的历史也要保留认知标签，不能把正典回包原样送回去。"""
     store, _notes, shen, _ahe, _chapter, _secret = _novel(tmp_path)
     known = store.create_fact(
         subject_entity_id=shen, predicate="owe", object_value="盐帮欠的是血债", status="active"
@@ -132,8 +158,10 @@ def test_a_read_this_viewer_may_see_stays_in_history_untouched(tmp_path):
         story_position_id=None,
     )
 
-    assert actions == [], actions
-    assert "盐帮欠的是血债" in json.dumps(kept, ensure_ascii=False)
+    serialized = json.dumps(kept, ensure_ascii=False)
+    assert "血债" in serialized
+    assert "盐帮欠的是血债" not in serialized
+    assert [item["kind"] for item in actions] == ["history_projected"], actions
 
 
 def test_an_earlier_turn_said_it_in_prose_is_reported_not_scrubbed(tmp_path):

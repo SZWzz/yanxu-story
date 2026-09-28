@@ -107,6 +107,7 @@ def test_the_live_pov_entry_keeps_the_undisclosed_secret_out(novel):
         max_chars=9000,
         max_tokens=3600,
         scope="pov",
+        viewer_entity_id=novel.entity_by_name("沈砚")["id"],
     )
     rows = {row["source_id"]: row for row in bundle["manifest"]}
     assert f"relationship:{secret_id}" in rows, "被挡下的那条要在清单上看得见"

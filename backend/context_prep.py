@@ -25,7 +25,8 @@ from .context_builder import (
     estimate_context_tokens,
     truncate_context_tokens,
 )
-from .story_state import StoryStateError, StoryStateStore
+from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryStateStore
+from .scope_projection import belief_projection_text
 from .utils import EMBEDDED_MARKER_RE, get_note_content
 
 CONTEXT_POLICY_VERSION = "k05.2"
@@ -47,6 +48,7 @@ REQUEST_PARAMETERS = frozenset(
         "include_scene_window",
         "apply_viewer_filter",
         "story_position_id",
+        "reader_position_id",
         "viewer_entity_id",
         "purpose",
         "author_request",
@@ -255,7 +257,7 @@ def _from_discovered(
         bucket = "memory"
     else:
         bucket = BUCKET_BY_TYPE.get(type_, "evidence")
-    revision = ""
+    revision = _text(row.get("revision_id"))
     if source_id.startswith("chapter:") and chapter and source_id.split(":", 1)[1] == str(chapter.get("id")):
         # 契约行也是一份版本化正文的派生物：不记修订号就没法做失效判断（预览会永远"没漂移"）
         revision = str(chapter.get("current_revision_id") or "")
@@ -464,6 +466,29 @@ def _constraint_candidates(
     return rows
 
 
+def _numeric_document_span(row: Mapping[str, Any]) -> tuple[int, int] | None:
+    locator = str(row.get("locator") or "")
+    left, separator, right = locator.partition("-")
+    if not separator or not left.isdigit() or not right.isdigit():
+        return None
+    start, end = int(left), int(right)
+    if start < 0 or end <= start or end - start != len(str(row.get("text") or "")):
+        return None
+    return start, end
+
+
+def _safe_slice_for_embedded_blocks(text: str, start: int, end: int) -> tuple[int, int] | None:
+    """Do not emit a substring that starts or ends inside a structured story block."""
+    marks = list(EMBEDDED_MARKER_RE.finditer(text))
+    for index, mark in enumerate(marks):
+        block_end = marks[index + 1].start() if index + 1 < len(marks) else len(text)
+        if mark.start() < start < block_end:
+            start = block_end
+        if mark.start() < end < block_end:
+            end = mark.start()
+    return (start, end) if end > start else None
+
+
 def _dedupe(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """按"文档身份 + 修订 + 片段范围 / 结构化断言身份"去重。
 
@@ -477,19 +502,87 @@ def _dedupe(candidates: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dic
     )
     kept: dict[str, dict[str, Any]] = {}
     counts: dict[str, int] = {}
+    document_rows: dict[str, list[tuple[int, int, dict[str, Any]]]] = {}
     for row in ordered:
         key = str(row["dedupe_key"])
         counts[key] = counts.get(key, 0) + 1
         existing = kept.get(key)
         if existing is None:
             kept[key] = row
+            existing = row
+        else:
+            reasons = [part for part in (existing["reason"], row["reason"]) if part]
+            existing["reason"] = "；".join(dict.fromkeys(reasons))
+            existing["relevance"] = max(int(existing["relevance"]), int(row["relevance"]))
+            existing["proximity"] = min(int(existing["proximity"]), int(row["proximity"]))
+            existing["required"] = bool(existing["required"] or row["required"])
+            existing["requested_as"] = existing["requested_as"] or row["requested_as"]
             continue
-        reasons = [part for part in (existing["reason"], row["reason"]) if part]
-        existing["reason"] = "；".join(dict.fromkeys(reasons))
-        existing["relevance"] = max(int(existing["relevance"]), int(row["relevance"]))
-        existing["proximity"] = min(int(existing["proximity"]), int(row["proximity"]))
-        existing["required"] = bool(existing["required"] or row["required"])
-        existing["requested_as"] = existing["requested_as"] or row["requested_as"]
+
+        document = str(row.get("document_identity") or "")
+        span = _numeric_document_span(row) if document else None
+        if not document or span is None:
+            continue
+        coverage = document_rows.setdefault(document, [])
+        start, end = span
+        overlaps = [(left, right, owner) for left, right, owner in coverage if left < end and start < right]
+        if not overlaps:
+            coverage.append((start, end, row))
+            continue
+
+        # Verify overlapping bytes before cutting. A path/revision collision or a
+        # stale index must never cause us to merge text that does not actually match.
+        text = str(row.get("text") or "")
+        matching: list[tuple[int, int, dict[str, Any]]] = []
+        for left, right, owner in overlaps:
+            owner_span = _numeric_document_span(owner)
+            if owner_span is None:
+                continue
+            owner_text = str(owner.get("text") or "")
+            overlap_start, overlap_end = max(start, left), min(end, right)
+            if text[overlap_start - start : overlap_end - start] == owner_text[
+                overlap_start - owner_span[0] : overlap_end - owner_span[0]
+            ]:
+                matching.append((left, right, owner))
+        if not matching:
+            coverage.append((start, end, row))
+            continue
+
+        kept.pop(key, None)
+        reasons = [part for part in (owner["reason"], row["reason"]) if part]
+        for _left, _right, owner in matching:
+            owner["reason"] = "；".join(dict.fromkeys(reasons))
+            owner.setdefault("merged_source_ids", []).append(str(row.get("source_id") or ""))
+        uncovered = [(start, end)]
+        for left, right, _owner in matching:
+            next_uncovered: list[tuple[int, int]] = []
+            for begin, finish in uncovered:
+                if right <= begin or left >= finish:
+                    next_uncovered.append((begin, finish))
+                else:
+                    if begin < left:
+                        next_uncovered.append((begin, left))
+                    if right < finish:
+                        next_uncovered.append((right, finish))
+            uncovered = next_uncovered
+        for begin, finish in uncovered:
+            safe = _safe_slice_for_embedded_blocks(text, begin - start, finish - start)
+            if safe is None:
+                continue
+            slice_start, slice_end = safe
+            segment = dict(row)
+            segment["text"] = text[slice_start:slice_end]
+            absolute_start, absolute_end = start + slice_start, start + slice_end
+            segment["locator"] = f"{absolute_start}-{absolute_end}"
+            segment["source_id"] = f"{row['source_id']}#range-{absolute_start}-{absolute_end}"
+            segment["dedupe_key"] = f"{document}#{absolute_start}-{absolute_end}"
+            segment["excerpt"] = segment["text"][:240]
+            segment["content_fingerprint"] = _sha(segment["text"])
+            segment.pop("document_span", None)
+            segment["document_identity"] = document
+            segment["deduped_overlap"] = True
+            kept[segment["dedupe_key"]] = segment
+            coverage.append((absolute_start, absolute_end, segment))
     return list(kept.values()), counts
 
 
@@ -507,8 +600,8 @@ def resolve_reader(
     * 只有 POV 那一档需要视角人物；作者/项目档直接回 `author_view`。
     * 调用方给的 id 不在本项目就不接受（回退到本章的 `pov_entity_id` 并留下来源标记），
       不然一条别项目的 id 就能把这一趟变成"筛得动但筛错了"。
-    * 认不出视角人物时降级成作者档，**由调用方报覆盖缺口** —— 静默按作者读，
-      等于让"没标注"看起来像"没有敏感材料"。
+    * 认不出视角人物时返回 `pov_missing`：上下文准备只留现场正文；工具补查必须补齐
+      视角人物，不能把缺值解释成作者/全知范围。
     """
     clean_scope = _text(scope) or "pov"
     if clean_scope != "pov":
@@ -524,7 +617,7 @@ def resolve_reader(
         source = "chapter_pov" if wanted else source
     if wanted:
         return "pov_generation", wanted, source
-    return "author_view", None, source
+    return "pov_missing", None, source
 
 
 def _clip_embedded_records(
@@ -533,6 +626,7 @@ def _clip_embedded_records(
     *,
     viewer_entity_id: str | None,
     story_position_id: str | None,
+    reader_position_id: str | None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
     """把"这一行里嵌着的别条记录"按同一判定裁掉 —— 判了一行不等于判住了那一行里嵌的东西。
 
@@ -551,22 +645,29 @@ def _clip_embedded_records(
         universe,
         viewer_entity_id=viewer_entity_id,
         at_position_id=story_position_id,
-        reader_position_id=story_position_id,
+        reader_position_id=reader_position_id,
     )
     blocked = {(str(row["record_type"]), str(row["record_id"])): row for row in verdicts["excluded"]}
-    if not blocked:
+    allowed = {(str(row["record_type"]), str(row["record_id"])): row for row in verdicts["allowed"]}
+    if not blocked and not any(kind in COGNITION_BEARING_RECORD_TYPES for kind, _ in allowed):
         return rows, [], []
     kept: list[dict[str, Any]] = []
     omitted: list[dict[str, Any]] = []
     clipped: list[str] = []
     for row, marks in zip(rows, markers_per_row):
-        hits = [mark for mark in marks if (mark.group(1), mark.group(2)) in blocked]
-        if not hits:
+        blocked_hits = [mark for mark in marks if (mark.group(1), mark.group(2)) in blocked]
+        projected = {
+            mark.start(): (mark, allowed[(mark.group(1), mark.group(2))])
+            for mark in marks
+            if (mark.group(1), mark.group(2)) in allowed
+            and mark.group(1) in COGNITION_BEARING_RECORD_TYPES
+        }
+        if not blocked_hits and not projected:
             kept.append(row)
             continue
         text = str(row.get("text") or "")
         starts = sorted({mark.start() for mark in marks})
-        blocked_starts = {mark.start() for mark in hits}
+        blocked_starts = {mark.start() for mark in blocked_hits}
         # 第一个标记之前那段是笔记自己的话，永远留着；标记起的块只留判得过的那些
         first = starts[0] if starts else len(text)
         segments: list[str] = [text[:first]]
@@ -574,11 +675,21 @@ def _clip_embedded_records(
             end = starts[position + 1] if position + 1 < len(starts) else len(text)
             if start in blocked_starts:
                 continue
-            segments.append(text[start:end])
+            projection = projected.get(start)
+            if projection is not None:
+                mark, verdict = projection
+                safe = belief_projection_text(
+                    text[mark.end():end], verdict, record_type=mark.group(1)
+                )
+                if safe is None:
+                    continue
+                segments.append(f"[{safe[0]}]\n{safe[1]}")
+            else:
+                segments.append(text[start:end])
         remainder = "".join(segments).strip()
         if not remainder:
             entry = _omitted(row, "scope")
-            entry["detail"] = "整行都是被挡记录的嵌入块"
+            entry["detail"] = "整行都是被挡记录或没有可用人物信念投影的嵌入块"
             entry["coverage_gap"] = False
             omitted.append(entry)
             continue
@@ -586,7 +697,8 @@ def _clip_embedded_records(
         row["text"] = remainder
         row["excerpt"] = remainder[:240]
         row["content_fingerprint"] = _sha(remainder)
-        row["embedded_withheld"] = len(hits)
+        row["embedded_withheld"] = len(blocked_hits)
+        row["embedded_projected"] = len(projected)
         kept.append(row)
         clipped.append(str(row["source_id"]))
     return kept, omitted, clipped
@@ -599,6 +711,7 @@ def _apply_scope(
     purpose: str,
     viewer_entity_id: str | None,
     story_position_id: str | None,
+    reader_position_id: str | None,
     notes_root: str | Path,
     enabled: bool = True,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int, int]:
@@ -613,6 +726,17 @@ def _apply_scope(
     """
     if not enabled:
         return rows, [], 0, 0, 0, 0
+    if purpose == "pov_missing":
+        # A missing POV is not an author-view request. Retain only the current
+        # on-scene text, the author's own instruction, and an explicit selection;
+        # discovered canon, notes, summaries, and memory have no safe reader.
+        safe = [
+            row
+            for row in rows
+            if row.get("type") in {"author_request", "editor_selection"}
+            or (row.get("bucket") == "current_text" and str(row.get("source_id") or "").endswith("#scene"))
+        ]
+        return safe, [], 0, 0, 0, 0
     # 两档都要问判定，只是问的东西不一样：`private` 那一类记录连作者档也不进模型（DEC-007），
     # 而 DEC-005 那些"判定给不出答案"的自由文本（记忆正文、作者规则文档、项目自带技能）只在按视角
     # 读的那一趟裁 —— 那句裁定本身就写着"作者界面保留原文"。`enabled` 从这一片起只关后一类。
@@ -632,6 +756,7 @@ def _apply_scope(
             rows,
             viewer_entity_id=viewer_entity_id,
             story_position_id=story_position_id,
+            reader_position_id=reader_position_id,
         )
         blocked_memory = {str(row.get("source_id") or ""): verdict for row, verdict in memory_blocked}
         # DEC-005：这类文本连可判挂点都没有 ⇒ 判不动就不进这一趟的包。仍记成 omitted 行（与"判过且挡下"
@@ -649,10 +774,13 @@ def _apply_scope(
             [tuple(row["record"]) for row in record_rows],
             viewer_entity_id=judge_viewer,
             at_position_id=story_position_id,
-            reader_position_id=story_position_id,
+            reader_position_id=reader_position_id,
         )
         dropped = {
             (item["record_type"], item["record_id"]): item for item in verdicts["excluded"]
+        }
+        allowed = {
+            (item["record_type"], item["record_id"]): item for item in verdicts["allowed"]
         }
         gaps = int(verdicts["coverage_gaps"])
     kept: list[dict[str, Any]] = []
@@ -673,6 +801,23 @@ def _apply_scope(
             )
             omitted.append(entry)
             continue
+        if record and tuple(record) in allowed and pov_pass and str(record[0]) in COGNITION_BEARING_RECORD_TYPES:
+            verdict = allowed[tuple(record)]
+            projection = belief_projection_text(
+                str(row.get("text") or ""), verdict, record_type=str(record[0])
+            )
+            if projection is None:
+                entry = _omitted(row, "scope")
+                entry["detail"] = "允许该视角读取，但没有可发送的人物信念投影"
+                entry["epistemic"] = str(verdict.get("epistemic") or "unknown")
+                entry["coverage_gap"] = False
+                omitted.append(entry)
+                continue
+            row = dict(row)
+            row["label"], row["text"] = projection
+            row["excerpt"] = projection[1][:240]
+            row["content_fingerprint"] = _sha(projection[1])
+            row["belief_projection"] = str(verdict.get("epistemic") or "")
         if str(row.get("source_id") or "") in blocked_memory:
             verdict = blocked_memory[str(row.get("source_id") or "")]
             entry = _omitted(row, "scope")
@@ -717,7 +862,11 @@ def _apply_scope(
         kept.append(row)
     # 第二轮：note / 正文那一类没有 record 身份的行，把它们**嵌着**的别条记录也按同一判定裁掉
     clipped_rows, clip_omitted, clipped = _clip_embedded_records(
-        store, kept, viewer_entity_id=judge_viewer, story_position_id=story_position_id
+        store,
+        kept,
+        viewer_entity_id=judge_viewer,
+        story_position_id=story_position_id,
+        reader_position_id=reader_position_id,
     )
     omitted.extend(clip_omitted)
     return clipped_rows, omitted, gaps, len(clipped), unjudged_memories, project_text_rows
@@ -867,6 +1016,7 @@ def _pack(
             "borrowed": False,
             # 这一行里嵌着的、被同一判定裁掉的别条记录数（裁过的字节与指纹要自证）
             "embedded_withheld": int(row.get("embedded_withheld") or 0),
+            "merged_source_ids": sorted(set(str(item) for item in row.get("merged_source_ids") or [] if item)),
             # 适配层重建旧 manifest 要用的溯源（不参与本次选择）
             "priority": row.get("priority"),
             "status": str(row.get("status") or ""),
@@ -1090,6 +1240,7 @@ def prepare_task_context(
     query: str = "",
     tag_filters: Iterable[str] = (),
     story_position_id: str | None = None,
+    reader_position_id: str | None = None,
     viewer_entity_id: str | None = None,
     purpose: str = "pov_generation",
     author_request: str = "",
@@ -1133,18 +1284,16 @@ def prepare_task_context(
         scope="pov" if clean_purpose == "pov_generation" else "author",
         viewer_entity_id=viewer_entity_id,
     )
-    if not apply_viewer_filter and effective_purpose == "pov_generation":
-        # 适配层还关着过滤的那段过渡期：不改调用方要的那一档，只让产物承认"这次没筛"
-        effective_purpose = "author_view"
     clean_position = _text(story_position_id) or None
-    if clean_position:
-        position = store.get_position(clean_position)
+    clean_reader_position = _text(reader_position_id) or clean_position
+    for position_id in dict.fromkeys(item for item in (clean_position, clean_reader_position) if item):
+        position = store.get_position(position_id)
         if position is None:
-            owner = store.locate_record("event", clean_position)
+            owner = store.locate_record("event", position_id)
             raise ContextRequestError(
                 "story position is not in this project"
                 if owner == store.project_id
-                else f"story position not found: {clean_position}"
+                else f"story position not found: {position_id}"
             )
     terms = _query_terms(_text(query), author_request)
 
@@ -1190,6 +1339,30 @@ def prepare_task_context(
     )
     rows += [_from_discovered(row, terms=terms, chapter=chapter, note_index=note_index) for row in discovered]
 
+    # Document chunks share one normalized identity so the current-scene window,
+    # full-note channel, and ranged snippets cannot spend budget on the same bytes.
+    for row in rows:
+        source_id = str(row.get("source_id") or "")
+        is_body = source_id.endswith("#scene") or row.get("type") == "note" or (
+            row.get("type") == "chapter" and str(row.get("reason") or "").startswith("当前章节之前的正文")
+        )
+        path = _text(row.get("path")).replace("\\", "/").strip("/")
+        if not is_body or not path:
+            continue
+        chapter_record_id = ""
+        if source_id.endswith("#scene") and chapter:
+            chapter_record_id = str(chapter.get("id") or "")
+        elif row.get("type") == "note" and note_index:
+            chapter_record_id = str(note_index.get(path) or "")
+        elif str(row.get("reason") or "").startswith("当前章节之前的正文"):
+            chapter_record_id = source_id.partition(":")[2].split("#", 1)[0]
+        related = chapter if chapter and str(chapter.get("id") or "") == chapter_record_id else None
+        if chapter_record_id and related is None:
+            related = store.get_chapter(chapter_record_id)
+        revision = _text(row.get("revision_id") or (related or {}).get("current_revision_id"))
+        row["revision_id"] = revision
+        row["document_identity"] = f"{path}@{revision}" if revision else path
+
     pin_problems = [
         {"source_id": item["source_id"], "reason": item["reason"], "requested_as": "fixed"}
         for item in pin_report["refused"]
@@ -1210,8 +1383,11 @@ def prepare_task_context(
         purpose=effective_purpose,
         viewer_entity_id=clean_viewer,
         story_position_id=clean_position,
+        reader_position_id=clean_reader_position,
         notes_root=notes_root,
-        enabled=apply_viewer_filter,
+        # An explicit POV generation purpose cannot turn its security filter off.
+        # Author/project scopes are selected by purpose, never by a false filter flag.
+        enabled=apply_viewer_filter or clean_purpose == "pov_generation" or effective_purpose == "pov_missing",
     )
 
     excluded = {_text(item) for item in excluded_source_ids if _text(item)}
@@ -1307,14 +1483,14 @@ def prepare_task_context(
         gaps.append(
             {"kind": "story_position_unknown", "source_id": "", "detail": "本次没给故事时点，历史阶段过滤未启用"}
         )
-    if effective_purpose != clean_purpose:
+    if effective_purpose == "pov_missing":
         gaps.append(
             {
                 "kind": "pov_viewer_unknown",
                 "source_id": "",
                 "detail": (
-                    "要按 POV 读却没有可问的视角人物（本章没写 pov_entity_id，调用方也没给）："
-                    "这一格降级成作者范围读，并在这里说出来，不冒充『已按视角过滤』"
+                    "POV 请求缺少视角人物（本章未设置，调用方也未提供）；本次上下文只包含当前现场、"
+                    "作者指令与选段。请求人物范围资料前必须补齐视角，不会扩大到作者正典范围。"
                 ),
             }
         )
@@ -1329,6 +1505,7 @@ def prepare_task_context(
         "selection": clean_selection or None,
         "query": _text(query),
         "story_position_id": clean_position,
+        "reader_position_id": clean_reader_position,
         "viewer_entity_id": clean_viewer,
         "author_request": _text(author_request),
         "fixed_source_ids": sorted(_text(item) for item in fixed_source_ids if _text(item)),
@@ -1343,6 +1520,29 @@ def prepare_task_context(
         "policy_version": CONTEXT_POLICY_VERSION,
         "request": request,
         "ranking_keys": list(RANKING_KEYS),
+        # Bind the complete discovered candidate pool as well as the selected bytes.
+        # An update to a source that could change ranking or become selected must
+        # invalidate the review even if today's budget omitted it.
+        "candidate_dependencies": [
+            {
+                "source_id": row["source_id"],
+                "label": row.get("label", ""),
+                "path": row.get("path", ""),
+                "locator": row.get("locator", ""),
+                "revision_id": row.get("revision_id", ""),
+                "content_fingerprint": row.get("content_fingerprint", ""),
+                "scope": row.get("belief_projection", ""),
+            }
+            for row in rows
+        ],
+        "scope_omitted": [
+            {
+                "source_id": row.get("source_id", ""),
+                "reason": row.get("reason", ""),
+                "epistemic": row.get("epistemic", ""),
+            }
+            for row in scope_omitted
+        ],
         "included": [
             {
                 "source_id": item["source_id"],
@@ -1369,9 +1569,19 @@ def prepare_task_context(
         "request": request,
         "chapter": chapter,
         "viewer_entity_id": clean_viewer,
-        "story_position_id": clean_position,
+            "story_position_id": clean_position,
+            "reader_position_id": clean_reader_position,
         "story_position_known": bool(clean_position and (store.get_position(clean_position) or {}).get("ordinal") is not None),
         "ranking_keys": list(RANKING_KEYS),
+        "dependency_fingerprints": [
+            {
+                "source_id": row["source_id"],
+                "revision_id": row.get("revision_id", ""),
+                "content_fingerprint": row.get("content_fingerprint", ""),
+                "belief_projection": row.get("belief_projection", ""),
+            }
+            for row in rows
+        ],
         "budget": {
             "max_chars": max_chars,
             "max_tokens": max_tokens,
@@ -1469,31 +1679,46 @@ def check_preview(store: StoryStateStore, artifact: Mapping[str, Any]) -> dict[s
     返回 `action='rebuild'` 时，调用方**不能**拿旧预览去执行新正文。
     """
     request = dict(artifact.get("request") or {})
-    changes: list[dict[str, Any]] = []
-    chapter_id = _text(request.get("chapter_id") or request.get("session_chapter_id"))
-    current_chapter = store.get_chapter(chapter_id) if chapter_id else None
-    current_revision = _text((current_chapter or {}).get("current_revision_id"))
-    for item in artifact.get("included") or []:
-        if not str(item.get("source_id", "")).startswith("chapter:"):
-            continue
-        recorded = _text(item.get("revision_id"))
-        if not recorded:
-            continue  # 没记修订号的行无从判漂移
-        if recorded != current_revision:
-            changes.append(
-                {"source_id": item["source_id"], "recorded_revision": recorded, "current_revision": current_revision}
-            )
-    if not changes:
-        return {"drifted": False, "changes": [], "action": "use", "current_fingerprint": artifact.get("fingerprint")}
     rebuilt = prepare_task_context(
         store,
         # `request` 是规范化后的回显（含 project_id 这类派生字段），重放只喂真正的入参
         **{key: value for key, value in request.items() if key in REQUEST_PARAMETERS},
     )
+    previous_dependencies = {
+        str(row.get("source_id") or ""): row
+        for row in artifact.get("dependency_fingerprints") or []
+        if isinstance(row, Mapping)
+    }
+    current_dependencies = {
+        str(row.get("source_id") or ""): row
+        for row in rebuilt.get("dependency_fingerprints") or []
+        if isinstance(row, Mapping)
+    }
+    changes = [
+        {
+            "source_id": source_id,
+            "recorded_revision": str(previous_dependencies.get(source_id, {}).get("revision_id") or ""),
+            "current_revision": str(current_dependencies.get(source_id, {}).get("revision_id") or ""),
+            "recorded_fingerprint": str(previous_dependencies.get(source_id, {}).get("content_fingerprint") or ""),
+            "current_fingerprint": str(current_dependencies.get(source_id, {}).get("content_fingerprint") or ""),
+        }
+        for source_id in sorted(set(previous_dependencies) | set(current_dependencies))
+        if previous_dependencies.get(source_id) != current_dependencies.get(source_id)
+    ]
+    drifted = bool(changes) or rebuilt.get("fingerprint") != artifact.get("fingerprint")
+    if not drifted:
+        return {
+            "drifted": False,
+            "changes": [],
+            "action": "use",
+            "current_fingerprint": rebuilt["fingerprint"],
+            "preparation_id": rebuilt["preparation_id"],
+        }
     return {
         "drifted": True,
         "changes": changes,
         "action": "rebuild",
         "current_fingerprint": rebuilt["fingerprint"],
         "previous_fingerprint": artifact.get("fingerprint"),
+        "preparation_id": rebuilt["preparation_id"],
     }
