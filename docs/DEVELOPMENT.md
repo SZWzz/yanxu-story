@@ -4848,8 +4848,8 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 验证命令 / 环境 / 结果：相关后端、服务、工具、历史、认知、上下文、Bootstrap 与报告复现门：**249 passed**，`-p vaultguard` clean，1 条 Starlette/AnyIO 弃用警告。前端 Agent service/story/state/Composer：**106 passed**；`npm --prefix frontend run typecheck`、相关 Python `py_compile`、`git diff --check` 通过。`docs_anchor_check.py` 退出码 0：2,800 项中 1,939 OK、769 无从判断、40 upstream 未 vendored、52 duplicate-symbol；无从判断和上游缺件不算通过，未发现缺失/漂移/无效锚点。
 - 未做 / 风险 / 阻塞：未运行全量 Python、全量前端、完整 Browser suite、真实 Provider canary 或 mutation battery；宿主缺少离线 Markdown/highlight 依赖的问题仍沿用 K10 历史记录。本轮依据限于上述聚焦用例，不能外推为全仓无其他缺陷。
 - 退出条件逐项结论：五项报告发现均已在最终模型输入、独立时点、实际发送与 runtime、无 POV 安全默认、部分重叠预算路径中有覆盖证据。Composer 新 stale-preview 行为有组件测试。K01–K10 历史读数未改写；报告所述五项不再待修复。
-- 提交或未提交状态：验证完成，按作者先前“推送到 GitHub”指令提交并推送 K 相关代码、测试及审查报告/复现脚本；`docs/implementation/baseline/` 的原始采集 JSON 保留在本地。
-- 下一步：确认 GitHub 分支推送结果并记录提交 ID；原始采集 JSON 继续留在本地。
+- 提交或未提交状态：已提交 `dcbe58b` 并推送至 `origin/codex/k-context-contract-repairs`；`docs/implementation/baseline/` 的原始采集 JSON 保留在本地。
+- 下一步：本轮修复与推送已完成。
 
 ## 记录与归档规则
 
