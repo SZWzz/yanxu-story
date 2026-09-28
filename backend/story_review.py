@@ -163,6 +163,42 @@ class ReviewService:
         item["report"] = _decode(item.pop("report_json", None), {})
         return item
 
+    def _audit_freshness(
+        self,
+        audit: Mapping[str, Any],
+        current_fingerprints: dict[tuple[str, str], str | None] | None = None,
+    ) -> dict[str, str]:
+        """Derive currentness without rewriting the historical audit record."""
+        chapter_id = str(audit.get("chapter_id") or "")
+        revision_id = str(audit.get("chapter_revision_id") or "")
+        chapter = self.store.get_chapter(chapter_id)
+        if chapter is None:
+            return {"state": "stale", "reason": "chapter_missing"}
+        if str(chapter.get("current_revision_id") or "") != revision_id:
+            return {"state": "stale", "reason": "chapter_revision_changed"}
+
+        cache = current_fingerprints if current_fingerprints is not None else {}
+        key = (chapter_id, revision_id)
+        if key not in cache:
+            try:
+                cache[key] = str(self._context(chapter_id, revision_id)["fingerprint"])
+            except ReviewError:
+                cache[key] = None
+        current = cache[key]
+        if current is None:
+            return {"state": "stale", "reason": "source_unavailable"}
+        if current != str(audit.get("input_fingerprint") or ""):
+            return {"state": "stale", "reason": "source_material_changed"}
+        return {"state": "fresh", "reason": ""}
+
+    def _with_audit_freshness(
+        self,
+        audit: dict[str, Any],
+        current_fingerprints: dict[tuple[str, str], str | None] | None = None,
+    ) -> dict[str, Any]:
+        audit["freshness"] = self._audit_freshness(audit, current_fingerprints)
+        return audit
+
     def _deterministic_findings(self, context: Mapping[str, Any]) -> list[dict[str, Any]]:
         findings: list[dict[str, Any]] = []
         contract = context.get("contract")
@@ -265,17 +301,11 @@ class ReviewService:
                 "UPDATE story_audits SET report_json = ? WHERE id = ? AND project_id = ?",
                 (_json(audit_report), audit_id, self.store.project_id),
             )
-        return {
-            "id": audit_id,
-            "project_id": self.store.project_id,
-            "chapter_id": chapter_id,
-            "chapter_revision_id": chapter_revision_id,
-            "input_fingerprint": context["fingerprint"],
-            "rule_version": RULE_VERSION,
-            "status": status,
-            "report": audit_report,
-            "findings": persisted,
-        }
+        created = self.get_audit(audit_id)
+        if created is None:
+            raise ReviewError("audit_not_found")
+        created["findings"] = persisted
+        return created
 
     def get_audit(self, audit_id: str) -> dict[str, Any] | None:
         with self.store._connect() as connection:
@@ -283,7 +313,7 @@ class ReviewService:
                 "SELECT * FROM story_audits WHERE id = ? AND project_id = ?",
                 (audit_id, self.store.project_id),
             ).fetchone()
-        return self._audit(row) if row else None
+        return self._with_audit_freshness(self._audit(row)) if row else None
 
     def list_audits(
         self,
@@ -310,7 +340,11 @@ class ReviewService:
                 "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
                 params,
             ).fetchall()
-        return [self._audit(row) for row in rows]
+        current_fingerprints: dict[tuple[str, str], str | None] = {}
+        return [
+            self._with_audit_freshness(self._audit(row), current_fingerprints)
+            for row in rows
+        ]
 
     def list_findings(self, *, audit_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
@@ -323,10 +357,35 @@ class ReviewService:
             params.append(status)
         with self.store._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM story_findings WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
+                f"""
+                SELECT f.*, a.chapter_id AS audit_chapter_id,
+                       a.chapter_revision_id AS audit_chapter_revision_id,
+                       a.input_fingerprint AS audit_input_fingerprint
+                FROM story_findings f
+                LEFT JOIN story_audits a ON a.id = f.audit_id AND a.project_id = f.project_id
+                WHERE {' AND '.join('f.' + clause for clause in clauses)}
+                ORDER BY f.created_at, f.id
+                """,
                 params,
             ).fetchall()
-        return [self._finding(row) for row in rows]
+        current_fingerprints: dict[tuple[str, str], str | None] = {}
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            item = self._finding(row)
+            audit = {
+                "chapter_id": row["audit_chapter_id"],
+                "chapter_revision_id": row["audit_chapter_revision_id"],
+                "input_fingerprint": row["audit_input_fingerprint"],
+            }
+            item["freshness"] = (
+                self._audit_freshness(audit, current_fingerprints)
+                if audit["chapter_id"] is not None
+                else {"state": "stale", "reason": "audit_missing"}
+            )
+            for key in ("audit_chapter_id", "audit_chapter_revision_id", "audit_input_fingerprint"):
+                item.pop(key, None)
+            result.append(item)
+        return result
 
     def add_finding(
         self,
@@ -501,25 +560,18 @@ class ReviewService:
                 raise ReviewError("proposal validation failed: entity name is required")
             if str(entity.get("status") or "active") not in {"active", "archived", "stale"}:
                 raise ReviewError("proposal validation failed: unsupported entity status")
-            duplicate = next(
-                (
-                    item
-                    for item in self.store.list_entities(status=None)
-                    if item["kind"] == entity_kind and item["name"].casefold() == name.casefold()
-                ),
-                None,
-            )
-            if duplicate is not None:
-                raise ReviewError("proposal validation failed: entity already exists")
             return
 
         entity_id = str(payload.get("entity_id") or "").strip()
         current = self.store.get_entity(entity_id) if entity_id else None
         if current is None:
             raise ReviewError(f"proposal validation failed: entity not found: {entity_id}")
-        expected_updated_at = payload.get("expected_updated_at")
-        if expected_updated_at is None:
-            expected_updated_at = (proposal.get("before") or {}).get("updated_at")
+        expected_revision_id = payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id")
+        if not expected_revision_id:
+            raise ReviewError("expected_revision_required")
+        if expected_revision_id != current.get("revision_id"):
+            raise ReviewError(f"proposal_stale: {proposal.get('id')}")
+        expected_updated_at = payload.get("expected_updated_at") or (proposal.get("before") or {}).get("updated_at")
         if expected_updated_at and expected_updated_at != current.get("updated_at"):
             raise ReviewError(f"proposal_stale: {proposal.get('id')}")
         if action == "delete":
@@ -854,6 +906,7 @@ class ReviewService:
                 expected_updated_at = (proposal.get("before") or {}).get("updated_at")
             updated = self.store.update_entity(
                 str(payload.get("entity_id") or ""),
+                expected_revision_id=payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id"),
                 expected_updated_at=expected_updated_at,
                 **dict(payload.get("changes") or {}),
             )
@@ -866,6 +919,7 @@ class ReviewService:
                 expected_updated_at = (proposal.get("before") or {}).get("updated_at")
             deleted = self.store.delete_entity(
                 str(payload.get("entity_id") or ""),
+                expected_revision_id=payload.get("expected_revision_id") or (proposal.get("before") or {}).get("revision_id"),
                 expected_updated_at=expected_updated_at,
             )
             return {"entity": deleted}
@@ -999,7 +1053,7 @@ class ReviewService:
                 valid_to=payload.get("valid_to"),
                 source="author",
                 confidence=payload.get("confidence", "confirmed"),
-                revision_id=payload.get("revision_id", "proposal"),
+                source_stamp=payload.get("source_stamp", payload.get("revision_id", "proposal")),
                 notes=payload.get("notes", ""),
             )
             return {"fact": created}
@@ -1018,7 +1072,7 @@ class ReviewService:
                 visibility=payload.get("visibility", "public"),
                 source="author",
                 confidence=payload.get("confidence", "confirmed"),
-                revision_id=payload.get("revision_id", "proposal"),
+                source_stamp=payload.get("source_stamp", payload.get("revision_id", "proposal")),
                 notes=payload.get("notes", ""),
             )
             return {"relationship": created}

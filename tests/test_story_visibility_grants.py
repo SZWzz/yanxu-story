@@ -124,7 +124,7 @@ def test_deleting_a_person_takes_the_grants_made_to_them(store):
     store.add_visibility_grant(record_type="relationship", record_id=relation, entity_id=wen)
     doomed = store.add_visibility_grant(record_type="relationship", record_id=relation, entity_id=watcher)
 
-    store.delete_entity(watcher)
+    store.delete_entity(watcher, expected_revision_id=store.get_entity(watcher)["revision_id"])
     assert [item["entity_id"] for item in store.list_visibility_grants()] == [wen]
     # 问还活着的那个人：名单上只剩他一个（删掉的那个人已无从问起 —— 问他会直接报"不在这个项目里"）
     assert store.record_scope(

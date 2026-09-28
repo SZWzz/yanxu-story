@@ -2123,12 +2123,13 @@ class PreviewStoryContextArgs(StrictToolArgs):
     max_chars: int = Field(default=12_000, ge=128, le=32_000)
     tag_filters: list[str] = Field(default_factory=list, max_length=20)
     source_ids: list[str] = Field(default_factory=list, max_length=100)
+    excluded_source_ids: list[str] = Field(default_factory=list, max_length=100)
     # 没绑本章的 preview 也要能按某个视角读：这时候视角人物只能由调用方给。
     # 故事时点同理 —— 历史阶段过滤（K04 那条轴）没有它就只能报"无从判"。
     viewer_entity_id: str | None = Field(default=None, max_length=200)
     story_position_id: str | None = Field(default=None, max_length=200)
 
-    @field_validator("tag_filters", "source_ids")
+    @field_validator("tag_filters", "source_ids", "excluded_source_ids")
     @classmethod
     def validate_context_ids(cls, value: list[str]) -> list[str]:
         if any(len(item) > 200 for item in value):
@@ -2200,6 +2201,7 @@ class StageEntityChangeArgs(StrictToolArgs):
     aliases: list[str] | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=40)
     metadata: dict[str, Any] | None = None
+    expected_revision_id: str | None = Field(default=None, max_length=200)
     expected_updated_at: str | None = Field(default=None, max_length=80)
     commit_message: str = Field(default="", max_length=240)
 
@@ -2226,7 +2228,7 @@ class StageRelationshipChangeArgs(StrictToolArgs):
     visibility: str | None = Field(default=None, max_length=40)
     source: str | None = Field(default=None, max_length=40)
     confidence: str | None = Field(default=None, max_length=40)
-    revision_id: str | None = Field(default=None, max_length=200)
+    source_stamp: str | None = Field(default=None, max_length=500)
     evidence: list[dict[str, Any]] | None = Field(default=None, max_length=20)
     notes: str | None = Field(default=None, max_length=12_000)
     metadata: dict[str, Any] | None = None
@@ -2256,7 +2258,7 @@ class StageFactChangeArgs(StrictToolArgs):
     valid_to: str | None = Field(default=None, max_length=80)
     source: str | None = Field(default=None, max_length=40)
     confidence: str | None = Field(default=None, max_length=40)
-    revision_id: str | None = Field(default=None, max_length=200)
+    source_stamp: str | None = Field(default=None, max_length=500)
     notes: str | None = Field(default=None, max_length=12_000)
     metadata: dict[str, Any] | None = None
     expected_revision_id: str | None = Field(default=None, max_length=200)
@@ -2280,7 +2282,7 @@ class StageThreadChangeArgs(StrictToolArgs):
     status: str | None = Field(default=None, max_length=40)
     entity_ids: list[str] | None = Field(default=None, max_length=50)
     chapter_ids: list[str] | None = Field(default=None, max_length=50)
-    revision_id: str | None = Field(default=None, max_length=200)
+    source_stamp: str | None = Field(default=None, max_length=500)
     metadata: dict[str, Any] | None = None
     expected_revision_id: str | None = Field(default=None, max_length=200)
     commit_message: str = Field(default="", max_length=240)
@@ -2423,7 +2425,7 @@ def _preview_reviewed_action(ctx: AgentToolContext, args: BaseModel) -> Mapping[
     resource_getter: tuple[str, Callable[[str], Mapping[str, Any] | None]] | None = None
     if isinstance(args, StageEntityChangeArgs):
         resource_getter = ("entity", ctx.store.get_entity)
-        reserved = {"action", "entity_id", "expected_updated_at", "commit_message"}
+        reserved = {"action", "entity_id", "expected_revision_id", "expected_updated_at", "commit_message"}
     elif isinstance(args, StageRelationshipChangeArgs):
         resource_getter = ("relationship", ctx.store.get_relationship)
         reserved = {"action", "relationship_id", "expected_revision_id", "commit_message"}
@@ -2642,17 +2644,26 @@ def _arg_or_turn(args: Any, snapshot: Mapping[str, Any], field: str, default: st
     return str(snapshot.get(field) or "").strip() or str(default)
 
 
+def _arg_list_or_turn(args: Any, snapshot: Mapping[str, Any], field: str) -> list[Any]:
+    if field in getattr(args, "model_fields_set", set()):
+        value = getattr(args, field, [])
+    else:
+        value = snapshot.get(field, [])
+    return value if isinstance(value, list) else []
+
+
 def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs) -> dict[str, Any]:
     # 参数没给的那些格回到**这一趟**的范围（`#_tool_scope` 读的就是这份快照）：
     # 只读 args 时，一条 POV 生成回合里的 preview 会因为"模型没重复传视角"而整份降级成作者范围读。
     snapshot = ctx.context_snapshot or {}
     chapter_id = _arg_or_turn(args, snapshot, "chapter_id") or None
     scene = _arg_or_turn(args, snapshot, "scene", "chapter_generation") or "chapter_generation"
-    query = str(getattr(args, "query", "") or "")
+    query = _arg_or_turn(args, snapshot, "query")
     scope = _arg_or_turn(args, snapshot, "scope", "pov") or "pov"
     max_chars = int(getattr(args, "max_chars", 12_000) or 12_000)
-    tag_filters = getattr(args, "tag_filters", []) or []
-    source_ids = getattr(args, "source_ids", []) or []
+    tag_filters = _arg_list_or_turn(args, snapshot, "tag_filters")
+    source_ids = _arg_list_or_turn(args, snapshot, "source_ids")
+    excluded_source_ids = _arg_list_or_turn(args, snapshot, "excluded_source_ids")
     viewer_entity_id = _arg_or_turn(args, snapshot, "viewer_entity_id") or None
     story_position_id = _arg_or_turn(args, snapshot, "story_position_id") or None
     bundle = build_context(
@@ -2663,6 +2674,7 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
         query=query,
         tag_filters=tag_filters,
         source_ids=source_ids,
+        excluded_source_ids=excluded_source_ids,
         max_chars=max_chars,
         scope=scope,
         viewer_entity_id=viewer_entity_id,
@@ -2964,12 +2976,14 @@ async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[st
     bundle = build_context(
         ctx.notes_root,
         ctx.store,
-        scene="chapter_generation",
+        scene=str(ctx.context_snapshot.get("scene") or "chapter_generation"),
         chapter_id=chapter_id,
         query=str(ctx.context_snapshot.get("query") or ""),
         max_chars=context_char_budget,
         max_tokens=retrieval_token_budget,
         scope=active["scope"],
+        source_ids=ctx.context_snapshot.get("source_ids") or [],
+        excluded_source_ids=ctx.context_snapshot.get("excluded_source_ids") or [],
         viewer_entity_id=active["viewer_entity_id"] or None,
         story_position_id=active["story_position_id"] or None,
         # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
@@ -3038,12 +3052,23 @@ async def _get_agent_runtime(ctx: AgentToolContext, _args: _NoArgs) -> dict[str,
 
 
 async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dict[str, Any]:
+    active = _tool_scope(ctx)
+    # A direct list request for a hidden chapter file must have the same external
+    # state as a path that does not exist (DEC-003), just like `read_file`.
+    if active["filtered"]:
+        requested, _requested_display = _workspace_path(ctx, args.path, must_exist=False)
+        chapter = _chapter_for_note(ctx, requested)
+        if chapter is not None and _chapter_verdict(ctx, active, str(chapter["id"])) is not None:
+            raise StoryStateError(f"workspace path not found: {_workspace_path_text(args.path)}")
     target, display = _workspace_path(ctx, args.path, must_exist=True, directory=True)
     candidates = target.rglob("*") if args.recursive else target.iterdir()
     entries: list[dict[str, Any]] = []
     truncated = False
     hidden_roots = _hidden_skill_roots(ctx)
-    hidden_entries = 0
+    hidden_text_paths = _hidden_project_text_paths(ctx)
+    hidden_skill_entries = 0
+    hidden_project_text_entries = 0
+    withheld_chapters: list[dict[str, Any]] = []
     for candidate in sorted(candidates, key=lambda item: item.as_posix().casefold()):
         try:
             resolved, relative = _workspace_path(ctx, str(candidate), must_exist=True)
@@ -3055,8 +3080,20 @@ async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dic
         # DEC-005：技能的名字也在排除之列 ⇒ 整棵子树按"不存在"处理。跳过发生在 `max_entries`
         # 那一步**之前**，所以隐掉的那些不会占掉可给条目的名额。
         if _inside_hidden_path(resolved, hidden_roots):
-            hidden_entries += 1
+            hidden_skill_entries += 1
             continue
+        # DEC-005 also excludes rule-document paths from POV free-text carriers.
+        # Keep the filename out of the listing just as `read_file` does.
+        if _inside_hidden_path(resolved, hidden_text_paths):
+            hidden_project_text_entries += 1
+            continue
+        if active["filtered"] and resolved.is_file():
+            chapter = _chapter_for_note(ctx, resolved)
+            if chapter is not None:
+                blocked = _chapter_verdict(ctx, active, str(chapter["id"]))
+                if blocked is not None:
+                    withheld_chapters.append(blocked)
+                    continue
         if len(entries) >= args.max_entries:
             truncated = True
             break
@@ -3074,7 +3111,13 @@ async def _list_directory(ctx: AgentToolContext, args: ListDirectoryArgs) -> dic
         "path": display,
         "entries": entries,
         "truncated": truncated,
-        "excluded": {"project_skill_entries": hidden_entries},
+        "scope": active,
+        "withheld": _unique_withheld(withheld_chapters),
+        "excluded": {
+            "project_skill_entries": hidden_skill_entries,
+            "project_text_entries": hidden_project_text_entries,
+            "chapter_paths": len(withheld_chapters),
+        },
     }
 
 
@@ -3664,6 +3707,22 @@ def _unique_withheld(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 SCOPE_AUDIT_KEY = "scope_audit"
+# 单条直查不得充当“记录是否存在”的探针。POV 下若记录被范围挡住或确实不存在，模型侧使用同一回包；
+# 精确 withheld 身份仍走上面的作者审计出口。
+_DIRECT_SCOPE_LOOKUP_NOT_FOUND = {
+    "read_chapter": "chapter not found",
+    "analyze_chapter_semantics": "chapter not found",
+    "get_story_entity": "entity not found",
+    "get_story_fact": "fact not found",
+    "get_story_relationship": "relationship not found",
+    "get_story_thread": "thread not found",
+    "find_story_semantic_references": "entity not found",
+    "get_story_narrative_run": "invalid_payload: narrative run not found",
+}
+_DIRECT_SCOPE_LOOKUP_UNAVAILABLE = {
+    "available": False,
+    "message": "requested material unavailable",
+}
 # 打包层 `#_omitted` 写上去的身份五格：稳定 id、名字/标题、文件路径、段内位置、内容指纹。
 # 身份五格的定义已经下沉到 `#backend/scope_projection.py#SCOPE_ROW_IDENTITY_KEYS`（打包层算投影指纹时用同一份）；
 # 这个名字留在原地是因为档案记录按 `backend/agent_tools.py#_SCOPE_ROW_IDENTITY_KEYS` 引用过它。
@@ -3707,6 +3766,85 @@ def _drop_blocked_rows(node: Any, blocked_ids: set[str]) -> Any:
     return node
 
 
+def scope_lookup_unavailable_for_model(
+    ctx: AgentToolContext,
+    tool_name: str,
+    *,
+    result: Any = None,
+    error: BaseException | None = None,
+) -> dict[str, Any] | None:
+    """把 POV 单条直查的“被挡”与“不存在”投影成同一外部状态。
+
+    只处理确实带范围判定的单条 getter。混合结果（例如语义引用中仍有可见引用）继续保留可见部分；
+    被挡身份由 `withheld_for_model` 先交给作者侧审计，再用这个投影抹去模型侧的存在性差别。
+    """
+
+    missing_message = _DIRECT_SCOPE_LOOKUP_NOT_FOUND.get(tool_name)
+    if missing_message is None or not _tool_scope(ctx).get("filtered"):
+        return None
+    if error is not None:
+        return dict(_DIRECT_SCOPE_LOOKUP_UNAVAILABLE) if str(error) == missing_message else None
+    if not isinstance(result, Mapping):
+        return None
+    withheld = result.get("withheld")
+    if not isinstance(withheld, list) or not withheld:
+        return None
+    if tool_name == "find_story_semantic_references" and result.get("references"):
+        return None
+    return dict(_DIRECT_SCOPE_LOOKUP_UNAVAILABLE)
+
+
+def _exclude_unjudged_notes(node: Any) -> tuple[Any, list[dict[str, Any]]]:
+    """Remove free-text `notes` from a POV model projection while retaining an author audit index.
+
+    DEC-005 makes free-text fields independent of their parent record's verdict: a visible
+    relationship does not prove that its notes are visible. Preserve the structured row and
+    replace only unjudged note text with an empty value. The exact path, record identity and
+    length stay on the author-only audit side.
+    """
+
+    audit_rows: list[dict[str, Any]] = []
+    collection_types = {
+        "relationships": "relationship",
+        "facts": "fact",
+        "entities": "entity",
+        "threads": "thread",
+        "events": "event",
+        "thread_nodes": "thread_node",
+        "chapters": "chapter",
+    }
+
+    def visit(value: Any, path: str, parent_type: str = "") -> Any:
+        if isinstance(value, Mapping):
+            own_type = str(value.get("record_type") or value.get("type") or parent_type or "")
+            own_id = str(value.get("id") or value.get("record_id") or "")
+            projected: dict[str, Any] = {}
+            for key, child in value.items():
+                child_path = f"{path}.{key}"
+                if key == "notes" and child:
+                    encoded = child if isinstance(child, str) else json.dumps(child, ensure_ascii=False, default=str)
+                    audit_rows.append(
+                        {
+                            "path": child_path,
+                            "record_id": own_id,
+                            "record_type": own_type,
+                            "characters": len(encoded),
+                        }
+                    )
+                    projected[key] = "" if isinstance(child, str) else [] if isinstance(child, list) else {}
+                    continue
+                child_type = collection_types.get(str(key), own_type)
+                projected[key] = visit(child, child_path, child_type)
+            return projected
+        if isinstance(value, list):
+            return [visit(child, f"{path}[{index}]", parent_type) for index, child in enumerate(value)]
+        if isinstance(value, tuple):
+            return tuple(visit(child, f"{path}[{index}]", parent_type) for index, child in enumerate(value))
+        return value
+
+    return visit(node, "$"), audit_rows
+
+
 def withheld_for_model(
     result: Any,
 ) -> tuple[Any, dict[str, list[dict[str, Any]]] | None]:
@@ -3726,7 +3864,7 @@ def withheld_for_model(
     只进 `tool_execution_end` 事件 —— 那正是"作者侧独立审计"读的地方。
 
     今天交出去的有两族：`withheld` 那些行（③），以及打包清单里 `omitted_code == "scope"` 的那些行
-    （② 的打包面那一半 —— 实测每行都同时带着人名/章标题、文件路径、稳定 id 与内容指纹五格身份）。
+    （② 的打包面那一半 —— 模型面只保留去重后的类型/理由摘要；完整来源身份和精确数量只留作者审计）。
     """
 
     if not isinstance(result, Mapping):
@@ -3742,6 +3880,14 @@ def withheld_for_model(
         if blocked_ids:
             # ②：被挡记录**自己那份负载**（章标题、scrub 行的稳定 id）住在 withheld 之外，聚合盖不到它。
             safe = _drop_blocked_rows(safe, blocked_ids)
+
+    scope = result.get("scope")
+    prose_rows: list[dict[str, Any]] = []
+    if isinstance(scope, Mapping) and bool(scope.get("filtered")):
+        safe, prose_rows = _exclude_unjudged_notes(safe)
+        if prose_rows:
+            audit["unjudged_prose"] = prose_rows
+            safe["excluded"] = {"trimmed_by_scope": True}
 
     manifest = result.get("manifest")
     if isinstance(manifest, list):
@@ -3765,7 +3911,7 @@ def withheld_for_model(
         audit["excluded"] = dict(excluded)
         if any(int(value or 0) for value in excluded.values() if isinstance(value, int)):
             safe["excluded"] = {"trimmed_by_scope": True}
-        else:
+        elif not prose_rows:
             safe.pop("excluded", None)
 
     # DEC-004 同一句的另一半：打包层那两个标量也等于把隐藏数量说给模型听。
@@ -4742,7 +4888,24 @@ async def _list_story_findings(ctx: AgentToolContext, args: ListFindingsArgs) ->
 
 
 async def _list_story_commits(ctx: AgentToolContext, args: CommitListArgs) -> dict[str, Any]:
-    return {"project_id": ctx.project_id, "commits": _bounded(ctx.store.list_commits(limit=args.limit), 20_000)}
+    active = _tool_scope(ctx)
+    commits = _bounded(ctx.store.list_commits(limit=args.limit), 20_000)
+    excluded_messages = 0
+    if active["filtered"]:
+        safe_commits = []
+        for commit in commits:
+            safe = dict(commit)
+            if str(safe.get("message") or "").strip():
+                excluded_messages += 1
+                safe["message"] = ""
+            safe_commits.append(safe)
+        commits = safe_commits
+    return {
+        "project_id": ctx.project_id,
+        "commits": commits,
+        "scope": active,
+        "excluded": {"commit_messages": excluded_messages},
+    }
 
 
 async def _diff_story_commit(ctx: AgentToolContext, args: CommitDiffArgs) -> dict[str, Any]:
@@ -4931,31 +5094,17 @@ async def _list_story_threads(ctx: AgentToolContext, args: ListThreadsArgs) -> d
 
 async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
     active = _tool_scope(ctx)
-    graph = ctx.store.story_graph()
-    nodes = graph["nodes"][:200]
-    edges = graph["edges"][:400]
-    kept_nodes, withheld_nodes = _scope_partition(
-        ctx, active, [(str(row.get("type") or ""), str(row.get("id") or ""), row) for row in nodes]
+    graph = ctx.store.story_graph_for_scope(
+        viewer_entity_id=active.get("viewer_entity_id") or None,
+        at_position_id=active.get("story_position_id") or None,
+        reader_position_id=active.get("story_position_id") or None,
+        node_limit=200,
+        edge_limit=400,
     )
-    judgeable: list[tuple[str, str, Any]] = []
-    structural: list[Any] = []
-    for row in edges:
-        ident = str(row.get("id") or "")
-        # 图上还有"thread↔章节"这类**复合 id** 的结构边：它不对应任何一条记录，
-        # 拿去问范围判定只会问错；它本身也不带正文，原样留着。
-        if not ident or ":" in ident:
-            structural.append(row)
-            continue
-        judgeable.append(("fact" if str(row.get("type") or "") == "fact" else "relationship", ident, row))
-    kept_edges, withheld_edges = _scope_partition(ctx, active, judgeable)
-    return {
-        "project_id": ctx.project_id,
-        "nodes": kept_nodes,
-        "edges": kept_edges + structural,
-        "scope": active,
-        # 图上少了几条边/几个点，必须同时说"是挡下的"而不是"本来就没有"
-        "withheld": withheld_nodes + withheld_edges,
-    }
+    # 视角与本章来源仍由 turn snapshot 决定；图内每个 record 的详细判断
+    # 来自同一个 store-level record_scope / filter_records_for_scope。
+    graph["scope"] = active
+    return graph
 
 
 async def _list_story_diagnostics(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, Any]:
@@ -5165,7 +5314,12 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
         return _stage_typed_proposal(
             ctx,
             kind="entity_delete",
-            payload={"action": action, "entity_id": args.entity_id, "expected_updated_at": args.expected_updated_at},
+            payload={
+                "action": action,
+                "entity_id": args.entity_id,
+                "expected_revision_id": args.expected_revision_id,
+                "expected_updated_at": args.expected_updated_at,
+            },
             before=current,
             affected={"entity_id": args.entity_id},
             risks=[{"code": "dependent_records", "message": "删除实体会影响其关联关系和事实。"}],
@@ -5192,7 +5346,13 @@ async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArg
     return _stage_typed_proposal(
         ctx,
         kind="entity_update",
-        payload={"action": action, "entity_id": args.entity_id, "changes": changes, "expected_updated_at": args.expected_updated_at},
+        payload={
+            "action": action,
+            "entity_id": args.entity_id,
+            "changes": changes,
+            "expected_revision_id": args.expected_revision_id,
+            "expected_updated_at": args.expected_updated_at,
+        },
         before=current,
         after=changes,
         affected={"entity_id": args.entity_id},
@@ -5213,7 +5373,7 @@ def _relationship_values(current: Mapping[str, Any] | None, args: StageRelations
         "visibility": "public",
         "source": "ai-proposal",
         "confidence": "probable",
-        "revision_id": "agent-proposal",
+        "source_stamp": "agent-proposal",
         "notes": "",
         "metadata": {},
     }
@@ -5287,7 +5447,7 @@ def _fact_values(current: Mapping[str, Any] | None, args: StageFactChangeArgs) -
         "valid_to": None,
         "source": "ai-proposal",
         "confidence": "probable",
-        "revision_id": "agent-proposal",
+        "source_stamp": "agent-proposal",
         "notes": "",
         "metadata": {},
     }
@@ -5339,7 +5499,7 @@ def _thread_change_values(current: Mapping[str, Any] | None, args: StageThreadCh
             "status": args.status or current.get("status", "open"),
             "entity_ids": list(args.entity_ids) if args.entity_ids is not None else current.get("entity_ids", []),
             "chapter_ids": list(args.chapter_ids) if args.chapter_ids is not None else current.get("chapter_ids", []),
-            "revision_id": args.revision_id or current.get("revision_id", "agent-proposal"),
+            "source_stamp": args.source_stamp or current.get("source_stamp", "agent-proposal"),
             "metadata": dict(args.metadata) if args.metadata is not None else current.get("metadata", {}),
         }.items()
         if value is not None

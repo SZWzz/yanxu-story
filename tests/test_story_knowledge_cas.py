@@ -5,9 +5,8 @@
 1. **条件更新要在 SQL 里带版本守卫**：读后预检挡不住"预检之后、写入之前"这一段窗口；
 2. **守卫没命中要检查影响行数并报错**，不能当成写成功返回。
 
-**没在这里断言的**（属盘点文档 §8 那条待裁空白，动了就是对外契约变更）：
-"调用方不带预期版本时是否也拦"、"是否禁止调用方自填 `revision_id`"。
-这两条等作者点头再写测试，不在这里替他决定。
+K02 已裁定并实施 server-managed opaque revisions：每笔更新都提交调用方读到的版本，
+服务端原子比较并推进版本；来源信息独立保存在 `source_stamp`。
 
 窗口用 patch 预检那一读演出来（把读到的快照退回旧版本），而不是靠线程碰运气：
 断言的是"旧快照的写不得盖掉新值"这条不变量。
@@ -34,23 +33,35 @@ def _seed_relationship(store: StoryStateStore) -> str:
     )["id"]
 
 
+def _current_update(store: StoryStateStore, kind: str, record_id: str, **changes):
+    get = {"entity": store.get_entity, "fact": store.get_fact,
+           "relationship": store.get_relationship, "thread": store.get_thread}[kind]
+    update = {"entity": store.update_entity, "fact": store.update_fact,
+              "relationship": store.update_relationship, "thread": store.update_thread}[kind]
+    current = get(record_id)
+    return update(record_id, expected_revision_id=current["revision_id"], **changes)
+
+
 def test_thread_write_with_a_stale_expectation_is_blocked_in_sql(tmp_path, monkeypatch):
     """带预期版本 + 预检读到旧快照：SQL 守卫必须拦住，且不把覆盖当成成功。"""
     store = StoryStateStore(tmp_path, project_id="alpha")
     thread_id = _seed_thread(store)
 
-    advanced = store.update_thread(thread_id, summary="第一个提交", expected_revision_id=None)
+    original = store.get_thread(thread_id)
+    advanced = store.update_thread(
+        thread_id, summary="第一个提交", expected_revision_id=original["revision_id"]
+    )
     first_writer_revision = advanced["revision_id"]
 
     stale = dict(store.get_thread(thread_id) or {})
-    stale["revision_id"] = "before-the-first-commit"
+    stale["revision_id"] = original["revision_id"]
     monkeypatch.setattr(store, "get_thread", lambda *_a, **_k: dict(stale))
 
     with pytest.raises(StoryStateError, match="revision conflict"):
         store.update_thread(
             thread_id,
             summary="第二个写者基于旧快照",
-            expected_revision_id="before-the-first-commit",
+            expected_revision_id=original["revision_id"],
         )
 
     monkeypatch.undo()
@@ -63,17 +74,20 @@ def test_relationship_write_with_a_stale_expectation_is_blocked_in_sql(tmp_path,
     store = StoryStateStore(tmp_path, project_id="alpha")
     relationship_id = _seed_relationship(store)
 
-    store.update_relationship(relationship_id, notes="第一个提交", expected_revision_id=None)
+    original = store.get_relationship(relationship_id)
+    store.update_relationship(
+        relationship_id, notes="第一个提交", expected_revision_id=original["revision_id"]
+    )
 
     stale = dict(store.get_relationship(relationship_id) or {})
-    stale["revision_id"] = "before-the-first-commit"
+    stale["revision_id"] = original["revision_id"]
     monkeypatch.setattr(store, "get_relationship", lambda *_a, **_k: dict(stale))
 
     with pytest.raises(StoryStateError, match="revision conflict"):
         store.update_relationship(
             relationship_id,
             notes="第二个写者基于旧快照",
-            expected_revision_id="before-the-first-commit",
+            expected_revision_id=original["revision_id"],
         )
 
     monkeypatch.undo()
@@ -81,21 +95,23 @@ def test_relationship_write_with_a_stale_expectation_is_blocked_in_sql(tmp_path,
 
 
 def test_entity_write_with_a_stale_expectation_is_blocked_in_sql(tmp_path, monkeypatch):
-    """entities 今天只能拿 `updated_at` 当预期版本，守卫也得写在 SQL 里。"""
+    """实体更新按调用方读到的 opaque revision 做 SQL compare-and-swap。"""
     store = StoryStateStore(tmp_path, project_id="alpha")
     entity = store.create_entity(kind="character", name="Luna")
 
-    advanced = store.update_entity(entity["id"], summary="第一个提交", expected_updated_at=None)
+    advanced = store.update_entity(
+        entity["id"], summary="第一个提交", expected_revision_id=entity["revision_id"]
+    )
 
     stale = dict(store.get_entity(entity["id"]) or {})
-    stale["updated_at"] = "1970-01-01T00:00:00Z"
+    stale["revision_id"] = entity["revision_id"]
     monkeypatch.setattr(store, "get_entity", lambda *_a, **_k: dict(stale))
 
     with pytest.raises(StoryStateError, match="revision conflict"):
         store.update_entity(
             entity["id"],
             summary="第二个写者基于旧快照",
-            expected_updated_at="1970-01-01T00:00:00Z",
+            expected_revision_id=entity["revision_id"],
         )
 
     monkeypatch.undo()
@@ -116,52 +132,48 @@ def test_fact_path_keeps_the_guards_it_already_has(tmp_path, monkeypatch):
         object_entity_id=mira["id"],
     )
 
-    store.update_fact(fact["id"], notes="第一个提交")
+    store.update_fact(fact["id"], notes="第一个提交", expected_revision_id=fact["revision_id"])
 
     stale = dict(store.get_fact(fact["id"]) or {})
-    stale["revision_id"] = "before-the-first-commit"
+    stale["revision_id"] = fact["revision_id"]
     monkeypatch.setattr(store, "get_fact", lambda *_a, **_k: dict(stale))
 
     with pytest.raises(StoryStateError, match="revision conflict"):
         store.update_fact(
             fact["id"],
             notes="第二个写者基于旧快照",
-            expected_revision_id="before-the-first-commit",
+            expected_revision_id=fact["revision_id"],
         )
 
 
-def test_entities_revision_column_is_an_open_question_not_a_test(tmp_path):
-    """**这一格故意不写成断言**：给 entities 加服务端版本会撞上现有语义。
-
-    `revision_id` 今天不只是版本计数 —— `backend/story_knowledge.py:2073`、:2131、:2245
-    把它当**来源戳**写（`document:<条目 id>`，记"这条记录来自哪份设定文档"）。
-    把这一列改成服务端自增，等于把那条溯源通道搬走，属盘点文档 §8 第 2 条待裁空白，
-    需要作者定：版本列与来源戳分开，还是保留调用方自填。
-    这里只钉住"当前 entities 没有版本列"这件事实，免得下一位以为已经处理过。
-    """
+def test_entities_have_server_revision_and_separate_source_stamp(tmp_path):
+    """实体版本由服务端签发，来源戳独立保留。"""
     store = StoryStateStore(tmp_path, project_id="alpha")
-    entity = store.create_entity(kind="character", name="Luna")
-
-    assert "revision_id" not in entity, (
-        "entities 已经多出 revision_id 了：§8 第 2 条要么已被裁定，要么这一列被顺手加了；"
-        "两者都要停下来对齐，别让它悄悄通过"
+    entity = store.create_entity(kind="character", name="Luna", source_stamp="document:entity-1")
+    assert entity["revision_id"] not in {"", "initial", "document:entity-1"}
+    assert entity["source_stamp"] == "document:entity-1"
+    updated = store.update_entity(
+        entity["id"], expected_revision_id=entity["revision_id"], summary="守灯人"
     )
+    assert updated["revision_id"] != entity["revision_id"]
+    assert updated["source_stamp"] == entity["source_stamp"]
 
 
 def test_an_entity_source_stamp_write_must_not_erase_a_concurrent_author_edit(tmp_path, monkeypatch):
     """设定文档同步往实体写"来源戳"，不许顺手抹掉作者同时改的其它 metadata。
 
-    这一格是 K01 盘点 §8 第 2 条要求的"**其他更新入口要逐一核实，不能类推**"量出来的：
-    `_persist_story_record_source` 的另外三支（关系 / 事实 / 故事线）都带预期版本，
-    只有 entity 那一支 `store.update_entity(record_id, metadata=metadata)` 不带 ——
-    而 metadata 是整列 JSON 覆写，读到旧快照就等于把别人的那半也写回去了。
+    这一格落实 K01 盘点 §8 第 2 条"**其他更新入口要逐一核实，不能类推**"：
+    旧实现曾把 `metadata` 当整列 JSON 覆写，读到旧快照就会抹掉别人的键；
+    当前各类型统一走 `_sync_write`，本判据钉住冲突后保留作者字段并补回来源键。
     """
 
     from backend import story_knowledge as knowledge
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     entity = store.create_entity(kind="character", name="Luna", summary="旧摘要")
-    author_edit = store.update_entity(entity["id"], metadata={"作者的键": "作者的值"})
+    author_edit = store.update_entity(
+        entity["id"], expected_revision_id=entity["revision_id"], metadata={"作者的键": "作者的值"}
+    )
 
     real_get = knowledge._get_story_record
     reads = {"n": 0}
@@ -185,8 +197,8 @@ def test_an_entity_source_stamp_write_must_not_erase_a_concurrent_author_edit(tm
 def test_detaching_a_deleted_entity_from_a_thread_must_not_erase_a_concurrently_added_member(tmp_path, monkeypatch):
     """删实体时把它从故事线成员里摘掉：同一时刻作者加进来的成员不许跟着消失。
 
-    同一个形状的另一处（`_delete_story_record_impl`）：`entity_ids` 也是整列覆写，
-    而这一支既不传预期版本也不看影响行数 —— 旁边几支删除都带了 `expected_revision_id`。
+    这里回归同一个整列覆写风险：`_detach_entity_from_threads` 必须基于列表读取时的服务端版本写入，
+    冲突后按新读到的成员清单重算。
     """
 
     from backend import story_knowledge as knowledge
@@ -196,7 +208,10 @@ def test_detaching_a_deleted_entity_from_a_thread_must_not_erase_a_concurrently_
     mira = store.create_entity(kind="character", name="Mira")
     thread = store.create_thread(title="伏笔", entity_ids=[luna["id"]])
     # 并发作者：往同一条线里又加了一个成员
-    store.update_thread(thread["id"], entity_ids=[luna["id"], mira["id"]])
+    thread = store.update_thread(
+        thread["id"], expected_revision_id=thread["revision_id"],
+        entity_ids=[luna["id"], mira["id"]],
+    )
 
     stale_thread = dict(thread)
     real_list = StoryStateStore.list_threads
@@ -210,7 +225,10 @@ def test_detaching_a_deleted_entity_from_a_thread_must_not_erase_a_concurrently_
         return [dict(stale_thread) if row["id"] == thread["id"] else row for row in rows]
 
     monkeypatch.setattr(StoryStateStore, "list_threads", patched)
-    knowledge._delete_story_record_impl(tmp_path, store, "entity", luna["id"], remove_target_document=False)
+    knowledge._delete_story_record_impl(
+        tmp_path, store, "entity", luna["id"],
+        expected_revision_id=luna["revision_id"], remove_target_document=False,
+    )
 
     after = store.get_thread(thread["id"])
     members = after["entity_ids"] or []
@@ -220,29 +238,22 @@ def test_detaching_a_deleted_entity_from_a_thread_must_not_erase_a_concurrently_
     )
 
 
-def test_a_threads_revision_id_does_not_advance_on_a_server_side_write(tmp_path):
-    """钉住一件事实（它决定上面那处守卫为什么必须用 `updated_at`）：
-    `threads.revision_id` 由调用方自填，服务端写一次**不会**让它前进。
-
-    于是"带 expected_revision_id"在并发下是**空守卫**：作者刚改过的那一行，
-    版本戳与我手上那份旧快照仍然相等。这不是判据挑刺，是盘点 §8 第 2 条待裁的
-    "版本列服务端生成 vs 调用方自填"的实测后果 —— 裁之前，能真挡住丢更新的令牌只有
-    服务端每次写入都置新的 `updated_at`。
-    """
+def test_thread_server_revision_advances_and_rejects_the_previous_token(tmp_path):
+    """线程每次写入都推进版本，旧 token 在后续写入中被拒绝。"""
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     thread_id = _seed_thread(store)
     before = store.get_thread(thread_id)
 
-    after = store.update_thread(thread_id, summary="并发的另一笔写")
-
-    assert after["revision_id"] == before["revision_id"], (
-        "revision_id 已经变成服务端生成了：§8 第 2 条要么已被裁定，要么这一列被顺手改了；"
-        "那时本条与上面那道 updated_at 守卫的理由都要重新对齐"
+    after = store.update_thread(
+        thread_id, summary="并发的另一笔写", expected_revision_id=before["revision_id"]
     )
-    assert after["updated_at"] != before["updated_at"], after
+
+    assert after["revision_id"] != before["revision_id"]
     with pytest.raises(StoryStateError, match="revision conflict"):
-        store.update_thread(thread_id, summary="第三次", expected_updated_at=before["updated_at"])
+        store.update_thread(
+            thread_id, summary="第三次", expected_revision_id=before["revision_id"]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -280,7 +291,7 @@ def _rule_docs(tmp_path):
     那是另一条缺陷（放置 vs 解析按小节分类），本轮只登记不顺手改（见 DEV-20260927-020 / OPEN-025）。
     """
 
-    from backend.story_knowledge import sync_story_record
+    from backend.story_knowledge import _persist_story_record_source, sync_story_record
 
     store = StoryStateStore(tmp_path / "vault", project_id="alpha")
     notes = tmp_path / "notes"
@@ -292,18 +303,21 @@ def _rule_docs(tmp_path):
         "mira": mira,
         "relationship": store.create_relationship(
             source_entity_id=luna["id"], target_entity_id=mira["id"],
-            relation_type="rival", revision_id="document:rel-1",
+            relation_type="rival", source_stamp="document:rel-1",
         ),
         "fact": store.create_fact(
             subject_entity_id=luna["id"], predicate="守护", object_value="灯塔",
-            revision_id="document:fact-1",
+            source_stamp="document:fact-1",
         ),
-        "thread": store.create_thread(title="灯塔的秘密", entity_ids=[luna["id"]], revision_id="document:thread-1"),
+        "thread": store.create_thread(title="灯塔的秘密", entity_ids=[luna["id"]], source_stamp="document:thread-1"),
     }
-    # 旧快照：**正向同步之前**的那一份（metadata 里还没有 story_rule_source）
-    # `sync_story_record` 会把 `record` 原地更新成新值，所以这里要深拷贝，不然快照会跟着变新
+    # 先建立稳定的 Markdown 来源身份，再取正向文档写入前的快照。
+    # 版本令牌来自这一行的真实读数；不再依赖按标题找回记录。
     import copy
 
+    for kind in ("entity", "mira", "relationship", "fact", "thread"):
+        record_kind = "entity" if kind == "mira" else kind
+        rows[kind].update(_persist_story_record_source(store, record_kind, rows[kind]))
     stale = {kind: copy.deepcopy(row) for kind, row in rows.items()}
     for kind in ("entity", "mira", "relationship", "fact", "thread"):
         sync_story_record(notes, store, "entity" if kind == "mira" else kind, rows[kind])
@@ -353,15 +367,14 @@ def test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key(tmp_path,
     assert "story_rule_source" in (live_before.get("metadata") or {}), "正向同步没写进来源戳，下面的形状就是空的"
     # 作者那一笔写**整列覆写**自己的 metadata（换掉同步那一格）：这样"同步还要不要落地"
     # 才成为一件事 —— 只加键不改那一格时，撤掉撞车重算也只会被读成"干脆不写"，量不出丢工作
-    edited = getattr(store, update_name)(stale["id"], metadata={"作者的键": "作者的值"})
+    edited = getattr(store, update_name)(
+        stale["id"], expected_revision_id=live_before["revision_id"],
+        metadata={"作者的键": "作者的值"},
+    )
     assert edited["updated_at"] != stale["updated_at"], (
         "夹具：作者那一笔写没前进 `updated_at`，那句守卫就成了空的"
     )
-    if kind != "entity":
-        assert edited["revision_id"] == stale["revision_id"], (
-            "revision_id 已经变成服务端生成了：§8 第 2 条已被裁定或这一列被顺手改了，"
-            "本条与四处守卫用哪个令牌都要重判（与本文件最后那条同一口径）"
-        )
+    assert edited["revision_id"] != stale["revision_id"]
 
     state = _stale_first_list(monkeypatch, list_name, stale["id"], stale)
     sync_story_rule_documents(notes, store)
@@ -384,30 +397,27 @@ def test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key(tmp_path,
 
 
 
-def test_a_fact_write_with_a_stale_updated_at_expectation_is_blocked_in_sql(tmp_path):
-    """`update_fact` 也要能拿 `updated_at` 当守卫 —— 理由见本文件最后那条 `revision_id` 的实测。
-
-    `revision_id` 由调用方自填、服务端写一次不前进，所以带它的守卫对"别人刚写过这一行"没有牙；
-    `updated_at` 由服务端每次写入置新，是现在唯一真能挡住丢更新的令牌。版本列该不该改成服务端生成
-    属盘点 §8 第 2 条待裁，这里不动那套语义（`update_thread` / `update_entity` 早已是同一口径）。
-    """
+def test_a_fact_write_with_a_stale_revision_is_blocked_in_sql(tmp_path):
+    """事实更新的服务端版本 CAS 未命中必须报冲突。"""
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     luna = store.create_entity(kind="character", name="Luna")
     mira = store.create_entity(kind="character", name="Mira")
     fact = store.create_fact(subject_entity_id=luna["id"], predicate="distrusts", object_entity_id=mira["id"])
 
-    first = store.update_fact(fact["id"], notes="第一个提交")
-    assert first["revision_id"] == fact["revision_id"], (
-        "revision_id 已经会随服务端写入前进了：§8 第 2 条已被裁定，本条与四处守卫的令牌都要重判"
+    first = store.update_fact(
+        fact["id"], notes="第一个提交", expected_revision_id=fact["revision_id"]
     )
+    assert first["revision_id"] != fact["revision_id"]
     with pytest.raises(StoryStateError, match="revision conflict"):
-        store.update_fact(fact["id"], notes="基于旧快照", expected_updated_at=fact["updated_at"])
+        store.update_fact(
+            fact["id"], notes="基于旧快照", expected_revision_id=fact["revision_id"]
+        )
     assert store.get_fact(fact["id"])["notes"] == first["notes"], "守卫没命中却不查行数"
 
 
-def test_a_relationship_write_with_a_stale_updated_at_expectation_is_blocked_in_sql(tmp_path):
-    """同一件事的关系那一支：新加的守卫要在 SQL 里，且没命中要报错而不是当成写成功。"""
+def test_a_relationship_write_with_a_stale_revision_is_blocked_in_sql(tmp_path):
+    """关系更新的服务端版本 CAS 未命中必须报冲突。"""
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     luna = store.create_entity(kind="character", name="Luna")
@@ -416,25 +426,19 @@ def test_a_relationship_write_with_a_stale_updated_at_expectation_is_blocked_in_
         source_entity_id=luna["id"], target_entity_id=mira["id"], relation_type="rival"
     )
 
-    first = store.update_relationship(relationship["id"], notes="第一个提交")
-    assert first["revision_id"] == relationship["revision_id"], (
-        "revision_id 已经会随服务端写入前进了：§8 第 2 条已被裁定，本条与四处守卫的令牌都要重判"
+    first = store.update_relationship(
+        relationship["id"], notes="第一个提交", expected_revision_id=relationship["revision_id"]
     )
+    assert first["revision_id"] != relationship["revision_id"]
     with pytest.raises(StoryStateError, match="revision conflict"):
         store.update_relationship(
-            relationship["id"], notes="基于旧快照", expected_updated_at=relationship["updated_at"]
+            relationship["id"], notes="基于旧快照", expected_revision_id=relationship["revision_id"]
         )
     assert store.get_relationship(relationship["id"])["notes"] == first["notes"], "守卫没命中却不查行数"
 
 @pytest.mark.parametrize("kind", ["relationship", "fact", "thread"])
 def test_a_source_stamp_write_must_not_erase_a_concurrent_author_edit(tmp_path, monkeypatch, kind):
-    """同一形状剩下那三支：带的 `expected_revision_id` 挡不住任何丢更新，因为那一列**不前进**。
-
-    entity 那一支上面已经改过（撞车后按新值重算），当时那条注释写着"另外三支都带了预期版本"——
-    这句本轮被实测证伪：`relationships` / `facts` / `threads` 的 `revision_id` 由调用方自填，
-    服务端写一次不会让它前进（本文件最后那条与 DEV-20260927-020 量 facts / relationships 同一读法），
-    所以"带着 expected_revision_id"与"有守卫"是两件事。判据形状照 entity 那条来，只换记录类型。
-    """
+    """来源身份同步按服务端版本重试，并保留并发写入的作者 metadata。"""
 
     from backend import story_knowledge as knowledge
 
@@ -459,10 +463,11 @@ def test_a_source_stamp_write_must_not_erase_a_concurrent_author_edit(tmp_path, 
 
     stale = dict(made)
     # 并发作者：整列覆写自己的 metadata（换掉同步那一格），于是"来源戳要不要落地"成为一件事
-    edited = write(made["id"], metadata={"作者的键": "作者的值"})
-    assert edited["revision_id"] == stale["revision_id"], (
-        "revision_id 现在会随服务端写入前进了：§8 第 2 条已被裁定，本条与守卫的理由都要重判"
+    edited = write(
+        made["id"], expected_revision_id=stale["revision_id"],
+        metadata={"作者的键": "作者的值"},
     )
+    assert edited["revision_id"] != stale["revision_id"]
     assert edited["updated_at"] != stale["updated_at"], "夹具：作者那一笔没前进 updated_at，守卫就成了空的"
 
     real_get = knowledge._get_story_record
@@ -527,7 +532,11 @@ def test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_a
         if thread_id == thread["id"] and "entity_ids" in changes and not raced["n"]:
             raced["n"] += 1
             # 并发作者抢在同步落笔之前提交：往同一条线里又加了一位
-            real_update(self, thread_id, entity_ids=[luna["id"], mira["id"], ahe["id"]])
+            current = self.get_thread(thread_id)
+            real_update(
+                self, thread_id, expected_revision_id=current["revision_id"],
+                entity_ids=[luna["id"], mira["id"], ahe["id"]],
+            )
         return real_update(self, thread_id, **changes)
 
     monkeypatch.setattr(StoryStateStore, "update_thread", patched)
@@ -544,14 +553,11 @@ def test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_a
 
 
 def test_the_thread_branch_is_guarded_even_when_every_list_read_is_stale(tmp_path, monkeypatch):
-    """DEV-20260927-021 未做①：反向同步 thread 那一支的**独立**丢更新判据。
+    """反向同步的 thread 写入必须用它读到的版本，并在冲突后按新值重算。
 
-    上面那条 parametrized 判据对 thread 那一格是**借来的绿**：那一支在自己的循环里读现值读了两次
-    （`backend/story_knowledge.py` 的 `sync_story_rule_documents` 里先扫成员、再按标题取 `existing`），
-    而 `#_stale_first_list` 只演第一次 ⇒ 喂给 `#_sync_write` 的那一行是新值，
-    守卫压根没被试过，"绿"读出来却像"这一支已经有牙"。
-    这里把**每一次** `list_threads` 都演成旧快照，只留 `#_sync_write` 撞车后自己那一次
-    `store.get_thread` 读到现值 —— 于是"作者那一格还活着"只剩一个解释：守卫。
+    来源 marker 是稳定身份；按身份命中后不再额外按标题找行。这里将每次列表读取都演成旧快照，
+    只留 `_sync_write` 冲突后的一次 `store.get_thread` 读到现值 —— 于是"作者那一格还活着"
+    只剩一个解释：版本守卫和冲突重算。
 
     三样分开钉：①结果对（不红就是真没丢）；②守卫确实试过（第一次写带的是那枚**过期**令牌）；
     ③救场的是守卫的重算而不是又一次读表（第二次写带的是新令牌，且 `get_thread` 被走过）。
@@ -563,7 +569,9 @@ def test_the_thread_branch_is_guarded_even_when_every_list_read_is_stale(tmp_pat
     store, notes, _rows, stale_by_kind = _rule_docs(tmp_path)
     stale = stale_by_kind["thread"]
     thread_id = str(stale["id"])
-    edited = store.update_thread(thread_id, metadata={"作者的键": "作者的值"})
+    edited = store.update_thread(
+        thread_id, expected_revision_id=stale["revision_id"], metadata={"作者的键": "作者的值"}
+    )
     assert edited["updated_at"] != stale["updated_at"], (
         "夹具：作者那一笔写没前进 `updated_at`，下面的守卫就成了空的"
     )
@@ -580,10 +588,15 @@ def test_the_thread_branch_is_guarded_even_when_every_list_read_is_stale(tmp_pat
 
     real_update = StoryStateStore.update_thread
     stamps: list[str | None] = []
+    revisions: list[str | None] = []
 
-    def watched_update(self, target_id, *args, expected_updated_at=None, **kwargs):
+    def watched_update(self, target_id, *args, expected_revision_id=None, expected_updated_at=None, **kwargs):
         stamps.append(expected_updated_at)
-        return real_update(self, target_id, *args, expected_updated_at=expected_updated_at, **kwargs)
+        revisions.append(expected_revision_id)
+        return real_update(
+            self, target_id, *args, expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at, **kwargs
+        )
 
     monkeypatch.setattr(StoryStateStore, "update_thread", watched_update)
 
@@ -611,13 +624,13 @@ def test_the_thread_branch_is_guarded_even_when_every_list_read_is_stale(tmp_pat
     assert "story_rule_source" in metadata, (
         f"同步自己那一格没落地（挡覆盖不许写成干脆不写）：{metadata}"
     )
-    assert listed["calls"] >= 2, (
-        f"这一支本来就读两次现值，今天却只读到一次（calls={listed['calls']}）：注入点要重判"
+    assert listed["calls"] >= 1, (
+        f"同步没有通过故事线列表读取调用方版本（calls={listed['calls']}）：注入点要重判"
     )
-    assert stale["updated_at"] in stamps, (
-        f"守卫没拿调用方读到的那枚令牌去写（stamps={stamps}）⇒ 这一支还是靠多读一次躲过覆盖"
+    assert stale["updated_at"] in stamps and stale["revision_id"] in revisions, (
+        f"守卫没拿调用方读到的行版本去写（stamps={stamps}, revisions={revisions}）"
     )
-    assert edited["updated_at"] in stamps, (
+    assert edited["updated_at"] in stamps and edited["revision_id"] in revisions, (
         f"撞车之后没按新值重算再写一次（stamps={stamps}）：挡住覆盖就变成了干脆不写"
     )
     assert fresh_reads["during_sync"] >= 1, (
@@ -648,32 +661,27 @@ def _read_back(store: StoryStateStore, kind: str, record_id: str) -> dict | None
 
 
 def _edit_in_place(store: StoryStateStore, kind: str, record_id: str) -> dict:
+    row = _read_back(store, kind, record_id)
+    expected_revision_id = row["revision_id"]
     if kind == "fact":
-        return store.update_fact(record_id, notes="作者同时改的一格")
+        return store.update_fact(record_id, expected_revision_id=expected_revision_id, notes="作者同时改的一格")
     if kind == "relationship":
-        return store.update_relationship(record_id, notes="作者同时改的一格")
-    return store.update_thread(record_id, summary="作者同时改的一格")
+        return store.update_relationship(record_id, expected_revision_id=expected_revision_id, notes="作者同时改的一格")
+    return store.update_thread(record_id, expected_revision_id=expected_revision_id, summary="作者同时改的一格")
 
 
-def _delete_with_token(store: StoryStateStore, kind: str, record_id: str, stamp: str) -> None:
+def _delete_with_token(store: StoryStateStore, kind: str, record_id: str, revision_id: str) -> None:
     if kind == "fact":
-        store.delete_fact(record_id, expected_updated_at=stamp)
+        store.delete_fact(record_id, expected_revision_id=revision_id)
     elif kind == "relationship":
-        store.delete_relationship(record_id, expected_updated_at=stamp)
+        store.delete_relationship(record_id, expected_revision_id=revision_id)
     else:
-        store.delete_thread(record_id, expected_updated_at=stamp)
+        store.delete_thread(record_id, expected_revision_id=revision_id)
 
 
 @pytest.mark.parametrize("kind", _SEED_KINDS)
-def test_a_delete_with_a_stale_updated_at_expectation_is_blocked_in_sql(tmp_path, kind):
-    """K02 删除侧（DEV-20260927-022 未做①②）：三张表的删除今天要换成**会前进**的那枚令牌。
-
-    实测事实（DEV-20260927-020 / -021 量过并写进档案）：`facts` / `relationships` / `threads` 的
-    `revision_id` 由调用方自填，服务端写一次不前进 ⇒ 那三处 `delete_*(expected_revision_id=...)`
-    在并发下是**空守卫**：作者刚改过的那一行，版本戳与我手上那份旧快照仍然相等。
-    同一族的 `delete_entity` 早就带 `expected_updated_at`（SQL 守卫 + 检查 `rowcount`），
-    这一条不是类推来的要求，是把那一种形状补到剩下三张表上，并逐张量一遍。
-    """
+def test_a_delete_with_a_stale_revision_expectation_is_blocked_in_sql(tmp_path, kind):
+    """每类知识记录的删除都要求当前版本，并拒绝作者编辑前读到的版本。"""
 
     store = StoryStateStore(tmp_path, project_id="alpha")
     record_id = _seed_for_delete_guard(store, kind)
@@ -681,19 +689,15 @@ def test_a_delete_with_a_stale_updated_at_expectation_is_blocked_in_sql(tmp_path
     assert read is not None, record_id
 
     edited = _edit_in_place(store, kind, record_id)
-    assert edited["updated_at"] != read["updated_at"], "夹具：并发那一笔没让 updated_at 前进"
-    assert edited["revision_id"] == read["revision_id"], (
-        "revision_id 已经变成服务端自增：§8 第 2 条要么已被裁定，要么这一列被顺手改了；"
-        "那时本条与那三处守卫用哪个令牌都要重判（与本文件最后那条同一口径）"
-    )
+    assert edited["revision_id"] != read["revision_id"]
 
     with pytest.raises(StoryStateError, match="revision conflict"):
-        _delete_with_token(store, kind, record_id, read["updated_at"])
+        _delete_with_token(store, kind, record_id, read["revision_id"])
     assert _read_back(store, kind, record_id) is not None, (
         f"{kind}：拿着过期令牌的删除还是把新行删掉了 ⇒ SQL 没带守卫，或守卫没命中时没查行数"
     )
 
-    _delete_with_token(store, kind, record_id, edited["updated_at"])
+    _delete_with_token(store, kind, record_id, edited["revision_id"])
     assert _read_back(store, kind, record_id) is None, f"{kind}：新令牌删不动，守卫写反了"
 
 
@@ -727,7 +731,7 @@ def test_the_reverse_sync_must_not_delete_a_row_another_writer_just_changed(tmp_
         if not fired["done"]:
             # 读已经交出去了，这一笔才落地：同步手上那份行的 `updated_at` 从此过期
             fired["done"] = True
-            store.update_relationship(relationship_id, notes="另一笔写改的一格")
+            _current_update(store, "relationship", relationship_id, notes="另一笔写改的一格")
         return out
 
     monkeypatch.setattr(StoryStateStore, "list_relationships", list_then_race)
@@ -751,11 +755,10 @@ def test_the_reverse_sync_must_not_delete_a_row_another_writer_just_changed(tmp_
 
 
 def test_the_reverse_sync_must_not_delete_an_entity_another_writer_just_changed(tmp_path, monkeypatch):
-    """DEV-20260927-022 未做② 那一格：同一个 `remove_stale_record` 里，实体这一支**一枚令牌都没带**。
+    """回归 DEV-20260927-022：实体删除也必须带当前版本并在竞态时报告 skipped。
 
-    读码先看形状（再实测）：子记录（关系、事实）的删除都带着两枚令牌，
-    最后那句 `store.delete_entity(record["id"])` 却是裸的 —— 同步在"读完候选之后、动手删之前"
-    这个窗口里被作者改过的那一行，照样删。
+    旧实现没有令牌，作者在"读完候选之后、动手删之前"改过的实体仍会被删除；
+    当前实现要求 `expected_revision_id`，并按下方窗口验证冲突会保留作者修改。
     窗口自己造（同上一条判据的教训：先改再同步测的是顺序剧本，不是并发），
     并且两头都钉：① 有并发写 ⇒ 那一行还在 + 报告说得出为什么没删；
     ② 反向对照 ⇒ 没有并发写时同一份文档状态**确实删得掉**。
@@ -779,7 +782,7 @@ def test_the_reverse_sync_must_not_delete_an_entity_another_writer_just_changed(
         if not fired["done"] and str(kwargs.get("entity_id") or "") == entity_id:
             # 候选已经交出去了，这一笔才落地：同步手上那份实体的 `updated_at` 从此过期
             fired["done"] = True
-            store.update_entity(entity_id, summary="作者同时改的一笔")
+            _current_update(store, "entity", entity_id, summary="作者同时改的一笔")
         return out
 
     monkeypatch.setattr(StoryStateStore, "list_facts", list_then_race)
@@ -804,21 +807,17 @@ def test_the_reverse_sync_must_not_delete_an_entity_another_writer_just_changed(
     )
 
 
-def test_the_http_relationship_delete_still_accepts_a_token_that_never_advances(tmp_path, monkeypatch):
-    """量 DEV-20260927-022 未做② 的另一半：HTTP 那条删除入口带的令牌**会不会前进**（现状钉）。
+def test_an_http_delete_requires_a_token_that_actually_moves(tmp_path, monkeypatch):
+    """K02：两条 HTTP 删除入口**必须**带一枚服务端签发的 revision token。
 
-    形状先读码再量：`delete_story_relationship` 自己 `get_relationship` 读了现值，
-    然后把**请求里**的 `expected_revision_id` 交给存储层。而 DEV-20260927-028 实测过
-    服务端写不前进 `revision_id` —— 这一条量的是两件事合起来的后果：
-    客户端拿着"我看过的那个 revision"来删，而那一行期间被服务端改过 ⇒ 守卫答"匹配"，
-    作者刚写进去的那一格跟着行一起没了。
+    原来这一格钉的是现状（`test_the_http_relationship_delete_still_accepts_a_token_that_never_advances`）：
+    带着永不前进的 `expected_revision_id` 来删 ⇒ 守卫答"匹配"，作者刚写进去的那格备注跟着行一起没了；
+    干脆不送 ⇒ 也 200。裁之前之所以不敢动，是因为以为"必须带"会砸到前端；
+    2026-09-27 量过代价才动手：`grep frontend/src` 里 `DELETE` 只有记忆那一族在用，
+    **今天没有任何调用走这两条口** ⇒ 强制带令牌的对外契约变化代价为零（K08 做删除入口时按这一句送）。
 
-    **本条钉的是现状，不是裁定**：要改成"删除必须带会前进的令牌"，动的是对外契约
-    （前端要开始送 `expected_updated_at`，删不掉时界面要能解释），已登记 OPEN-029 等作者点一句。
-    存储层那一侧的对照另有判据（`test_a_delete_with_a_stale_updated_at_expectation_is_blocked_in_sql`），
-    那一条已经证明**修得动**，只是不在这儿替作者定。
+    缺少 token 时返回 400，陈旧 token 返回 409 且行不变；当前 token 删除成功。
     """
-
     from fastapi.testclient import TestClient
 
     from backend import main
@@ -835,67 +834,64 @@ def test_the_http_relationship_delete_still_accepts_a_token_that_never_advances(
             "source_entity_id": luna.json()["id"],
             "target_entity_id": mira.json()["id"],
             "relation_type": "rival",
-            "revision_id": "rev-1",
+            "source_stamp": "doc:relationship-1",
         },
     )
     assert created.status_code == 200, created.text[:200]
     relationship_id = created.json()["id"]
 
-    # 服务端那一笔：作者从界面上改了一格备注（请求里没有 expected_revision_id）
-    # 实测形状：`update_story_relationship` 只从正文里挑 `expected_revision_id`，其余键一律当字段
-    # ⇒ 想改一格备注，正文里不能夹带别的键（这一格是顺手量到的对外契约形状）
     patched = client.patch(
         f"/api/story/relationships/{relationship_id}",
-        json={"notes": "作者刚写进去的一格"},
+        json={
+            "expected_revision_id": created.json()["revision_id"],
+            "notes": "作者刚写进去的一格",
+        },
     )
     assert patched.status_code == 200, patched.text[:200]
     after_write = patched.json()
-    assert after_write["revision_id"] == "rev-1", (
-        f"读数变了：服务端写现在开始推进 revision_id ⇒ 下面那句『守卫答匹配』已经不成立，"
-        f"这条判据要反过来当防回归（revision_id={after_write['revision_id']}）"
-    )
+    assert after_write["revision_id"] != created.json()["revision_id"]
+    assert after_write["source_stamp"] == "doc:relationship-1"
     assert after_write["notes"] == "作者刚写进去的一格"
-    # 修法要用的那枚令牌在对外 DTO 里到底有没有？没有的话 OPEN-029 那句还包括"先把它端出去"
-    assert "updated_at" in after_write, (
-        "对外面根本读不到 updated_at ⇒ 客户端拿不到会前进的那枚令牌，OPEN-029 的修法还要多一步"
+    token = after_write["revision_id"]
+
+    def delete(body):
+        return client.request("DELETE", f"/api/story/relationships/{relationship_id}", json=body)
+
+    def relationship_from_list():
+        response = client.get("/api/story/relationships", params={"entity_id": luna.json()["id"]})
+        assert response.status_code == 200, response.text[:200]
+        return next(
+            (item for item in response.json()["relationships"] if item["id"] == relationship_id),
+            None,
+        )
+
+    refused = delete({"confirm": True, "expected_revision_id": "rev-1"})
+    assert refused.status_code == 409, f"陈旧 revision 竟然被接受：{refused.status_code} {refused.text[:200]}"
+    assert refused.json()["detail"]["code"] == "revision_conflict"
+    blind = delete({"confirm": True})
+    assert blind.status_code == 400, f"不送令牌也照删（守卫等于不设防）：{blind.text[:200]}"
+    stale = delete({"confirm": True, "expected_revision_id": created.json()["revision_id"]})
+    assert stale.status_code == 409, f"过期 revision 没被拒：{stale.text[:200]}"
+    still = relationship_from_list()
+    assert still is not None and still["notes"] == "作者刚写进去的一格", (
+        f"三次被拒的删除里那一行被动过了：{still}"
     )
 
-    deleted = client.request(
-        "DELETE",
-        f"/api/story/relationships/{relationship_id}",
-        json={"confirm": True, "expected_revision_id": "rev-1"},
-    )
-    assert deleted.status_code == 200, (
-        f"现状读数变了（现在拒了？）：{deleted.status_code} {deleted.text[:200]} ⇒ "
-        "那要么 OPEN-029 已经裁并实施，要么这一入口被改坏了；两种都要回来把这条判据改口"
-    )
-    assert client.get(f"/api/story/relationships/{relationship_id}").status_code == 404, (
-        "带着过期 revision 的删除没把行删掉 —— 与本条要钉的现状相反，读数变了就回来改口"
-    )
+    accepted = delete({"confirm": True, "expected_revision_id": token})
+    assert accepted.status_code == 200, accepted.text[:200]
+    assert relationship_from_list() is None
 
-    # 同一条入口的另一半读数：**根本不送令牌**时连那枚不会前进的守卫都没有
-    second = client.post(
-        "/api/story/relationships",
-        json={
-            "source_entity_id": luna.json()["id"],
-            "target_entity_id": mira.json()["id"],
-            # 词表是注册过的（`hostile_to` 在案）：随手编一个关系词会被 400 挡掉，量不到要量的那一格
-            "relation_type": "hostile_to",
-            "revision_id": "rev-2",
-        },
+    entity_id = luna.json()["id"]
+    entity_token = client.get(f"/api/story/entities/{entity_id}").json()["revision_id"]
+    blind_entity = client.request(
+        "DELETE", f"/api/story/entities/{entity_id}", json={"confirm": True}
     )
-    assert second.status_code == 200, second.text[:200]
-    untouched = client.patch(
-        f"/api/story/relationships/{second.json()['id']}",
-        json={"notes": "另一格刚写的内容"},
+    assert blind_entity.status_code == 400, (
+        f"实体那一支还允许不带令牌（与关系不同形）：{blind_entity.text[:200]}"
     )
-    assert untouched.status_code == 200, untouched.text[:200]
-    blind = client.request(
+    assert client.request(
         "DELETE",
-        f"/api/story/relationships/{second.json()['id']}",
-        json={"confirm": True},
-    )
-    assert blind.status_code == 200, (
-        f"不送令牌竟然被拒了 ⇒ 契约已经改成\"必须有令牌\"，这条现状判据要跟着改口：{blind.text[:200]}"
-    )
-    assert client.get(f"/api/story/relationships/{second.json()['id']}").status_code == 404
+        f"/api/story/entities/{entity_id}",
+        json={"confirm": True, "expected_revision_id": entity_token},
+    ).status_code == 200
+    assert client.get(f"/api/story/entities/{entity_id}").status_code == 404

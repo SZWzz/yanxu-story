@@ -31,6 +31,28 @@ def _remove_story_marker_block(content: str, marker: str) -> str:
     return content[:start] + content[next_marker:]
 
 
+def test_story_entities_api_returns_stable_filtered_pages(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    _project(client)
+    rows = [
+        client.post("/api/story/entities?project_id=alpha", json={"kind": "character", "name": name}).json()
+        for name in ("白鹭", "青禾", "赤砂", "灰塔")
+    ]
+
+    response = client.get("/api/story/entities?project_id=alpha&status=active&limit=2&offset=1")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert [row["name"] for row in payload["entities"]] == ["白鹭", "赤砂"]
+    assert {row["id"] for row in payload["entities"]} <= {row["id"] for row in rows}
+    assert payload["has_more"] is True
+
+    final_page = client.get("/api/story/entities?project_id=alpha&status=active&limit=2&offset=3").json()
+    assert [row["name"] for row in final_page["entities"]] == ["青禾"]
+    assert final_page["has_more"] is False
+
+
 def test_unified_graph_connects_tags_documents_story_objects_and_backlinks(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
@@ -109,6 +131,175 @@ def test_unified_graph_connects_tags_documents_story_objects_and_backlinks(monke
     )
     assert backlinks.status_code == 200
     assert backlinks.json()["backlinks"][0]["path"] == "chapters/第一章.md"
+
+
+def test_story_graph_api_returns_bounded_focused_neighborhood_and_continuation(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    _project(client)
+    focus, left, right, other = [
+        client.post(
+            "/api/story/entities?project_id=alpha",
+            json={"kind": "character", "name": name},
+        ).json()
+        for name in ("焦点", "左邻", "右邻", "其他")
+    ]
+    allies = [
+        client.post(
+            "/api/story/relationships?project_id=alpha",
+            json={"source_entity_id": focus["id"], "target_entity_id": target["id"], "relation_type": "friend"},
+        ).json()
+        for target in (left, right)
+    ]
+    rival = client.post(
+        "/api/story/relationships?project_id=alpha",
+        json={"source_entity_id": focus["id"], "target_entity_id": other["id"], "relation_type": "rival"},
+    ).json()
+    store = main.get_story_store("alpha")
+    monkeypatch.setattr(
+        type(store),
+        "story_graph",
+        lambda _self: (_ for _ in ()).throw(AssertionError("bounded graph must not read the full graph")),
+    )
+
+    response = client.get(
+        "/api/story/graph",
+        params={
+            "project_id": "alpha",
+            "focus_type": "entity",
+            "focus_id": focus["id"],
+            "relationship_type": "friend",
+            "depth": 1,
+            "node_limit": 100,
+            "edge_limit": 1,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    graph = response.json()
+    assert graph["project_id"] == "alpha"
+    assert len(graph["edges"]) == 1
+    assert graph["edges"][0]["id"] in {row["id"] for row in allies}
+    assert graph["edges"][0]["type"] == "friend"
+    assert rival["id"] not in {row["id"] for row in graph["edges"]}
+    assert len(graph["nodes"]) == 2
+    assert focus["id"] in {row["id"] for row in graph["nodes"]}
+    assert graph["page"] == {
+        "depth": 1,
+        "node_limit": 100,
+        "edge_limit": 1,
+        "truncated": True,
+        "can_continue": True,
+        "continuation": "focus-visible-node",
+    }
+
+    node_capped = client.get(
+        "/api/story/graph",
+        params={
+            "project_id": "alpha",
+            "focus_type": "entity",
+            "focus_id": focus["id"],
+            "node_limit": 1,
+            "edge_limit": 20,
+        },
+    ).json()
+    assert len(node_capped["nodes"]) == 1
+    assert node_capped["nodes"][0]["id"] == focus["id"]
+    assert node_capped["edges"] == []
+    assert node_capped["page"]["truncated"] is True
+    assert node_capped["page"]["continuation"] == "focus-visible-node"
+
+
+def test_story_graph_api_expands_two_hops_and_uses_relationship_phases_at_story_time(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    _project(client)
+    people = [
+        client.post(
+            "/api/story/entities?project_id=alpha",
+            json={"kind": "character", "name": name},
+        ).json()
+        for name in ("一跳", "二跳", "三跳")
+    ]
+    first_edge = client.post(
+        "/api/story/relationships?project_id=alpha",
+        json={"source_entity_id": people[0]["id"], "target_entity_id": people[1]["id"], "relation_type": "friend"},
+    ).json()
+    second_edge = client.post(
+        "/api/story/relationships?project_id=alpha",
+        json={"source_entity_id": people[1]["id"], "target_entity_id": people[2]["id"], "relation_type": "friend"},
+    ).json()
+    before = client.post("/api/story/positions?project_id=alpha", json={"label": "初识", "ordinal": 1}).json()
+    after = client.post("/api/story/positions?project_id=alpha", json={"label": "决裂", "ordinal": 2}).json()
+    store = main.get_story_store("alpha")
+    store.add_relationship_episode(
+        first_edge["id"], status="active", start_position_id=before["id"], end_position_id=after["id"]
+    )
+    store.add_relationship_episode(first_edge["id"], status="ended", start_position_id=after["id"])
+    store.add_relationship_episode(second_edge["id"], status="active", start_position_id=before["id"])
+
+    one_hop = client.get(
+        "/api/story/graph",
+        params={"project_id": "alpha", "focus_type": "entity", "focus_id": people[0]["id"], "depth": 1},
+    ).json()
+    two_hops = client.get(
+        "/api/story/graph",
+        params={
+            "project_id": "alpha", "focus_type": "entity", "focus_id": people[0]["id"],
+            "depth": 2, "at_position_id": before["id"],
+        },
+    ).json()
+    later = client.get(
+        "/api/story/graph",
+        params={
+            "project_id": "alpha", "focus_type": "entity", "focus_id": people[0]["id"],
+            "depth": 1, "at_position_id": after["id"],
+        },
+    ).json()
+
+    assert {row["id"] for row in one_hop["nodes"]} == {people[0]["id"], people[1]["id"]}
+    assert {row["id"] for row in two_hops["nodes"]} == {row["id"] for row in people}
+    assert {row["id"] for row in two_hops["edges"]} == {first_edge["id"], second_edge["id"]}
+    assert next(row for row in two_hops["edges"] if row["id"] == first_edge["id"])["phase"]["status"] == "active"
+    assert next(row for row in later["edges"] if row["id"] == first_edge["id"])["phase"]["status"] == "ended"
+
+
+def test_story_graph_api_rejects_invalid_focus_depth_and_caps(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    _project(client)
+    entity = client.post(
+        "/api/story/entities?project_id=alpha",
+        json={"kind": "character", "name": "焦点"},
+    ).json()
+    _project(client, "beta")
+
+    missing = client.get(
+        "/api/story/graph",
+        params={"project_id": "alpha", "focus_type": "entity", "focus_id": "ent_missing"},
+    )
+    over_depth = client.get(
+        "/api/story/graph",
+        params={"project_id": "alpha", "focus_type": "entity", "focus_id": entity["id"], "depth": 3},
+    )
+    over_nodes = client.get(
+        "/api/story/graph",
+        params={"project_id": "alpha", "focus_type": "entity", "focus_id": entity["id"], "node_limit": 101},
+    )
+    over_edges = client.get(
+        "/api/story/graph",
+        params={"project_id": "alpha", "focus_type": "entity", "focus_id": entity["id"], "edge_limit": 201},
+    )
+    cross_project_focus = client.get(
+        "/api/story/graph",
+        params={"project_id": "beta", "focus_type": "entity", "focus_id": entity["id"]},
+    )
+
+    assert missing.status_code == 404
+    assert over_depth.status_code == 400
+    assert over_nodes.status_code == 400
+    assert over_edges.status_code == 400
+    assert cross_project_focus.status_code == 404
 
 
 def test_story_entry_scaffold_is_idempotent_and_rejects_chapter_module(monkeypatch, tmp_path):
@@ -332,7 +523,11 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     deleted_relation = client.request(
         "DELETE",
         f"/api/story/relationships/{relationship['id']}?project_id=alpha",
-        json={"confirm": True},
+        json={
+            "confirm": True,
+            "expected_revision_id": relationship["revision_id"],
+            "expected_updated_at": relationship["updated_at"],
+        },
     )
     assert deleted_relation.status_code == 200
     assert client.get("/api/story/relationships?project_id=alpha").json()["relationships"] == []
@@ -343,7 +538,11 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
     deleted_world = client.request(
         "DELETE",
         f"/api/story/entities/{world['id']}?project_id=alpha",
-        json={"confirm": True, "expected_updated_at": world["updated_at"]},
+        json={
+            "confirm": True,
+            "expected_revision_id": world["revision_id"],
+            "expected_updated_at": world["updated_at"],
+        },
     )
     assert deleted_world.status_code == 200
     assert client.get(f"/api/story/entities/{world['id']}?project_id=alpha").status_code == 404
@@ -449,7 +648,11 @@ def test_story_entity_delete_cascades_relationships_and_facts_in_markdown(monkey
     deleted = client.request(
         "DELETE",
         f"/api/story/entities/{subject['id']}?project_id=alpha",
-        json={"confirm": True},
+        json={
+            "confirm": True,
+            "expected_revision_id": subject["revision_id"],
+            "expected_updated_at": subject["updated_at"],
+        },
     )
     assert deleted.status_code == 200
     assert deleted.json()["cascaded"] == {
@@ -552,6 +755,78 @@ def test_context_preview_is_bounded_traceable_and_project_scoped(monkeypatch, tm
     assert payload["visible_sources"]
     assert any(source["source_id"] == f"entity:{entity['id']}" for source in payload["manifest"])
     assert "顾宁" in payload["model_input"]
+
+
+def test_context_preview_validates_pins_and_applies_author_exclusions(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    _project(client)
+    _note(client, "alpha", "chapters/第一章.md", "沈砚走进旧港。\n")
+    chapter = client.post(
+        "/api/story/chapters?project_id=alpha",
+        json={
+            "note_path": "chapters/第一章.md",
+            "title": "第一章",
+            "content": "沈砚走进旧港。",
+            "status": "drafting",
+            "pov_entity_id": None,
+        },
+    ).json()
+    entity = client.post(
+        "/api/story/entities?project_id=alpha",
+        json={"kind": "character", "name": "沈砚"},
+    ).json()
+    fact = client.post(
+        "/api/story/facts?project_id=alpha",
+        json={
+            "subject_entity_id": entity["id"],
+            "predicate": "knows",
+            "object_value": "灯塔钥匙藏在旧井",
+            "status": "active",
+        },
+    ).json()
+    _project(client, "beta")
+    foreign = client.post(
+        "/api/story/entities?project_id=beta",
+        json={"kind": "character", "name": "异项目人物"},
+    ).json()
+
+    response = client.post(
+        "/api/story/context/preview?project_id=alpha",
+        json={
+            "scene": "chapter_generation",
+            "chapter_id": chapter["id"],
+            "query": "灯塔钥匙",
+            "scope": "author",
+            "source_ids": [f"fact:{fact['id']}", f"entity:{foreign['id']}"],
+            "excluded_source_ids": [f"fact:{fact['id']}"],
+        },
+    )
+
+    assert response.status_code == 200
+    payload = response.json()
+    excluded = next(row for row in payload["manifest"] if row["source_id"] == f"fact:{fact['id']}")
+    assert excluded["omitted_reason"] == "作者排除来源"
+    assert payload["pins"]["resolved"] == [f"fact:{fact['id']}"]
+    assert payload["pins"]["refused"] == [
+        {"source_id": f"entity:{foreign['id']}", "reason": "missing_or_other_project"}
+    ]
+
+    pov_response = client.post(
+        "/api/story/context/preview?project_id=alpha",
+        json={
+            "scene": "chapter_generation",
+            "chapter_id": chapter["id"],
+            "query": "灯塔钥匙",
+            "scope": "pov",
+            "viewer_entity_id": entity["id"],
+            "source_ids": [f"fact:{fact['id']}"],
+        },
+    )
+    pov_payload = pov_response.json()
+    pov_fact = next(row for row in pov_payload["manifest"] if row["source_id"] == f"fact:{fact['id']}")
+    assert pov_fact["selected"] is False
+    assert "灯塔钥匙藏在旧井" not in pov_payload["model_input"]
 
 
 def test_context_preview_rejects_unknown_project_and_unsupported_scene(monkeypatch, tmp_path):

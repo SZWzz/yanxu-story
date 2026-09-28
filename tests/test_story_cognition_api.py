@@ -169,6 +169,91 @@ def test_disclosures_round_trip_and_are_independent_of_occurrence(client):
     assert client.get("/api/story/disclosures").json()["disclosures"] == []
 
 
+def test_graph_projection_filters_pov_edges_and_carries_the_scope_verdict(client):
+    """K04 graph DTO must apply the server judgment before returning nodes and edges.
+
+    A visible edge carries the same temporal/evidence/epistemic answer as `/scope`;
+    withheld edges keep only the judgment stub, never their display payload.
+    """
+    wen = _person(client, "沈砚")
+    lu = _person(client, "陆大有")
+    visible = client.post(
+        "/api/story/facts",
+        json={"subject_entity_id": wen, "object_entity_id": lu, "predicate": "knows", "status": "active"},
+    ).json()
+    hidden = client.post(
+        "/api/story/relationships",
+        json={
+            "source_entity_id": wen,
+            "target_entity_id": lu,
+            "relation_type": "rival",
+            "status": "active",
+        },
+    ).json()
+    happened = client.post("/api/story/positions", json={"label": "第20章", "ordinal": 200}).json()
+    revealed = client.post("/api/story/positions", json={"label": "第3章", "ordinal": 30}).json()
+    client.post(
+        "/api/story/cognitions",
+        json={
+            "knower_entity_id": wen,
+            "record_type": "fact",
+            "record_id": visible["id"],
+            "stance": "knows",
+            "from_position_id": happened["id"],
+        },
+    )
+    client.post(
+        "/api/story/disclosures",
+        json={"record_type": "fact", "record_id": visible["id"], "position_id": revealed["id"]},
+    )
+
+    author_graph = client.get("/api/story/graph").json()
+    assert {visible["id"], hidden["id"]} <= {edge.get("id") for edge in author_graph["edges"]}
+
+    graph = client.get(
+        "/api/story/graph",
+        params={
+            "viewer_entity_id": wen,
+            "at_position_id": happened["id"],
+            "reader_position_id": revealed["id"],
+        },
+    ).json()
+
+    fact_edges = [edge for edge in graph["edges"] if edge.get("id") == visible["id"]]
+    assert len(fact_edges) == 1, graph
+    verdict = fact_edges[0]["scope"]
+    assert verdict["allowed"] is True and verdict["epistemic"] == "confirmed", verdict
+    assert verdict["occurred_at_position_id"] == happened["id"], verdict
+    assert verdict["disclosed_at_position_id"] == revealed["id"], verdict
+    assert {"evidence_state", "degraded", "coverage_gap"} <= set(verdict), verdict
+
+    assert all(edge.get("id") != hidden["id"] for edge in graph["edges"]), graph
+    withheld = [item for item in graph["withheld"] if item.get("record_id") == hidden["id"]]
+    assert len(withheld) == 1 and withheld[0]["coverage_gap"] is True, graph["withheld"]
+    assert "secretly_owes" not in str(withheld[0])
+    assert graph["scope"]["viewer_entity_id"] == wen
+    assert graph["scope"]["purpose"] == "pov_generation"
+
+    bounded = client.get(
+        "/api/story/graph",
+        params={
+            "focus_type": "entity",
+            "focus_id": wen,
+            "viewer_entity_id": wen,
+            "at_position_id": happened["id"],
+            "reader_position_id": revealed["id"],
+            "depth": 1,
+            "node_limit": 20,
+            "edge_limit": 20,
+        },
+    ).json()
+    assert visible["id"] in {edge["id"] for edge in bounded["edges"]}
+    assert hidden["id"] not in {edge["id"] for edge in bounded["edges"]}
+    assert hidden["id"] not in str(bounded), "范围外关系身份不能从 bounded POV 图投影中恢复"
+    assert all(node["id"] in {wen, lu} for node in bounded["nodes"])
+    assert bounded["scope"]["viewer_entity_id"] == wen
+
+
 def test_the_surface_refuses_bad_refs_and_unknown_words_without_a_500(client):
     wen = _person(client, "沈砚")
     fact = _fact(client, wen)

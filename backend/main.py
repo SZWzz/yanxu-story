@@ -89,6 +89,7 @@ from .story_state import (
     ENTITY_KINDS,
     RELATION_TYPE_ALIASES_BY_ID,
     RELATION_TYPES,
+    StoryRevisionError,
     StoryStateError,
     StoryStateStore,
 )
@@ -1263,6 +1264,7 @@ def build_story_narrative_context(project_id: str | None, data: dict, chapter_id
         "model_input": context["model_input"],
         "scene": context["scene"],
         "scope": context["scope"],
+        "context_options": context["context_options"],
     }
 
 
@@ -1276,7 +1278,19 @@ def get_story_review(project_id: str | None = None) -> ReviewService:
 
 def story_http_error(error: StoryStateError) -> HTTPException:
     """Map domain validation failures to a stable client error."""
+    if isinstance(error, StoryRevisionError):
+        return HTTPException(
+            status_code=error.status,
+            detail={"code": error.code, "message": str(error)},
+        )
     return HTTPException(status_code=400, detail=str(error))
+
+
+def _reject_caller_revision(data: dict) -> None:
+    if "revision_id" in data:
+        raise StoryRevisionError(
+            "revision_id_is_server_managed", "revision_id is assigned by the server"
+        )
 
 
 def workflow_http_error(error: Exception) -> HTTPException:
@@ -1597,10 +1611,12 @@ async def preview_story_context(data: dict, project_id: str | None = None):
             query=data.get("query", ""),
             tag_filters=data.get("tag_filters", []),
             source_ids=data.get("source_ids", []),
+            excluded_source_ids=data.get("excluded_source_ids", []),
             max_chars=data.get("max_chars", 12_000),
             scope=data.get("scope", "pov"),
             viewer_entity_id=data.get("viewer_entity_id"),
             story_position_id=data.get("story_position_id"),
+            editor_selection=data.get("editor_selection"),
         )
     except (StoryStateError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
@@ -2613,13 +2629,19 @@ async def list_story_entities(
     q: str | None = None,
     status: str | None = "active",
     limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
         store = get_story_store(project_id)
+        entities = store.list_entities(kind=kind, query=q, status=status, limit=limit, offset=offset)
+        has_more = len(entities) == limit and bool(
+            store.list_entities(kind=kind, query=q, status=status, limit=1, offset=offset + len(entities))
+        )
         return {
-            "entities": store.list_entities(kind=kind, query=q, status=status, limit=limit),
-            "options": store.list_entity_options(kind=kind, query=q, status=status, limit=limit),
+            "entities": entities,
+            "options": store.list_entity_options(kind=kind, query=q, status=status, limit=limit, offset=offset),
+            "has_more": has_more,
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -2653,6 +2675,7 @@ async def list_story_relation_types():
 @api_router.post("/story/entities", tags=["Story"])
 async def create_story_entity(data: dict, project_id: str | None = None):
     try:
+        _reject_caller_revision(data)
         store = get_story_store(project_id)
         entity = store.create_entity(
             kind=data.get("kind", ""),
@@ -2661,6 +2684,7 @@ async def create_story_entity(data: dict, project_id: str | None = None):
             aliases=data.get("aliases", []),
             status=data.get("status", "active"),
             metadata=data.get("metadata", {}),
+            source_stamp=data.get("source_stamp"),
         )
         entity["document_sync"] = sync_story_record(
             get_project_notes_dir(project_id, create=True),
@@ -2691,6 +2715,12 @@ async def delete_story_entity(
     try:
         if not isinstance(data, dict) or data.get("confirm") is not True:
             raise StoryStateError("setting deletion requires confirm=true")
+        expected_revision_id = data.get("expected_revision_id")
+        if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+            raise StoryRevisionError(
+                "expected_revision_required", "expected_revision_id is required"
+            )
+        expected_updated_at = data.get("expected_updated_at")
         store = get_story_store(project_id)
         entity = store.get_entity(entity_id)
         if entity is None:
@@ -2700,7 +2730,8 @@ async def delete_story_entity(
             store,
             "entity",
             entity_id,
-            expected_updated_at=data.get("expected_updated_at"),
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
         )
     except HTTPException:
         raise
@@ -2734,6 +2765,7 @@ async def list_story_relationships(
 @api_router.post("/story/relationships", tags=["Story"])
 async def create_story_relationship(data: dict, project_id: str | None = None):
     try:
+        _reject_caller_revision(data)
         store = get_story_store(project_id)
         relationship = store.create_relationship(
             source_entity_id=data.get("source_entity_id", ""),
@@ -2747,7 +2779,7 @@ async def create_story_relationship(data: dict, project_id: str | None = None):
             visibility=data.get("visibility", "public"),
             source=data.get("source", "author"),
             confidence=data.get("confidence", "confirmed"),
-            revision_id=data.get("revision_id", "initial"),
+            source_stamp=data.get("source_stamp"),
             notes=data.get("notes", ""),
         )
         relationship["document_sync"] = sync_story_record(
@@ -2788,6 +2820,12 @@ async def delete_story_relationship(
     try:
         if not isinstance(data, dict) or data.get("confirm") is not True:
             raise StoryStateError("relationship deletion requires confirm=true")
+        expected_revision_id = data.get("expected_revision_id")
+        if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+            raise StoryRevisionError(
+                "expected_revision_required", "expected_revision_id is required"
+            )
+        expected_updated_at = data.get("expected_updated_at")
         store = get_story_store(project_id)
         relationship = store.get_relationship(relationship_id)
         if relationship is None:
@@ -2797,7 +2835,8 @@ async def delete_story_relationship(
             store,
             "relationship",
             relationship_id,
-            expected_revision_id=data.get("expected_revision_id"),
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
         )
     except HTTPException:
         raise
@@ -2827,6 +2866,7 @@ async def list_story_facts(
 @api_router.post("/story/facts", tags=["Story"])
 async def create_story_fact(data: dict, project_id: str | None = None):
     try:
+        _reject_caller_revision(data)
         store = get_story_store(project_id)
         fact = store.create_fact(
             subject_entity_id=data.get("subject_entity_id", ""),
@@ -2839,7 +2879,7 @@ async def create_story_fact(data: dict, project_id: str | None = None):
             valid_to=data.get("valid_to"),
             source=data.get("source", "author"),
             confidence=data.get("confidence", "confirmed"),
-            revision_id=data.get("revision_id", "initial"),
+            source_stamp=data.get("source_stamp"),
             notes=data.get("notes", ""),
         )
         fact["document_sync"] = sync_story_record(
@@ -2896,6 +2936,7 @@ async def list_story_threads(
 @api_router.post("/story/threads", tags=["Story"])
 async def create_story_thread(data: dict, project_id: str | None = None):
     try:
+        _reject_caller_revision(data)
         store = get_story_store(project_id)
         thread = store.create_thread(
             title=data.get("title", ""),
@@ -2903,7 +2944,7 @@ async def create_story_thread(data: dict, project_id: str | None = None):
             status=data.get("status", "open"),
             entity_ids=data.get("entity_ids", []),
             chapter_ids=data.get("chapter_ids", []),
-            revision_id=data.get("revision_id", "initial"),
+            source_stamp=data.get("source_stamp"),
         )
         thread["document_sync"] = sync_story_record(
             get_project_notes_dir(project_id, create=True),
@@ -2923,6 +2964,48 @@ async def get_story_thread(thread_id: str, project_id: str | None = None):
         if thread is None:
             raise HTTPException(status_code=404, detail="thread not found")
         return thread
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/threads/{thread_id}", tags=["Story"])
+async def update_story_thread(thread_id: str, data: dict, project_id: str | None = None):
+    """Apply an explicit author edit and save its exact result as a Story Commit.
+
+    Agent-originated changes continue through staged proposals and the review
+    commit endpoint; this route is for an author-confirmed workspace edit.
+    """
+    try:
+        if data.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "thread updates require explicit author confirmation",
+            )
+        message = str(data.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+
+        expected_revision_id = data.get("expected_revision_id")
+        expected_updated_at = data.get("expected_updated_at")
+        reserved = {"confirm", "message", "expected_revision_id", "expected_updated_at"}
+        changes = {key: value for key, value in data.items() if key not in reserved}
+        store = get_story_store(project_id)
+
+        # The revision CAS and its reviewable/restorable snapshot must commit
+        # together. A failed or stale update leaves no Story Commit behind.
+        with store.transaction(immediate=True):
+            if store.get_thread(thread_id) is None:
+                raise HTTPException(status_code=404, detail="thread not found")
+            updated = store.update_thread(
+                thread_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+                **changes,
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**updated, "story_commit": commit}
+    except HTTPException:
+        raise
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -3128,7 +3211,25 @@ async def list_story_events(project_id: str | None = None):
 async def create_story_event(data: dict, project_id: str | None = None):
     """一条事件：多条故事线各挂一个节点指回**同一条**，不每条线各抄一份。"""
     try:
-        return get_story_store(project_id).create_event(
+        store = get_story_store(project_id)
+        if data.get("confirm") is True:
+            message = str(data.get("message") or "").strip()
+            if not message:
+                raise StoryStateError("story commit message is required")
+            # The event and its reviewable/restorable Story Commit are one write.
+            # Legacy callers without confirm retain the existing event-only response.
+            with store.transaction(immediate=True):
+                event = store.create_event(
+                    title=data.get("title", ""),
+                    summary=data.get("summary", ""),
+                    position_id=data.get("position_id"),
+                    occurrence=data.get("occurrence", "occurred"),
+                    evidence=data.get("evidence"),
+                    metadata=data.get("metadata", {}),
+                )
+                commit = store.create_commit(message=message, author="author")
+            return {**event, "story_commit": commit}
+        return store.create_event(
             title=data.get("title", ""),
             summary=data.get("summary", ""),
             position_id=data.get("position_id"),
@@ -3136,6 +3237,65 @@ async def create_story_event(data: dict, project_id: str | None = None):
             evidence=data.get("evidence"),
             metadata=data.get("metadata", {}),
         )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/events/{event_id}", tags=["Story"])
+async def update_story_event(event_id: str, data: dict, project_id: str | None = None):
+    """Apply an author-confirmed CAS edit and commit its restorable snapshot atomically."""
+    try:
+        if data.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "event updates require explicit author confirmation",
+            )
+        message = str(data.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+        reserved = {"confirm", "message", "expected_revision_id", "expected_updated_at"}
+        changes = {key: value for key, value in data.items() if key not in reserved}
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            updated = store.update_event(
+                event_id,
+                expected_revision_id=data.get("expected_revision_id"),
+                expected_updated_at=data.get("expected_updated_at"),
+                **changes,
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**updated, "story_commit": commit}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/events/{event_id}", tags=["Story"])
+async def delete_story_event(event_id: str, data: dict | None = None, project_id: str | None = None):
+    """Remove an event only with an author confirmation, CAS token and Story Commit note."""
+    try:
+        payload = data or {}
+        if payload.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "event removal requires explicit author confirmation",
+            )
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+        if not str(payload.get("expected_revision_id") or "").strip() or not str(payload.get("expected_updated_at") or "").strip():
+            raise StoryRevisionError(
+                "expected_revision_required",
+                "expected_revision_id and expected_updated_at are required",
+            )
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            removed = store.delete_event(
+                event_id,
+                expected_revision_id=payload.get("expected_revision_id"),
+                expected_updated_at=payload.get("expected_updated_at"),
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**removed, "story_commit": commit}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -3152,7 +3312,25 @@ async def list_story_thread_nodes(thread_id: str, project_id: str | None = None)
 async def add_story_thread_node(thread_id: str, data: dict, project_id: str | None = None):
     """埋设 / 推进 / 兑现。`occurrence` 不给就跟随所连事件；显式矛盾要拒，不静默改档。"""
     try:
-        return get_story_store(project_id).add_thread_node(
+        store = get_story_store(project_id)
+        if data.get("confirm") is True:
+            message = str(data.get("message") or "").strip()
+            if not message:
+                raise StoryStateError("story commit message is required")
+            with store.transaction(immediate=True):
+                node = store.add_thread_node(
+                    thread_id,
+                    stage=data.get("stage", ""),
+                    event_id=data.get("event_id"),
+                    position_id=data.get("position_id"),
+                    occurrence=data.get("occurrence"),
+                    note=data.get("note", ""),
+                    evidence=data.get("evidence"),
+                    metadata=data.get("metadata", {}),
+                )
+                commit = store.create_commit(message=message, author="author")
+            return {**node, "story_commit": commit}
+        return store.add_thread_node(
             thread_id,
             stage=data.get("stage", ""),
             event_id=data.get("event_id"),
@@ -3162,6 +3340,34 @@ async def add_story_thread_node(thread_id: str, data: dict, project_id: str | No
             evidence=data.get("evidence"),
             metadata=data.get("metadata", {}),
         )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/thread-nodes/{node_id}", tags=["Story"])
+async def update_story_thread_node(node_id: str, data: dict, project_id: str | None = None):
+    """Explicit author edit with revision CAS and a restorable Story Commit."""
+    try:
+        if data.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "storyline node updates require explicit author confirmation",
+            )
+        message = str(data.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+        reserved = {"confirm", "message", "expected_revision_id", "expected_updated_at"}
+        changes = {key: value for key, value in data.items() if key not in reserved}
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            updated = store.update_thread_node(
+                node_id,
+                expected_revision_id=data.get("expected_revision_id"),
+                expected_updated_at=data.get("expected_updated_at"),
+                **changes,
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**updated, "story_commit": commit}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -3191,9 +3397,31 @@ async def read_story_thread_progress_at(
 
 
 @api_router.delete("/story/thread-nodes/{node_id}", tags=["Story"])
-async def remove_story_thread_node(node_id: str, project_id: str | None = None):
+async def remove_story_thread_node(node_id: str, data: dict | None = None, project_id: str | None = None):
     try:
-        return get_story_store(project_id).remove_thread_node(node_id)
+        payload = data or {}
+        if payload.get("confirm") is not True:
+            raise StoryRevisionError(
+                "author_confirmation_required",
+                "storyline node removal requires explicit author confirmation",
+            )
+        message = str(payload.get("message") or "").strip()
+        if not message:
+            raise StoryStateError("story commit message is required")
+        if not str(payload.get("expected_revision_id") or "").strip() or not str(payload.get("expected_updated_at") or "").strip():
+            raise StoryRevisionError(
+                "expected_revision_required",
+                "expected_revision_id and expected_updated_at are required",
+            )
+        store = get_story_store(project_id)
+        with store.transaction(immediate=True):
+            removed = store.remove_thread_node(
+                node_id,
+                expected_revision_id=payload.get("expected_revision_id"),
+                expected_updated_at=payload.get("expected_updated_at"),
+            )
+            commit = store.create_commit(message=message, author="author")
+        return {**removed, "story_commit": commit}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -3376,9 +3604,54 @@ async def filter_story_records_by_scope(data: dict, project_id: str | None = Non
 
 
 @api_router.get("/story/graph", tags=["Graph", "Story"])
-async def get_story_graph(project_id: str | None = None):
+async def get_story_graph(
+    project_id: str | None = None,
+    viewer_entity_id: str | None = None,
+    at_position_id: str | None = None,
+    reader_position_id: str | None = None,
+    focus_type: str | None = None,
+    focus_id: str | None = None,
+    relationship_type: str | None = None,
+    depth: int = 1,
+    node_limit: int = 100,
+    edge_limit: int = 200,
+):
     try:
-        return get_story_store(project_id).story_graph()
+        store = get_story_store(project_id)
+        if focus_id is not None:
+            if focus_type is None:
+                raise StoryStateError("focus_type is required when focus_id is supplied")
+            focus_readers = {
+                "entity": store.get_entity,
+                "chapter": store.get_chapter,
+                "thread": store.get_thread,
+            }
+            if focus_type not in focus_readers:
+                raise StoryStateError("focus_type must be entity, chapter, or thread")
+            if focus_readers[focus_type](focus_id) is None:
+                raise HTTPException(status_code=404, detail="story graph focus not found")
+            return store.story_graph_neighborhood(
+                focus_type=focus_type,
+                focus_id=focus_id,
+                relationship_type=relationship_type,
+                at_position_id=at_position_id,
+                reader_position_id=reader_position_id,
+                viewer_entity_id=viewer_entity_id,
+                depth=depth,
+                node_limit=node_limit,
+                edge_limit=edge_limit,
+            )
+        if focus_type is not None or relationship_type is not None or depth != 1 or node_limit != 100 or edge_limit != 200:
+            raise StoryStateError("focus_id is required for bounded graph filters")
+        if viewer_entity_id is not None:
+            return store.story_graph_for_scope(
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=at_position_id,
+                reader_position_id=reader_position_id,
+            )
+        if at_position_id is not None or reader_position_id is not None:
+            raise StoryStateError("viewer_entity_id is required for a POV graph projection")
+        return store.story_graph()
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 

@@ -62,7 +62,7 @@ export function AgentWorkspace({
             setDeliveryOpen(false);
           }}
         >
-          故事设定
+          故事资料
         </Button>
         <Button
           variant="secondary"

@@ -10,6 +10,7 @@ import {
   fetchRelationships,
   fetchThreads,
   patchFact,
+  patchThread,
   createFact,
   createThread,
   storyDocumentPath,
@@ -35,6 +36,7 @@ vi.mock('../services/story', async (importOriginal) => ({
   createRelationship: vi.fn(),
   createFact: vi.fn(),
   patchFact: vi.fn(),
+  patchThread: vi.fn(),
   createThread: vi.fn(),
 }));
 
@@ -48,6 +50,8 @@ function entity(over: Partial<StoryEntityRow> = {}): StoryEntityRow {
     aliases: [],
     status: 'active',
     metadata: {},
+    revision_id: 'rev_ent_1',
+    source_stamp: null,
     created_at: '',
     updated_at: '',
     ...over,
@@ -70,7 +74,21 @@ describe('story store', () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
     await useStoryStore.getState().load('alpha');
     expect(useStoryStore.getState().entities.map((row) => row.id)).toEqual(['ent_1']);
-    expect(vi.mocked(fetchEntities)).toHaveBeenCalledWith('alpha', { kind: '', status: 'active', q: '' });
+    expect(vi.mocked(fetchEntities)).toHaveBeenCalledWith('alpha', {
+      kind: '', status: 'active', q: '', limit: 50, offset: 0,
+    });
+  });
+
+  it('uses the server pagination answer when a full final page has no successor', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({
+      kind: 'ok',
+      entities: Array.from({ length: 50 }, (_, index) => entity({ id: `ent_${index}` })),
+      options: [],
+      hasMore: false,
+    });
+    await useStoryStore.getState().load('alpha');
+    expect(useStoryStore.getState().entities).toHaveLength(50);
+    expect(useStoryStore.getState().entitiesHasMore).toBe(false);
   });
 
   it('drops one project’s rows when the author moves to another', async () => {
@@ -214,6 +232,7 @@ function fact(over: Partial<StoryFactRow> = {}): StoryFactRow {
     evidence: [],
     notes: '',
     revision_id: 'initial',
+    source_stamp: null,
     metadata: {},
     created_at: '',
     updated_at: '',
@@ -231,6 +250,7 @@ function thread(over: Partial<StoryThreadRow> = {}): StoryThreadRow {
     entity_ids: [],
     chapter_ids: [],
     revision_id: 'initial',
+    source_stamp: null,
     metadata: {},
     created_at: '',
     updated_at: '',
@@ -320,6 +340,41 @@ describe('事实与伏笔的写面', () => {
     const state = useStoryStore.getState();
     expect(state.threads.map((row) => row.id)).toEqual(['thread_new']);
     expect(state.notice).toContain('故事线.md');
+  });
+
+  it('故事线作者编辑把人物与章节稳定 ID 交给服务端并采纳已提交行', async () => {
+    vi.mocked(fetchThreads).mockResolvedValueOnce({ kind: 'ok', threads: [thread({
+      revision_id: 'rev_thread_4', updated_at: '2026-09-28T10:00:00',
+      entity_ids: ['ent_old'], chapter_ids: ['chapter_old'],
+    })] });
+    useStoryStore.getState().setFace('threads');
+    await useStoryStore.getState().load('alpha');
+    vi.mocked(patchThread).mockResolvedValueOnce({
+      kind: 'ok',
+      row: thread({
+        revision_id: 'rev_thread_5', updated_at: '2026-09-28T10:01:00',
+        entity_ids: ['ent_old', 'ent_2'], chapter_ids: ['chapter_old', 'chapter_2'],
+      }),
+      storyCommit: {
+        id: 'commit_links', project_id: 'alpha', message: '补齐故事线关联', author: 'author',
+        parent_id: null, created_at: '2026-09-28T10:01:00',
+      },
+    });
+
+    const result = await useStoryStore.getState().patchThread('thread_1', {
+      title: '门外的人是谁', summary: '', status: 'open',
+      entityIds: ['ent_old', 'ent_2'], chapterIds: ['chapter_old', 'chapter_2'],
+    }, '补齐故事线关联');
+
+    expect(result).toBe('ok');
+    expect(patchThread).toHaveBeenCalledWith(
+      'alpha', 'thread_1', {
+        title: '门外的人是谁', summary: '', status: 'open',
+        entityIds: ['ent_old', 'ent_2'], chapterIds: ['chapter_old', 'chapter_2'],
+      }, 'rev_thread_4', '2026-09-28T10:00:00', '补齐故事线关联',
+    );
+    expect(useStoryStore.getState().threads[0].entity_ids).toEqual(['ent_old', 'ent_2']);
+    expect(useStoryStore.getState().threads[0].chapter_ids).toEqual(['chapter_old', 'chapter_2']);
   });
 
   it('没有项目时一条写都不发出去', async () => {

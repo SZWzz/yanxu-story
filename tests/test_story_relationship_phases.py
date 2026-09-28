@@ -120,7 +120,11 @@ def test_editing_the_current_projection_keeps_every_earlier_phase(store):
     store.add_relationship_episode(relationship_id, status="active", start_position_id=position_id)
     before = store.list_relationship_episodes(relationship_id)
 
-    store.update_relationship(relationship_id, status="ended", expected_revision_id=None)
+    store.update_relationship(
+        relationship_id,
+        status="ended",
+        expected_revision_id=store.get_relationship(relationship_id)["revision_id"],
+    )
 
     after = store.list_relationship_episodes(relationship_id)
     assert [item["id"] for item in after] == [item["id"] for item in before], "改当前值动了历史阶段集合"
@@ -478,52 +482,111 @@ def test_a_planned_phase_is_not_packaged_as_something_that_already_happened(stor
 
 
 
-def test_events_and_thread_nodes_are_not_packaged_as_model_material_yet(store, tmp_path):
-    """K03 片 6 的实测：打包这条路上**压根没有** `event` 与 `thread_node` 这两类候选 —— 作者档也没有。
-
-    为什么钉"没有"，而不是钉"挡住了"：范围判定对这两类是有答案的（上面
-    `test_a_flashback_gates_pov_material_by_disclosure_not_by_occurrence` 量的就是判定本身），
-    而 K06 清单表那 44 个读面里也只有 `diff_story_commit` 一面端得出事件。打包是**另一条进模型的路**，
-    它今天不取这一族 ⇒ "POV 全入口"这句对事件 / 节点在打包这条路上是**空话**，
-    不能因为"POV 档包里搜不到事件"就写成"已挡住"。
-    所以这一格钉住现状：以后谁把它们加进候选，这条会红 —— 红不是回归，
-    是在提醒同一趟必须把范围判定一起接上，并把 K03 留的那问（事件要不要进候选）真裁完。
-    """
-
-    wen = store.create_entity(kind="character", name="阿文")["id"]
+def test_events_and_thread_nodes_are_context_candidates_with_shared_scope_filter(store, tmp_path):
+    """K03 decision: discover both record types, then run each through the single scope gate."""
+    viewer = store.create_entity(kind="character", name="阿文")["id"]
     notes = tmp_path / "notes"
     notes.mkdir(parents=True, exist_ok=True)
     save_note(str(notes), "章节/0001.md", "# 第1章\n\n阿文在码头上等船。\n")
-    chapter = store.create_chapter(note_path="章节/0001.md", title="第1章 等船", status="drafting", pov_entity_id=wen)
-    position = store.create_position(label="第1幕", ordinal=10)
-    event = store.create_event(title="押船的暗号第一次被念出口", summary="老码头那一夜", position_id=position["id"])
-    thread = store.create_thread(title="暗号从何而来")["id"]
-    node = store.add_thread_node(thread, stage="payoff", event_id=event["id"])
+    chapter = store.create_chapter(
+        note_path="章节/0001.md", title="第1章 等船", status="drafting", pov_entity_id=viewer
+    )
+    current = store.create_position(label="第1幕", ordinal=10)
+    later = store.create_position(label="第9幕", ordinal=90)
 
-    bundle = build_context(
-        str(notes),
-        store,
-        scene="continuity_review",
-        chapter_id=chapter["id"],
-        query="暗号",
-        scope="author",
-        story_position_id=position["id"],
+    visible_event = store.create_event(
+        title="公开事件：船钟响起", summary="船队回港", position_id=current["id"]
+    )
+    hidden_event = store.create_event(
+        title="秘密事件：密约已签", summary="不能提前送进 POV", position_id=current["id"]
+    )
+    planned_event = store.create_event(
+        title="计划事件：灯塔熄灭", position_id=later["id"], occurrence="planned"
+    )
+    visible_thread = store.create_thread(title="灯塔的钥匙")
+    visible_node = store.add_thread_node(
+        visible_thread["id"], stage="plant", event_id=hidden_event["id"],
+        position_id=current["id"], note="伏笔节点可见，但不能把所连秘密事件的标题嵌进来",
+    )
+    planned_node = store.add_thread_node(
+        visible_thread["id"], stage="payoff", event_id=planned_event["id"],
+        position_id=later["id"], note="未来兑现仍只是计划",
+    )
+    hidden_thread = store.create_thread(title="未被阿文察觉的线索")
+    parent_hidden_node = store.add_thread_node(
+        hidden_thread["id"], stage="progress", position_id=current["id"], note="这个节点已向阿文披露",
+    )
+    hidden_node = store.add_thread_node(
+        hidden_thread["id"], stage="progress", position_id=current["id"], note="秘密节点正文不得入 POV 包",
+    )
+
+    for record_type, record_id in (
+        ("event", visible_event["id"]),
+        ("thread_node", visible_node["id"]),
+        ("event", planned_event["id"]),
+        ("thread_node", planned_node["id"]),
+        ("thread_node", parent_hidden_node["id"]),
+    ):
+        store.record_cognition(
+            viewer, record_type=record_type, record_id=record_id, stance="knows", content="阿文知道"
+        )
+        position = later["id"] if record_id in {planned_event["id"], planned_node["id"]} else current["id"]
+        store.record_disclosure(record_type=record_type, record_id=record_id, position_id=position)
+    store.record_cognition(
+        viewer, record_type="event", record_id=hidden_event["id"], stance="knows", content="阿文知道"
+    )
+    store.record_disclosure(
+        record_type="event", record_id=hidden_event["id"], position_id=later["id"]
+    )
+    store.record_cognition(
+        viewer, record_type="thread_node", record_id=hidden_node["id"],
+        stance="unaware", content="阿文明确不知道",
+    )
+    store.record_disclosure(
+        record_type="thread_node", record_id=hidden_node["id"], position_id=current["id"]
+    )
+    store.record_cognition(
+        viewer, record_type="thread", record_id=hidden_thread["id"], stance="unaware", content="阿文不知道这条线",
+    )
+    store.record_disclosure(
+        record_type="thread", record_id=hidden_thread["id"], position_id=later["id"]
+    )
+
+    author_bundle = build_context(
+        str(notes), store, scene="continuity_review", chapter_id=chapter["id"],
+        scope="author", story_position_id=current["id"], max_chars=12_000,
+    )
+    author_ids = {str(row["source_id"]) for row in author_bundle["manifest"] if row.get("selected")}
+    assert f"event:{visible_event['id']}" in author_ids
+    assert f"event:{hidden_event['id']}" in author_ids
+    assert f"event:{planned_event['id']}" in author_ids
+    assert f"thread_node:{visible_node['id']}" in author_ids
+    assert f"thread_node:{planned_node['id']}" in author_ids
+    assert f"thread_node:{parent_hidden_node['id']}" in author_ids
+    assert f"thread_node:{hidden_node['id']}" in author_ids
+    assert f"发生状态：计划中，尚未发生" in author_bundle["model_input"]
+
+    pov_bundle = build_context(
+        str(notes), store, scene="continuity_review", chapter_id=chapter["id"],
+        scope="pov", story_position_id=current["id"],
+        source_ids=[f"event:{hidden_event['id']}", f"thread_node:{hidden_node['id']}"],
         max_chars=12_000,
     )
-    source_ids = {str(row.get("source_id") or "") for row in bundle["manifest"]}
-    types = {str(row.get("type") or "") for row in bundle["manifest"]}
-    assert f"event:{event['id']}" not in source_ids, (
-        "事件进了候选：这一族的范围判定还没接上（K03 留的那问也还没裁），本条与 K06 清单表都要重新量"
-    )
-    assert f"thread_node:{node}" not in source_ids, "故事线节点进了候选，同上"
-    assert "event" not in types and "thread_node" not in types, f"候选类型里冒出这一族：{sorted(types)}"
-    # 反向对照：这一族确实**存在**、且判定对它是**有答案**的（否则上面三句只是在测"夹具是空的"）。
-    # 判定要答"可给"得两条轴都齐 —— 第一版判据忘了挂认知，`allowed` 直接 False，
-    # 被这句自己抓出来（缺认知与"不进候选"是两件事，混了就分不清红的是哪个）。
-    store.record_cognition(wen, record_type="event", record_id=event["id"], stance="knows", content="他听过一次")
-    store.record_disclosure(record_type="event", record_id=event["id"], position_id=position["id"])
-    assert store.record_scope(
-        record_type="event", record_id=event["id"], viewer_entity_id=wen,
-        at_position_id=position["id"], reader_position_id=position["id"],
-    )["allowed"] is True, "夹具：这条事件连判定都问不出答案，下面那句没意义"
-    assert store.get_event(event["id"])["title"] == "押船的暗号第一次被念出口"
+    selected = {str(row["source_id"]) for row in pov_bundle["manifest"] if row.get("selected")}
+    omitted = {str(row["source_id"]): row for row in pov_bundle["manifest"] if not row.get("selected")}
+    assert f"event:{visible_event['id']}" in selected, "已披露且 POV 知道的事件没进候选"
+    assert f"thread_node:{visible_node['id']}" in selected, "已披露且 POV 知道的线索节点没进候选"
+    assert f"thread_node:{parent_hidden_node['id']}" in selected, "节点判定通过后不应被父线程状态整行连坐"
+    assert f"thread:{hidden_thread['id']}" in omitted, "父线程本身仍须按它自己的范围过滤"
+    assert f"event:{planned_event['id']}" not in selected, "未来计划在早期 POV 位置被当成可见事实"
+    assert f"thread_node:{planned_node['id']}" not in selected, "未来兑现计划在早期 POV 位置被当成已知"
+    assert f"event:{hidden_event['id']}" in omitted and omitted[f"event:{hidden_event['id']}"]["omitted_code"] == "scope"
+    assert f"thread_node:{hidden_node['id']}" in omitted and omitted[f"thread_node:{hidden_node['id']}"]["omitted_code"] == "scope"
+    assert omitted[f"event:{hidden_event['id']}"]["priority"] == -1, "范围闸之前没有识别作者固定的事件来源"
+    assert omitted[f"thread_node:{hidden_node['id']}"]["priority"] == -1, "范围闸之前没有识别作者固定的线索节点"
+    assert "船钟响起" in pov_bundle["model_input"] and visible_node["note"] in pov_bundle["model_input"]
+    for secret in (
+        hidden_event["title"], hidden_event["summary"], hidden_node["note"], hidden_thread["title"],
+    ):
+        assert secret not in pov_bundle["model_input"], f"范围挡下的正文泄漏进模型输入：{secret}"
+    assert "密约已签" not in pov_bundle["model_input"], "节点候选把被挡事件的标题嵌套泄漏"

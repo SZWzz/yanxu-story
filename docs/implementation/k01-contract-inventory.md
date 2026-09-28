@@ -1,8 +1,19 @@
 # K01：故事知识层契约盘点与数据字典
 
 更新：2026-09-26。所属阶段：[K 计划](../superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md) §6 K01。
-状态：**K01 交付完成，退出条件仍差 §8 末那 3 条**（§10 有逐项结论）。
+状态（原 2026-09-26）：**K01 交付完成，退出条件当时仍差 §8 末 3 条**（见下方历史结论）。
+历史状态（DEV-20260928-015）：**K01 已通过退出复核，按顺序进入 K02**。三项曾列空白现已分别由 DEV-20260926-016、DEV-20260927-012 与 DEV-20260928-014 闭合。
+当前状态（DEV-20260928-022）：**K01–K07 退出复核通过；K08 开工前等待 OPEN-018 顺序展示口径**。K02 已落实版本/来源拆分、稳定 ID 与有类型 record_ref、目录导航及旧库增量迁移；K03 的事件/线索模型候选与范围判据、K04 的 POV 图谱 DTO、K05 的五项上下文选择与打包、K06 的 Agent 全工具/历史范围复核见开发档案。
 本文登记读码实证 + §10 的实测基线；K01 本身不含后端运行时代码改动。
+
+> 〔2026-09-28 K01 退出复核，DEV-20260928-015〕盘点补齐知识记录 HTTP DTO 现状；其余退出项核对结果与证据见开发档案。本页后文 2026-09-26 的“仍待裁”原句保留为历史记录，不再代表当前状态。
+> 〔2026-09-28 当前状态同步，来源 `docs/DEVELOPMENT.md#DEV-20260928-013`；保留后文历史盘点原文〕
+> 上述“三条未闭合”是 2026-09-26 当时的状态。此后 §8-1 恢复边界与 §8-3 用途标注均已有答案和判据
+>（`DEV-20260927-012`）；§10 基线与性能门槛已按新工作树复测（`DEV-20260928-008`）。
+> 截至本注记，K01 唯一剩余关键契约空白是 §8-2 / OPEN-001(b)：`revision_id` 是否与来源戳拆分，
+> 以及服务端版本策略是否纳入对外 PATCH 契约。该项当时仍待作者决定，因此 K01 尚未验收。
+> 〔2026-09-28 后续授权裁定，DEV-20260928-014〕决定拆分记录版本与来源戳，并将 PATCH 纳入强制服务端版本 CAS 契约。决策空白已闭合，实施验证待完成；K01 须复核全部退出条件后验收。完整迁移、错误响应和恢复契约见开发档案该记录。
+> 〔2026-09-28 K02 实施后补记，DEV-20260928-016〕上述盘点 DTO 和字段说明记录的是 K02 实施前形状；当前单项返回增加 `revision_id` / `source_stamp`，PATCH/DELETE 按服务端版本 CAS，旧 facts/relationships/threads 的原版本值迁到 `source_stamp`。版本迁移、稳定身份回落、备份/历史/项目删除与工具/API 证据以开发档案为准。
 
 > 〔2026-09-27 口径提示，来源 `docs/DEVELOPMENT.md#DEV-20260927-027`；本档原文一字不改〕
 > 本档那些 `path:行号` 引用是 **2026-09-26 那次工作树**上逐行读过留下的证据位，不是今天的地址。
@@ -243,6 +254,19 @@ grep `idempot` 得 0 命中证的；全仓只有 proposals 带 `idempotency_key`
 `build_unified_graph`（`backend/story_knowledge.py:3242-3358`，HTTP `backend/main.py:5487`）
 有 limit 1-1000、depth 0-8、tag/query 过滤，**仍无时间与视角维度**。
 
+### HTTP 公共 DTO（当前形状，K02 改版前）
+
+`StoryStateStore` 的序列化 helper 直接把 SQLite 行变成 JSON 字典，没有独立的 Pydantic 响应模型或字段白名单；路由公开返回这些字典。下表是当前知识记录单项响应字段（`project_id` 也会返回）：
+
+| 类型 | 当前单项字段 | 列表包装 | 单项读/写路由 |
+| --- | --- | --- | --- |
+| entity | `id, project_id, kind, name, summary, aliases, status, metadata, created_at, updated_at` | `{"entities":[...],"options":[...]}` | GET `/story/entities/{id}`；POST/PATCH `/story/entities` 与 `/story/entities/{id}` |
+| fact | `id, project_id, subject_entity_id, predicate, object_entity_id, object_value, status, evidence, valid_from, valid_to, source, confidence, revision_id, notes, metadata, created_at, updated_at` | `{"facts":[...]}` | GET list/detail；POST/PATCH `/story/facts` 与 `/story/facts/{id}` |
+| relationship | `id, project_id, source_entity_id, target_entity_id, relation_type, direction, status, evidence, valid_from, valid_to, visibility, source, confidence, revision_id, notes, metadata, created_at, updated_at` | `{"relationships":[...]}` | GET list；POST/PATCH `/story/relationships` 与 `/story/relationships/{id}`；当前没有单项 GET |
+| thread | `id, project_id, title, summary, status, entity_ids, chapter_ids, revision_id, metadata, created_at, updated_at` | `{"threads":[...]}` | GET list/detail；POST `/story/threads`；当前没有 HTTP PATCH |
+
+四类 POST 响应还会追加 `document_sync`；详情 GET 返回单项本身。entity PATCH 当前用 `expected_updated_at`；fact/relationship 的 `expected_revision_id` 可省略且旧 `revision_id` 不随写入变化；thread 没有 HTTP PATCH。fact/relationship/thread POST 当前接受调用方 `revision_id`（默认 `initial`），entity 无版本字段。上述是**待 K02 收口的现状**，不构成新的兼容承诺；DEV-20260928-014 已决定的版本字段及 CAS 目标契约见开发档案。
+
 ### 身份映射（计划 §4.1 要求 K01 写出的那张表）
 
 有类型的 `record_ref = (record_type, record_id)` 是新增引用一律采用的形状；
@@ -383,6 +407,8 @@ manifest + sha256 双校验（:289-298），行数不符整体失败（:326-328�
 但恢复后**不复核** `chapters.content_hash` 与恢复出来的 MD 是否一致（该代码不存在）。
 
 ## 8. 作者的处理意见与真正剩下的空白
+
+> 〔2026-09-28 退出复核更正，DEV-20260928-015；以下原表与问题分析保留历史原文〕当时列出的三格已闭合：恢复承诺边界见 `DEV-20260926-016`；用途标注见 `DEV-20260927-012`；版本/来源拆分及 PATCH CAS 见 `DEV-20260928-014`。实体身份映射也已有明确方向：继续按稳定 ID / 有类型 `record_ref` 引用，旧 `kind=thread/fact` 保留且不按名字合并；作者处理意见 #1 明确名字不承担身份唯一性。K02 按此去掉名字唯一约束，并令同名回落进入需核对路径；这属于待实施行为，不再是 K01 的决策空白。
 
 作者 2026-09-25 对上述问题逐条给了**技术处理意见**（原话性质是技术口径，**不是"作者已裁定"**，
 本节按这个分寸记录；其中计划原文已经明确的部分不再算"作者空白"）：

@@ -176,28 +176,29 @@ def test_relationship_update_is_revision_bound(tmp_path):
         source_entity_id=source["id"],
         target_entity_id=target["id"],
         relation_type="friend",
-        revision_id="settings:1",
+        source_stamp="settings:1",
     )
 
+    original_revision = relationship["revision_id"]
     updated = store.update_relationship(
         relationship["id"],
-        expected_revision_id="settings:1",
+        expected_revision_id=original_revision,
         status="ended",
         valid_to="2030-01-01",
         evidence=[{"source": "chapter-3.md", "quote": "They parted."}],
-        revision_id="settings:2",
+        source_stamp="settings:2",
     )
     assert updated["id"] == relationship["id"]
     assert updated["status"] == "ended"
-    assert updated["revision_id"] == "settings:2"
+    assert updated["revision_id"] != original_revision
+    assert updated["source_stamp"] == "settings:2"
     assert updated["evidence"][0]["source"] == "chapter-3.md"
 
     try:
         store.update_relationship(
             relationship["id"],
-            expected_revision_id="settings:1",
+            expected_revision_id=original_revision,
             status="active",
-            revision_id="settings:3",
         )
     except ValueError as error:
         assert "revision conflict" in str(error)
@@ -235,7 +236,7 @@ def test_relationship_evidence_is_structured_and_requires_a_source(tmp_path):
     try:
         store.update_relationship(
             relationship["id"],
-            expected_revision_id="initial",
+            expected_revision_id=relationship["revision_id"],
             evidence=[{"quote": "A source is missing."}],
         )
     except ValueError as error:
@@ -249,7 +250,7 @@ def test_story_commit_restore_creates_a_new_history_node(tmp_path):
     hero = store.create_entity(kind="character", name="Luna", summary="Before")
     first = store.create_commit(message="Initial story state")
 
-    store.update_entity(hero["id"], summary="After")
+    store.update_entity(hero["id"], expected_revision_id=hero["revision_id"], summary="After")
     store.create_entity(kind="place", name="The Archive")
     second = store.create_commit(message="Add the archive")
 
@@ -271,6 +272,7 @@ def test_entity_update_is_revision_bound(tmp_path):
     entity = store.create_entity(kind="character", name="Luna", summary="Before")
     updated = store.update_entity(
         entity["id"],
+        expected_revision_id=entity["revision_id"],
         expected_updated_at=entity["updated_at"],
         summary="After",
     )
@@ -279,6 +281,7 @@ def test_entity_update_is_revision_bound(tmp_path):
     try:
         store.update_entity(
             entity["id"],
+            expected_revision_id=entity["revision_id"],
             expected_updated_at=entity["updated_at"],
             summary="Stale write",
         )
@@ -363,7 +366,7 @@ def test_story_commit_diff_compares_a_checkpoint_with_current_state(tmp_path):
     luna = store.create_entity(kind="character", name="Luna", summary="Before")
     base = store.create_commit(message="Initial story state")
 
-    store.update_entity(luna["id"], summary="After")
+    store.update_entity(luna["id"], expected_revision_id=luna["revision_id"], summary="After")
     store.create_entity(kind="place", name="The Archive")
     diff = store.diff_commit(base["id"])
 

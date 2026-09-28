@@ -34,10 +34,7 @@ async function importDocs(request: APIRequestContext, items: { path: string; con
 }
 
 test.describe('T20 §10.1 视觉与可访问性', () => {
-  test('窄屏下六个工作面的标签不许竖排，也不许把版面撑破', async ({ page }) => {
-    // 加第 6 个面（历史）之后，700px 下这一行的说明文字会把分段控件挤窄：
-    // 实测控件从 304px 掉到 283px、每格 46.5px，两字标签**在 28px 高的按钮里排成两行**。
-    // 按钮高度没变，所以任何"高度 ≤ N"的断言都看不见这件事 —— 必须数文本的行盒。
+  test('窄屏下故事资料与高级资料分组标签不竖排，也不撑破版面', async ({ page }) => {
     const lineCount = (node: Element) => {
       const out: { label: string; lines: number }[] = [];
       for (const button of Array.from(node.querySelectorAll('button'))) {
@@ -52,15 +49,14 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
     for (const width of [1600, 700] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto('/');
-      await page.getByRole('button', { name: '故事设定' }).click();
-      const list = page.getByRole('tablist', { name: '故事工作面' });
-      await expect(list).toBeVisible();
-      // 三个面的说明文字长度不同（「历史」那句最长，正是它把行挤爆的），逐面量一遍。
-      for (const face of ['历史', '事实', '伏笔'] as const) {
-        await page.getByRole('tab', { name: face, exact: true }).click();
-        if (face === '历史') await expect(page.getByTestId('history-panel')).toBeVisible();
+      await page.getByRole('button', { name: '故事资料' }).click();
+      const primary = page.getByRole('tablist', { name: '故事资料分类' });
+      await expect(primary).toBeVisible();
+      await expect(page.getByRole('tab', { name: '事实', exact: true })).toHaveCount(0);
 
-        const measured = await list.evaluate((node) => ({
+      for (const face of ['人物与地点', '关系', '故事线'] as const) {
+        await page.getByRole('tab', { name: face, exact: true }).click();
+        const measured = await primary.evaluate((node) => ({
           listWidth: Math.round(node.getBoundingClientRect().width * 10) / 10,
           tabs: Array.from(node.querySelectorAll('button')).map((button) => {
             const text = button.firstChild as Text | null;
@@ -72,30 +68,41 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
             };
           }),
           overflow: (() => {
-            const panel = node.closest('[data-testid="story-panel"]') as HTMLElement | null;
-            return panel ? panel.scrollWidth - panel.clientWidth : -1;
-          })(),
-          hint: (() => {
-            const span = node.nextElementSibling as HTMLElement | null;
-            return span
-              ? { height: Math.round(span.getBoundingClientRect().height * 10) / 10, text: span.textContent ?? '' }
-              : null;
+            const root = node.closest('[data-testid="story-panel"]') as HTMLElement | null;
+            return root ? root.scrollWidth - root.clientWidth : -1;
           })(),
         }));
         expect(
           measured.tabs.filter((tab) => tab.lines > 1).map((tab) => tab.label),
-          `${width}px 的「${face}」面下有 ${measured.tabs.filter((tab) => tab.lines > 1).length} 个面标签竖排成多行`,
+          `${width}px 的「${face}」面下有标签竖排成多行`,
         ).toEqual([]);
-        // 分段控件是导航，不许被说明文字挤：两档宽度下它必须是同一个宽度。
-        expect(measured.listWidth, `${width}px 下面标签控件被挤窄了`).toBeGreaterThan(295);
+        expect(measured.tabs).toHaveLength(3);
+        expect(measured.listWidth, `${width}px 下主导航没有实际宽度`).toBeGreaterThan(180);
         expect(measured.overflow, `${width}px 下故事面板横向溢出`).toBeLessThanOrEqual(1);
-        // 说明文字可以被截断，但不许多占一行 —— 第一版 700px 的截图里正是它把这一行撑成两行，
-        // 而分段控件被挤窄到 283px 之后，六个面标签在 28px 高的按钮里竖排了。
-        expect(measured.hint, '这一行找不到说明文字').not.toBeNull();
-        expect(
-          measured.hint?.height,
-          `${width}px 的「${face}」面说明文字高 ${measured.hint?.height}px，超过一行（≤20）`,
-        ).toBeLessThanOrEqual(20);
+      }
+
+      await page.getByRole('button', { name: '高级资料' }).click();
+      const advanced = page.getByRole('tablist', { name: '高级资料' });
+      await expect(advanced).toBeVisible();
+      for (const face of ['事实', '记忆', '历史'] as const) {
+        await page.getByRole('tab', { name: face, exact: true }).click();
+        if (face === '历史') await expect(page.getByTestId('history-panel')).toBeVisible();
+        const measured = await advanced.evaluate((node) => ({
+          tabs: Array.from(node.querySelectorAll('button')).map((button) => {
+            const text = button.firstChild as Text | null;
+            const range = document.createRange();
+            if (text) range.selectNode(text);
+            return { label: button.textContent ?? '', lines: text ? range.getClientRects().length : 0 };
+          }),
+          overflow: (() => {
+            const root = node.closest('[data-testid="story-panel"]') as HTMLElement | null;
+            return root ? root.scrollWidth - root.clientWidth : -1;
+          })(),
+        }));
+        expect(measured.tabs).toHaveLength(3);
+        expect(measured.tabs.filter((tab) => tab.lines > 1).map((tab) => tab.label)).toEqual([]);
+        expect(measured.overflow, `${width}px 下高级资料横向溢出`).toBeLessThanOrEqual(1);
+      }
 
         // 同一处改动影响的是所有使用者。F03 之后 composer 的任务类型与授权模式已经收成菜单，
         // 「选项竖排成多行」那一格对它们不再成立（选项不在页面上铺开），所以判据换成
@@ -123,7 +130,6 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
           ).toEqual([]);
         }
         expect(checked).toEqual(['任务类型', '授权模式', '任务归档筛选']);
-      }
     }
   });
 

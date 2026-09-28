@@ -426,6 +426,50 @@ def build(root: Path, *, records: int = RECORD_TARGET) -> SyntheticNovel:
     return novel
 
 
+def build_k10(root: Path, *, records: int = RECORD_TARGET) -> SyntheticNovel:
+    """Add the K03 story-position phases needed by K10 without changing K01 timing loads."""
+    novel = build(root, records=records)
+    relationship_id = novel.required_sources["第3章结盟"][0].removeprefix("relationship:")
+    positions = [
+        novel.main.create_position(
+            label=f"第{chapter_index + 1}章·{label}",
+            chapter_id=novel.chapter(chapter_index)["id"],
+            ordinal=(chapter_index + 1) * 10,
+        )
+        for chapter_index, label in zip(ALLIANCE_CHAPTERS, ("初次结盟", "决裂", "再结盟"), strict=True)
+    ]
+    novel.main.add_relationship_episode(
+        relationship_id,
+        status="active",
+        start_position_id=positions[0]["id"],
+        end_position_id=positions[1]["id"],
+    )
+    novel.main.add_relationship_episode(
+        relationship_id,
+        status="ended",
+        start_position_id=positions[1]["id"],
+        end_position_id=positions[2]["id"],
+    )
+    novel.main.add_relationship_episode(
+        relationship_id,
+        status="active",
+        start_position_id=positions[2]["id"],
+    )
+    expected_statuses = ["active", "ended", "active"]
+    observed_statuses = [
+        novel.main.relationship_episode_at(relationship_id, at_position_id=position["id"])["status"]
+        for position in positions
+    ]
+    if observed_statuses != expected_statuses:
+        raise AssertionError(f"K10 联盟阶段不匹配：{observed_statuses}")
+    novel.observations["alliance_timeline"] = {
+        "relationship_id": relationship_id,
+        "position_ids": [position["id"] for position in positions],
+        "statuses": observed_statuses,
+    }
+    return novel
+
+
 def _self_check(novel: SyntheticNovel, *, expected_facts: int, expected_records: int) -> None:
     """形状没建成真东西就立刻失败，别让下游拿空项目量出好看的数字。"""
     if len(novel.chapters) != CHAPTER_COUNT:

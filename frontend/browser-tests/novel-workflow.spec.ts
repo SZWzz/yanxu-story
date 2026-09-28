@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openStoryPanel, selectStoryFace } from './story-navigation';
 import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 
@@ -258,8 +259,8 @@ test.describe('T20 §10.1 必跑链路', () => {
     expect(await noteText(path)).toContain(STUB_TEXT);
 
     // ⑫ Story Commit：作者把此刻的结构化状态存成一版，再**刷新**证明它活在服务端而不是内存里。
-    await page.getByRole('button', { name: '故事设定' }).click();
-    await page.getByRole('tab', { name: '历史', exact: true }).click();
+    await openStoryPanel(page);
+    await selectStoryFace(page, '历史');
     const commitMessage = `定稿-${stamp}`;
     await page.getByLabel('本版说明').fill(commitMessage);
     await page.getByRole('button', { name: '存为新版本' }).click();
@@ -298,8 +299,8 @@ test.describe('T20 §10.1 必跑链路', () => {
     await expect(page.getByTestId('history-diff')).toContainText('没有差异');
 
     await page.reload();
-    await page.getByRole('button', { name: '故事设定' }).click();
-    await page.getByRole('tab', { name: '历史', exact: true }).click();
+    await openStoryPanel(page);
+    await selectStoryFace(page, '历史');
     await expect(
       page.locator('[data-testid="history-commit-row"]', { hasText: commitMessage }),
       '刷新之后这一版读不回来了',

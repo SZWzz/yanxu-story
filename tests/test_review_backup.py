@@ -5,6 +5,7 @@ import pytest
 
 from backend.story_backup import BackupError, create_story_backup, restore_story_backup
 from backend.story_documents import ChapterDocumentAdapter
+from backend.story_narrative import NarrativeStore
 from backend.story_review import ReviewError, ReviewService
 from backend.story_state import StoryStateStore
 
@@ -137,6 +138,60 @@ def test_stale_audit_and_corrupt_backup_never_publish_partial_state(tmp_path):
     assert report["project_id"] == "alpha"
     assert (restore_target / ".storyide" / "story.sqlite3").exists()
     assert (restore_target / "chapters" / "opening.md").read_text(encoding="utf-8") == "新的正文"
+
+
+def test_audit_freshness_tracks_only_its_project_inputs(tmp_path):
+    store, _adapter, chapter = _review_project(tmp_path)
+    review = ReviewService(store, notes_root=tmp_path)
+    audit = review.create_audit(
+        chapter_id=chapter["id"],
+        chapter_revision_id=chapter["current_revision_id"],
+        run_rules=True,
+    )
+
+    other_project = StoryStateStore(tmp_path, project_id="beta")
+    other_project.create_entity(kind="character", name="隔壁项目的人物")
+    assert review.get_audit(audit["id"])["freshness"]["state"] == "fresh"
+
+    entity = store.create_entity(kind="character", name="顾宁")
+    updated = store.update_entity(
+        entity["id"],
+        summary="刚补充的设定",
+        expected_revision_id=entity["revision_id"],
+        expected_updated_at=entity["updated_at"],
+    )
+    assert updated["summary"] == "刚补充的设定"
+    current = review.get_audit(audit["id"])
+    assert current["freshness"]["state"] == "stale"
+    assert review.list_audits(chapter_id=chapter["id"])[0]["freshness"]["state"] == "stale"
+
+
+def test_stale_audit_findings_no_longer_block_delivery(tmp_path):
+    store, adapter, chapter = _review_project(tmp_path)
+    review = ReviewService(store, notes_root=tmp_path)
+    audit = review.create_audit(
+        chapter_id=chapter["id"],
+        chapter_revision_id=chapter["current_revision_id"],
+        run_rules=True,
+    )
+    review.add_finding(
+        audit_id=audit["id"],
+        rule_id="contract.required",
+        severity="error",
+        message="旧版本里需要补充的证据",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    before = narrative.preview_delivery()
+    assert any(issue["code"] == "blocking_finding" for issue in before["issues"])
+
+    adapter.update(
+        chapter["id"],
+        content="作者已经修订了这一章。",
+        content_supplied=True,
+        expected_revision_id=chapter["current_revision_id"],
+    )
+    after = narrative.preview_delivery()
+    assert not any(issue["code"] == "blocking_finding" for issue in after["issues"])
 
 
 def test_review_commit_preflights_all_canon_proposals_before_mutating(tmp_path):

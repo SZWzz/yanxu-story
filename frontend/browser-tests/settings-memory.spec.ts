@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { openStoryPanel, selectStoryFace } from './story-navigation';
 
 /**
  * T18 第 3 步：配置面与记忆面打的是真后端与真构建产物。
@@ -94,8 +95,8 @@ test('记忆：候选要作者采用才算数，采用与否以服务端列表�
   expect(memory.status).toBe('candidate');
 
   await page.goto('/');
-  await page.getByRole('button', { name: '故事设定' }).click();
-  await page.getByRole('tab', { name: '记忆' }).click();
+  await openStoryPanel(page);
+  await selectStoryFace(page, '记忆');
   const pile = page.getByTestId('memory-candidate-row');
   await expect(pile.filter({ hasText: `船名不能改-${stamp}` })).toBeVisible();
   // 已采用那一堆此刻不许出现这一条。
@@ -115,8 +116,8 @@ test('记忆：候选要作者采用才算数，采用与否以服务端列表�
 test('界面记下的新记忆先是候选，不是既成事实', async ({ page, request }) => {
   const content = `叙述用短句-${stamp}`;
   await page.goto('/');
-  await page.getByRole('button', { name: '故事设定' }).click();
-  await page.getByRole('tab', { name: '记忆' }).click();
+  await openStoryPanel(page);
+  await selectStoryFace(page, '记忆');
 
   await page.getByLabel('新记忆内容').fill(content);
   await page.getByRole('button', { name: '记为候选' }).click();

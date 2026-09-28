@@ -35,6 +35,16 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+
+def _path_is_within(path: Path, root: Path) -> bool:
+    """Compare canonical paths so macOS /var and /private/var aliases agree."""
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
+
+
 from backend.context_builder import build_context  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from tests.synthetic_novel import (  # noqa: E402
@@ -339,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         # 数据路径核对：两个项目的库文件都必须在临时目录里，且互不相同
         for store, project_id in ((novel.main, MAIN_PROJECT_ID), (novel.rival, RIVAL_PROJECT_ID)):
             db_path = store.db_path
-            if work_root not in db_path.parents:
+            if not _path_is_within(db_path, work_root):
                 failures.append(f"{project_id} 的数据库不在临时根里：{db_path}")
             report["isolation"][f"{project_id}_db"] = str(db_path)
         report["isolation"]["temp_roots"].append(str(main_root))

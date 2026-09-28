@@ -18,7 +18,7 @@ import unicodedata
 from .agent_memory import AgentMemoryStore
 from .scope_projection import visible_projection
 from .story_rag import retrieve_story_context
-from .story_state import StoryStateError, StoryStateStore
+from .story_state import StoryStateError, StoryStateStore, THREAD_NODE_STAGE_LABELS
 from .story_knowledge import STORY_ENTRY_DEFINITIONS, normalize_tag
 from .utils import get_note_content, get_notes_by_tag, scan_notes_fast_walk
 
@@ -152,6 +152,38 @@ def _entity_source(store: StoryStateStore, entity_id: str, *, priority: int, rea
     )
 
 
+def _event_context(store: StoryStateStore, event: Mapping[str, Any]) -> tuple[str, str, str]:
+    occurrence = _text(event.get("occurrence"))
+    occurrence_label = "计划中，尚未发生" if occurrence == "planned" else "已发生"
+    position = store.get_position(str(event.get("position_id") or "")) if event.get("position_id") else None
+    lines = [
+        f"发生状态：{occurrence_label}",
+        f"故事位置：{position.get('label') if position else '未知'}",
+    ]
+    if event.get("summary"):
+        lines.append(f"摘要：{event['summary']}")
+    return str(event.get("title") or "故事事件"), "\n".join(lines), occurrence
+
+
+def _thread_node_context(store: StoryStateStore, node: Mapping[str, Any]) -> tuple[str, str, str]:
+    occurrence = _text(node.get("occurrence"))
+    occurrence_label = "计划中，尚未发生" if occurrence == "planned" else "已发生"
+    stage = _text(node.get("stage"))
+    stage_label = THREAD_NODE_STAGE_LABELS.get(stage, stage or "故事线节点")
+    position = store.get_position(str(node.get("position_id") or "")) if node.get("position_id") else None
+    lines = [
+        f"阶段：{stage_label}",
+        f"发生状态：{occurrence_label}",
+        f"故事位置：{position.get('label') if position else '未知'}",
+    ]
+    if node.get("note"):
+        lines.append(f"节点备注：{node['note']}")
+    # The parent thread is a separate scoped record. Do not copy its title into
+    # this node source, where it could bypass a stricter thread-level gate.
+    label = f"故事线节点 · {stage_label}"
+    return label, "\n".join(lines), occurrence
+
+
 def _story_sources(
     store: StoryStateStore,
     *,
@@ -267,18 +299,50 @@ def _story_sources(
         )
 
     for thread in store.list_threads():
-        if thread.get("status") not in {"open", "active", "proposed"}:
-            continue
+        if thread.get("status") in {"open", "active", "proposed"}:
+            sources.append(
+                _source(
+                    f"thread:{thread['id']}",
+                    "thread",
+                    thread.get("title", "故事线"),
+                    thread.get("summary", ""),
+                    priority=40,
+                    reason="尚未关闭的故事线或伏笔",
+                    project_id=store.project_id,
+                    status=thread.get("status", ""),
+                )
+            )
+        # K03 author decision: events and storyline nodes are model-context
+        # candidates. Their stable record identities let context_prep apply
+        # the same cognition/disclosure/evidence scope gate used by other
+        # canon sources before any text reaches a model.
+        for node in store.list_thread_nodes(thread["id"]):
+            label, text, occurrence = _thread_node_context(store, node)
+            sources.append(
+                _source(
+                    f"thread_node:{node['id']}",
+                    "thread_node",
+                    label,
+                    text,
+                    priority=42,
+                    reason="故事线节点（计划状态与所连事件正文分开）",
+                    project_id=store.project_id,
+                    status=occurrence,
+                )
+            )
+
+    for event in store.list_events():
+        label, text, occurrence = _event_context(store, event)
         sources.append(
             _source(
-                f"thread:{thread['id']}",
-                "thread",
-                thread.get("title", "故事线"),
-                thread.get("summary", ""),
-                priority=40,
-                reason="尚未关闭的故事线或伏笔",
+                f"event:{event['id']}",
+                "event",
+                label,
+                text,
+                priority=35,
+                reason="已记录的故事事件（计划事件明确标为尚未发生）",
                 project_id=store.project_id,
-                status=thread.get("status", ""),
+                status=occurrence,
             )
         )
 
@@ -658,8 +722,7 @@ def collect_context_candidates(
             )
             pin_report["resolved"].append(source_id)
             continue
-        # 作者点名的结构化资料也要能钉住。今天只认 `entity:`/`note:` 两个前缀，
-        # 其余前缀**静默丢掉**（K01 的 N1）：点名一条事实，包里既没有它也没有一句为什么。
+        # 作者点名的结构化资料也要能钉住；新加入的事件与故事线节点走同一解析和范围闸。
         pinned = _story_record_source(store, kind, identifier, priority=-1, reason="作者固定来源")
         if pinned is None:
             pin_report["refused"].append({"source_id": source_id, "reason": "missing_or_other_project"})
@@ -703,6 +766,7 @@ def _story_record_source(
         "relationship": lambda: store.get_relationship(record_id),
         "event": lambda: store.get_event(record_id),
         "thread": lambda: store.get_thread(record_id),
+        "thread_node": lambda: store.get_thread_node(record_id),
     }
     reader = readers.get(kind)
     if reader is None:
@@ -710,12 +774,17 @@ def _story_record_source(
     record = reader()
     if record is None:
         return None
-    label = str(record.get("title") or record.get("name") or record.get("relation_type") or record.get("predicate") or record_id)
-    body = json.dumps(
-        {key: value for key, value in record.items() if key not in {"metadata", "evidence"}},
-        ensure_ascii=False,
-        sort_keys=True,
-    )
+    if kind == "thread_node":
+        label, body, _ = _thread_node_context(store, record)
+    elif kind == "event":
+        label, body, _ = _event_context(store, record)
+    else:
+        label = str(record.get("title") or record.get("name") or record.get("relation_type") or record.get("predicate") or record_id)
+        body = json.dumps(
+            {key: value for key, value in record.items() if key not in {"metadata", "evidence"}},
+            ensure_ascii=False,
+            sort_keys=True,
+        )
     return _source(
         f"{kind}:{record_id}",
         kind,
@@ -727,6 +796,29 @@ def _story_record_source(
     )
 
 
+def _context_source_ids(values: Iterable[str], *, field: str) -> list[str]:
+    """Bound author pin/exclude lists before discovery and fingerprinting."""
+
+    if isinstance(values, (str, bytes)):
+        raise StoryStateError(f"{field} must be a list of source identifiers")
+    try:
+        rows = list(values)
+    except TypeError as exc:
+        raise StoryStateError(f"{field} must be a list of source identifiers") from exc
+    if len(rows) > 100:
+        raise StoryStateError(f"{field} exceeds 100 source identifiers")
+    result: list[str] = []
+    for item in rows:
+        if not isinstance(item, str):
+            raise StoryStateError(f"{field} entries must be strings")
+        clean = item.strip()
+        if len(clean) > 200:
+            raise StoryStateError("context source identifier exceeds 200 characters")
+        if clean:
+            result.append(clean)
+    return list(dict.fromkeys(result))
+
+
 def build_context(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -736,6 +828,7 @@ def build_context(
     query: str = "",
     tag_filters: Iterable[str] = (),
     source_ids: Iterable[str] = (),
+    excluded_source_ids: Iterable[str] = (),
     max_chars: int = 12_000,
     max_tokens: int | None = None,
     scope: str = "pov",
@@ -762,6 +855,14 @@ def build_context(
     if scope not in {"pov", "author", "project"}:
         raise StoryStateError("unsupported context scope")
 
+    # Keep a replayable description of this visible-input selection beside its
+    # fingerprint. Derived narrative results can then distinguish changed
+    # context from unchanged source rows without persisting model/provider data.
+    tag_filters = list(tag_filters)
+    source_ids = _context_source_ids(source_ids, field="source_ids")
+    excluded_source_ids = _context_source_ids(excluded_source_ids, field="excluded_source_ids")
+    editor_selection = dict(editor_selection) if editor_selection is not None else None
+
     chapter = store.get_chapter(chapter_id) if chapter_id else None
     if chapter_id and chapter is None:
         raise StoryStateError("chapter not found")
@@ -779,6 +880,7 @@ def build_context(
         tag_filters=tag_filters,
         purpose="pov_generation" if scope == "pov" else "author_view",
         fixed_source_ids=source_ids,
+        excluded_source_ids=excluded_source_ids,
         budget={"max_chars": max_chars, "max_tokens": max_tokens},
         # K06 翻向：这一格从"只换打包"变成"换包里有什么"。
         # `include_scene_window=True` —— 生成场景要的就是章末现场（以前只端上章首）；
@@ -791,7 +893,6 @@ def build_context(
         apply_viewer_filter=scope == "pov",
     )
     rag_context = artifact.get("retrieval_source") or {}
-    requested_source_ids = {str(item).strip() for item in source_ids if str(item).strip()}
 
     legacy_reasons = {
         "budget": "超出上下文预算",
@@ -871,7 +972,17 @@ def build_context(
     # 被挡正文自己的 sha256（实测：只改视角读不到的那条事实，`model_input` 一字不变而 `fingerprint` 变了）。
     # 现在哈希的对象与送出去的材料是同一份投影；规则本体在 `#backend/scope_projection.py`，
     # 网关那一道幂等校验共用它，不各写一遍。
-    visible_manifest = visible_projection(manifest)
+    visible_manifest = sorted(
+        visible_projection(manifest),
+        key=lambda row: (
+            str(row.get("source_id") or ""),
+            str(row.get("type") or ""),
+            str(row.get("omitted_reason") or ""),
+            bool(row.get("selected")),
+            int(row.get("included_chars") or 0),
+            int(row.get("included_tokens") or 0),
+        ),
+    )
     fingerprint = _fingerprint(
         {
             "project_id": store.project_id,
@@ -880,8 +991,10 @@ def build_context(
             "chapter_revision_id": (chapter or {}).get("current_revision_id", ""),
             "query": _text(query),
             "tag_filters": sorted(normalize_tag(tag) for tag in tag_filters if normalize_tag(tag)),
-            "source_ids": sorted(requested_source_ids),
             "scope": scope,
+            # DEC-004：模型侧指纹不能把作者请求的原始固定/排除 ID 当输入。
+            # 隐藏记录的 ID 即使只进入哈希，也会通过指纹差异形成侧信道；可见来源变化已由下面
+            # 的裁后 manifest 绑定，完整作者请求则由 context_prep 的 preparation_id 记录。
             # 检索那三样是**裁之前**的产物（RAG 的 `input_fingerprint` 是对整份语料算的，
             # 含视角读不到的那些块）⇒ 按 DEC-004 不许进模型侧投影的哈希输入。
             # 可见材料变了照样会改下面的 `manifest`，K05/K07 的修订失效判据不依赖这一项。
@@ -889,11 +1002,12 @@ def build_context(
                 (
                     # 摘过身份的那几行没有 `source_id` / 指纹了 —— 这正是"投影与哈希同一份材料"的意思
                     row.get("source_id", ""),
+                    row.get("type", ""),
                     row.get("content_fingerprint", ""),
-                    row["selected"],
-                    row["included_chars"],
-                    row["included_tokens"],
-                    row["omitted_reason"],
+                    bool(row.get("selected", False)),
+                    int(row.get("included_chars") or 0),
+                    int(row.get("included_tokens") or 0),
+                    row.get("omitted_reason", ""),
                 )
                 for row in visible_manifest
             ],
@@ -905,6 +1019,20 @@ def build_context(
         "chapter_id": chapter_id or "",
         "scope": scope,
         "builder_version": CONTEXT_BUILDER_VERSION,
+        "context_options": {
+            "scene": scene,
+            "chapter_id": chapter_id or None,
+            "query": _text(query),
+            "tag_filters": tag_filters,
+            "source_ids": source_ids,
+            "excluded_source_ids": excluded_source_ids,
+            "max_chars": max_chars,
+            "max_tokens": max_tokens,
+            "scope": scope,
+            "viewer_entity_id": viewer_entity_id,
+            "story_position_id": story_position_id,
+            "editor_selection": editor_selection,
+        },
         "retrieval_mode": rag_context.get("retrieval_mode", "hybrid"),
         "provider_status": rag_context.get("provider_status", "offline"),
         "retrieval": rag_context.get("trace", {}),
@@ -933,6 +1061,7 @@ def build_context(
             "estimated": True,
         },
         "coverage_gaps": artifact["coverage_gaps"],
+        "pins": artifact.get("pins", {"resolved": [], "refused": []}),
         "context_prep_version": artifact["policy_version"],
         "preparation_id": artifact["preparation_id"],
         # 适配层今天只换了"怎么打包"，没换"包里有什么"。这两格翻向排在 K06，

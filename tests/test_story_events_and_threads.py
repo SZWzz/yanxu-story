@@ -124,7 +124,9 @@ def test_two_relationships_at_the_same_location_stay_independent(store):
     scene = store.create_position(label="第7章·旧港", ordinal=70)
     store.add_relationship_episode(alliance["id"], status="active", start_position_id=scene["id"])
 
-    store.update_relationship(occupation["id"], status="ended", expected_revision_id=None)
+    store.update_relationship(
+        occupation["id"], status="ended", expected_revision_id=occupation["revision_id"]
+    )
 
     assert store.get_relationship(occupation["id"])["status"] == "ended"
     assert store.get_relationship(alliance["id"])["status"] == "active", "同地点的另一条关系被牵动"

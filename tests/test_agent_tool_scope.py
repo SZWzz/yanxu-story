@@ -21,6 +21,7 @@ from backend.agent_tools import (
     AgentToolContext,
     AskStoryDirectionArgs,
     ChapterSemanticArgs,
+    CommitListArgs,
     CommitDiffArgs,
     CreateAuditArgs,
     DeliveryDetailArgs,
@@ -80,6 +81,7 @@ from backend.agent_tools import (
     _get_story_narrative_run,
     _get_story_project,
     _get_story_rules,
+    _list_story_commits,
     _list_pending_proposals,
     _list_story_narrative_runs,
     _list_story_setting_candidates,
@@ -383,6 +385,54 @@ def test_listing_relationships_does_not_reveal_what_the_getter_withholds(tmp_pat
     assert result["withheld"][0]["reason"], "挡下要给出理由，模型才知道是「没被告知」而不是「没关系」"
     assert result["scope"]["filtered"] is True
     assert "informant_of" not in json.dumps(result, ensure_ascii=False), "被挡的那条不许留下类型回声"
+
+
+def test_the_model_face_drops_unjudged_notes_from_an_allowed_relationship(tmp_path):
+    """记录可见不代表它的自由文本 notes 也可见；DEC-005 默认排除无法确定范围的备注。"""
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    private_context = "从未披露的第2章标题：第2章 灯翁"
+    relationship = store.create_relationship(
+        source_entity_id=shen,
+        target_entity_id=ahe,
+        relation_type="friend",
+        status="active",
+        notes=private_context,
+    )
+    store.record_cognition(
+        shen,
+        record_type="relationship",
+        record_id=relationship["id"],
+        stance="knows",
+        content="沈砚知道他们是朋友",
+    )
+    author_ctx = _ctx(store, notes, {"scope": "author", "chapter_id": chapter["id"]}, tmp_path)
+    pov_ctx = _pov_ctx(store, notes, chapter, tmp_path)
+
+    author = asyncio.run(_list_story_relationships(author_ctx, ListRelationshipsArgs(limit=20)))
+    raw_pov = asyncio.run(_list_story_relationships(pov_ctx, ListRelationshipsArgs(limit=20)))
+    gateway = asyncio.run(
+        run_gateway_tool(
+            build_story_tool_registry(), pov_ctx, name="list_story_relationships",
+            tool_call_id="relationship-list", args={"limit": 20},
+        )
+    )
+    model_text = "".join(str(getattr(block, "text", "") or "") for block in gateway["content"])
+    model_payload = json.loads(model_text)
+
+    assert next(row for row in author["relationships"] if row["id"] == relationship["id"])["notes"] == private_context
+    assert next(row for row in raw_pov["relationships"] if row["id"] == relationship["id"])["notes"] == private_context
+    model_row = next(row for row in model_payload["relationships"] if row["id"] == relationship["id"])
+    assert model_row["notes"] == ""
+    assert private_context not in model_text, "POV 网关仍把可见记录上的无范围判定备注送给了模型"
+    assert gateway[SCOPE_AUDIT_KEY]["unjudged_prose"] == [
+        {
+            "path": "$.relationships[0].notes",
+            "record_id": relationship["id"],
+            "record_type": "relationship",
+            "characters": len(private_context),
+        }
+    ]
+    assert model_payload["excluded"] == {"trimmed_by_scope": True}
 
 
 def test_listing_entities_does_not_reveal_a_character_the_reader_has_not_met(tmp_path):
@@ -854,6 +904,36 @@ def test_a_commit_diff_does_not_print_an_audit_of_a_chapter_the_reader_has_not_r
     assert hidden["later_chapter"] in {row["record_id"] for row in result["withheld"]}
 
 
+def test_a_pov_commit_list_does_not_replay_unjudged_commit_message_text(tmp_path):
+    """Story Commit 的自由文本 message 没有 POV 判据，按 DEC-005 留在作者面。"""
+    store, notes, _shen, _ahe, chapter, _secret, _pos = _novel(tmp_path)
+    secret_message = "阿禾把钥匙藏进了灯座的夹层"
+    commit = store.create_commit(message=secret_message)
+    author_ctx = _ctx(store, notes, {"scope": "author", "chapter_id": chapter["id"]}, tmp_path)
+    pov_ctx = _pov_ctx(store, notes, chapter, tmp_path)
+
+    author = asyncio.run(_list_story_commits(author_ctx, CommitListArgs(limit=10)))
+    pov = asyncio.run(_list_story_commits(pov_ctx, CommitListArgs(limit=10)))
+
+    assert author["commits"][0]["message"] == secret_message, "作者档的提交说明仍应可读"
+    assert secret_message not in json.dumps(pov, ensure_ascii=False), "POV 提交列表把无范围判定的自由文本带回来了"
+    assert pov["commits"][0]["id"] == commit["id"], "收掉自由文本不应一并隐藏可用提交身份"
+    assert pov["commits"][0]["message"] == ""
+    assert pov["excluded"] == {"commit_messages": 1}, "裁切应留在作者审计并由网关做模型侧泛化"
+    assert pov["scope"]["filtered"] is True
+
+    gateway = asyncio.run(
+        run_gateway_tool(
+            build_story_tool_registry(), pov_ctx, name="list_story_commits",
+            tool_call_id="commit-list", args={"limit": 10},
+        )
+    )
+    model_text = "".join(str(getattr(block, "text", "") or "") for block in gateway["content"])
+    assert secret_message not in model_text, "提交说明从实际工具网关回到了模型消息"
+    assert json.loads(model_text)["excluded"] == {"trimmed_by_scope": True}
+    assert gateway[SCOPE_AUDIT_KEY]["excluded"] == {"commit_messages": 1}
+
+
 def test_a_stored_delivery_does_not_carry_a_chapter_this_turn_cannot_read(tmp_path):
     """交付物的 `preflight.chapters` 里嵌着**整行章节记录**（标题、note_path、修订号）。
 
@@ -1062,8 +1142,11 @@ def test_a_history_diff_does_not_print_a_withheld_records_old_and_new_text(tmp_p
         shen, record_type="fact", record_id=open_fact["id"], stance="knows", content="灯笼归沈砚"
     )
     commit = store.create_commit(message="改之前")
-    store.update_fact(secret["id"], object_value=FACT_NEW_TEXT)
-    store.update_fact(open_fact["id"], object_value="一盏旧灯笼与一把钥匙")
+    store.update_fact(secret["id"], expected_revision_id=secret["revision_id"], object_value=FACT_NEW_TEXT)
+    store.update_fact(
+        open_fact["id"], expected_revision_id=open_fact["revision_id"],
+        object_value="一盏旧灯笼与一把钥匙",
+    )
 
     author = asyncio.run(
         _diff_story_commit(
@@ -1821,6 +1904,60 @@ def test_a_commit_diff_does_not_hand_over_a_setting_candidate_the_reader_cannot_
     assert hidden["later_chapter"] in {row["record_id"] for row in result["withheld"]}
 
 
+def test_direct_scope_getters_do_not_distinguish_blocked_records_from_missing_records(tmp_path):
+    """DEC-003④：范围挡下的单条记录与不存在的 id 使用同一模型侧状态。"""
+
+    store, notes, shen, ahe, chapter, secret, _pos = _novel(tmp_path)
+    hidden = _hidden(store, notes, shen, ahe, chapter)
+    blocked_thread = store.create_thread(title="灯翁的旧债", summary="第9幕才勾上")["id"]
+    blocked_run = NarrativeStore(store, notes_root=notes).create_run(
+        kind="outline",
+        chapter_id=hidden["later_chapter"],
+        author_instruction="第9幕揭示旧债",
+    )
+    pov = _pov_ctx(store, notes, chapter, tmp_path, story_position_id=hidden["early"])
+    registry = build_story_tool_registry()
+    cases = [
+        ("read_chapter", {"chapter_id": hidden["later_chapter"]}, {"chapter_id": "missing_chapter"}, hidden["later_chapter"]),
+        ("analyze_chapter_semantics", {"chapter_id": hidden["later_chapter"]}, {"chapter_id": "missing_chapter"}, hidden["later_chapter"]),
+        ("get_story_entity", {"id": hidden["deng"]}, {"id": "missing_entity"}, hidden["deng"]),
+        ("get_story_fact", {"id": secret["id"]}, {"id": "missing_fact"}, secret["id"]),
+        ("get_story_relationship", {"id": hidden["secret_rel"]}, {"id": "missing_relationship"}, hidden["secret_rel"]),
+        ("get_story_thread", {"id": blocked_thread}, {"id": "missing_thread"}, blocked_thread),
+        (
+            "find_story_semantic_references",
+            {"entity_id": hidden["deng"], "limit": 10},
+            {"entity_id": "missing_entity", "limit": 10},
+            hidden["deng"],
+        ),
+        (
+            "get_story_narrative_run",
+            {"run_id": blocked_run["id"]},
+            {"run_id": "missing_run"},
+            hidden["later_chapter"],
+        ),
+    ]
+
+    for index, (name, blocked_args, missing_args, blocked_id) in enumerate(cases):
+        blocked = asyncio.run(
+            run_gateway_tool(registry, pov, name=name, tool_call_id=f"blocked-{index}", args=blocked_args)
+        )
+        missing = asyncio.run(
+            run_gateway_tool(registry, pov, name=name, tool_call_id=f"missing-{index}", args=missing_args)
+        )
+        blocked_text = "".join(str(getattr(part, "text", "") or "") for part in blocked["content"])
+        missing_text = "".join(str(getattr(part, "text", "") or "") for part in missing["content"])
+        assert (blocked_text, blocked["details"]) == (missing_text, missing["details"]), (
+            f"{name} 仍可用单条查询探测记录是否存在：被挡={blocked_text!r}/{blocked['details']} "
+            f"不存在={missing_text!r}/{missing['details']}"
+        )
+        assert blocked_text == '{"available":false,"message":"requested material unavailable"}'
+        assert blocked_id in json.dumps(blocked[SCOPE_AUDIT_KEY], ensure_ascii=False), (
+            f"模型回包已合并，但作者侧审计没有保留被挡身份：{blocked}"
+        )
+        assert SCOPE_AUDIT_KEY not in missing
+
+
 def test_ask_story_direction_answers_a_blocked_chapter_exactly_like_a_missing_one(tmp_path):
     """DEC-003④（`docs/DEVELOPMENT.md#DEV-20260927-026`）：被挡与不存在合并成同一外部状态与通用文案。
 
@@ -2259,11 +2396,8 @@ def test_a_blocked_row_does_not_keep_its_own_title_or_stable_id_in_the_model_tex
     `#_scrub` 行（含**稳定 id**）。裁决那句列的是"名字、标题、路径、稳定 id、字典身份键、
     引用列表中的身份"六样，前四样里"章标题"与"稳定 id"这两形今天还红着。
 
-    处置同样落在边界：`withheld` 点名的那批 id 就是"这一包里有记录被挡"的名单，
-    边界照这张名单把**携带该 id 作为自身身份**的那些行整行摘成 null。
-    只按行自己的 `id` / `record_id` 认，**不**按 `pov_entity_id` 这类引用认 —— 引用那一半是①
-    在处理器里裁的（`#_filter_record_id_refs`），在边界再核一遍会把"允许给出的那一行"整个误删：
-    两片各管一形，不许互相代劳。作者侧那一份照裁决继续带着标题与 id。
+    单条直查还要按 DEC-003④ 合并"被挡"与"不存在"的模型侧状态：只能回统一 unavailable，
+    精确 `withheld` 身份通过独立作者审计保留。列表/打包面仍使用聚合 `withheld`，不改变它们的缺口表达。
     """
 
     registry = build_story_tool_registry()
@@ -2285,12 +2419,12 @@ def test_a_blocked_row_does_not_keep_its_own_title_or_stable_id_in_the_model_tex
     assert hidden["later_chapter"] not in chapter_text, (
         f"被挡那一章的稳定 id 还在模型那一份里：{chapter_text[:500]}"
     )
-    assert json.loads(chapter_text)["withheld"]["scope_limited"] is True, (
-        f"摘掉行却连『有东西被挡』都不说 ⇒ 模型会读成『这本书只有 1 章』（§4.3）：{chapter_text[:500]}"
-    )
-    assert "count" not in json.loads(chapter_text)["withheld"], (
-        f"章这一面也不许把精确隐藏条数交给模型（DEC-011）：{chapter_text[:500]}"
-    )
+    assert json.loads(chapter_text) == {
+        "available": False,
+        "message": "requested material unavailable",
+    }, chapter_text
+    assert chapter_result["details"] == {"kind": "unavailable"}
+    assert chapter_result[SCOPE_AUDIT_KEY]["withheld"][0]["record_id"] == hidden["later_chapter"]
 
     entity_result = asyncio.run(
         run_gateway_tool(
@@ -2301,6 +2435,8 @@ def test_a_blocked_row_does_not_keep_its_own_title_or_stable_id_in_the_model_tex
     assert hidden["deng"] not in entity_text, (
         f"`_scrub` 那行还带着被挡人物的稳定 id：{entity_text[:500]}"
     )
+    assert json.loads(entity_text) == {"available": False, "message": "requested material unavailable"}
+    assert entity_result[SCOPE_AUDIT_KEY]["withheld"][0]["record_id"] == hidden["deng"]
 
     # 作者侧审计不许跟着瘦：标题与 id 仍要在处理器返回的那一份里（DEC-003 后半句）
     author = asyncio.run(
@@ -2355,8 +2491,16 @@ def test_a_scope_omitted_manifest_row_keeps_its_reason_but_not_its_name_path_or_
     model_text = "".join(str(getattr(block, "text", "") or "") for block in result["content"])
     payload = json.loads(model_text)
     scope_rows = [row for row in payload["manifest"] if str(row.get("omitted_code") or "") == "scope"]
-    assert len(scope_rows) == len(marked), (
-        f"省略行少了几格 ⇒ 模型读成『本来只有 {len(scope_rows)} 条缺口』：{len(marked)} → {len(scope_rows)}"
+    expected_scope_summaries = {
+        (str(row.get("type") or ""), str(row.get("omitted_reason") or row.get("reason") or ""))
+        for row in marked
+    }
+    actual_scope_summaries = {
+        (str(row.get("type") or ""), str(row.get("omitted_reason") or row.get("reason") or ""))
+        for row in scope_rows
+    }
+    assert actual_scope_summaries == expected_scope_summaries, (
+        f"粗粒度缺口类型/理由少了或多了：{expected_scope_summaries} → {actual_scope_summaries}"
     )
     for row in scope_rows:
         for key in ("source_id", "label", "path", "locator", "content_fingerprint"):
@@ -2570,6 +2714,44 @@ def test_a_project_skill_is_invisible_to_the_workspace_file_tools_on_a_filtered_
     assert [row["path"] for row in pov_listing["entries"] if str(row["path"]).startswith("章节/")] == chapter_rows, (
         "挡技能挡到了章节条目上：可给的那一半不许动"
     )
+
+
+def test_recursive_workspace_listing_withholds_paths_of_undisclosed_chapters(tmp_path):
+    """递归目录列表也不能用文件路径重新标出读者尚未读到的章节。"""
+    store, notes, shen, ahe, chapter, _secret, _pos = _novel(tmp_path)
+    hidden = _hidden(store, notes, shen, ahe, chapter)
+    early = _pov_ctx(store, notes, chapter, tmp_path, story_position_id=hidden["early"])
+    args = ListDirectoryArgs(path=".", recursive=True)
+
+    author = asyncio.run(_list_directory(_ctx(store, notes, {"scope": "author"}, tmp_path), args))
+    pov = asyncio.run(_list_directory(early, args))
+    author_paths = {row["path"] for row in author["entries"]}
+    pov_paths = {row["path"] for row in pov["entries"]}
+
+    assert "章节/0002.md" in author_paths, "夹具前提：作者侧目录能看到那份稿件"
+    assert "章节/0002.md" not in pov_paths, "递归文件清单泄露了被挡章节的文件路径"
+    assert "章节/0001.md" in pov_paths, "过滤被挡路径不能移除同目录下可读章节"
+    assert [row["record_id"] for row in pov["withheld"]] == [hidden["later_chapter"]]
+    assert pov["scope"]["filtered"] is True
+
+    with pytest.raises(StoryStateError) as missing_exc:
+        asyncio.run(_list_directory(early, ListDirectoryArgs(path="章节/missing.md")))
+    with pytest.raises(StoryStateError) as hidden_exc:
+        asyncio.run(_list_directory(early, ListDirectoryArgs(path="章节/0002.md")))
+    assert str(hidden_exc.value) == str(missing_exc.value).replace("missing.md", "0002.md"), (
+        f"被挡章节路径与不存在路径可区分：被挡={hidden_exc.value} 不存在={missing_exc.value}"
+    )
+
+    gateway = asyncio.run(
+        run_gateway_tool(
+            build_story_tool_registry(), early, name="list_directory",
+            tool_call_id="directory-list", args={"path": ".", "recursive": True},
+        )
+    )
+    model_text = "".join(str(getattr(block, "text", "") or "") for block in gateway["content"])
+    assert "章节/0002.md" not in model_text, "隐藏路径从实际工具网关回到了模型消息"
+    assert hidden["later_chapter"] not in model_text
+    assert gateway[SCOPE_AUDIT_KEY]["withheld"][0]["record_id"] == hidden["later_chapter"]
 
 
 def test_a_project_skill_does_not_take_a_slot_in_the_workspace_search_faces_on_a_filtered_run(tmp_path):

@@ -118,13 +118,14 @@ def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
             "visibility": "pov-limited",
             "source": "author",
             "confidence": "confirmed",
-            "revision_id": "settings:1",
+            "source_stamp": "settings:1",
         },
     )
     assert relationship.status_code == 200
     assert relationship.json()["status"] == "disputed"
     assert relationship.json()["visibility"] == "pov-limited"
-    assert relationship.json()["revision_id"] == "settings:1"
+    assert relationship.json()["revision_id"] != "settings:1"
+    assert relationship.json()["source_stamp"] == "settings:1"
 
     proposal = client.post(
         "/api/story/proposals",
@@ -146,6 +147,285 @@ def test_story_api_keeps_proposals_reviewable(monkeypatch, tmp_path):
     assert accepted.json()["status"] == "accepted"
 
 
+def test_story_timeline_http_reads_phases_events_and_storyline_progress(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    left = client.post("/api/story/entities", json={"kind": "faction", "name": "潮线帮"}).json()
+    right = client.post("/api/story/entities", json={"kind": "faction", "name": "盐帮"}).json()
+    relationship = client.post(
+        "/api/story/relationships",
+        json={
+            "source_entity_id": left["id"],
+            "target_entity_id": right["id"],
+            "relation_type": "allied_with",
+            "status": "active",
+        },
+    ).json()
+    early = client.post("/api/story/positions", json={"label": "结盟", "ordinal": 10}).json()
+    rift = client.post("/api/story/positions", json={"label": "决裂", "ordinal": 20}).json()
+    unknown = client.post("/api/story/positions", json={"label": "时点不明"}).json()
+    first_phase = client.post(
+        f"/api/story/relationships/{relationship['id']}/episodes",
+        json={"status": "active", "start_position_id": early["id"], "end_position_id": rift["id"]},
+    )
+    second_phase = client.post(
+        f"/api/story/relationships/{relationship['id']}/episodes",
+        json={"status": "ended", "start_position_id": rift["id"]},
+    )
+    assert first_phase.status_code == second_phase.status_code == 200
+
+    at_early = client.get(
+        f"/api/story/relationships/{relationship['id']}/episode-at",
+        params={"position_id": early["id"]},
+    )
+    at_rift = client.get(
+        f"/api/story/relationships/{relationship['id']}/episode-at",
+        params={"position_id": rift["id"]},
+    )
+    at_unknown = client.get(
+        f"/api/story/relationships/{relationship['id']}/episode-at",
+        params={"position_id": unknown["id"]},
+    )
+    assert [at_early.json()["status"], at_rift.json()["status"]] == ["active", "ended"]
+    assert at_unknown.json()["status"] == "unknown"
+    assert at_unknown.json()["episode"] is None
+    current_projection = client.get("/api/story/relationships", params={"entity_id": left["id"]})
+    assert current_projection.json()["relationships"][0]["status"] == "active"
+
+    late = client.post("/api/story/positions", json={"label": "兑现", "ordinal": 30}).json()
+    plant_event = client.post(
+        "/api/story/events",
+        json={"title": "账簿缺了一角", "position_id": early["id"]},
+    ).json()
+    progress_event = client.post(
+        "/api/story/events",
+        json={"title": "账簿被送到旧港", "position_id": rift["id"]},
+    ).json()
+    payoff_event = client.post(
+        "/api/story/events",
+        json={"title": "账簿被翻出", "position_id": late["id"], "occurrence": "planned"},
+    ).json()
+    planted = client.post("/api/story/threads", json={"title": "盐帮的债"}).json()
+    payoff = client.post("/api/story/threads", json={"title": "潮线帮的船"}).json()
+    node_specs = [
+        (planted, "plant", plant_event, early),
+        (planted, "progress", progress_event, rift),
+        (payoff, "plant", plant_event, early),
+        (payoff, "progress", progress_event, rift),
+        (payoff, "payoff", payoff_event, late),
+    ]
+    nodes = [
+        client.post(
+            f"/api/story/threads/{thread['id']}/nodes",
+            json={"stage": stage, "event_id": event["id"], "position_id": position["id"]},
+        )
+        for thread, stage, event, position in node_specs
+    ]
+    assert all(response.status_code == 200 for response in nodes)
+    assert nodes[-1].json()["occurrence"] == "planned"
+    assert {nodes[0].json()["event_id"], nodes[2].json()["event_id"]} == {plant_event["id"]}
+    assert len(client.get("/api/story/events").json()["events"]) == 3
+    roadmap = client.get(f"/api/story/threads/{payoff['id']}/roadmap").json()
+    assert roadmap["stages"] == {
+        "plant": [nodes[2].json()["id"]],
+        "progress": [nodes[3].json()["id"]],
+        "payoff": [nodes[4].json()["id"]],
+    }
+    progress = client.get(
+        f"/api/story/threads/{payoff['id']}/progress-at",
+        params={"position_id": late["id"], "only_occurred": "true"},
+    ).json()
+    assert progress["stages_present"] == ["plant", "progress"]
+    assert nodes[4].json()["id"] in progress["deferred"]
+
+
+def test_story_thread_patch_requires_author_confirmation_and_commits_current_revision(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    created = client.post(
+        "/api/story/threads",
+        json={"title": "灯塔的钥匙", "summary": "钥匙尚未找到"},
+    )
+    assert created.status_code == 200
+    thread = created.json()
+
+    unauthorized = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={
+            "expected_revision_id": thread["revision_id"],
+            "summary": "未经作者确认的改动",
+            "message": "更新伏笔摘要",
+        },
+    )
+    assert unauthorized.status_code == 400
+    assert unauthorized.json()["detail"]["code"] == "author_confirmation_required"
+    assert client.get(f"/api/story/threads/{thread['id']}").json()["summary"] == "钥匙尚未找到"
+    assert client.get("/api/story/commits").json()["commits"] == []
+
+    missing_version = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={"confirm": True, "summary": "没有版本的改动", "message": "更新伏笔摘要"},
+    )
+    assert missing_version.status_code == 400
+    assert missing_version.json()["detail"]["code"] == "expected_revision_required"
+    assert client.get(f"/api/story/threads/{thread['id']}").json()["summary"] == "钥匙尚未找到"
+    assert client.get("/api/story/commits").json()["commits"] == []
+
+    forged_version = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={
+            "confirm": True,
+            "expected_revision_id": thread["revision_id"],
+            "revision_id": "rev_forged",
+            "summary": "客户端伪造版本",
+            "message": "更新伏笔摘要",
+        },
+    )
+    assert forged_version.status_code == 400
+    assert forged_version.json()["detail"]["code"] == "revision_id_is_server_managed"
+    assert client.get(f"/api/story/threads/{thread['id']}").json()["summary"] == "钥匙尚未找到"
+
+    other_project = client.post(
+        "/api/story/projects",
+        json={"project_id": "beta", "name": "Beta story"},
+    )
+    assert other_project.status_code == 200
+    cross_project = client.patch(
+        f"/api/story/threads/{thread['id']}?project_id=beta",
+        json={
+            "confirm": True,
+            "expected_revision_id": thread["revision_id"],
+            "summary": "跨项目覆盖",
+            "message": "不应写入另一个项目",
+        },
+    )
+    assert cross_project.status_code == 404
+    assert client.get("/api/story/commits?project_id=beta").json()["commits"] == []
+
+    store = main.get_story_store(None)
+    concurrent = store.update_thread(
+        thread["id"],
+        expected_revision_id=thread["revision_id"],
+        summary="作者同时找到线索",
+    )
+    stale = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={
+            "confirm": True,
+            "expected_revision_id": thread["revision_id"],
+            "expected_updated_at": thread["updated_at"],
+            "summary": "覆盖并发更改",
+            "message": "更新伏笔摘要",
+        },
+    )
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["code"] == "revision_conflict"
+    assert store.list_commits() == []
+
+    saved = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={
+            "confirm": True,
+            "expected_revision_id": concurrent["revision_id"],
+            "expected_updated_at": concurrent["updated_at"],
+            "status": "resolved",
+            "summary": "在旧港找到钥匙",
+            "message": "收束灯塔钥匙伏笔",
+        },
+    )
+    assert saved.status_code == 200
+    updated = saved.json()
+    assert updated["summary"] == "在旧港找到钥匙"
+    assert updated["status"] == "resolved"
+    assert updated["revision_id"] != concurrent["revision_id"]
+    commit_id = updated["story_commit"]["id"]
+    commit = client.get(f"/api/story/commits/{commit_id}")
+    assert commit.status_code == 200
+    committed_thread = next(row for row in commit.json()["snapshot"]["threads"] if row["id"] == thread["id"])
+    assert committed_thread["summary"] == "在旧港找到钥匙"
+    assert committed_thread["revision_id"] == updated["revision_id"]
+
+
+def test_agent_thread_update_stays_staged_until_author_accepts_and_records_commit(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    thread = client.post(
+        "/api/story/threads",
+        json={"title": "失踪的航海图", "summary": "只剩一角", "status": "open"},
+    ).json()
+    proposal = client.post(
+        "/api/story/proposals",
+        json={
+            "kind": "thread_update",
+            "source_revision": "agent-context-r4",
+            "payload": {
+                "action": "update",
+                "thread_id": thread["id"],
+                "expected_revision_id": thread["revision_id"],
+                "changes": {
+                    "title": "失踪的航海图",
+                    "summary": "船长在旧港找到了另一半",
+                    "status": "open",
+                    "entity_ids": [],
+                    "chapter_ids": [],
+                    "source_stamp": "agent-proposal",
+                    "metadata": {},
+                },
+            },
+        },
+    )
+    assert proposal.status_code == 200
+    assert proposal.json()["status"] == "pending"
+    assert client.get(f"/api/story/threads/{thread['id']}").json()["summary"] == "只剩一角"
+    assert client.get("/api/story/commits").json()["commits"] == []
+
+    accepted = client.patch(
+        f"/api/story/proposals/{proposal.json()['id']}",
+        json={"status": "accepted"},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "committed"
+    updated = client.get(f"/api/story/threads/{thread['id']}").json()
+    assert updated["summary"] == "船长在旧港找到了另一半"
+    commits = client.get("/api/story/commits").json()["commits"]
+    assert len(commits) == 1
+    commit = client.get(f"/api/story/commits/{commits[0]['id']}").json()
+    committed_thread = next(row for row in commit["snapshot"]["threads"] if row["id"] == thread["id"])
+    assert committed_thread["summary"] == updated["summary"]
+
+
+def test_story_thread_patch_rolls_back_when_story_commit_cannot_be_created(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    thread = client.post(
+        "/api/story/threads",
+        json={"title": "潮声里的名字", "summary": "还没人认出声音"},
+    ).json()
+    store = main.get_story_store(None)
+
+    def reject_commit(**_kwargs):
+        raise main.StoryStateError("commit storage unavailable")
+
+    monkeypatch.setattr(store, "create_commit", reject_commit)
+    response = client.patch(
+        f"/api/story/threads/{thread['id']}",
+        json={
+            "confirm": True,
+            "expected_revision_id": thread["revision_id"],
+            "expected_updated_at": thread["updated_at"],
+            "summary": "她终于认出了那声音",
+            "message": "揭开潮声身份",
+        },
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "commit storage unavailable"
+    current = store.get_thread(thread["id"])
+    assert current["summary"] == "还没人认出声音"
+    assert current["revision_id"] == thread["revision_id"]
+    assert store.list_commits() == []
+
+
 def test_story_api_applies_author_confirmed_entity_proposal_once(monkeypatch, tmp_path):
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
@@ -161,6 +441,7 @@ def test_story_api_applies_author_confirmed_entity_proposal_once(monkeypatch, tm
                 "action": "update",
                 "entity_id": entity["id"],
                 "changes": {"summary": "灯塔守望者"},
+                "expected_revision_id": entity["revision_id"],
                 "expected_updated_at": entity["updated_at"],
             },
             "before": entity,
@@ -218,23 +499,22 @@ def test_story_api_exposes_entity_options_and_diagnostics(monkeypatch, tmp_path)
     updated = client.patch(
         f"/api/story/relationships/{relationship.json()['id']}",
         json={
-            "expected_revision_id": "initial",
+            "expected_revision_id": relationship.json()["revision_id"],
             "status": "ended",
             "valid_to": "2030-01-01",
-            "revision_id": "settings:2",
             "evidence": [{"source": "chapter-3.md", "quote": "They parted."}],
         },
     )
     assert updated.status_code == 200
     assert updated.json()["status"] == "ended"
-    assert updated.json()["revision_id"] == "settings:2"
+    assert updated.json()["revision_id"] != relationship.json()["revision_id"]
 
     conflict = client.patch(
         f"/api/story/relationships/{relationship.json()['id']}",
-        json={"expected_revision_id": "initial", "status": "active", "revision_id": "settings:3"},
+        json={"expected_revision_id": relationship.json()["revision_id"], "status": "active"},
     )
-    assert conflict.status_code == 400
-    assert "revision conflict" in conflict.json()["detail"]
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"]["code"] == "revision_conflict"
 
 
 def test_story_api_rejects_incompatible_relation_endpoints(monkeypatch, tmp_path):
@@ -284,7 +564,7 @@ def test_story_api_round_trips_structured_evidence(monkeypatch, tmp_path):
     invalid = client.patch(
         f"/api/story/relationships/{relationship.json()['id']}",
         json={
-            "expected_revision_id": "initial",
+            "expected_revision_id": relationship.json()["revision_id"],
             "evidence": [{"quote": "A source is missing."}],
         },
     )
@@ -304,7 +584,7 @@ def test_story_api_can_checkpoint_and_restore_story_state(monkeypatch, tmp_path)
 
     updated = client.patch(
         f"/api/story/entities/{luna['id']}",
-        json={"summary": "After"},
+        json={"summary": "After", "expected_revision_id": luna["revision_id"]},
     )
     assert updated.status_code == 200
     restored = client.post(f"/api/story/commits/{checkpoint.json()['id']}/restore", json={})
@@ -466,11 +746,12 @@ def test_story_api_generates_reviewable_setting_candidates(monkeypatch, tmp_path
     assert listed.status_code == 200
     candidates = listed.json()["candidates"]
     assert all(item["status"] == "staged" for item in candidates)
+    assert all(item["freshness"]["state"] == "fresh" for item in candidates)
     assert client.get("/api/story/entities").json()["entities"] == []
 
     entity_candidates = [item for item in candidates if item["kind"] == "entity"]
     relationship_candidate = next(item for item in candidates if item["kind"] == "relationship")
-    for candidate in entity_candidates:
+    for index, candidate in enumerate(entity_candidates):
         applied = client.post(
             f"/api/story/setting-candidates/{candidate['id']}/apply",
             json={"author_message": f"作者确认 {candidate['payload']['name']}"},
@@ -479,6 +760,12 @@ def test_story_api_generates_reviewable_setting_candidates(monkeypatch, tmp_path
         assert applied.json()["candidate"]["status"] == "applied"
         assert applied.json()["entity"]["name"] == candidate["payload"]["name"]
         assert applied.json()["commit"]["message"]
+        if index == 0:
+            refreshed = client.get("/api/story/setting-candidates", params={"run_id": run["id"]})
+            assert refreshed.status_code == 200
+            staged = [item for item in refreshed.json()["candidates"] if item["status"] == "staged"]
+            assert staged
+            assert all(item["freshness"]["state"] == "stale" for item in staged)
 
     relationship = client.post(
         f"/api/story/setting-candidates/{relationship_candidate['id']}/apply",
@@ -557,7 +844,7 @@ def test_story_api_exposes_read_only_checkpoint_diff(monkeypatch, tmp_path):
     checkpoint = client.post("/api/story/commits", json={"message": "Initial"}).json()
     client.patch(
         f"/api/story/entities/{luna['id']}",
-        json={"summary": "After"},
+        json={"summary": "After", "expected_revision_id": luna["revision_id"]},
     )
 
     response = client.get(f"/api/story/commits/{checkpoint['id']}/diff")

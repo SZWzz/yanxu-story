@@ -22,7 +22,7 @@ from typing import Any, Mapping, Sequence
 from pydantic import ValidationError
 
 from ..agent_core.types import TextContent, ToolSpec
-from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred
+from ..agent_tool_outcomes import ToolArgsInvalid, ToolDeferred, ToolRejected
 from ..agent_tools import (
     SCOPE_AUDIT_KEY,
     AgentLoopCircuitOpen,
@@ -30,6 +30,7 @@ from ..agent_tools import (
     AgentPlanPhaseViolation,
     AgentToolContext,
     AgentToolRegistry,
+    scope_lookup_unavailable_for_model,
     withheld_for_model,
 )
 
@@ -68,8 +69,9 @@ async def run_gateway_tool(
 ) -> dict:
     """跑一次共享网关，产出 core 的结果 dict。
 
-    只处理「成功」和「挂起」两种；拒绝/参数错/取消把中立类型原样抛出，由 core 的执行器
-    按上游语义转成 `is_error` 结果 —— 模型看到的是宿主给的域消息，不是 Python 类名。
+    拒绝/参数错/取消通常把中立类型原样抛出，由 core 的执行器按上游语义转成 `is_error` 结果。
+    DEC-003④ 的 POV 单条直查例外由宿主投影成统一的 unavailable 回包，避免模型用 blocked/missing
+    两种响应探测记录存在性。
     """
     try:
         result = await registry.invoke_tool_neutral(name, context, tool_call_id, args)
@@ -91,10 +93,23 @@ async def run_gateway_tool(
             "usage": None,
             "terminate": True,
         }
+    except ToolRejected as rejected:
+        unavailable = scope_lookup_unavailable_for_model(context, name, error=rejected)
+        if unavailable is None:
+            raise
+        return {
+            "content": [TextContent(text=_model_text(unavailable))],
+            "details": {"kind": "unavailable"},
+            "usage": None,
+            "terminate": None,
+        }
     safe_result, scope_audit = withheld_for_model(result)
+    unavailable = scope_lookup_unavailable_for_model(context, name, result=result)
+    if unavailable is not None:
+        safe_result = unavailable
     payload: dict[str, Any] = {
         "content": [TextContent(text=_model_text(safe_result))],
-        "details": {"kind": "ok"},
+        "details": {"kind": "unavailable" if unavailable is not None else "ok"},
         "usage": None,
         "terminate": None,
     }

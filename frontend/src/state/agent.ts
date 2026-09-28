@@ -52,6 +52,13 @@ export type SubmitOutcome =
   | 'in-flight';
 export type ActionOutcome = 'ok' | 'failed' | 'unauthorized' | 'not-found';
 
+export interface AgentContextSelection {
+  scene: 'chapter_generation' | 'continuity_review';
+  sourceIds: string[];
+  excludedSourceIds: string[];
+  storyPositionId?: string;
+}
+
 const PAGE_SIZE = 20;
 
 function newRequestId(): string {
@@ -101,7 +108,12 @@ interface AgentState {
    */
   workflow: AgentWorkflow;
   setWorkflow: (workflow: AgentWorkflow) => void;
-  submit: (projectId: string, sessionId: string, selection?: SelectionContext | null) => Promise<SubmitOutcome>;
+  submit: (
+    projectId: string,
+    sessionId: string,
+    selection?: SelectionContext | null,
+    contextSelection?: AgentContextSelection,
+  ) => Promise<SubmitOutcome>;
 
   setMode: (projectId: string, sessionId: string, mode: AuthorizationMode) => Promise<void>;
   /** The three turn actions are per row: a button acts on the turn it sits under. */
@@ -316,7 +328,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     setWorkflow: (workflow) => set({ workflow }),
 
-    submit: async (projectId, sessionId, selection = null) => {
+    submit: async (projectId, sessionId, selection = null, contextSelection) => {
       const content = (get().drafts[sessionId] ?? '').trim();
       if (!content) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
@@ -324,6 +336,9 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       const workflow = get().workflow;
       const existing = get().pending[sessionId];
       const request = existing ?? { requestId: newRequestId(), content };
+      const scene =
+        contextSelection?.scene ??
+        (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
       // A retry of the same text reuses the id, which is what makes a lost response
       // idempotent: the server answers `created: false` with the same turn.
       set({ pending: { ...get().pending, [sessionId]: request } });
@@ -332,27 +347,34 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       let result;
       try {
         result = await sendMessage(projectId, {
-        sessionId,
-        requestId: request.requestId,
-        content,
-        // The task type the author chose is what shapes the artifact the run produces;
-        // a plain answer sends the field absent rather than an empty string.
-        ...(workflow ? { workflow } : {}),
-        ...(selection
-          ? {
-              context: {
-                selection: {
-                  document_id: selection.documentId,
-                  path: selection.path,
-                  fingerprint: selection.fingerprint,
-                  dirty: selection.dirty,
-                  start: selection.start,
-                  end: selection.end,
-                  text: selection.text,
-                },
-              },
-            }
-          : {}),
+          sessionId,
+          requestId: request.requestId,
+          content,
+          // The task type the author chose is what shapes the artifact the run produces;
+          // a plain answer sends the field absent rather than an empty string.
+          ...(workflow ? { workflow } : {}),
+          context: {
+            scene,
+            query: content,
+            source_ids: contextSelection?.sourceIds ?? [],
+            excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
+            ...(contextSelection?.storyPositionId
+              ? { story_position_id: contextSelection.storyPositionId }
+              : {}),
+            ...(selection
+              ? {
+                  selection: {
+                    document_id: selection.documentId,
+                    path: selection.path,
+                    fingerprint: selection.fingerprint,
+                    dirty: selection.dirty,
+                    start: selection.start,
+                    end: selection.end,
+                    text: selection.text,
+                  },
+                }
+              : {}),
+          },
         });
       } finally {
         // 抛出时也要放行：否则一次网络意外就把这个会话永久锁死。

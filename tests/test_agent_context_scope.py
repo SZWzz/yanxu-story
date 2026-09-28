@@ -106,6 +106,61 @@ def _run(store, tmp_path, snapshot):
     return asyncio.run(_get_current_context(context, object()))
 
 
+def test_current_context_uses_turn_pins_and_exclusions_without_bypassing_pov(tmp_path):
+    store, shen, _ahe, chapter, secret = _novel(tmp_path)
+    known = store.create_fact(
+        subject_entity_id=shen,
+        predicate="keeps",
+        object_value="灯塔钥匙在门卫室",
+        status="active",
+    )
+    store.record_cognition(
+        shen,
+        record_type="fact",
+        record_id=known["id"],
+        stance="knows",
+        content="钥匙在门卫室",
+    )
+
+    result = _run(
+        store,
+        tmp_path,
+        {
+            "scope": "pov",
+            "chapter_id": chapter["id"],
+            "query": "灯塔钥匙",
+            "source_ids": [f"fact:{known['id']}", f"fact:{secret['id']}"],
+            "excluded_source_ids": [f"fact:{known['id']}"],
+        },
+    )
+
+    assert "灯塔钥匙在门卫室" not in result["model_input"]
+    assert "阿禾把钥匙藏进了灯座的夹层" not in result["model_input"]
+    excluded = next(row for row in result["manifest"] if row["source_id"] == f"fact:{known['id']}")
+    hidden = next(row for row in result["manifest"] if row["source_id"] == f"fact:{secret['id']}")
+    assert excluded["omitted_reason"] == "作者排除来源"
+    assert hidden["selected"] is False
+
+
+def test_hidden_source_ids_in_turn_filters_do_not_reach_the_provider_manifest(tmp_path):
+    store, _shen, _ahe, chapter, secret = _novel(tmp_path)
+
+    text, _parsed, _payload = _gateway_model(
+        store,
+        tmp_path,
+        {
+            "scope": "pov",
+            "chapter_id": chapter["id"],
+            "query": "钥匙",
+            "source_ids": [f"fact:{secret['id']}"],
+            "excluded_source_ids": [f"fact:{secret['id']}"],
+        },
+    )
+
+    assert secret["id"] not in text
+    assert "阿禾把钥匙藏进了灯座的夹层" not in text
+
+
 def _rule_rows(payload):
     """看 `manifest` 那一份：`sources` 只有作者要的 8 格，`omitted_code` 不在里面。"""
 
@@ -231,7 +286,10 @@ def test_the_projection_fingerprint_only_hashes_what_the_model_will_see(tmp_path
 
     first = _run(store, tmp_path, snapshot)
 
-    store.update_fact(secret["id"], object_value="阿禾把钥匙藏进了灯座的夹层（作者改过一次）")
+    store.update_fact(
+        secret["id"], expected_revision_id=secret["revision_id"],
+        object_value="阿禾把钥匙藏进了灯座的夹层（作者改过一次）",
+    )
     after_hidden = _run(store, tmp_path, snapshot)
     assert after_hidden["model_input"] == first["model_input"], (
         "只改被挡正文却连模型输入都动了：那是另一条更重的漏，先回来改这条判据的口径"
@@ -249,6 +307,86 @@ def test_the_projection_fingerprint_only_hashes_what_the_model_will_see(tmp_path
     assert after_visible["fingerprint"] != after_hidden["fingerprint"], (
         "改可见正文指纹不变 ⇒ 这是假稳定，K05 的修订失效判据就再也读不到东西"
     )
+
+
+def test_hidden_author_filter_ids_do_not_change_the_model_facing_fingerprint(tmp_path):
+    store, _shen, _ahe, chapter, secret = _novel(tmp_path)
+    base = {"scope": "pov", "chapter_id": chapter["id"], "query": "钥匙"}
+
+    without_request = _run(store, tmp_path, base)
+    with_hidden_request = _run(
+        store,
+        tmp_path,
+        {
+            **base,
+            "source_ids": [f"fact:{secret['id']}"],
+            "excluded_source_ids": [f"fact:{secret['id']}"],
+        },
+    )
+
+    assert with_hidden_request["model_input"] == without_request["model_input"]
+    assert with_hidden_request["fingerprint"] == without_request["fingerprint"]
+    from backend.scope_projection import visible_projection
+
+    assert visible_projection(with_hidden_request["manifest"]) == visible_projection(without_request["manifest"])
+
+
+def test_scope_projection_drops_author_exclusion_duplicate_for_hidden_source():
+    from backend.scope_projection import visible_projection
+
+    source_id = "fact:hidden_fact"
+    rows = [
+        {
+            "source_id": source_id,
+            "type": "fact",
+            "label": "secret label",
+            "content_fingerprint": "secret fingerprint",
+            "omitted_code": "scope",
+            "omitted_reason": "no cognition recorded for this viewer",
+        },
+        {
+            "source_id": "fact:hidden_fact_2",
+            "type": "fact",
+            "label": "another secret label",
+            "content_fingerprint": "another secret fingerprint",
+            "priority": -4,
+            "bucket": "constraints",
+            "omitted_code": "scope",
+            "omitted_reason": "no cognition recorded for this viewer",
+        },
+        {
+            "source_id": source_id,
+            "type": "fact",
+            "label": "hidden_fact",
+            "content_fingerprint": "",
+            "omitted_code": "excluded_by_author",
+            "omitted_reason": "作者排除来源",
+        },
+        {
+            "source_id": "fact:visible_fact",
+            "type": "fact",
+            "label": "visible",
+            "content_fingerprint": "visible fingerprint",
+            "omitted_code": "excluded_by_author",
+            "omitted_reason": "作者排除来源",
+        },
+    ]
+
+    projected = visible_projection(rows)
+
+    assert len(projected) == 2
+    assert all(source_id not in json.dumps(row, ensure_ascii=False) for row in projected)
+    assert "hidden_fact_2" not in json.dumps(projected, ensure_ascii=False)
+    summary = next(row for row in projected if row.get("omitted_code") == "scope")
+    assert set(summary) <= {"type", "omitted_code", "omitted_reason", "reason"}
+    assert next(row for row in projected if row.get("source_id"))["source_id"] == "fact:visible_fact"
+
+    from backend.agent_tools import withheld_for_model
+
+    model_result, audit = withheld_for_model({"scope": {"filtered": True}, "manifest": rows})
+    assert audit is not None
+    assert len(model_result["manifest"]) == 2
+    assert source_id not in json.dumps(model_result["manifest"], ensure_ascii=False)
 
 
 
@@ -274,12 +412,13 @@ def test_the_projection_rule_is_idempotent_so_the_two_consumers_cannot_diverge(t
     kept_twice, marked_again = trim_scope_rows(kept_once)
 
     assert kept_twice == kept_once, "第二遍还在改字段 ⇒ 打包层的指纹与网关送出的材料会分叉"
-    # 实测：第二遍仍会把同一行再标记一次（`omitted_code` 是打包层写的，裁身份不裁这个码），
-    # 但它摘不出任何东西 —— 身份第一遍就没了。要钉的正是"**字段不再变**"，不是"不再被标记"。
-    assert marked_again == [{k: v for k, v in kept_once[0].items()}], marked_again
+    # 第二遍只会重识别那个已去重的类型/理由摘要；作者审计仍保留第一次的逐来源原件。
+    scope_summary = next(row for row in kept_once if row.get("omitted_code") == "scope")
+    assert marked_again == [scope_summary], marked_again
     assert marked[0]["label"] == "第2章 血契那一夜", "作者侧审计那一份要仍带着身份，否则缺口定位不回来"
-    assert "label" not in kept_once[0] and "content_fingerprint" not in kept_once[0]
-    assert kept_once[1]["label"] == "第1章", "可给那一行不许被顺带摘掉身份（模型要认得出它读到了什么）"
+    assert set(scope_summary) <= {"type", "omitted_code", "omitted_reason", "reason"}
+    assert "label" not in scope_summary and "content_fingerprint" not in scope_summary
+    assert kept_once[0]["label"] == "第1章", "可给那一行不许被顺带摘掉身份（模型要认得出它读到了什么）"
 
 def test_the_model_face_is_not_told_how_many_items_were_hidden(tmp_path):
     """DEC-004：`omitted_count` / `candidate_count` 这类**精确隐藏数量**只留作者审计。
@@ -329,6 +468,78 @@ def test_a_pov_turn_does_not_read_with_author_eyes(tmp_path):
     assert any(row["source_id"] == f"fact:{secret['id']}" for row in excluded), (
         "被拿掉的那条要能在清单里看到理由，不能凭空消失"
     )
+
+
+def test_event_and_thread_node_candidates_use_pov_scope_before_gateway_text(tmp_path):
+    """事件/线索进候选后仍须经过统一范围闸，节点也不能夹带父记录或所连事件的秘密。"""
+    store, shen, _ahe, chapter, _secret = _novel(tmp_path)
+    current = store.create_position(label="第1幕", ordinal=10)
+    later = store.create_position(label="第9幕", ordinal=90)
+    hidden_event = store.create_event(
+        title="SECRET_EVENT_TITLE", summary="SECRET_EVENT_BODY", position_id=current["id"]
+    )
+    store.record_cognition(
+        shen, record_type="event", record_id=hidden_event["id"], stance="knows", content="视角人物知道"
+    )
+    store.record_disclosure(
+        record_type="event", record_id=hidden_event["id"], position_id=later["id"]
+    )
+    hidden_thread = store.create_thread(title="SECRET_THREAD_TITLE")
+    visible_node = store.add_thread_node(
+        hidden_thread["id"], stage="plant", event_id=hidden_event["id"],
+        position_id=current["id"], note="VISIBLE_NODE_MARK",
+    )
+    store.record_cognition(
+        shen, record_type="thread_node", record_id=visible_node["id"], stance="knows", content="视角人物知道"
+    )
+    store.record_disclosure(
+        record_type="thread_node", record_id=visible_node["id"], position_id=current["id"]
+    )
+    hidden_node = store.add_thread_node(
+        hidden_thread["id"], stage="progress", position_id=current["id"], note="SECRET_NODE_BODY"
+    )
+    store.record_cognition(
+        shen, record_type="thread_node", record_id=hidden_node["id"], stance="unaware", content="尚不知道"
+    )
+    store.record_disclosure(
+        record_type="thread_node", record_id=hidden_node["id"], position_id=current["id"]
+    )
+    store.record_cognition(
+        shen, record_type="thread", record_id=hidden_thread["id"], stance="unaware", content="这条线仍未知"
+    )
+    store.record_disclosure(
+        record_type="thread", record_id=hidden_thread["id"], position_id=later["id"]
+    )
+
+    model_text, parsed, payload = _gateway_model(
+        store,
+        tmp_path,
+        {
+            "scope": "pov",
+            "chapter_id": chapter["id"],
+            "story_position_id": current["id"],
+        },
+    )
+
+    assert "VISIBLE_NODE_MARK" in model_text, "已知的故事线节点没有进入实际 Agent 上下文"
+    for secret in (
+        "SECRET_EVENT_TITLE", "SECRET_EVENT_BODY", "SECRET_NODE_BODY", "SECRET_THREAD_TITLE",
+        hidden_event["id"], hidden_node["id"], hidden_thread["id"],
+    ):
+        assert secret not in model_text, f"POV 工具回包泄漏被挡材料的身份或正文：{secret}"
+    scoped_types = {
+        str(row.get("type") or "")
+        for row in parsed.get("manifest") or []
+        if row.get("omitted_code") == "scope"
+    }
+    assert {"event", "thread_node", "thread"} <= scoped_types, (
+        f"候选需要进入范围闸，模型收到身份裁后的类型与理由：{scoped_types}"
+    )
+    audit_rows = payload["scope_audit"].get("omitted_scope") or []
+    audit_ids = {str(row.get("source_id") or "") for row in audit_rows}
+    assert {
+        f"event:{hidden_event['id']}", f"thread_node:{hidden_node['id']}", f"thread:{hidden_thread['id']}"
+    } <= audit_ids
 
 
 def test_the_input_the_tool_hands_back_is_the_one_the_manifest_describes(tmp_path):
@@ -496,7 +707,7 @@ def test_a_memory_citing_a_deleted_record_does_not_break_the_package(tmp_path):
         source_refs=[{"record_type": "fact", "record_id": gone["id"]}],
     )
     orphan = memory.activate_long_term(orphan["id"], expected_revision=int(orphan["revision"]))
-    store.delete_fact(gone["id"])
+    store.delete_fact(gone["id"], expected_revision_id=gone["revision_id"])
 
     result = _run(store, tmp_path, {"scope": "pov", "chapter_id": chapter["id"]})
 

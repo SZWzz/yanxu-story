@@ -1,10 +1,39 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import { Composer } from './Composer';
 import { useAgentStore } from '../../state/agent';
 import { useDocumentsStore, type DocumentDraft } from '../../state/documents';
 import { useSettingsStore, type ModelSettings } from '../../state/settings';
+
+vi.mock('../../services/story', async () => {
+  const actual = await vi.importActual<typeof import('../../services/story')>('../../services/story');
+  return {
+    ...actual,
+    fetchStoryPositions: vi.fn(async () => ({
+      kind: 'ok',
+      positions: [{
+        id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: 'ch_1', ordinal: 1,
+        calendar_label: '', revision_id: 'rev_pos_1', metadata: {}, created_at: '', updated_at: '',
+      }],
+    })),
+    previewStoryContext: vi.fn(async () => ({
+      kind: 'ok',
+      preview: {
+        project_id: 'alpha', scene: 'chapter_generation', chapter_id: 'ch_1', scope: 'pov',
+        fingerprint: 'ctx-fp', viewer_filter_applied: true, purpose_applied: 'pov_generation',
+        manifest: [{
+          source_id: 'event:evt_1', type: 'event', label: '门外人现身', path: '',
+          excerpt: '发生状态：计划中，尚未发生', selected: true, omitted_reason: '', omitted_code: '',
+          included_chars: 16,
+        }],
+        coverage_gaps: [{ kind: 'scope_unannotated', detail: '存在未标认知资料' }],
+        budget: { selected_count: 1, used_chars: 16, max_chars: 12000 },
+        pins: { resolved: [], refused: [] },
+      },
+    })),
+  };
+});
 
 vi.mock('../../services/agent', async () => {
   const actual = await vi.importActual<typeof import('../../services/agent')>('../../services/agent');
@@ -92,6 +121,46 @@ describe('composer task type', () => {
     await useAgentStore.getState().submit('alpha', 's1');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(vi.mocked(sendMessage).mock.calls[0][1]).toMatchObject({ workflow: 'continuity_check' });
+  });
+});
+
+describe('本次参考资料预览', () => {
+  it('shows backend-filtered sources and gaps, and carries author pins/exclusions into the turn', async () => {
+    const { previewStoryContext } = await import('../../services/story');
+    const { sendMessage } = await import('../../services/agent');
+    useAgentStore.setState({
+      sessions: [{
+        id: 's1', project_id: 'alpha', agent_id: 'story', chapter_id: 'ch_1', title: '第一章',
+        context: {}, authorization_mode: 'ask', created_at: '', updated_at: '', archived: false,
+      }],
+    });
+    useAgentStore.getState().setDraft('s1', '检查门外的人');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /本次参考资料/ }));
+    expect(await screen.findByText('门外人现身')).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole('combobox', { name: '故事时点' }) as HTMLSelectElement).value).toBe('pos_1'),
+    );
+    fireEvent.click(screen.getByText(/范围与覆盖缺口/));
+    expect(screen.getByTestId('context-reference-panel').textContent).toContain('存在未标认知资料');
+    expect(vi.mocked(previewStoryContext)).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
+      chapterId: 'ch_1', query: '检查门外的人', scope: 'pov', storyPositionId: 'pos_1',
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: '固定来源 门外人现身' }));
+    expect(vi.mocked(previewStoryContext)).toHaveBeenLastCalledWith('alpha', expect.objectContaining({
+      storyPositionId: 'pos_1', sourceIds: ['event:evt_1'], excludedSourceIds: [],
+    }));
+    await screen.findByRole('button', { name: '排除来源 门外人现身' });
+    fireEvent.click(screen.getByRole('button', { name: '排除来源 门外人现身' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)?.[1].context).toMatchObject({
+      scene: 'chapter_generation', query: '检查门外的人',
+      source_ids: [], excluded_source_ids: ['event:evt_1'],
+      story_position_id: 'pos_1',
+    });
   });
 });
 
