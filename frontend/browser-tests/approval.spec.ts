@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { openStoryPanel, selectStoryFace } from './story-navigation';
 import type { ChildProcess } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -125,8 +126,8 @@ test('审批卡：批准之前一笔都不落库，点下去之后那条记忆�
   const written = await candidateIds();
 
   // 作者看得见的那一条：候选堆里就是这一句，而不是别的什么。
-  await page.getByRole('button', { name: '故事设定' }).click();
-  await page.getByRole('tab', { name: '记忆' }).click();
+  await openStoryPanel(page);
+  await selectStoryFace(page, '记忆');
   await expect(page.getByTestId('memory-candidate-row').filter({ hasText: CONTENT })).toHaveCount(1);
 
   // 硬重放一次批准（绕开界面直接再 POST 那一回合）：不许写第二笔，也不许 5xx。

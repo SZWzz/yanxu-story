@@ -1,7 +1,10 @@
 import json
+import sqlite3
+from threading import Event, Thread
 
 import pytest
 
+from backend.context_builder import build_context
 from backend.story_documents import ChapterDocumentAdapter
 from backend.story_narrative import NarrativeError, NarrativeStore
 from backend.story_state import StoryStateStore
@@ -120,6 +123,476 @@ def test_narrative_run_keeps_structured_input_and_draft_is_staged(tmp_path):
         narrative.apply_draft(candidate["id"], adapter=adapter)
 
 
+def test_draft_apply_rolls_back_the_chapter_if_candidate_finalization_fails(tmp_path, monkeypatch):
+    store, adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft")
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    def fail_finalization(*_args, **_kwargs):
+        raise NarrativeError("candidate finalization failed")
+
+    monkeypatch.setattr(narrative, "_mark_candidate_applied", fail_finalization)
+
+    with pytest.raises(NarrativeError, match="finalization failed"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+    assert store.get_chapter(chapter["id"])["current_revision_id"] == chapter["current_revision_id"]
+    assert adapter.get(chapter["id"])["content"] == "雾从河面升起。"
+    assert narrative.get_candidate(candidate["id"])["status"] == "staged"
+
+
+def test_draft_candidate_cannot_overwrite_an_external_edit(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft")
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    external_text = "外部编辑器刚保存的正文。"
+    (tmp_path / chapter["note_path"]).write_text(external_text, encoding="utf-8")
+
+    current = narrative.get_candidate(candidate["id"])
+    assert current["freshness"]["state"] == "stale"
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+    assert narrative.get_candidate(candidate["id"])["status"] == "stale"
+    assert (tmp_path / chapter["note_path"]).read_text(encoding="utf-8") == external_text
+
+
+def test_draft_candidate_stales_when_its_chapter_contract_or_title_changes(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    store.update_chapter(chapter["id"], contract={"must_include": ["雾港"]})
+    chapter = store.get_chapter(chapter["id"])
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft")
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    store.update_chapter(chapter["id"], contract={"must_include": ["灯塔"]})
+
+    current = narrative.get_candidate(candidate["id"])
+    assert current["freshness"] == {"state": "stale", "reason": "chapter_contract_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+    current_chapter = store.get_chapter(chapter["id"])
+    next_run = narrative.create_run(chapter_id=chapter["id"], kind="draft")
+    next_candidate = narrative.stage_draft_candidate(
+        next_run["id"],
+        title="另一份候选正文",
+        content="另一段模型生成正文。",
+    )
+    store.update_chapter(chapter["id"], title="第一章（改名）")
+    assert current_chapter["current_revision_id"] == store.get_chapter(chapter["id"])["current_revision_id"]
+    assert narrative.get_candidate(next_candidate["id"])["freshness"] == {
+        "state": "stale",
+        "reason": "chapter_metadata_changed",
+    }
+
+
+def test_draft_candidate_stales_when_its_story_context_changes(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+    assert candidate["freshness"]["state"] == "fresh"
+
+    store.create_entity(kind="character", name="后来加入的人物")
+
+    current = narrative.get_candidate(candidate["id"])
+    assert current["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=ChapterDocumentAdapter(tmp_path, store))
+
+
+def test_draft_candidate_stales_when_manuscript_chapter_order_changes(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    earlier = adapter.create(
+        note_path="0001.md",
+        title="第一章",
+        content="前文：示例人物把账簿藏在甲板下。",
+        status="completed",
+    )
+    current = adapter.create(
+        note_path="0002.md",
+        title="第二章",
+        content="当前：陆大有登上了船。",
+        status="drafting",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=current["id"],
+        scope="author",
+    )
+    assert any(row.get("path") == earlier["note_path"] for row in context["manifest"])
+    run = narrative.create_run(chapter_id=current["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+    assert narrative.get_candidate(candidate["id"])["freshness"]["state"] == "fresh"
+
+    (tmp_path / earlier["note_path"]).rename(tmp_path / "9001.md")
+    store.update_chapter_note_path(earlier["id"], "9001.md")
+
+    stale = narrative.get_candidate(candidate["id"])
+    assert stale["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+    assert adapter.get(current["id"])["content"] == "当前：陆大有登上了船。"
+
+
+def test_draft_candidate_stales_when_a_relationship_changes(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    source = store.create_entity(kind="character", name="示例人物")
+    target = store.create_entity(kind="character", name="陆大有")
+    relationship = store.create_relationship(
+        source_entity_id=source["id"],
+        target_entity_id=target["id"],
+        relation_type="rival",
+        status="active",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+    assert candidate["freshness"]["state"] == "fresh"
+
+    store.update_relationship(
+        relationship["id"], status="ended", expected_revision_id=relationship["revision_id"]
+    )
+
+    stale = narrative.get_candidate(candidate["id"])
+    assert stale["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+
+def test_a_story_context_change_before_the_draft_write_rejects_the_candidate(tmp_path, monkeypatch):
+    store, adapter, chapter = make_chapter(tmp_path)
+    source = store.create_entity(kind="character", name="示例人物")
+    target = store.create_entity(kind="character", name="陆大有")
+    relationship = store.create_relationship(
+        source_entity_id=source["id"],
+        target_entity_id=target["id"],
+        relation_type="rival",
+        status="active",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+    chapter_revision = chapter["current_revision_id"]
+    original_update = adapter.update
+
+    def update_after_context_change(chapter_id, **changes):
+        store.update_relationship(
+            relationship["id"], status="ended", expected_revision_id=relationship["revision_id"]
+        )
+        return original_update(chapter_id, **changes)
+
+    monkeypatch.setattr(adapter, "update", update_after_context_change)
+
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+    after = narrative.get_candidate(candidate["id"])
+    assert after["status"] == "stale"
+    assert store.get_relationship(relationship["id"])["status"] == "ended"
+    assert store.get_chapter(chapter["id"])["current_revision_id"] == chapter_revision
+    assert adapter.get(chapter["id"])["content"] == "雾从河面升起。"
+
+
+def test_draft_apply_serializes_story_context_writers_with_chapter_write(tmp_path, monkeypatch):
+    store, adapter, chapter = make_chapter(tmp_path)
+    source = store.create_entity(kind="character", name="示例人物")
+    target = store.create_entity(kind="character", name="陆大有")
+    relationship = store.create_relationship(
+        source_entity_id=source["id"],
+        target_entity_id=target["id"],
+        relation_type="rival",
+        status="active",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    other_store = StoryStateStore(tmp_path, project_id="alpha")
+    writer_connections = []
+
+    def connect_without_waiting_for_the_writer_lock():
+        connection = sqlite3.connect(other_store.db_path, timeout=0)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        writer_connections.append(connection)
+        return connection
+
+    monkeypatch.setattr(other_store, "_connect", connect_without_waiting_for_the_writer_lock)
+
+    freshness_check_started = Event()
+    continue_freshness_check = Event()
+    original_get_candidate = narrative.get_candidate
+    candidate_reads = 0
+
+    def pause_inside_pre_write_freshness_check(candidate_id):
+        nonlocal candidate_reads
+        candidate_reads += 1
+        if candidate_reads == 2:
+            freshness_check_started.set()
+            if not continue_freshness_check.wait(timeout=5):
+                raise AssertionError("timed out waiting to finish the draft freshness check")
+        return original_get_candidate(candidate_id)
+
+    monkeypatch.setattr(narrative, "get_candidate", pause_inside_pre_write_freshness_check)
+    apply_result = []
+    apply_error = []
+
+    def apply_candidate():
+        try:
+            apply_result.append(narrative.apply_draft(candidate["id"], adapter=adapter))
+        except Exception as exc:  # preserve the thread error for a useful assertion below
+            apply_error.append(exc)
+
+    apply_thread = Thread(target=apply_candidate)
+    apply_thread.start()
+    writer_error = None
+    try:
+        assert freshness_check_started.wait(timeout=5)
+        try:
+            other_store.update_relationship(
+                relationship["id"],
+                status="ended",
+                expected_revision_id=relationship["revision_id"],
+            )
+        except Exception as exc:
+            writer_error = exc
+    finally:
+        continue_freshness_check.set()
+        apply_thread.join(timeout=5)
+        for connection in writer_connections:
+            connection.close()
+
+    assert not apply_thread.is_alive()
+    assert isinstance(writer_error, sqlite3.OperationalError)
+    assert "locked" in str(writer_error).lower()
+    assert apply_error == []
+    assert apply_result[0]["draft"]["status"] == "applied"
+    assert adapter.get(chapter["id"])["content"] == "模型生成的正文。"
+
+    try:
+        other_store.update_relationship(
+            relationship["id"],
+            status="ended",
+            expected_revision_id=relationship["revision_id"],
+        )
+    finally:
+        writer_connections[-1].close()
+    assert store.get_relationship(relationship["id"])["status"] == "ended"
+
+
+def test_draft_candidate_stays_stale_after_restoring_story_history(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    source = store.create_entity(kind="character", name="示例人物")
+    target = store.create_entity(kind="character", name="陆大有")
+    relationship = store.create_relationship(
+        source_entity_id=source["id"],
+        target_entity_id=target["id"],
+        relation_type="rival",
+        status="active",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    store.update_relationship(
+        relationship["id"], status="ended", expected_revision_id=relationship["revision_id"]
+    )
+    changed_story = store.create_commit(message="关系结束后的故事状态")
+    store.update_relationship(
+        relationship["id"], status="active", expected_revision_id=store.get_relationship(relationship["id"])["revision_id"]
+    )
+    assert narrative.get_candidate(candidate["id"])["freshness"]["state"] == "fresh"
+
+    store.restore_commit(changed_story["id"])
+
+    restored_relationship = store.get_relationship(relationship["id"])
+    assert restored_relationship["status"] == "ended"
+    restored_candidate = narrative.get_candidate(candidate["id"])
+    assert restored_candidate["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+    assert adapter.get(chapter["id"])["content"] == "雾从河面升起。"
+
+
+def test_draft_candidate_stales_when_pov_cognition_changes(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    viewer = store.create_entity(kind="character", name="视角人物")
+    subject = store.create_entity(kind="character", name="证据人物")
+    fact = store.create_fact(
+        subject_entity_id=subject["id"],
+        predicate="saw",
+        object_value="密信",
+        status="active",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="pov",
+        viewer_entity_id=viewer["id"],
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+    assert candidate["freshness"]["state"] == "fresh"
+
+    store.record_cognition(
+        viewer["id"], record_type="fact", record_id=fact["id"], stance="knows"
+    )
+
+    stale = narrative.get_candidate(candidate["id"])
+    assert stale["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+
+def test_draft_candidate_with_an_opaque_context_is_unverifiable_and_cannot_apply(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    run = narrative.create_run(
+        chapter_id=chapter["id"],
+        kind="draft",
+        context_manifest={"fingerprint": "client-context-without-recipe"},
+    )
+    candidate = narrative.stage_draft_candidate(
+        run["id"],
+        title="候选正文",
+        content="模型生成的正文。",
+    )
+
+    assert candidate["freshness"] == {"state": "unverifiable", "reason": "context_options_missing"}
+    with pytest.raises(NarrativeError, match="stale or cannot be verified"):
+        narrative.apply_draft(candidate["id"], adapter=adapter)
+
+
+def test_staging_setting_candidates_rebuilds_context_once_per_run(tmp_path, monkeypatch):
+    from backend import context_builder
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="relationship_analysis",
+        chapter_id=None,
+        scope="project",
+    )
+    run = narrative.create_run(kind="setting", chapter_id="", context_manifest=context)
+    jobs = DurableJobService(store)
+    _job, lease_token = jobs.claim(worker_id="test-worker", job_id=run["job_id"])
+    jobs.finish(
+        run["job_id"],
+        lease_token,
+        result={
+            "output": {
+                "candidates": [
+                    {"kind": "entity", "payload": {"kind": "character", "name": "顾宁"}},
+                    {"kind": "entity", "payload": {"kind": "world", "name": "雾港"}},
+                ]
+            }
+        },
+    )
+    narrative.sync_run(run["id"])
+
+    original = context_builder.build_context
+    calls = []
+
+    def counted_build_context(*args, **kwargs):
+        calls.append(None)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(context_builder, "build_context", counted_build_context)
+    staged = narrative.stage_setting_candidates(run["id"])
+
+    assert len(staged["candidates"]) == 2
+    assert len(calls) == 1, "同一叙事运行的一组候选只需重建一次来源上下文"
+
+
 def test_narrative_run_can_continue_with_author_direction_without_a_card(tmp_path):
     store, _adapter, chapter = make_chapter(tmp_path)
     narrative = NarrativeStore(store)
@@ -198,15 +671,64 @@ def test_delivery_preflight_orders_chapters_and_blocks_incomplete(tmp_path):
     assert any(item["code"] == "chapter_not_completed" and item["chapter_id"] == draft["id"] for item in blocked["issues"])
 
 
+def test_delivery_artifact_reports_external_source_edits_without_rewriting_history(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path, title="第一章")
+    store.update_chapter(chapter["id"], status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(format="markdown", title="交付快照")
+    with open(artifact["artifact_path"], encoding="utf-8") as saved_file:
+        archived = saved_file.read()
+
+    external_text = "外部程序已改写正文。"
+    (tmp_path / chapter["note_path"]).write_text(external_text, encoding="utf-8")
+
+    current = narrative.get_delivery(artifact["id"])
+    assert current["freshness"]["state"] == "stale"
+    assert current["freshness"]["reason"] == "content_changed"
+    assert current["status"] == "generated", "历史交付仍可读，freshness 只描述它是否对应当前稿件"
+    with open(artifact["artifact_path"], encoding="utf-8") as saved_file:
+        assert saved_file.read() == archived
+
+    adapter.update(
+        chapter["id"],
+        content=external_text,
+        content_supplied=True,
+        expected_revision_id=chapter["current_revision_id"],
+    )
+    second = narrative.create_delivery(format="markdown", title="修订后快照")
+    store.update_chapter(chapter["id"], title="第一章（修订）")
+    changed_title = narrative.get_delivery(second["id"])
+    assert changed_title["freshness"]["state"] == "stale"
+    assert changed_title["freshness"]["reason"] == "chapter_metadata_changed"
+
+
 def test_narrative_rows_are_included_in_story_commit_restore(tmp_path):
     store, _adapter, chapter = make_chapter(tmp_path)
+    store.update_chapter(chapter["id"], status="completed")
     narrative = NarrativeStore(store)
     created = narrative.create_card_set(chapter_id=chapter["id"], count=2, seed=5)
     narrative.select_card(created["card_set"]["id"], created["cards"][0]["id"])
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    delivery = narrative.create_delivery(format="markdown", title="历史交付")
     checkpoint = store.create_commit(message="卡片选择")
 
     narrative.discard_card_set(created["card_set"]["id"])
+    with store._connect() as connection:
+        connection.execute("DELETE FROM narrative_runs WHERE id = ?", (run["id"],))
+        connection.execute("DELETE FROM delivery_artifacts WHERE id = ?", (delivery["id"],))
     store.restore_commit(checkpoint["id"])
     restored = NarrativeStore(store).get_card_set(created["card_set"]["id"])
     assert restored["card_set"]["status"] == "selected"
     assert restored["card_set"]["selected_card_id"] == created["cards"][0]["id"]
+    restored_run = narrative.get_run(run["id"], sync_job=False)
+    assert restored_run["context_manifest"]["context_options"] == context["context_options"]
+    restored_delivery = narrative.get_delivery(delivery["id"])
+    assert restored_delivery["manifest"]["chapter_metadata"][chapter["id"]]["status"] == "completed"
+    assert restored_delivery["freshness"]["state"] == "fresh"

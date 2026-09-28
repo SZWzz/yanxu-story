@@ -1,22 +1,46 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createEntity,
   createFact,
+  createThreadNode,
+  deleteThreadNode,
   createThread,
+  createStoryEvent,
   fetchEntities,
+  fetchChapters,
+  fetchEntity,
   fetchEntityTypes,
+  fetchStoryGraph,
+  fetchStoryEvents,
   fetchFacts,
+  fetchRelationships,
+  fetchRelationshipEpisodes,
+  fetchStoryPositions,
   fetchThreads,
+  fetchThreadNodes,
   patchFact,
+  patchThread,
+  patchStoryEvent,
+  patchThreadNode,
+  deleteStoryEvent,
   storyDocumentPath,
 } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
 import { useLayoutStore } from '../../state/layout';
 import { useStoryStore } from '../../state/story';
 import { StoryPanel } from './StoryPanel';
-import type { StoryEntityRow, StoryFactRow, StoryThreadRow } from '../../services/story';
+import type {
+  StoryEntityRow,
+  StoryFactRow,
+  StoryPositionRow,
+  StoryRelationshipEpisodeRow,
+  StoryRelationshipRow,
+  StoryEventRow,
+  StoryThreadRow,
+  StoryThreadNodeRow,
+} from '../../services/story';
 
 vi.mock('../../services/story', async (importOriginal) => ({
   // 两份状态清单不打桩：面板下拉里的候选必须由真实清单驱动，
@@ -25,7 +49,14 @@ vi.mock('../../services/story', async (importOriginal) => ({
   fetchEntityTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] })),
   fetchRelationTypes: vi.fn(async () => ({ kind: 'ok', types: [{ id: 'friend', label: 'Friend' }] })),
   fetchEntities: vi.fn(async () => ({ kind: 'ok', entities: [], options: [] })),
+  fetchEntity: vi.fn(),
+  fetchChapters: vi.fn(async () => ({ kind: 'ok', chapters: [] })),
   fetchRelationships: vi.fn(async () => ({ kind: 'ok', relationships: [] })),
+  fetchRelationshipEpisodes: vi.fn(async () => ({ kind: 'ok', episodes: [] })),
+  fetchStoryPositions: vi.fn(async () => ({ kind: 'ok', positions: [] })),
+  fetchStoryGraph: vi.fn(),
+  fetchStoryEvents: vi.fn(async () => ({ kind: 'ok', events: [] })),
+  fetchThreadNodes: vi.fn(async () => ({ kind: 'ok', nodes: [] })),
   fetchFacts: vi.fn(async () => ({ kind: 'ok', facts: [] })),
   fetchThreads: vi.fn(async () => ({ kind: 'ok', threads: [] })),
   createEntity: vi.fn(),
@@ -34,6 +65,13 @@ vi.mock('../../services/story', async (importOriginal) => ({
   createFact: vi.fn(),
   patchFact: vi.fn(),
   createThread: vi.fn(),
+  createStoryEvent: vi.fn(),
+  createThreadNode: vi.fn(),
+  deleteThreadNode: vi.fn(),
+  patchThread: vi.fn(),
+  patchStoryEvent: vi.fn(),
+  patchThreadNode: vi.fn(),
+  deleteStoryEvent: vi.fn(),
   storyDocumentPath: vi.fn(() => null),
 }));
 
@@ -46,6 +84,33 @@ function entity(over: Partial<StoryEntityRow> = {}): StoryEntityRow {
     summary: '调查者',
     aliases: [],
     status: 'active',
+    metadata: {},
+    revision_id: 'rev_ent_1',
+    source_stamp: null,
+    created_at: '',
+    updated_at: '',
+    ...over,
+  };
+}
+
+function relationshipRow(over: Partial<StoryRelationshipRow> = {}): StoryRelationshipRow {
+  return {
+    id: 'rel_1',
+    project_id: 'alpha',
+    source_entity_id: 'ent_1',
+    target_entity_id: 'ent_2',
+    relation_type: 'friend',
+    direction: 'symmetric',
+    status: 'active',
+    confidence: 'confirmed',
+    source: 'author',
+    visibility: 'public',
+    revision_id: 'rev_rel_1',
+    source_stamp: null,
+    evidence: [{ source: '第一章.md', locator: '段 3', quote: '她握着钥匙' }],
+    notes: '',
+    valid_from: null,
+    valid_to: null,
     metadata: {},
     created_at: '',
     updated_at: '',
@@ -65,10 +130,32 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchEntityTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] });
   vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
+  vi.mocked(fetchEntity).mockReset();
+  vi.mocked(fetchStoryGraph).mockReset();
+  vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
+  vi.mocked(fetchRelationships).mockResolvedValue({ kind: 'ok', relationships: [] });
   vi.mocked(storyDocumentPath).mockReturnValue(null);
 });
 
 describe('story panel', () => {
+  it('keeps low-level facts, memory, and history under an explicit advanced entry', async () => {
+    await mount();
+
+    expect(screen.getByRole('tablist', { name: '故事资料分类' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '人物与地点' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '关系' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '故事线' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: '事实' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '记忆' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: '历史' })).toBeNull();
+
+    fireEvent.click(screen.getByText('高级资料'));
+    expect(screen.getByRole('tablist', { name: '高级资料' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '事实' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '记忆' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '历史' })).toBeTruthy();
+  });
+
   it('shows the rows the server listed and names the document it read them from', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
     vi.mocked(storyDocumentPath).mockReturnValue('人物.md');
@@ -79,6 +166,209 @@ describe('story panel', () => {
     expect(row.textContent).toContain('调查者');
     // The path is the server's, so the button cannot promise a file the record is not in.
     expect(screen.getByRole('button', { name: '打开 人物.md' })).toBeTruthy();
+  });
+
+  it('opens graph evidence for a visible entity outside the loaded entity page', async () => {
+    const listed = entity();
+    const remote = entity({ id: 'ent_2', name: '周闻', summary: '灯塔守夜人' });
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [listed], options: [] });
+    vi.mocked(fetchEntity).mockResolvedValue({ kind: 'ok', entity: remote });
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: {
+        project_id: 'alpha',
+        nodes: [
+          { id: 'ent_1', type: 'entity', kind: 'character', label: '林九', status: 'active', level: 0 },
+          { id: 'ent_2', type: 'entity', kind: 'character', label: '周闻', status: 'active', level: 1 },
+        ],
+        edges: [{
+          id: 'rel_1', source: 'ent_1', target: 'ent_2', source_type: 'entity', target_type: 'entity',
+          family: 'relationship', type: 'friend', label: '朋友', status: 'active', level: 1,
+          phase: { status: 'active', occurrence: 'occurred', reason: '' },
+        }],
+        scope: {
+          purpose: 'author_view', viewer_entity_id: null, at_position_id: null,
+          reader_position_id: null, filtered: false, limited: false,
+        },
+        page: {
+          depth: 1, node_limit: 100, edge_limit: 200, truncated: false,
+          can_continue: false, continuation: null,
+        },
+      },
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看局部图' }));
+    const relationship = await screen.findByRole('button', { name: /林九.*朋友.*周闻/ });
+    fireEvent.click(relationship);
+    fireEvent.click(screen.getByRole('button', { name: '打开资料与证据' }));
+
+    expect(await screen.findByRole('heading', { name: '周闻' })).toBeTruthy();
+    expect(fetchEntity).toHaveBeenCalledWith('alpha', 'ent_2');
+  });
+
+  it('lets the author search server-filtered entities and load the next page', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => entity({
+      id: `ent_${index + 1}`,
+      name: `人物 ${String(index + 1).padStart(2, '0')}`,
+    }));
+    vi.mocked(fetchEntities)
+      .mockResolvedValueOnce({ kind: 'ok', entities: firstPage, options: [] })
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'ent_51', name: '第 51 位人物' })], options: [] })
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'ent_search', name: '灯塔守望者' })], options: [] });
+    await mount();
+
+    fireEvent.click(screen.getByRole('button', { name: '加载更多设定' }));
+    expect(await screen.findByRole('treeitem', { name: '第 51 位人物' })).toBeTruthy();
+    await waitFor(() => expect(fetchEntities).toHaveBeenNthCalledWith(2, 'alpha', {
+      kind: '', status: 'active', q: '', limit: 50, offset: 50,
+    }));
+    expect(screen.queryByRole('button', { name: '加载更多设定' })).toBeNull();
+
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索设定' }), { target: { value: '灯塔' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索设定' }));
+    expect(await screen.findByRole('treeitem', { name: '灯塔守望者' })).toBeTruthy();
+    await waitFor(() => expect(fetchEntities).toHaveBeenNthCalledWith(3, 'alpha', {
+      kind: '', status: 'active', q: '灯塔', limit: 50, offset: 0,
+    }));
+  });
+
+  it('wraps long entity names in the keyboard-focusable list row', async () => {
+    const longName = '北海旧灯塔守望者组织与失落港口航路记录者联合档案编号甲乙丙丁戊己庚辛壬癸';
+    vi.mocked(fetchEntities).mockResolvedValueOnce({
+      kind: 'ok', entities: [entity({ name: longName })], options: [],
+    });
+    await mount();
+
+    const row = screen.getByRole('treeitem', { name: longName });
+    expect(row.textContent).toContain(longName);
+    expect(row.className).toContain('break-words');
+    expect(row.className).not.toContain('truncate');
+  });
+
+  it('groups the accessible entity tree by server kind and keeps alternate references on one ID', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({
+      kind: 'ok',
+      entities: [
+        entity({ aliases: ['守塔人', '九爷'] }),
+        entity({ id: 'ent_place', kind: 'place', name: '旧港' }),
+      ],
+      options: [],
+    });
+    await mount();
+
+    const tree = screen.getByRole('tree', { name: '人物与地点资料树' });
+    const characterGroup = within(tree).getByRole('treeitem', { name: /Character/ });
+    const character = within(tree).getByRole('treeitem', { name: '林九' });
+    const placeGroup = within(tree).getByRole('treeitem', { name: /place/i });
+    const place = within(tree).getByRole('treeitem', { name: '旧港' });
+    expect(tree.textContent).toContain('别名：守塔人、九爷');
+    expect(character.getAttribute('aria-level')).toBe('2');
+
+    fireEvent.keyDown(characterGroup, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(character);
+    fireEvent.keyDown(character, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(placeGroup);
+    fireEvent.keyDown(placeGroup, { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(place);
+    fireEvent.keyDown(place, { key: 'ArrowLeft' });
+    expect(document.activeElement).toBe(placeGroup);
+  });
+
+  it('opens the selected stable-ID entity in a detail pane with its server source', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(storyDocumentPath).mockReturnValue('人物.md');
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+
+    const detail = screen.getByRole('complementary', { name: '林九详情' });
+    expect(detail.textContent).toContain('调查者');
+    fireEvent.click(within(detail).getByRole('button', { name: '打开 人物.md' }));
+    expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
+  });
+
+  it('loads the selected entity relationships and facts by stable ID and shows server evidence', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({
+      kind: 'ok',
+      entities: [entity(), entity({ id: 'ent_2', name: '沈二', summary: '同伴' })],
+      options: [],
+    });
+    vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow()] });
+    vi.mocked(fetchFacts).mockResolvedValueOnce({
+      kind: 'ok',
+      facts: [factRow({ evidence: [{ source: '第一章.md', locator: '段 3', quote: '她握着钥匙' }] })],
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = screen.getByRole('complementary', { name: '林九详情' });
+
+    await waitFor(() => expect(detail.textContent).toContain('沈二'));
+    expect(fetchRelationships).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1' });
+    expect(fetchFacts).toHaveBeenLastCalledWith('alpha', { entityId: 'ent_1' });
+    expect(detail.textContent).toContain('friend');
+    expect(detail.textContent).toContain('灯塔');
+    expect(detail.textContent).toContain('第一章.md · 段 3 · 她握着钥匙');
+  });
+
+  it('shows relationship phase and evidence against named story positions on demand', async () => {
+    const episode: StoryRelationshipEpisodeRow = {
+      id: 'episode_1', project_id: 'alpha', relationship_id: 'rel_1',
+      start_position_id: 'pos_1', end_position_id: null, status: 'allied',
+      occurrence: 'occurred', origin: 'authored', overlap_accepted: false,
+      notes: '她把钥匙交给了沈二', evidence: [{ source: '第一章.md', quote: '钥匙放进她掌心' }],
+      metadata: {}, revision_id: 'rev_episode_1', created_at: '', updated_at: '',
+    };
+    const position: StoryPositionRow = {
+      id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: null,
+      ordinal: 1, calendar_label: '', revision_id: 'rev_pos_1', metadata: {}, created_at: '', updated_at: '',
+    };
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow()] });
+    vi.mocked(fetchRelationshipEpisodes).mockResolvedValueOnce({ kind: 'ok', episodes: [episode] });
+    vi.mocked(fetchStoryPositions).mockResolvedValueOnce({ kind: 'ok', positions: [position] });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看故事阶段' }));
+
+    const detail = screen.getByRole('complementary', { name: '林九详情' });
+    await waitFor(() => expect(detail.textContent).toContain('灯塔初见'));
+    expect(detail.textContent).toContain('allied · 已发生');
+    expect(detail.textContent).toContain('灯塔初见 → 未标终点（持续）');
+    expect(detail.textContent).toContain('钥匙放进她掌心');
+    expect(fetchRelationshipEpisodes).toHaveBeenCalledWith('alpha', 'rel_1');
+    expect(fetchStoryPositions).toHaveBeenCalledWith('alpha');
+  });
+
+  it('keeps relationship and fact read failures visible in their own detail sections', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(fetchRelationships).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+    vi.mocked(fetchFacts).mockResolvedValueOnce({ kind: 'ok', facts: [] });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+
+    expect(await screen.findByText('关系读不到：network')).toBeTruthy();
+    expect(screen.getByText('还没有登记相关事实。')).toBeTruthy();
+  });
+
+  it('re-reads the selected entity details with the panel refresh instead of keeping a stale relation row', async () => {
+    vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(fetchRelationships)
+      .mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow({ status: 'active' })] })
+      .mockResolvedValueOnce({ kind: 'ok', relationships: [relationshipRow({ status: 'ended' })] });
+    await mount();
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = screen.getByRole('complementary', { name: '林九详情' });
+    await waitFor(() => expect(detail.textContent).toContain('active'));
+
+    fireEvent.click(screen.getByRole('button', { name: '重新读取' }));
+
+    await waitFor(() => expect(detail.textContent).toContain('ended'));
+    expect(fetchRelationships).toHaveBeenCalledTimes(2);
   });
 
   it('asks the document workspace to open the source path instead of opening it here', async () => {
@@ -104,8 +394,17 @@ describe('story panel', () => {
     fireEvent.change(select as HTMLSelectElement, { target: { value: 'character' } });
 
     await waitFor(() => expect(screen.getAllByTestId('story-entity-row')).toHaveLength(1));
-    expect(fetchEntities).toHaveBeenLastCalledWith('alpha', { kind: 'character', status: 'active', q: '' });
+    expect(fetchEntities).toHaveBeenLastCalledWith('alpha', {
+      kind: 'character', status: 'active', q: '', limit: 50, offset: 0,
+    });
     expect(screen.getByTestId('story-entity-row').textContent).toContain('乙');
+  });
+
+  it('only offers entity statuses the story API accepts', async () => {
+    await mount();
+
+    const statusFilter = screen.getByLabelText('状态') as HTMLSelectElement;
+    expect(Array.from(statusFilter.options).map((option) => option.value)).toEqual(['', 'active', 'archived', 'stale']);
   });
 
   it('says which face it could not read instead of calling it empty', async () => {
@@ -160,6 +459,7 @@ function factRow(over: Partial<StoryFactRow> = {}): StoryFactRow {
     evidence: [],
     notes: '',
     revision_id: 'r4',
+    source_stamp: null,
     metadata: {},
     created_at: '',
     updated_at: '',
@@ -177,6 +477,7 @@ function threadRow(over: Partial<StoryThreadRow> = {}): StoryThreadRow {
     entity_ids: [],
     chapter_ids: [],
     revision_id: 'initial',
+    source_stamp: null,
     metadata: {},
     created_at: '',
     updated_at: '',
@@ -184,8 +485,30 @@ function threadRow(over: Partial<StoryThreadRow> = {}): StoryThreadRow {
   };
 }
 
+function storyEventRow(over: Partial<StoryEventRow> = {}): StoryEventRow {
+  return {
+    id: 'evt_1', project_id: 'alpha', title: '门外人现身', summary: '她把账簿放在门槛上',
+    position_id: null, occurrence: 'planned', evidence: [], metadata: {}, revision_id: 'rev_evt_1',
+    created_at: '', updated_at: '2026-09-28T10:00:00',
+    ...over,
+  };
+}
+
+function storyNodeRow(over: Partial<StoryThreadNodeRow> = {}): StoryThreadNodeRow {
+  return {
+    id: 'node_1', project_id: 'alpha', thread_id: 'thread_1', stage: 'payoff', event_id: 'evt_1',
+    position_id: null, occurrence: 'planned', note: '门外人身份未揭晓', evidence: [], metadata: {},
+    revision_id: 'rev_node_1', created_at: '', updated_at: '',
+    ...over,
+  };
+}
+
 async function openFace(label: string) {
   await mount();
+  if (['事实', '记忆', '历史'].includes(label)) {
+    fireEvent.click(screen.getByText('高级资料'));
+    await act(async () => {});
+  }
   fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${label}$`) }));
   await act(async () => {});
 }
@@ -300,7 +623,7 @@ describe('事实与伏笔的写面', () => {
 
   it('伏笔那一面登记一条，行与状态都来自服务端', async () => {
     vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [] });
-    await openFace('伏笔');
+    await openFace('故事线');
     vi.mocked(createThread).mockResolvedValueOnce({
       kind: 'ok',
       row: threadRow({ id: 'thread_new' }),
@@ -324,9 +647,373 @@ describe('事实与伏笔的写面', () => {
 
   it('标题没填就不发登记请求', async () => {
     vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [] });
-    await openFace('伏笔');
+    await openFace('故事线');
     expect((screen.getByRole('button', { name: '登记伏笔' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: '登记伏笔' }));
     expect(createThread).not.toHaveBeenCalled();
+  });
+
+  it('作者带 Story Commit 说明后才能改故事线状态', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    await openFace('故事线');
+    vi.mocked(patchThread).mockResolvedValueOnce({
+      kind: 'ok',
+      row: threadRow({ status: 'resolved', revision_id: 'rev_thread_2' }),
+      storyCommit: {
+        id: 'commit_1', project_id: 'alpha', message: '本章揭晓', author: 'author',
+        parent_id: null, created_at: '2026-09-28T00:00:00',
+      },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑故事线 门外的人是谁' }));
+    expect((screen.getByRole('button', { name: '保存故事线' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('故事线状态'), { target: { value: 'resolved' } });
+    fireEvent.change(screen.getByLabelText('本次修改说明'), { target: { value: '本章揭晓' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存故事线' }));
+
+    await waitFor(() => expect(patchThread).toHaveBeenCalledWith(
+      'alpha',
+      'thread_1',
+      { title: '门外的人是谁', summary: '第一条伏笔', status: 'resolved', entityIds: [], chapterIds: [] },
+      'initial',
+      '',
+      '本章揭晓',
+    ));
+    await waitFor(() => expect(screen.getByTestId('story-thread-row').textContent).toContain('resolved'));
+    expect(screen.getByRole('status').textContent).toContain('commit_1');
+  });
+
+  it('可用稳定 ID 维护故事线的人物与章节关联', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow({
+      entity_ids: ['ent_old'], chapter_ids: ['chapter_old'],
+    })] });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [
+      {
+        id: 'chapter_old', project_id: 'alpha', note_path: '旧章.md', title: '旧章节', status: 'published',
+        pov_entity_id: null, participant_entity_ids: [], contract: {}, current_revision_id: 'rev_old',
+        content_hash: 'old-hash', created_at: '', updated_at: '',
+      },
+      {
+        id: 'chapter_2', project_id: 'alpha', note_path: '第二章.md', title: '第二章', status: 'drafting',
+        pov_entity_id: null, participant_entity_ids: [], contract: {}, current_revision_id: 'rev_2',
+        content_hash: 'hash-2', created_at: '', updated_at: '',
+      },
+    ] });
+    vi.mocked(fetchEntities).mockImplementation(async (_projectId, args) => ({
+      kind: 'ok',
+      entities: args.q === '沈二' && args.status === 'active'
+        ? [entity({ id: 'ent_2', name: '沈二', summary: '搭档' })]
+        : [],
+      options: [],
+    }));
+    vi.mocked(patchThread).mockResolvedValueOnce({
+      kind: 'ok',
+      row: threadRow({ status: 'resolved', entity_ids: ['ent_old', 'ent_2'], chapter_ids: ['chapter_old', 'chapter_2'] }),
+      storyCommit: {
+        id: 'commit_links', project_id: 'alpha', message: '关联人物与章节', author: 'author',
+        parent_id: null, created_at: '2026-09-28T00:00:00',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '编辑故事线 门外的人是谁' }));
+    await screen.findByText('第二章 · drafting · 第二章.md');
+    expect(screen.getByRole('button', { name: '移除关联 ent_old' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '移除章节关联 旧章节' })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('搜索可关联人物与地点'), { target: { value: '沈二' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索人物与地点' }));
+    fireEvent.click(await screen.findByRole('button', { name: '关联 沈二' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: '关联章节 第二章' }));
+    fireEvent.change(screen.getByLabelText('本次修改说明'), { target: { value: '关联人物与章节' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存故事线' }));
+
+    await waitFor(() => expect(patchThread).toHaveBeenCalledWith(
+      'alpha',
+      'thread_1',
+      {
+        title: '门外的人是谁', summary: '第一条伏笔', status: 'open',
+        entityIds: ['ent_old', 'ent_2'], chapterIds: ['chapter_old', 'chapter_2'],
+      },
+      'initial',
+      '',
+      '关联人物与章节',
+    ));
+    expect(screen.getByRole('status').textContent).toContain('commit_links');
+  });
+
+  it('节点读取故事内位置并跟随计划事件，不把计划写成已发生', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [] });
+    vi.mocked(fetchStoryEvents).mockResolvedValue({
+      kind: 'ok',
+      events: [{
+        id: 'evt_plan', project_id: 'alpha', title: '门外人现身', summary: '揭晓身份',
+        position_id: 'pos_1', occurrence: 'planned', evidence: [], metadata: {}, revision_id: 'rev_evt',
+        created_at: '', updated_at: '',
+      }],
+    });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [{
+      id: 'pos_1', project_id: 'alpha', label: '第八章门廊', chapter_id: 'ch_8', ordinal: 8,
+      calendar_label: '', revision_id: 'rev_pos', metadata: {}, created_at: '', updated_at: '',
+    }] });
+    vi.mocked(createThreadNode).mockResolvedValueOnce({
+      kind: 'ok',
+      row: {
+        id: 'node_new', project_id: 'alpha', thread_id: 'thread_1', stage: 'progress',
+        event_id: 'evt_plan', position_id: 'pos_1', occurrence: 'planned', note: '身份尚未揭晓',
+        evidence: [], metadata: {}, revision_id: 'rev_node', created_at: '', updated_at: '',
+      },
+      storyCommit: {
+        id: 'commit_node', project_id: 'alpha', message: '登记节点', author: 'author', parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    expect(await screen.findByText('这条故事线还没有节点。')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('节点阶段'), { target: { value: 'progress' } });
+    fireEvent.change(screen.getByLabelText('关联事件'), { target: { value: 'evt_plan' } });
+    fireEvent.change(screen.getByLabelText('节点故事位置'), { target: { value: 'pos_1' } });
+    fireEvent.change(screen.getByLabelText('节点说明'), { target: { value: '身份尚未揭晓' } });
+    fireEvent.change(screen.getByLabelText('节点提交说明'), { target: { value: '登记节点' } });
+    expect(screen.getByText('此节点将跟随事件记为“计划中，尚未发生”。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '登记节点' }));
+
+    await waitFor(() => expect(createThreadNode).toHaveBeenCalledWith('alpha', 'thread_1', {
+      stage: 'progress', eventId: 'evt_plan', positionId: 'pos_1', note: '身份尚未揭晓', message: '登记节点',
+    }));
+    await waitFor(() => expect(screen.getByText('推进 · 计划中，尚未发生')).toBeTruthy());
+    expect(screen.getByRole('status').textContent).toContain('commit_node');
+    expect(screen.getByText(/故事位置（故事内顺序）：第八章门廊/)).toBeTruthy();
+  });
+
+  it('作者可按当前 CAS 编辑节点并留下可恢复提交', async () => {
+    const original = storyNodeRow();
+    const updated = storyNodeRow({
+      stage: 'progress', note: '账簿在渡口出现过', revision_id: 'rev_node_2', updated_at: '2026-09-28T10:02:00',
+    });
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [original] });
+    vi.mocked(fetchStoryEvents).mockResolvedValue({ kind: 'ok', events: [storyEventRow({ occurrence: 'planned' })] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(patchThreadNode).mockResolvedValueOnce({
+      kind: 'ok', row: updated,
+      storyCommit: {
+        id: 'commit_node_edit', project_id: 'alpha', message: '线索推进到盘问', author: 'author',
+        parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('兑现 · 计划中，尚未发生');
+    fireEvent.click(screen.getByRole('button', { name: `编辑节点 ${original.id}` }));
+    fireEvent.change(screen.getByLabelText('节点阶段'), { target: { value: 'progress' } });
+    fireEvent.change(screen.getByLabelText('节点说明'), { target: { value: '账簿在渡口出现过' } });
+    fireEvent.change(screen.getByLabelText('节点提交说明'), { target: { value: '线索推进到盘问' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存节点' }));
+
+    await waitFor(() => expect(patchThreadNode).toHaveBeenCalledWith(
+      'alpha', original.id, {
+        stage: 'progress', event_id: original.event_id, position_id: original.position_id,
+        note: '账簿在渡口出现过',
+      }, original.revision_id, original.updated_at, '线索推进到盘问',
+    ));
+    await screen.findByText('推进 · 计划中，尚未发生');
+    expect(screen.getByText('账簿在渡口出现过')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('commit_node_edit');
+  });
+
+  it('移除节点须填写提交说明，并按该节点的当前版本删除', async () => {
+    const node = storyNodeRow();
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [node] });
+    vi.mocked(fetchStoryEvents).mockResolvedValue({ kind: 'ok', events: [storyEventRow()] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(deleteThreadNode).mockResolvedValueOnce({
+      kind: 'ok', row: node,
+      storyCommit: {
+        id: 'commit_node_delete', project_id: 'alpha', message: '移除重复线索', author: 'author',
+        parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('兑现 · 计划中，尚未发生');
+    fireEvent.click(screen.getByRole('button', { name: `移除节点 ${node.id}` }));
+    const confirm = screen.getByRole('button', { name: '确认移除节点' }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('节点移除提交说明'), { target: { value: '移除重复线索' } });
+    fireEvent.click(confirm);
+
+    await waitFor(() => expect(deleteThreadNode).toHaveBeenCalledWith('alpha', node, '移除重复线索'));
+    await screen.findByText('这条故事线还没有节点。');
+    expect(screen.getByRole('status').textContent).toContain('commit_node_delete');
+  });
+
+  it('作者可登记带提交快照的独立计划事件供故事线复用，不自动创建节点', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [] });
+    vi.mocked(fetchStoryEvents)
+      .mockResolvedValueOnce({ kind: 'ok', events: [] })
+      .mockResolvedValueOnce({ kind: 'ok', events: [{
+        id: 'evt_new', project_id: 'alpha', title: '门外人现身', summary: '她把账簿放在门槛上',
+        position_id: 'pos_8', occurrence: 'planned', evidence: [], metadata: {}, revision_id: 'rev_evt',
+        created_at: '', updated_at: '',
+      }] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [{
+      id: 'pos_8', project_id: 'alpha', label: '第八章门廊', chapter_id: 'chapter_8', ordinal: 8,
+      calendar_label: '', revision_id: 'rev_pos', metadata: {}, created_at: '', updated_at: '',
+    }] });
+    vi.mocked(createStoryEvent).mockResolvedValueOnce({
+      kind: 'ok',
+      row: {
+        id: 'evt_new', project_id: 'alpha', title: '门外人现身', summary: '她把账簿放在门槛上',
+        position_id: 'pos_8', occurrence: 'planned', evidence: [], metadata: {}, revision_id: 'rev_evt',
+        created_at: '', updated_at: '',
+      },
+      storyCommit: {
+        id: 'commit_evt', project_id: 'alpha', message: '登记门外人现身', author: 'author',
+        parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('这条故事线还没有节点。');
+    fireEvent.click(screen.getByRole('button', { name: '新增独立事件' }));
+    fireEvent.change(screen.getByLabelText('事件标题'), { target: { value: '门外人现身' } });
+    fireEvent.change(screen.getByLabelText('事件简介'), { target: { value: '她把账簿放在门槛上' } });
+    fireEvent.change(screen.getByLabelText('事件发生状态'), { target: { value: 'planned' } });
+    fireEvent.change(screen.getByLabelText('事件故事位置'), { target: { value: 'pos_8' } });
+    fireEvent.change(screen.getByLabelText('事件提交说明'), { target: { value: '登记门外人现身' } });
+    fireEvent.click(screen.getByRole('button', { name: '登记事件' }));
+
+    await waitFor(() => expect(createStoryEvent).toHaveBeenCalledWith('alpha', {
+      title: '门外人现身', summary: '她把账簿放在门槛上', positionId: 'pos_8', occurrence: 'planned',
+    }, '登记门外人现身'));
+    expect(screen.getByRole('option', { name: '门外人现身 · 计划中' })).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('commit_evt');
+    expect(screen.getByRole('status').textContent).toContain('未自动登记节点');
+    expect(createThreadNode).not.toHaveBeenCalled();
+  });
+
+  it('编辑事件带当前 CAS 与 Story Commit，并重读被同步的线节点', async () => {
+    const planned = storyEventRow();
+    const occurred = storyEventRow({
+      title: '门外人身份揭晓', occurrence: 'occurred', revision_id: 'rev_evt_2', updated_at: '2026-09-28T10:02:00',
+    });
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes)
+      .mockResolvedValueOnce({ kind: 'ok', nodes: [storyNodeRow()] })
+      .mockResolvedValueOnce({ kind: 'ok', nodes: [storyNodeRow({ occurrence: 'occurred', revision_id: 'rev_node_2' })] });
+    vi.mocked(fetchStoryEvents)
+      .mockResolvedValueOnce({ kind: 'ok', events: [planned] })
+      .mockResolvedValueOnce({ kind: 'ok', events: [occurred] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(patchStoryEvent).mockResolvedValueOnce({
+      kind: 'ok', row: occurred,
+      storyCommit: {
+        id: 'commit_evt_2', project_id: 'alpha', message: '门外人已经现身', author: 'author',
+        parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('兑现 · 计划中，尚未发生');
+    fireEvent.click(screen.getByRole('button', { name: '编辑事件 门外人现身' }));
+    fireEvent.change(screen.getByLabelText('事件标题'), { target: { value: '门外人身份揭晓' } });
+    fireEvent.change(screen.getByLabelText('事件发生状态'), { target: { value: 'occurred' } });
+    fireEvent.change(screen.getByLabelText('事件提交说明'), { target: { value: '门外人已经现身' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存事件' }));
+
+    await waitFor(() => expect(patchStoryEvent).toHaveBeenCalledWith(
+      'alpha', 'evt_1', {
+        title: '门外人身份揭晓', summary: planned.summary, position_id: null, occurrence: 'occurred',
+      }, 'rev_evt_1', '2026-09-28T10:00:00', '门外人已经现身',
+    ));
+    await screen.findByText('兑现 · 已发生');
+    expect((await screen.findAllByText('门外人身份揭晓 · 已发生')).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByRole('status').textContent).toContain('commit_evt_2');
+    expect(createStoryEvent).not.toHaveBeenCalled();
+  });
+
+  it('移除事件要有 Story Commit 说明并从服务端重读已解除的节点', async () => {
+    const event = storyEventRow({ occurrence: 'occurred' });
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes)
+      .mockResolvedValueOnce({ kind: 'ok', nodes: [storyNodeRow({ occurrence: 'occurred' })] })
+      .mockResolvedValueOnce({ kind: 'ok', nodes: [storyNodeRow({ event_id: null, occurrence: 'occurred' })] });
+    vi.mocked(fetchStoryEvents)
+      .mockResolvedValueOnce({ kind: 'ok', events: [event] })
+      .mockResolvedValueOnce({ kind: 'ok', events: [] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(deleteStoryEvent).mockResolvedValueOnce({
+      kind: 'ok', row: event,
+      storyCommit: {
+        id: 'commit_evt_remove', project_id: 'alpha', message: '移除误记事件', author: 'author',
+        parent_id: null, created_at: '',
+      },
+    });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('兑现 · 已发生');
+    fireEvent.click(screen.getByRole('button', { name: '移除事件 门外人现身' }));
+    fireEvent.change(screen.getByLabelText('事件移除提交说明'), { target: { value: '移除误记事件' } });
+    fireEvent.click(screen.getByRole('button', { name: '确认移除事件 门外人现身' }));
+
+    await waitFor(() => expect(deleteStoryEvent).toHaveBeenCalledWith(
+      'alpha', 'evt_1', 'rev_evt_1', '2026-09-28T10:00:00', '移除误记事件',
+    ));
+    await screen.findByText(/关联事件：未关联/);
+    expect(screen.getByText('同项目还没有事件。')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('commit_evt_remove');
+  });
+
+  it('事件写入结果未知时锁住再次登记，重读同项目事件后才解锁', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [] });
+    vi.mocked(fetchStoryEvents)
+      .mockResolvedValueOnce({ kind: 'ok', events: [] })
+      .mockResolvedValueOnce({ kind: 'ok', events: [{
+        id: 'evt_landed', project_id: 'alpha', title: '门外人现身', summary: '', position_id: null,
+        occurrence: 'planned', evidence: [], metadata: {}, revision_id: 'rev_evt', created_at: '', updated_at: '',
+      }] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(createStoryEvent).mockResolvedValueOnce({ kind: 'unknown-outcome', detail: 'network' });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('这条故事线还没有节点。');
+    fireEvent.click(screen.getByRole('button', { name: '新增独立事件' }));
+    fireEvent.change(screen.getByLabelText('事件标题'), { target: { value: '门外人现身' } });
+    fireEvent.change(screen.getByLabelText('事件提交说明'), { target: { value: '登记门外人现身' } });
+    const save = screen.getByRole('button', { name: '登记事件' }) as HTMLButtonElement;
+    fireEvent.click(save);
+
+    expect(await screen.findByText('事件写入结果未知。请重新读取事件后核对，再决定是否重试。')).toBeTruthy();
+    expect(save.disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '重新读取节点与选项' }));
+    await waitFor(() => expect(fetchStoryEvents).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(save.disabled).toBe(false));
+    expect(screen.getByRole('option', { name: '门外人现身 · 计划中' })).toBeTruthy();
+    expect(createStoryEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('节点登记连接中断时标为结果未知，必须先重读才能决定是否重试', async () => {
+    vi.mocked(fetchThreads).mockResolvedValue({ kind: 'ok', threads: [threadRow()] });
+    vi.mocked(fetchThreadNodes).mockResolvedValue({ kind: 'ok', nodes: [] });
+    vi.mocked(fetchStoryEvents).mockResolvedValue({ kind: 'ok', events: [] });
+    vi.mocked(fetchStoryPositions).mockResolvedValue({ kind: 'ok', positions: [] });
+    vi.mocked(createThreadNode).mockResolvedValueOnce({ kind: 'unknown-outcome', detail: 'network' });
+    await openFace('故事线');
+    fireEvent.click(screen.getByRole('button', { name: '查看节点' }));
+    await screen.findByText('这条故事线还没有节点。');
+
+    fireEvent.change(screen.getByLabelText('节点提交说明'), { target: { value: '登记这条节点' } });
+    fireEvent.click(screen.getByRole('button', { name: '登记节点' }));
+    expect(await screen.findByText('节点登记结果未知。请重新读取节点核对，再决定是否重试。')).toBeTruthy();
+    expect(createThreadNode).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '重新读取节点与选项' }));
+    await waitFor(() => expect(fetchThreadNodes).toHaveBeenCalledTimes(2));
+    expect(createThreadNode).toHaveBeenCalledTimes(1);
   });
 });

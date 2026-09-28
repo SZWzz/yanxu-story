@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { App } from './App';
 import { useAgentStore } from './state/agent';
 import type { AppConfig } from './services/config';
+import { localDateTime } from './lib/time';
 
 function config(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -176,7 +177,9 @@ describe('<App>', () => {
     const old = await screen.findByRole('button', { name: /六月的一格/ });
     const label = (old.textContent ?? '').replace('六月的一格', '');
     expect(label).not.toContain(longAgo);
-    expect(label).toMatch(/\d{1,2}.\d{1,2}.\d{2}:\d{2}/);
+    // 日期外观属于运行作者机器的 locale，不在这里把 CI 锁成某一种日期顺序或 12/24 小时制。
+    expect(label).toBe(localDateTime(longAgo));
+    expect(label).not.toMatch(/^\d{4}-\d{2}-\d{2}T.*Z$/);
   });
 
   it('asks for login rather than rendering a fake workspace when unauthenticated', async () => {

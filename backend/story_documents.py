@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .story_state import StoryStateError, StoryStateStore
 from .utils import get_note_content, save_note, validate_path_security
@@ -115,14 +115,71 @@ class ChapterDocumentAdapter:
         *,
         expected_revision_id: str | None = None,
         expected_updated_at: str | None = None,
+        expected_content_fingerprint: str | None = None,
+        pre_write_check: Callable[[], None] | None = None,
+        after_update: Callable[[dict[str, Any]], None] | None = None,
         content: str | None = None,
         content_supplied: bool = False,
         author: str = "author",
         **changes: Any,
     ) -> dict[str, Any]:
+        rollback_state: dict[str, Any] = {}
+        try:
+            if pre_write_check is not None or after_update is not None:
+                with self.store.transaction(immediate=True):
+                    updated = self._update_impl(
+                        chapter_id,
+                        expected_revision_id=expected_revision_id,
+                        expected_updated_at=expected_updated_at,
+                        expected_content_fingerprint=expected_content_fingerprint,
+                        pre_write_check=pre_write_check,
+                        after_update=after_update,
+                        content=content,
+                        content_supplied=content_supplied,
+                        author=author,
+                        rollback_state=rollback_state,
+                        **changes,
+                    )
+            else:
+                updated = self._update_impl(
+                    chapter_id,
+                    expected_revision_id=expected_revision_id,
+                    expected_updated_at=expected_updated_at,
+                    expected_content_fingerprint=expected_content_fingerprint,
+                    content=content,
+                    content_supplied=content_supplied,
+                    author=author,
+                    rollback_state=rollback_state,
+                    **changes,
+                )
+        except Exception:
+            if rollback_state:
+                self._restore_content_if_untouched(
+                    rollback_state["full_path"],
+                    written=rollback_state["written"],
+                    old_content=rollback_state["old_content"],
+                )
+            raise
+        return self._with_content(updated) if updated is not None else None
+
+    def _update_impl(
+        self,
+        chapter_id: str,
+        *,
+        expected_revision_id: str | None,
+        expected_updated_at: str | None,
+        expected_content_fingerprint: str | None,
+        pre_write_check: Callable[[], None] | None = None,
+        after_update: Callable[[dict[str, Any]], None] | None = None,
+        content: str | None,
+        content_supplied: bool,
+        author: str,
+        rollback_state: dict[str, Any],
+        **changes: Any,
+    ) -> dict[str, Any] | None:
         chapter = self.store.get_chapter(chapter_id)
         if chapter is None:
-            return None  # type: ignore[return-value]
+            return None
         if content_supplied and not isinstance(content, str):
             raise StoryDocumentError("content must be a string")
         if expected_revision_id is not None and expected_revision_id != chapter["current_revision_id"]:
@@ -130,30 +187,33 @@ class ChapterDocumentAdapter:
                 f"revision conflict: expected {expected_revision_id}, current {chapter['current_revision_id']}"
             )
         old_content = get_note_content(str(self.notes_root), chapter["note_path"])
+        if expected_content_fingerprint is not None:
+            if old_content is None or content_fingerprint(old_content) != expected_content_fingerprint:
+                raise StoryStateError("chapter content fingerprint conflict")
+        if pre_write_check is not None:
+            pre_write_check()
         new_hash = content_fingerprint(content) if content_supplied else None
         new_length = len(content) if content_supplied else None
         if content_supplied:
+            rollback_state.update(
+                full_path=self._full_path(chapter["note_path"]),
+                written=content,
+                old_content=old_content,
+            )
             if not save_note(str(self.notes_root), chapter["note_path"], content):
                 raise StoryDocumentError("could not save chapter note")
-        try:
-            updated = self.store.update_chapter(
-                chapter_id,
-                expected_revision_id=expected_revision_id,
-                expected_updated_at=expected_updated_at,
-                content_hash=new_hash,
-                content_length=new_length,
-                author=author,
-                **changes,
-            )
-        except Exception:
-            if content_supplied:
-                self._restore_content_if_untouched(
-                    self._full_path(chapter["note_path"]),
-                    written=content,
-                    old_content=old_content,
-                )
-            raise
-        return self._with_content(updated)
+        updated = self.store.update_chapter(
+            chapter_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            content_hash=new_hash,
+            content_length=new_length,
+            author=author,
+            **changes,
+        )
+        if after_update is not None and updated is not None:
+            after_update(updated)
+        return updated
 
     def _restore_content_if_untouched(
         self, full_path: Path, *, written: str | None, old_content: str | None

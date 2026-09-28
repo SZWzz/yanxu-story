@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import zipfile
 from pathlib import Path
@@ -18,6 +19,11 @@ import pytest
 from backend.agent_store import AgentStore
 from backend.ai import get_model_settings, update_model_settings
 from backend.provider_credentials import _CONFIG_FILE_ENV
+from backend.context_builder import build_context
+from backend.story_documents import ChapterDocumentAdapter
+from backend.story_jobs import DurableJobService, JobError
+from backend.story_narrative import NarrativeError, NarrativeStore
+from backend.story_review import ReviewService
 from backend.story_backup import (
     BackupError,
     create_story_backup,
@@ -249,7 +255,7 @@ def test_a_vault_without_credentials_backs_up_unchanged(tmp_path, monkeypatch):
 
 
 def test_the_engine_directory_never_enters_the_archive(tmp_path):
-    """Deliveries, trash and the live database are engine state, not 正文."""
+    """Unreferenced engine files, trash and the live database stay outside the archive."""
 
     store = _project(tmp_path, "gate-engine")
     deliveries = tmp_path / ".storyide" / "deliveries" / "gate-engine"
@@ -319,6 +325,16 @@ def test_a_project_backup_carries_no_rows_from_another_project(tmp_path, monkeyp
     alpha.create_entity(kind="character", name="甲的人物", summary="只在甲的包里")
     beta.create_entity(kind="character", name="乙的人物", summary="乙的秘密")
     AgentStore(beta).create_session()
+    beta_adapter = ChapterDocumentAdapter(tmp_path, beta)
+    beta_adapter.create(
+        note_path="beta-delivery.md",
+        title="乙项目交付",
+        content="乙项目交付专属字节，不得进入甲的包。",
+        status="completed",
+    )
+    beta_delivery = NarrativeStore(beta, notes_root=tmp_path).create_delivery(
+        title="乙项目私有交付"
+    )
     notes.mkdir(parents=True, exist_ok=True)
     (notes / "a.md").write_text("# 甲\n", encoding="utf-8")
 
@@ -327,6 +343,7 @@ def test_a_project_backup_carries_no_rows_from_another_project(tmp_path, monkeyp
     inner = tmp_path / "inner.sqlite3"
     with zipfile.ZipFile(artifact) as archive:
         assert set(archive.namelist()) == {"manifest.json", "story.sqlite3", "documents/a.md"}
+        assert Path(beta_delivery["artifact_path"]).is_file()
         inner.write_bytes(archive.read("story.sqlite3"))
         leaked = [
             name
@@ -495,6 +512,335 @@ def test_a_restored_project_answers_the_position_queries_it_was_backed_up_with(t
     for node_id, stage in ((plant["id"], "plant"), (payoff["id"], "payoff")):
         node = reopened.get_thread_node(node_id)
         assert node is not None and node["stage"] == stage, f"故事线节点没跟着恢复：{node_id} / {stage}"
+
+
+def test_backup_restore_keeps_k07_artifacts_readable_in_the_new_vault(tmp_path, monkeypatch):
+    """K07 新增的叙事、审计与交付状态要在新目录通过产品读法完整回来。
+
+    `.storyide` 整棵树不进普通文档包，但交付文件是不可变历史输出；仅恢复数据库行会
+    留下一条仍指向旧 vault 的绝对路径，迁移到另一台机器后就成了坏链接。
+    """
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    project_id = "gate-k07-artifacts"
+    store = _project(tmp_path, project_id)
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    chapter = adapter.create(
+        note_path="chapters/opening.md",
+        title="灯塔来信",
+        content="顾宁在灯塔里找到一封信。",
+        status="completed",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    cards = narrative.create_card_set(chapter_id=chapter["id"], count=2, seed=7)
+    selected = narrative.select_card(cards["card_set"]["id"], cards["cards"][0]["id"])
+
+    draft_context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    draft_run = narrative.create_run(
+        chapter_id=chapter["id"],
+        kind="draft",
+        card_set_id=selected["card_set"]["id"],
+        selected_card_id=selected["card_set"]["selected_card_id"],
+        context_manifest=draft_context,
+    )
+    jobs = DurableJobService(store)
+    draft_job, draft_lease = jobs.claim(worker_id="backup-test", job_id=draft_run["job_id"])
+    assert draft_job is not None
+    jobs.finish(draft_job["id"], draft_lease, result={"text": "stub draft result"})
+    narrative.sync_run(draft_run["id"])
+    draft = narrative.stage_draft_candidate(
+        draft_run["id"], title="灯塔来信·候选", content="信纸背面还有一行字。"
+    )
+
+    setting_context = build_context(
+        tmp_path,
+        store,
+        scene="relationship_analysis",
+        chapter_id=None,
+        scope="project",
+    )
+    setting_run = narrative.create_run(kind="setting", chapter_id="", context_manifest=setting_context)
+    setting_job, setting_lease = jobs.claim(worker_id="backup-test", job_id=setting_run["job_id"])
+    assert setting_job is not None
+    jobs.finish(
+        setting_job["id"],
+        setting_lease,
+        result={"output": {"candidates": [
+            {"kind": "entity", "payload": {"kind": "character", "name": "顾宁的姐姐"}}
+        ]}},
+    )
+    narrative.sync_run(setting_run["id"])
+    setting = narrative.stage_setting_candidates(setting_run["id"])["candidates"][0]
+
+    review = ReviewService(store, notes_root=tmp_path)
+    audit = review.create_audit(
+        chapter_id=chapter["id"],
+        chapter_revision_id=chapter["current_revision_id"],
+        run_rules=True,
+    )
+    finding = review.add_finding(
+        audit_id=audit["id"],
+        rule_id="backup.roundtrip",
+        severity="warning",
+        message="恢复后仍可定位这条审计证据。",
+        source={"chapter_id": chapter["id"]},
+    )
+    delivery = narrative.create_delivery(format="markdown", title="灯塔来信·历史交付")
+    delivery_bytes = Path(delivery["artifact_path"]).read_bytes()
+
+    archive = create_story_backup(store, tmp_path, tmp_path / "k07-artifacts.zip")
+    manifest = _manifest(archive)
+    assert {
+        "card_sets",
+        "story_cards",
+        "narrative_runs",
+        "draft_candidates",
+        "setting_candidates",
+        "story_audits",
+        "story_findings",
+        "delivery_artifacts",
+    } <= set(manifest["counted_tables"])
+
+    # Simulate restoring elsewhere: the source vault's engine directory is unavailable.
+    shutil.rmtree(tmp_path / ".storyide" / "deliveries" / project_id)
+    restored = tmp_path / "restored-k07-artifacts"
+    restore_story_backup(archive, restored, project_id=project_id)
+
+    reopened = StoryStateStore(restored, project_id=project_id)
+    restored_narrative = NarrativeStore(reopened, notes_root=restored)
+    restored_review = ReviewService(reopened, notes_root=restored)
+    restored_cards = restored_narrative.get_card_set(cards["card_set"]["id"])
+    assert restored_cards["card_set"]["selected_card_id"] == selected["card_set"]["selected_card_id"]
+    assert restored_narrative.get_run(draft_run["id"])["status"] == "succeeded"
+    restored_draft = restored_narrative.get_candidate(draft["id"])
+    assert restored_draft["content"] == draft["content"]
+    assert restored_draft["freshness"]["state"] == "fresh"
+    restored_setting = restored_narrative.get_setting_candidate(setting["id"])
+    assert restored_setting["payload"] == setting["payload"]
+    assert restored_setting["freshness"]["state"] == "fresh"
+    assert restored_review.get_audit(audit["id"])["freshness"]["state"] == "fresh"
+    restored_findings = restored_review.list_findings(audit_id=audit["id"])
+    assert [item["id"] for item in restored_findings] == [finding["id"]]
+    assert restored_findings[0]["message"] == finding["message"]
+
+    restored_delivery = restored_narrative.get_delivery(delivery["id"])
+    restored_delivery_path = Path(restored_delivery["artifact_path"])
+    assert restored_delivery_path.is_relative_to(restored / ".storyide" / "deliveries" / project_id)
+    assert restored_delivery_path.read_bytes() == delivery_bytes
+    assert restored_delivery["freshness"]["state"] == "fresh"
+
+
+def test_retry_lineage_survives_zip_restore_and_unknown_child_blocks_parent_retry(tmp_path, monkeypatch):
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    project_id = "gate-retry-lineage"
+    store = _project(tmp_path, project_id)
+    jobs = DurableJobService(store)
+    failed = jobs.enqueue(task="audit", input={"chapter": "restore"}, idempotency_key="lineage-root")
+    _, lease = jobs.claim(worker_id="backup-test", job_id=failed["id"])
+    jobs.finish(failed["id"], lease, error={"code": "provider_unavailable"})
+    retry = jobs.retry(failed["id"], idempotency_key="lineage-retry-2")
+
+    archive = create_story_backup(store, tmp_path, tmp_path / "retry-lineage.zip")
+    restored_root = tmp_path / "restored-retry-lineage"
+    restore_story_backup(archive, restored_root, project_id=project_id)
+
+    restored_store = StoryStateStore(restored_root, project_id=project_id)
+    restored_jobs = DurableJobService(restored_store)
+    assert restored_jobs.get(retry["id"])["status"] == "outcome_unknown"
+    links = [event for event in restored_jobs.events(failed["id"]) if event["event_type"] == "retry_created"]
+    assert len(links) == 1, links
+    assert links[0]["payload"]["retry_job_id"] == retry["id"], links
+    with pytest.raises(JobError, match="outcome_unknown_requires_manual_review"):
+        restored_jobs.retry(failed["id"], idempotency_key="lineage-retry-3")
+
+
+def test_backup_restore_keeps_a_stale_draft_candidate_stale_and_unapplicable(tmp_path, monkeypatch):
+    """A backup must not make a candidate current when its source context already changed."""
+
+    _outside_vault_credentials(monkeypatch, tmp_path)
+    project_id = "gate-k07-stale-candidate"
+    store = _project(tmp_path, project_id)
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    chapter = adapter.create(
+        note_path="chapters/opening.md",
+        title="灯塔来信",
+        content="顾宁在灯塔里找到一封信。",
+        status="completed",
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+    )
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft", context_manifest=context)
+    candidate = narrative.stage_draft_candidate(
+        run["id"], title="灯塔来信·候选", content="信纸背面还有一行字。"
+    )
+
+    store.create_entity(kind="character", name="后来加入的人物")
+    stale = narrative.get_candidate(candidate["id"])
+    assert stale["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+
+    archive = create_story_backup(store, tmp_path, tmp_path / "k07-stale-candidate.zip")
+    restored = tmp_path / "restored-k07-stale-candidate"
+    restore_story_backup(archive, restored, project_id=project_id)
+    reopened = StoryStateStore(restored, project_id=project_id)
+    restored_narrative = NarrativeStore(reopened, notes_root=restored)
+    restored_candidate = restored_narrative.get_candidate(candidate["id"])
+
+    assert restored_candidate["freshness"] == {"state": "stale", "reason": "source_context_changed"}
+    with pytest.raises(NarrativeError, match="stale"):
+        restored_narrative.apply_draft(
+            candidate["id"],
+            adapter=ChapterDocumentAdapter(restored, reopened),
+        )
+    assert ChapterDocumentAdapter(restored, reopened).get(chapter["id"])["content"] == chapter["content"]
+
+
+def test_restore_refuses_a_torn_delivery_file_map(tmp_path):
+    store = _project(tmp_path, "gate-torn-delivery-map")
+    ChapterDocumentAdapter(tmp_path, store).create(
+        note_path="opening.md", title="开篇", content="正文", status="completed"
+    )
+    NarrativeStore(store).create_delivery(title="必须跟随的历史交付")
+    artifact = create_story_backup(store, tmp_path, tmp_path / "complete-delivery.zip")
+
+    manifest = _manifest(artifact)
+    artifact_id, entry = next(iter(manifest["delivery_files"].items()))
+    manifest["delivery_files"].pop(artifact_id)
+    manifest["files"].pop(entry["member"])
+    torn = tmp_path / "torn-delivery.zip"
+    with zipfile.ZipFile(artifact) as source, zipfile.ZipFile(torn, "w") as target:
+        target.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+        for name in source.namelist():
+            if name not in {"manifest.json", entry["member"]}:
+                target.writestr(name, source.read(name))
+
+    restored = tmp_path / "restored-torn-delivery"
+    with pytest.raises(BackupError, match="delivery file map does not match restored records"):
+        restore_story_backup(torn, restored, project_id=store.project_id)
+    assert not restored.exists()
+
+
+def test_restore_refuses_a_windows_drive_relative_delivery_filename(tmp_path):
+    store = _project(tmp_path, "gate-drive-relative-delivery")
+    ChapterDocumentAdapter(tmp_path, store).create(
+        note_path="opening.md", title="开篇", content="正文", status="completed"
+    )
+    NarrativeStore(store).create_delivery(title="不能逃逸到其他卷的交付")
+    artifact = create_story_backup(store, tmp_path, tmp_path / "portable-delivery.zip")
+
+    manifest = _manifest(artifact)
+    delivery_id = next(iter(manifest["delivery_files"]))
+    manifest["delivery_files"][delivery_id]["filename"] = "C:escape.md"
+    tampered = tmp_path / "drive-relative-delivery.zip"
+    with zipfile.ZipFile(artifact) as source, zipfile.ZipFile(tampered, "w") as target:
+        target.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+        for name in source.namelist():
+            if name != "manifest.json":
+                target.writestr(name, source.read(name))
+
+    restored = tmp_path / "restored-drive-relative-delivery"
+    with pytest.raises(BackupError, match="delivery file map does not match members"):
+        restore_story_backup(tampered, restored, project_id=store.project_id)
+    assert not restored.exists()
+
+
+def test_backup_refuses_a_delivery_artifact_path_outside_the_project_directory(tmp_path):
+    store = _project(tmp_path, "gate-delivery-path")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="opening.md", title="开篇", content="正文", status="completed")
+    delivery = NarrativeStore(store).create_delivery(title="合法交付")
+    external = tmp_path / "unrelated.md"
+    external.write_text("不应被项目备份读取的外部文件", encoding="utf-8")
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE delivery_artifacts SET artifact_path = ? WHERE id = ? AND project_id = ?",
+            (str(external), delivery["id"], store.project_id),
+        )
+
+    destination = tmp_path / "unsafe-delivery.zip"
+    with pytest.raises(BackupError, match="not a direct child of this project's delivery directory"):
+        create_story_backup(store, tmp_path, destination)
+    assert not destination.exists()
+
+
+def test_backup_refuses_to_claim_a_missing_delivery_file_is_restorable(tmp_path):
+    store = _project(tmp_path, "gate-missing-delivery")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="opening.md", title="开篇", content="正文", status="completed")
+    delivery = NarrativeStore(store).create_delivery(title="缺失的交付")
+    Path(delivery["artifact_path"]).unlink()
+
+    destination = tmp_path / "missing-delivery.zip"
+    with pytest.raises(BackupError, match="delivery artifact file is missing"):
+        create_story_backup(store, tmp_path, destination)
+    assert not destination.exists()
+
+
+def test_backup_destination_cannot_overwrite_a_delivery_artifact(tmp_path):
+    store = _project(tmp_path, "gate-delivery-destination")
+    ChapterDocumentAdapter(tmp_path, store).create(
+        note_path="opening.md", title="开篇", content="正文", status="completed"
+    )
+    delivery = NarrativeStore(store).create_delivery(title="不能被覆盖的历史")
+    destination = Path(delivery["artifact_path"])
+    original = destination.read_bytes()
+
+    with pytest.raises(BackupError, match="destination must differ from a delivery artifact"):
+        create_story_backup(store, tmp_path, destination)
+    assert destination.read_bytes() == original
+
+
+def test_a_legacy_archive_without_delivery_file_members_still_restores(tmp_path):
+    store = _project(tmp_path, "gate-legacy-delivery")
+    adapter = ChapterDocumentAdapter(tmp_path, store)
+    adapter.create(note_path="opening.md", title="开篇", content="正文", status="completed")
+    delivery = NarrativeStore(store).create_delivery(title="旧格式交付")
+    current = create_story_backup(store, tmp_path, tmp_path / "current-delivery.zip")
+
+    # Before delivery exports were added to backups, the DB row existed but the engine
+    # file and its manifest map did not. Preserve that archive shape as a compatibility
+    # proof instead of mistaking a missing legacy member for archive corruption.
+    manifest = _manifest(current)
+    removed_members = {entry["member"] for entry in manifest.pop("delivery_files").values()}
+    for member in removed_members:
+        manifest["files"].pop(member)
+    legacy = tmp_path / "legacy-delivery.zip"
+    with zipfile.ZipFile(current) as source, zipfile.ZipFile(legacy, "w") as target:
+        target.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False).encode("utf-8"))
+        for name in source.namelist():
+            if name not in removed_members and name != "manifest.json":
+                target.writestr(name, source.read(name))
+
+    shutil.rmtree(tmp_path / ".storyide" / "deliveries" / store.project_id)
+    restored = tmp_path / "restored-legacy-delivery"
+    restore_story_backup(legacy, restored, project_id=store.project_id)
+
+    reopened = StoryStateStore(restored, project_id=store.project_id)
+    restored_delivery = NarrativeStore(reopened).get_delivery(delivery["id"])
+    assert restored_delivery["id"] == delivery["id"]
+    assert restored_delivery["metadata"]["title"] == "旧格式交付"
+
+
+def test_restore_removes_its_private_staging_tree_after_publication(tmp_path):
+    store = _project(tmp_path, "gate-restore-staging")
+    artifact = create_story_backup(store, tmp_path, tmp_path / "staging.zip")
+    restored = tmp_path / "restored-staging"
+
+    restore_story_backup(artifact, restored, project_id=store.project_id)
+
+    assert (restored / RESTORED_DB).is_file()
+    assert list(tmp_path.glob(f".{restored.name}.restore-*")) == []
 
 
 def test_a_restored_project_still_reads_its_conversation_and_its_commit_history(tmp_path, monkeypatch):

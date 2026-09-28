@@ -1,5 +1,7 @@
+import pytest
+
 from backend.story_documents import ChapterDocumentAdapter
-from backend.story_jobs import DurableJobService
+from backend.story_jobs import DurableJobService, JobError
 from backend.story_review import ReviewService
 from backend.story_state import StoryStateStore
 
@@ -98,13 +100,18 @@ def test_story_checkpoints_capture_review_and_job_workflow_state(tmp_path):
         severity="info",
         message="保留伏笔",
     )
-    job = DurableJobService(store).enqueue(
+    jobs = DurableJobService(store)
+    job = jobs.enqueue(
         task="story.review",
         input={"chapter_id": chapter["id"]},
         idempotency_key="review-workflow-1",
         chapter_id=chapter["id"],
         chapter_revision_id=chapter["current_revision_id"],
     )
+    retry_root = jobs.enqueue(task="story.audit", input={"chapter_id": chapter["id"]}, idempotency_key="retry-root")
+    _, retry_root_lease = jobs.claim(worker_id="snapshot-test", job_id=retry_root["id"])
+    jobs.finish(retry_root["id"], retry_root_lease, error={"code": "provider_unavailable"})
+    retry = jobs.retry(retry_root["id"], idempotency_key="retry-child")
     commit = review.commit(
         audit_id=audit["id"],
         message="包含工作流状态",
@@ -113,11 +120,17 @@ def test_story_checkpoints_capture_review_and_job_workflow_state(tmp_path):
     snapshot = store.get_commit(commit["id"])["snapshot"]
     assert snapshot["audits"][0]["id"] == audit["id"]
     assert snapshot["findings"][0]["id"] == finding["id"]
-    assert snapshot["jobs"][0]["id"] == job["id"]
+    assert {item["id"] for item in snapshot["jobs"]} >= {job["id"], retry_root["id"], retry["id"]}
+    assert any(
+        event["job_id"] == retry_root["id"]
+        and event["event_type"] == "retry_created"
+        and event["payload"]["retry_job_id"] == retry["id"]
+        for event in snapshot["job_events"]
+    ), snapshot["job_events"]
 
     # Later workflow state must be removed by restoring the checkpoint, then
     # the checkpoint's auditable state must be present again.
-    DurableJobService(store).cancel(job["id"])
+    jobs.cancel(job["id"])
     review.add_finding(
         audit_id=audit["id"],
         rule_id="later.note",
@@ -129,4 +142,10 @@ def test_story_checkpoints_capture_review_and_job_workflow_state(tmp_path):
     restored = store.restore_commit(commit["id"])
     assert restored["commit"]["id"]
     assert len(review.list_findings(audit_id=audit["id"])) == 1
-    assert DurableJobService(store).get(job["id"])["status"] == "outcome_unknown"
+    assert jobs.get(job["id"])["status"] == "outcome_unknown"
+    assert jobs.get(retry["id"])["status"] == "outcome_unknown"
+    restored_links = [event for event in jobs.events(retry_root["id"]) if event["event_type"] == "retry_created"]
+    assert len(restored_links) == 1, restored_links
+    assert restored_links[0]["payload"]["retry_job_id"] == retry["id"], restored_links
+    with pytest.raises(JobError, match="outcome_unknown_requires_manual_review"):
+        jobs.retry(retry_root["id"], idempotency_key="retry-after-restore")

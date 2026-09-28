@@ -20,6 +20,7 @@ import uuid
 from typing import Any, Iterable, Mapping
 
 from .story_jobs import DurableJobService, JobError
+from .story_documents import content_fingerprint
 from .story_knowledge import sync_story_record
 from .story_state import StoryStateError
 
@@ -316,6 +317,99 @@ class NarrativeStore:
         item = dict(row)
         item["risks"] = _parse(item.pop("risks_json"), [])
         return item
+
+    def _run_context_freshness(
+        self,
+        run_id: str,
+        current_fingerprints: dict[str, dict[str, str]] | None = None,
+        run_row: Any | None = None,
+    ) -> dict[str, str]:
+        cache = current_fingerprints if current_fingerprints is not None else {}
+        if run_id in cache:
+            return dict(cache[run_id])
+        if run_row is None:
+            with self.store._connect() as connection:
+                run_row = connection.execute(
+                    """
+                    SELECT context_manifest_json, context_fingerprint
+                    FROM narrative_runs WHERE id = ? AND project_id = ?
+                    """,
+                    (run_id, self.store.project_id),
+                ).fetchone()
+        if run_row is None:
+            result = {"state": "stale", "reason": "narrative_run_missing"}
+            cache[run_id] = result
+            return dict(result)
+        manifest = _parse(run_row["context_manifest_json"], {})
+        if not isinstance(manifest, Mapping):
+            result = {"state": "unverifiable", "reason": "context_manifest_invalid"}
+            cache[run_id] = result
+            return dict(result)
+        if not manifest:
+            # Direct legacy runs with no context bundle had no project sources
+            # to invalidate; their chapter bindings are checked separately.
+            result = {"state": "fresh", "reason": ""}
+            cache[run_id] = result
+            return dict(result)
+        options = manifest.get("context_options")
+        if not isinstance(options, Mapping):
+            result = {"state": "unverifiable", "reason": "context_options_missing"}
+            cache[run_id] = result
+            return dict(result)
+        try:
+            from .context_builder import build_context
+
+            current = build_context(self.notes_root, self.store, **dict(options))
+        except (StoryStateError, OSError, UnicodeError, ValueError, TypeError, KeyError):
+            result = {"state": "unverifiable", "reason": "source_context_unavailable"}
+            cache[run_id] = result
+            return dict(result)
+        if str(current.get("fingerprint") or "") != str(run_row["context_fingerprint"] or ""):
+            result = {"state": "stale", "reason": "source_context_changed"}
+        else:
+            result = {"state": "fresh", "reason": ""}
+        cache[run_id] = result
+        return dict(result)
+
+    def _candidate_freshness(
+        self,
+        candidate: Mapping[str, Any],
+        current_fingerprints: dict[str, dict[str, str]] | None = None,
+    ) -> dict[str, str]:
+        if str(candidate.get("status") or "") == "stale":
+            return {"state": "stale", "reason": "candidate_stale"}
+        chapter_id = str(candidate.get("chapter_id") or "")
+        chapter = self.store.get_chapter(chapter_id)
+        if chapter is None:
+            return {"state": "stale", "reason": "chapter_missing"}
+        if str(chapter.get("current_revision_id") or "") != str(candidate.get("base_revision_id") or ""):
+            return {"state": "stale", "reason": "chapter_revision_changed"}
+        run_id = str(candidate.get("narrative_run_id") or "")
+        with self.store._connect() as connection:
+            run_row = connection.execute(
+                "SELECT input_json, context_manifest_json, context_fingerprint FROM narrative_runs WHERE id = ? AND project_id = ?",
+                (run_id, self.store.project_id),
+            ).fetchone()
+        if run_row is None:
+            return {"state": "stale", "reason": "narrative_run_missing"}
+        run_input = _parse(run_row["input_json"], {})
+        if not isinstance(run_input, Mapping) or "chapter_title" not in run_input:
+            return {"state": "unverifiable", "reason": "chapter_title_snapshot_missing"}
+        if str(run_input.get("chapter_title") or "") != str(chapter.get("title") or ""):
+            return {"state": "stale", "reason": "chapter_metadata_changed"}
+        if "chapter_contract" not in run_input:
+            return {"state": "unverifiable", "reason": "chapter_contract_snapshot_missing"}
+        if _json(run_input.get("chapter_contract") or {}) != _json(chapter.get("contract") or {}):
+            return {"state": "stale", "reason": "chapter_contract_changed"}
+        expected_content_fingerprint = str(chapter.get("content_hash") or "")
+        if not expected_content_fingerprint:
+            return {"state": "unverifiable", "reason": "chapter_content_fingerprint_missing"}
+        content = self._chapter_content(chapter)
+        if content is None:
+            return {"state": "stale", "reason": "chapter_content_unavailable"}
+        if content_fingerprint(content) != expected_content_fingerprint:
+            return {"state": "stale", "reason": "chapter_content_changed"}
+        return self._run_context_freshness(run_id, current_fingerprints, run_row)
 
     @staticmethod
     def _decode_setting_candidate(row: Any) -> dict[str, Any]:
@@ -918,7 +1012,31 @@ class NarrativeStore:
         return row
 
     def get_setting_candidate(self, candidate_id: str) -> dict[str, Any]:
-        return self._decode_setting_candidate(self._setting_candidate_row(candidate_id))
+        candidate = self._decode_setting_candidate(self._setting_candidate_row(candidate_id))
+        candidate["freshness"] = self._setting_candidate_freshness(candidate)
+        return candidate
+
+    def _setting_candidate_freshness(
+        self,
+        candidate: Mapping[str, Any],
+        current_fingerprints: dict[str, dict[str, str]] | None = None,
+    ) -> dict[str, str]:
+        if str(candidate.get("status") or "") == "stale":
+            return {"state": "stale", "reason": "candidate_stale"}
+        run_id = str(candidate.get("narrative_run_id") or "")
+        with self.store._connect() as connection:
+            run_row = connection.execute(
+                """
+                SELECT context_manifest_json, context_fingerprint
+                FROM narrative_runs WHERE id = ? AND project_id = ?
+                """,
+                (run_id, self.store.project_id),
+            ).fetchone()
+        if run_row is None:
+            return {"state": "stale", "reason": "narrative_run_missing"}
+        if str(candidate.get("context_fingerprint") or "") != str(run_row["context_fingerprint"] or ""):
+            return {"state": "stale", "reason": "candidate_context_changed"}
+        return self._run_context_freshness(run_id, current_fingerprints, run_row)
 
     def list_setting_candidates(
         self,
@@ -941,7 +1059,11 @@ class NarrativeStore:
         params.append(max(1, min(200, int(limit))) if isinstance(limit, int) else 50)
         with self.store._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [self._decode_setting_candidate(row) for row in rows]
+        candidates = [self._decode_setting_candidate(row) for row in rows]
+        current_fingerprints: dict[str, dict[str, str]] = {}
+        for candidate in candidates:
+            candidate["freshness"] = self._setting_candidate_freshness(candidate, current_fingerprints)
+        return candidates
 
     def stage_setting_candidates(self, run_id: str) -> dict[str, Any]:
         run = self.get_run(run_id)
@@ -991,7 +1113,13 @@ class NarrativeStore:
                     ),
                 )
                 staged_ids.append(candidate_id)
-        return {"run": run, "candidates": [self.get_setting_candidate(item) for item in staged_ids]}
+        current_fingerprints: dict[str, dict[str, str]] = {}
+        candidates: list[dict[str, Any]] = []
+        for candidate_id in staged_ids:
+            candidate = self._decode_setting_candidate(self._setting_candidate_row(candidate_id))
+            candidate["freshness"] = self._setting_candidate_freshness(candidate, current_fingerprints)
+            candidates.append(candidate)
+        return {"run": run, "candidates": candidates}
 
     def reject_setting_candidate(self, candidate_id: str) -> dict[str, Any]:
         candidate = self.get_setting_candidate(candidate_id)
@@ -1044,7 +1172,7 @@ class NarrativeStore:
         payload = candidate["payload"]
         metadata = dict(payload.get("metadata") or {}) if isinstance(payload, Mapping) else {}
         metadata.update({"origin": "ai-setting-candidate", "candidate_id": candidate_id})
-        revision_id = f"setting:{candidate['context_fingerprint']}"
+        source_stamp = f"setting:{candidate['context_fingerprint']}"
         created: dict[str, Any]
         applied_field: str
         if candidate["kind"] == "entity":
@@ -1055,6 +1183,7 @@ class NarrativeStore:
                 aliases=payload.get("aliases", []),
                 status=payload.get("status", "active"),
                 metadata=metadata,
+                source_stamp=source_stamp,
             )
             applied_field = "applied_entity_id"
         elif candidate["kind"] == "relationship":
@@ -1074,7 +1203,7 @@ class NarrativeStore:
                 visibility=payload.get("visibility", "public"),
                 source="ai-proposal",
                 confidence=payload.get("confidence", "uncertain"),
-                revision_id=revision_id,
+                source_stamp=source_stamp,
                 notes=payload.get("notes", ""),
                 metadata=metadata,
             )
@@ -1093,7 +1222,7 @@ class NarrativeStore:
                 valid_to=payload.get("valid_to"),
                 source="ai-proposal",
                 confidence=payload.get("confidence", "uncertain"),
-                revision_id=revision_id,
+                source_stamp=source_stamp,
                 notes=payload.get("notes", ""),
                 metadata=metadata,
             )
@@ -1105,7 +1234,7 @@ class NarrativeStore:
                 status=payload.get("status", "open"),
                 entity_ids=self._resolve_setting_entities(payload.get("entity_ids")),
                 chapter_ids=payload.get("chapter_ids", []),
-                revision_id=revision_id,
+                source_stamp=source_stamp,
                 metadata=metadata,
             )
             applied_field = "applied_thread_id"
@@ -1185,7 +1314,9 @@ class NarrativeStore:
             ).fetchone()
         if row is None:
             raise NarrativeError("draft candidate not found")
-        return self._decode_candidate(row)
+        candidate = self._decode_candidate(row)
+        candidate["freshness"] = self._candidate_freshness(candidate)
+        return candidate
 
     def list_candidates(self, *, chapter_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
         query = "SELECT * FROM draft_candidates WHERE project_id = ?"
@@ -1201,7 +1332,11 @@ class NarrativeStore:
         query += " ORDER BY created_at DESC, id DESC"
         with self.store._connect() as connection:
             rows = connection.execute(query, params).fetchall()
-        return [self._decode_candidate(row) for row in rows]
+        candidates = [self._decode_candidate(row) for row in rows]
+        current_fingerprints: dict[str, dict[str, str]] = {}
+        for candidate in candidates:
+            candidate["freshness"] = self._candidate_freshness(candidate, current_fingerprints)
+        return candidates
 
     def reject_candidate(self, candidate_id: str) -> dict[str, Any]:
         candidate = self.get_candidate(candidate_id)
@@ -1226,6 +1361,15 @@ class NarrativeStore:
         candidate = self.get_candidate(candidate_id)
         if candidate["status"] != "staged":
             raise NarrativeError("draft candidate is already resolved")
+        freshness = candidate.get("freshness") or {"state": "unverifiable", "reason": "missing_freshness"}
+        if freshness.get("state") != "fresh":
+            if freshness.get("state") == "stale":
+                with self.store._connect() as connection:
+                    self._mark_candidate_stale(connection, candidate_id)
+            raise NarrativeError(
+                f"draft candidate is stale or cannot be verified: {freshness.get('reason', 'unknown')}",
+                code="stale_result",
+            )
         chapter = self._chapter(candidate["chapter_id"])
         if expected_revision_id is not None and str(expected_revision_id) != candidate["base_revision_id"]:
             raise NarrativeError("draft candidate revision does not match the expected revision", code="stale_result")
@@ -1233,24 +1377,62 @@ class NarrativeStore:
             with self.store._connect() as connection:
                 self._mark_candidate_stale(connection, candidate_id)
             raise NarrativeError("draft candidate is stale for the current chapter revision")
+
+        def verify_context_before_write() -> None:
+            latest = self.get_candidate(candidate_id)
+            if latest["status"] != "staged":
+                raise NarrativeError("draft candidate is already resolved")
+            latest_freshness = latest.get("freshness") or {
+                "state": "unverifiable",
+                "reason": "missing_freshness",
+            }
+            if latest_freshness.get("state") == "stale":
+                raise NarrativeError(
+                    f"draft candidate became stale before writing: {latest_freshness.get('reason', 'unknown')}",
+                    code="stale_result",
+                )
+            if latest_freshness.get("state") != "fresh":
+                raise NarrativeError(
+                    "draft candidate became unverifiable before writing: "
+                    f"{latest_freshness.get('reason', 'unknown')}",
+                    code="stale_result",
+                )
+
+        def mark_candidate_applied(updated_chapter: Mapping[str, Any]) -> None:
+            with self.store._connect() as connection:
+                self._mark_candidate_applied(
+                    connection,
+                    candidate_id,
+                    str(updated_chapter["current_revision_id"]),
+                    str(author_message or "").strip(),
+                )
+
         try:
             updated = adapter.update(
                 candidate["chapter_id"],
                 expected_revision_id=candidate["base_revision_id"],
+                expected_content_fingerprint=str(chapter.get("content_hash") or ""),
+                pre_write_check=verify_context_before_write,
+                after_update=mark_candidate_applied,
                 content=candidate["content"],
                 content_supplied=True,
                 author=author,
             )
+        except NarrativeError as exc:
+            if exc.code == "stale_result" and "became stale before writing" in str(exc):
+                with self.store._connect() as connection:
+                    self._mark_candidate_stale(connection, candidate_id)
+            raise
         except (StoryStateError, OSError, ValueError) as exc:
-            if "revision conflict" in str(exc):
+            if "revision conflict" in str(exc) or "content fingerprint conflict" in str(exc):
                 with self.store._connect() as connection:
                     self._mark_candidate_stale(connection, candidate_id)
                 raise NarrativeError("draft candidate is stale for the current chapter revision") from exc
             raise
-        with self.store._connect() as connection:
-            self._mark_candidate_applied(
-                connection, candidate_id, updated["current_revision_id"], str(author_message or "").strip()
-            )
+        if updated is None:
+            with self.store._connect() as connection:
+                self._mark_candidate_stale(connection, candidate_id)
+            raise NarrativeError("draft candidate chapter is no longer available", code="stale_result")
         return {"draft": self.get_candidate(candidate_id), "chapter": updated}
 
     # 预检（`get_candidate` 看 `status == 'staged'`）挡不住"预检之后、落笔之前"那一段：
@@ -1298,13 +1480,15 @@ class NarrativeStore:
 
     def _delivery_workflow_issues(self) -> list[dict[str, Any]]:
         issues: list[dict[str, Any]] = []
+        blocking_rows: list[Any] = []
+        staged_candidate_ids: list[str] = []
         pending = self.store.list_proposals(status="pending")
         if pending:
             issues.append({"code": "pending_proposals", "count": len(pending)})
         with self.store._connect() as connection:
             if self.store._table_exists(connection, "story_findings"):
                 finding_query = """
-                    SELECT f.id, f.message, f.severity
+                    SELECT f.id, f.audit_id, f.message, f.severity
                     FROM story_findings f
                     LEFT JOIN story_audits a ON a.id = f.audit_id AND a.project_id = f.project_id
                     WHERE f.project_id = ? AND f.status = 'active' AND f.severity = 'error'
@@ -1316,11 +1500,9 @@ class NarrativeStore:
                           WHERE w.project_id = f.project_id AND w.finding_id = f.id
                             AND (a.input_fingerprint IS NULL OR w.input_fingerprint = a.input_fingerprint)
                       )
-                    """
+                """
                 finding_query += " ORDER BY f.id"
-                rows = connection.execute(finding_query, (self.store.project_id,)).fetchall()
-                for row in rows:
-                    issues.append({"code": "blocking_finding", "finding_id": row["id"], "message": row["message"]})
+                blocking_rows = connection.execute(finding_query, (self.store.project_id,)).fetchall()
             if self.store._table_exists(connection, "narrative_runs"):
                 rows = connection.execute(
                     "SELECT id, status FROM narrative_runs WHERE project_id = ? AND status IN ('outcome_unknown', 'stale')",
@@ -1330,13 +1512,38 @@ class NarrativeStore:
                     issues.append({"code": "stale_result", "run_id": row["id"], "status": row["status"]})
             if self.store._table_exists(connection, "draft_candidates"):
                 rows = connection.execute(
-                    "SELECT id, chapter_id, base_revision_id FROM draft_candidates WHERE project_id = ? AND status = 'staged'",
+                    "SELECT id FROM draft_candidates WHERE project_id = ? AND status = 'staged'",
                     (self.store.project_id,),
                 ).fetchall()
                 for row in rows:
-                    chapter = self.store.get_chapter(row["chapter_id"])
-                    if chapter is None or chapter["current_revision_id"] != row["base_revision_id"]:
-                        issues.append({"code": "stale_result", "candidate_id": row["id"], "chapter_id": row["chapter_id"]})
+                    staged_candidate_ids.append(str(row["id"]))
+        if blocking_rows:
+            from .story_review import ReviewService
+
+            review = ReviewService(self.store, notes_root=self.notes_root)
+            audit_freshness: dict[str, bool] = {}
+            for row in blocking_rows:
+                audit_id = str(row["audit_id"] or "")
+                if audit_id not in audit_freshness:
+                    audit = review.get_audit(audit_id) if audit_id else None
+                    audit_freshness[audit_id] = bool(
+                        audit and audit.get("freshness", {}).get("state") == "fresh"
+                    )
+                if not audit_freshness[audit_id]:
+                    continue
+                issues.append({"code": "blocking_finding", "finding_id": row["id"], "message": row["message"]})
+        for candidate_id in staged_candidate_ids:
+            candidate = self.get_candidate(candidate_id)
+            freshness = candidate.get("freshness") or {"state": "unverifiable", "reason": "missing_freshness"}
+            if freshness.get("state") != "fresh":
+                issues.append(
+                    {
+                        "code": "stale_result",
+                        "candidate_id": candidate_id,
+                        "chapter_id": candidate.get("chapter_id"),
+                        "freshness": freshness,
+                    }
+                )
         return issues
 
     def preview_delivery(self, *, format: str = "markdown") -> dict[str, Any]:
@@ -1375,10 +1582,19 @@ class NarrativeStore:
             "artifact_id": None,
         }
 
-    def _render_delivery(self, preview: Mapping[str, Any], *, title: str) -> tuple[str, str]:
+    def _render_delivery(
+        self,
+        preview: Mapping[str, Any],
+        *,
+        title: str,
+        chapter_contents: Mapping[str, str] | None = None,
+    ) -> tuple[str, str]:
         parts: list[str] = []
         for chapter in preview["chapters"]:
-            content = self._chapter_content(chapter) or ""
+            if chapter_contents is None:
+                content = self._chapter_content(chapter) or ""
+            else:
+                content = chapter_contents.get(str(chapter["id"]), "")
             if preview["format"] == "markdown":
                 parts.append(f"## {chapter['title']}\n\n{content.rstrip()}\n")
             else:
@@ -1404,9 +1620,36 @@ class NarrativeStore:
         preview = self.preview_delivery(format=format)
         if preview["status"] != "ready":
             raise NarrativeError("delivery preflight blocked")
+        chapters = list(preview["chapters"])
+        current_chapters = self._ordered_delivery_chapters()
+        snapshot_shape = lambda rows: [
+            (
+                str(row["id"]),
+                str(row["note_path"]),
+                str(row["current_revision_id"]),
+                str(row.get("title") or ""),
+                str(row.get("status") or ""),
+            )
+            for row in rows
+        ]
+        if snapshot_shape(chapters) != snapshot_shape(current_chapters):
+            raise NarrativeError("delivery sources changed during generation", code="stale_result")
+        chapter_contents: dict[str, str] = {}
+        content_fingerprints: dict[str, str] = {}
+        for chapter in chapters:
+            content = self._chapter_content(chapter)
+            if content is None:
+                raise NarrativeError("delivery source content became unavailable", code="stale_result")
+            chapter_id = str(chapter["id"])
+            chapter_contents[chapter_id] = content
+            content_fingerprints[chapter_id] = content_fingerprint(content)
         project = self.store.get_project()
         resolved_title = str(title or project.get("name") or "未命名小说").strip()
-        content, mime = self._render_delivery(preview, title=resolved_title)
+        content, mime = self._render_delivery(
+            preview,
+            title=resolved_title,
+            chapter_contents=chapter_contents,
+        )
         extension = "md" if preview["format"] == "markdown" else "html"
         destination_root = (self.store.vault_root / ".storyide" / "deliveries" / self.store.project_id).resolve()
         destination_root.mkdir(parents=True, exist_ok=True)
@@ -1421,6 +1664,14 @@ class NarrativeStore:
             "chapters": [chapter["id"] for chapter in preview["chapters"]],
             "chapter_order": preview["chapter_order"],
             "revisions": {chapter["id"]: chapter["current_revision_id"] for chapter in preview["chapters"]},
+            "chapter_metadata": {
+                str(chapter["id"]): {
+                    "title": str(chapter.get("title") or ""),
+                    "status": str(chapter.get("status") or ""),
+                }
+                for chapter in preview["chapters"]
+            },
+            "content_fingerprints": content_fingerprints,
             "source_story_commit_id": source_story_commit_id,
         }
         now = _now()
@@ -1462,7 +1713,9 @@ class NarrativeStore:
             ).fetchone()
         if row is None:
             raise NarrativeError("delivery artifact not found")
-        return self._decode_delivery(row)
+        artifact = self._decode_delivery(row)
+        artifact["freshness"] = self._delivery_freshness(artifact)
+        return artifact
 
     def list_deliveries(self, *, limit: int = 50) -> list[dict[str, Any]]:
         with self.store._connect() as connection:
@@ -1470,7 +1723,76 @@ class NarrativeStore:
                 "SELECT * FROM delivery_artifacts WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?",
                 (self.store.project_id, max(1, min(200, int(limit)))),
             ).fetchall()
-        return [self._decode_delivery(row) for row in rows]
+        current_snapshot = self._current_delivery_snapshot()
+        artifacts = [self._decode_delivery(row) for row in rows]
+        for artifact in artifacts:
+            artifact["freshness"] = self._delivery_freshness(artifact, current_snapshot)
+        return artifacts
+
+    def _current_delivery_snapshot(self) -> tuple[list[dict[str, Any]], dict[str, str | None]]:
+        chapters = self._ordered_delivery_chapters()
+        fingerprints: dict[str, str | None] = {}
+        for chapter in chapters:
+            content = self._chapter_content(chapter)
+            fingerprints[str(chapter["id"])] = content_fingerprint(content) if content is not None else None
+        return chapters, fingerprints
+
+    def _delivery_freshness(
+        self,
+        artifact: Mapping[str, Any],
+        current_snapshot: tuple[list[dict[str, Any]], dict[str, str | None]] | None = None,
+    ) -> dict[str, str]:
+        manifest = artifact.get("manifest") if isinstance(artifact.get("manifest"), Mapping) else {}
+        chapters, current_fingerprints = current_snapshot or self._current_delivery_snapshot()
+        current_ids = [str(chapter["id"]) for chapter in chapters]
+        recorded_ids = manifest.get("chapters")
+        if not isinstance(recorded_ids, list):
+            return {"state": "unverifiable", "reason": "legacy_manifest_missing_chapters"}
+        if [str(item) for item in recorded_ids] != current_ids:
+            return {"state": "stale", "reason": "chapter_set_changed"}
+
+        current_order = [str(chapter["note_path"]) for chapter in chapters]
+        if list(artifact.get("chapter_order") or []) != current_order:
+            return {"state": "stale", "reason": "chapter_order_changed"}
+
+        recorded_revisions = manifest.get("revisions")
+        if not isinstance(recorded_revisions, Mapping):
+            return {"state": "unverifiable", "reason": "legacy_manifest_missing_revisions"}
+        current_revisions = {str(chapter["id"]): str(chapter["current_revision_id"]) for chapter in chapters}
+        if {str(key): str(value) for key, value in recorded_revisions.items()} != current_revisions:
+            return {"state": "stale", "reason": "chapter_revision_changed"}
+
+        recorded_metadata = manifest.get("chapter_metadata")
+        if not isinstance(recorded_metadata, Mapping):
+            return {"state": "unverifiable", "reason": "legacy_manifest_missing_chapter_metadata"}
+        current_metadata = {
+            str(chapter["id"]): {
+                "title": str(chapter.get("title") or ""),
+                "status": str(chapter.get("status") or ""),
+            }
+            for chapter in chapters
+        }
+        normalized_metadata = {
+            str(key): {
+                "title": str(value.get("title") or ""),
+                "status": str(value.get("status") or ""),
+            }
+            for key, value in recorded_metadata.items()
+            if isinstance(value, Mapping)
+        }
+        if normalized_metadata != current_metadata:
+            return {"state": "stale", "reason": "chapter_metadata_changed"}
+
+        recorded_fingerprints = manifest.get("content_fingerprints")
+        if not isinstance(recorded_fingerprints, Mapping):
+            return {"state": "unverifiable", "reason": "legacy_manifest_missing_content_fingerprints"}
+        for chapter_id in current_ids:
+            current = current_fingerprints.get(chapter_id)
+            if current is None:
+                return {"state": "stale", "reason": "chapter_content_unavailable"}
+            if str(recorded_fingerprints.get(chapter_id) or "") != current:
+                return {"state": "stale", "reason": "content_changed"}
+        return {"state": "fresh", "reason": ""}
 
     def snapshot(self) -> dict[str, list[dict[str, Any]]]:
         """Return narrative rows for Story Commit and backup integrations."""

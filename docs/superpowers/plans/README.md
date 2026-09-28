@@ -1,16 +1,16 @@
 # StoryIDE 计划入口与状态
 
-更新：2026-09-22。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+更新：2026-09-28。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
 
 ## 当前唯一开发主线
 
-执行 [0.6.0 Python pi-agent-core 重写计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，查看 [专项进度](../../implementation/v0.6.0-python-pi-agent-core-progress.md)。P 线已收口入库（§8 验收 1/2/3/5/6 成立，4 的真实 Provider 复跑按作者 2026-09-25 裁定**记名跳过**）。**开发主线在前端 F 计划上**：F01 界面基线与后端交接复核、F02 主题与工作区骨架已于 2026-09-25 完成（[F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md)），下一项是 F03（输入区与模型/授权表达）。F01 回交的三条缺口里 G3 已由作者裁定并在 F02 落地，G1 裁定为「后端补 session 待办字段」（落在 F05），G2 的结论是 Composer 只显示模型摘要不提供切换。
+已交付基线：P 线已收口入库（§8 验收 1/2/3/5/6 成立，4 的真实 Provider 复跑按作者 2026-09-25 裁定**记名跳过**）；F01–F07 已完成，详细证据见 [F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md) 和开发档案。作者指定的 [K01–K10 故事知识与任务上下文计划](2026-09-22-story-knowledge-context-qwen-plan.md) 已全部通过退出复核（DEV-20260928-029）；性能、范围、迁移与兼容证据见 [K10 验收与交付](../../implementation/k10-acceptance.md)。OPEN-018 仍未裁定，现有界面只表达故事时点，不替代稿件顺序语义。真实 Provider 写作质量仍单独等待作者授权；后续开发按路线图执行，不因 K 计划完成而自动开工。当前事实与证据以 [开发档案](../../DEVELOPMENT.md) 为准。
 
 ```text
 已交付 0.4.0
     → 0.6.0 Python core：P01…P10 已收口入库
-    → 当前 前端体验改进 F01…F07：F01、F02 完成，F03 待开工（版本未定）
-    → 故事知识与任务上下文 K01…K10（F 收口后执行，版本未定）
+    → 前端体验改进 F01…F07：已交付
+    → 故事知识与任务上下文 K01…K10：全部退出复核通过（真实 Provider 质量单独待授权）
 
 B05 五项、全局后端分层：延期待排，不是 P 任务前置
 Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
@@ -20,7 +20,7 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 
 生产切换**已经发生**：P09 第 3 步把默认引擎翻到 Python core，P10 让旧模型循环退出。现在生产路径唯一的活动模型循环是 `backend/agent_core/agent_loop.py`，每会话绑定哪个引擎由 `backend/agent_runtime/selection.py` 的判据决定并一次写死。「P03–P06 的 core/Provider 验证不等于生产切换」这句话从现在起只用于解释当时的实施顺序，不再描述当前运行时。
 
-前端 F01–F07 收口后接续 [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md)，合并知识图谱演进、作者功能收敛与上下文重构，由后续 Qwen 按阶段实施。本轮仅规划；不提前实施 K，也不重新解释 P 的验收结论。
+前端 F01–F07 与故事知识/任务上下文 K01–K10 均已收口。K 阶段证据、遗留作者决定及退出状态由开发档案维护；真实 Provider 写作质量不由 stub 结果替代。
 
 ## 文档角色
 
@@ -32,8 +32,8 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 | [0.4.0 工作区主计划](2026-09-20-storyide-0.4.0-agent-workspace-plan.md) / [T 交接](2026-09-20-storyide-0.4.0-qwen-handoff.md) | 已交付产品/契约基线，不重跑 T01 或重建 frontend |
 | [B04/B05 后端计划](2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md) | B04 由 T 任务吸收；B05-01…05 全部延期，包括 B05-04 |
 | [Python core P 计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) | **P01→P10 已实施完毕并入库推送**（`284c325`，评审三条在 `49b0f82`）；§8 六条 1/2/3/5/6 成立（5 的进度交付预算经作者重裁为 P95 ≤ 50 ms，整回合那一格仍按移交记）。**验收 4 第一次真跑过**（第六十二次，作者给临时凭据并授权）：provider 可达、拿到终态正文，但报告量出 `text_delta` 为 0 —— 混合帧丢通道那个真缺陷已在第六十三次修完（`MX122` 钉住）。**验收 4 仍不算结**：修完之后复跑一次才算，而复跑要**新的凭据 + 重新授权**（给过的那份出现在对话里，建议已按轮换处理）。`main` 上 CI 的三族红已逐条收口，且**推送后的 CI 复验已到位**：`ead4138` 那一趟五个 job 全绿，`[perf]` 行里 `"cores":2` / `budgetVerdict:"withheld"` 真走过，a11y 装 CJK 字体后整门 69 passed（专项进度 §69）。版本已按作者 2026-09-24 核准抬到 `0.6.0` |
-| [前端工作区改进 F 计划](2026-09-22-frontend-workspace-polish-plan.md) / [F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md) | **F01、F02 已完成（2026-09-25）**。F01：契约表、U06 根因（自动折叠 + 展开入口点不动 + 折叠后只剩无意义色块，非整栏消失）、U01 跳变 604px、U10 横溢元凶、U03「未配置模型」是对作者说假话、U11 unknown 也拿到「重试」，三条回交缺口 G1/G2/G3。F02：侧栏四片修完（展开真会动、折叠内容 `inert`、窄屏改浮层抽屉）、死类名收成一条色板守卫并修掉 57 处、阅读栏 768px 与输入区贴底、主题三态并把 `config.defaultTheme` 接上（G3 由作者裁定为「新增跟随系统」）。整门浏览器 **78 passed / 0 failed**。下一项 F03；G1（session 待办字段）作者已裁定「后端补字段」，落在 F05 |
-| [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md) / [专项进度](../../implementation/story-knowledge-context-progress.md) | F01–F07 收口后执行；K01–K10 未实施，含 Qwen 开工提示词 |
+| [前端工作区改进 F 计划](2026-09-22-frontend-workspace-polish-plan.md) / [F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md) | **F01–F07 已交付**。F 的完整范围、退出证据与遗留项见专项进度；真实 Provider 复跑、vendor 跨平台和非 F 线问题仍按各自授权/环境状态追踪。 |
+| [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md) / [K 专项历史](../../implementation/story-knowledge-context-progress.md) | K01–K10 退出复核通过（DEV-20260928-029）；K10 验收细节见 [K10 交付记录](../../implementation/k10-acceptance.md)。OPEN-018 与真实 Provider 质量保持各自状态。 |
 | [旧 L 分层计划](2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md) | 顶部任务处置表有效；历史 L 正文不执行；剩余全局分层 P10 后重估 |
 | [旧 H / 0.7.0 方案](2026-09-21-storyide-0.7.0-harness-qwen-plan.md) | 历史撤销方案；不恢复 Node 或 TS 插件源码兼容承诺 |
 | 2026-09-03 至 2026-09-19 的计划 | 历史需求、缺陷与实现证据；不自动视为已完成，也不是当前独立执行队列。可被 P 任务引用其不变量与测试，不能按原开工提示词重新实施 |

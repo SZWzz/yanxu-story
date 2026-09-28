@@ -28,7 +28,7 @@ from .context_builder import (
 from .story_state import StoryStateError, StoryStateStore
 from .utils import EMBEDDED_MARKER_RE, get_note_content
 
-CONTEXT_POLICY_VERSION = "k05.1"
+CONTEXT_POLICY_VERSION = "k05.2"
 
 # 模型块之间的分隔；包内计数与最终拼接共用同一个常量，避免"算的是两份账"。
 BLOCK_SEPARATOR = "\n\n"
@@ -239,7 +239,11 @@ def _from_discovered(
     priority = int(row.get("priority") or 50)
     text = str(row.get("text") or "")
     kind, _, identifier = source_id.partition(":")
-    record = (kind, identifier) if kind in {"entity", "fact", "relationship", "event", "thread"} and identifier else None
+    record = (
+        (kind, identifier)
+        if kind in {"entity", "fact", "relationship", "event", "thread", "thread_node"} and identifier
+        else None
+    )
     if record is None and kind == "note" and note_index:
         # 笔记块读的就是那一章的正文：不补上"这是哪一章"，范围判定认不出它，
         # 同一份稿子 `read_chapter` 挡住了、进包却照样在（DEV-20260926-027 实测）。

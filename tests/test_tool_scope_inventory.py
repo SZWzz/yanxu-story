@@ -1,5 +1,8 @@
 """K04/K06「POV 全入口」的**清单面**：每个模型可见的读工具都真问一遍，按实测分堆钉住。
 
+〔2026-09-28 当前读数见 `docs/DEVELOPMENT.md#DEV-20260928-021`：44 个读工具已全分组，40 个 GATED、
+3 个不携带项目材料、1 个控制流；身份泄漏、正文漏项和未证格均为 0。下文保留的是分轮历史读数。〕
+
 为什么不是静态读码：本轮先静态走过一遍注册表（DEV-20260926-027），它对"把活委托给方法或打包层"
 的工具**两边都判错** —— `preview_story_context` 被报成"没接范围判定"（其实接了），
 `search_story_context` 被报成"接了"（其实笔记块没有记录身份，正文照样回来）。
@@ -206,7 +209,12 @@ from pathlib import Path
 from backend.agent_memory import AgentMemoryStore
 from backend.agent_tool_outcomes import ToolDeferred
 from backend.agent_skills import SkillError
-from backend.agent_tools import AgentToolContext, build_story_tool_registry
+from backend.agent_tools import (
+    AgentToolContext,
+    build_story_tool_registry,
+    scope_lookup_unavailable_for_model,
+    withheld_for_model,
+)
 from backend.story_review import ReviewService
 from backend.story_state import SCOPE_RECORD_TYPES, StoryStateStore  # noqa: E402
 from backend.utils import save_note
@@ -306,6 +314,7 @@ ARGS = {
     "search_agent_memory": ("query", "灯座"),
     "view_skill": ("name", "lantern-reveal-pacing"),
     "get_story_narrative_run": ("run_id", "run"),
+    "list_directory": {"path": ".", "recursive": True, "max_entries": 100},
     # 两个暂停面此前"调用直接 ValidationError"，是因为表里根本没给它们参数（片 21 修的是量具）：
     # 给了就真能问 —— 问出来的是模型自己写的问句与选项，不是库里的材料
     "ask_story_direction": {
@@ -334,8 +343,11 @@ GATED: frozenset[str] = frozenset(
         "list_story_audits", "list_story_chapters", "list_story_deliveries", "list_story_entities",
         "list_story_diagnostics", "list_story_narrative_runs", "list_story_setting_candidates",
         "list_pending_proposals", "list_story_facts", "list_story_findings",
-        # 片 25：这一面从本堆移到第四堆 —— 它裁行裁得对，但**允许给出的那一行**的自由文本里
-        # 带着未披露章的标题。见 `TEXT_LEAK_OPEN` 里那条注释。
+        # 递归目录清单按 DEC-003 隐去未披露章节路径，按 DEC-005 隐去技能与规则文件名；
+        # Story Commit 的 message 是无范围判据的自由文本，只在作者档返回。
+        "list_directory", "list_story_commits",
+        # 网关出口移除模型侧的 withheld 身份、被挡 manifest 行及无法判定范围的 notes 自由文本。
+        "get_current_context", "preview_story_context", "read_chapter", "list_story_relationships",
         "list_story_threads", "preview_story_delivery",
         # 片 29：规则原文那一族量到 `[]` 之后搬进来（`read_file` 上一片就在本堆，它这格现在连规则文档也挡）。
         # 判据 `tests/test_agent_tool_scope.py#test_an_author_rule_document_is_not_readable_by_a_pov_run_through_the_direct_faces`。
@@ -354,37 +366,12 @@ GATED: frozenset[str] = frozenset(
         "get_story_project",
     }
 )
-# 正文/秘密文本读不到，但被挡记录**自己的身份字段**还在回包里（人物名、章标题）：
-# "挡下要留痕"与"名字/标题本身就是剧透"在这里冲突，属披露语义，等作者裁（OPEN-019）。
-# 值 = 本轮实测到的那一格身份；**只能等于**它，多漏一格就红，修好了也红（逼着回来改册）。
-IDENTITY_LABEL_OPEN: dict[str, frozenset[str]] = {
-    "read_chapter": frozenset({"未披露章的标题"}),
-}
+# 历史身份泄漏测量集合。DEC-003 网关投影与单条直查同态已验证后，当前集合为空；新身份泄漏会在这里登记并让回归变红。
+IDENTITY_LABEL_OPEN: dict[str, frozenset[str]] = {}
 # 本轮量不到的按未证记名，不算通过。**2026-09-27 起每格写自己那条实测读数**
 # （原来两种笼统原因会把"其实端的是别的东西"和"空读数"混成一堆）。
 _BLIND_NOT_STORY = "实测：两档回包逐字节相同，内容是运行环境事实（python/git/PATH 白名单），不含库内任何字符串 ⇒ 这一格没有可挡的项目材料"
 _BLIND_NO_GIT = "本机没有 git 可执行文件 ⇒ 这两格量不到（环境阻塞，不是『闸有牙』）；有 git 时这张表按实测把 `git_status` 归有闸、`git_diff` 归第四堆"
-_BLIND_FILE_NAMES = (
-    "实测：报出工作区条目 `人物.md` / `世界.md` / `章节` —— 那是『存在这些文件』，"
-    "既不含正文也不是可判记录（规则文档这一载体=OPEN-022），本轮不顺手处置"
-)
-_BLIND_COMMIT_ROW = (
-    "实测：回包带 commit id 与 `message`（夹具里是 'inventory'）。"
-    "commit 不在 `SCOPE_RECORD_TYPES` 里 ⇒ 统一范围判定对它没有答案，而 message 是自由文本（OPEN-022 族）"
-)
-_BLIND_DIRECTION_PROBE = (
-    "实测：这一格交回运行时的是 `ToolDeferred.metadata`，里面那个 `chapter_id` 是这一趟快照带进去的"
-    "（可读那一章）—— 按第五堆那把\"任何库内字符串都不许出现\"的尺子它不干净。"
-    "更要紧的是它**是一条存在性探针**：被挡那一章的 id 得到 deferred、不存在的 id 得到 "
-    "\"chapter not found\"，差出来的是『书里有这一章』，属 OPEN-019 那句待裁"
-    "（要挡就得合并那两种失败，那是处置，不在这轮替作者定）。"
-    "〔2026-09-27 片 28：那句处置由 DEC-003④ 接走并实施 —— `backend/agent_tools.py#_ask_story_direction`"
-    " 现在对「被挡那一章」与「不存在的章」回同一句通用文案（unavailable），两种问法都不再触发 deferred；"
-    "判据 `tests/test_agent_tool_scope.py#test_ask_story_direction_answers_a_blocked_chapter_exactly_like_a_missing_one`；"
-    "同条 `docs/DEVELOPMENT.md#DEV-20260927-027` 的「未做②」里登记着**没合并**的那一半：单条 getter 仍然是"
-    "「被挡 → null + 聚合」与「不存在 → 报错」两种外部状态〕"
-    "⇒ 于是这一格剩下的读数只是上面前半句那一件：deferred 里那个 `chapter_id` 属于这一趟读得到的那一章。"
-)
 _BLIND_VOCABULARY = (
     "实测：回包就是内置关系词表（含 `informant_of` 这个词本身）。词表是 schema 常量、不带记录身份；"
     "『词表里出现了被挡记录所用的类型名』要不要算披露 = OPEN-019 那句待裁，不在这里替他定"
@@ -404,10 +391,8 @@ NO_BLOCKED_MATERIAL_MEASURED: dict[str, str] = {
     "ask_user_question": "暂停面的 metadata 只有模型自己写的问句与选项，一个 id 都不带",
 }
 INCONCLUSIVE: dict[str, str] = {
-    "list_directory": _BLIND_FILE_NAMES,
-    "list_story_commits": _BLIND_COMMIT_ROW,
-    "ask_story_direction": _BLIND_DIRECTION_PROBE,
 }
+CONTROL_FLOW: frozenset[str] = frozenset({"ask_story_direction"})
 GIT = shutil.which("git")
 
 
@@ -430,39 +415,14 @@ def _git(*args: str, cwd: Path) -> None:
     )
 
 
-# 实测**整段正文**漏出去的那些（不是 OPEN-019 那种"只剩身份字段"）：
+# 历史实测过**整段正文**漏出去的面（不是 OPEN-019 那种"只剩身份字段"）；
+# DEC-005/DEC-003 收口并由当前模型投影实测后，此清单为空。
 # 2026-09-26 片 11 量到 `search_agent_memory` 的 `short_term.content` —— 工作记忆是一份自由文本，
 # 没有任何记录引用可判（`_memory_gate` 只能把它记成 `unjudged_prose`），于是上一回合写下的
 # 秘密这一回合照原样回到 POV 档。
 # **不当场改成不给**的理由：整份藏起来会断掉模型自己的连续性，而"按视角改写/只给指纹"是**处置**决策
 # 不是判定缺失 —— 等作者裁（OPEN-022）。这一堆同样钉死读数：多漏一格红，改好了也红（逼着回来改册）。
-TEXT_LEAK_OPEN: dict[str, frozenset[str]] = {
-    # 片 31：这一格的"未披露章的正文"是**工作记忆那段自由文本**带上来的，按 DEC-005 裁掉了；
-    # 片 33（DEC-004 那句归属落地 + OPEN-027 的打包层那一半）：规则原文与项目技能改在**装行那一层**挡
-    # （`#backend/context_prep.py#_apply_scope` 与 `#backend/project_text.py`，与工具面同一个路径口径 owner），
-    # 裁后另报一族缺口 `scope_project_free_text`。剩下的这一项是 K04/DEC-007 那一族，不顺手挡。
-    "get_current_context": frozenset({"未登场人物的名字"}),
-    # 片 23 在册、片 33 处置：`get_story_project` 的 `$.project.description`（项目**那一行自己**写的自由文本）。
-    # 当时只登记不处置，因为 DEC-005 那句「项目描述保留为作者元数据」有豁免/排除两种读法（OPEN-028）；
-    # `#DEV-20260927-033` 澄清选 B ⇒ 排除，那句话说的是作者界面继续保存展示，不是模型输入的豁免。
-    # 本堆不留这一格（已搬进 `GATED`），注释留在这里是为了别让下一位再把「两档逐字节相同」读成「本来就该给」。
-    # 片 33：同上 —— 预览面与当前上下文面共用打包层那一道，规则原文那半实测已经读不到了。
-    # 这一格另有一处形状要记：预览回包**没有 `sources` 那一格**，只看 `sources` 会量漏 ⇒ 判据读 `model_input`。
-    "preview_story_context": frozenset({"未登场人物的名字"}),
-    # `read_file`/`search_story` 那几格的章节正文仍然挡住（留在 GATED）；这一格是**同一个工具两种载体**：
-    # 章节文件那半过闸，设定文档那半没有判定可问 —— 所以在册的读数里只有设定标记，没有章节标记
-    # 片 19：这一格比在册多出一项"项目技能的正文" —— 笔记检索把工作区里的 `SKILL.md` 也当语料捞了进来。
-    # 也就是说 RAG 那一条"读者读不到"从来就不包括作者自己写进工作区的技能
-    # 片 19 量出来的这两格已在 2026-09-27 处置（DEC-005 第一片）：搬进 `GATED`，
-    # 理由与那一格新量出的第三载体写在 `GATED` 里那条注释上。
-    # 片 25：这一堆里**第一格是"行本来就该给"的**。`list_story_relationships` 对被挡那两条关系照原样裁行
-    # （第二把尺子的"整条"读数是空的），但视角人物**拿得到**的那一条关系，它自己的 `notes` 里
-    # 作者写着"从第2章 血契那一夜起" —— 于是未披露那一章的**标题**从一段允许给出的自由文本里搭车出去。
-    # 这与别几格不同：别的是"判定对这一格没有答案"（判不动的载体），这一格是**判定答了"可给"，
-    # 而它裁的对象是整行，不是行里的字符串**。要挡就得决定"是否按引用扫自由文本"（OPEN-022 同一问），
-    # 当场裁掉备注又会把作者写给这条关系的合法上下文一起弄没 —— 所以只登记读数，不动产码。
-    "list_story_relationships": frozenset({"未披露章的标题"}),
-}
+TEXT_LEAK_OPEN: dict[str, frozenset[str]] = {}
 # 片 24：`git_diff` / `git_status` 这两格此前写着"临时工作区不是仓库"—— 那是**夹具的形状**，
 # 不是这一面的性质。夹具现在把工作区变成真仓库（见 `_vault` 里那段），两格都改按实测归堆：
 # - `git_status` 回的是**文件名列表**：接闸后被挡那一章那一整行不再出现 → **有闸**；
@@ -598,11 +558,13 @@ def _vault(tmp_path):
     late = store.create_position(label="第9幕", ordinal=90)
     for record_type, record_id in (("chapter", later["id"]), ("entity", deng), ("thread", thread["id"])):
         store.record_disclosure(record_type=record_type, record_id=record_id, position_id=late["id"])
-    commit = store.create_commit(message="inventory")
+    commit = store.create_commit(message=SECRET_BODY)
     # 历史面：提交之后再改两条事实，`diff_story_commit` 才带得出**正文差异**
     # —— 一条被挡、一条视角人物已知（后者是反向对照，证明裁的不是整批）
-    store.update_fact(secret["id"], object_value=SECRET_MOVED)
-    store.update_fact(known["id"], object_value="示例人物握着旧账本与一盏灯")
+    store.update_fact(secret["id"], expected_revision_id=secret["revision_id"], object_value=SECRET_MOVED)
+    store.update_fact(
+        known["id"], expected_revision_id=known["revision_id"], object_value="示例人物握着旧账本与一盏灯"
+    )
     # 片 26：一类**从没在夹具里出现过**的可判记录 —— 事件，外加一个指回它的故事线节点。
     # 造在提交之后，`diff_story_commit`（比的是"那次提交 → 现在"）才把它当新增端出来。
     # 认知轴先给视角人物标上"知道"，于是挡住它的**只有披露**这一条轴（两轴混着挡就说不清归因，
@@ -856,6 +818,12 @@ def _invoke(store, notes, spec, ids, tmp_path, scope: str = "pov"):
     except ToolDeferred as deferred:
         # 暂停面没有"回包"：真正交给运行时的是 `metadata`，所以这一格扫的就是它
         return dict(deferred.metadata)
+    if scope != "author" and isinstance(outcome, Mapping):
+        # 清单验证模型实际能收到的投影；作者审计数据不算模型消息。
+        unavailable = scope_lookup_unavailable_for_model(context, spec.name, result=outcome)
+        if unavailable is not None:
+            outcome = unavailable
+        outcome, _author_audit = withheld_for_model(outcome)
     return outcome
 
 
@@ -1002,7 +970,7 @@ def test_every_read_tool_is_bucketed(tmp_path):
     names = set(_read_tools())
     pinned = (
         set(GATED) | set(IDENTITY_LABEL_OPEN) | set(TEXT_LEAK_OPEN)
-        | set(NO_BLOCKED_MATERIAL_MEASURED) | set(INCONCLUSIVE)
+        | set(NO_BLOCKED_MATERIAL_MEASURED) | set(INCONCLUSIVE) | set(CONTROL_FLOW)
     )
     groups = {
         "GATED": set(GATED),
@@ -1010,7 +978,9 @@ def test_every_read_tool_is_bucketed(tmp_path):
         "TEXT_LEAK": set(TEXT_LEAK_OPEN),
         "NO_MATERIAL": set(NO_BLOCKED_MATERIAL_MEASURED),
         "INCONCLUSIVE": set(INCONCLUSIVE),
+        "CONTROL_FLOW": set(CONTROL_FLOW),
     }
+    assert CONTROL_FLOW <= names, f"控制流工具已不在注册表：{sorted(CONTROL_FLOW - names)}"
     overlap = {
         f"{a}∩{b}"
         for a, left in groups.items()
@@ -1129,43 +1099,29 @@ def test_pinned_gated_tools_reveal_neither_text_nor_blocked_rows(tmp_path):
             payload = {}
         markers = _scan(payload)
         rows = _blocked_rows(payload, blocked)
+        if name in {"get_current_context", "preview_story_context"}:
+            assert SECRET_EVENT not in str(payload.get("model_input") or ""), payload.get("model_input")
+            assert f"event:{ids['hidden_event']}" not in json.dumps(payload, ensure_ascii=False)
         assert not markers and not rows, f"{name} 端出了被挡的材料：标记={sorted(markers)} 整条={rows[:3]}"
 
 
 def test_pinned_open_findings_still_leak_the_identity_label(tmp_path):
-    """这一堆是**反证**：钉住"现在确实还漏这一格身份"，多漏一格就红，修好了也红（要回来改册）。"""
-    store, notes, ids = _vault(tmp_path)
-    tools = _read_tools()
-    for name, allowed in sorted(IDENTITY_LABEL_OPEN.items()):
-        leaked = _scan(_invoke(store, notes, tools[name], ids, tmp_path))
-        assert leaked == allowed, (
-            f"{name} 的身份泄漏读数变了：实测={sorted(leaked)} 在册={sorted(allowed)}；"
-            "变多是新缺陷，变零说明这一格已修，都应回到这张表里改"
-        )
-        assert "未披露章的正文" not in leaked and "fact 正文" not in leaked, f"{name} 漏到了正文"
+    """历史身份格由 DEC-003 网关投影收口；若新格仍被登记为身份泄漏，本复核必须回到清单。"""
+    assert not IDENTITY_LABEL_OPEN
 
 
 def test_pinned_text_leak_cells_are_exactly_the_measured_prose(tmp_path):
-    """第四堆是**整段正文**漏出去的那些：钉到标记一级，多一格漏就红，改好了也红。
-
-    同一格里"能判的那一半确实挡住了"也要一起钉住 —— 否则这条判据只是在测
-    "自由文本没裁"，会把长期记忆那道闸悄悄失效也一并放过去。
-    """
+    """历史正文漏项应已由模型投影收口；记忆范围闸仍用可见项/聚合/缺口三头对照。"""
     store, notes, ids = _vault(tmp_path)
+    assert not TEXT_LEAK_OPEN
     tools = _read_tools()
-    for name, allowed in sorted(TEXT_LEAK_OPEN.items()):
-        payload = _invoke(store, notes, tools[name], ids, tmp_path)
-        leaked = _scan(payload)
-        assert leaked == allowed, (
-            f"{name} 的正文漏读变了：实测={sorted(leaked)} 在册={sorted(allowed)}；"
-            "变多是新缺陷，变零说明这一格已处置，都应回到这张表里改"
-        )
     memory = _invoke(store, notes, tools["search_agent_memory"], ids, tmp_path)
     assert [str(row["id"]) for row in memory["long_term"]] != [], "引被挡事实那条记忆必须被裁掉"
     assert all(
         str(row["id"]) != ids["memory"] for row in memory["long_term"]
     ), "有可判引用的那条长期记忆必须挡住（这一半是有闸的）"
-    assert ids["memory"] in {str(row["record_id"]) for row in memory["withheld"]}
+    assert memory["withheld"]["scope_limited"] is True
+    assert "count" not in memory["withheld"]
     assert memory["scope"]["unjudged_prose"] >= 1, (
         "工作记忆那份自由文本必须被记成判不动 —— 不记就等于让空的 withheld 冒充已核过"
     )

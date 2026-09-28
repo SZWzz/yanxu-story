@@ -23,7 +23,6 @@ def test_facts_threads_and_story_graph_use_project_scoped_stable_ids(monkeypatch
             "predicate": "guards",
             "object_entity_id": archive["id"],
             "evidence": [{"source": "chapters/opening.md", "quote": "她守着灯塔。"}],
-            "revision_id": "chapter:1",
         },
     )
     assert fact.status_code == 200

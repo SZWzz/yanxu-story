@@ -150,7 +150,9 @@ def test_deleting_a_character_removes_its_block_with_a_chapter_revision(tmp_path
     sync_story_record(root, store, "entity", entity)
     revisions = len(store.list_chapter_revisions(chapter["id"]))
 
-    delete_story_record(root, store, "entity", entity["id"])
+    delete_story_record(
+        root, store, "entity", entity["id"], expected_revision_id=entity["revision_id"]
+    )
 
     after = (root / "人物.md").read_text(encoding="utf-8")
     assert f"<!-- storyide:entity:{entity['id']} -->" not in after
@@ -171,7 +173,9 @@ def test_a_failed_delete_rollback_does_not_eat_a_concurrent_author_commit(tmp_pa
 
     monkeypatch.setattr(store, "delete_entity", exploding_delete)
     with pytest.raises(RuntimeError):
-        delete_story_record(root, store, "entity", entity["id"])
+        delete_story_record(
+            root, store, "entity", entity["id"], expected_revision_id=entity["revision_id"]
+        )
 
     assert "（作者刚补的结尾）" in (root / "人物.md").read_text(encoding="utf-8")
 
@@ -193,7 +197,9 @@ def test_a_rollback_puts_the_chapter_back_on_its_revision_chain(tmp_path, monkey
 
     monkeypatch.setattr(store, "delete_entity", exploding_delete)
     with pytest.raises(RuntimeError):
-        delete_story_record(root, store, "entity", entity["id"])
+        delete_story_record(
+            root, store, "entity", entity["id"], expected_revision_id=entity["revision_id"]
+        )
 
     restored = (root / "人物.md").read_text(encoding="utf-8")
     # 撤销 = 把设定块放回去（结构化行也没删成），但磁盘与章节记录必须重新对上。
@@ -233,7 +239,9 @@ def test_a_rollback_never_touches_a_document_it_did_not_write(tmp_path, monkeypa
 
     monkeypatch.setattr(store, "delete_relationship", exploding_delete)
     with pytest.raises(RuntimeError):
-        delete_story_record(root, store, "entity", a["id"])
+        delete_story_record(
+            root, store, "entity", a["id"], expected_revision_id=a["revision_id"]
+        )
 
     assert relations.read_text(encoding="utf-8") == hand, "回滚碰了它没写过的文档"
     assert len(store.list_chapter_revisions(relations_chapter["id"])) == revisions_before

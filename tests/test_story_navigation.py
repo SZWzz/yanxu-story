@@ -383,9 +383,9 @@ def test_http_surface_exposes_the_projection_and_refuses_bad_references(tmp_path
 def test_an_existing_vault_upgrades_without_touching_legacy_rows(tmp_path):
     """§6 K02 第一条就要求测"旧数据库升级"：先造一棵只有旧表的库，再用当前代码开它。
 
-    做法是把 K02 新增的东西从旧库里拿掉（目录两张表），塞进各种旧形状
-    （`kind=thread`/`kind=fact` 的实体、裸 ISO 的 `valid_from`、调用方自填的 `revision_id`、
-    JSON 列里指向别处的 ID），再用当前代码打开一次 —— 断言的是**旧值一字未动、新表按需长出**。
+    做法是把 K02 导航表从库里拿掉，再用当前代码打开一次 —— 断言是**旧值一字未动、新表按需长出**。
+    旧 `kind=thread`/`kind=fact` 行、裸 ISO 时点和 JSON 引用仍作为原始兼容值保留；
+    旧版本字段的升级语义由 `test_story_revision_contract.py` 单独覆盖。
     """
     import sqlite3
 
@@ -404,21 +404,18 @@ def test_an_existing_vault_upgrades_without_touching_legacy_rows(tmp_path):
         relation_type="allied_with",
         valid_from="0003-01-01",
         valid_to="0019-01-01",
-        revision_id="author-chosen-1",
     )
     thread = seed.create_thread(
         title="旧故事线",
         summary="只有摘要与 ID 列表的那种",
         entity_ids=[person["id"]],
         chapter_ids=[],
-        revision_id="author-chosen-2",
     )
     fact = seed.create_fact(
         subject_entity_id=person["id"],
         predicate="旧断言",
         object_value="是",
         valid_from="0011-01-01",
-        revision_id="author-chosen-3",
     )
 
     before = {
@@ -445,13 +442,14 @@ def test_an_existing_vault_upgrades_without_touching_legacy_rows(tmp_path):
         "升级动了旧实体行（重编号、按名字合并或改了 kind）"
     )
     restored_relationship = upgraded.get_relationship(relationship["id"])
-    assert restored_relationship["revision_id"] == before["relationship"]["revision_id"], "旧 revision_id 被覆盖"
+    assert restored_relationship["revision_id"] == before["relationship"]["revision_id"], "目录迁移改动了关系版本"
     assert restored_relationship["valid_from"] == "0003-01-01" and restored_relationship["valid_to"] == "0019-01-01", (
         "旧的裸 ISO 时点被猜测转换了"
     )
-    assert upgraded.get_thread(thread["id"])["revision_id"] == "author-chosen-2"
+    assert upgraded.get_thread(thread["id"])["revision_id"] == before["thread"]["revision_id"]
     assert upgraded.get_thread(thread["id"])["entity_ids"] == [person["id"]]
     assert upgraded.get_fact(fact["id"])["valid_from"] == "0011-01-01"
+    assert upgraded.get_fact(fact["id"])["revision_id"] == before["fact"]["revision_id"]
     assert legacy_fact_kind["kind"] == "fact" and upgraded.get_entity(legacy_fact_kind["id"]) is not None, (
         "kind=fact 的旧兼容行读不回来了"
     )

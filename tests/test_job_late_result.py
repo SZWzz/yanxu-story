@@ -501,13 +501,11 @@ def test_retry_refuses_the_statuses_that_are_not_mine_to_retry(tmp_path):
         service.retry("job_不存在", idempotency_key="rt-ghost")
 
 
-def test_two_retries_of_one_failed_job_currently_both_claim_attempt_two(tmp_path):
-    """**现状钉**（登记为 OPEN-034）：表里没有血缘列，`retry` 的 attempt 是从那一行读出来 +1 算的。
+def test_retries_of_one_failed_job_are_serialized_and_follow_attempt_lineage(tmp_path):
+    """一个失败任务只能有一条活动重试，后续 attempt 沿事件记录的血缘递增。
 
-    所以同一行 failed 被点两次重试（各自带新的幂等键）⇒ 两行都写着 `attempt = 2`。
-    这一条不是"这样对"，是把形状钉住：要么补一行 `root_job_id`（属 K02 那 11 处登记的形状），
-    要么把 attempt 改成"同一血缘里 max+1"，两者都会让这一格红。
-    不动它是因为它跨表结构与对外契约，不在本片顺手改。
+    不加表结构：父任务事件流记录新 retry job ID，因此写事务能串行检查整条链；
+    ZIP / Story Commit 工作流快照也继续携带这条血缘。
     """
     store = StoryStateStore(tmp_path, project_id="alpha")
     store.get_project()
@@ -517,11 +515,68 @@ def test_two_retries_of_one_failed_job_currently_both_claim_attempt_two(tmp_path
     service.finish(failed["id"], token, error={"code": "boom", "message": "炸了"})
 
     first = service.retry(failed["id"], idempotency_key="dbl-2")
-    second = service.retry(failed["id"], idempotency_key="dbl-3")
-    assert (first["attempt"], second["attempt"]) == (2, 2), (
-        f"attempt 的算法变了：{(first['attempt'], second['attempt'])} ⇒ 回 OPEN-034 改口并划掉那一格"
-    )
-    assert first["id"] != second["id"], "两条重试共用了同一行：那才是真丢账"
+    repeated = service.retry(failed["id"], idempotency_key="dbl-2")
+    assert repeated["id"] == first["id"], "相同幂等键重放必须回到已排队的重试行"
+    with pytest.raises(JobError, match="retry_already_in_progress"):
+        service.retry(failed["id"], idempotency_key="dbl-3")
+
+    assert first["attempt"] == 2, first
+    _, retry_token = service.claim(worker_id="w2", job_id=first["id"])
+    service.finish(first["id"], retry_token, error={"code": "boom-again"})
+
+    third = service.retry(first["id"], idempotency_key="dbl-4")
+    assert third["attempt"] == 3, third
+
+    # 即使调用方仍持有最初失败行，血缘遍历也不会再造出第二个 attempt=3。
+    with pytest.raises(JobError, match="retry_already_in_progress"):
+        service.retry(failed["id"], idempotency_key="dbl-5")
+    links = [event for event in service.events(failed["id"]) if event["event_type"] == "retry_created"]
+    assert len(links) == 1, links
+    assert links[0]["payload"]["retry_job_id"] == first["id"], links
+
+
+def test_concurrent_retries_of_one_failed_job_create_only_one_active_child(tmp_path):
+    import threading
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    store.get_project()
+    service = DurableJobService(store)
+    failed = service.enqueue(task="audit", input={"chapter": "r5"}, idempotency_key="race-retry-root")
+    _, token = service.claim(worker_id="w0", job_id=failed["id"])
+    service.finish(failed["id"], token, error={"code": "boom"})
+
+    contenders = 8
+    gate = threading.Barrier(contenders)
+    results: list[tuple[str, object]] = []
+    lock = threading.Lock()
+
+    def retry(index: int) -> None:
+        gate.wait()
+        try:
+            outcome: tuple[str, object] = (
+                "created",
+                service.retry(failed["id"], idempotency_key=f"race-retry-{index}"),
+            )
+        except JobError as exc:
+            outcome = ("rejected", str(exc))
+        with lock:
+            results.append(outcome)
+
+    workers = [threading.Thread(target=retry, args=(index,)) for index in range(contenders)]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=10)
+        assert not worker.is_alive(), "重试竞争线程没有退出"
+
+    created = [value for kind, value in results if kind == "created"]
+    rejected = [value for kind, value in results if kind == "rejected"]
+    assert len(created) == 1, results
+    assert len(rejected) == contenders - 1, results
+    assert set(rejected) == {"retry_already_in_progress"}, results
+    assert created[0]["attempt"] == 2
+    active = service.list(status="queued")
+    assert [item["id"] for item in active] == [created[0]["id"]], active
 
 
 def test_two_real_processes_contending_never_both_own_the_same_job(tmp_path):

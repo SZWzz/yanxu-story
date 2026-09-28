@@ -235,7 +235,7 @@ def check_old_then_new(work: Path, old_tree: Path,
         "各几段": sorted(episodes.get(item, 0) for item in rel_ids),
     }
 
-    rules["R4_版本号沿用旧树写的那一个"] = {
+    rules["R4_旧库升级到新 schema 代次"] = {
         "旧": seeded["meta"].get("schema_version"),
         "新": now_meta.get("schema_version"),
         "现树补上的标记行": sorted(set(now_meta) - set(seeded["meta"])),
@@ -346,8 +346,9 @@ def verdict(rules: dict[str, Any]) -> list[str]:
         failed.append(f"R2 旧行丢了或值变了：{rules['R2_旧行一条不丢且值不变']['对不上的']}")
     if rules["R3_每条旧关系恰好一段无时点的阶段"]["各几段"] != [1, 1]:
         failed.append(f"R3 episode 不是恰好一段：{rules['R3_每条旧关系恰好一段无时点的阶段']}")
-    if rules["R4_版本号沿用旧树写的那一个"]["旧"] != rules["R4_版本号沿用旧树写的那一个"]["新"]:
-        failed.append("R4 现树改写了旧库的版本号")
+    r4 = rules["R4_旧库升级到新 schema 代次"]
+    if r4["旧"] != "1" or r4["新"] != "2":
+        failed.append(f"R4 旧 schema v1 未升级为 v2：{r4}")
     if not rules["R5_旧提交现在仍读得回来"]["提交在列表里"]:
         failed.append("R5 旧提交读不回来")
     if rules["R6_旧库续得上新形状"]["位置写读"][0] == "":

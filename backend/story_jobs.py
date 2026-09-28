@@ -131,18 +131,20 @@ class DurableJobService:
             (job_id, seq, self.store.project_id, event_type, _json(dict(payload or {})), _now()),
         )
 
-    def enqueue(
+    def _enqueue_connection(
         self,
+        connection: Any,
         *,
         task: str,
         input: Mapping[str, Any],
         idempotency_key: str,
-        input_fingerprint: str = "",
-        chapter_id: str | None = None,
-        chapter_revision_id: str | None = None,
-        story_commit_id: str | None = None,
-        attempt: int = 1,
+        input_fingerprint: str,
+        chapter_id: str | None,
+        chapter_revision_id: str | None,
+        story_commit_id: str | None,
+        attempt: int,
     ) -> dict[str, Any]:
+        """Insert or replay one job using the caller's already-open transaction."""
         task = str(task or "").strip()
         idempotency_key = str(idempotency_key or "").strip()
         if not task or not idempotency_key:
@@ -151,6 +153,7 @@ class DurableJobService:
             raise JobError("input must be an object")
         if not isinstance(attempt, int) or attempt < 1:
             raise JobError("attempt must be a positive integer")
+
         input_dict = dict(input)
         if not input_fingerprint:
             input_fingerprint = hashlib.sha256(_json(input_dict).encode("utf-8")).hexdigest()
@@ -166,54 +169,79 @@ class DurableJobService:
                 }
             ).encode("utf-8")
         ).hexdigest()
-        now = _now()
-        with self.store._connect() as connection:
-            previous = connection.execute(
-                "SELECT payload_sha256, job_id FROM story_job_idempotency WHERE project_id = ? AND idempotency_key = ?",
-                (self.store.project_id, idempotency_key),
+        previous = connection.execute(
+            "SELECT payload_sha256, job_id FROM story_job_idempotency WHERE project_id = ? AND idempotency_key = ?",
+            (self.store.project_id, idempotency_key),
+        ).fetchone()
+        if previous:
+            if previous["payload_sha256"] != payload_hash:
+                raise JobError("idempotency_conflict")
+            row = connection.execute(
+                "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                (previous["job_id"], self.store.project_id),
             ).fetchone()
-            if previous:
-                if previous["payload_sha256"] != payload_hash:
-                    raise JobError("idempotency_conflict")
-                row = connection.execute(
-                    "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
-                    (previous["job_id"], self.store.project_id),
-                ).fetchone()
-                if row is not None:
-                    return self._row(row)
-            job_id = f"job_{uuid.uuid4().hex}"
-            connection.execute(
-                """
-                INSERT INTO story_jobs
-                (id, project_id, task, status, input_json, input_fingerprint, chapter_id,
-                 chapter_revision_id, story_commit_id, attempt, created_at, updated_at)
-                VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    job_id,
-                    self.store.project_id,
-                    task,
-                    _json(input_dict),
-                    input_fingerprint,
-                    chapter_id,
-                    chapter_revision_id,
-                    story_commit_id,
-                    attempt,
-                    now,
-                    now,
-                ),
-            )
-            self._append_event(connection, job_id, "queued", {"attempt": attempt})
-            connection.execute(
-                """
-                INSERT INTO story_job_idempotency
-                (project_id, idempotency_key, payload_sha256, job_id, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (self.store.project_id, idempotency_key, payload_hash, job_id, now),
-            )
-            row = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
+            if row is not None:
+                return self._row(row)
+
+        now = _now()
+        job_id = f"job_{uuid.uuid4().hex}"
+        connection.execute(
+            """
+            INSERT INTO story_jobs
+            (id, project_id, task, status, input_json, input_fingerprint, chapter_id,
+             chapter_revision_id, story_commit_id, attempt, created_at, updated_at)
+            VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                job_id,
+                self.store.project_id,
+                task,
+                _json(input_dict),
+                input_fingerprint,
+                chapter_id,
+                chapter_revision_id,
+                story_commit_id,
+                attempt,
+                now,
+                now,
+            ),
+        )
+        self._append_event(connection, job_id, "queued", {"attempt": attempt})
+        connection.execute(
+            """
+            INSERT INTO story_job_idempotency
+            (project_id, idempotency_key, payload_sha256, job_id, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (self.store.project_id, idempotency_key, payload_hash, job_id, now),
+        )
+        row = connection.execute("SELECT * FROM story_jobs WHERE id = ?", (job_id,)).fetchone()
         return self._row(row)
+
+    def enqueue(
+        self,
+        *,
+        task: str,
+        input: Mapping[str, Any],
+        idempotency_key: str,
+        input_fingerprint: str = "",
+        chapter_id: str | None = None,
+        chapter_revision_id: str | None = None,
+        story_commit_id: str | None = None,
+        attempt: int = 1,
+    ) -> dict[str, Any]:
+        with self.store._connect() as connection:
+            return self._enqueue_connection(
+                connection,
+                task=task,
+                input=input,
+                idempotency_key=idempotency_key,
+                input_fingerprint=input_fingerprint,
+                chapter_id=chapter_id,
+                chapter_revision_id=chapter_revision_id,
+                story_commit_id=story_commit_id,
+                attempt=attempt,
+            )
 
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.store._connect() as connection:
@@ -471,7 +499,7 @@ class DurableJobService:
         idempotency_key = str(idempotency_key or "").strip()
         if not idempotency_key:
             raise JobError("idempotency_key is required")
-        with self.store._connect() as connection:
+        with self.store.transaction(immediate=True) as connection:
             row = connection.execute(
                 "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
                 (job_id, self.store.project_id),
@@ -482,13 +510,108 @@ class DurableJobService:
                 raise JobError("outcome_unknown_requires_manual_review")
             if row["status"] not in {"failed", "canceled"}:
                 raise JobError("job_not_retryable")
-        return self.enqueue(
-            task=row["task"],
-            input=_parse(row["input_json"], {}),
-            idempotency_key=idempotency_key,
-            input_fingerprint=row["input_fingerprint"],
-            chapter_id=row["chapter_id"],
-            chapter_revision_id=row["chapter_revision_id"],
-            story_commit_id=row["story_commit_id"],
-            attempt=int(row["attempt"]) + 1,
-        )
+
+            retry_input = _parse(row["input_json"], {})
+            retry_task = row["task"]
+            retry_fingerprint = row["input_fingerprint"]
+            retry_bindings = {
+                "chapter_id": row["chapter_id"],
+                "chapter_revision_id": row["chapter_revision_id"],
+                "story_commit_id": row["story_commit_id"],
+            }
+
+            # A repeated HTTP request with the same key returns its original job,
+            # even while that retry is still queued or running.
+            if not isinstance(retry_input, Mapping):
+                raise JobError("input must be an object")
+            normalized_input = dict(retry_input)
+            normalized_fingerprint = str(retry_fingerprint or "")
+            if not normalized_fingerprint:
+                normalized_fingerprint = hashlib.sha256(_json(normalized_input).encode("utf-8")).hexdigest()
+            payload_hash = hashlib.sha256(
+                _json(
+                    {
+                        "task": str(retry_task or "").strip(),
+                        "input": normalized_input,
+                        "input_fingerprint": normalized_fingerprint,
+                        **retry_bindings,
+                    }
+                ).encode("utf-8")
+            ).hexdigest()
+            previous = connection.execute(
+                "SELECT payload_sha256, job_id FROM story_job_idempotency WHERE project_id = ? AND idempotency_key = ?",
+                (self.store.project_id, idempotency_key),
+            ).fetchone()
+            if previous:
+                if previous["payload_sha256"] != payload_hash:
+                    raise JobError("idempotency_conflict")
+                previous_row = connection.execute(
+                    "SELECT * FROM story_jobs WHERE id = ? AND project_id = ?",
+                    (previous["job_id"], self.store.project_id),
+                ).fetchone()
+                if previous_row is not None:
+                    return self._row(previous_row)
+
+            # `story_job_events` already participates in Story Commit and ZIP
+            # workflow snapshots, so it can carry retry lineage without another
+            # table/column migration. Walk the whole chain: retrying an old parent
+            # must not create a sibling with the same attempt number as a newer
+            # descendant.
+            pending = [str(job_id)]
+            visited = {str(job_id)}
+            latest_attempt = int(row["attempt"])
+            active_descendant = False
+            unknown_descendant = False
+            while pending:
+                parent_id = pending.pop()
+                retry_events = connection.execute(
+                    """
+                    SELECT payload_json FROM story_job_events
+                    WHERE project_id = ? AND job_id = ? AND event_type = 'retry_created'
+                    ORDER BY seq
+                    """,
+                    (self.store.project_id, parent_id),
+                ).fetchall()
+                for retry_event in retry_events:
+                    payload = _parse(retry_event["payload_json"], {})
+                    child_id = str(payload.get("retry_job_id") or "") if isinstance(payload, Mapping) else ""
+                    if not child_id or child_id in visited:
+                        continue
+                    visited.add(child_id)
+                    child = connection.execute(
+                        "SELECT id, status, attempt FROM story_jobs WHERE id = ? AND project_id = ?",
+                        (child_id, self.store.project_id),
+                    ).fetchone()
+                    if child is None:
+                        continue
+                    latest_attempt = max(latest_attempt, int(child["attempt"]))
+                    active_descendant = active_descendant or child["status"] in {"queued", "running"}
+                    unknown_descendant = unknown_descendant or child["status"] == "outcome_unknown"
+                    pending.append(child_id)
+
+            if unknown_descendant:
+                raise JobError("outcome_unknown_requires_manual_review")
+            if active_descendant:
+                raise JobError("retry_already_in_progress")
+
+            retry_job = self._enqueue_connection(
+                connection,
+                task=retry_task,
+                input=retry_input,
+                idempotency_key=idempotency_key,
+                input_fingerprint=retry_fingerprint,
+                chapter_id=retry_bindings["chapter_id"],
+                chapter_revision_id=retry_bindings["chapter_revision_id"],
+                story_commit_id=retry_bindings["story_commit_id"],
+                attempt=latest_attempt + 1,
+            )
+            self._append_event(
+                connection,
+                str(job_id),
+                "retry_created",
+                {
+                    "retry_job_id": retry_job["id"],
+                    "attempt": retry_job["attempt"],
+                },
+            )
+            return retry_job

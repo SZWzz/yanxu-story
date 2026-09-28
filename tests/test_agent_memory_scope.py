@@ -174,7 +174,7 @@ def test_a_memory_whose_only_reference_died_counts_as_unjudgeable_in_the_tool_fa
     """
     store, notes, _shen, chapter, secret = _novel(tmp_path)
     item = _memory(store, content="备忘：灯座那一夜示例人物乙说过一句反话", refs=[{"type": "fact", "id": secret["id"]}])
-    store.delete_fact(secret["id"])
+    store.delete_fact(secret["id"], expected_revision_id=secret["revision_id"])
 
     pov = asyncio.run(
         _search_agent_memory(

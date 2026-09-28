@@ -29,16 +29,16 @@ def test_story_state_exposes_schema_migration_and_safe_backup(tmp_path):
 
     info = store.schema_info()
     assert info["schema_name"] == "storyide-story-state"
-    assert info["schema_version"] == 1
+    assert info["schema_version"] == 2
     assert info["project_id"] == "alpha"
 
     report = store.dry_run_migration()
     assert report["status"] == "up_to_date"
-    assert report["current_version"] == report["target_version"] == 1
+    assert report["current_version"] == report["target_version"] == 2
     assert report["project_id"] == "alpha"
 
     backup = store.backup_to(tmp_path / "backups" / "story.sqlite3")
-    assert backup["schema_version"] == 1
+    assert backup["schema_version"] == 2
     assert Path(backup["path"]).exists()
     assert Path(backup["path"]).read_bytes()
 
@@ -129,7 +129,7 @@ def _demote_to_old_shape(store: StoryStateStore) -> None:
 def test_an_old_shaped_vault_comes_forward_without_losing_a_row(tmp_path):
     """旧库能被发现并带到现形状，且原有的行一条都不许丢。
 
-    这是 K02「旧库迁移证明」那句的正向读数：`SCHEMA_VERSION` 自 0.3.0 重建起一直是 1，
+    这是 K02「旧库迁移证明」那句的正向读数：schema v1 的旧库由当前代码增量升级到 v2，
     前进兼容全靠每次开库跑一遍幂等加列/建表/marker —— 所以"能迁移"这件事只能问出来，
     不能从"版本号相等"推出来。
     """

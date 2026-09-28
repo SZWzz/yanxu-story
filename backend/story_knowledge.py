@@ -23,6 +23,7 @@ from .story_state import (
     FACT_STATUSES,
     RELATION_STATUSES,
     RELATION_TYPES,
+    StoryRevisionError,
     StoryStateError,
     StoryStateStore,
     THREAD_STATUSES,
@@ -1287,8 +1288,7 @@ def _detach_entity_from_threads(store: StoryStateStore, entity_id: str) -> int:
     """把某实体从所有线程成员里摘掉；返回动过几条线程。
 
     `entity_ids` 是整列覆写：不带守卫时，作者刚加进来的成员会跟着被删的那个一起消失。
-    守卫用 `updated_at` 而不是 `revision_id`：后者由调用方自填、服务端写一次不会前进
-    （实测旧快照带的 `revision_id` 与库里仍相等，守卫形同虚设），前者每次写入都置新。
+    守卫用服务端签发的 `revision_id`，并附带 `updated_at` 作第二道检查。
     撞车时按**新读到的成员表**重算，幂等且不抹人。
 
     两处删除路径共用这一份（`#_delete_story_record_impl` 与
@@ -1305,7 +1305,10 @@ def _detach_entity_from_threads(store: StoryStateStore, entity_id: str) -> int:
             remaining = [item for item in row.get("entity_ids") or [] if item != entity_id]
             try:
                 store.update_thread(
-                    thread["id"], expected_updated_at=row.get("updated_at"), entity_ids=remaining
+                    thread["id"],
+                    expected_revision_id=row.get("revision_id"),
+                    expected_updated_at=row.get("updated_at"),
+                    entity_ids=remaining,
                 )
                 break
             except StoryStateError as exc:
@@ -1337,6 +1340,18 @@ def _delete_story_record_impl(
     current = _get_story_record(store, kind, normalized_id)
     if current is None:
         raise StoryStateError(f"{kind} not found")
+    if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+        raise StoryRevisionError(
+            "expected_revision_required", "expected_revision_id is required"
+        )
+    if expected_revision_id != current.get("revision_id"):
+        raise StoryRevisionError(
+            "revision_conflict", f"revision conflict: the {kind} version is stale", status=409
+        )
+    if expected_updated_at is not None and expected_updated_at != current.get("updated_at"):
+        raise StoryRevisionError(
+            "revision_conflict", f"revision conflict: the {kind} row is stale", status=409
+        )
 
     dependents: list[tuple[str, dict[str, Any]]] = []
     if kind == "entity":
@@ -1390,9 +1405,17 @@ def _delete_story_record_impl(
             else:
                 store.delete_fact(child["id"], expected_revision_id=child.get("revision_id"))
         if kind == "entity":
-            store.delete_entity(normalized_id, expected_updated_at=expected_updated_at)
+            store.delete_entity(
+                normalized_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+            )
         elif kind == "relationship":
-            store.delete_relationship(normalized_id, expected_revision_id=expected_revision_id)
+            store.delete_relationship(
+                normalized_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+            )
         elif kind == "fact":
             store.delete_fact(normalized_id, expected_revision_id=expected_revision_id)
         else:
@@ -1726,10 +1749,13 @@ def _find_entity_by_key(
     kind: str,
     name: str,
 ) -> Mapping[str, Any] | None:
-    return next(
-        (entity for entity in entities if entity.get("kind") == kind and entity.get("name") == name),
-        None,
-    )
+    matches = [
+        entity for entity in entities
+        if entity.get("kind") == kind and entity.get("name") == name
+    ]
+    if len(matches) > 1:
+        raise StoryStateError(f"ambiguous entity reference: {kind}/{name}")
+    return matches[0] if matches else None
 
 
 def _find_entity_for_rule(
@@ -1739,13 +1765,10 @@ def _find_entity_for_rule(
     kind: str,
     name: str,
 ) -> tuple[Mapping[str, Any] | None, bool]:
-    """Resolve a rule entry by marker/source identity before its natural key.
+    """Resolve imported rows by stable source identity, never by display name.
 
-    The natural ``kind + name`` key is useful for idempotent hand-written
-    imports, but it cannot distinguish a rename from a new record.  Prefer the
-    generated entity marker (or the persisted positional source key) so an
-    autosaved title edit updates one record instead of creating each draft
-    value as a new character.
+    A copied or renamed heading cannot identify a record. Duplicate natural keys
+    are reported as ambiguous so an author can attach an explicit marker.
     """
 
     marker = entry.get("marker") or {}
@@ -1775,12 +1798,19 @@ def _find_entity_for_rule(
         if sourced is not None:
             return sourced, True
 
-    return _find_entity_by_key(entities, kind=kind, name=name), False
+    _find_entity_by_key(entities, kind=kind, name=name)  # raise on ambiguous fallback only
+    return None, False
 
 
 def _story_rule_entity_metadata(entry: Mapping[str, Any]) -> dict[str, Any]:
     """Return the small source identity persisted on imported entities."""
     return _story_rule_source_metadata(entry)
+
+
+def _story_rule_source_stamp(entry: Mapping[str, Any], fallback: str) -> str:
+    marker = entry.get("marker") or {}
+    source_id = entry.get("id") or entry.get("source_entry_key") or marker.get("id")
+    return f"document:{source_id or fallback}"
 
 
 def _resolve_story_entity(
@@ -1826,6 +1856,13 @@ def _find_relationship_for_rule(
     if entry is not None:
         source_key = str(entry.get("source_entry_key") or "").strip()
         marker = entry.get("marker") or {}
+        if marker.get("kind") == "relationship" and marker.get("id"):
+            marked = next(
+                (relationship for relationship in relationships if relationship.get("id") == marker["id"]),
+                None,
+            )
+            if marked is not None:
+                return marked
         marker_key = (
             f"{marker.get('kind')}:{marker.get('id')}"
             if marker.get("kind") and marker.get("id")
@@ -1862,6 +1899,10 @@ def _find_fact_for_rule(
     if entry is not None:
         source_key = str(entry.get("source_entry_key") or "").strip()
         marker = entry.get("marker") or {}
+        if marker.get("kind") == "fact" and marker.get("id"):
+            marked = next((fact for fact in facts if fact.get("id") == marker["id"]), None)
+            if marked is not None:
+                return marked
         marker_key = (
             f"{marker.get('kind')}:{marker.get('id')}"
             if marker.get("kind") and marker.get("id")
@@ -1943,11 +1984,9 @@ def _sync_write(
     四个 upsert 都把 `metadata` 当**整列**写回，而那份值是调用方这一次读出来的 —— 读到过期快照
     就等于把别人刚写进去的键一起写回去，且静默。
 
-    两半都得在，缺一不可（第一版只有后一半，V1 撤掉守卫时判据一条都不红，是我自己那处设计错了）：
-    - 守卫用 `row["updated_at"]`：拿**调用方读过的那一行**的令牌去写，才知道这一行在期间被人改过。
-      在这一处重新读一次现值是没用的 —— 那等于把"我手上这份是旧的"这件事当场抹掉。
-      令牌只能用 `updated_at`：`facts` / `relationships` / `threads` 的 `revision_id` 由调用方自填、
-      服务端写一次不前进（实测），拿它当守卫就是假牙。
+    两半都得在，缺一不可：
+    - 守卫用 `row["revision_id"]`，可选地再校验 `row["updated_at"]`。令牌必须来自**调用方读过的那一行**，
+      才能发现它在期间被人改过；在写入前重新读现值会抹掉"我手上这份是旧的"这一事实。
     - 撞车后按**新读到的那一行**重算：同步要落的只是它自己那一格（`story_rule_source`），
       重算因此是幂等的；两次都撞才把冲突报出去，不静默覆盖作者手写
       （与 `#_persist_story_record_source` 同一口径）。
@@ -1976,7 +2015,12 @@ def _sync_write(
         if not payload:
             return current, False
         try:
-            return update(record_id, expected_updated_at=current["updated_at"], **payload), True
+            return update(
+                record_id,
+                expected_revision_id=current["revision_id"],
+                expected_updated_at=current["updated_at"],
+                **payload,
+            ), True
         except StoryStateError as exc:
             if "revision conflict" not in str(exc):
                 raise
@@ -2082,8 +2126,9 @@ def sync_story_rule_documents(
                     name=name,
                 )
                 source_metadata = _story_rule_entity_metadata(entry)
+                source_stamp = _story_rule_source_stamp(entry, f"{module}:{candidate['kind']}:{name}")
                 if existing is None:
-                    store.create_entity(**candidate, metadata=source_metadata)
+                    store.create_entity(**candidate, metadata=source_metadata, source_stamp=source_stamp)
                     mark_created(module, "entities")
                     return
                 metadata = dict(existing.get("metadata") or {})
@@ -2093,8 +2138,13 @@ def sync_story_rule_documents(
                     for field in ("kind", "name", "summary", "aliases", "status")
                     if existing.get(field) != candidate[field]
                 }
-                if existing.get("metadata") != metadata:
-                    changes["metadata"] = metadata
+                # The Markdown marker remains an identity source even if an
+                # author replaces the metadata column. Always offer the owned
+                # source key to _sync_write so its retry can restore that key
+                # on a fresh row without losing the author's other keys.
+                changes["metadata"] = metadata
+                if existing.get("source_stamp") != source_stamp:
+                    changes["source_stamp"] = source_stamp
                 if changes and _sync_write(store, "entity", existing, changes)[1]:
                     mark_updated(module, "entities")
                 else:
@@ -2148,6 +2198,7 @@ def sync_story_rule_documents(
                     relation_type=relation_type,
                 )
                 source_metadata = _story_rule_source_metadata(entry)
+                source_stamp = _story_rule_source_stamp(entry, relation_type)
                 if existing is None:
                     store.create_relationship(
                         source_entity_id=source["id"],
@@ -2155,7 +2206,7 @@ def sync_story_rule_documents(
                         relation_type=relation_type,
                         direction=RELATION_TYPES[relation_type]["direction"],
                         status=status,
-                        revision_id=f"document:{entry.get('id') or relation_type}",
+                        source_stamp=source_stamp,
                         metadata=source_metadata,
                     )
                     mark_created(module, "relationships")
@@ -2174,8 +2225,9 @@ def sync_story_rule_documents(
                         }.items()
                         if existing.get(field) != value
                     }
-                    if existing.get("metadata") != metadata:
-                        changes["metadata"] = metadata
+                    changes["metadata"] = metadata
+                    if existing.get("source_stamp") != source_stamp:
+                        changes["source_stamp"] = source_stamp
                     if changes and _sync_write(store, "relationship", existing, changes)[1]:
                         mark_updated(module, "relationships")
                     else:
@@ -2205,6 +2257,7 @@ def sync_story_rule_documents(
                     object_value=object_value,
                 )
                 source_metadata = _story_rule_source_metadata(entry)
+                source_stamp = _story_rule_source_stamp(entry, predicate)
                 if existing is None:
                     store.create_fact(
                         subject_entity_id=subject["id"],
@@ -2212,7 +2265,7 @@ def sync_story_rule_documents(
                         object_entity_id=object_entity_id,
                         object_value=object_value,
                         status=status,
-                        revision_id=f"document:{entry.get('id') or predicate}",
+                        source_stamp=source_stamp,
                         metadata=source_metadata,
                     )
                     mark_created(module, "facts")
@@ -2231,8 +2284,9 @@ def sync_story_rule_documents(
                         }.items()
                         if existing.get(field) != value
                     }
-                    if existing.get("metadata") != metadata:
-                        changes["metadata"] = metadata
+                    changes["metadata"] = metadata
+                    if existing.get("source_stamp") != source_stamp:
+                        changes["source_stamp"] = source_stamp
                     if changes and _sync_write(store, "fact", existing, changes)[1]:
                         mark_updated(module, "facts")
                     else:
@@ -2309,11 +2363,19 @@ def sync_story_rule_documents(
                         ),
                         None,
                     )
-                    if existing is None:
+                    if existing is None and marker.get("kind") == "thread" and marker.get("id"):
                         existing = next(
-                            (thread for thread in store.list_threads() if thread.get("title") == title),
+                            (
+                                thread
+                                for thread in store.list_threads()
+                                if thread.get("id") == marker["id"]
+                            ),
                             None,
                         )
+                    if existing is None:
+                        same_title = [thread for thread in store.list_threads() if thread.get("title") == title]
+                        if len(same_title) > 1:
+                            raise StoryStateError(f"ambiguous story line reference: {title}")
                     values = {
                         "title": title,
                         "summary": str(entry.get("summary") or "").strip(),
@@ -2322,10 +2384,11 @@ def sync_story_rule_documents(
                         "chapter_ids": chapter_ids,
                     }
                     source_metadata = _story_rule_source_metadata(entry)
+                    source_stamp = _story_rule_source_stamp(entry, title)
                     if existing is None:
                         store.create_thread(
                             **values,
-                            revision_id=f"document:{entry.get('id') or title}",
+                            source_stamp=source_stamp,
                             metadata=source_metadata,
                         )
                         mark_created("threads", "threads")
@@ -2338,8 +2401,9 @@ def sync_story_rule_documents(
                             for field, value in values.items()
                             if existing.get(field) != value
                         }
-                        if existing.get("metadata") != metadata:
-                            changes["metadata"] = metadata
+                        changes["metadata"] = metadata
+                        if existing.get("source_stamp") != source_stamp:
+                            changes["source_stamp"] = source_stamp
                         if changes and _sync_write(store, "thread", existing, changes)[1]:
                             mark_updated("threads", "threads")
                         else:
@@ -2414,7 +2478,11 @@ def sync_story_rule_documents(
                 _detach_entity_from_threads(store, str(record["id"]))
                 # 上面几支子记录都带着会前进的令牌，实体自己也不能是裸的：
                 # 这一支此前一枚都不带，作者刚改过的人物会被静默删掉（DEV-20260927-033 的判据）
-                store.delete_entity(record["id"], expected_updated_at=record.get("updated_at"))
+                store.delete_entity(
+                    record["id"],
+                    expected_revision_id=record.get("revision_id"),
+                    expected_updated_at=record.get("updated_at"),
+                )
                 mark_deleted(_story_entity_module(record.get("kind")), "entities")
                 return
             if record_type == "relationship":

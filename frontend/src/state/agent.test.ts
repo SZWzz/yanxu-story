@@ -277,6 +277,34 @@ describe('composer and turn actions', () => {
         end: 3,
         text: '第一段',
       },
+      scene: 'chapter_generation',
+      query: '接着写',
+      source_ids: [],
+      excluded_source_ids: [],
+    });
+  });
+
+  it('sends the preview scene and pin/exclude IDs to the turn', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: session('s1'),
+      turn: { id: 't1', session_id: 's1', status: 'queued' },
+    });
+    useAgentStore.getState().setDraft('s1', '检查这条线索');
+    await useAgentStore.getState().submit('alpha', 's1', null, {
+      scene: 'continuity_review',
+      sourceIds: ['event:evt_1'],
+      excludedSourceIds: ['fact:fact_1'],
+      storyPositionId: 'pos_1',
+    });
+
+    expect(vi.mocked(sendMessage).mock.calls.at(-1)![1].context).toEqual({
+      scene: 'continuity_review',
+      query: '检查这条线索',
+      source_ids: ['event:evt_1'],
+      excluded_source_ids: ['fact:fact_1'],
+      story_position_id: 'pos_1',
     });
   });
 

@@ -1,12 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
-import { useAgentStore } from '../../state/agent';
+import { useAgentStore, type AgentContextSelection } from '../../state/agent';
 import { useSettingsStore } from '../../state/settings';
 import { cn } from '../../lib/utils';
 import type { AgentWorkflow, AuthorizationMode } from '../../services/agent';
+import {
+  fetchStoryPositions,
+  previewStoryContext,
+  type StoryContextPreview,
+  type StoryPositionRow,
+} from '../../services/story';
 import type { ModelSettings, SettingsStatus } from '../../state/settings';
+
+type ReferencePreviewState = {
+  key: string;
+  status: 'loading' | 'ready' | 'failed' | 'unauthorized' | 'refused';
+  preview?: StoryContextPreview;
+  detail?: string;
+};
 
 /**
  * 「读到了但没配」「还没读到」「读失败了」「要登录」是四件不同的事，必须说四句话。
@@ -114,6 +127,145 @@ export function Composer({
     setDraft(sessionId, unboundDraft);
     setUnboundDraft('');
   }, [sessionId, unboundDraft, setDraft]);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [fixedSourceIds, setFixedSourceIds] = useState<string[]>([]);
+  const [excludedSourceIds, setExcludedSourceIds] = useState<string[]>([]);
+  const [storyPositionId, setStoryPositionId] = useState('');
+  const [storyPositions, setStoryPositions] = useState<StoryPositionRow[]>([]);
+  const [positionsStatus, setPositionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
+  const [referencePreview, setReferencePreview] = useState<ReferencePreviewState | null>(null);
+  const referenceRequest = useRef(0);
+  useEffect(() => {
+    setFixedSourceIds([]);
+    setExcludedSourceIds([]);
+    setStoryPositionId('');
+    setStoryPositions([]);
+    setPositionsStatus('idle');
+    setReferencePreview(null);
+    setReferenceOpen(false);
+    referenceRequest.current += 1;
+  }, [projectId, sessionId]);
+
+  const contextScene: AgentContextSelection['scene'] =
+    workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation';
+  const contextQuery = (sessionId ? draft : unboundDraft).trim();
+  const contextKeyFor = (fixed: string[], excluded: string[], positionId = storyPositionId) =>
+    JSON.stringify({
+      projectId,
+      sessionId,
+      chapterId: session?.chapter_id ?? '',
+      scene: contextScene,
+      query: contextQuery,
+      storyPositionId: positionId,
+      selection: selection
+        ? {
+            documentId: selection.documentId,
+            path: selection.path,
+            fingerprint: selection.fingerprint,
+            dirty: selection.dirty,
+            start: selection.start,
+            end: selection.end,
+            text: selection.text,
+          }
+        : null,
+      fixed,
+      excluded,
+    });
+  const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds, storyPositionId);
+  const currentReference = referencePreview?.key === referenceKey ? referencePreview : null;
+  const staleReference = referencePreview !== null && currentReference === null;
+
+  async function refreshReference(
+    fixed = fixedSourceIds,
+    excluded = excludedSourceIds,
+    positionId = storyPositionId,
+  ) {
+    if (!sessionId) return;
+    const key = contextKeyFor(fixed, excluded, positionId);
+    const request = ++referenceRequest.current;
+    setReferencePreview({ key, status: 'loading' });
+    const result = await previewStoryContext(projectId, {
+      scene: contextScene,
+      chapterId: session?.chapter_id,
+      storyPositionId: positionId || undefined,
+      query: contextQuery,
+      scope: 'pov',
+      sourceIds: fixed,
+      excludedSourceIds: excluded,
+      ...(selection ? { editorSelection: { text: selection.text } } : {}),
+    });
+    if (request !== referenceRequest.current) return;
+    if (result.kind === 'ok') {
+      setReferencePreview({ key, status: 'ready', preview: result.preview });
+    } else {
+      const status = result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'refused' ? 'refused' : 'failed';
+      const detail =
+        result.kind === 'failed'
+          ? result.detail
+          : result.kind === 'refused'
+            ? result.message
+            : result.kind === 'not-found'
+              ? '当前项目或章节不存在'
+              : undefined;
+      setReferencePreview({
+        key,
+        status,
+        detail,
+      });
+    }
+  }
+
+  function toggleReferencePanel() {
+    const next = !referenceOpen;
+    setReferenceOpen(next);
+    if (next) void refreshReference();
+    else referenceRequest.current += 1;
+  }
+
+  function toggleFixedSource(sourceId: string) {
+    const fixed = fixedSourceIds.includes(sourceId)
+      ? fixedSourceIds.filter((item) => item !== sourceId)
+      : [...fixedSourceIds, sourceId];
+    const excluded = excludedSourceIds.filter((item) => item !== sourceId);
+    setFixedSourceIds(fixed);
+    setExcludedSourceIds(excluded);
+    void refreshReference(fixed, excluded);
+  }
+
+  function toggleExcludedSource(sourceId: string) {
+    const excluded = excludedSourceIds.includes(sourceId)
+      ? excludedSourceIds.filter((item) => item !== sourceId)
+      : [...excludedSourceIds, sourceId];
+    const fixed = fixedSourceIds.filter((item) => item !== sourceId);
+    setExcludedSourceIds(excluded);
+    setFixedSourceIds(fixed);
+    void refreshReference(fixed, excluded);
+  }
+
+  useEffect(() => {
+    if (!referenceOpen) return;
+    let active = true;
+    setPositionsStatus('loading');
+    void fetchStoryPositions(projectId).then((result) => {
+      if (!active) return;
+      if (result.kind !== 'ok') {
+        setPositionsStatus(result.kind === 'unauthorized' ? 'unauthorized' : 'failed');
+        return;
+      }
+      const rows = result.positions;
+      setStoryPositions(rows);
+      setPositionsStatus('ready');
+      const linked = rows.filter((row) => row.chapter_id === session?.chapter_id);
+      if (!storyPositionId && linked.length === 1) {
+        setStoryPositionId(linked[0].id);
+        void refreshReference(fixedSourceIds, excludedSourceIds, linked[0].id);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [referenceOpen, projectId, session?.chapter_id]);
+
   const unavailableWorkflows = useMemo(
     () => WORKFLOWS.filter((item) => item.needsSelection && !selection).map((item) => item.id),
     [selection],
@@ -141,7 +293,14 @@ export function Composer({
   const mode = session?.authorization_mode ?? 'ask';
 
   function send() {
-    if (sessionId) void submit(projectId, sessionId, selection);
+    if (sessionId) {
+      void submit(projectId, sessionId, selection, {
+        scene: contextScene,
+        sourceIds: fixedSourceIds,
+        excludedSourceIds,
+        ...(storyPositionId ? { storyPositionId } : {}),
+      });
+    }
   }
 
   return (
@@ -159,6 +318,157 @@ export function Composer({
           <span>随消息一起发送，Agent 只会读到这一段的引用</span>
         </p>
       ) : null}
+
+      <div className="flex min-w-0 flex-col gap-1">
+        <button
+          type="button"
+          aria-expanded={referenceOpen}
+          aria-controls="composer-reference-panel"
+          onClick={toggleReferencePanel}
+          className="self-start rounded-full px-2 py-1 text-[12px] text-ink-2 hover:bg-hover"
+        >
+          本次参考资料
+          {currentReference?.status === 'ready' && currentReference.preview
+            ? ` · ${currentReference.preview.budget.selected_count} 条入包`
+            : ''}
+        </button>
+        {referenceOpen ? (
+          <section
+            id="composer-reference-panel"
+            aria-label="本次参考资料详情"
+            data-testid="context-reference-panel"
+            className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto rounded-lg border border-line bg-surface p-2 text-[12px]"
+          >
+            <p className="text-ink-3">
+              预览按当前任务、章节和选段生成。发送后服务端会按当前材料版本重新打包，并再次执行项目与视角范围过滤。
+            </p>
+            <label className="flex flex-wrap items-center gap-2 text-ink-2">
+              故事时点（关系阶段与事件范围）
+              <select
+                aria-label="故事时点"
+                value={storyPositionId}
+                disabled={positionsStatus !== 'ready'}
+                onChange={(event) => {
+                  const positionId = event.target.value;
+                  setStoryPositionId(positionId);
+                  void refreshReference(fixedSourceIds, excludedSourceIds, positionId);
+                }}
+                className="min-w-0 max-w-full rounded border border-line bg-inset px-2 py-1 text-ink disabled:opacity-50"
+              >
+                <option value="">未指定（不按故事时点筛阶段）</option>
+                {storyPositions.map((position) => (
+                  <option key={position.id} value={position.id}>
+                    {position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {positionsStatus === 'loading' ? <p role="status">正在读取故事时点…</p> : null}
+            {positionsStatus === 'unauthorized' ? <p role="alert">需要登录才能读取故事时点。</p> : null}
+            {positionsStatus === 'failed' ? <p role="alert">故事时点读取失败；可关闭并重新打开本面板重试。</p> : null}
+            {staleReference ? (
+              <p role="status" className="text-orange">任务要求、章节或选段已变化；旧预览已隐藏，请刷新查看当前范围。</p>
+            ) : null}
+            {currentReference?.status === 'loading' ? <p role="status">正在读取参考资料…</p> : null}
+            {currentReference?.status === 'unauthorized' ? <p role="alert">需要登录才能查看参考资料。</p> : null}
+            {currentReference?.status === 'refused' || currentReference?.status === 'failed' ? (
+              <p role="alert">参考资料读取失败：{currentReference.detail || '请重试'}</p>
+            ) : null}
+            <button
+              type="button"
+              disabled={sessionId === null || currentReference?.status === 'loading'}
+              onClick={() => void refreshReference()}
+              className="self-start rounded-full border border-line px-2.5 py-1 text-ink hover:bg-hover disabled:opacity-50"
+            >
+              {currentReference?.status === 'loading' ? '读取中…' : '刷新预览'}
+            </button>
+            {currentReference?.status === 'ready' && currentReference.preview ? (
+              <>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-ink-2">
+                  <span>{currentReference.preview.budget.selected_count} 条进入上下文</span>
+                  <span>清单 {currentReference.preview.manifest.length} 项</span>
+                  <span>
+                    {currentReference.preview.viewer_filter_applied
+                      ? '已按本章视角过滤'
+                      : currentReference.preview.scope === 'pov'
+                        ? '视角不可用，未完成视角过滤'
+                        : '作者范围'}
+                  </span>
+                  <span title={currentReference.preview.fingerprint}>来源指纹已记录</span>
+                </div>
+                {currentReference.preview.pins.refused.length > 0 ? (
+                  <p role="status" className="text-orange">
+                    {currentReference.preview.pins.refused.length} 条固定来源未被接受：
+                    {currentReference.preview.pins.refused.map((item) => `${item.source_id}（${item.reason}）`).join('、')}
+                  </p>
+                ) : null}
+                <details>
+                  <summary className="cursor-pointer text-ink-2">
+                    来源与范围结果（{currentReference.preview.manifest.length}）
+                  </summary>
+                  <ul className="mt-1">
+                    {currentReference.preview.manifest.map((row) => {
+                      const pinned = fixedSourceIds.includes(row.source_id);
+                      const excluded = excludedSourceIds.includes(row.source_id);
+                      const label = row.label || row.source_id;
+                      return (
+                        <li key={row.source_id} className="flex min-w-0 flex-col gap-1 border-t border-line py-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <strong className="max-w-full break-words font-medium text-ink">{label}</strong>
+                            <span className="text-ink-3">{row.type}</span>
+                            <span className={cn('text-ink-3', row.selected ? 'text-green' : 'text-orange')}>
+                              {row.selected ? '已纳入' : row.omitted_reason || '未纳入'}
+                            </span>
+                          </div>
+                          <code className="break-all text-[10px] text-ink-3">{row.source_id}</code>
+                          {row.path ? <span className="break-all text-ink-3">{row.path}</span> : null}
+                          {row.selected && row.excerpt ? (
+                            <p className="whitespace-pre-wrap break-words text-ink-2">{row.excerpt}</p>
+                          ) : null}
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              aria-label={`${pinned ? '取消固定来源' : '固定来源'} ${label}`}
+                              disabled={currentReference.status === 'loading'}
+                              onClick={() => toggleFixedSource(row.source_id)}
+                              className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
+                            >
+                              {pinned ? '取消固定' : '固定来源'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${excluded ? '取消排除来源' : '排除来源'} ${label}`}
+                              disabled={currentReference.status === 'loading'}
+                              onClick={() => toggleExcludedSource(row.source_id)}
+                              className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
+                            >
+                              {excluded ? '取消排除' : '排除来源'}
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </details>
+                <details>
+                  <summary className="cursor-pointer text-ink-2">
+                    范围与覆盖缺口（{currentReference.preview.coverage_gaps.length}）
+                  </summary>
+                  {currentReference.preview.coverage_gaps.length ? (
+                    <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-2">
+                      {currentReference.preview.coverage_gaps.map((gap, index) => (
+                        <li key={`${gap.kind}-${index}`}>
+                          <span className="font-medium">{gap.kind}</span>：{gap.detail}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="mt-1 text-ink-3">后端没有报告覆盖缺口。</p>}
+                </details>
+              </>
+            ) : null}
+          </section>
+        ) : null}
+      </div>
 
       {/* 两个开关都收成菜单：当前值就写在菜单上（授权那一格必须持续可见），
           解释只在选了"会改变结果的那一档"时出现。之前是两组 SegmentedControl

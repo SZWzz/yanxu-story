@@ -1,4 +1,4 @@
-"""范围裁后投影的那条**纯规则**：哪些行算"被范围挡下"、摘哪几格、哪些标量算隐藏数量。
+"""范围裁后投影的那条**纯规则**：哪些行算"被范围挡下"、模型保留哪级缺口摘要、哪些标量算隐藏数量。
 
 DEC-004（2026-09-27 经 `#DEV-20260927-033` 澄清）把"产出最终可见投影并对它算内容指纹"归给打包层，
 而网关还要留一道幂等防御校验 ⇒ 同一份规则有两个消费者。规则写两遍一定会分叉，
@@ -36,17 +36,44 @@ def is_scope_omitted(row: Any) -> bool:
 
 
 def trim_scope_rows(rows: Iterable[Any]) -> tuple[list[Any], list[dict[str, Any]]]:
-    """摘身份、留理由；被摘下来的原始行按序交回去（作者侧审计读的就是那一份）。"""
+    """模型面按类型/理由合并缺口；完整原始行按序交回作者侧审计。"""
 
+    materialized = list(rows)
+    scope_source_ids = {
+        str(row.get("source_id") or "")
+        for row in materialized
+        if is_scope_omitted(row) and str(row.get("source_id") or "")
+    }
     kept: list[Any] = []
     marked: list[dict[str, Any]] = []
-    for row in rows:
+    scope_summaries: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in materialized:
         if is_scope_omitted(row):
             marked.append(dict(row))
-            kept.append({key: value for key, value in row.items() if key not in SCOPE_ROW_IDENTITY_KEYS})
+            # An omitted row is an audit record, not an individually exposed source.
+            # Keep only the coarse kind/reason signal and deduplicate equal signals so
+            # counts, priority shifts, labels, paths and fingerprints stay author-only.
+            group = (str(row.get("type") or ""), str(row.get("omitted_reason") or row.get("reason") or ""))
+            scope_summaries.setdefault(
+                group,
+                {
+                    **({"type": row["type"]} if "type" in row else {}),
+                    **({"omitted_code": row["omitted_code"]} if "omitted_code" in row else {}),
+                    **({"omitted_reason": row["omitted_reason"]} if "omitted_reason" in row else {}),
+                    **({"reason": row["reason"]} if "reason" in row and "omitted_reason" not in row else {}),
+                },
+            )
+        elif (
+            isinstance(row, Mapping)
+            and str(row.get("omitted_code") or "") == "excluded_by_author"
+            and str(row.get("source_id") or "") in scope_source_ids
+        ):
+            # Keep the author's exclusion explanation in the author preview, but do not
+            # let it restore the identity of a source already withheld by the POV gate.
+            continue
         else:
             kept.append(row)
-    return kept, marked
+    return kept + [scope_summaries[key] for key in sorted(scope_summaries)], marked
 
 
 def visible_projection(rows: Iterable[Any]) -> list[Any]:

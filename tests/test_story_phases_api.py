@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend import main
+from backend.story_state import StoryStateError
 
 
 @pytest.fixture
@@ -35,6 +36,250 @@ def _relationship(client) -> str:
 
 def _position(client, label: str, ordinal) -> str:
     return client.post("/api/story/positions", json={"label": label, "ordinal": ordinal}).json()["id"]
+
+
+def test_author_event_create_commits_the_event_snapshot_atomically(client, monkeypatch):
+    position = _position(client, "第八章门廊", 80)
+    response = client.post(
+        "/api/story/events",
+        json={
+            "confirm": True,
+            "message": "登记门外人现身",
+            "title": "门外人现身",
+            "summary": "她把账簿放在门槛上",
+            "position_id": position,
+            "occurrence": "planned",
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["occurrence"] == "planned"
+    assert payload["story_commit"]["message"] == "登记门外人现身"
+    saved = client.get(f"/api/story/commits/{payload['story_commit']['id']}")
+    assert saved.status_code == 200
+    assert [event["id"] for event in saved.json()["snapshot"]["events"]] == [payload["id"]]
+
+    missing_note = client.post(
+        "/api/story/events",
+        json={"confirm": True, "title": "没有提交说明"},
+    )
+    assert missing_note.status_code == 400
+    assert "message" in missing_note.json()["detail"]
+    assert len(client.get("/api/story/events").json()["events"]) == 1
+
+    store = main.get_story_store()
+    def fail_commit(**_kwargs):
+        raise StoryStateError("commit write failed")
+    monkeypatch.setattr(store, "create_commit", fail_commit)
+    failed_commit = client.post(
+        "/api/story/events",
+        json={"confirm": True, "message": "应该回滚", "title": "不能留下半次写入"},
+    )
+    assert failed_commit.status_code == 400
+    assert len(client.get("/api/story/events").json()["events"]) == 1
+
+
+def test_author_event_patch_uses_revision_cas_and_updates_linked_node_occurrence(client):
+    thread = client.post("/api/story/threads", json={"title": "盐帮的债"}).json()
+    event = client.post(
+        "/api/story/events", json={"title": "门外人现身", "occurrence": "planned"}
+    ).json()
+    node = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"stage": "payoff", "event_id": event["id"]},
+    ).json()
+    assert node["occurrence"] == "planned"
+
+    updated = client.patch(
+        f"/api/story/events/{event['id']}",
+        json={
+            "confirm": True,
+            "message": "门外人已经现身",
+            "expected_revision_id": event["revision_id"],
+            "expected_updated_at": event["updated_at"],
+            "title": "门外人已经现身",
+            "occurrence": "occurred",
+        },
+    )
+
+    assert updated.status_code == 200, updated.text
+    payload = updated.json()
+    assert payload["title"] == "门外人已经现身"
+    assert payload["occurrence"] == "occurred"
+    assert payload["revision_id"] != event["revision_id"]
+    assert payload["story_commit"]["message"] == "门外人已经现身"
+    listed_node = client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"][0]
+    assert listed_node["id"] == node["id"]
+    assert listed_node["occurrence"] == "occurred"
+    assert listed_node["revision_id"] != node["revision_id"]
+
+    before_conflict = len(client.get("/api/story/commits").json()["commits"])
+    stale = client.patch(
+        f"/api/story/events/{event['id']}",
+        json={
+            "confirm": True, "message": "过期编辑", "expected_revision_id": event["revision_id"],
+            "title": "不应覆盖",
+        },
+    )
+    assert stale.status_code == 409
+    assert len(client.get("/api/story/commits").json()["commits"]) == before_conflict
+    current = client.get("/api/story/events").json()["events"][0]
+    assert current["title"] == "门外人已经现身"
+
+
+def test_author_event_delete_commits_and_restores_event_node_links(client):
+    thread = client.post("/api/story/threads", json={"title": "盐帮的债"}).json()
+    event = client.post(
+        "/api/story/events", json={"title": "账簿被翻出", "occurrence": "occurred"}
+    ).json()
+    node = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"stage": "payoff", "event_id": event["id"]},
+    ).json()
+    node_before_delete = client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"][0]
+    checkpoint = client.post("/api/story/commits", json={"message": "删除前的故事状态"}).json()
+
+    removed = client.request(
+        "DELETE",
+        f"/api/story/events/{event['id']}",
+        json={
+            "confirm": True,
+            "message": "误记事件已移除",
+            "expected_revision_id": event["revision_id"],
+            "expected_updated_at": event["updated_at"],
+        },
+    )
+
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["id"] == event["id"]
+    assert removed.json()["story_commit"]["message"] == "误记事件已移除"
+    assert client.get("/api/story/events").json()["events"] == []
+    after_delete_node = client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"][0]
+    assert after_delete_node["id"] == node["id"]
+    assert after_delete_node["event_id"] is None
+    assert after_delete_node["revision_id"] != node_before_delete["revision_id"]
+
+    restored = client.post(f"/api/story/commits/{checkpoint['id']}/restore", json={})
+    assert restored.status_code == 200, restored.text
+    assert client.get("/api/story/events").json()["events"] == [event]
+    restored_node = client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"][0]
+    assert restored_node["event_id"] == event["id"]
+
+
+def test_author_thread_node_create_commits_atomically(client, monkeypatch):
+    thread = client.post("/api/story/threads", json={"title": "盐帮的债"}).json()
+    created = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"confirm": True, "message": "埋下账簿线索", "stage": "plant", "note": "空柜子"},
+    )
+
+    assert created.status_code == 200, created.text
+    payload = created.json()
+    assert payload["note"] == "空柜子"
+    assert payload["story_commit"]["message"] == "埋下账簿线索"
+    snapshot = client.get(f"/api/story/commits/{payload['story_commit']['id']}").json()["snapshot"]
+    assert [node["id"] for node in snapshot["thread_nodes"]] == [payload["id"]]
+
+    missing_note = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"confirm": True, "stage": "progress", "note": "没有提交说明"},
+    )
+    assert missing_note.status_code == 400
+    assert len(client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"]) == 1
+
+    store = main.get_story_store()
+    def fail_commit(**_kwargs):
+        raise StoryStateError("commit write failed")
+    monkeypatch.setattr(store, "create_commit", fail_commit)
+    failed_commit = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"confirm": True, "message": "应该回滚", "stage": "progress", "note": "不能留下半次写入"},
+    )
+    assert failed_commit.status_code == 400
+    assert len(client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"]) == 1
+
+
+def test_author_thread_node_edit_and_delete_are_cas_committed_and_restorable(client):
+    thread = client.post("/api/story/threads", json={"title": "失踪的账簿"}).json()
+    event = client.post(
+        "/api/story/events", json={"title": "账簿仍未找到", "occurrence": "planned"}
+    ).json()
+    node = client.post(
+        f"/api/story/threads/{thread['id']}/nodes",
+        json={"stage": "plant", "event_id": event["id"], "note": "留下空柜子"},
+    ).json()
+
+    edited = client.patch(
+        f"/api/story/thread-nodes/{node['id']}",
+        json={
+            "confirm": True,
+            "message": "线索推进到盘问",
+            "expected_revision_id": node["revision_id"],
+            "expected_updated_at": node["updated_at"],
+            "stage": "progress",
+            "note": "账簿在渡口出现过",
+        },
+    )
+
+    assert edited.status_code == 200, edited.text
+    edited_row = edited.json()
+    assert edited_row["stage"] == "progress"
+    assert edited_row["note"] == "账簿在渡口出现过"
+    assert edited_row["occurrence"] == "planned"
+    assert edited_row["revision_id"] != node["revision_id"]
+    edit_commit = edited_row["story_commit"]
+    snapshot = client.get(f"/api/story/commits/{edit_commit['id']}").json()["snapshot"]
+    committed_node = next(item for item in snapshot["thread_nodes"] if item["id"] == node["id"])
+    assert committed_node["note"] == "账簿在渡口出现过"
+
+    before_conflict = len(client.get("/api/story/commits").json()["commits"])
+    stale = client.patch(
+        f"/api/story/thread-nodes/{node['id']}",
+        json={
+            "confirm": True,
+            "message": "过期节点编辑",
+            "expected_revision_id": node["revision_id"],
+            "expected_updated_at": node["updated_at"],
+            "stage": "payoff",
+        },
+    )
+    assert stale.status_code == 409
+    contradiction = client.patch(
+        f"/api/story/thread-nodes/{node['id']}",
+        json={
+            "confirm": True,
+            "message": "计划事件不可标已发生",
+            "expected_revision_id": edited_row["revision_id"],
+            "expected_updated_at": edited_row["updated_at"],
+            "occurrence": "occurred",
+        },
+    )
+    assert contradiction.status_code == 400
+    assert len(client.get("/api/story/commits").json()["commits"]) == before_conflict
+
+    removed = client.request(
+        "DELETE",
+        f"/api/story/thread-nodes/{node['id']}",
+        json={
+            "confirm": True,
+            "message": "这条线索重复，移除",
+            "expected_revision_id": edited_row["revision_id"],
+            "expected_updated_at": edited_row["updated_at"],
+        },
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["id"] == node["id"]
+    assert removed.json()["story_commit"]["message"] == "这条线索重复，移除"
+    assert client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"] == []
+
+    restored = client.post(
+        f"/api/story/commits/{edit_commit['id']}/restore", json={"message": "恢复误删线索"}
+    )
+    assert restored.status_code == 200, restored.text
+    restored_nodes = client.get(f"/api/story/threads/{thread['id']}/nodes").json()["nodes"]
+    assert len(restored_nodes) == 1
+    assert restored_nodes[0]["note"] == "账簿在渡口出现过"
 
 
 def test_positions_edges_and_order_read_back_over_http(client):

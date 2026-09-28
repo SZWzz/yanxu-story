@@ -84,6 +84,11 @@ def _digest(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _delivery_archive_member(artifact_id: str, suffix: str) -> str:
+    key = hashlib.sha256(str(artifact_id).encode("utf-8")).hexdigest()
+    return f"delivery-artifacts/{key}{suffix}"
+
+
 def _safe_member(name: str) -> bool:
     path = PurePosixPath(name)
     return not (
@@ -91,6 +96,25 @@ def _safe_member(name: str) -> bool:
         or any(part in {"", ".", ".."} for part in path.parts)
         or "\\" in name
     )
+
+
+def _safe_filename_component(name: str) -> bool:
+    """A single filename that can be joined safely on both POSIX and Windows."""
+
+    if (
+        not name
+        or any(ord(character) < 32 for character in name)
+        or any(character in name for character in '<>:"/\\|?*')
+        or name.endswith((" ", "."))
+    ):
+        return False
+    if not _safe_member(name) or PurePosixPath(name).name != name:
+        return False
+    device_stem = name.split(".", 1)[0].upper()
+    reserved = {"CON", "PRN", "AUX", "NUL"}
+    reserved.update(f"COM{index}" for index in range(1, 10))
+    reserved.update(f"LPT{index}" for index in range(1, 10))
+    return device_stem not in reserved
 
 
 _CORE_COUNTED_TABLES = (
@@ -256,6 +280,50 @@ def create_story_backup(
         files: dict[str, dict[str, Any]] = {
             "story.sqlite3": {"sha256": _digest(database), "size": database.stat().st_size}
         }
+        delivery_files: dict[str, dict[str, str]] = {}
+        delivery_payloads: dict[str, bytes] = {}
+        connection = sqlite3.connect(database)
+        try:
+            if StoryStateStore._table_exists(connection, "delivery_artifacts"):
+                delivery_rows = connection.execute(
+                    "SELECT id, format, artifact_path FROM delivery_artifacts WHERE project_id = ? ORDER BY id",
+                    (store.project_id,),
+                ).fetchall()
+            else:
+                delivery_rows = []
+        finally:
+            connection.close()
+        delivery_root = (store.vault_root / ".storyide" / "deliveries" / store.project_id).resolve()
+        delivery_filenames: set[str] = set()
+        for artifact_id, artifact_format, artifact_path in delivery_rows:
+            path = Path(str(artifact_path or "")).expanduser()
+            resolved = path.resolve()
+            if not resolved.is_file():
+                raise BackupError(f"delivery artifact file is missing: {artifact_id}")
+            if resolved == destination:
+                raise BackupError("backup destination must differ from a delivery artifact")
+            if resolved.parent != delivery_root:
+                raise BackupError(
+                    f"delivery artifact path is not a direct child of this project's delivery directory: {artifact_id}"
+                )
+            expected_suffix = {"markdown": ".md", "html": ".html"}.get(str(artifact_format))
+            suffix = resolved.suffix.lower()
+            if expected_suffix is None or suffix != expected_suffix:
+                raise BackupError(f"delivery artifact format does not match its file: {artifact_id}")
+            filename = resolved.name
+            if not _safe_filename_component(filename):
+                raise BackupError(f"delivery artifact has an unsafe filename: {artifact_id}")
+            if filename in delivery_filenames:
+                raise BackupError(f"delivery artifact filenames are not unique: {artifact_id}")
+            delivery_filenames.add(filename)
+            member = _delivery_archive_member(str(artifact_id), suffix)
+            payload = resolved.read_bytes()
+            delivery_files[str(artifact_id)] = {"member": member, "filename": filename}
+            delivery_payloads[member] = payload
+            files[member] = {
+                "sha256": hashlib.sha256(payload).hexdigest(),
+                "size": len(payload),
+            }
         document_paths: list[tuple[Path, str]] = []
         if notes_root.exists():
             for path in sorted(notes_root.rglob("*")):
@@ -281,6 +349,9 @@ def create_story_backup(
             "schema_version": SCHEMA_VERSION,
             "project_id": store.project_id,
             "files": files,
+            # Only database-referenced, project-local exports are included; the rest of
+            # the engine directory remains private runtime state and is not archived.
+            "delivery_files": delivery_files,
             "counts": counts,
             # Which tables this backup claims to have counted. Without it, "the manifest
             # says nothing about that table" means either "an older program could not
@@ -294,6 +365,8 @@ def create_story_backup(
             archive.write(database, "story.sqlite3")
             for path, member in document_paths:
                 archive.write(path, member)
+            for member, payload in delivery_payloads.items():
+                archive.writestr(member, payload)
             if memory_member in files:
                 archive.write(memory_path, memory_member)
         shutil.copyfile(temporary_zip, destination)
@@ -346,16 +419,49 @@ def restore_story_backup(
                 if any(not _safe_member(name) for name in names):
                     raise BackupError("backup contains unsafe member")
                 manifest = json.loads(archive.read("manifest.json"))
+                backup_schema_version = int(manifest.get("schema_version", -1))
                 if (
                     manifest.get("format") != "storyide-backup"
                     or manifest.get("schema_name") != SCHEMA_NAME
-                    or int(manifest.get("schema_version", -1)) != SCHEMA_VERSION
+                    or backup_schema_version < 1
+                    or backup_schema_version > SCHEMA_VERSION
                     or str(manifest.get("project_id")) != str(project_id)
                 ):
                     raise BackupError("unsupported backup identity or schema")
                 expected_files = manifest.get("files")
                 if not isinstance(expected_files, dict) or set(expected_files) != names - {"manifest.json"}:
                     raise BackupError("backup manifest does not match members")
+                has_delivery_file_map = "delivery_files" in manifest
+                delivery_files = manifest.get("delivery_files", {})
+                if not isinstance(delivery_files, dict):
+                    raise BackupError("backup delivery file map is invalid")
+                validated_delivery_files: dict[str, dict[str, str]] = {}
+                delivery_filenames: set[str] = set()
+                delivery_file_members: set[str] = set()
+                for artifact_id, entry in delivery_files.items():
+                    if not isinstance(entry, dict):
+                        raise BackupError("backup delivery file entry is invalid")
+                    member = str(entry.get("member") or "")
+                    filename = str(entry.get("filename") or "")
+                    if (
+                        member not in expected_files
+                        or not member.startswith("delivery-artifacts/")
+                        or not _safe_member(member)
+                        or not _safe_filename_component(filename)
+                        or not str(artifact_id).strip()
+                        or filename in delivery_filenames
+                        or member in delivery_file_members
+                    ):
+                        raise BackupError("backup delivery file map does not match members")
+                    validated_delivery_files[str(artifact_id)] = {"member": member, "filename": filename}
+                    delivery_filenames.add(filename)
+                    delivery_file_members.add(member)
+                if has_delivery_file_map:
+                    delivery_members = {name for name in names if name.startswith("delivery-artifacts/")}
+                    if delivery_members != {entry["member"] for entry in validated_delivery_files.values()}:
+                        raise BackupError("backup delivery file map does not match members")
+                elif any(name.startswith("delivery-artifacts/") for name in names):
+                    raise BackupError("backup delivery file map is missing")
                 for member in sorted(names - {"manifest.json"}):
                     info = expected_files.get(member) or {}
                     output = staging / member
@@ -379,6 +485,42 @@ def restore_story_backup(
                 output = restored_root / relative
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(document, output)
+        if has_delivery_file_map:
+            restored_database = restored_root / ".storyide" / "story.sqlite3"
+            connection = sqlite3.connect(restored_database)
+            try:
+                has_delivery_table = StoryStateStore._table_exists(connection, "delivery_artifacts")
+                if not has_delivery_table and validated_delivery_files:
+                    raise BackupError("restored database is missing delivery artifact records")
+                restored_formats: dict[str, str] = {}
+                if has_delivery_table:
+                    rows = connection.execute(
+                        "SELECT id, format FROM delivery_artifacts WHERE project_id = ?",
+                        (project_id,),
+                    ).fetchall()
+                    restored_formats = {str(row[0]): str(row[1]) for row in rows}
+                    if set(restored_formats) != set(validated_delivery_files):
+                        raise BackupError("backup delivery file map does not match restored records")
+                if validated_delivery_files:
+                    delivery_directory = restored_root / ".storyide" / "deliveries" / project_id
+                    delivery_directory.mkdir(parents=True, exist_ok=True)
+                for artifact_id, entry in validated_delivery_files.items():
+                    expected_suffix = {"markdown": ".md", "html": ".html"}.get(restored_formats[artifact_id])
+                    if expected_suffix is None or Path(entry["filename"]).suffix.lower() != expected_suffix:
+                        raise BackupError("backup delivery filename does not match restored format")
+                    source = staging / entry["member"]
+                    delivery_directory = restored_root / ".storyide" / "deliveries" / project_id
+                    output = delivery_directory / entry["filename"]
+                    shutil.copy2(source, output)
+                    updated = connection.execute(
+                        "UPDATE delivery_artifacts SET artifact_path = ? WHERE id = ? AND project_id = ?",
+                        (str(target / ".storyide" / "deliveries" / project_id / entry["filename"]), artifact_id, project_id),
+                    )
+                    if int(updated.rowcount or 0) != 1:
+                        raise BackupError(f"restored delivery artifact record is missing: {artifact_id}")
+                connection.commit()
+            finally:
+                connection.close()
         restored_store = StoryStateStore(restored_root, project_id=project_id)
         # The restored project is opened by the current code, which owns the
         # document tables; creating them here is what makes an older backup (whose
@@ -461,6 +603,9 @@ def restore_story_backup(
             target.rmdir()
         restored_root.replace(target)
         published = True
+        # `published` is the commit point. Clean up the extracted archive afterwards;
+        # a cleanup failure must not report a failed restore after the target is live.
+        shutil.rmtree(staging, ignore_errors=True)
         return {
             "project_id": project_id,
             "schema_version": SCHEMA_VERSION,
