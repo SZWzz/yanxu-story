@@ -58,6 +58,63 @@ def test_agent_http_rejects_provider_model_and_reasoning_authority_fields(monkey
             assert response.status_code == 400, (field, response.text)
 
 
+def test_agent_http_rejects_a_context_preview_after_a_fact_revision(monkeypatch, tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    (notes / "scene.md").write_text("巡灯人关掉了灯。", encoding="utf-8")
+    store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    person = store.create_entity(kind="character", name="巡灯人")
+    chapter = store.create_chapter(
+        note_path="scene.md", title="灯塔", status="drafting", pov_entity_id=person["id"]
+    )
+    fact = store.create_fact(
+        subject_entity_id=person["id"], predicate="守则", object_value="灯不能熄灭", status="active"
+    )
+    store.record_cognition(person["id"], record_type="fact", record_id=fact["id"], stance="knows")
+    service = AgentService(lambda _project_id: store, lambda _project_id: notes)
+    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    monkeypatch.setattr(main, "_project_contexts", {})
+
+    with TestClient(main.app) as client:
+        created = client.post(
+            "/api/agent/sessions?project_id=alpha",
+            json={"title": "续写灯塔", "chapter_id": chapter["id"]},
+        )
+        assert created.status_code == 200, created.text
+        session_id = created.json()["id"]
+        context = {
+            "scene": "chapter_generation",
+            "query": "续写灯塔",
+            "source_ids": [f"fact:{fact['id']}"],
+            "excluded_source_ids": [],
+            "story_position_id": None,
+            "reader_position_id": None,
+            "scope": "pov",
+        }
+        preview = client.post(
+            f"/api/agent/sessions/{session_id}/context-preview?project_id=alpha",
+            json={"context": context},
+        )
+        assert preview.status_code == 200, preview.text
+        original = store.get_fact(fact["id"])
+        store.update_fact(
+            fact["id"], expected_revision_id=original["revision_id"], object_value="新的灯塔守则"
+        )
+        context.update(
+            context_preparation_id=preview.json()["preparation_id"],
+            context_fingerprint=preview.json()["fingerprint"],
+        )
+        sent = client.post(
+            f"/api/agent/sessions/{session_id}/messages?project_id=alpha",
+            json={"request_id": "req-context-stale", "content": "续写灯塔", "context": context},
+        )
+
+    assert sent.status_code == 409, sent.text
+    assert sent.json()["detail"]["code"] == "context_preview_stale"
+    assert service.timeline("alpha", session_id)["turns"] == []
+
+
 def _live_snapshot(store, **override):
     """一份「排队中的回合带着走」的快照：服务层就是照 live 配置抄的（`_provider_snapshot`）。
 

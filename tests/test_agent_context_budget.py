@@ -164,6 +164,7 @@ def test_context_read_tools_can_return_provider_sized_payloads_without_fake_erro
         store=store,
         notes_root=tmp_path,
         context_snapshot={
+            "scope": "author",
             "context_window": 1_000_000,
             "max_output_tokens": 8_192,
             "context_char_budget": 50_000,

@@ -126,6 +126,7 @@ describe('story services', () => {
     const result = await previewStoryContext('alpha', {
       scene: 'chapter_generation', chapterId: 'ch_1', query: '门外的人', scope: 'pov',
       storyPositionId: 'pos_1',
+      readerPositionId: 'reader_20',
       sourceIds: ['event:evt_1'], excludedSourceIds: ['event:evt_1'],
       editorSelection: { text: '门外的人放下账簿' },
     });
@@ -135,6 +136,7 @@ describe('story services', () => {
       body: {
         scene: 'chapter_generation', chapter_id: 'ch_1', query: '门外的人', scope: 'pov',
         story_position_id: 'pos_1',
+        reader_position_id: 'reader_20',
         source_ids: ['event:evt_1'], excluded_source_ids: ['event:evt_1'],
         editor_selection: { text: '门外的人放下账簿' },
       },

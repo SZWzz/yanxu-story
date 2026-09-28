@@ -38,6 +38,38 @@ export interface AgentTurnRow {
   pending_interaction?: Record<string, unknown> | null;
 }
 
+export interface AgentContextPreview {
+  project_id: string;
+  session_id: string;
+  chapter_id: string;
+  scene: string;
+  scope: string;
+  fingerprint: string;
+  preparation_id: string;
+  viewer_filter_applied: boolean;
+  purpose_applied: string;
+  manifest: Array<{
+    source_id: string;
+    type: string;
+    label: string;
+    path?: string;
+    excerpt?: string;
+    selected: boolean;
+    omitted_reason: string;
+    [key: string]: unknown;
+  }>;
+  coverage_gaps: Array<{ kind: string; detail: string; source_id?: string }>;
+  budget: { selected_count: number; used_chars: number; max_chars: number } & Record<string, unknown>;
+  pins: { resolved: string[]; refused: Array<{ source_id: string; reason: string }> };
+}
+
+export type AgentContextPreviewResult =
+  | { kind: 'ok'; preview: AgentContextPreview }
+  | { kind: 'not-found' }
+  | { kind: 'refused'; message: string }
+  | Unauthorized
+  | Failure;
+
 export type AuthorizationMode = 'ask' | 'auto' | 'full';
 
 /**
@@ -72,6 +104,7 @@ export type TurnResult = { kind: 'ok'; turn: AgentTurnRow } | { kind: 'not-found
 export type SendResult =
   | { kind: 'accepted'; created: boolean; session: AgentSessionRow; turn: AgentTurnRow }
   | { kind: 'request-conflict'; message: string }
+  | { kind: 'context-stale'; message: string }
   | { kind: 'not-found' }
   | Unauthorized
   | Failure;
@@ -262,8 +295,39 @@ export async function sendMessage(
   }
   const { detail } = codes(result.body);
   if (result.response.status === 404) return { kind: 'not-found' };
-  if (result.response.status === 409) return { kind: 'request-conflict', message: detail };
+  if (result.response.status === 409) {
+    const code = codes(result.body).code;
+    return code === 'context_preview_stale' || code === 'context_preview_required'
+      ? { kind: 'context-stale', message: detail }
+      : { kind: 'request-conflict', message: detail };
+  }
   return { kind: 'failed', detail };
+}
+
+export async function previewAgentContext(
+  projectId: string,
+  sessionId: string,
+  context: Record<string, unknown>,
+): Promise<AgentContextPreviewResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/context-preview?${query(projectId)}`,
+    { body: { context } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'refused', message: codes(result.body).detail };
+  const preview = result.body as Partial<AgentContextPreview> | null;
+  if (
+    !preview ||
+    typeof preview.fingerprint !== 'string' ||
+    typeof preview.preparation_id !== 'string' ||
+    !Array.isArray(preview.manifest) ||
+    !Array.isArray(preview.coverage_gaps)
+  ) {
+    return { kind: 'failed', detail: 'Agent context preview 响应结构无效' };
+  }
+  return { kind: 'ok', preview: preview as AgentContextPreview };
 }
 
 async function turnAction(

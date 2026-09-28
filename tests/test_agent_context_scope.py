@@ -490,7 +490,11 @@ def test_event_and_thread_node_candidates_use_pov_scope_before_gateway_text(tmp_
         position_id=current["id"], note="VISIBLE_NODE_MARK",
     )
     store.record_cognition(
-        shen, record_type="thread_node", record_id=visible_node["id"], stance="knows", content="视角人物知道"
+        shen,
+        record_type="thread_node",
+        record_id=visible_node["id"],
+        stance="knows",
+        content="视角人物知道：VISIBLE_NODE_MARK",
     )
     store.record_disclosure(
         record_type="thread_node", record_id=visible_node["id"], position_id=current["id"]
@@ -521,7 +525,7 @@ def test_event_and_thread_node_candidates_use_pov_scope_before_gateway_text(tmp_
         },
     )
 
-    assert "VISIBLE_NODE_MARK" in model_text, "已知的故事线节点没有进入实际 Agent 上下文"
+    assert "视角人物知道：VISIBLE_NODE_MARK" in model_text, "已知的故事线节点信念没有进入实际 Agent 上下文"
     for secret in (
         "SECRET_EVENT_TITLE", "SECRET_EVENT_BODY", "SECRET_NODE_BODY", "SECRET_THREAD_TITLE",
         hidden_event["id"], hidden_node["id"], hidden_thread["id"],

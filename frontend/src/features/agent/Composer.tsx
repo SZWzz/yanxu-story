@@ -5,11 +5,14 @@ import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useAgentStore, type AgentContextSelection } from '../../state/agent';
 import { useSettingsStore } from '../../state/settings';
 import { cn } from '../../lib/utils';
-import type { AgentWorkflow, AuthorizationMode } from '../../services/agent';
+import {
+  previewAgentContext,
+  type AgentContextPreview,
+  type AgentWorkflow,
+  type AuthorizationMode,
+} from '../../services/agent';
 import {
   fetchStoryPositions,
-  previewStoryContext,
-  type StoryContextPreview,
   type StoryPositionRow,
 } from '../../services/story';
 import type { ModelSettings, SettingsStatus } from '../../state/settings';
@@ -17,7 +20,7 @@ import type { ModelSettings, SettingsStatus } from '../../state/settings';
 type ReferencePreviewState = {
   key: string;
   status: 'loading' | 'ready' | 'failed' | 'unauthorized' | 'refused';
-  preview?: StoryContextPreview;
+  preview?: AgentContextPreview;
   detail?: string;
 };
 
@@ -131,14 +134,17 @@ export function Composer({
   const [fixedSourceIds, setFixedSourceIds] = useState<string[]>([]);
   const [excludedSourceIds, setExcludedSourceIds] = useState<string[]>([]);
   const [storyPositionId, setStoryPositionId] = useState('');
+  const [readerPositionId, setReaderPositionId] = useState('');
   const [storyPositions, setStoryPositions] = useState<StoryPositionRow[]>([]);
   const [positionsStatus, setPositionsStatus] = useState<'idle' | 'loading' | 'ready' | 'failed' | 'unauthorized'>('idle');
   const [referencePreview, setReferencePreview] = useState<ReferencePreviewState | null>(null);
+  const [referenceNotice, setReferenceNotice] = useState<string | null>(null);
   const referenceRequest = useRef(0);
   useEffect(() => {
     setFixedSourceIds([]);
     setExcludedSourceIds([]);
     setStoryPositionId('');
+    setReaderPositionId('');
     setStoryPositions([]);
     setPositionsStatus('idle');
     setReferencePreview(null);
@@ -149,7 +155,12 @@ export function Composer({
   const contextScene: AgentContextSelection['scene'] =
     workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation';
   const contextQuery = (sessionId ? draft : unboundDraft).trim();
-  const contextKeyFor = (fixed: string[], excluded: string[], positionId = storyPositionId) =>
+  const contextKeyFor = (
+    fixed: string[],
+    excluded: string[],
+    positionId = storyPositionId,
+    readerPosition = readerPositionId,
+  ) =>
     JSON.stringify({
       projectId,
       sessionId,
@@ -157,6 +168,7 @@ export function Composer({
       scene: contextScene,
       query: contextQuery,
       storyPositionId: positionId,
+      readerPositionId: readerPosition,
       selection: selection
         ? {
             documentId: selection.documentId,
@@ -171,7 +183,34 @@ export function Composer({
       fixed,
       excluded,
     });
-  const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds, storyPositionId);
+  const contextFor = (
+    fixed: string[],
+    excluded: string[],
+    positionId = storyPositionId,
+    readerPosition = readerPositionId,
+  ): Record<string, unknown> => ({
+    scene: contextScene,
+    query: contextQuery,
+    scope: 'pov',
+    source_ids: fixed,
+    excluded_source_ids: excluded,
+    ...(positionId ? { story_position_id: positionId } : {}),
+    ...(readerPosition ? { reader_position_id: readerPosition } : {}),
+    ...(selection
+      ? {
+          selection: {
+            document_id: selection.documentId,
+            path: selection.path,
+            fingerprint: selection.fingerprint,
+            dirty: selection.dirty,
+            start: selection.start,
+            end: selection.end,
+            text: selection.text,
+          },
+        }
+      : {}),
+  });
+  const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds);
   const currentReference = referencePreview?.key === referenceKey ? referencePreview : null;
   const staleReference = referencePreview !== null && currentReference === null;
 
@@ -179,23 +218,16 @@ export function Composer({
     fixed = fixedSourceIds,
     excluded = excludedSourceIds,
     positionId = storyPositionId,
+    readerPosition = readerPositionId,
   ) {
     if (!sessionId) return;
-    const key = contextKeyFor(fixed, excluded, positionId);
+    const key = contextKeyFor(fixed, excluded, positionId, readerPosition);
     const request = ++referenceRequest.current;
     setReferencePreview({ key, status: 'loading' });
-    const result = await previewStoryContext(projectId, {
-      scene: contextScene,
-      chapterId: session?.chapter_id,
-      storyPositionId: positionId || undefined,
-      query: contextQuery,
-      scope: 'pov',
-      sourceIds: fixed,
-      excludedSourceIds: excluded,
-      ...(selection ? { editorSelection: { text: selection.text } } : {}),
-    });
+    const result = await previewAgentContext(projectId, sessionId, contextFor(fixed, excluded, positionId, readerPosition));
     if (request !== referenceRequest.current) return;
     if (result.kind === 'ok') {
+      setReferenceNotice(null);
       setReferencePreview({ key, status: 'ready', preview: result.preview });
     } else {
       const status = result.kind === 'unauthorized' ? 'unauthorized' : result.kind === 'refused' ? 'refused' : 'failed';
@@ -258,7 +290,7 @@ export function Composer({
       const linked = rows.filter((row) => row.chapter_id === session?.chapter_id);
       if (!storyPositionId && linked.length === 1) {
         setStoryPositionId(linked[0].id);
-        void refreshReference(fixedSourceIds, excludedSourceIds, linked[0].id);
+        void refreshReference(fixedSourceIds, excludedSourceIds, linked[0].id, readerPositionId);
       }
     });
     return () => {
@@ -292,13 +324,56 @@ export function Composer({
   const hint = MODES.find((mode) => mode.id === (session?.authorization_mode ?? 'ask'))?.hint ?? '';
   const mode = session?.authorization_mode ?? 'ask';
 
-  function send() {
-    if (sessionId) {
-      void submit(projectId, sessionId, selection, {
-        scene: contextScene,
-        sourceIds: fixedSourceIds,
-        excludedSourceIds,
-        ...(storyPositionId ? { storyPositionId } : {}),
+  async function send() {
+    if (!sessionId) return;
+    const key = contextKeyFor(fixedSourceIds, excludedSourceIds);
+    const existingPreview =
+      referencePreview?.key === key && referencePreview.status === 'ready' ? referencePreview.preview : undefined;
+    const request = ++referenceRequest.current;
+    const fresh = await previewAgentContext(
+      projectId,
+      sessionId,
+      contextFor(fixedSourceIds, excludedSourceIds),
+    );
+    if (request !== referenceRequest.current) return;
+    if (fresh.kind !== 'ok') {
+      const status = fresh.kind === 'unauthorized' ? 'unauthorized' : fresh.kind === 'refused' ? 'refused' : 'failed';
+      const detail =
+        fresh.kind === 'failed'
+          ? fresh.detail
+          : fresh.kind === 'refused'
+            ? fresh.message
+            : fresh.kind === 'not-found'
+              ? '当前项目或章节不存在'
+              : undefined;
+      setReferenceOpen(true);
+      setReferencePreview({ key, status, detail });
+      return;
+    }
+    setReferencePreview({ key, status: 'ready', preview: fresh.preview });
+    if (
+      existingPreview &&
+      (existingPreview.preparation_id !== fresh.preview.preparation_id ||
+        existingPreview.fingerprint !== fresh.preview.fingerprint)
+    ) {
+      setReferenceOpen(true);
+      setReferenceNotice('参考资料在预览后发生了变化；请检查更新后的清单，再次发送。');
+      return;
+    }
+    const outcome = await submit(projectId, sessionId, selection, {
+      scene: contextScene,
+      sourceIds: fixedSourceIds,
+      excludedSourceIds,
+      ...(storyPositionId ? { storyPositionId } : {}),
+      ...(readerPositionId ? { readerPositionId } : {}),
+      contextPreparationId: fresh.preview.preparation_id,
+      contextFingerprint: fresh.preview.fingerprint,
+    });
+    if (outcome === 'context-stale') {
+      setReferenceOpen(true);
+      setReferenceNotice('参考资料在发送校验时发生了变化；已刷新预览，请检查后再次发送。');
+      void refreshReference().then(() => {
+        setReferenceNotice('参考资料在发送校验时发生了变化；已刷新预览，请检查后再次发送。');
       });
     }
   }
@@ -340,7 +415,7 @@ export function Composer({
             className="flex max-h-56 min-w-0 flex-col gap-2 overflow-y-auto rounded-lg border border-line bg-surface p-2 text-[12px]"
           >
             <p className="text-ink-3">
-              预览按当前任务、章节和选段生成。发送后服务端会按当前材料版本重新打包，并再次执行项目与视角范围过滤。
+              预览、发送和模型实际读取使用同一份材料版本。发送前若来源发生变化，会先更新清单并要求重新发送。
             </p>
             <label className="flex flex-wrap items-center gap-2 text-ink-2">
               故事时点（关系阶段与事件范围）
@@ -366,9 +441,31 @@ export function Composer({
             {positionsStatus === 'loading' ? <p role="status">正在读取故事时点…</p> : null}
             {positionsStatus === 'unauthorized' ? <p role="alert">需要登录才能读取故事时点。</p> : null}
             {positionsStatus === 'failed' ? <p role="alert">故事时点读取失败；可关闭并重新打开本面板重试。</p> : null}
+            <label className="flex flex-wrap items-center gap-2 text-ink-2">
+              读者披露位置（与故事发生时点分开）
+              <select
+                aria-label="读者披露位置"
+                value={readerPositionId}
+                disabled={positionsStatus !== 'ready'}
+                onChange={(event) => {
+                  const positionId = event.target.value;
+                  setReaderPositionId(positionId);
+                  void refreshReference(fixedSourceIds, excludedSourceIds, storyPositionId, positionId);
+                }}
+                className="min-w-0 max-w-full rounded border border-line bg-inset px-2 py-1 text-ink disabled:opacity-50"
+              >
+                <option value="">未指定（沿用故事时点）</option>
+                {storyPositions.map((position) => (
+                  <option key={position.id} value={position.id}>
+                    {position.ordinal === null ? position.label : `${position.ordinal} · ${position.label}`}
+                  </option>
+                ))}
+              </select>
+            </label>
             {staleReference ? (
               <p role="status" className="text-orange">任务要求、章节或选段已变化；旧预览已隐藏，请刷新查看当前范围。</p>
             ) : null}
+            {referenceNotice ? <p role="status" className="text-orange">{referenceNotice}</p> : null}
             {currentReference?.status === 'loading' ? <p role="status">正在读取参考资料…</p> : null}
             {currentReference?.status === 'unauthorized' ? <p role="alert">需要登录才能查看参考资料。</p> : null}
             {currentReference?.status === 'refused' || currentReference?.status === 'failed' ? (

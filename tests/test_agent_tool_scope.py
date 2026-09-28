@@ -223,9 +223,24 @@ def test_holding_an_id_does_not_entitle_a_pov_turn_to_its_body(tmp_path):
     # 这条原判据写虚了：`SECRET` 这个字符串在本夹具里压根不存在（`object_value` 是另一句），
     # 拿它比对等于恒真。挡下的分支是 `_scrub` 只留身份字段，所以真实的形状是"这一格没有 object_value"。
     assert (result.get("fact") or {}).get("object_value") is None, result.get("fact")
-    assert result["fact"]["predicate"] == "hid"
     assert [row["record_id"] for row in result["withheld"]] == [secret["id"]]
     assert result["scope"]["filtered"] is True
+
+
+def test_direct_fact_read_projects_a_misbelief_instead_of_returning_canon(tmp_path):
+    store, notes, shen, _ahe, chapter, fact, _pos = _novel(tmp_path)
+    store.record_cognition(
+        shen,
+        record_type="fact",
+        record_id=fact["id"],
+        stance="misbelieves",
+        content="BELIEF_钥匙在窗台",
+    )
+    result = asyncio.run(_get_story_fact(_pov_ctx(store, notes, chapter, tmp_path), StoryIdArgs(id=fact["id"])))
+
+    assert "BELIEF_钥匙在窗台" in json.dumps(result, ensure_ascii=False)
+    assert "灯座夹层里那把钥匙" not in json.dumps(result, ensure_ascii=False)
+    assert result["fact"]["epistemic"] == "misbelieved"
 
 
 def test_the_story_graph_reports_withheld_edges_instead_of_dropping_them_silently(tmp_path):
@@ -255,19 +270,16 @@ def test_the_story_graph_reports_withheld_edges_instead_of_dropping_them_silentl
     ), "结构边被误当记录判掉了"
 
 
-def test_an_undeclared_turn_still_reads_everything_but_says_so(tmp_path):
-    """作者档不是"忘了填"的默认值：这一档读得到全部，但产物要写明没用视角闸。
-    没写视角人物的那趟也一样：读得到（否则生成包会被掏空），却不许自称"已按视角过滤"。
-    """
+def test_an_undeclared_turn_requires_an_explicit_reader_instead_of_expanding_to_author_scope(tmp_path):
+    """作者档必须显式选择；缺 POV 的读请求不能默默扩成作者范围。"""
     store, notes, _shen, _ahe, _chapter, secret, _pos = _novel(tmp_path)
     author_ctx = _ctx(store, notes, {"scope": "author"}, tmp_path)
     author = asyncio.run(_search_story(author_ctx, SearchStoryArgs(query="钥匙")))
     assert author["withheld"] == [] and author["scope"]["filtered"] is False
 
     blank = _ctx(store, notes, {}, tmp_path)
-    blank_result = asyncio.run(_search_story(blank, SearchStoryArgs(query="钥匙")))
-    assert blank_result["scope"]["purpose_applied"] == "author_view"
-    assert secret["id"] in {row["id"] for row in blank_result["results"]}
+    with pytest.raises(StoryStateError, match="pov_viewer_required"):
+        asyncio.run(_search_story(blank, SearchStoryArgs(query="钥匙")))
 
 
 def test_a_chapter_less_preview_can_still_be_asked_through_one_view(tmp_path):
@@ -284,7 +296,9 @@ def test_a_chapter_less_preview_can_still_be_asked_through_one_view(tmp_path):
         )
     )
     assert naked["viewer_filter_applied"] is False, "无从判要说成没筛，不许说成没东西"
-    assert secret["id"] in json.dumps(naked, ensure_ascii=False)
+    assert naked["viewer_filter_applied"] is False
+    assert SECRET not in naked["model_input"]
+    assert "pov_viewer_unknown" in {gap["kind"] for gap in naked["coverage_gaps"]}
 
     with_view = asyncio.run(
         _preview_story_context(
@@ -420,9 +434,14 @@ def test_the_model_face_drops_unjudged_notes_from_an_allowed_relationship(tmp_pa
     model_payload = json.loads(model_text)
 
     assert next(row for row in author["relationships"] if row["id"] == relationship["id"])["notes"] == private_context
-    assert next(row for row in raw_pov["relationships"] if row["id"] == relationship["id"])["notes"] == private_context
+    pov_row = next(row for row in raw_pov["relationships"] if row["id"] == relationship["id"])
+    assert pov_row["notes"] == private_context  # internal handler result; the gateway owns final removal + audit
+    assert pov_row["epistemic"] == "confirmed"
+    assert "示例人物知道他们是朋友" in pov_row["belief"]
     model_row = next(row for row in model_payload["relationships"] if row["id"] == relationship["id"])
     assert model_row["notes"] == ""
+    assert private_context not in json.dumps(model_row, ensure_ascii=False)
+    assert "示例人物知道他们是朋友" in model_row["belief"]
     assert private_context not in model_text, "POV 网关仍把可见记录上的无范围判定备注送给了模型"
     assert gateway[SCOPE_AUDIT_KEY]["unjudged_prose"] == [
         {
@@ -1138,14 +1157,19 @@ def test_a_history_diff_does_not_print_a_withheld_records_old_and_new_text(tmp_p
     open_fact = store.create_fact(
         subject_entity_id=ahe, predicate="owns", object_value="一盏旧灯笼", status="active"
     )
-    store.record_cognition(
-        shen, record_type="fact", record_id=open_fact["id"], stance="knows", content="灯笼归示例人物"
-    )
     commit = store.create_commit(message="改之前")
     store.update_fact(secret["id"], expected_revision_id=secret["revision_id"], object_value=FACT_NEW_TEXT)
     store.update_fact(
         open_fact["id"], expected_revision_id=open_fact["revision_id"],
         object_value="一盏旧灯笼与一把钥匙",
+    )
+    # 认知绑定具体修订；新修订不能沿用旧版本上的 "knows" 判定。
+    store.record_cognition(
+        shen,
+        record_type="fact",
+        record_id=open_fact["id"],
+        stance="knows",
+        content="灯笼归示例人物，另有一把钥匙",
     )
 
     author = asyncio.run(
@@ -1165,7 +1189,8 @@ def test_a_history_diff_does_not_print_a_withheld_records_old_and_new_text(tmp_p
 
     assert FACT_NEW_TEXT not in blob, "被挡的那条事实，改后的新文本从历史差分回来了"
     assert FACT_OLD_TEXT not in blob, "同一条改前的旧文本也不许回来"
-    assert "一盏旧灯笼与一把钥匙" in blob, "知情者那条的差分不许被顺带裁掉"
+    assert "灯笼归示例人物，另有一把钥匙" in blob, "知情者那条的差分应保留信念投影"
+    assert open_fact["id"] in blob, "知情事实的身份与差分不许被顺带裁掉"
     assert [row["record_id"] for row in result["withheld"]] == [secret["id"]]
     assert result["scope"]["filtered"] is True
 

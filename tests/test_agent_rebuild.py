@@ -315,6 +315,7 @@ def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_an
             session["id"],
             request_id="direction-1",
             content="继续本章",
+            context={"scope": "author"},
             provider="fake",
         )
         for _ in range(400):
@@ -544,6 +545,7 @@ def test_write_tool_is_deferred_until_author_approval(tmp_path):
         "run_queued",
         "run_started",
         "model_started",
+        "history_scope",
         "execution_plan",
         "tool_requested",
         "approval_required",
@@ -567,7 +569,7 @@ def test_service_persists_stream_projection_and_deduplicates_request(tmp_path):
     )
 
     async def exercise():
-        session = service.create_session("alpha", chapter_id="chapter-alpha")
+        session = service.create_session("alpha")
         first = await service.submit_message(
             "alpha",
             session["id"],
@@ -788,11 +790,17 @@ def test_service_carries_successful_session_history_into_the_next_turn(tmp_path)
 
     async def exercise():
         session = service.create_session("alpha")
-        first = await service.submit_message("alpha", session["id"], request_id="history-1", content="记住蓝色钥匙")
+        first = await service.submit_message(
+            "alpha", session["id"], request_id="history-1", content="记住蓝色钥匙",
+            context={"scope": "author"},
+        )
         # 作者在两回合之间改了授权模式：第二回合的指令必须按**新**模式重写一份，
         # 而不是把上一回合落库时那条 system 原文带回来继续用。
         service.update_authorization_mode("alpha", session["id"], "full")
-        second = await service.submit_message("alpha", session["id"], request_id="history-2", content="刚才要记住什么？")
+        second = await service.submit_message(
+            "alpha", session["id"], request_id="history-2", content="刚才要记住什么？",
+            context={"scope": "author"},
+        )
         for _ in range(200):
             timeline = service.timeline("alpha", session["id"])
             if all(turn["status"] == "succeeded" for turn in timeline["turns"]):
@@ -947,6 +955,9 @@ def test_session_event_stream_emits_heartbeats_and_stays_open_for_later_turns(tm
 
 def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(monkeypatch, tmp_path):
     stores = {"alpha": StoryStateStore(tmp_path, project_id="alpha")}
+    chapter = stores["alpha"].create_chapter(
+        note_path="chapter-alpha.md", title="第一章", status="drafting"
+    )
     service = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
@@ -961,7 +972,7 @@ def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(mo
     with TestClient(main.app) as client:
         session_response = client.post(
             "/api/agent/sessions?project_id=alpha",
-            json={"chapter_id": "chapter-alpha"},
+            json={"chapter_id": chapter["id"]},
         )
         assert session_response.status_code == 200
         session = session_response.json()
@@ -1115,7 +1126,7 @@ def test_basic_workspace_tools_are_scoped_and_operational(tmp_path):
         attempt_id="attempt-1",
         store=StoryStateStore(tmp_path, project_id="alpha"),
         notes_root=root,
-        context_snapshot={},
+        context_snapshot={"scope": "author"},
     )
     registry = build_story_tool_registry()
 
@@ -1603,7 +1614,7 @@ def test_registered_story_tools_read_project_scoped_state(tmp_path):
         attempt_id="attempt-1",
         store=store,
         notes_root=tmp_path,
-        context_snapshot={"chapter_id": chapter["id"]},
+        context_snapshot={"chapter_id": chapter["id"], "scope": "author"},
     )
     registry = build_story_tool_registry()
 

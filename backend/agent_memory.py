@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from .story_state import StoryStateError, StoryStateStore
+from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryStateStore
 
 
 SHORT_TERM_MEMORY_RELATIVE_PATH = ".storyide/agent/memory/working.md"
@@ -250,6 +250,7 @@ def partition_memory_sources(
     *,
     viewer_entity_id: str | None,
     story_position_id: str | None,
+    reader_position_id: str | None = None,
 ) -> tuple[
     list[Mapping[str, Any]],
     list[tuple[Mapping[str, Any], Mapping[str, Any]]],
@@ -290,11 +291,20 @@ def partition_memory_sources(
         judgeable,
         viewer_entity_id=viewer_entity_id or None,
         at_position_id=story_position_id or None,
-        reader_position_id=story_position_id or None,
+        reader_position_id=reader_position_id or story_position_id or None,
     )
     blocked = {
         (str(item["record_type"]), str(item["record_id"])): item
         for item in verdicts["excluded"]
+    }
+    unsafe_belief = {
+        (str(item["record_type"]), str(item["record_id"])): {
+            **dict(item),
+            "reason": "该记忆引用的人物认知与正典不同；记忆正文没有可验证的信念投影，已省略",
+        }
+        for item in verdicts["allowed"]
+        if str(item.get("record_type") or "") in COGNITION_BEARING_RECORD_TYPES
+        and str(item.get("epistemic") or "") != "confirmed"
     }
     judgeable_keys = set(judgeable)
     kept: list[Mapping[str, Any]] = []
@@ -306,6 +316,8 @@ def partition_memory_sources(
             continue
         refs = references.get(str(row.get("source_id") or ""), [])
         hits = [blocked[key] for key in refs if key in blocked]
+        if not hits:
+            hits = [unsafe_belief[key] for key in refs if key in unsafe_belief]
         if hits:
             withheld.append((row, hits[0]))
             continue

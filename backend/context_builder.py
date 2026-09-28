@@ -103,6 +103,7 @@ def _source(
     path: str = "",
     locator: str = "",
     status: str = "",
+    revision_id: str = "",
 ) -> dict[str, Any]:
     return {
         "source_id": source_id,
@@ -110,6 +111,7 @@ def _source(
         "label": _text(label) or source_id,
         "path": path,
         "locator": locator,
+        "revision_id": revision_id,
         "status": status,
         "priority": priority,
         "reason": reason,
@@ -249,6 +251,7 @@ def _story_sources(
                 reason="已记录的故事事实",
                 project_id=store.project_id,
                 status=fact.get("status", ""),
+                revision_id=str(fact.get("revision_id") or ""),
             )
         )
 
@@ -295,6 +298,7 @@ def _story_sources(
                 reason=reason,
                 project_id=store.project_id,
                 status=status,
+                revision_id=str(relationship.get("revision_id") or ""),
             )
         )
 
@@ -310,6 +314,7 @@ def _story_sources(
                     reason="尚未关闭的故事线或伏笔",
                     project_id=store.project_id,
                     status=thread.get("status", ""),
+                    revision_id=str(thread.get("revision_id") or ""),
                 )
             )
         # K03 author decision: events and storyline nodes are model-context
@@ -328,6 +333,7 @@ def _story_sources(
                     reason="故事线节点（计划状态与所连事件正文分开）",
                     project_id=store.project_id,
                     status=occurrence,
+                    revision_id=str(node.get("revision_id") or ""),
                 )
             )
 
@@ -343,6 +349,7 @@ def _story_sources(
                 reason="已记录的故事事件（计划事件明确标为尚未发生）",
                 project_id=store.project_id,
                 status=occurrence,
+                revision_id=str(event.get("revision_id") or ""),
             )
         )
 
@@ -834,6 +841,7 @@ def build_context(
     scope: str = "pov",
     viewer_entity_id: str | None = None,
     story_position_id: str | None = None,
+    reader_position_id: str | None = None,
     editor_selection: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
@@ -889,6 +897,7 @@ def build_context(
         editor_selection=editor_selection,
         viewer_entity_id=viewer_entity_id,
         story_position_id=story_position_id,
+        reader_position_id=reader_position_id,
         include_scene_window=True,
         apply_viewer_filter=scope == "pov",
     )
@@ -922,6 +931,7 @@ def build_context(
             "project_id": row.get("project_id") or store.project_id,
             "excerpt": row.get("excerpt", "") if kept else "",
             "content_fingerprint": row.get("content_fingerprint", ""),
+            "revision_id": row.get("revision_id", "") if kept else "",
             "selected": kept,
             # 机器码与给人看的那句分开给：旧字段只有中文文案，判据要么按文案比（一改文案就碎），
             # 要么把码原样端出去（作者对着 `scope` 猜）。两个字段各管一头。
@@ -947,6 +957,7 @@ def build_context(
             "missing_range": row.get("missing_range"),
             # 这一行里嵌着的、被同一判定裁掉的别条记录数：不发出去的那几块也要能从清单上看见
             "embedded_withheld": int(row.get("embedded_withheld") or 0),
+            "merged_source_ids": list(row.get("merged_source_ids") or []),
         }
 
     manifest = [_legacy_row(row, kept=True) for row in artifact["included"]] + [
@@ -962,6 +973,7 @@ def build_context(
             "locator": row["locator"],
             "excerpt": row["excerpt"],
             "content_fingerprint": row["content_fingerprint"],
+            "revision_id": row.get("revision_id", ""),
             "project_id": row["project_id"],
         }
         for row in manifest
@@ -1004,6 +1016,7 @@ def build_context(
                     row.get("source_id", ""),
                     row.get("type", ""),
                     row.get("content_fingerprint", ""),
+                    row.get("revision_id", ""),
                     bool(row.get("selected", False)),
                     int(row.get("included_chars") or 0),
                     int(row.get("included_tokens") or 0),
@@ -1031,6 +1044,7 @@ def build_context(
             "scope": scope,
             "viewer_entity_id": viewer_entity_id,
             "story_position_id": story_position_id,
+            "reader_position_id": reader_position_id or story_position_id,
             "editor_selection": editor_selection,
         },
         "retrieval_mode": rag_context.get("retrieval_mode", "hybrid"),

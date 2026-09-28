@@ -48,6 +48,7 @@ from .story_rag import retrieve_story_context
 from .scope_projection import (
     HIDDEN_BUDGET_SCALAR_KEYS,
     SCOPE_ROW_IDENTITY_KEYS,
+    project_cognitive_record,
     trim_scope_rows,
 )
 from .story_knowledge import read_story_rule_documents
@@ -58,6 +59,7 @@ from .story_documents import ChapterDocumentAdapter
 from .story_job_worker import StoryJobWorker
 from .story_state import (
     CHAPTER_STATUSES,
+    COGNITION_BEARING_RECORD_TYPES,
     ENTITY_KINDS,
     FACT_STATUSES,
     RELATION_CONFIDENCES,
@@ -454,6 +456,20 @@ def _withheld_record(active: Mapping[str, Any], verdict: Mapping[str, Any]) -> d
     }
 
 
+def _canonical_record_text(record_type: str, payload: Mapping[str, Any]) -> str:
+    fields = {
+        "fact": ("predicate", "object_value", "status"),
+        "relationship": ("relation_type", "status"),
+        "relationship_episode": ("status", "occurrence", "note"),
+        "event": ("title", "summary", "occurrence"),
+        "thread": ("title", "summary", "status"),
+        "thread_node": ("stage", "note", "occurrence"),
+    }.get(record_type, ())
+    return "\n".join(
+        f"{name}: {payload[name]}" for name in fields if str(payload.get(name) or "").strip()
+    )
+
+
 def _scope_partition(
     ctx: AgentToolContext,
     active: Mapping[str, Any],
@@ -476,18 +492,47 @@ def _scope_partition(
         universe,
         viewer_entity_id=active["viewer_entity_id"] or None,
         at_position_id=active["story_position_id"] or None,
-        reader_position_id=active["story_position_id"] or None,
+        reader_position_id=active.get("reader_position_id") or active["story_position_id"] or None,
     )
     blocked = {
         (str(item["record_type"]), str(item["record_id"])): item
         for item in verdicts["excluded"]
+    }
+    allowed_verdicts = {
+        (str(item["record_type"]), str(item["record_id"])): item
+        for item in verdicts["allowed"]
     }
     allowed: list[Any] = []
     withheld: list[dict[str, Any]] = []
     for record_type, record_id, payload in rows:
         verdict = blocked.get((record_type, record_id))
         if verdict is None:
-            allowed.append(payload)
+            allow_verdict = allowed_verdicts.get((record_type, record_id))
+            if active["filtered"] and record_type in {
+                "fact", "relationship", "relationship_episode", "event", "thread", "thread_node"
+            } and isinstance(payload, Mapping) and allow_verdict is not None:
+                projected = project_cognitive_record(
+                    payload,
+                    allow_verdict,
+                    record_type=record_type,
+                    record_id=record_id,
+                    canonical_text=_canonical_record_text(record_type, payload),
+                )
+                if projected is None:
+                    withheld.append(
+                        {
+                            **_withheld_record(active, allow_verdict),
+                            "reason": "该视角没有可发送的人物信念投影",
+                        }
+                    )
+                else:
+                    # Retain unjudged prose until the gateway boundary so it can
+                    # remove it from model history and preserve the author-only audit.
+                    if "notes" in payload:
+                        projected["notes"] = payload["notes"]
+                    allowed.append(projected)
+            else:
+                allowed.append(payload)
         else:
             withheld.append(_withheld_record(active, verdict))
     if active["filtered"] and allowed:
@@ -569,6 +614,7 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
         viewer_entity_id=str(snapshot.get("viewer_entity_id") or "").strip() or None,
     )
     position = str(snapshot.get("story_position_id") or "").strip() or None
+    reader_position = str(snapshot.get("reader_position_id") or "").strip() or position
     return {
         "scope": scope,
         "purpose_applied": purpose_applied,
@@ -577,14 +623,25 @@ def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> d
         "viewer_entity_id": viewer or "",
         "viewer_entity_source": source,
         "story_position_id": position or "",
+        "reader_position_id": reader_position or "",
+        "missing_viewer": purpose_applied == "pov_missing",
     }
 
 
-def _tool_scope(ctx: AgentToolContext, *, chapter_id: str | None = None) -> dict[str, Any]:
+def _tool_scope(
+    ctx: AgentToolContext,
+    *,
+    chapter_id: str | None = None,
+    allow_missing_pov: bool = False,
+) -> dict[str, Any]:
     active = resolve_turn_scope(
         ctx.store,
         {**ctx.context_snapshot, "chapter_id": chapter_id or ctx.context_snapshot.get("chapter_id")},
     )
+    if active.get("missing_viewer") and not allow_missing_pov:
+        raise StoryStateError(
+            "pov_viewer_required: this task has no POV character; set the chapter POV or explicitly choose author scope"
+        )
     return active
 
 
@@ -743,6 +800,7 @@ def scope_history_for_turn(
     purpose_applied: str,
     viewer_entity_id: str | None,
     story_position_id: str | None,
+    reader_position_id: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
 
@@ -753,11 +811,14 @@ def scope_history_for_turn(
     "历史已净化"的假保证，而这一层恰恰给不出那个保证。那一格只报 `history_prose_unbounded`。
     """
 
+    if purpose_applied == "pov_missing":
+        return [], [{"kind": "history_withheld", "note": "POV 未设置，本轮不复用历史工具材料"}]
     if purpose_applied != "pov_generation" or not viewer_entity_id:
         return [dict(item) for item in history], []
     kept: list[dict[str, Any]] = []
     actions: list[dict[str, Any]] = []
     position = story_position_id or None
+    reader_position = reader_position_id or position
     for index, item in enumerate(history):
         message = dict(item)
         role = str(message.get("role") or "")
@@ -783,7 +844,7 @@ def scope_history_for_turn(
                 _judgeable(store, records),
                 viewer_entity_id=viewer_entity_id,
                 at_position_id=position,
-                reader_position_id=position,
+                reader_position_id=reader_position,
             )
         except StoryStateError:
             # 判不动就当没这格？不行：那一格要留下"本轮没能重判历史"这句话
@@ -792,7 +853,23 @@ def scope_history_for_turn(
             continue
         blocked = verdicts["excluded"]
         if not blocked:
-            kept.append(message)
+            if purpose_applied == "pov_generation":
+                allowed = {
+                    (str(row.get("record_type") or ""), str(row.get("record_id") or "")): row
+                    for row in verdicts["allowed"]
+                }
+                projected, changed = _project_history_message(store, message, allowed)
+                kept.append(projected)
+                if changed:
+                    actions.append(
+                        {
+                            "kind": "history_projected",
+                            "index": index,
+                            "note": "历史中的正典记录已替换为本回合视角的人物认知投影",
+                        }
+                    )
+            else:
+                kept.append(message)
             continue
         placeholder = {
             "withheld_by_history_scope": {
@@ -824,6 +901,102 @@ def scope_history_for_turn(
             }
         )
     return kept, actions
+
+
+def _project_history_tree(
+    store: StoryStateStore,
+    node: Any,
+    allowed: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> tuple[Any, bool]:
+    """Replace allowed cognition-bearing rows in structured tool history with belief projections."""
+
+    changed = False
+    if isinstance(node, Mapping):
+        row = dict(node)
+        record_type = str(row.get("type") or row.get("record_type") or "").strip()
+        record_id = str(row.get("id") or row.get("record_id") or "").strip()
+        if not record_type and record_id:
+            record_type = str(store.record_types_for_ids([record_id]).get(record_id) or "")
+        key = (record_type, record_id)
+        if record_type in COGNITION_BEARING_RECORD_TYPES and key in allowed:
+            projected = project_cognitive_record(
+                row,
+                allowed[key],
+                record_type=record_type,
+                record_id=record_id,
+                canonical_text=_canonical_record_text(record_type, row),
+            )
+            if projected is not None:
+                return projected, projected != row
+            return {
+                "id": record_id,
+                "record_type": record_type,
+                "epistemic": str(allowed[key].get("epistemic") or "unknown"),
+                "withheld_by_history_scope": "人物认知没有可发送的信念投影",
+            }, True
+        for child_key, value in list(row.items()):
+            projected, child_changed = _project_history_tree(store, value, allowed)
+            if child_changed:
+                row[child_key] = projected
+                changed = True
+        return row, changed
+    if isinstance(node, list):
+        output: list[Any] = []
+        for value in node:
+            projected, child_changed = _project_history_tree(store, value, allowed)
+            output.append(projected)
+            changed = changed or child_changed
+        return output, changed
+    return node, False
+
+
+def _project_history_message(
+    store: StoryStateStore,
+    message: Mapping[str, Any],
+    allowed: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """Project JSON tool payloads while preserving provider message/content shape."""
+
+    output = dict(message)
+    changed = False
+    content = output.get("content")
+    blocks = content if isinstance(content, list) else None
+    if blocks is None and isinstance(content, str):
+        try:
+            payload = json.loads(content)
+        except (TypeError, json.JSONDecodeError):
+            payload = None
+        if payload is not None:
+            projected, item_changed = _project_history_tree(store, payload, allowed)
+            if item_changed:
+                output["content"] = json.dumps(projected, ensure_ascii=False)
+                changed = True
+    elif blocks is not None:
+        projected_blocks: list[Any] = []
+        for block in blocks:
+            if not isinstance(block, Mapping) or not isinstance(block.get("text"), str):
+                projected_blocks.append(block)
+                continue
+            try:
+                payload = json.loads(block["text"])
+            except (TypeError, json.JSONDecodeError):
+                projected_blocks.append(block)
+                continue
+            projected, item_changed = _project_history_tree(store, payload, allowed)
+            if item_changed:
+                projected_blocks.append({**dict(block), "text": json.dumps(projected, ensure_ascii=False)})
+                changed = True
+            else:
+                projected_blocks.append(block)
+        if changed:
+            output["content"] = projected_blocks
+    details = output.get("details")
+    if isinstance(details, Mapping):
+        projected, item_changed = _project_history_tree(store, details, allowed)
+        if item_changed:
+            output["details"] = projected
+            changed = True
+    return output, changed
 
 
 def _history_text_of(message: Mapping[str, Any]) -> str:
@@ -2128,6 +2301,7 @@ class PreviewStoryContextArgs(StrictToolArgs):
     # 故事时点同理 —— 历史阶段过滤（K04 那条轴）没有它就只能报"无从判"。
     viewer_entity_id: str | None = Field(default=None, max_length=200)
     story_position_id: str | None = Field(default=None, max_length=200)
+    reader_position_id: str | None = Field(default=None, max_length=200)
 
     @field_validator("tag_filters", "source_ids", "excluded_source_ids")
     @classmethod
@@ -2666,6 +2840,7 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
     excluded_source_ids = _arg_list_or_turn(args, snapshot, "excluded_source_ids")
     viewer_entity_id = _arg_or_turn(args, snapshot, "viewer_entity_id") or None
     story_position_id = _arg_or_turn(args, snapshot, "story_position_id") or None
+    reader_position_id = _arg_or_turn(args, snapshot, "reader_position_id") or story_position_id
     bundle = build_context(
         ctx.notes_root,
         ctx.store,
@@ -2679,6 +2854,7 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
         scope=scope,
         viewer_entity_id=viewer_entity_id,
         story_position_id=story_position_id,
+        reader_position_id=reader_position_id,
     )
     return {
         "fingerprint": bundle["fingerprint"],
@@ -2781,7 +2957,10 @@ def _project_skill_material_hidden(ctx: AgentToolContext) -> bool:
     （`source` 那一格是加载时算好的，不按目录前缀猜）。
     """
 
-    return bool(_tool_scope(ctx)["filtered"])
+    active = _tool_scope(ctx, allow_missing_pov=True)
+    # An absent viewer has no defensible scope for project-authored free text.
+    # Keep it out of the model input instead of treating "not filtered" as author scope.
+    return bool(active.get("missing_viewer") or active["filtered"])
 
 
 def _hidden_skill_roots(ctx: AgentToolContext) -> tuple[Path, ...]:
@@ -2968,32 +3147,46 @@ async def _get_current_context(ctx: AgentToolContext, _args: _NoArgs) -> dict[st
         128,
         min(50_000, int(ctx.context_snapshot.get("context_char_budget") or 12_000)),
     )
-    selection = str(ctx.context_snapshot.get("selection") or "").strip()[:4_000]
+    raw_selection = ctx.context_snapshot.get("selection")
+    selection = (
+        str(raw_selection.get("text") or "").strip()[:4_000]
+        if isinstance(raw_selection, Mapping)
+        else str(raw_selection or "").strip()[:4_000]
+    )
     # 这一趟用**谁的钥匙**：与 search/read_file/read_chapter 同一个解析（`#_tool_scope`）。
     # 以前这里写死 `scope="author"`，等于给 Agent 的每条 POV 生成路径开了一扇免检门
     # （§5.2 "POV 生成不得经另一条工具路径绕过限制"）。
-    active = _tool_scope(ctx)
-    bundle = build_context(
-        ctx.notes_root,
-        ctx.store,
-        scene=str(ctx.context_snapshot.get("scene") or "chapter_generation"),
-        chapter_id=chapter_id,
-        query=str(ctx.context_snapshot.get("query") or ""),
-        max_chars=context_char_budget,
-        max_tokens=retrieval_token_budget,
-        scope=active["scope"],
-        source_ids=ctx.context_snapshot.get("source_ids") or [],
-        excluded_source_ids=ctx.context_snapshot.get("excluded_source_ids") or [],
-        viewer_entity_id=active["viewer_entity_id"] or None,
-        story_position_id=active["story_position_id"] or None,
-        # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
-        editor_selection={"text": selection} if selection else None,
-    )
+    active = _tool_scope(ctx, allow_missing_pov=True)
+    prepared = ctx.context_snapshot.get("prepared_context_bundle")
+    if isinstance(prepared, Mapping):
+        # The host already rebuilt and validated this exact bundle before the provider
+        # started. Reusing it prevents a later source edit from silently changing the
+        # bytes behind the preview during the same run.
+        bundle = dict(prepared)
+    else:
+        bundle = build_context(
+            ctx.notes_root,
+            ctx.store,
+            scene=str(ctx.context_snapshot.get("scene") or "chapter_generation"),
+            chapter_id=chapter_id,
+            query=str(ctx.context_snapshot.get("query") or ""),
+            max_chars=context_char_budget,
+            max_tokens=int(ctx.context_snapshot.get("context_token_budget") or retrieval_token_budget),
+            scope=active["scope"],
+            source_ids=ctx.context_snapshot.get("source_ids") or [],
+            excluded_source_ids=ctx.context_snapshot.get("excluded_source_ids") or [],
+            viewer_entity_id=active["viewer_entity_id"] or None,
+            story_position_id=active["story_position_id"] or None,
+            reader_position_id=active["reader_position_id"] or None,
+            # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
+            editor_selection={"text": selection} if selection else None,
+        )
     model_input = str(bundle["model_input"] or "")
     return {
         "project_id": ctx.project_id,
         "chapter_id": chapter_id,
         "fingerprint": bundle["fingerprint"],
+        "preparation_id": str(bundle.get("agent_preparation_id") or bundle.get("preparation_id") or ""),
         "scope": active["scope"],
         # 真正用得上的那一档与视角来源：POV 请求被降级时，模型与作者都看得见这一格
         "scope_applied": active["purpose_applied"],
@@ -4044,17 +4237,54 @@ def _scope_filter_list(
         universe,
         viewer_entity_id=active["viewer_entity_id"] or None,
         at_position_id=active["story_position_id"] or None,
-        reader_position_id=active["story_position_id"] or None,
+        reader_position_id=active.get("reader_position_id") or active["story_position_id"] or None,
     )
     blocked = {
         (str(row["record_type"]), str(row["record_id"])): row for row in verdicts["excluded"]
+    }
+    allowed = {
+        (str(row["record_type"]), str(row["record_id"])): row for row in verdicts["allowed"]
     }
     kept: list[Any] = []
     withheld: list[dict[str, Any]] = []
     for row, records in zip(rows, per_row):
         hits = [blocked[key] for key in records if key in blocked]
         if not hits:
-            kept.append(row)
+            if (
+                active["filtered"]
+                and isinstance(row, Mapping)
+                and str(row.get("type") or row.get("record_type") or "")
+                in COGNITION_BEARING_RECORD_TYPES
+            ):
+                record_type = str(row.get("type") or row.get("record_type") or "")
+                record_id = str(row.get("id") or row.get("record_id") or "")
+                verdict = allowed.get((record_type, record_id))
+                if verdict is not None:
+                    projected = project_cognitive_record(
+                        row,
+                        verdict,
+                        record_type=record_type,
+                        record_id=record_id,
+                        canonical_text=_canonical_record_text(record_type, row),
+                    )
+                    if projected is None:
+                        withheld.append(
+                            {
+                                **_withheld_record(active, verdict),
+                                "reason": "该视角没有可发送的人物信念投影",
+                            }
+                        )
+                    else:
+                        # Keep free-text notes only until the model boundary. The gateway
+                        # removes them from the provider payload and records the author-only
+                        # path/length audit; dropping them here would erase that evidence.
+                        if "notes" in row:
+                            projected["notes"] = row["notes"]
+                        kept.append(projected)
+                else:
+                    kept.append(row)
+            else:
+                kept.append(row)
             continue
         for verdict in hits:
             withheld.append(_withheld_record(active, verdict))
@@ -4456,12 +4686,22 @@ def _memory_gate(
             universe,
             viewer_entity_id=active["viewer_entity_id"] or None,
             at_position_id=active["story_position_id"] or None,
-            reader_position_id=active["story_position_id"] or None,
+            reader_position_id=active.get("reader_position_id") or active["story_position_id"] or None,
         )
         for row in verdicts["excluded"]:
             key = (str(row["record_type"]), str(row["record_id"]))
             blocked.add(key)
             reasons[key] = str(row.get("reason") or "")
+        for row in verdicts["allowed"]:
+            key = (str(row["record_type"]), str(row["record_id"]))
+            if (
+                key[0] in COGNITION_BEARING_RECORD_TYPES
+                and str(row.get("epistemic") or "") != "confirmed"
+            ):
+                blocked.add(key)
+                reasons[key] = (
+                    "该记忆引用的人物认知与正典不同；记忆正文没有可验证的信念投影，已省略"
+                )
     kept: list[dict[str, Any]] = []
     withheld: list[dict[str, Any]] = []
     unjudged = 0
@@ -4690,18 +4930,48 @@ def _record_verdict(
     `clean_viewer is None` 那一段），所以"作者能看到自己全部资料"这句不受影响（DEC-007）。
     """
 
+    verdict = _record_scope_details(ctx, active, record_type, record_id)
+    return None if verdict is None or verdict["allowed"] else _withheld_record(active, verdict)
+
+
+def _record_scope_details(
+    ctx: AgentToolContext, active: Mapping[str, Any], record_type: str, record_id: str
+) -> dict[str, Any] | None:
     if not str(record_id or "").strip():
         # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，
         # 送去判定只会得到 `record_id is required` —— 让调用方按"这一层判不动"继续往下走
         return None
-    verdict = ctx.store.record_scope(
+    return ctx.store.record_scope(
         record_type=record_type,
         record_id=record_id,
         viewer_entity_id=active["viewer_entity_id"] or None,
         at_position_id=active["story_position_id"] or None,
-        reader_position_id=active["story_position_id"] or None,
+        reader_position_id=active.get("reader_position_id") or active["story_position_id"] or None,
     )
-    return None if verdict["allowed"] else _withheld_record(active, verdict)
+
+
+def _project_direct_cognitive_record(
+    row: Mapping[str, Any],
+    *,
+    active: Mapping[str, Any],
+    verdict: Mapping[str, Any],
+    record_type: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not active["filtered"] or record_type not in COGNITION_BEARING_RECORD_TYPES:
+        return dict(row), None
+    projected = project_cognitive_record(
+        row,
+        verdict,
+        record_type=record_type,
+        record_id=str(row.get("id") or ""),
+        canonical_text=_canonical_record_text(record_type, row),
+    )
+    if projected is not None:
+        return projected, None
+    return None, {
+        **_withheld_record(active, verdict),
+        "reason": "该视角没有可发送的人物信念投影",
+    }
 
 
 def _scrub(row: Mapping[str, Any] | None, *, keep: tuple[str, ...]) -> dict[str, Any]:
@@ -4731,17 +5001,29 @@ async def _get_story_relationship(ctx: AgentToolContext, args: StoryIdArgs) -> d
     if relationship is None:
         raise StoryStateError("relationship not found")
     active = _tool_scope(ctx)
-    blocked = _record_verdict(ctx, active, "relationship", str(relationship["id"]))
-    if blocked is not None:
+    verdict = _record_scope_details(ctx, active, "relationship", str(relationship["id"]))
+    if verdict is None or not verdict["allowed"]:
         return {
             "project_id": ctx.project_id,
             "relationship": _scrub(
                 relationship, keep=("id", "source_entity_id", "target_entity_id", "relation_type", "status")
             ),
             "scope": active,
-            "withheld": [blocked],
+            "withheld": [_withheld_record(active, verdict)] if verdict is not None else [],
         }
-    return {"project_id": ctx.project_id, "relationship": relationship, "scope": active, "withheld": []}
+    projected, withheld = _project_direct_cognitive_record(
+        relationship, active=active, verdict=verdict, record_type="relationship"
+    )
+    if projected is None:
+        return {
+            "project_id": ctx.project_id,
+            "relationship": _scrub(
+                relationship, keep=("id", "source_entity_id", "target_entity_id", "relation_type", "status")
+            ),
+            "scope": active,
+            "withheld": [withheld] if withheld else [],
+        }
+    return {"project_id": ctx.project_id, "relationship": projected, "scope": active, "withheld": []}
 
 
 async def _get_story_fact(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
@@ -4749,16 +5031,24 @@ async def _get_story_fact(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str,
     if fact is None:
         raise StoryStateError("fact not found")
     active = _tool_scope(ctx)
-    blocked = _record_verdict(ctx, active, "fact", str(fact["id"]))
-    if blocked is not None:
+    verdict = _record_scope_details(ctx, active, "fact", str(fact["id"]))
+    if verdict is None or not verdict["allowed"]:
         # 留 id/predicate 让模型知道"这一条被挡了"，但正文与备注一律不带
         return {
             "project_id": ctx.project_id,
             "fact": _scrub(fact, keep=("id", "subject_entity_id", "predicate", "status")),
             "scope": active,
-            "withheld": [blocked],
+            "withheld": [_withheld_record(active, verdict)] if verdict is not None else [],
         }
-    return {"project_id": ctx.project_id, "fact": fact, "scope": active, "withheld": []}
+    projected, withheld = _project_direct_cognitive_record(fact, active=active, verdict=verdict, record_type="fact")
+    if projected is None:
+        return {
+            "project_id": ctx.project_id,
+            "fact": _scrub(fact, keep=("id", "subject_entity_id", "predicate", "status")),
+            "scope": active,
+            "withheld": [withheld] if withheld else [],
+        }
+    return {"project_id": ctx.project_id, "fact": projected, "scope": active, "withheld": []}
 
 
 async def _get_story_thread(ctx: AgentToolContext, args: StoryIdArgs) -> dict[str, Any]:
@@ -4766,15 +5056,23 @@ async def _get_story_thread(ctx: AgentToolContext, args: StoryIdArgs) -> dict[st
     if thread is None:
         raise StoryStateError("thread not found")
     active = _tool_scope(ctx)
-    blocked = _record_verdict(ctx, active, "thread", str(thread["id"]))
-    if blocked is not None:
+    verdict = _record_scope_details(ctx, active, "thread", str(thread["id"]))
+    if verdict is None or not verdict["allowed"]:
         return {
             "project_id": ctx.project_id,
             "thread": _scrub(thread, keep=("id", "title", "status")),
             "scope": active,
-            "withheld": [blocked],
+            "withheld": [_withheld_record(active, verdict)] if verdict is not None else [],
         }
-    return {"project_id": ctx.project_id, "thread": thread, "scope": active, "withheld": []}
+    projected, withheld = _project_direct_cognitive_record(thread, active=active, verdict=verdict, record_type="thread")
+    if projected is None:
+        return {
+            "project_id": ctx.project_id,
+            "thread": _scrub(thread, keep=("id", "title", "status")),
+            "scope": active,
+            "withheld": [withheld] if withheld else [],
+        }
+    return {"project_id": ctx.project_id, "thread": projected, "scope": active, "withheld": []}
 
 
 async def _analyze_chapter_semantics(ctx: AgentToolContext, args: ChapterSemanticArgs) -> dict[str, Any]:
@@ -5097,7 +5395,7 @@ async def _get_story_graph(ctx: AgentToolContext, _args: _NoArgs) -> dict[str, A
     graph = ctx.store.story_graph_for_scope(
         viewer_entity_id=active.get("viewer_entity_id") or None,
         at_position_id=active.get("story_position_id") or None,
-        reader_position_id=active.get("story_position_id") or None,
+        reader_position_id=active.get("reader_position_id") or active.get("story_position_id") or None,
         node_limit=200,
         edge_limit=400,
     )
@@ -5869,8 +6167,12 @@ async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArg
         raise StoryStateError("ask_story_direction requires a current chapter")
     # DEC-003④：被挡与不存在必须是同一个外部状态、同一句通用文案 —— 两者差出来的一格事实
     # 就是"书里有这么一章"，而那一章读者还没翻到。措辞不说"不存在"，也不说"被挡"（§4.3 未知不等于已知不存在）。
-    active = _tool_scope(ctx, chapter_id=chapter_id)
-    if ctx.store.get_chapter(chapter_id) is None or _chapter_verdict(ctx, active, chapter_id) is not None:
+    active = _tool_scope(ctx, chapter_id=chapter_id, allow_missing_pov=True)
+    if (
+        active.get("missing_viewer")
+        or ctx.store.get_chapter(chapter_id) is None
+        or _chapter_verdict(ctx, active, chapter_id) is not None
+    ):
         raise StoryStateError("ask_story_direction chapter unavailable")
     raise ToolDeferred(
         metadata={

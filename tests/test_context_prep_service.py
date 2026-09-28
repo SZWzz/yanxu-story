@@ -13,10 +13,31 @@ import json
 
 import pytest
 
-from backend.context_prep import ContextRequestError, check_preview, prepare_task_context
+from backend.context_prep import ContextRequestError, _candidate, _dedupe, check_preview, prepare_task_context
 from backend.story_state import StoryStateStore
 
 LONG_BODY = "海雾压在旧港的栈桥上。" * 400  # 约 4000 字，用来把预算挤满
+
+
+def test_overlapping_document_snippets_only_spend_context_budget_once():
+    source = "0123456789ABCDEFGHIJ"
+    first = _candidate(
+        source_id="note:scene#0-12", type_="note", label="场景前段", text=source[:12],
+        bucket="current_text", reason="本章正文", locator="0-12", dedupe_key="scene#0-12",
+    )
+    second = _candidate(
+        source_id="rag:scene#8-20", type_="note", label="检索片段", text=source[8:],
+        bucket="evidence", reason="检索命中", locator="8-20", dedupe_key="scene#8-20",
+    )
+    first["document_identity"] = second["document_identity"] = "notes/chapter.md@revision-1"
+
+    deduped, counts = _dedupe([first, second])
+
+    emitted = "".join(str(row["text"]) for row in deduped)
+    assert emitted == source
+    assert emitted.count(source[8:12]) == 1
+    assert any(row.get("deduped_overlap") for row in deduped)
+    assert counts["scene#0-12"] == counts["scene#8-20"] == 1
 
 
 @pytest.fixture
@@ -112,18 +133,20 @@ def test_a_required_item_is_never_silently_cut_when_the_budget_runs_out(vault):
 def test_unrelated_material_cannot_squeeze_out_the_named_required_item(vault):
     """§5.2 退出条款：无关资料增加不挤掉指定必需项。"""
     store, notes = vault
-    chapter = _chapter(store, notes, 12, body="账房在港口东头。" * 30)
     wen = store.create_entity(kind="character", name="示例人物")["id"]
+    chapter = _chapter(store, notes, 12, body="账房在港口东头。" * 30, pov=wen)
     for index in range(40):
-        store.create_fact(
+        fact = store.create_fact(
             subject_entity_id=wen,
             predicate="knows",
             object_value=f"无关背景资料第{index}条，写得很长以占预算" + "。" * 120,
             status="active",
         )
+        store.record_cognition(wen, record_type="fact", record_id=fact["id"], stance="knows")
     fixed_fact = store.create_fact(
         subject_entity_id=wen, predicate="owe", object_value="盐帮欠的是血债", status="active"
     )
+    store.record_cognition(wen, record_type="fact", record_id=fixed_fact["id"], stance="knows")
 
     prep = prepare_task_context(
         store,
@@ -273,7 +296,8 @@ def test_a_fact_block_embedded_in_a_kept_row_is_cut_before_the_model_sees_it(vau
 
     # 反向对照：这条事实对**知道的人**那一档不裁 ⇒ 上面那句不是"永远裁"
     as_lu = prepare_task_context(store, **_request(store, notes, chapter_id=chapter["id"], viewer_entity_id=lu))
-    assert "账簿藏在灯塔底座" in as_lu["model_input"], as_lu["model_input"]
+    assert "自己藏的" in as_lu["model_input"], as_lu["model_input"]
+    assert "账簿藏在灯塔底座" not in as_lu["model_input"], as_lu["model_input"]
     assert not [row for row in as_lu["included"] if int(row.get("embedded_withheld") or 0) > 0], as_lu["included"]
 
 
@@ -512,8 +536,8 @@ def test_the_live_entry_now_reports_what_it_cut_and_what_it_kept(vault):
         scene="chapter_generation",
         chapter_id=chapter["id"],
         query="灯塔",
-        max_chars=1100,
-        max_tokens=460,
+        max_chars=1500,
+        max_tokens=600,
         source_ids=[f"fact:{pinned['id']}"],
     )
     manifest = result["manifest"]
@@ -582,9 +606,9 @@ def test_the_live_entry_now_reports_what_it_cut_and_what_it_kept(vault):
     ), "既没截断也没剩额度，却报了省略：账对不上"
 
     # 兼容面：旧消费者读的键都还在
-    assert result["budget"]["max_chars"] == 1100
-    assert result["budget"]["used_chars"] <= 1100
-    assert result["budget"]["used_tokens"] <= 460
+    assert result["budget"]["max_chars"] == 1500
+    assert result["budget"]["used_chars"] <= 1500
+    assert result["budget"]["used_tokens"] <= 600
     assert result["visible_sources"] and result["builder_version"]
     assert result["fingerprint"]
 
@@ -705,21 +729,23 @@ def test_a_pinned_source_does_not_raise_privileges_on_the_live_pov_entry(vault):
 
 
 def test_a_pov_request_with_no_viewer_degrades_and_says_so(vault):
-    """没写视角人物的章：POV 请求降级成作者范围读，并把这一格报成覆盖缺口。
-
-    "筛不动"不等于"没有敏感材料"。这里两样都要：读得到（不至于生成空包），
-    同时 `purpose_applied` 与 `coverage_gaps` 要承认这次没用视角那一档。
-    """
+    """没写视角人物时只保留作者请求与目标场景，不能扩大到正典来源。"""
     store, notes = vault
     chapter = _chapter(store, notes, 45, pov=None, body="灯塔换了三次班。" * 30)
+    person = store.create_entity(kind="character", name="灯守")
+    secret = store.create_fact(
+        subject_entity_id=person["id"], predicate="conceals", object_value="POV_MISSING_CANON_SECRET", status="active"
+    )
 
     prep = prepare_task_context(store, **_request(store, notes, chapter_id=chapter["id"]))
 
     assert prep["purpose"] == "pov_generation", "调用方要的那一档要原样留着"
-    assert prep["purpose_applied"] == "author_view"
+    assert prep["purpose_applied"] == "pov_missing"
     assert prep["viewer_filter_applied"] is False
     assert prep["viewer_entity_source"] == ""
     assert any(gap["kind"] == "pov_viewer_unknown" for gap in prep["coverage_gaps"]), prep["coverage_gaps"]
+    assert "POV_MISSING_CANON_SECRET" not in prep["model_input"]
+    assert f"fact:{secret['id']}" not in prep["model_input"]
 
 
 
@@ -801,8 +827,6 @@ def test_a_stale_preview_is_refused_instead_of_executing_new_content(vault):
 
     drift = check_preview(store, prep)
     assert drift["drifted"] is True
-    assert sorted(item["source_id"] for item in drift["changes"]) == sorted(
-        [f"chapter:{chapter['id']}", f"chapter:{chapter['id']}#scene"]
-    ), drift["changes"]
+    assert {item["source_id"] for item in drift["changes"]} == {f"chapter:{chapter['id']}#scene"}, drift["changes"]
     assert drift["action"] == "rebuild"
     assert prep["fingerprint"] != drift["current_fingerprint"]
