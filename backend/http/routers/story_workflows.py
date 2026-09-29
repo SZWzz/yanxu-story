@@ -1,0 +1,285 @@
+"""Story review, backup and durable-job HTTP routes."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, HTTPException
+
+from ...ai import ProviderError
+from ...bootstrap.runtime import current_runtime
+from ...http.errors import workflow_http_error
+from ...project_context import context_for_runtime, notes_dir_for_runtime
+from ...project_backup_service import (
+    BackupError,
+    create_project_backup,
+    restore_project_backup,
+)
+from ...story_job_worker import StoryJobWorker
+from ...story_jobs import DurableJobService, JobError
+from ...story_review import ReviewError, ReviewService
+from ...story_state import StoryStateError
+
+api_router = APIRouter()
+
+
+def get_project_context(project_id: str | None = None):
+    """Resolve a project context through the active app runtime."""
+
+    return context_for_runtime(current_runtime(), project_id)
+
+
+def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
+    """Resolve notes only for a known project in the active runtime."""
+
+    return notes_dir_for_runtime(current_runtime(), project_id, create=create)
+
+
+def get_story_review(project_id: str | None = None) -> ReviewService:
+    context = get_project_context(project_id)
+    return ReviewService(
+        context.story_store,
+        notes_root=get_project_notes_dir(project_id, create=True),
+    )
+
+
+def get_story_jobs(project_id: str | None = None) -> DurableJobService:
+    return DurableJobService(get_project_context(project_id).story_store)
+
+
+@api_router.post("/story/audits", tags=["Story"])
+async def create_story_audit(data: dict, project_id: str | None = None):
+    try:
+        return get_story_review(project_id).create_audit(
+            chapter_id=data.get("chapter_id", ""),
+            chapter_revision_id=data.get("chapter_revision_id", ""),
+            run_rules=bool(data.get("run_rules", True)),
+            report=data.get("report"),
+        )
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/audits", tags=["Story"])
+async def list_story_audits(
+    chapter_id: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {"audits": get_story_review(project_id).list_audits(chapter_id=chapter_id, limit=limit)}
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/audits/{audit_id}", tags=["Story"])
+async def get_story_audit(audit_id: str, project_id: str | None = None):
+    try:
+        audit = get_story_review(project_id).get_audit(audit_id)
+        if audit is None:
+            raise HTTPException(status_code=404, detail="audit not found")
+        audit["findings"] = get_story_review(project_id).list_findings(audit_id=audit_id)
+        return audit
+    except HTTPException:
+        raise
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/audits/{audit_id}/findings", tags=["Story"])
+async def add_story_finding(audit_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_review(project_id).add_finding(
+            audit_id=audit_id,
+            rule_id=data.get("rule_id", ""),
+            rule_version=data.get("rule_version", "deterministic-v1"),
+            severity=data.get("severity", "error"),
+            message=data.get("message", ""),
+            source=data.get("source", {}),
+        )
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/findings/{finding_id}/waive", tags=["Story"])
+async def waive_story_finding(finding_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_review(project_id).waive_finding(
+            finding_id,
+            reason=data.get("reason", ""),
+            scope=data.get("scope", "chapter"),
+        )
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/review/commit", tags=["Story Control"])
+async def create_reviewed_story_commit(data: dict, project_id: str | None = None):
+    try:
+        return get_story_review(project_id).commit(
+            audit_id=data.get("audit_id", ""),
+            message=data.get("message", ""),
+            idempotency_key=data.get("idempotency_key", ""),
+            selected_proposal_ids=data.get("selected_proposal_ids", []),
+            author=data.get("author", "author"),
+        )
+    except (StoryStateError, ReviewError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/backups", tags=["Story Control"])
+async def create_story_backup_route(data: dict, project_id: str | None = None):
+    try:
+        return create_project_backup(current_runtime(), project_id, data.get("path"))
+    except (StoryStateError, BackupError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/backups/restore", tags=["Story Control"])
+async def restore_story_backup_route(data: dict, project_id: str | None = None):
+    try:
+        return restore_project_backup(
+            current_runtime(),
+            project_id,
+            data.get("path"),
+            data.get("target_name"),
+        )
+    except (StoryStateError, BackupError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs", tags=["Story"])
+async def enqueue_story_job(data: dict, project_id: str | None = None):
+    try:
+        return get_story_jobs(project_id).enqueue(
+            task=data.get("task", ""),
+            input=data.get("input", {}),
+            idempotency_key=data.get("idempotency_key", ""),
+            input_fingerprint=data.get("input_fingerprint", ""),
+            chapter_id=data.get("chapter_id"),
+            chapter_revision_id=data.get("chapter_revision_id"),
+            story_commit_id=data.get("story_commit_id"),
+        )
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/jobs", tags=["Story"])
+async def list_story_jobs(
+    status: str | None = None,
+    limit: int = 50,
+    project_id: str | None = None,
+):
+    try:
+        return {"jobs": get_story_jobs(project_id).list(status=status, limit=limit)}
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/run", tags=["Story"])
+async def run_story_job_once(job_id: str, data: dict, project_id: str | None = None):
+    """Execute one queued job through the current app's worker boundary."""
+    try:
+        context = get_project_context(project_id)
+        jobs = DurableJobService(context.story_store)
+        current = jobs.get(job_id)
+        if current is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        if current["status"] not in {"queued"}:
+            return current
+        result = StoryJobWorker(
+            context.story_store,
+            worker_id=data.get("worker_id", "storyide-api-worker"),
+            lease_seconds=data.get("lease_seconds", 120),
+        ).run_once(job_id)
+        return result or jobs.get(job_id)
+    except HTTPException:
+        raise
+    except (StoryStateError, JobError, ProviderError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/jobs/{job_id}", tags=["Story"])
+async def get_story_job(job_id: str, project_id: str | None = None):
+    try:
+        job = get_story_jobs(project_id).get(job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="job not found")
+        return job
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/jobs/{job_id}/events", tags=["Story"])
+async def list_story_job_events(
+    job_id: str,
+    after: int = 0,
+    project_id: str | None = None,
+):
+    try:
+        return {"events": get_story_jobs(project_id).events(job_id, after=after)}
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/claim", tags=["Story"])
+async def claim_story_job(job_id: str, data: dict, project_id: str | None = None):
+    try:
+        claimed = get_story_jobs(project_id).claim(
+            worker_id=data.get("worker_id", ""),
+            lease_seconds=data.get("lease_seconds", 60),
+            job_id=job_id,
+        )
+        if claimed is None:
+            return {"job": None, "lease_token": None}
+        job, lease_token = claimed
+        return {"job": job, "lease_token": lease_token}
+    except HTTPException:
+        raise
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/heartbeat", tags=["Story"])
+async def heartbeat_story_job(job_id: str, data: dict, project_id: str | None = None):
+    try:
+        return {
+            "ok": get_story_jobs(project_id).heartbeat(
+                job_id,
+                data.get("lease_token", ""),
+                lease_seconds=data.get("lease_seconds", 60),
+            )
+        }
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/finish", tags=["Story"])
+async def finish_story_job(job_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_jobs(project_id).finish(
+            job_id,
+            data.get("lease_token", ""),
+            result=data.get("result"),
+            error=data.get("error"),
+            status=data.get("status"),
+        )
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/cancel", tags=["Story"])
+async def cancel_story_job(job_id: str, project_id: str | None = None):
+    try:
+        return get_story_jobs(project_id).cancel(job_id)
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/jobs/{job_id}/retry", tags=["Story"])
+async def retry_story_job(job_id: str, data: dict, project_id: str | None = None):
+    try:
+        return get_story_jobs(project_id).retry(
+            job_id,
+            idempotency_key=data.get("idempotency_key", ""),
+        )
+    except (StoryStateError, JobError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc

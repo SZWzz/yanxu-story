@@ -1,0 +1,98 @@
+"""Agent tool adapters for author- and project-scoped Skills."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from .agent_skills import SkillError, SkillRuntime
+from .agent_tool_contracts import AgentToolContext
+from .agent_tool_files import bounded_text, project_skill_material_hidden
+from .agent_tool_schemas import ListSkillsArgs, ManageSkillArgs, ViewSkillArgs
+from .agent_tool_workspace import workspace_root
+
+
+def skill_runtime(ctx: AgentToolContext) -> SkillRuntime:
+    return SkillRuntime(workspace_root(ctx), available_tools=ctx.available_tool_names)
+
+
+def list_skills(ctx: AgentToolContext, args: ListSkillsArgs) -> dict[str, Any]:
+    catalog = skill_runtime(ctx).list_skills()
+    hidden = project_skill_material_hidden(ctx)
+
+    def authored_by_project(item: Mapping[str, Any]) -> bool:
+        return str(item.get("source") or "") == "project"
+
+    # The main list and skipped rows are separate carriers; both reveal names and paths.
+    visible = [item for item in catalog["skills"] if not (hidden and authored_by_project(item))]
+    visible_skipped = [item for item in catalog["skipped"] if not (hidden and authored_by_project(item))]
+    excluded_project_skills = (
+        sum(1 for item in catalog["skills"] if authored_by_project(item))
+        + sum(1 for item in catalog["skipped"] if authored_by_project(item))
+        if hidden
+        else 0
+    )
+
+    query = args.query.strip().casefold()
+    skills = [
+        item
+        for item in visible
+        if not query
+        or query in str(item.get("name") or "").casefold()
+        or query in str(item.get("description") or "").casefold()
+        or any(
+            query in str(tag).casefold()
+            for tag in (item.get("metadata") or {}).get("tags", [])
+            if isinstance(item.get("metadata"), Mapping)
+        )
+    ][: args.limit]
+    return {
+        "project_id": ctx.project_id,
+        "skills": skills,
+        "skipped": visible_skipped,
+        "count": len(skills),
+        # A silent omission would tell the model that no project Skills exist.
+        "excluded": {"project_skills": excluded_project_skills},
+        "catalog_fingerprint": catalog["fingerprint"],
+    }
+
+
+def view_skill(ctx: AgentToolContext, args: ViewSkillArgs) -> dict[str, Any]:
+    hidden = project_skill_material_hidden(ctx)
+    try:
+        result = skill_runtime(ctx).view_skill(args.name, args.path)
+    except SkillError:
+        if not hidden:
+            raise
+        # Missing and withheld project Skills must use the same response.
+        raise SkillError("skill unavailable") from None
+    if hidden and str(result.get("source") or "") == "project":
+        raise SkillError("skill unavailable")
+    result["project_id"] = ctx.project_id
+    content, truncated = bounded_text(str(result.get("content") or ""), args.max_chars)
+    result["content"] = content
+    result["truncated"] = truncated
+    return result
+
+
+def preview_manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> Mapping[str, Any]:
+    return skill_runtime(ctx).preview_manage(
+        action=args.action,
+        name=args.name,
+        content=args.content,
+        relative_path=args.path,
+        file_content=args.file_content,
+        expected_hash=args.expected_hash,
+    )
+
+
+def manage_skill(ctx: AgentToolContext, args: ManageSkillArgs) -> dict[str, Any]:
+    result = skill_runtime(ctx).apply_manage(
+        action=args.action,
+        name=args.name,
+        content=args.content,
+        relative_path=args.path,
+        file_content=args.file_content,
+        expected_hash=args.expected_hash,
+    )
+    return {"project_id": ctx.project_id, **result}

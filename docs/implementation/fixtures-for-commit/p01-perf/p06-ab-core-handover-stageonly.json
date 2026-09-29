@@ -5,7 +5,7 @@
     "generator": "scripts/prepare_commit_fixtures.py",
     "transforms": {
       "lease_token": 0,
-      "machine_path": 0
+      "machine_path": 1
     },
     "not_a_secret_but_inspected": [
       "secret_source"
@@ -14,7 +14,7 @@
   "measured_at": "2026-09-22T19:36:28+0800",
   "conditions": {
     "python": "3.12.13",
-    "interpreter": "/Volumes/etx/coding/StoryIDE/.venv/bin/python",
+    "interpreter": "<REPO>/.venv/bin/python",
     "cores": 10,
     "load1": 4.694,
     "stub_chunk_size": 24,

@@ -54,54 +54,6 @@ def _parse(value: str | None, default: Any) -> Any:
 class DurableJobService:
     def __init__(self, store: Any) -> None:
         self.store = store
-        self._ensure_tables()
-
-    def _ensure_tables(self) -> None:
-        with self.store._connect() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS story_jobs (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    task TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    input_json TEXT NOT NULL,
-                    input_fingerprint TEXT NOT NULL DEFAULT '',
-                    chapter_id TEXT,
-                    chapter_revision_id TEXT,
-                    story_commit_id TEXT,
-                    attempt INTEGER NOT NULL DEFAULT 1,
-                    worker_id TEXT,
-                    lease_token TEXT,
-                    lease_expires_at TEXT,
-                    result_json TEXT,
-                    error_json TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_job_events (
-                    job_id TEXT NOT NULL,
-                    seq INTEGER NOT NULL,
-                    project_id TEXT NOT NULL,
-                    event_type TEXT NOT NULL,
-                    payload_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(job_id, seq)
-                );
-                CREATE TABLE IF NOT EXISTS story_job_idempotency (
-                    project_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    payload_sha256 TEXT NOT NULL,
-                    job_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, idempotency_key)
-                );
-                CREATE INDEX IF NOT EXISTS idx_story_jobs_project_status
-                    ON story_jobs(project_id, status, created_at, id);
-                CREATE INDEX IF NOT EXISTS idx_story_job_events_project_job
-                    ON story_job_events(project_id, job_id, seq);
-                """
-            )
 
     @staticmethod
     def _row(row: Any) -> dict[str, Any]:

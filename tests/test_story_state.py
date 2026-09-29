@@ -33,6 +33,61 @@ def test_story_state_is_scoped_to_project_and_persists(tmp_path):
     assert beta.list_relationships() == []
 
 
+def test_story_state_initialization_owns_all_extension_tables(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    with store._connect() as connection:
+        tables = {
+            row[0]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            )
+        }
+
+    assert {
+        "story_audits",
+        "story_findings",
+        "story_waivers",
+        "story_proposal_meta",
+        "story_review_idempotency",
+        "story_jobs",
+        "story_job_events",
+        "story_job_idempotency",
+        "card_sets",
+        "story_cards",
+        "narrative_runs",
+        "draft_candidates",
+        "delivery_artifacts",
+        "setting_candidates",
+    } <= tables
+
+
+def test_service_construction_does_not_run_schema_ddl(tmp_path, monkeypatch):
+    from backend.story_jobs import DurableJobService
+    from backend.story_narrative import NarrativeStore
+    from backend.story_review import ReviewService
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    statements = []
+    connect = store._connect
+
+    def tracked_connect():
+        connection = connect()
+        connection.set_trace_callback(statements.append)
+        return connection
+
+    monkeypatch.setattr(store, "_connect", tracked_connect)
+    NarrativeStore(store)
+    ReviewService(store)
+    DurableJobService(store)
+
+    ddl = [
+        statement
+        for statement in statements
+        if statement.lstrip().upper().startswith(("CREATE", "ALTER", "DROP"))
+    ]
+    assert ddl == []
+
+
 def test_list_entities_offset_continues_where_limit_stopped(tmp_path):
     """`offset` 是给"先判范围再截断"那条链往下走的那一格：翻页不许重、不许漏。
 

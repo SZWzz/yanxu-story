@@ -52,6 +52,63 @@ def test_catalog_and_member_tables_exist_and_are_project_scoped(store):
         assert "project_id" in _columns(store, table), f"{table} 没有 project_id，项目隔离无从可谈"
 
 
+def test_story_graph_rules_build_a_pure_dto_from_store_rows():
+    from backend.story_graph_rules import build_story_graph
+
+    graph = build_story_graph(
+        entities=[{"id": "ent_a", "kind": "character", "name": "阿青", "status": "active"}],
+        chapters=[{"id": "ch_1", "title": "第一章", "status": "drafting"}],
+        threads=[
+            {
+                "id": "thread_1",
+                "title": "盐帮的债",
+                "status": "open",
+                "entity_ids": ["ent_a"],
+                "chapter_ids": ["ch_1"],
+            }
+        ],
+        relationships=[
+            {
+                "id": "rel_1",
+                "source_entity_id": "ent_a",
+                "target_entity_id": "ent_b",
+                "relation_type": "rival",
+                "status": "active",
+            }
+        ],
+        facts=[
+            {
+                "id": "fact_text",
+                "subject_entity_id": "ent_a",
+                "object_entity_id": None,
+                "predicate": "owes",
+                "status": "active",
+            },
+            {
+                "id": "fact_edge",
+                "subject_entity_id": "ent_a",
+                "object_entity_id": "ent_b",
+                "predicate": "knows",
+                "status": "active",
+            },
+        ],
+    )
+
+    assert graph == {
+        "nodes": [
+            {"id": "ent_a", "type": "entity", "kind": "character", "label": "阿青", "status": "active"},
+            {"id": "ch_1", "type": "chapter", "label": "第一章", "status": "drafting"},
+            {"id": "thread_1", "type": "thread", "label": "盐帮的债", "status": "open"},
+        ],
+        "edges": [
+            {"id": "rel_1", "source": "ent_a", "target": "ent_b", "type": "rival", "status": "active"},
+            {"id": "fact_edge", "source": "ent_a", "target": "ent_b", "type": "fact", "label": "knows", "status": "active"},
+            {"id": "thread_1:ent_a", "source": "thread_1", "target": "ent_a", "type": "thread", "status": "open"},
+            {"id": "thread_1:ch_1", "source": "thread_1", "target": "ch_1", "type": "thread", "status": "open"},
+        ],
+    }
+
+
 def test_one_record_can_sit_in_two_catalogs_without_duplicating_the_entity(store):
     """同一记录多导航引用，实体只存一份 —— 计划 §4.1「分类是导航投影，不是复制实体」。"""
     entity_id = _entity(store, "character", "沈砚")

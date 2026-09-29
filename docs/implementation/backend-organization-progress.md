@@ -2,21 +2,23 @@
 
 > 历史记录（2026-09-26 起）：后续开发记录、当前状态及更正统一维护在 [开发档案](../DEVELOPMENT.md)。本文件保留原始正文，不再追加阶段流水账；下文的“当前/下一步/待裁”是当时记述，不能作为最新开工或授权依据。
 
-更新：2026-09-25。状态：仅规划，等待 F07/K10 收口；未开始运行时代码整理。
+> 2026-09-28 入口修复：原详细计划文件在当前树缺失，现已按当前代码与本页九阶段定义[重新补写](../superpowers/plans/2026-09-25-backend-organization-qwen-handoff-plan.md)，不是恢复原稿。计划编写与验证见 DEV-20260928-032。R01–R03 已收口；R03 browser、SSE cursor/reconnect/cancel、240 条路由对照与未知 API 404 的最终证据见 DEV-20260929-047。K 修复后基线由 R01 重新采集，下面历史“等待”口径不替代最新状态。
+
+更新：2026-09-29。状态：R01–R09 已收口，R09 全链路验收通过；P06 正式 A/B 窗口满足固定性能预算。N01 尚未启动。当前事实与最终证据见开发档案 DEV-20260929-078。
 
 权威入口：[R01–R09 后端整理与 Qwen 交接计划](../superpowers/plans/2026-09-25-backend-organization-qwen-handoff-plan.md)。最新顺序 F → K → R → N → M，版本/日期未定；作者要求重排原 B05，剩余功能由[新 N 计划](../superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md)在 R09 后承接。R 原结构范围不变，旧 L/B05 提示词不执行。
 
 | 阶段 | 内容 | 状态 |
 | --- | --- | --- |
-| R01 | K 后基线、契约与迁移清单 | 未开始，等待前置周期 |
-| R02 | 配置、装配与生命周期 | 未开始 |
-| R03 | HTTP 路由、依赖与错误 | 未开始 |
-| R04 | 文稿用例和文件/数据库边界 | 未开始 |
-| R05 | 故事/K 用例与持久化 | 未开始 |
-| R06 | Agent 用例与工具组织 | 未开始 |
-| R07 | 项目、备份和辅助宿主服务 | 未开始 |
-| R08 | 兼容、依赖守卫与安装包 | 未开始 |
-| R09 | 全链路复验与移交 N | 未开始 |
+| R01 | K 后基线、契约与迁移清单 | 已收口（DEV-20260929-033） |
+| R02 | 配置、装配与生命周期 | 已收口（DEV-20260929-034） |
+| R03 | HTTP 路由、依赖与错误 | 已收口；240 条路由合同、browser、SSE cursor/reconnect/cancel、未知 API 404 退出门完成（DEV-20260929-047） |
+| R04 | 文稿用例和文件/数据库边界 | 已收口（DEV-20260929-050） |
+| R05 | 故事/K 用例与持久化 | 已收口（DEV-20260929-056）：候选提交事务、时点规则、schema owner、事件—节点 CAS、图范围后截断、最终模型输入 fingerprint、snapshot/history/backup 回归 |
+| R06 | Agent 用例与工具组织 | 已收口（DEV-20260929-072）；contracts/schema、scope/history/window/filter policy、story context/search/read/report、file/memory/proposal/narrative workflow adapters、command/Git、task/turn-order/approval/SSE host 与唯一 tool catalog 已归位；76 工具合同保持，通过 860 项 Agent/core/runtime/story 回归（DEV-20260929-057–072）。唯一 authorization/journal gateway 与无绕行检查通过 |
+| R07 | 项目、备份和辅助宿主服务 | 已收口；项目 lifecycle/cache、backup/restore、附件写入与 archive temp owner 已迁；global settings/credential 与 share/export 边界有回归（DEV-20260929-073–075） |
+| R08 | 兼容、依赖守卫与安装包 | 已收口（DEV-20260929-076）；隔离干净源码快照的 Docker/release gate 与 wheel 仓库外安装全过。当前共享工作树有 25 个未入索引 backend 文件，直接本地 clean-checkout 判据仍拒绝；未改用户 index |
+| R09 | 全链路复验与移交 N | 已验收：全量 Python/前端/browser、旧库与遗留 vault、合同、安装、Docker、core-only demo、文档门及 P06 A/B 预算均通过（DEV-20260929-078） |
 
 ## 规划证据
 

@@ -321,6 +321,11 @@ ALLOWED_SCALARS = {
 # 真流式增量：新树会把一条或多条 `assistant_message_delta` 发出来，旧树一条都没有（P10 §5.1 补的
 # 那一格）。只许「多」，不许「少」，也不许多出别的东西。
 DELTA_PATHS = {"resume.frame_events", "resume.event_types"}
+# Current scope projection may add one privacy-safe audit event when a memory item is withheld or
+# its scope could not be judged. The old reader predates this event; the observed old-vs-current
+# replay has exactly one on the resumed turn. Keep this separate from stream deltas so neither
+# an arbitrary count nor a removal can be mistaken for the same compatibility change.
+SCOPE_AUDIT_PATHS = {"resume.frame_events", "resume.event_types"}
 # 批准续跑时旧树会为**同一笔**工具调用再发一次 `tool_requested`，新树从 checkpoint 重建批次后
 # 直接执行、不再重发。这条允许必须窄到：每个 id 仍然至少有一笔请求（少掉整格就是红），且两侧
 # 的 id 配对都干净 —— 「每一笔完成都认得回它那张卡、且只落一次」才是这张卡的契约面。
@@ -342,16 +347,32 @@ def _allowed_list_diff(path: str, left: list, right: list, pairing_clean: bool) 
         return f"同一笔请求不再重复登记 {sum(removed.values())} 次，两侧 id 配对都干净"
     if path not in REREREQUEST_PATHS | DELTA_PATHS or (not added and not removed):
         return None
-    if added and not set(added) <= {"assistant_message_delta"}:
+    allowed_additions = Counter()
+    if path in DELTA_PATHS:
+        allowed_additions["assistant_message_delta"] = added["assistant_message_delta"]
+    if path in SCOPE_AUDIT_PATHS and added["memory_scope"] == 1:
+        allowed_additions["memory_scope"] = 1
+    if added != allowed_additions:
         return None
     if removed and (not set(removed) <= {"tool_requested"} or not pairing_clean):
         return None
     parts = []
     if added:
-        parts.append(f"多 {sum(added.values())} 条真流式增量（P10 §5.1）")
+        if added["assistant_message_delta"]:
+            parts.append(f"多 {added['assistant_message_delta']} 条真流式增量（P10 §5.1）")
+        if added["memory_scope"]:
+            parts.append("多 1 条范围审计事件 memory_scope（仅记录 ID/原因/数量）")
     if removed:
         parts.append(f"少 {sum(removed.values())} 次批准续跑时重发的 tool_requested（两侧 id 配对都干净）")
     return "、".join(parts)
+
+
+def _allowed_session_keys_diff(left: list, right: list) -> str | None:
+    """Only the tested additive session summary field is compatible across these trees."""
+    added, removed = Counter(right) - Counter(left), Counter(left) - Counter(right)
+    if added == Counter({"attention": 1}) and not removed:
+        return "新树增加一个 attention 会话摘要字段"
+    return None
 
 
 def compare(old_path: Path, new_path: Path) -> int:
@@ -396,7 +417,8 @@ def compare(old_path: Path, new_path: Path) -> int:
         # 看不出来，而「只落一次」正是这张审批卡续跑的契约面。
         both_lists = isinstance(left, list) and isinstance(right, list)
         if both_lists:
-            reason = _allowed_list_diff(path, left, right, pairing_clean)
+            reason = (_allowed_session_keys_diff(left, right) if path == "session_keys"
+                      else _allowed_list_diff(path, left, right, pairing_clean))
             if reason:
                 print(f"  [允许] {path}: {reason}")
                 continue

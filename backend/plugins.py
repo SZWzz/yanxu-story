@@ -45,6 +45,7 @@ class HookSpec:
 # catches typos that would otherwise just never fire.
 HOOK_SPECS: Dict[str, HookSpec] = {
     "on_app_startup": HookSpec(),
+    "on_app_shutdown": HookSpec(),
     "on_note_create": HookSpec(subject="initial_content", subject_type=str),
     "on_note_save": HookSpec(subject="content", subject_type=str),
     "on_note_load": HookSpec(subject="content", subject_type=str),
@@ -156,6 +157,10 @@ class Plugin:
         Called when the application starts up.
         Useful for initialization, sync, health checks, etc.
         """
+        pass
+
+    def on_app_shutdown(self):
+        """Release resources acquired by this plugin during app startup."""
         pass
 
 

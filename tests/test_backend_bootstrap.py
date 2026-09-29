@@ -100,6 +100,9 @@ def main_module(tmp_path, monkeypatch):
 def static_root(main_module, tmp_path, monkeypatch):
     root = tmp_path / "web-root"
     monkeypatch.setattr(main_module, "static_path", root)
+    # System health routes resolve the built UI through the owning app state;
+    # keep the module-level serving path and app-local readiness path aligned.
+    monkeypatch.setattr(main_module.app.state, "static_root", root)
     return root
 
 
@@ -124,18 +127,13 @@ def test_import_succeeds_without_built_frontend(tmp_path):
 
 
 def test_import_does_not_create_vault(tmp_path):
-    """正文 vault 的创建属于生命周期，不属于导入。
-
-    plugins 目录不在本用例范围内：PluginManager 必须在导入期构造（插件路由在
-    ``api_router.include_router(plugin_manager.build_router())`` 注册），其
-    ``load_plugins()`` 会顺带建目录并写入示例插件。把插件加载移出导入等于搬迁
-    路由，超出 B04-01 “不要在第一步移动所有路由”的边界，另列任务处理。
-    """
+    """Vault and plugin discovery belong to app startup, not module import."""
     env = _bootstrap_env(tmp_path)
     result = _import_backend(env)
     assert result.returncode == 0, result.stderr[-2000:]
 
     assert not (tmp_path / "vault").exists()
+    assert not (tmp_path / "plugins").exists()
 
 
 def test_import_from_installed_layout_reads_its_own_config_and_metadata_version(tmp_path):
@@ -238,6 +236,41 @@ def test_startup_creates_configured_vault(tmp_path, monkeypatch):
     assert (tmp_path / "vault").is_dir()
 
 
+def test_lifespan_releases_started_agent_service_when_later_startup_step_fails(tmp_path, monkeypatch):
+    import asyncio
+
+    import backend.main as module
+
+    monkeypatch.setitem(module.config["storage"], "notes_dir", str(tmp_path / "vault"))
+    monkeypatch.setitem(module.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
+    monkeypatch.setattr(module.plugin_manager, "dispatch", lambda *_args, **_kwargs: None)
+    released = []
+
+    class StartedAgentService:
+        async def shutdown(self):
+            released.append("agent")
+
+    service = StartedAgentService()
+
+    async def start_agents(*_args, **_kwargs):
+        module._default_runtime.agent_service = service
+        raise RuntimeError("injected agent recovery failure")
+
+    def warmup(*_args, **_kwargs):
+        return asyncio.create_task(asyncio.sleep(0))
+
+    monkeypatch.setattr(module, "_start_story_agents", start_agents)
+    monkeypatch.setattr(module, "_warmup_note_index", warmup)
+
+    from fastapi.testclient import TestClient
+
+    with pytest.raises(RuntimeError, match="injected agent recovery failure"):
+        with TestClient(module.app):
+            pass
+
+    assert released == ["agent"]
+
+
 def test_root_reports_ui_not_built(main_module, static_root):
     """未构建时 / 必须是明确的 503 + ui_not_built，而不是 500 或假页面。"""
     assert not (static_root / "index.html").exists()
@@ -310,6 +343,17 @@ def test_liveness_and_readiness_are_separate_endpoints(main_module):
     assert client.get("/health/ready").status_code == 200
 
 
+def test_theme_and_locale_route_auth_boundaries(main_module, monkeypatch):
+    monkeypatch.setitem(main_module.config["authentication"], "enabled", True)
+    monkeypatch.setitem(main_module.config["authentication"], "api_key", "test-api-key")
+    client = _client(main_module)
+
+    assert client.get("/api/locales").status_code == 200
+    assert client.get("/api/themes/light").status_code == 200
+    assert client.get("/api/themes").status_code == 401
+    assert client.get("/api/themes", headers={"X-API-Key": "test-api-key"}).status_code == 200
+
+
 def test_repeated_startup_is_safe(main_module, monkeypatch):
     """重复初始化不得叠加副作用或报错。"""
     from fastapi.testclient import TestClient
@@ -324,9 +368,72 @@ def test_repeated_startup_is_safe(main_module, monkeypatch):
             pass
 
 
+def test_lifespan_preserves_note_index_warmup_before_agent_recovery(
+    main_module, tmp_path, monkeypatch
+):
+    """Warmup and queued Agent recovery retain the baseline startup order."""
+    import asyncio
+
+    calls = []
+    monkeypatch.setitem(main_module.config["storage"], "notes_dir", str(tmp_path / "vault"))
+    monkeypatch.setitem(main_module.config["storage"], "plugins_dir", str(tmp_path / "plugins"))
+    release_index = asyncio.Event()
+
+    class PluginHost:
+        def build_router(self):
+            from fastapi import APIRouter
+
+            return APIRouter()
+
+        def dispatch(self, hook_name):
+            calls.append(hook_name)
+
+    class AgentHost:
+        async def shutdown(self):
+            calls.append("agent-shutdown")
+            release_index.set()
+
+    async def finish_index_warmup():
+        await release_index.wait()
+        calls.append("note-index-stopped")
+
+    monkeypatch.setattr(main_module, "get_plugin_manager", lambda: PluginHost())
+    monkeypatch.setattr(main_module, "_sweep_stale_archives", lambda: calls.append("archive-sweep"))
+    monkeypatch.setattr(main_module, "_recover_story_jobs", lambda: calls.append("story-recovery"))
+    monkeypatch.setattr(main_module._default_runtime, "agent_service", AgentHost())
+
+    def warmup(_notes_dir):
+        calls.append("note-index-warmup")
+        return asyncio.create_task(finish_index_warmup())
+
+    async def start_agents():
+        calls.append("agent-recovery")
+
+    monkeypatch.setattr(main_module, "_warmup_note_index", warmup)
+    monkeypatch.setattr(main_module, "_start_story_agents", start_agents)
+
+    from fastapi.testclient import TestClient
+
+    with TestClient(main_module.app):
+        pass
+
+    assert calls == [
+        "on_app_startup",
+        "archive-sweep",
+        "story-recovery",
+        "note-index-warmup",
+        "agent-recovery",
+        "agent-shutdown",
+        "note-index-stopped",
+        "on_app_shutdown",
+    ]
+
+
 def test_login_page_reports_ui_not_built(main_module, static_root, monkeypatch):
     """认证开启但构建产物缺失时，登录页必须明确不可用而不是 500。"""
-    monkeypatch.setattr(main_module, "auth_enabled", lambda: True)
+    from backend.http.routers import pages
+
+    monkeypatch.setattr(pages, "auth_enabled", lambda: True)
 
     response = _client(main_module).get("/login")
 
@@ -335,7 +442,9 @@ def test_login_page_reports_ui_not_built(main_module, static_root, monkeypatch):
 
 
 def test_login_page_still_redirects_when_auth_disabled(main_module, static_root, monkeypatch):
-    monkeypatch.setattr(main_module, "auth_enabled", lambda: False)
+    from backend.http.routers import pages
+
+    monkeypatch.setattr(pages, "auth_enabled", lambda: False)
 
     response = _client(main_module).get("/login", follow_redirects=False)
 

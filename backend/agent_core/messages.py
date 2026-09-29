@@ -299,17 +299,25 @@ def resolve_transcript_tools(
 
 def get_tool_state_changes(previous: Sequence[Any], current: Sequence[Any]) -> ToolStateChanges:
     """transcript.ts:150-167：改定义 = 一次 remove 加一次 add。"""
-    previous_map = {tool.name: tool for tool in previous}
-    current_map = {tool.name: tool for tool in current}
+    previous_entries = []
+    for tool in previous:
+        declaration = to_tool_declaration(tool)
+        previous_entries.append((tool, declaration, _canonical_json(declaration)))
+    current_entries = []
+    for tool in current:
+        declaration = to_tool_declaration(tool)
+        current_entries.append((tool, declaration, _canonical_json(declaration)))
+    previous_map = {tool.name: (declaration, signature) for tool, declaration, signature in previous_entries}
+    current_map = {tool.name: (declaration, signature) for tool, declaration, signature in current_entries}
     added = tuple(
-        to_tool_declaration(tool)
-        for tool in current
-        if tool.name not in previous_map or not declarations_equal(previous_map[tool.name], tool)
+        declaration
+        for tool, declaration, signature in current_entries
+        if tool.name not in previous_map or previous_map[tool.name][1] != signature
     )
     removed = tuple(
         ToolReference(tool.name)
-        for tool in previous
-        if tool.name not in current_map or not declarations_equal(tool, current_map[tool.name])
+        for tool, _declaration, signature in previous_entries
+        if tool.name not in current_map or signature != current_map[tool.name][1]
     )
     return ToolStateChanges(tools_added=added, tools_removed=removed)
 

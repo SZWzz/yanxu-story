@@ -19,9 +19,10 @@ import re
 import uuid
 from typing import Any, Iterable, Mapping
 
+from .document_service import DocumentService
 from .story_jobs import DurableJobService, JobError
 from .story_documents import content_fingerprint
-from .story_knowledge import sync_story_record
+from .story_knowledge import story_record_document_path, sync_story_record
 from .story_state import StoryStateError
 
 
@@ -73,7 +74,7 @@ NARRATIVE_CARD_SCHEMA = {
     ],
 }
 SETTING_CANDIDATE_KINDS = {"entity", "relationship", "fact", "thread"}
-SETTING_CANDIDATE_STATUSES = {"staged", "applied", "rejected", "stale"}
+SETTING_CANDIDATE_STATUSES = {"staged", "applied", "rejected", "stale", "outcome_unknown"}
 NARRATIVE_KINDS = {"setting", "direction", "outline", "draft", "review"}
 NARRATIVE_STATUSES = {"queued", "running", "succeeded", "failed", "canceled", "outcome_unknown", "stale"}
 DRAFT_STATUSES = {"staged", "applied", "rejected", "stale"}
@@ -140,150 +141,6 @@ class NarrativeStore:
     def __init__(self, store: Any, *, notes_root: str | Path | None = None) -> None:
         self.store = store
         self.notes_root = Path(notes_root or store.vault_root).expanduser().resolve()
-        self._ensure_tables()
-
-    def _ensure_tables(self) -> None:
-        with self.store._connect() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS card_sets (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    chapter_revision_id TEXT NOT NULL,
-                    contract_revision_id TEXT NOT NULL,
-                    story_commit_id TEXT,
-                    context_fingerprint TEXT NOT NULL,
-                    input_fingerprint TEXT NOT NULL,
-                    idempotency_key TEXT,
-                    context_manifest_json TEXT NOT NULL DEFAULT '{}',
-                    seed INTEGER NOT NULL,
-                    count INTEGER NOT NULL,
-                    status TEXT NOT NULL,
-                    selected_card_id TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_cards (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    card_set_id TEXT NOT NULL,
-                    type TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    premise TEXT NOT NULL,
-                    instruction TEXT NOT NULL,
-                    beats_json TEXT NOT NULL DEFAULT '[]',
-                    entity_impacts_json TEXT NOT NULL DEFAULT '[]',
-                    thread_impacts_json TEXT NOT NULL DEFAULT '[]',
-                    continuity_risks_json TEXT NOT NULL DEFAULT '[]',
-                    position INTEGER NOT NULL,
-                    locked INTEGER NOT NULL DEFAULT 0,
-                    author_notes TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'active',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS narrative_runs (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    card_set_id TEXT,
-                    selected_card_id TEXT,
-                    kind TEXT NOT NULL,
-                    job_id TEXT,
-                    idempotency_key TEXT NOT NULL,
-                    input_json TEXT NOT NULL,
-                    context_manifest_json TEXT NOT NULL DEFAULT '{}',
-                    result_json TEXT,
-                    error_json TEXT,
-                    input_fingerprint TEXT NOT NULL,
-                    context_fingerprint TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS draft_candidates (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    narrative_run_id TEXT NOT NULL,
-                    base_revision_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    risks_json TEXT NOT NULL DEFAULT '[]',
-                    status TEXT NOT NULL,
-                    applied_revision_id TEXT,
-                    author_message TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS delivery_artifacts (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    source_story_commit_id TEXT,
-                    chapter_order_json TEXT NOT NULL,
-                    included_chapter_ids_json TEXT NOT NULL,
-                    metadata_json TEXT NOT NULL DEFAULT '{}',
-                    format TEXT NOT NULL,
-                    preflight_json TEXT NOT NULL,
-                    manifest_json TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    artifact_path TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS setting_candidates (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    narrative_run_id TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    risks_json TEXT NOT NULL DEFAULT '[]',
-                    context_fingerprint TEXT NOT NULL,
-                    input_fingerprint TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    applied_entity_id TEXT,
-                    applied_relationship_id TEXT,
-                    applied_fact_id TEXT,
-                    applied_thread_id TEXT,
-                    author_message TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_card_sets_project_chapter
-                    ON card_sets(project_id, chapter_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_story_cards_project_set_position
-                    ON story_cards(project_id, card_set_id, position, created_at);
-                CREATE INDEX IF NOT EXISTS idx_narrative_runs_project_chapter
-                    ON narrative_runs(project_id, chapter_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_draft_candidates_project_chapter
-                    ON draft_candidates(project_id, chapter_id, status, created_at);
-                CREATE INDEX IF NOT EXISTS idx_delivery_artifacts_project_created
-                    ON delivery_artifacts(project_id, created_at);
-                CREATE INDEX IF NOT EXISTS idx_setting_candidates_project_run
-                    ON setting_candidates(project_id, narrative_run_id, created_at);
-                """
-            )
-            candidate_columns = {row[1] for row in connection.execute("PRAGMA table_info(draft_candidates)")}
-            if "author_message" not in candidate_columns:
-                connection.execute(
-                    "ALTER TABLE draft_candidates ADD COLUMN author_message TEXT NOT NULL DEFAULT ''"
-                )
-            setting_candidate_columns = {row[1] for row in connection.execute("PRAGMA table_info(setting_candidates)")}
-            if "applied_thread_id" not in setting_candidate_columns:
-                connection.execute("ALTER TABLE setting_candidates ADD COLUMN applied_thread_id TEXT")
-            card_set_columns = {row[1] for row in connection.execute("PRAGMA table_info(card_sets)")}
-            if "idempotency_key" not in card_set_columns:
-                connection.execute("ALTER TABLE card_sets ADD COLUMN idempotency_key TEXT")
-            if "context_manifest_json" not in card_set_columns:
-                connection.execute("ALTER TABLE card_sets ADD COLUMN context_manifest_json TEXT NOT NULL DEFAULT '{}'")
-            connection.execute(
-                """
-                CREATE UNIQUE INDEX IF NOT EXISTS idx_card_sets_project_idempotency
-                ON card_sets(project_id, idempotency_key)
-                WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''
-                """
-            )
 
     @staticmethod
     def _decode_card(row: Any) -> dict[str, Any]:
@@ -1163,98 +1020,202 @@ class NarrativeStore:
         author: str = "author",
         author_message: str = "",
     ) -> dict[str, Any]:
-        candidate = self.get_setting_candidate(candidate_id)
-        if candidate["status"] != "staged":
-            raise NarrativeError("setting candidate is already resolved")
-        run = self.get_run(candidate["narrative_run_id"])
-        if run["status"] != "succeeded":
-            raise NarrativeError("setting candidate requires a successful run")
-        payload = candidate["payload"]
-        metadata = dict(payload.get("metadata") or {}) if isinstance(payload, Mapping) else {}
-        metadata.update({"origin": "ai-setting-candidate", "candidate_id": candidate_id})
-        source_stamp = f"setting:{candidate['context_fingerprint']}"
-        created: dict[str, Any]
-        applied_field: str
-        if candidate["kind"] == "entity":
-            created = self.store.create_entity(
-                kind=payload.get("kind", payload.get("entity_kind", "")),
-                name=payload.get("name", ""),
-                summary=payload.get("summary", ""),
-                aliases=payload.get("aliases", []),
-                status=payload.get("status", "active"),
-                metadata=metadata,
-                source_stamp=source_stamp,
+        document_service = DocumentService(store=self.store, notes_root=self.notes_root)
+        document_target = None
+        previous_document: str | None = None
+        document_sync: dict[str, Any] | None = None
+        created: dict[str, Any] | None = None
+        commit: dict[str, Any] | None = None
+        finalized = False
+        applied_field = ""
+        applied_author_message = str(author_message or "").strip()
+
+        try:
+            # Serialize candidate resolution with other project writers. The canon
+            # row, candidate status and Story Commit share this transaction; the
+            # DocumentService callback lets a failed finalization compensate its file.
+            with self.store.transaction(immediate=True):
+                candidate = self.get_setting_candidate(candidate_id)
+                if candidate["status"] == "outcome_unknown":
+                    raise NarrativeError(
+                        "outcome_unknown: setting candidate requires author reconciliation",
+                        code="outcome_unknown",
+                    )
+                if candidate["status"] != "staged":
+                    raise NarrativeError("setting candidate is already resolved")
+                run = self.get_run(candidate["narrative_run_id"])
+                if run["status"] != "succeeded":
+                    raise NarrativeError("setting candidate requires a successful run")
+                payload = candidate["payload"]
+                metadata = dict(payload.get("metadata") or {}) if isinstance(payload, Mapping) else {}
+                metadata.update({"origin": "ai-setting-candidate", "candidate_id": candidate_id})
+                source_stamp = f"setting:{candidate['context_fingerprint']}"
+
+                if candidate["kind"] == "entity":
+                    created = self.store.create_entity(
+                        kind=payload.get("kind", payload.get("entity_kind", "")),
+                        name=payload.get("name", ""),
+                        summary=payload.get("summary", ""),
+                        aliases=payload.get("aliases", []),
+                        status=payload.get("status", "active"),
+                        metadata=metadata,
+                        source_stamp=source_stamp,
+                    )
+                    applied_field = "applied_entity_id"
+                elif candidate["kind"] == "relationship":
+                    created = self.store.create_relationship(
+                        source_entity_id=self._resolve_setting_entity(
+                            payload.get("source_entity_id", payload.get("source_name")), label="source"
+                        ),
+                        target_entity_id=self._resolve_setting_entity(
+                            payload.get("target_entity_id", payload.get("target_name")), label="target"
+                        ),
+                        relation_type=payload.get("relation_type", payload.get("type", "")),
+                        direction=payload.get("direction"),
+                        evidence=payload.get("evidence", []),
+                        status=payload.get("status", "active"),
+                        valid_from=payload.get("valid_from"),
+                        valid_to=payload.get("valid_to"),
+                        visibility=payload.get("visibility", "public"),
+                        source="ai-proposal",
+                        confidence=payload.get("confidence", "uncertain"),
+                        source_stamp=source_stamp,
+                        notes=payload.get("notes", ""),
+                        metadata=metadata,
+                    )
+                    applied_field = "applied_relationship_id"
+                elif candidate["kind"] == "fact":
+                    created = self.store.create_fact(
+                        subject_entity_id=self._resolve_setting_entity(
+                            payload.get("subject_entity_id", payload.get("subject_name")), label="subject"
+                        ),
+                        predicate=payload.get("predicate", ""),
+                        object_entity_id=payload.get("object_entity_id"),
+                        object_value=payload.get("object_value"),
+                        status=payload.get("status", "active"),
+                        evidence=payload.get("evidence", []),
+                        valid_from=payload.get("valid_from"),
+                        valid_to=payload.get("valid_to"),
+                        source="ai-proposal",
+                        confidence=payload.get("confidence", "uncertain"),
+                        source_stamp=source_stamp,
+                        notes=payload.get("notes", ""),
+                        metadata=metadata,
+                    )
+                    applied_field = "applied_fact_id"
+                elif candidate["kind"] == "thread":
+                    created = self.store.create_thread(
+                        title=payload.get("title", payload.get("name", "")),
+                        summary=payload.get("summary", ""),
+                        status=payload.get("status", "open"),
+                        entity_ids=self._resolve_setting_entities(payload.get("entity_ids")),
+                        chapter_ids=payload.get("chapter_ids", []),
+                        source_stamp=source_stamp,
+                        metadata=metadata,
+                    )
+                    applied_field = "applied_thread_id"
+                else:
+                    raise NarrativeError(f"unsupported setting candidate kind: {candidate['kind']}")
+
+                relative_path = story_record_document_path(candidate["kind"], created)
+                document_target = document_service.notes_root / document_service.normalize_path(relative_path)
+                previous_document = document_service._read_text_or_none(document_target)
+
+                def finalize_write(_write_result: dict[str, Any]) -> None:
+                    nonlocal commit, document_sync, finalized
+                    document_sync = {
+                        **_write_result,
+                        "changed": bool(_write_result.get("changed", True)),
+                    }
+                    with self.store._connect() as connection:
+                        update = connection.execute(
+                            f"UPDATE setting_candidates SET status = 'applied', {applied_field} = ?, author_message = ?, updated_at = ? "
+                            "WHERE id = ? AND project_id = ? AND status = 'staged'",
+                            (
+                                created["id"],
+                                applied_author_message,
+                                _now(),
+                                candidate_id,
+                                self.store.project_id,
+                            ),
+                        )
+                    if update.rowcount != 1:
+                        raise NarrativeError("setting candidate is stale or already resolved")
+                    commit = self.store.create_commit(
+                        message=applied_author_message or "确认 AI 设定候选",
+                        author=author,
+                    )
+                    finalized = True
+
+                document_sync = sync_story_record(
+                    self.notes_root,
+                    self.store,
+                    candidate["kind"],
+                    created,
+                    before_finalize=finalize_write,
+                )
+                # New canon IDs make a pre-existing marker unexpected, but retain a
+                # safe no-write path for repaired or imported data.
+                if not finalized:
+                    finalize_write(document_sync)
+        except BaseException as exc:
+            compensation_verified = True
+            current_document = (
+                document_service._read_text_or_none(document_target)
+                if document_target is not None
+                else None
             )
-            applied_field = "applied_entity_id"
-        elif candidate["kind"] == "relationship":
-            created = self.store.create_relationship(
-                source_entity_id=self._resolve_setting_entity(
-                    payload.get("source_entity_id", payload.get("source_name")), label="source"
-                ),
-                target_entity_id=self._resolve_setting_entity(
-                    payload.get("target_entity_id", payload.get("target_name")), label="target"
-                ),
-                relation_type=payload.get("relation_type", payload.get("type", "")),
-                direction=payload.get("direction"),
-                evidence=payload.get("evidence", []),
-                status=payload.get("status", "active"),
-                valid_from=payload.get("valid_from"),
-                valid_to=payload.get("valid_to"),
-                visibility=payload.get("visibility", "public"),
-                source="ai-proposal",
-                confidence=payload.get("confidence", "uncertain"),
-                source_stamp=source_stamp,
-                notes=payload.get("notes", ""),
-                metadata=metadata,
-            )
-            applied_field = "applied_relationship_id"
-        elif candidate["kind"] == "fact":
-            created = self.store.create_fact(
-                subject_entity_id=self._resolve_setting_entity(
-                    payload.get("subject_entity_id", payload.get("subject_name")), label="subject"
-                ),
-                predicate=payload.get("predicate", ""),
-                object_entity_id=payload.get("object_entity_id"),
-                object_value=payload.get("object_value"),
-                status=payload.get("status", "active"),
-                evidence=payload.get("evidence", []),
-                valid_from=payload.get("valid_from"),
-                valid_to=payload.get("valid_to"),
-                source="ai-proposal",
-                confidence=payload.get("confidence", "uncertain"),
-                source_stamp=source_stamp,
-                notes=payload.get("notes", ""),
-                metadata=metadata,
-            )
-            applied_field = "applied_fact_id"
-        elif candidate["kind"] == "thread":
-            created = self.store.create_thread(
-                title=payload.get("title", payload.get("name", "")),
-                summary=payload.get("summary", ""),
-                status=payload.get("status", "open"),
-                entity_ids=self._resolve_setting_entities(payload.get("entity_ids")),
-                chapter_ids=payload.get("chapter_ids", []),
-                source_stamp=source_stamp,
-                metadata=metadata,
-            )
-            applied_field = "applied_thread_id"
-        else:
-            raise NarrativeError(f"unsupported setting candidate kind: {candidate['kind']}")
-        document_sync = sync_story_record(
-            self.notes_root,
-            self.store,
-            candidate["kind"],
-            created,
-        )
-        with self.store._connect() as connection:
-            connection.execute(
-                f"UPDATE setting_candidates SET status = 'applied', {applied_field} = ?, author_message = ?, updated_at = ? WHERE id = ? AND project_id = ?",
-                (created["id"], str(author_message or "").strip(), _now(), candidate_id, self.store.project_id),
-            )
-        commit = self.store.create_commit(
-            message=str(author_message or "确认 AI 设定候选").strip() or "确认 AI 设定候选",
-            author=author,
-        )
+            if document_sync and document_sync.get("changed") and document_target is not None:
+                expected = str(document_sync.get("content_fingerprint") or "")
+                if current_document == previous_document:
+                    compensation_verified = True
+                elif (
+                    current_document is not None
+                    and expected
+                    and content_fingerprint(current_document) == expected
+                ):
+                    compensation_verified = document_service._restore_write_if_untouched(
+                        document_target,
+                        written=current_document,
+                        previous=previous_document,
+                    )
+                else:
+                    compensation_verified = False
+                document_service._refresh_path_caches(
+                    document_target,
+                    previous_document if compensation_verified else current_document,
+                )
+
+            unknown = not compensation_verified or "operation outcome unknown" in str(exc).lower()
+            if unknown and document_target is not None and not (document_sync and document_sync.get("changed")):
+                document_service._refresh_path_caches(document_target, current_document)
+            if unknown:
+                try:
+                    with self.store.transaction(immediate=True):
+                        with self.store._connect() as connection:
+                            connection.execute(
+                                "UPDATE setting_candidates SET status = 'outcome_unknown', author_message = ?, updated_at = ? "
+                                "WHERE id = ? AND project_id = ? AND status = 'staged'",
+                                (
+                                    f"outcome_unknown: {exc}",
+                                    _now(),
+                                    candidate_id,
+                                    self.store.project_id,
+                                ),
+                            )
+                except Exception:
+                    raise NarrativeError(
+                        "outcome_unknown: setting candidate state could not be recorded",
+                        code="outcome_unknown",
+                    ) from exc
+                raise NarrativeError(
+                    "outcome_unknown: setting candidate document and canon need author reconciliation",
+                    code="outcome_unknown",
+                ) from exc
+            raise
+
+        if created is None or commit is None:
+            raise NarrativeError("setting candidate apply did not produce a canonical commit")
         return {
             "candidate": self.get_setting_candidate(candidate_id),
             "created": created,
@@ -1417,6 +1378,7 @@ class NarrativeStore:
                 content=candidate["content"],
                 content_supplied=True,
                 author=author,
+                operation_id=f"draft-candidate:{candidate_id}",
             )
         except NarrativeError as exc:
             if exc.code == "stale_result" and "became stale before writing" in str(exc):

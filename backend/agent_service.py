@@ -57,10 +57,13 @@ from .agent_tools import (
     _workspace_path,
     build_story_tool_registry,
     operation_identity,
-    resolve_turn_scope,
-    scope_history_for_turn,
 )
+from .agent_tool_scope import resolve_turn_scope, scope_history_for_turn
 from .agent_contracts import public_operation
+from .agent_event_stream import AgentEventFanout
+from .agent_interaction_host import resolve_pending_decision
+from .agent_task_host import AgentTaskHost
+from .agent_turn_order import AgentTurnOrder
 from .context_builder import build_context
 from .ai import (
     ProviderError,
@@ -87,6 +90,8 @@ MAX_AGENT_PROMPT_CHARS = 20_000
 MAX_AGENT_CONTEXT_CHARS = 32_000
 MAX_EVENT_PAYLOAD_CHARS = 12_000
 MAX_ASSISTANT_OUTPUT_CHARS = 80_000
+ASSISTANT_DELTA_BATCH_CHARS = 1_024
+
 
 # Today the model's deliverable is its answer, so that is the kind it gets. The
 # workflow kinds (`outline`, `draft`, `audit`) belong to the plans that actually produce
@@ -259,11 +264,30 @@ class AgentService:
         self.heartbeat_interval = max(0.01, float(heartbeat_interval))
         self._stores: dict[str, AgentStore] = {}
         self._recovered_projects: set[str] = set()
-        self._tasks: dict[str, asyncio.Task[Any]] = {}
-        self._tokens: dict[str, CancellationToken] = {}
-        self._conditions: dict[tuple[str, str], asyncio.Condition] = {}
-        self._subscribers: dict[tuple[str, str], set[asyncio.Queue[dict[str, Any]]]] = {}
+        self._task_host = AgentTaskHost()
+        self._turn_order = AgentTurnOrder()
+        self._event_fanout = AgentEventFanout()
         self.worker_id = f"agent_worker_{uuid.uuid4().hex}"
+
+    @property
+    def _tasks(self) -> dict[str, asyncio.Task[Any]]:
+        """Compatibility view of the task host's single owned map."""
+
+        return self._task_host.tasks
+
+    @property
+    def _tokens(self) -> dict[str, CancellationToken]:
+        """Compatibility view of the task host's single owned map."""
+
+        return self._task_host.tokens
+
+    @property
+    def _accepting(self) -> bool:
+        return self._task_host.accepting
+
+    @_accepting.setter
+    def _accepting(self, value: bool) -> None:
+        self._task_host.accepting = bool(value)
 
     def _store(self, project_id: str) -> AgentStore:
         if project_id not in self._stores:
@@ -288,14 +312,6 @@ class AgentService:
             if isinstance(event, Mapping):
                 self._publish(project_id, str((expired.get("turn") or {}).get("session_id") or ""), event)
         return store
-
-    def _condition(self, project_id: str, session_id: str) -> asyncio.Condition:
-        key = (project_id, session_id)
-        condition = self._conditions.get(key)
-        if condition is None:
-            condition = asyncio.Condition()
-            self._conditions[key] = condition
-        return condition
 
     def create_session(
         self,
@@ -362,23 +378,24 @@ class AgentService:
         token_budget = context_retrieval_token_budget(
             context_window, max_output_tokens=max_output_tokens
         )
-        bundle = build_context(
-            notes_root,
-            story_store,
-            scene=scene,
-            chapter_id=chapter_id,
-            query=query,
-            tag_filters=context.get("tag_filters") or [],
-            source_ids=context.get("source_ids") or [],
-            excluded_source_ids=context.get("excluded_source_ids") or [],
-            max_chars=char_budget,
-            max_tokens=token_budget,
-            scope=scope,
-            viewer_entity_id=str(context.get("viewer_entity_id") or "").strip() or None,
-            story_position_id=story_position_id,
-            reader_position_id=reader_position_id,
-            editor_selection={"text": selection_text} if selection_text else None,
-        )
+        with story_store.connection_scope():
+            bundle = build_context(
+                notes_root,
+                story_store,
+                scene=scene,
+                chapter_id=chapter_id,
+                query=query,
+                tag_filters=context.get("tag_filters") or [],
+                source_ids=context.get("source_ids") or [],
+                excluded_source_ids=context.get("excluded_source_ids") or [],
+                max_chars=char_budget,
+                max_tokens=token_budget,
+                scope=scope,
+                viewer_entity_id=str(context.get("viewer_entity_id") or "").strip() or None,
+                story_position_id=story_position_id,
+                reader_position_id=reader_position_id,
+                editor_selection={"text": selection_text} if selection_text else None,
+            )
         binding_payload = {
             "project_id": project_id,
             "session_id": str(session.get("id") or ""),
@@ -974,8 +991,9 @@ class AgentService:
         payload: Mapping[str, Any] | None = None,
         worker_id: str | None = None,
         lease_token: str | None = None,
+        store: AgentStore | None = None,
     ) -> dict[str, Any]:
-        event = self._store(project_id).append_event(
+        event = (store or self._store(project_id)).append_event(
             session_id,
             turn_id=turn_id,
             run_id=run_id,
@@ -990,16 +1008,7 @@ class AgentService:
         return event
 
     def _publish(self, project_id: str, session_id: str, event: dict[str, Any]) -> None:
-        from .agent_contracts import public_event
-
-        event = public_event(event) or event
-        for queue in tuple(self._subscribers.get((project_id, session_id), ())):
-            try:
-                queue.put_nowait(event)
-            except asyncio.QueueFull:
-                # Durable replay remains authoritative; a slow client can
-                # reconnect with its last sequence instead of blocking a run.
-                continue
+        self._event_fanout.publish(project_id, session_id, event)
 
     def _schedule_turn(
         self,
@@ -1010,35 +1019,14 @@ class AgentService:
         attempt_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
-        turn_id = str(turn["id"])
-        existing_task = self._tasks.get(turn_id)
-        if existing_task is not None and not existing_task.done():
-            return
-        # 令牌的 fencing 键在这里是 turn_id：`_tokens` 就按它索引，作者按停止时找的也是它。
-        token = CancellationToken(turn_id)
-        self._tokens[turn_id] = token
-        task = asyncio.create_task(
-            self._run_turn(
-                project_id,
-                session_id,
-                turn_id,
-                attempt_id=attempt_id or str(turn.get("current_attempt_id") or ""),
-                run_id=run_id or "",
-                token=token,
-                provider=str(turn.get("provider") or ""),
-                model=str(turn.get("model") or ""),
-                reasoning_effort=str(turn.get("reasoning_effort") or "none"),
-            )
+        self._task_host.schedule_turn(
+            project_id,
+            session_id,
+            turn,
+            run_turn=self._run_turn,
+            attempt_id=attempt_id,
+            run_id=run_id,
         )
-        self._tasks[turn_id] = task
-
-        def forget(completed: asyncio.Task[Any]) -> None:
-            if self._tasks.get(turn_id) is completed:
-                self._tasks.pop(turn_id, None)
-            if self._tokens.get(turn_id) is token:
-                self._tokens.pop(turn_id, None)
-
-        task.add_done_callback(forget)
 
     def _provider_snapshot(self, project_id: str) -> dict[str, Any]:
         """Read one server-owned provider/model/reasoning snapshot.
@@ -1231,10 +1219,21 @@ class AgentService:
     async def start(self, project_ids: Iterable[str] | None = None) -> None:
         """Claim queued attempts left by an earlier service process."""
 
+        self._task_host.accepting = True
         projects = list(project_ids) if project_ids is not None else list(self._stores)
         for project_id in projects:
             self._store(str(project_id))
             self._schedule_queued_attempts(str(project_id))
+
+    async def shutdown(self, *, grace_seconds: float = 5.0) -> None:
+        """Stop scheduling new turns and await this service's in-process tasks.
+
+        Tasks that finish during the grace window keep their own durable outcome.
+        Remaining tasks are canceled and awaited; a running lease is left for the
+        existing startup recovery path to classify as ``outcome_unknown``.
+        """
+
+        await self._task_host.shutdown(grace_seconds=grace_seconds)
 
     async def _wait_for_turn_order(
         self,
@@ -1243,33 +1242,16 @@ class AgentService:
         turn_id: str,
         token: CancellationToken,
     ) -> bool:
-        condition = self._condition(project_id, session_id)
-        async with condition:
-            while True:
-                if token.cancelled:
-                    return False
-                turns = self._store(project_id).list_turns(session_id)
-                index = next((i for i, item in enumerate(turns) if item["id"] == turn_id), None)
-                if index is None:
-                    return False
-                prior_active = any(
-                    item["status"] in {"queued", "running", "waiting_user"}
-                    for item in turns[:index]
-                )
-                if not prior_active:
-                    return True
-                try:
-                    await asyncio.wait_for(condition.wait(), timeout=0.25)
-                except asyncio.TimeoutError:
-                    # A different service process may have finalized the
-                    # preceding turn without being able to notify this
-                    # process's condition.
-                    continue
+        return await self._turn_order.wait_for_turn_order(
+            project_id,
+            session_id,
+            turn_id,
+            token,
+            load_turns=lambda: self._store(project_id).list_turns(session_id),
+        )
 
     async def _notify_session(self, project_id: str, session_id: str) -> None:
-        condition = self._condition(project_id, session_id)
-        async with condition:
-            condition.notify_all()
+        await self._turn_order.notify_session(project_id, session_id)
 
     async def _hand_over(self, *, turns: int = 6) -> None:
         """把事件循环交给等待中的任务（SSE 发送、作者的停止按钮）。
@@ -1302,8 +1284,10 @@ class AgentService:
         assistant_delta_buffer: list[str] | None = None,
         worker_id: str | None = None,
         lease_token: str | None = None,
+        store: AgentStore | None = None,
     ) -> None:
         payload = dict(event.payload)
+        assistant_text_snapshot: str | None = None
         if event.type == "assistant_message_delta":
             delta = str(payload.get("text_delta") or "")
             assistant_text.append(delta)
@@ -1311,36 +1295,33 @@ class AgentService:
                 raise ValueError("assistant output exceeds the Agent response limit")
             if assistant_delta_buffer is not None:
                 assistant_delta_buffer.append(delta)
-                if sum(len(item) for item in assistant_delta_buffer) < 1_024:
+                if sum(len(item) for item in assistant_delta_buffer) < ASSISTANT_DELTA_BATCH_CHARS:
                     return
                 delta = "".join(assistant_delta_buffer)
                 assistant_delta_buffer.clear()
             payload = {"text_delta": delta}
-            self._store(project_id).update_turn(
-                turn_id,
-                assistant_text="".join(assistant_text),
-                attempt_id=attempt_id,
-                worker_id=worker_id,
-                lease_token=lease_token,
-            )
+            assistant_text_snapshot = "".join(assistant_text)
         elif event.type == "assistant_message_completed":
             text = str(payload.get("text") or "")
             if len(text) > MAX_ASSISTANT_OUTPUT_CHARS:
                 raise ValueError("assistant output exceeds the Agent response limit")
             assistant_text[:] = [text]
             if assistant_delta_buffer:
-                self._append(
-                    project_id,
-                    session_id,
-                    turn_id=turn_id,
-                    run_id=run_id,
-                    attempt_id=attempt_id,
-                    event_type="assistant_message_delta",
-                    status="running",
-                    payload={"text_delta": "".join(assistant_delta_buffer)},
-                    worker_id=worker_id,
-                    lease_token=lease_token,
-                )
+                store = store or self._store(project_id)
+                with store.story_store.connection_scope():
+                    self._append(
+                        project_id,
+                        session_id,
+                        turn_id=turn_id,
+                        run_id=run_id,
+                        attempt_id=attempt_id,
+                        event_type="assistant_message_delta",
+                        status="running",
+                        payload={"text_delta": "".join(assistant_delta_buffer)},
+                        worker_id=worker_id,
+                        lease_token=lease_token,
+                        store=store,
+                    )
                 assistant_delta_buffer.clear()
             # The final assistant event is emitted by finalize_success inside
             # the same SQLite transaction as the succeeded turn/history fact.
@@ -1353,18 +1334,29 @@ class AgentService:
                 deferred_events.append(event)
             return
         payload = bounded_value(payload, MAX_EVENT_PAYLOAD_CHARS)
-        self._append(
-            project_id,
-            session_id,
-            turn_id=turn_id,
-            run_id=run_id,
-            attempt_id=attempt_id,
-            event_type=event.type,
-            status=event.status,
-            payload=payload,
-            worker_id=worker_id,
-            lease_token=lease_token,
-        )
+        store = store or self._store(project_id)
+        with store.story_store.connection_scope():
+            if assistant_text_snapshot is not None:
+                store.update_turn(
+                    turn_id,
+                    assistant_text=assistant_text_snapshot,
+                    attempt_id=attempt_id,
+                    worker_id=worker_id,
+                    lease_token=lease_token,
+                )
+            self._append(
+                project_id,
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type=event.type,
+                status=event.status,
+                payload=payload,
+                worker_id=worker_id,
+                lease_token=lease_token,
+                store=store,
+            )
 
 
     @staticmethod
@@ -1752,6 +1744,8 @@ class AgentService:
             # 品牌专属请求头（opencode-go 的会话亲和）。身份三件由适配器自己带，这里不抄
             # 第二份 —— 唯一定义见 `ai.CLIENT_IDENTITY_HEADERS`。
             header_builder=lambda _payload: agent_wire_headers(endpoint["provider"], session_id, project_id),
+            # Provider→core 直接按宿主的 durable delta 批次出口，避免每个 token 都构造整份快照。
+            text_delta_batch_chars=ASSISTANT_DELTA_BATCH_CHARS,
         )
 
     def _pending_with_previews(
@@ -2214,7 +2208,8 @@ class AgentService:
             # （引擎绑定、历史、记忆检索、注册表、harness）。放在同一个 try 里，
             # 所以掉 lease 时仍然走原来那条 `AgentConflict → 静默返回` 的路。
             await self._hand_over()
-            session, attempt, history, context, registry, harness = prepare_claimed_run()
+            with store.story_store.connection_scope():
+                session, attempt, history, context, registry, harness = prepare_claimed_run()
         except AgentConflict:
             return
         except Exception as exc:
@@ -2278,6 +2273,7 @@ class AgentService:
                 assistant_delta_buffer,
                 self.worker_id,
                 lease_token,
+                store=store,
             )
 
         try:
@@ -2716,40 +2712,22 @@ class AgentService:
                 raise AgentConflict("agent interaction already has a conflicting decision")
             raise ValueError("agent turn is not waiting for user input")
         items = list(pending.get("items") or [])
-        if not items:
-            raise ValueError("agent interaction has no pending call")
-        selected = None
-        if interaction_id:
-            selected = next((item for item in items if item.get("interaction_id") == interaction_id), None)
-        if selected is None and tool_call_id:
-            selected = next((item for item in items if item.get("tool_call_id") == tool_call_id), None)
-        if selected is None:
-            if len(items) != 1:
-                raise ValueError("interaction_id or tool_call_id is required for multiple pending items")
-            selected = items[0]
-        selected_call_id = str(selected.get("tool_call_id") or "")
-        selected_kind = str(selected.get("kind") or pending.get("kind") or "")
-        if selected_kind == "approval":
-            if approved is None:
-                raise ValueError("approved is required")
-            event_type = "approval_resolved"
-            payload = {"approved": bool(approved), "reason": reason}
-        else:
-            if answer is None:
-                raise ValueError("answer is required")
-            event_type = "user_question_answered"
-            payload = {"answered": True}
-        decision = (
-            {"approved": bool(approved), "reason": reason}
-            if selected_kind == "approval"
-            else {"answer": str(answer)}
+        resolution = resolve_pending_decision(
+            items,
+            pending_kind=str(pending.get("kind") or ""),
+            interaction_id=interaction_id,
+            tool_call_id=tool_call_id,
+            approved=approved,
+            answer=answer,
+            reason=reason,
         )
+        selected = resolution.selected
         resolved = store.resolve_interaction(
             turn_id=turn_id,
             interaction_id=interaction_id or selected.get("interaction_id"),
-            tool_call_id=tool_call_id or selected_call_id,
+            tool_call_id=tool_call_id or resolution.tool_call_id,
             version=version or selected.get("version"),
-            decision=decision,
+            decision=resolution.decision,
         )
         if resolved.get("idempotent"):
             resume_attempt = resolved.get("resume_attempt")
@@ -2773,9 +2751,9 @@ class AgentService:
             turn_id=turn_id,
             run_id=run_id,
             attempt_id=attempt_id,
-            event_type=event_type,
+            event_type=resolution.event_type,
             status="queued" if resolved.get("resume_attempt") else "waiting_user",
-            payload=payload,
+            payload=resolution.event_payload,
         )
         resume_attempt = resolved.get("resume_attempt")
         if resume_attempt:
@@ -2858,9 +2836,8 @@ class AgentService:
         store = self._store(project_id)
         if store.get_session(session_id) is None:
             raise KeyError("agent session not found")
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=1000)
+        queue = self._event_fanout.subscribe(project_id, session_id)
         key = (project_id, session_id)
-        self._subscribers.setdefault(key, set()).add(queue)
         last = max(0, int(after))
         batch = 500
         first_frame = True
@@ -2914,8 +2891,4 @@ class AgentService:
                 # The stream is session-scoped. A later queued turn, an approval
                 # continuation, or a retry stays observable on this connection.
         finally:
-            subscribers = self._subscribers.get(key)
-            if subscribers is not None:
-                subscribers.discard(queue)
-                if not subscribers:
-                    self._subscribers.pop(key, None)
+            self._event_fanout.unsubscribe(*key, queue)

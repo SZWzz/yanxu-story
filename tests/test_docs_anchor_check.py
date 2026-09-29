@@ -616,12 +616,16 @@ def test_a_cite_whose_subject_was_taken_by_a_neighbour_is_labelled_as_such(tmp_p
     """主语被同一行别一格认领走的，要说清是「这一格没有自己的主语」，不是「名字不存在」。
 
     `update_model_settings` 离 `backend/ai.py:1627` 更近，所以它归那一格；后面那根
-    `agent_service.py:1515` 什么主语都没有 —— 这一桶（实测 219 格）是**写法**问题，
+    `agent_service.py` 位置锚点什么主语都没有 —— 这一桶（实测 219 格）是**写法**问题，
     不是内容问题，改法是「一个物理行只留一个可定位锚点」。
     """
+    source_lines = (REPO / "backend" / "agent_service.py").read_text(encoding="utf-8").splitlines()
+    nonempty_line = next(index for index, line in enumerate(source_lines, start=1) if line.strip())
     doc = tmp_path / "two-anchors.md"
-    doc.write_text("| `update_model_settings` 在 `backend/ai.py:1627` 也见 `backend/agent_service.py:1516` |\n",
-                   encoding="utf-8")
+    doc.write_text(
+        f"| `update_model_settings` 在 `backend/ai.py:1627` 也见 `backend/agent_service.py:{nonempty_line}` |\n",
+        encoding="utf-8",
+    )
     rows = [row for row in CHECKER.scan(doc, with_cause=True) if row[0] == "无从判断"]
     assert rows, "这一行至少要有一格不可核"
     assert any("主语" in row[4] for row in rows), [row[4] for row in rows]

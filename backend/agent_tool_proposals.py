@@ -1,0 +1,471 @@
+"""Author-reviewed Story proposal staging adapters for Agent tools."""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+from .agent_limits import serialized_size
+from .agent_tool_contracts import AgentToolContext
+from .agent_tool_schemas import (
+    StageChapterChangeArgs,
+    StageEntityChangeArgs,
+    StageFactChangeArgs,
+    StageRelationshipChangeArgs,
+    StageSemanticRefactorArgs,
+    StageStoryChangeArgs,
+    StageThreadChangeArgs,
+    _validate_nested_payload,
+)
+from .agent_tool_workspace import workspace_path as _workspace_path
+from .story_semantics import SemanticError, preview_refactor
+from .story_state import (
+    CHAPTER_STATUSES,
+    ENTITY_KINDS,
+    RELATION_CONFIDENCES,
+    RELATION_SOURCES,
+    RELATION_STATUSES,
+    RELATION_TYPES,
+    RELATION_VISIBILITIES,
+    THREAD_STATUSES,
+    StoryStateError,
+    canonical_relation_type,
+)
+from .utils import get_note_content
+
+
+def _source_revision(ctx: AgentToolContext, explicit: str | None = None, chapter_id: str | None = None) -> str:
+    value = str(explicit or "").strip()
+    if value:
+        return value
+    context = ctx.context_snapshot
+    value = str(context.get("chapter_revision_id") or context.get("revision_id") or "").strip()
+    if value:
+        return value
+    if chapter_id:
+        chapter = ctx.store.get_chapter(chapter_id)
+        if chapter is not None:
+            return str(chapter.get("current_revision_id") or "agent-context")
+    return "agent-context"
+
+
+def _stage_typed_proposal(
+    ctx: AgentToolContext,
+    *,
+    kind: str,
+    payload: Mapping[str, Any],
+    source_revision: str | None = None,
+    before: Mapping[str, Any] | None = None,
+    after: Mapping[str, Any] | None = None,
+    affected: Mapping[str, Any] | None = None,
+    risks: list[Mapping[str, Any]] | None = None,
+    commit_message: str = "",
+) -> dict[str, Any]:
+    _validate_nested_payload(payload)
+    if serialized_size(payload) > 100_000:
+        raise StoryStateError("payload_too_large: proposal exceeds the aggregate tool argument limit")
+    proposal = ctx.store.create_proposal(
+        kind=kind,
+        payload=dict(payload),
+        source_revision=_source_revision(ctx, source_revision, str((affected or {}).get("chapter_id") or "") or None),
+        before=dict(before or {}),
+        after=dict(after or {}),
+        affected=dict(affected or {}),
+        risks=list(risks or []),
+        commit_message=commit_message,
+        actor="agent",
+        operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or kind}",
+    )
+    return {
+        "project_id": ctx.project_id,
+        "proposal_id": proposal["id"],
+        "kind": proposal["kind"],
+        "status": proposal["status"],
+        "source_revision": proposal["source_revision"],
+        "affected": proposal.get("affected", {}),
+        "message": "已生成候选变更，尚未修改正典。需要写入正典时会在授权边界内记录 Story Commit。",
+    }
+
+
+async def _stage_entity_change(ctx: AgentToolContext, args: StageEntityChangeArgs) -> dict[str, Any]:
+    action = args.action
+    current = ctx.store.get_entity(args.entity_id) if args.entity_id else None
+    if action == "create":
+        if not args.kind or not args.name:
+            raise StoryStateError("entity create requires kind and name")
+        kind = args.kind.strip().lower()
+        if kind not in ENTITY_KINDS:
+            raise StoryStateError(f"unsupported entity kind: {kind}")
+        status = args.status or "active"
+        if status not in {"active", "archived", "stale"}:
+            raise StoryStateError(f"unsupported entity status: {status}")
+        entity = {
+            "kind": kind,
+            "name": args.name.strip(),
+            "summary": str(args.summary or "").strip(),
+            "aliases": list(args.aliases or []),
+            "status": status,
+            "metadata": dict(args.metadata or {}),
+        }
+        return _stage_typed_proposal(
+            ctx,
+            kind="entity_create",
+            payload={"action": action, "entity": entity},
+            after=entity,
+            affected={"entity_kind": kind, "entity_name": entity["name"]},
+            commit_message=args.commit_message,
+        )
+    if current is None:
+        raise StoryStateError("entity not found")
+    if action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="entity_delete",
+            payload={
+                "action": action,
+                "entity_id": args.entity_id,
+                "expected_revision_id": args.expected_revision_id,
+                "expected_updated_at": args.expected_updated_at,
+            },
+            before=current,
+            affected={"entity_id": args.entity_id},
+            risks=[{"code": "dependent_records", "message": "删除实体会影响其关联关系和事实。"}],
+            commit_message=args.commit_message,
+        )
+    changes = {
+        key: value
+        for key, value in {
+            "kind": args.kind.strip().lower() if args.kind else None,
+            "name": args.name.strip() if args.name else None,
+            "summary": args.summary.strip() if args.summary is not None else None,
+            "aliases": list(args.aliases) if args.aliases is not None else None,
+            "status": args.status,
+            "metadata": dict(args.metadata) if args.metadata is not None else None,
+        }.items()
+        if value is not None
+    }
+    if not changes:
+        raise StoryStateError("entity update requires at least one changed field")
+    if "kind" in changes and changes["kind"] not in ENTITY_KINDS:
+        raise StoryStateError(f"unsupported entity kind: {changes['kind']}")
+    if "status" in changes and changes["status"] not in {"active", "archived", "stale"}:
+        raise StoryStateError(f"unsupported entity status: {changes['status']}")
+    return _stage_typed_proposal(
+        ctx,
+        kind="entity_update",
+        payload={
+            "action": action,
+            "entity_id": args.entity_id,
+            "changes": changes,
+            "expected_revision_id": args.expected_revision_id,
+            "expected_updated_at": args.expected_updated_at,
+        },
+        before=current,
+        after=changes,
+        affected={"entity_id": args.entity_id},
+        commit_message=args.commit_message,
+    )
+
+
+def _relationship_values(current: Mapping[str, Any] | None, args: StageRelationshipChangeArgs) -> dict[str, Any]:
+    defaults = {
+        "source_entity_id": None,
+        "target_entity_id": None,
+        "relation_type": None,
+        "direction": None,
+        "evidence": [],
+        "status": "active",
+        "valid_from": None,
+        "valid_to": None,
+        "visibility": "public",
+        "source": "ai-proposal",
+        "confidence": "probable",
+        "source_stamp": "agent-proposal",
+        "notes": "",
+        "metadata": {},
+    }
+    if current:
+        defaults.update({key: current.get(key) for key in defaults})
+    for key in defaults:
+        value = getattr(args, key, None)
+        if value is not None:
+            defaults[key] = value
+    return defaults
+
+
+async def _stage_relationship_change(ctx: AgentToolContext, args: StageRelationshipChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_relationship(args.relationship_id) if args.relationship_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("relationship not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="relationship_delete",
+            payload={"action": args.action, "relationship_id": args.relationship_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"relationship_id": args.relationship_id},
+            commit_message=args.commit_message,
+        )
+    values = _relationship_values(current, args)
+    required = ("source_entity_id", "target_entity_id", "relation_type")
+    if any(not str(values.get(key) or "").strip() for key in required):
+        raise StoryStateError("relationship requires source_entity_id, target_entity_id, and relation_type")
+    values["relation_type"] = canonical_relation_type(values["relation_type"])
+    if values["status"] not in RELATION_STATUSES:
+        raise StoryStateError(f"unsupported relationship status: {values['status']}")
+    if values["visibility"] not in RELATION_VISIBILITIES:
+        raise StoryStateError(f"unsupported relationship visibility: {values['visibility']}")
+    if values["source"] not in RELATION_SOURCES:
+        raise StoryStateError(f"unsupported relationship source: {values['source']}")
+    if values["confidence"] not in RELATION_CONFIDENCES:
+        raise StoryStateError(f"unsupported relationship confidence: {values['confidence']}")
+    ctx.store.validate_relationship_input(**values)
+    kind = "relationship_create" if args.action == "create" else "relationship_update"
+    payload = {
+        "action": args.action,
+        "relationship_id": args.relationship_id,
+        "changes": values,
+        "expected_revision_id": args.expected_revision_id,
+    }
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload=payload,
+        before=current or {},
+        after=values,
+        affected={
+            "relationship_id": args.relationship_id,
+            "source_entity_id": values["source_entity_id"],
+            "target_entity_id": values["target_entity_id"],
+        },
+        commit_message=args.commit_message,
+    )
+
+
+def _fact_values(current: Mapping[str, Any] | None, args: StageFactChangeArgs) -> dict[str, Any]:
+    values = {
+        "subject_entity_id": None,
+        "predicate": None,
+        "object_entity_id": None,
+        "object_value": None,
+        "status": "active",
+        "evidence": [],
+        "valid_from": None,
+        "valid_to": None,
+        "source": "ai-proposal",
+        "confidence": "probable",
+        "source_stamp": "agent-proposal",
+        "notes": "",
+        "metadata": {},
+    }
+    if current:
+        values.update({key: current.get(key) for key in values})
+    for key in values:
+        value = getattr(args, key, None)
+        if value is not None:
+            values[key] = value
+    return values
+
+
+async def _stage_fact_change(ctx: AgentToolContext, args: StageFactChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_fact(args.fact_id) if args.fact_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("fact not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="fact_delete",
+            payload={"action": args.action, "fact_id": args.fact_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"fact_id": args.fact_id},
+            commit_message=args.commit_message,
+        )
+    values = _fact_values(current, args)
+    if not values["subject_entity_id"] or not values["predicate"]:
+        raise StoryStateError("fact requires subject_entity_id and predicate")
+    ctx.store.validate_fact_input(**{key: value for key, value in values.items() if key != "metadata"})
+    kind = "fact_create" if args.action == "create" else "fact_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={"action": args.action, "fact_id": args.fact_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        before=current or {},
+        after=values,
+        affected={"fact_id": args.fact_id, "subject_entity_id": values["subject_entity_id"]},
+        commit_message=args.commit_message,
+    )
+
+
+def _thread_change_values(current: Mapping[str, Any] | None, args: StageThreadChangeArgs) -> dict[str, Any]:
+    current = current or {}
+    return {
+        key: value
+        for key, value in {
+            "title": args.title.strip() if args.title is not None else current.get("title"),
+            "summary": args.summary.strip() if args.summary is not None else current.get("summary", ""),
+            "status": args.status or current.get("status", "open"),
+            "entity_ids": list(args.entity_ids) if args.entity_ids is not None else current.get("entity_ids", []),
+            "chapter_ids": list(args.chapter_ids) if args.chapter_ids is not None else current.get("chapter_ids", []),
+            "source_stamp": args.source_stamp or current.get("source_stamp", "agent-proposal"),
+            "metadata": dict(args.metadata) if args.metadata is not None else current.get("metadata", {}),
+        }.items()
+        if value is not None
+    }
+
+
+async def _stage_thread_change(ctx: AgentToolContext, args: StageThreadChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_thread(args.thread_id) if args.thread_id else None
+    if args.action in {"update", "delete"} and current is None:
+        raise StoryStateError("thread not found")
+    if args.action == "delete":
+        return _stage_typed_proposal(
+            ctx,
+            kind="thread_delete",
+            payload={"action": args.action, "thread_id": args.thread_id, "expected_revision_id": args.expected_revision_id},
+            before=current,
+            affected={"thread_id": args.thread_id},
+            commit_message=args.commit_message,
+        )
+    if args.action == "create" and not args.title:
+        raise StoryStateError("thread create requires title")
+    values = _thread_change_values(current, args)
+    if not values.get("title"):
+        raise StoryStateError("thread title is required")
+    if values["status"] not in THREAD_STATUSES:
+        raise StoryStateError(f"unsupported thread status: {values['status']}")
+    for entity_id in values["entity_ids"]:
+        if ctx.store.get_entity(entity_id) is None:
+            raise StoryStateError(f"thread entity not found: {entity_id}")
+    for chapter_id in values["chapter_ids"]:
+        if ctx.store.get_chapter(chapter_id) is None:
+            raise StoryStateError(f"thread chapter not found: {chapter_id}")
+    kind = "thread_create" if args.action == "create" else "thread_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={"action": args.action, "thread_id": args.thread_id, "changes": values, "expected_revision_id": args.expected_revision_id},
+        before=current or {},
+        after=values,
+        affected={"thread_id": args.thread_id, "chapter_ids": values["chapter_ids"], "entity_ids": values["entity_ids"]},
+        commit_message=args.commit_message,
+    )
+
+
+def _chapter_change_values(
+    ctx: AgentToolContext,
+    current: Mapping[str, Any] | None,
+    args: StageChapterChangeArgs,
+) -> dict[str, Any]:
+    current = current or {}
+    note_path = args.note_path
+    if note_path:
+        _path, note_path = _workspace_path(ctx, note_path)
+    status = "archived" if args.action == "archive" else (args.status or current.get("status", "planned"))
+    entity_ids = list(args.participant_entity_ids) if args.participant_entity_ids is not None else current.get("participant_entity_ids", [])
+    values = {
+        key: value
+        for key, value in {
+            "note_path": note_path,
+            "title": args.title.strip() if args.title is not None else current.get("title"),
+            "status": status,
+            "pov_entity_id": args.pov_entity_id if args.pov_entity_id is not None else current.get("pov_entity_id"),
+            "participant_entity_ids": entity_ids,
+            "contract": dict(args.contract) if args.contract is not None else current.get("contract", {}),
+            "content": args.content,
+        }.items()
+        if value is not None
+    }
+    return values
+
+
+async def _stage_chapter_change(ctx: AgentToolContext, args: StageChapterChangeArgs) -> dict[str, Any]:
+    current = ctx.store.get_chapter(args.chapter_id) if args.chapter_id else None
+    if args.action in {"update", "archive"} and current is None:
+        raise StoryStateError("chapter not found")
+    if args.action == "create" and (not args.note_path or not args.title):
+        raise StoryStateError("chapter create requires note_path and title")
+    if args.action == "archive" and args.content is not None:
+        raise StoryStateError("archiving a chapter cannot include content")
+    values = _chapter_change_values(ctx, current, args)
+    note_path = values.get("note_path")
+    status = values["status"]
+    if status not in CHAPTER_STATUSES:
+        raise StoryStateError(f"unsupported chapter status: {status}")
+    entity_ids = values.get("participant_entity_ids", [])
+    if args.pov_entity_id and ctx.store.get_entity(args.pov_entity_id) is None:
+        raise StoryStateError("chapter pov entity not found")
+    for entity_id in entity_ids:
+        if ctx.store.get_entity(entity_id) is None:
+            raise StoryStateError(f"chapter participant entity not found: {entity_id}")
+    kind = "chapter_create" if args.action == "create" else "chapter_update"
+    return _stage_typed_proposal(
+        ctx,
+        kind=kind,
+        payload={
+            "action": args.action,
+            "chapter_id": args.chapter_id,
+            "changes": values,
+            "expected_revision_id": args.expected_revision_id,
+            "expected_updated_at": args.expected_updated_at,
+        },
+        before=current or {},
+        after=values,
+        affected={"chapter_id": args.chapter_id, "note_path": note_path},
+        commit_message=args.commit_message,
+    )
+
+
+async def _stage_semantic_refactor(ctx: AgentToolContext, args: StageSemanticRefactorArgs) -> dict[str, Any]:
+    chapter = ctx.store.get_chapter(args.chapter_id)
+    if chapter is None:
+        raise SemanticError("chapter not found")
+    content = get_note_content(str(ctx.notes_root), str(chapter.get("note_path") or "")) or ""
+    preview = preview_refactor(
+        ctx.store,
+        args.chapter_id,
+        content,
+        entity_id=args.entity_id,
+        replacement=args.replacement,
+    )
+    if args.expected_input_fingerprint and args.expected_input_fingerprint != preview["input_fingerprint"]:
+        raise SemanticError("stale semantic preview")
+    if not preview["changes"]:
+        raise SemanticError("no semantic changes")
+    return _stage_typed_proposal(
+        ctx,
+        kind="semantic_refactor",
+        payload={
+            "action": "replace_entity_label",
+            "chapter_id": args.chapter_id,
+            "entity_id": args.entity_id,
+            "replacement": args.replacement,
+            "changes": preview["changes"],
+            "expected_revision_id": args.expected_revision_id or chapter.get("current_revision_id"),
+            "expected_input_fingerprint": preview["input_fingerprint"],
+        },
+        before={"input_fingerprint": preview["input_fingerprint"]},
+        after={"changes": preview["changes"]},
+        affected={"chapter_id": args.chapter_id, "entity_id": args.entity_id},
+        commit_message=args.commit_message,
+    )
+
+
+async def _stage_story_change(ctx: AgentToolContext, args: StageStoryChangeArgs) -> dict[str, Any]:
+    source_revision = str(
+        ctx.context_snapshot.get("chapter_revision_id")
+        or ctx.context_snapshot.get("revision_id")
+        or "agent-context"
+    )
+    proposal = ctx.store.create_proposal(
+        kind=args.kind,
+        payload=args.payload,
+        source_revision=source_revision,
+        commit_message=args.commit_message,
+        actor="agent",
+        operation_id=f"{ctx.session_id}:{ctx.turn_id}:{ctx.tool_call_id or 'tool'}",
+    )
+    return {
+        "proposal_id": proposal["id"],
+        "status": proposal["status"],
+        "kind": proposal["kind"],
+        "message": "已生成候选变更，尚未修改正典。",
+    }

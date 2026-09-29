@@ -16,6 +16,8 @@ core 只认两样东西：模型可见的声明，和一个 `execute(tool_call_i
 
 from __future__ import annotations
 
+from copy import deepcopy
+from functools import lru_cache
 import json
 from typing import Any, Mapping, Sequence
 
@@ -43,6 +45,17 @@ __all__ = [
     "stop_for_suspension",
     "suspension_payload",
 ]
+
+
+@lru_cache(maxsize=None)
+def _cached_args_schema(args_model: type[Any]) -> dict[str, Any]:
+    """Pydantic tool schemas are static per args model; keep one template per class."""
+    return args_model.model_json_schema()
+
+
+def _args_schema_for_projection(args_model: type[Any]) -> dict[str, Any]:
+    """Return an isolated schema so one ToolSpec cannot mutate a later request."""
+    return deepcopy(_cached_args_schema(args_model))
 
 SUSPEND_KEY = "storyide_suspend"
 # 宿主的「停下整跑」信号在 core 结果里的那一格。core 的执行器按上游形状把任何异常折成
@@ -171,7 +184,7 @@ def core_tools(
             ToolSpec(
                 name=definition.name,
                 description=definition.description,
-                parameters=definition.args_model.model_json_schema(),
+                parameters=_args_schema_for_projection(definition.args_model),
                 label=definition.name,
                 execute=execute,
                 # §5.1#5：能停下来等作者的调用必须串行执行 —— 并行会让一笔还没批的写和后面的

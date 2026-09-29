@@ -496,6 +496,7 @@ def apply_refactor(
         expected_revision_id=expected_revision_id or chapter["current_revision_id"],
         content=next_text,
         content_supplied=True,
+        operation_id=f"semantic-refactor:{chapter_id}:{expected_input_fingerprint}",
     )
     return {
         "status": "applied",

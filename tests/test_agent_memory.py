@@ -339,6 +339,7 @@ def test_agent_memory_tools_have_read_and_authorized_write_boundaries():
 def test_agent_memory_http_contract_exposes_profile_and_author_confirmation(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     from backend import main
+    from backend.http.routers import agent as agent_routes
 
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     main._project_contexts.clear()
@@ -348,7 +349,7 @@ def test_agent_memory_http_contract_exposes_profile_and_author_confirmation(monk
         lambda _project_id: store,
         lambda _project_id: tmp_path,
     )
-    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
 
     with TestClient(main.app) as client:
         profile = client.get("/api/agent/memory?project_id=alpha")

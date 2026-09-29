@@ -13,9 +13,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import stat
 from pathlib import Path, PurePosixPath
 from shutil import rmtree
-from typing import Any
+from typing import Any, Callable, Mapping
 
 from backend.document_store import DocumentStore
 from backend.story_documents import content_fingerprint
@@ -203,7 +204,15 @@ class DocumentService:
         if_absent: bool = False,
         operation_id: str,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
         author: str = "author",
+        operation_args_hash: str | None = None,
+        chapter_changes: Mapping[str, Any] | None = None,
+        chapter_create: Mapping[str, Any] | None = None,
+        pre_write_check: Callable[[], Any] | None = None,
+        after_update: Callable[[dict[str, Any]], Any] | None = None,
+        before_finalize: Callable[[dict[str, Any]], Any] | None = None,
+        operation_result_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         return self._conditional_write(
             relative_path,
@@ -213,11 +222,75 @@ class DocumentService:
             operation_id=operation_id,
             document_id=None,
             expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
             author=author,
+            operation_args_hash=operation_args_hash,
+            chapter_changes=chapter_changes,
+            chapter_create=chapter_create,
+            pre_write_check=pre_write_check,
+            after_update=after_update,
+            before_finalize=before_finalize,
+            operation_result_extra=operation_result_extra,
         )
 
     def operation_status(self, operation_id: str) -> dict[str, Any] | None:
         return self.documents.get_operation(operation_id)
+
+    def replay_operation(
+        self,
+        operation_id: str,
+        *,
+        kind: str,
+        path: str | None,
+        args_hash: str,
+    ) -> dict[str, Any] | None:
+        """Validate a stable operation ID before a caller reads mutable state."""
+        return self._replayable(
+            operation_id,
+            kind=kind,
+            path=path,
+            args_hash=args_hash,
+        )
+
+    def begin_journaled_operation(
+        self,
+        operation_id: str,
+        *,
+        document_id: str | None,
+        path: str,
+        kind: str,
+        args_hash: str,
+        intent: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        begun = self._begin_operation(
+            operation_id,
+            document_id=document_id,
+            path=path,
+            kind=kind,
+            args_hash=args_hash,
+        )
+        if not begun["replayed"] and intent is not None:
+            self.documents.finish_operation(
+                operation_id,
+                "running",
+                result_json=json.dumps({"intent": dict(intent)}, ensure_ascii=False),
+            )
+        return begun
+
+    def finish_journaled_operation(
+        self,
+        operation_id: str,
+        status: str,
+        *,
+        result: Mapping[str, Any] | None = None,
+        error_code: str = "",
+    ) -> dict[str, Any] | None:
+        return self.documents.finish_operation(
+            operation_id,
+            status,
+            result_json=json.dumps(dict(result), ensure_ascii=False) if result is not None else "",
+            error_code=error_code,
+        )
 
     def _conditional_write(
         self,
@@ -229,7 +302,15 @@ class DocumentService:
         operation_id: str,
         document_id: str | None,
         expected_revision_id: str | None = None,
+        expected_updated_at: str | None = None,
         author: str = "author",
+        operation_args_hash: str | None = None,
+        chapter_changes: Mapping[str, Any] | None = None,
+        chapter_create: Mapping[str, Any] | None = None,
+        pre_write_check: Callable[[], Any] | None = None,
+        after_update: Callable[[dict[str, Any]], Any] | None = None,
+        before_finalize: Callable[[dict[str, Any]], Any] | None = None,
+        operation_result_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Compare-and-swap a document, journalled by a stable operation id.
 
@@ -241,12 +322,32 @@ class DocumentService:
         """
         normalized = self.normalize_path(relative_path)
         target = self.notes_root / normalized
-        prior = self.documents.get_operation(operation_id)
-        if prior is not None and prior["kind"] != "save":
-            raise StoryStateError(
-                f"operation id already used by a {prior['kind']} operation: {operation_id}"
+        args_payload = {
+            "path": normalized,
+            "document_id": document_id,
+            "content": content,
+            "expected_fingerprint": expected_fingerprint,
+            "if_absent": if_absent,
+            "expected_revision_id": expected_revision_id,
+            "expected_updated_at": expected_updated_at,
+            "author": author,
+            "chapter_changes": dict(chapter_changes or {}),
+            "chapter_create": dict(chapter_create or {}),
+        }
+        args_hash = operation_args_hash or content_fingerprint(
+            json.dumps(
+                args_payload,
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
             )
-        args_hash = content_fingerprint(
+        )
+        # Keep reads compatible with journal entries produced before the
+        # structured args hash was introduced. Legacy hashes can only authorize
+        # a replay when the recorded path and document identity also match; all
+        # new writes persist the complete structured hash above.
+        legacy_args_hash = content_fingerprint(
             f"{normalized}|{operation_id}|{expected_fingerprint or 'absent'}|{content}"
         )
 
@@ -257,9 +358,33 @@ class DocumentService:
             kind="save",
             args_hash=args_hash,
         )
+        recorded = begun["operation"]
+        if recorded is not None:
+            if recorded["kind"] != "save":
+                raise StoryStateError(
+                    f"operation id already used by a {recorded['kind']} operation: {operation_id}"
+                )
+            args_match = recorded["args_hash"] == args_hash or (
+                operation_args_hash is None
+                and recorded["args_hash"] == legacy_args_hash
+                and recorded.get("document_id") == document_id
+            )
+            if recorded["path"] != normalized or not args_match:
+                raise StoryStateError(
+                    f"operation id already used for different save arguments: {operation_id}"
+                )
+            if recorded["status"] == "failed":
+                raise StoryStateError(
+                    f"operation id already has a failed outcome; use a new operation id: {operation_id}"
+                )
+            if recorded["status"] in {"running", "outcome_unknown"}:
+                # A previous attempt may already have replaced the file. Never
+                # turn an incomplete cross-resource operation into a blind retry.
+                raise StoryStateError("operation outcome unknown: a matching operation is still running")
         if begun["replayed"]:
-            recorded = begun["operation"]
+            recorded_result = self.documents.operation_result(operation_id) or {}
             return {
+                **recorded_result,
                 "status": "applied",
                 "replayed": True,
                 "operation_id": operation_id,
@@ -269,8 +394,10 @@ class DocumentService:
                 # 500 instead of the confirmation it came for. The journal row may
                 # predate the document row (a create), so fall back to the path index.
                 "document_id": (recorded or {}).get("document_id")
+                or recorded_result.get("document_id")
                 or (self.documents.find_by_path(normalized) or {}).get("document_id"),
-                "content_fingerprint": self.current_fingerprint_by_path(normalized),
+                "content_fingerprint": recorded_result.get("content_fingerprint")
+                or self.current_fingerprint_by_path(normalized),
                 "error_code": recorded.get("error_code", "") if recorded else "",
             }
         if begun["in_doubt"]:
@@ -278,93 +405,163 @@ class DocumentService:
             # duplicate an external effect, so the caller must reconcile first.
             raise StoryStateError("operation outcome unknown: a matching operation is still running")
 
-        current = self._read_fingerprint(target)
-        if if_absent:
-            if current is not None:
-                self.documents.finish_operation(operation_id, "failed", error_code="already_exists")
-                raise StoryStateError(f"document already exists: {normalized}")
-        else:
-            if current is None:
-                self.documents.finish_operation(operation_id, "failed", error_code="not_found")
-                raise StoryStateError("document not found on disk")
-            if not expected_fingerprint or expected_fingerprint != current:
-                self.documents.finish_operation(
-                    operation_id, "failed", error_code="conflict_fingerprint"
-                )
-                raise StoryStateError("content fingerprint conflict")
-
-        # A chapter body carries a second effect: its version chain has to move. This used
-        # to be enforced only by the three routes that happened to remember it, so any
-        # other caller could rewrite a chapter without ever creating a `chapter_revisions`
-        # row. The chain is derived from what is current (the store re-checks it inside the
-        # update, so a commit that lands in between rejects us); a caller that declares the
-        # revision it saw gets the stricter conflict.
-        chapter = self.store.find_chapter_by_note_path(normalized)
-        chapter_revision_id: str | None = None
-        if chapter is not None:
-            if expected_revision_id is not None and expected_revision_id != chapter["current_revision_id"]:
-                self.documents.finish_operation(operation_id, "failed", error_code="conflict_revision")
-                raise StoryStateError(
-                    f"revision conflict: expected {expected_revision_id}, "
-                    f"current {chapter['current_revision_id']}"
-                )
-            chapter_revision_id = str(chapter["current_revision_id"])
-        previous_text = self._read_text_or_none(target)
+        previous_text: str | None = None
+        write_attempted = False
+        written: str | None = None
+        failure_code: str | None = None
+        registered: dict[str, Any] | None = None
+        chapter: dict[str, Any] | None = None
+        chapter_created: dict[str, Any] | None = None
+        chapter_updated: dict[str, Any] | None = None
+        callback_result: Any = None
 
         try:
-            self._atomic_write(target, content)
-        except OSError:
-            # The rename may or may not have landed before the failure. Recording
-            # "failed" would be a guess, and a guess here invites a blind retry.
-            self.documents.finish_operation(operation_id, "outcome_unknown", error_code="write_interrupted")
-            raise
+            # The operation intent is committed above. This transaction serializes
+            # the final CAS against other project writers and keeps document identity,
+            # chapter revision/metadata, and any caller callback in one SQL unit.
+            # The filesystem replace is compensated below if that SQL unit fails;
+            # it is never represented as an atomic SQLite effect.
+            with self.store.transaction(immediate=True):
+                current = self._read_fingerprint(target)
+                if if_absent:
+                    if current is not None:
+                        failure_code = "already_exists"
+                        raise StoryStateError(f"document already exists: {normalized}")
+                else:
+                    if current is None:
+                        failure_code = "not_found"
+                        raise StoryStateError("document not found on disk")
+                    if not expected_fingerprint or expected_fingerprint != current:
+                        failure_code = "conflict_fingerprint"
+                        raise StoryStateError("content fingerprint conflict")
 
-        written = self._read_fingerprint(target)
-        if written is None or written != content_fingerprint(content):
-            self.documents.finish_operation(operation_id, "outcome_unknown", error_code="verify_failed")
-            raise StoryStateError("written content did not verify")
+                chapter = self.store.find_chapter_by_note_path(normalized)
+                if chapter_create is not None and chapter is not None:
+                    failure_code = "chapter_exists"
+                    raise StoryStateError("chapter already exists for this note path")
+                if chapter_changes and chapter is None:
+                    failure_code = "chapter_not_found"
+                    raise StoryStateError("chapter not found")
+                if chapter is not None:
+                    if expected_revision_id is not None and expected_revision_id != chapter["current_revision_id"]:
+                        failure_code = "conflict_revision"
+                        raise StoryStateError(
+                            f"revision conflict: expected {expected_revision_id}, "
+                            f"current {chapter['current_revision_id']}"
+                        )
+                    if expected_updated_at is not None and expected_updated_at != chapter["updated_at"]:
+                        failure_code = "conflict_revision"
+                        raise StoryStateError("revision conflict: chapter row is stale")
+                if (pre_write_check is not None or after_update is not None) and chapter is None:
+                    failure_code = "chapter_not_found"
+                    raise StoryStateError("chapter not found")
+                if chapter_create is not None and chapter_changes:
+                    failure_code = "invalid_chapter_write"
+                    raise StoryStateError("chapter creation cannot include chapter update fields")
 
-        registered = self.documents.find_by_path(normalized)
-        if registered is None:
-            registered = self.documents.register(normalized)
-        document_id = registered["document_id"]
-        if registered.get("needs_reassociation"):
-            self.documents.set_needs_reassociation(document_id, False)
-        # `GET /api/notes` is a cached directory scan and the legacy routes cleared
-        # that cache inline. Now that the service is the writer, it has to: otherwise a
-        # saved document exists on disk, has an identity, and still shows the old size
-        # — or no row at all — until something else happens to invalidate the cache.
-        self._refresh_path_caches(target, content)
+                if pre_write_check is not None:
+                    pre_write_check()
+                previous_text = self._read_text_or_none(target)
+                write_attempted = True
+                try:
+                    self._atomic_write(target, content)
+                except OSError:
+                    # The rename may or may not have landed; preserve the bytes and
+                    # report unknown so the author can inspect before using a new ID.
+                    failure_code = "write_interrupted"
+                    raise
 
-        if chapter is not None:
-            # The bytes are on disk; the chapter version chain has to say so too. If the
-            # store refuses the chain (a concurrent commit landed in between), our write
-            # is rolled back only while the file still holds exactly what we put there.
+                written = self._read_fingerprint(target)
+                if written is None or written != content_fingerprint(content):
+                    failure_code = "verify_failed"
+                    raise StoryStateError("written content did not verify")
+
+                registered = self.documents.find_by_path(normalized)
+                if registered is None:
+                    registered = self.documents.register(normalized)
+                if registered.get("needs_reassociation"):
+                    self.documents.set_needs_reassociation(registered["document_id"], False)
+
+                if chapter_create is not None:
+                    chapter_created = self.store.create_chapter(
+                        note_path=normalized,
+                        content_hash=written,
+                        content_length=len(content),
+                        author=author,
+                        **dict(chapter_create),
+                    )
+                elif chapter is not None:
+                    chapter_updated = self.store.update_chapter(
+                        chapter["id"],
+                        expected_revision_id=chapter["current_revision_id"],
+                        expected_updated_at=expected_updated_at,
+                        content_hash=written,
+                        content_length=len(content),
+                        author=author,
+                        **dict(chapter_changes or {}),
+                    )
+                    if after_update is not None:
+                        callback_result = after_update(chapter_updated)
+
+                chapter_result = chapter_created or chapter_updated
+                result = {
+                    "status": "applied",
+                    "replayed": False,
+                    "operation_id": operation_id,
+                    "document_id": registered["document_id"],
+                    "path": normalized,
+                    "content_fingerprint": written,
+                    "chapter_id": chapter_result["id"] if chapter_result is not None else None,
+                    "chapter_revision_id": (
+                        chapter_result.get("current_revision_id") if chapter_result is not None else None
+                    ),
+                }
+                result.update(dict(operation_result_extra or {}))
+                if callback_result is not None:
+                    result["callback_result"] = callback_result
+                if before_finalize is not None:
+                    before_finalize(result)
+                # The success record commits with registration, chapter revision,
+                # and any Story Commit callback. There is no post-commit window in
+                # which the file and SQL state are applied but the journal is blank.
+                self.documents.finish_operation(
+                    operation_id,
+                    "applied",
+                    result_json=json.dumps(result, ensure_ascii=False),
+                )
+        except Exception as exc:
+            if write_attempted and failure_code != "write_interrupted":
+                rolled_back = self._restore_write_if_untouched(
+                    target, written=content, previous=previous_text
+                )
+            else:
+                rolled_back = not write_attempted
+            if not failure_code:
+                failure_code = getattr(exc, "code", None) or (
+                    "database_finalize_failed" if write_attempted else "write_rejected"
+                )
+            if write_attempted and (not rolled_back or failure_code in {"write_interrupted", "verify_failed"}):
+                status = "outcome_unknown"
+                journal_error = failure_code
+            else:
+                status = "failed"
+                journal_error = failure_code
             try:
-                updated = self.store.update_chapter(
-                    chapter["id"],
-                    expected_revision_id=chapter_revision_id,
-                    content_hash=written,
-                    content_length=len(content),
-                    author=author,
+                self.documents.finish_operation(
+                    operation_id, status, error_code=str(journal_error or "write_rejected")
                 )
             except Exception:
-                self._restore_write_if_untouched(target, written=content, previous=previous_text)
-                self.documents.finish_operation(operation_id, "failed", error_code="revision_rejected")
-                raise
-            chapter_revision_id = updated.get("current_revision_id")
+                logger.exception("could not finalize failed document operation %s", operation_id)
+            if status == "outcome_unknown" and before_finalize is not None:
+                raise StoryStateError(
+                    f"operation outcome unknown: {operation_id} ({journal_error or 'write_rejected'})"
+                ) from exc
+            raise
 
-        result = {
-            "status": "applied",
-            "replayed": False,
-            "operation_id": operation_id,
-            "document_id": document_id,
-            "path": normalized,
-            "content_fingerprint": written,
-            "chapter_id": chapter["id"] if chapter is not None else None,
-            "chapter_revision_id": chapter_revision_id,
-        }
-        self.documents.finish_operation(operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False))
+        assert registered is not None and written is not None
+        # `GET /api/notes` is a cached directory scan and the legacy routes cleared
+        # that cache inline. Refresh only after the coordinated SQLite changes commit.
+        self._refresh_path_caches(target, content)
         return result
 
     def version_probe(self, document_id: str) -> dict[str, Any] | None:
@@ -431,20 +628,213 @@ class DocumentService:
         except (OSError, UnicodeDecodeError):  # pragma: no cover - unreadable is not ours to fix
             return None
 
-    def _restore_write_if_untouched(self, target: Path, *, written: str, previous: str | None) -> None:
+    @staticmethod
+    def _operation_args_fingerprint(payload: Mapping[str, Any]) -> str:
+        return content_fingerprint(
+            json.dumps(
+                dict(payload),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                default=str,
+            )
+        )
+
+    @staticmethod
+    def _validate_operation_identity(
+        operation: Mapping[str, Any],
+        *,
+        operation_id: str,
+        kind: str,
+        path: str | None,
+        args_hash: str,
+        legacy_args_hashes: tuple[str, ...] = (),
+    ) -> None:
+        if operation["kind"] != kind:
+            raise StoryStateError(
+                f"operation id already used by a {operation['kind']} operation: {operation_id}"
+            )
+        arguments_match = not (
+            (path is not None and operation["path"] != path)
+            or operation["args_hash"] not in {
+            args_hash,
+            *legacy_args_hashes,
+            }
+        )
+        if operation["status"] in {"running", "outcome_unknown"}:
+            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+        if operation["status"] == "failed":
+            raise StoryStateError(
+                f"operation id already has a failed outcome; use a new operation id: {operation_id}"
+            )
+        if not arguments_match:
+            raise StoryStateError(
+                f"operation id already used for different {kind.replace('_', ' ')} arguments: {operation_id}"
+            )
+
+    def _replayable(
+        self,
+        operation_id: str,
+        *,
+        kind: str,
+        path: str | None,
+        args_hash: str,
+        legacy_args_hashes: tuple[str, ...] = (),
+    ) -> dict[str, Any] | None:
+        """Validate an earlier operation before a caller checks mutable state.
+
+        Applied calls replay their recorded result. Failed IDs are terminal, and
+        running/unknown IDs require reconciliation; neither state may be converted
+        into a new write by changing a path or waiting for a precondition to change.
+        """
+        prior = self.documents.get_operation(operation_id)
+        if prior is None:
+            return None
+        self._validate_operation_identity(
+            prior,
+            operation_id=operation_id,
+            kind=kind,
+            path=path,
+            args_hash=args_hash,
+            legacy_args_hashes=legacy_args_hashes,
+        )
+        status = prior["status"]
+        if status == "applied":
+            recorded: dict[str, Any] = {
+                "status": "applied",
+                "replayed": True,
+                "operation_id": operation_id,
+                "document_id": prior["document_id"],
+            }
+            recorded.update(self.documents.operation_result(operation_id) or {})
+            recorded["replayed"] = True
+            return recorded
+        if status == "failed":
+            raise StoryStateError(
+                f"operation id already has a failed outcome; use a new operation id: {operation_id}"
+            )
+        raise StoryStateError("operation outcome unknown: a matching operation is still running")
+
+    def _begin_operation(
+        self,
+        operation_id: str,
+        *,
+        document_id: str | None,
+        path: str,
+        kind: str,
+        args_hash: str,
+        legacy_args_hashes: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Insert intent or validate a racing caller that inserted the same id."""
+        begun = self.documents.begin_operation(
+            operation_id,
+            document_id=document_id,
+            path=path,
+            kind=kind,
+            args_hash=args_hash,
+        )
+        prior = begun.get("operation")
+        if prior is None:
+            return begun
+        self._validate_operation_identity(
+            prior,
+            operation_id=operation_id,
+            kind=kind,
+            path=path,
+            args_hash=args_hash,
+            legacy_args_hashes=legacy_args_hashes,
+        )
+        if prior["status"] == "failed":
+            raise StoryStateError(
+                f"operation id already has a failed outcome; use a new operation id: {operation_id}"
+            )
+        if prior["status"] in {"running", "outcome_unknown"}:
+            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+        return {**begun, "replayed": prior["status"] == "applied", "in_doubt": False}
+
+    def _operation_result(self, operation_id: str, prior: Mapping[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "status": "applied",
+            "replayed": True,
+            "operation_id": operation_id,
+            "document_id": prior.get("document_id"),
+        }
+        result.update(self.documents.operation_result(operation_id) or {})
+        result["replayed"] = True
+        return result
+
+    @staticmethod
+    def _filesystem_token(path: Path) -> tuple[tuple[Any, ...], ...] | None:
+        """Capture a moved file/tree identity without following symlinks."""
+        if path.is_symlink() or not path.exists():
+            return None
+        records: list[tuple[Any, ...]] = []
+
+        def record(candidate: Path, relative: str) -> None:
+            info = candidate.lstat()
+            records.append(
+                (
+                    relative,
+                    info.st_dev,
+                    info.st_ino,
+                    stat.S_IFMT(info.st_mode),
+                    info.st_size,
+                    info.st_mtime_ns,
+                )
+            )
+
+        try:
+            record(path, "")
+            if path.is_dir():
+                for directory, dirnames, filenames in os.walk(path, followlinks=False):
+                    base = Path(directory)
+                    for name in sorted([*dirnames, *filenames]):
+                        candidate = base / name
+                        record(candidate, candidate.relative_to(path).as_posix())
+        except OSError:
+            return None
+        return tuple(sorted(records))
+
+    def _move_path_back_if_untouched(
+        self, destination: Path, source: Path, *, expected_token: tuple[tuple[Any, ...], ...] | None
+    ) -> bool:
+        """Compensate a failed relocation only while both paths still match intent."""
+        if expected_token is None or self._filesystem_token(destination) != expected_token:
+            return False
+        if source.exists() or source.is_symlink():
+            return False
+        try:
+            source.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(destination, source)
+        except OSError:
+            logger.exception("document move compensation failed: %s -> %s", destination, source)
+            return False
+        return self._filesystem_token(source) == expected_token and not destination.exists()
+
+    def _restore_write_if_untouched(
+        self, target: Path, *, written: str, previous: str | None
+    ) -> bool:
         """Undo our write only while the file still holds exactly what we put there.
 
         Same rule the chapter adapter learned from audit F05: a rollback that restores
         the bytes we *read* can eat a commit that landed in between, so if the disk no
         longer matches our write we leave it alone and let the failure be reported.
         """
-        if self._read_text_or_none(target) != written:
+        current = self._read_text_or_none(target)
+        if current == previous:
+            return True
+        if current != written:
             logger.warning("document rollback skipped: %s no longer holds the rejected write", target)
-            return
-        if previous is None:
-            target.unlink(missing_ok=True)
-            return
-        self._atomic_write(target, previous)
+            return False
+        try:
+            if previous is None:
+                target.unlink(missing_ok=True)
+            else:
+                self._atomic_write(target, previous)
+        except OSError:
+            logger.exception("document rollback failed: %s", target)
+            return False
+        return self._read_text_or_none(target) == previous
 
     @staticmethod
     def _atomic_write(target: Path, content: str) -> None:
@@ -465,41 +855,6 @@ class DocumentService:
             if temporary.exists():
                 temporary.unlink(missing_ok=True)
 
-    def _replayable(self, operation_id: str, *, kind: str | None = None) -> dict[str, Any] | None:
-        """Return the recorded outcome for an operation that already finished.
-
-        Read-only on purpose: the alternative is to journal first and discover
-        afterwards that the move is a retry, which would report a successful
-        operation as a failure.
-
-        `kind` guards against reusing one id for two different operations, which
-        would otherwise make a second, different call look like a harmless replay.
-        """
-        prior = self.documents.get_operation(operation_id)
-        if prior is None:
-            return None
-        if kind is not None and prior["kind"] != kind:
-            raise StoryStateError(
-                f"operation id already used by a {prior['kind']} operation: {operation_id}"
-            )
-        if prior["status"] == "applied":
-            recorded: dict[str, Any] = {
-                "status": "applied",
-                "replayed": True,
-                "operation_id": operation_id,
-                "document_id": prior["document_id"],
-            }
-            # The payload only fills in the per-operation counters; the journal
-            # status is what decides that this is a replay.
-            recorded.update(self.documents.operation_result(operation_id) or {})
-            recorded["replayed"] = True
-            return recorded
-        if prior["status"] == "running":
-            raise StoryStateError(
-                "operation outcome unknown: a matching operation is still running"
-            )
-        return None
-
     # ── relocation (T08) ───────────────────────────────────────────────────
     def move(self, from_relative: str, to_relative: str, *, operation_id: str) -> dict[str, Any]:
         """Move or rename one document, keeping its identity and chapter mapping.
@@ -513,30 +868,39 @@ class DocumentService:
         target = self.normalize_path(to_relative)
         src_path = self.notes_root / source
         dst_path = self.notes_root / target
+        args_hash = self._operation_args_fingerprint(
+            {"kind": "move", "source": source, "target": target}
+        )
+        legacy_hash = content_fingerprint(f"move|{source}|{target}|{operation_id}")
 
         # Checked before any filesystem precondition: a client retrying a move that
         # already succeeded must get the recorded result, not "source not found".
-        replay = self._replayable(operation_id, kind="move")
+        replay = self._replayable(
+            operation_id,
+            kind="move",
+            path=target,
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
+        )
         if replay is not None:
-            return {**replay, "path": target}
+            return replay
 
         if src_path.is_symlink() or not src_path.is_file():
             raise StoryStateError(f"source document not found: {source}")
         if dst_path.exists():
             raise StoryStateError(f"target already exists: {target}")
+        source_token = self._filesystem_token(src_path)
 
-        begun = self.documents.begin_operation(
+        begun = self._begin_operation(
             operation_id,
             document_id=(self.documents.find_by_path(source) or {}).get("document_id"),
             path=target,
             kind="move",
-            args_hash=content_fingerprint(f"move|{source}|{target}|{operation_id}"),
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
         )
         if begun["replayed"]:
-            return {"status": "applied", "replayed": True, "operation_id": operation_id,
-                    "path": target, "document_id": (begun["operation"] or {}).get("document_id")}
-        if begun["in_doubt"]:
-            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+            return self._operation_result(operation_id, begun["operation"] or {})
 
         try:
             dst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -548,23 +912,43 @@ class DocumentService:
             raise
         self._invalidate_path_caches(src_path, dst_path)
 
-        document = self.documents.find_by_path(source)
-        if document is None:
-            document = self.documents.register(target)
-        else:
-            document = self.documents.relocate(document["document_id"], target)
+        try:
+            with self.store.transaction(immediate=True):
+                document = self.documents.find_by_path(source)
+                if document is None:
+                    document = self.documents.register(target)
+                else:
+                    document = self.documents.relocate(document["document_id"], target)
 
-        moved_chapters = self._repoint_chapters({source: target})
-        result = {
-            "status": "applied",
-            "replayed": False,
-            "operation_id": operation_id,
-            "document_id": document["document_id"],
-            "path": target,
-            "previous_path": source,
-            "moved_chapters": moved_chapters,
-        }
-        self.documents.finish_operation(operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False))
+                moved_chapters = self._repoint_chapters({source: target})
+                result = {
+                    "status": "applied",
+                    "replayed": False,
+                    "operation_id": operation_id,
+                    "document_id": document["document_id"],
+                    "path": target,
+                    "previous_path": source,
+                    "moved_chapters": moved_chapters,
+                }
+                self.documents.finish_operation(
+                    operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
+                )
+        except Exception:
+            prior = self.documents.get_operation(operation_id)
+            if prior is not None and prior["status"] == "applied":
+                return self._operation_result(operation_id, prior)
+            rolled_back = self._move_path_back_if_untouched(
+                dst_path, src_path, expected_token=source_token
+            )
+            try:
+                self.documents.finish_operation(
+                    operation_id,
+                    "failed" if rolled_back else "outcome_unknown",
+                    error_code="database_finalize_failed" if rolled_back else "move_recovery_required",
+                )
+            except Exception:
+                logger.exception("could not finalize failed document move %s", operation_id)
+            raise
         return result
 
     def move_folder(self, from_relative: str, to_relative: str, *, operation_id: str) -> dict[str, Any]:
@@ -573,10 +957,20 @@ class DocumentService:
         target = self.normalize_path(to_relative)
         src_path = self.notes_root / source
         dst_path = self.notes_root / target
+        args_hash = self._operation_args_fingerprint(
+            {"kind": "move_folder", "source": source, "target": target}
+        )
+        legacy_hash = content_fingerprint(f"move_folder|{source}|{target}|{operation_id}")
 
-        replay = self._replayable(operation_id, kind="move_folder")
+        replay = self._replayable(
+            operation_id,
+            kind="move_folder",
+            path=target,
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
+        )
         if replay is not None:
-            return {**replay, "path": target}
+            return replay
 
         if src_path.is_symlink() or not src_path.is_dir():
             raise StoryStateError(f"source folder not found: {source}")
@@ -591,19 +985,18 @@ class DocumentService:
         for relative in mapping.values():
             if (self.notes_root / relative).exists():
                 raise StoryStateError(f"target already exists: {relative}")
+        source_token = self._filesystem_token(src_path)
 
-        begun = self.documents.begin_operation(
+        begun = self._begin_operation(
             operation_id,
             document_id=(children[0]["document_id"] if children else None),
             path=target,
             kind="move_folder",
-            args_hash=content_fingerprint(f"move_folder|{source}|{target}|{operation_id}"),
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
         )
         if begun["replayed"]:
-            return {"status": "applied", "replayed": True, "operation_id": operation_id,
-                    "moved_documents": len(children)}
-        if begun["in_doubt"]:
-            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+            return self._operation_result(operation_id, begun["operation"] or {})
 
         try:
             dst_path.parent.mkdir(parents=True, exist_ok=True)
@@ -613,24 +1006,43 @@ class DocumentService:
                 operation_id, "outcome_unknown", error_code="move_interrupted"
             )
             raise
+        try:
+            with self.store.transaction(immediate=True):
+                for old_relative, new_relative in mapping.items():
+                    document = self.documents.find_by_path(old_relative)
+                    if document is not None:
+                        self.documents.relocate(document["document_id"], new_relative)
+
+                moved_chapters = self._repoint_chapters(mapping)
+                result = {
+                    "status": "applied",
+                    "replayed": False,
+                    "operation_id": operation_id,
+                    "path": target,
+                    "previous_path": source,
+                    "moved_documents": len(mapping),
+                    "moved_chapters": moved_chapters,
+                }
+                self.documents.finish_operation(
+                    operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
+                )
+        except Exception:
+            prior = self.documents.get_operation(operation_id)
+            if prior is not None and prior["status"] == "applied":
+                return self._operation_result(operation_id, prior)
+            rolled_back = self._move_path_back_if_untouched(
+                dst_path, src_path, expected_token=source_token
+            )
+            try:
+                self.documents.finish_operation(
+                    operation_id,
+                    "failed" if rolled_back else "outcome_unknown",
+                    error_code="database_finalize_failed" if rolled_back else "move_recovery_required",
+                )
+            except Exception:
+                logger.exception("could not finalize failed folder move %s", operation_id)
+            raise
         self._invalidate_path_caches(src_path, dst_path)
-
-        for old_relative, new_relative in mapping.items():
-            document = self.documents.find_by_path(old_relative)
-            if document is not None:
-                self.documents.relocate(document["document_id"], new_relative)
-
-        moved_chapters = self._repoint_chapters(mapping)
-        result = {
-            "status": "applied",
-            "replayed": False,
-            "operation_id": operation_id,
-            "path": target,
-            "previous_path": source,
-            "moved_documents": len(mapping),
-            "moved_chapters": moved_chapters,
-        }
-        self.documents.finish_operation(operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False))
         return result
 
     def _repoint_chapters(self, path_mapping: dict[str, str]) -> int:
@@ -649,7 +1061,7 @@ class DocumentService:
                 updated += 1
         return updated
 
-    def _refresh_path_caches(self, target: Path, content: str) -> None:
+    def _refresh_path_caches(self, target: Path, content: str | None) -> None:
         """Re-read the written note into the derived caches.
 
         The legacy save route did this itself; with the service as the single writer
@@ -659,7 +1071,10 @@ class DocumentService:
             from backend import utils
 
             utils._drop_path_caches(target)
-            utils.note_index.on_note_saved(str(self.notes_root), target, content)
+            if content is None:
+                utils.note_index.on_note_deleted(str(self.notes_root), target)
+            else:
+                utils.note_index.on_note_saved(str(self.notes_root), target, content)
             utils._scan_cache_invalidate()
         except Exception:  # pragma: no cover - caches are best-effort
             pass
@@ -760,19 +1175,25 @@ class DocumentService:
         """
         # A retry must not report "already gone": check the journal before the
         # filesystem, then answer from the trash rows the first attempt wrote.
-        prior = self.documents.get_operation(operation_id)
-        if prior is not None and prior["kind"] != "trash":
-            raise StoryStateError(
-                f"operation id already used by a {prior['kind']} operation: {operation_id}"
-            )
-        if prior is not None and prior["status"] == "applied":
+        normalized = self.normalize_path(relative_path)
+        args_hash = self._operation_args_fingerprint(
+            {"kind": "trash", "path": normalized, "confirm_children": bool(confirm_children)}
+        )
+        legacy_hash = content_fingerprint(f"trash|{normalized}|{operation_id}")
+        replay = self._replayable(
+            operation_id,
+            kind="trash",
+            path=normalized,
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
+        )
+        if replay is not None:
             batch = self.documents.trash_batch(operation_id)
             if batch:
-                return self._trash_result(operation_id, prior["path"], batch, replayed=True)
-        if prior is not None and prior["status"] == "running":
-            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+                return self._trash_result(operation_id, normalized, batch, replayed=True)
+            return replay
 
-        normalized, is_folder, members, affected = self._trash_plan(relative_path)
+        normalized, is_folder, members, affected = self._trash_plan(normalized)
         if is_folder and not confirm_children:
             children = self._entry_count(normalized, is_folder)
             if children:
@@ -789,21 +1210,24 @@ class DocumentService:
                     },
                 )
 
-        begun = self.documents.begin_operation(
+        begun = self._begin_operation(
             operation_id,
             document_id=(members[0]["document_id"] if members else None),
             path=normalized,
             kind="trash",
-            args_hash=content_fingerprint(f"trash|{normalized}|{operation_id}"),
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
         )
-        if begun["in_doubt"]:
-            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+        if begun["replayed"]:
+            batch = self.documents.trash_batch(operation_id)
+            return self._trash_result(operation_id, normalized, batch, replayed=True)
 
         # Each operation owns a directory of its own, so trashing the same path
         # twice (delete, recreate, delete again) can never collide in the trash.
         source = self.notes_root / normalized
         trash_path = f"{operation_id}/{normalized}"
         destination = self._trash_target(trash_path)
+        source_token = self._filesystem_token(source)
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             os.replace(source, destination)
@@ -812,24 +1236,49 @@ class DocumentService:
                 operation_id, "outcome_unknown", error_code="trash_interrupted"
             )
             raise
-        self._forget_from_caches(source, is_folder=is_folder)
 
-        if is_folder:
-            self.documents.record_trashed_folder(normalized, trash_id=operation_id, trash_path=trash_path)
-            for member in members:
-                self.documents.mark_trashed(
-                    member["document_id"], trash_id=operation_id, trash_path=f"{operation_id}/{member['path']}"
+        try:
+            with self.store.transaction(immediate=True):
+                if is_folder:
+                    self.documents.record_trashed_folder(
+                        normalized, trash_id=operation_id, trash_path=trash_path
+                    )
+                    for member in members:
+                        self.documents.mark_trashed(
+                            member["document_id"],
+                            trash_id=operation_id,
+                            trash_path=f"{operation_id}/{member['path']}",
+                        )
+                else:
+                    document = self.documents.find_by_path(normalized) or self.documents.register(normalized)
+                    self.documents.mark_trashed(
+                        document["document_id"], trash_id=operation_id, trash_path=trash_path
+                    )
+
+                batch = self.documents.trash_batch(operation_id)
+                result = self._trash_result(operation_id, normalized, batch, replayed=False)
+                result["affected_chapters"] = affected
+                self.documents.finish_operation(
+                    operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
                 )
-        else:
-            document = self.documents.find_by_path(normalized) or self.documents.register(normalized)
-            self.documents.mark_trashed(document["document_id"], trash_id=operation_id, trash_path=trash_path)
+        except Exception:
+            prior = self.documents.get_operation(operation_id)
+            if prior is not None and prior["status"] == "applied":
+                return self._operation_result(operation_id, prior)
+            rolled_back = self._move_path_back_if_untouched(
+                destination, source, expected_token=source_token
+            )
+            try:
+                self.documents.finish_operation(
+                    operation_id,
+                    "failed" if rolled_back else "outcome_unknown",
+                    error_code="database_finalize_failed" if rolled_back else "trash_recovery_required",
+                )
+            except Exception:
+                logger.exception("could not finalize failed trash operation %s", operation_id)
+            raise
 
-        batch = self.documents.trash_batch(operation_id)
-        result = self._trash_result(operation_id, normalized, batch, replayed=False)
-        result["affected_chapters"] = affected
-        self.documents.finish_operation(
-            operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
-        )
+        self._forget_from_caches(source, is_folder=is_folder)
         return result
 
     def _trash_result(self, operation_id, normalized, batch, *, replayed) -> dict[str, Any]:
@@ -882,7 +1331,17 @@ class DocumentService:
         written a new document under the same name since deleting, and silently
         replacing it would turn a reversible delete into a real loss.
         """
-        replay = self._replayable(operation_id, kind="restore")
+        args_hash = self._operation_args_fingerprint(
+            {"kind": "restore", "trash_id": trash_id}
+        )
+        legacy_hash = content_fingerprint(f"restore|{trash_id}|{operation_id}")
+        replay = self._replayable(
+            operation_id,
+            kind="restore",
+            path=None,
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
+        )
         if replay is not None:
             return {**replay, "trash_id": trash_id}
 
@@ -900,43 +1359,70 @@ class DocumentService:
             if destination.exists():
                 raise StoryStateError(f"restore target exists: {destination.relative_to(self.notes_root)}")
 
-        begun = self.documents.begin_operation(
+        begun = self._begin_operation(
             operation_id,
             document_id=(documents[0]["document_id"] if documents else None),
             path=folder["path"] if folder else documents[0]["path"],
             kind="restore",
-            args_hash=content_fingerprint(f"restore|{trash_id}|{operation_id}"),
+            args_hash=args_hash,
+            legacy_args_hashes=(legacy_hash,),
         )
-        if begun["in_doubt"]:
-            raise StoryStateError("operation outcome unknown: a matching operation is still running")
+        if begun["replayed"]:
+            return {**self._operation_result(operation_id, begun["operation"] or {}), "trash_id": trash_id}
 
+        moved_paths: list[
+            tuple[Path, Path, tuple[tuple[Any, ...], ...] | None]
+        ] = []
         try:
             for stored, destination in restorable:
                 source = self._trash_target(stored)
+                source_token = self._filesystem_token(source)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 os.replace(source, destination)
+                moved_paths.append((destination, source, source_token))
         except OSError:
             self.documents.finish_operation(
                 operation_id, "outcome_unknown", error_code="restore_interrupted"
             )
             raise
 
-        self.documents.clear_trash_batch(trash_id)
+        try:
+            with self.store.transaction(immediate=True):
+                self.documents.clear_trash_batch(trash_id)
+                result = {
+                    "status": "applied",
+                    "replayed": False,
+                    "operation_id": operation_id,
+                    "trash_id": trash_id,
+                    "restored_documents": len(documents),
+                    "paths": [str(path.relative_to(self.notes_root)) for _, path in restorable],
+                }
+                self.documents.finish_operation(
+                    operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
+                )
+        except Exception:
+            prior = self.documents.get_operation(operation_id)
+            if prior is not None and prior["status"] == "applied":
+                return {**self._operation_result(operation_id, prior), "trash_id": trash_id}
+            rolled_back = True
+            for destination, source, source_token in reversed(moved_paths):
+                if not self._move_path_back_if_untouched(
+                    destination, source, expected_token=source_token
+                ):
+                    rolled_back = False
+            try:
+                self.documents.finish_operation(
+                    operation_id,
+                    "failed" if rolled_back else "outcome_unknown",
+                    error_code="database_finalize_failed" if rolled_back else "restore_recovery_required",
+                )
+            except Exception:
+                logger.exception("could not finalize failed restore operation %s", operation_id)
+            raise
+
         self._prune_trash_batch(trash_id)
         for _, destination in restorable:
             self._restore_in_caches(destination)
-
-        result = {
-            "status": "applied",
-            "replayed": False,
-            "operation_id": operation_id,
-            "trash_id": trash_id,
-            "restored_documents": len(documents),
-            "paths": [str(path.relative_to(self.notes_root)) for _, path in restorable],
-        }
-        self.documents.finish_operation(
-            operation_id, "applied", result_json=json.dumps(result, ensure_ascii=False)
-        )
         return result
 
     def _prune_trash_batch(self, trash_id: str) -> None:
@@ -998,8 +1484,18 @@ class DocumentService:
         if conflict not in self.IMPORT_CONFLICT_POLICIES:
             raise StoryStateError(f"unknown conflict policy: {conflict}")
 
+        batch_args_hash = self._operation_args_fingerprint(
+            {"items": items, "conflict": conflict, "target_dir": target_dir}
+        )
         results = [
-            self._import_one(item, operation_id=f"{batch_id}:{index}", conflict=conflict, target_dir=target_dir)
+            self._import_one(
+                item,
+                operation_id=f"{batch_id}:{index}",
+                conflict=conflict,
+                target_dir=target_dir,
+                index=index,
+                batch_args_hash=batch_args_hash,
+            )
             for index, item in enumerate(items)
         ]
         return {
@@ -1013,7 +1509,14 @@ class DocumentService:
         }
 
     def _import_one(
-        self, item: dict[str, Any], *, operation_id: str, conflict: str, target_dir: str | None
+        self,
+        item: dict[str, Any],
+        *,
+        operation_id: str,
+        conflict: str,
+        target_dir: str | None,
+        index: int,
+        batch_args_hash: str,
     ) -> dict[str, Any]:
         raw_path = item.get("path") if isinstance(item, dict) else None
         if not isinstance(raw_path, str) or not raw_path.strip():
@@ -1030,15 +1533,6 @@ class DocumentService:
                 return {"path": raw_path, "status": "rejected", "error_code": "invalid_path",
                         "message": str(exc), "replayed": False}
 
-        prior = self.documents.get_operation(operation_id)
-        if prior is not None and prior["status"] == "applied":
-            return {"path": prior["path"], "status": "imported", "replayed": True,
-                    "document_id": prior["document_id"]}
-        if prior is not None and prior["status"] == "running":
-            return {"path": normalized, "status": "conflict", "error_code": "outcome_unknown",
-                    "message": "operation outcome unknown: a matching operation is still running",
-                    "replayed": False}
-
         content = item.get("content")
         if not isinstance(content, str):
             return {"path": normalized, "status": "rejected", "error_code": "invalid_content", "replayed": False}
@@ -1046,6 +1540,36 @@ class DocumentService:
             return {"path": normalized, "status": "rejected", "error_code": "unsupported_type", "replayed": False}
         if len(content.encode("utf-8")) > self.IMPORT_MAX_ITEM_BYTES:
             return {"path": normalized, "status": "rejected", "error_code": "too_large", "replayed": False}
+
+        operation_args_hash = self._operation_args_fingerprint(
+            {"kind": "import", "batch_args_hash": batch_args_hash, "index": index}
+        )
+        prior = self.documents.get_operation(operation_id)
+        if prior is not None:
+            replay_path = prior["path"]
+            try:
+                written = self.save_path(
+                    replay_path,
+                    content,
+                    expected_fingerprint=item.get("expected_fingerprint"),
+                    operation_id=operation_id,
+                    operation_args_hash=operation_args_hash,
+                )
+            except StoryStateError as exc:
+                return {
+                    "path": replay_path,
+                    "status": "conflict",
+                    "error_code": self._error_code(str(exc)),
+                    "message": str(exc),
+                    "replayed": False,
+                }
+            return {
+                "path": written["path"],
+                "status": "imported",
+                "document_id": written.get("document_id"),
+                "content_fingerprint": written.get("content_fingerprint"),
+                "replayed": bool(written.get("replayed")),
+            }
 
         exists = self.current_fingerprint_by_path(normalized) is not None
         if exists:
@@ -1065,6 +1589,7 @@ class DocumentService:
                 expected_fingerprint=item.get("expected_fingerprint") if exists else None,
                 if_absent=not exists,
                 operation_id=operation_id,
+                operation_args_hash=operation_args_hash,
             )
         except StoryStateError as exc:
             return {"path": normalized, "status": "conflict",
@@ -1148,6 +1673,8 @@ class DocumentService:
 
     @staticmethod
     def _error_code(message: str) -> str:
+        if "operation id already used" in message or "failed outcome" in message:
+            return "operation_id_conflict"
         if "fingerprint conflict" in message:
             return "conflict_fingerprint"
         if "outcome unknown" in message:

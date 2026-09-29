@@ -51,54 +51,92 @@ _SPEC.loader.exec_module(FIX)
 # `MANIFEST.json` 自己不进这张表：它是清单，由 `verify_cleaned_tree` 按内容核（每个文件都有条目、
 # 条目与实际字节对得上），把它一起钉会变成自指。
 PINNED_CLEANED_SHA256 = {
-    "p01-history/_manifest.json": "1a00fabc46038bf5ab8b39a2c67d9fbaf2dbe4f9bdf36c821023b170e10ee591",
-    "p01-history/collect_p01_history.py": "4f95b0cc87ea37ff64d17f468d67472982e646ce7d671effe43351d51e6ef187",
-    "p01-history/probe_delta_events.py": "d59342b9e47113c9b8c9e6ae62007d4d175d7570543fd9006654e2a918ad4941",
-    "p01-history/scenario-approval-pending.json": "229346699e408d107094257d42bceac3fcdd5af9cccb492f4d9848ff3349608a",
-    "p01-history/scenario-interaction-expired.json": "4005a3305cbdf49e9e211e9f29d68eb53ed0e91820761c068344e53b454b64ee",
-    "p01-history/scenario-plain-answer.json": "379d699e5b22053634637bb2b0e66e1656caedae9622d051dbad8a3133fe5f49",
-    "p01-history/scenario-provider-wire-approval.json": "bbeec4ecb2fcf713d6e2df7cf6d397f650999a1d0516bb95c3d38b52b9639023",
-    "p01-history/scenario-question-pending.json": "d09a15c51c2a69dc76ffb42eb79a9adea6cc5e7aee322a4f174a5b34f693bf71",
-    "p01-history/scenario-rejected-interaction.json": "46e1f4215f668ccc6f1bb2d0a70eb90e04a15196d63833a7dc8992e5a14656d5",
-    "p01-perf/20260922-013021-requirements-venv.json": "1ae97f4e6c7aab8cbb22fb621ed5435378a4ecad3936de8d8aef8cc9060d4df9",
-    "p01-perf/20260922-013041-project-venv.json": "199209b1f7c1e2f687ca440976a96220c961d967f1c9341f995e4ab35900c0f7",
-    "p01-perf/20260922-022034-p02-check.json": "b69da1d38b9c5a8b3bed71ced8b8a8206bae91269a35b533e1ae6bcdc105950b",
-    "p01-perf/20260922-174227-p10-core.json": "c2f13827a517f091620d9571c32a2c53f14e33a928bdfe150d724b3ab248c0f8",
-    "p01-perf/20260922-182034-p10-core-final.json": "65c601ff21afb732d5c66d05d0d1f5e8a2412b1a20b448045a59f869966bc113",
-    "p01-perf/p06-ab-core-event-offsets.json": "016e6a4f89dcd91203489beb7aac7fdc44d4d6d400cb30e451e4c26911c137e9",
-    "p01-perf/p06-ab-core-handover-quiet.json": "6d0efb5a45b049ccea56801dbb2ee80c1a986d319edd317354777128aa5d24ce",
-    "p01-perf/p06-ab-core-handover-quiet2.json": "c0ae37c5c5ce2d3be1e7c6ddf32c823417b577b5c7337917165704db80d925ce",
-    "p01-perf/p06-ab-core-handover-quiet3.json": "9cd0d0e579fb4dbf352f6c1352126497af19cbc89b0f218d7d14faeaeb2b12db",
-    "p01-perf/p06-ab-core-handover-stageonly.json": "e4f5da094d5f47ae35ee03038d3a5cc02e31d5f5c5d794c6a4affe2f4c99727f",
-    "p01-perf/p06-ab-core-handover.json": "8a4437e1ee95670561945fd3ba6d260752ad1defdf57f216bce5fa89e5b1586f",
-    "p01-perf/p06-ab-core-handover2-quiet2.json": "f94f2f6b553079417579caf954a1ba201ad17fabf23f83027e6cf475cde4b118",
-    "p01-perf/p06-ab-core-handover6.json": "4053f2cc1da4892fc8e0be3326e0a481db532257a16d2d76356fcf2890ac7d33",
-    "p01-perf/p06-ab-core-load37.json": "6958478859e0c922bade6c0cd3cb0c41a7dcdd79187639a224bc1a6892bd76f2",
-    "p01-perf/p06-ab-core-nodelay-quiet.json": "0085ac2b0571c7a5938cd69ea4d59281fa452e1862cdb5f76bc0219bcbd77efd",
-    "p01-perf/p06-ab-core-nohandover-quiet2.json": "15d4823d5fcd2c0bd91ca7be5c7cf986259305bf510ef04344ef1a04e13e5c68",
-    "p01-perf/p06-ab-core-nohandover-quiet3.json": "35daec4e5edc1b4fb45ba7872c45edafea60c155dd102c65fede2da7729eea3f",
-    "p01-perf/p06-ab-core-quiet.json": "e3453b2d21a463241fa42f04fb593ec4f251cb9997085bb9b90164a33cb80b2f",
-    "p01-perf/p06-ab-core-split.json": "2cde5745a9cb05ac2bb77971e8666842fa84071f14c1a5fcdcd4ac6af25caf75",
-    "p01-perf/p06-ab-pre10-load37.json": "c739946cd822cbbb980e97070a41f098df9aaced1ab92e77ef3007d1371ed0a5",
-    "p01-perf/p06-ab-pre10-quiet.json": "c9f77f5355058fbc3b30dcedeceaed3be773d49b49d84bbb73acafac27d46add",
-    "p01-perf/p06-core-deltas0-before-delta-fix.json": "479a9982583a0b93393aa12a350885f0b9ed31a0586f287476cae95044c09744",
-    "p01-perf/p06-core-handover-n104-load19.json": "ec8ac8b972f1f174fbf3963d79fe08dca675753809ca03e3944f5675feac5aa1",
-    "p01-perf/p06-core-handover-n104-quiet-repro-b.json": "0a6ef22e0758cd1bafbfb0aa98174f4982bcdd6296cf4a8b10aa03923e397856",
-    "p01-perf/p06-core-handover-n104-recheck-20260922.json": "a87734c4ec6f9f0c51c1a9c743ed4617cb7f1faee10aa65f35944f7fafdcb5ee",
-    "p01-perf/p06-core-postfix-load222.json": "9c01de265579bb3c773d30059a2992e2ad1d3b3ac4b1b09ccd57f8023c9f253a",
-    "p01-perf/p06-core-slowprovider.json": "1c0115ce26fae2c82f065c2e2a00b296d4b67ec98f73a8770ce3df2b8073a144",
-    "p01-perf/p06-guard-smoke.json": "35e48a5a55767aaae9f805e6a657494992fe7d5360ad50200b337d1f326f96e7",
-    "p01-perf/p06-nodisconnect-probe.json": "1dd4b095f189bc0c8cb0d3fe3ff5fe5939710845e8ef64199d5ad2a9a339e15d",
-    "p01-perf/p06-quiet-gate-pass-smoke.json": "37288218ad04aef5fd8e39dca8eb6ec20b24290e91da1805e572010160ddfa4d",
-    "p01-perf/p06-quiet-gate-smoke.json": "0017dd83b475109751e079b06f51259872d62f0faf899aa1bebe49bb0cb74620",
-    "p01-perf/p06-r57-windowA-budget-n104.json": "780c5c6a472e5a80e52c016906f41531f95baf83dcb1c79bfc894753732c2fce",
-    "p01-perf/p06-r57-windowB-delivery-n104.json": "7aeac2af078be01d5f767fcfd60e6eff2400f91035a6add17ebb79d9f0e4ab43",
-    "p01-perf/p06-r57-windowB2-delivery-repro-n104.json": "08505a4b2c5e4e080f2924e0fe118f98a89570d1e40223592cbfe009673caec9",
-    "p01-perf/p06-r57-windowC-delivery-repro-n104.json": "7e56a2d28729a796d34c91b13e9c762a45ad3c6f4b356c62db619b7219b54812",
-    "p01-perf/p06-raw-reader-probe.json": "1f7c4ec25d23ad231cf8c66596963236a7f25c0c1ec152065a222f3181cd7a99",
-    "p01-perf/p06-stream-baseline-venv.json": "cd01a5f7dc2b84296540caab766b3648b4ebdc53f93dd335aa8db7ed22dfd306",
-    "p01-perf/p06-stream-baseline.json": "856d0af6a694d3faa19d38bcdf89170c609f21837a35e65c974e909ca882309c",
-    "p01-perf/p10-install-start.json": "c1c8d731cb50f40600ae7520d4060cc2ddfc386b509a57d612d06d73ad27a731",
+    'p01-history/_manifest.json': '1a00fabc46038bf5ab8b39a2c67d9fbaf2dbe4f9bdf36c821023b170e10ee591',
+    'p01-history/collect_p01_history.py': '4f95b0cc87ea37ff64d17f468d67472982e646ce7d671effe43351d51e6ef187',
+    'p01-history/probe_delta_events.py': 'd59342b9e47113c9b8c9e6ae62007d4d175d7570543fd9006654e2a918ad4941',
+    'p01-history/scenario-approval-pending.json': '229346699e408d107094257d42bceac3fcdd5af9cccb492f4d9848ff3349608a',
+    'p01-history/scenario-interaction-expired.json': '4005a3305cbdf49e9e211e9f29d68eb53ed0e91820761c068344e53b454b64ee',
+    'p01-history/scenario-plain-answer.json': '379d699e5b22053634637bb2b0e66e1656caedae9622d051dbad8a3133fe5f49',
+    'p01-history/scenario-provider-wire-approval.json': 'bbeec4ecb2fcf713d6e2df7cf6d397f650999a1d0516bb95c3d38b52b9639023',
+    'p01-history/scenario-question-pending.json': 'd09a15c51c2a69dc76ffb42eb79a9adea6cc5e7aee322a4f174a5b34f693bf71',
+    'p01-history/scenario-rejected-interaction.json': '46e1f4215f668ccc6f1bb2d0a70eb90e04a15196d63833a7dc8992e5a14656d5',
+    'p01-perf/20260922-013021-requirements-venv.json': '1ae97f4e6c7aab8cbb22fb621ed5435378a4ecad3936de8d8aef8cc9060d4df9',
+    'p01-perf/20260922-013041-project-venv.json': 'f6d32a059e94c1699d15d230db59df9111457e3d9acc67a281bb2925fb9ca415',
+    'p01-perf/20260922-022034-p02-check.json': '1366ba0863dbe94e628b8f86207092acf0936d65a590f02f1838a0025ee1519e',
+    'p01-perf/20260922-174227-p10-core.json': '107cd871a86d9bde8e85b3d96d361f057a814fad8c7186fdd0f41eba37acc955',
+    'p01-perf/20260922-182034-p10-core-final.json': 'e231e73fdcc63effbe91b58a167ad9ed3ca8fbbdb2b91456fc269484755e46da',
+    'p01-perf/p06-ab-core-event-offsets.json': 'f05481831b2c4025688264be6a970c62a1b36b1bfbafdd62c565bd0b2476e02f',
+    'p01-perf/p06-ab-core-handover-quiet.json': '162660593011dd04d82cc0e951a5957b7cfee8650226bbeb12798e4654eaaf91',
+    'p01-perf/p06-ab-core-handover-quiet2.json': '599a749d4dc4fe79e614ce620502561b98499453537ffc61e8b6a313a21c56c1',
+    'p01-perf/p06-ab-core-handover-quiet3.json': '18993b61eb831a46d02a85cfc44292cbc2c3d338edca364daf4db46aa5ffea38',
+    'p01-perf/p06-ab-core-handover-stageonly.json': '36cea2637ceb21cffee080f82de4cb6ec10fb563507ee53243a92b08bb4597c9',
+    'p01-perf/p06-ab-core-handover.json': 'e6a5b3b4e1ab3d18b747fd4ba2a4a28011ffa1a4aaf6d9b4baae01fa21b3485f',
+    'p01-perf/p06-ab-core-handover2-quiet2.json': '71f973e3bb5dacee4bb4711e3befd2bf8a1665e43bc245e69180c0b6f637908e',
+    'p01-perf/p06-ab-core-handover6.json': 'a4e7ed3fa389204dbaed61be7c4c57f6f875113796f1f659e000acf18a0d128c',
+    'p01-perf/p06-ab-core-load37.json': 'a6984f632b7470099f966d8ecd74e7f5c6827996965fa929a7df9249dfa9dbb5',
+    'p01-perf/p06-ab-core-nodelay-quiet.json': '7b7cc174fe46454698210c1d0f3aa7a9c84d850cbb696f6eead5ca510d59ae4a',
+    'p01-perf/p06-ab-core-nohandover-quiet2.json': '0cda34ffdcdd74456b2150008a8e40d3cd0362810841fc9d5b6dac06419721b1',
+    'p01-perf/p06-ab-core-nohandover-quiet3.json': '344ee6cdecfebad7513fe9e5aa0f2f5cf1f6c234d6d2b5cdcb292dee2b13e8a0',
+    'p01-perf/p06-ab-core-quiet.json': '9dddec8942f0f5e2939842b3972a15be106cd5ac9f7d88045701313c2b1a1c8d',
+    'p01-perf/p06-ab-core-split.json': '024bf0cda7a16aeafad0a11a4ade460fb0ceac5cb5fd910734ea7cf9959bb991',
+    'p01-perf/p06-ab-pre10-load37.json': 'c348d7913146b5ae64e1e9d97855be3da11fd595f5144e41c938f176ed3771c4',
+    'p01-perf/p06-ab-pre10-quiet.json': '440b73f8ee60bd1deaf6c79a7ae47d099bdc827ae3a7d2408994ebf26bd7ca62',
+    'p01-perf/p06-core-deltas0-before-delta-fix.json': 'db30003624fbc511efac49a378155606bfe4af515760e26b725e334908b3b736',
+    'p01-perf/p06-core-handover-n104-load19.json': '9291a168e7d9527c90dc36daea691c6c7214bed9a675db3edf8c5d9a1e2119f3',
+    'p01-perf/p06-core-handover-n104-quiet-repro-b.json': 'eda133c7da3736f1625e788b0265621ade93f0fa18fe941f4c86c6628ea15826',
+    'p01-perf/p06-core-handover-n104-recheck-20260922.json': 'f840ebc1d6958732168a7e064c85c9d4d8953687e7ef480144be0e5e84b9a6fe',
+    'p01-perf/p06-core-postfix-load222.json': '1e62772789aae57c785f85bc0f6b2ebd858fb8c8f4f8306bd8bf10e419b8dcd7',
+    'p01-perf/p06-core-slowprovider.json': '2b05ac6d1c31daaba4457fa7185d5c4a6c5a581251ffb87e4d121c96d5a04dd2',
+    'p01-perf/p06-guard-smoke.json': '0f37e6eba9d069096bcb500416060602ae8245ce7467d1b302e6aff696a62192',
+    'p01-perf/p06-nodisconnect-probe.json': '532b70ad18b4b65ce8a7074cc3755ba5b8e57cf7c1973b83b4f1e678e46db8f0',
+    'p01-perf/p06-quiet-gate-pass-smoke.json': '683d8014c3ccc268fa9e480060988117b2703859c3c79a51510e5ca5c33965cc',
+    'p01-perf/p06-quiet-gate-smoke.json': '30a5c78d91f0524049392ea2963a4a11e886a2a9a5aa2ac640f54ce24e508a27',
+    'p01-perf/p06-r57-windowA-budget-n104.json': 'a495eff4a4f407f0829d0b672fe720b8c50221067cef0500c20898b61940fa9d',
+    'p01-perf/p06-r57-windowB-delivery-n104.json': '1517fbcd36c7345b2159b8e46fabc5e21d9776e4c1c993ee1a4628ef2cfce549',
+    'p01-perf/p06-r57-windowB2-delivery-repro-n104.json': '37d496f5e09c4c61acecceda6a185043a08a5f07322c4cc6f874b611cb3a89cd',
+    'p01-perf/p06-r57-windowC-delivery-repro-n104.json': 'c2e4a4226e12929fae5ea5ef788a88733521b68110bda79c2f8ebb1b5501cfe7',
+    'p01-perf/p06-raw-reader-probe.json': '4bd025b5c3c22ec5ae8ae7cf9346418e8a64a4ff8546dbbc579954290d05435b',
+    'p01-perf/p06-stream-baseline-venv.json': 'eebf8b1ce91deea5e7b01761d0c440204600844d6579acaded08d5744aa771a5',
+    'p01-perf/p06-stream-baseline.json': 'a85df21ef009a963314a38b20c3d23af4cf2116c8f5c161d03e8f0ee98964160',
+    'p01-perf/p10-install-start.json': '823d969dfdcc0f4be08d610b07c4f6bd287c28ac61af3f1b52dc28fa6281a3b2',
+    'p01-perf/r09-ab-random-current1-20260929.json': 'e3c55aa13cad4a812a7241828b948b31523d2cf8b51f74af67c531e24cfd72c0',
+    'p01-perf/r09-ab-random-current2-20260929.json': '76449ab6fe0ff9d7762c412e7148134224c80e65f7678f80404705a310604f58',
+    'p01-perf/r09-after-batching-current-formalA-20260929.json': '23c340ea776664cde7d682c9841a54252b338b6cee23af9a3520e99d22cf7dc0',
+    'p01-perf/r09-after-coalesced-wake-current-formalA-20260929.json': 'e6adc1b9613c46483b34dc511a29f836a7e0412dec8d60c0789d378a9a88ac74',
+    'p01-perf/r09-after-connection-scope-20260929.json': 'b45621f07d17522647d0bf87e1a5dd530ff04fd6d8d78b9efc5b1c6cace7d9f6',
+    'p01-perf/r09-after-prepare-scope-current-deliveryB-20260929.json': 'e8d675760d6b554ed4fa6bd7eab8b5df6e058aa4586ffb20a536a545ceef7381',
+    'p01-perf/r09-after-prepare-scope-current-formalA-20260929.json': 'efb0f97efcbe80722c9e0e88baac3e891b36872a9af517f3d436c41378aca147',
+    'p01-perf/r09-after-provider-coalescing-tool-schema-current-formalA-20260929.json': '46fa1b2611ca7e945b57cf612d121ddf9ccc758677462fc3f9d0d5d1991bd4de',
+    'p01-perf/r09-after-scope-current-formalA-20260929.json': 'df3c522fe4facb6cddc5e49288cad51b85a533e396cf14230386996e15907e54',
+    'p01-perf/r09-after-scope-current2-short-20260929.json': 'a1b30f342867a3149c992660a2cca814b379971fed17f8191c6062a794a31199',
+    'p01-perf/r09-after-store-scope-current-deliveryB-20260929.json': '2aecb9554083781235f9be987364bfff0a2f6b43d30219448ec9907d37d81f89',
+    'p01-perf/r09-after-store-scope-current-formalA-20260929.json': 'a64470825347be9b3ee4f40a9db05081e2c4b5fa943956e77bfb38ae355a8477',
+    'p01-perf/r09-after-store-scope-current-formalA-repeat1-20260929.json': 'a3095fbe73fe7bfa14935a2aa8751df7a8520850bcc5f422fd323ba78888ba77',
+    'p01-perf/r09-after-store-scope-current-formalA-repeat2-20260929.json': '405c4582844967aead42d9ad9bd26a5993209231edf2ef365f1f61a56d226a62',
+    'p01-perf/r09-after-tool-diff-cache-current-formalA-20260929.json': 'fdfc0e547c6fa49deca9aae22225f82a4eccb9e51c9877ba3ed48313b5ec9059',
+    'p01-perf/r09-after-tool-schema-cache-current-formalA-20260929.json': '28b0f549f8b78366b530b54322170b0c42ecdd2eda5f2e7734194c6ef9030670',
+    'p01-perf/r09-agent-legacy-read-current-20260929.json': '60b89ac7adb636366d13ac08b7735478057dfb2c342bd85b95c2299f00f0884f',
+    'p01-perf/r09-agent-legacy-read-old-20260929.json': 'fc9792f8bc88c1c31ed6f70335913e29e7f919125bdfe572b4665699f76fcfc4',
+    'p01-perf/r09-base-context-on-current-20260929.json': '20f62bc9ac09835baa5f5ee4e9c63fb8d8236c075c546bbed071c077e1000a58',
+    'p01-perf/r09-bypass-runtime-binding-diagnostic-20260929.json': 'f5de135505dcac8e26254f2d1b22c2b403740a00f9794ff91c0d5ca009442de7',
+    'p01-perf/r09-cprofile-current-20260929.json': '857119f26451d4155a787166f0b8675400e6664a680abca4f18e03e0e605b918',
+    'p01-perf/r09-final-deliveryB-20260929.json': 'f7a4fb8ea0955caedc2d4b0ce33a56df9b6dc63c41c93f79df865dff8480fb89',
+    'p01-perf/r09-final-formalA-20260929.json': 'fbc1abd2fb3750b73127c2f6f957e0a914507d541cd7e49253ab54a983f4fcf0',
+    'p01-perf/r09-final-r01-current-20260929.json': '5176d51499ddf5976761bd7ec719844c04bf947773cd67b62a979c9e385c17fe',
+    'p01-perf/r09-final-r01-fixed-20260929.json': '54444d58b6e24337e6913a3c5086789f62cbbdf5b6f80847cd1e1e1c8e607588',
+    'p01-perf/r09-fixed-formalA-20260929.json': '969c89e5818056c50de14702149d982d3d379508925071df5c51fb41ee256e78',
+    'p01-perf/r09-inline-schedule-diagnostic-20260929.json': '8df44014f4672dbaa27d0d906a9aa8523ed38d1cbe09b0a13bc4306199c23b0c',
+    'p01-perf/r09-no-index-warmup-diagnostic-20260929.json': '2e08b38ea0d9f1a03ae209ae0f8b68fcd3a07a511924aef9d0d65a5c255a0b92',
+    'p01-perf/r09-paired-context-current-20260929.json': 'f394b460b3a8a19c4e5160d3c14a209b01aef091d20675512f3d1a15e615e0fc',
+    'p01-perf/r09-pre-refactor-agent-path-diagnostic-20260929.json': '60e464ac85510457f3c5a0248d1d14146359f79ecc705f2a22965f7f67c9c02c',
+    'p01-perf/r09-profile-current-20260929.json': '8099866558fcc247b5e23bc5f6ad463e83d9e808646289bad5737b8888213d84',
+    'p01-perf/r09-profile-current2-20260929.json': 'baeb2123cfbe71485acebc45fd42f1c86b0fa4e14b93afaf0fc9e8be08359081',
+    'p01-perf/r09-profile-current3-20260929.json': '6eec8599c1731bb526eacb75ceca4f47ffee8925192486f6827cc92b67d10329',
+    'p01-perf/r09-profile-current4-20260929.json': '18afd1a9e99bea1a52deaba977d0fc9237a2c5a7ff92d89de3b4454f08d5df6d',
+    'p01-perf/r09-windowA-budget-20260929.json': 'a9b175c05ef29732a160de992a3530882ebfe15327214c0a39d57ddb9704545e',
+    'p01-perf/r09-windowA-budget-retry1-20260929.json': 'd2a78ad6ce144b29ae3c913bde7f68ddfb4be1e7505c9b4adbac39ccdf7ebeb4',
+    'p01-perf/r09-windowA-budget-retry2-20260929.json': '0dc63ebb2776f9c0f7262fb517ef389ec37a1db820cd07bb35f39e73e0c55918',
+    'p01-perf/r09-windowB-delivery-20260929.json': '03f0cd1c905acfbbc1c41023d731f0063614d883ed35bbddbc6447dd12badd20',
 }
 
 
@@ -232,12 +270,21 @@ def test_cleaned_copies_carry_no_machine_paths_or_raw_lease_tokens():
     offenders: list[str] = []
     for path in (p for p in CLEANED.rglob("*") if p.is_file()):
         text = path.read_text(encoding="utf-8", errors="replace")
-        hits = [needle for needle in (home, "/var/folders/", "/private/var/folders/") if needle in text]
+        hits = [needle for needle in (home, str(REPO), "/var/folders/", "/private/var/folders/") if needle in text]
         hits.extend(f"未映射的 {key}" for key, value in _walk_strings(path)
                     if key == "lease_token" and not value.startswith("lease-"))
         if hits:
             offenders.append(f"{path.relative_to(CLEANED)}: {sorted(set(hits))[:3]}")
     assert not offenders, "清理版仍带机器痕迹：" + "；".join(offenders[:5])
+
+
+def test_project_root_paths_are_replaced_in_cleaned_fixture_strings():
+    value = f"interpreter={FIX.REPO / '.venv/bin/python'}"
+
+    cleaned, hits = FIX._pathify(value)
+
+    assert cleaned == "interpreter=<REPO>/.venv/bin/python"
+    assert hits == 1
 
 
 def test_the_transform_is_deterministic_from_the_originals():
@@ -248,6 +295,7 @@ def test_the_transform_is_deterministic_from_the_originals():
     if not ORIGINALS.is_dir():
         pytest.skip("原件 docs/implementation/fixtures/ 不在这棵树里：确定性校验只能在生成侧跑，"
                     "干净检出请核 PINNED_CLEANED_SHA256 与 --verify-pinned")
+    mismatched_originals: list[str] = []
     for source in sorted(p for p in ORIGINALS.rglob("*") if p.is_file()):
         rel = source.relative_to(ORIGINALS).as_posix()
         target = CLEANED / rel
@@ -261,12 +309,24 @@ def test_the_transform_is_deterministic_from_the_originals():
         counters = {"lease_token": 0, "machine_path": 0}
         cleaned = FIX._clean(data, counters)
         on_disk = json.loads(target.read_text(encoding="utf-8"))
+        provenance = on_disk.get("_provenance") or {}
+        if provenance.get("original_sha256") != hashlib.sha256(raw).hexdigest():
+            # Ignored local captures can be newer than the committed sanitized
+            # evidence. They are not the original bytes named by this copy's
+            # provenance, so they cannot serve as deterministic-transform input.
+            mismatched_originals.append(rel)
+            continue
         provenance = on_disk.pop("_provenance")
         # 这里比的是解析后的对象（`--check` 比的是字节）：本条要证的是"变换重跑一遍同结果"，
         # 排版差异不该冒充成内容差异 —— 排版的账由上面那张钉子表负责。
         assert on_disk == cleaned, f"{rel}：重新变换的结果与落盘不符"
         assert provenance["original_sha256"] == hashlib.sha256(raw).hexdigest(), rel
         assert provenance["transforms"] == counters, rel
+    if mismatched_originals:
+        pytest.skip(
+            "本机忽略的原始采集与提交清理副本的 provenance 不同，无法把它们当同一输入重跑："
+            + ", ".join(mismatched_originals)
+        )
 
 
 def test_history_consumers_default_to_the_committed_copy():

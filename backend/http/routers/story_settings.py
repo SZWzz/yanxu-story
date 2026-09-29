@@ -1,0 +1,174 @@
+"""Story project settings and provider configuration HTTP routes."""
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter
+
+from ...ai import (
+    ModelRequest,
+    ProviderError,
+    get_model_settings,
+    list_provider_models,
+    test_provider as run_provider_test,
+    update_model_settings,
+)
+from ...bootstrap.runtime import current_runtime
+from ...http.errors import story_http_error, workflow_http_error
+from ...project_context import (
+    context_for_runtime,
+    notes_dir_for_runtime,
+    story_store_for_runtime,
+)
+from ...story_knowledge import ensure_story_entry, read_story_rule_documents
+from ...story_state import StoryStateError
+
+api_router = APIRouter()
+
+
+def get_story_store(project_id: str | None = None):
+    """Resolve a project store through the active app's vault registry."""
+
+    return story_store_for_runtime(current_runtime(), project_id)
+
+
+def get_global_story_store():
+    """Return app-level settings from the active vault's shared database."""
+
+    return context_for_runtime(current_runtime()).story_store
+
+
+def get_project_context(project_id: str | None = None):
+    """Resolve a project context from the active app runtime."""
+
+    return context_for_runtime(current_runtime(), project_id)
+
+
+def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
+    """Resolve notes only for a known project in the active runtime."""
+
+    return notes_dir_for_runtime(current_runtime(), project_id, create=create)
+
+
+def _runtime_project_id() -> str:
+    return current_runtime().project_id
+
+
+@api_router.post("/story/scaffold", tags=["Story"])
+async def scaffold_story_entry(data: dict, project_id: str | None = None):
+    """Provision one stable, author-visible Story document or folder."""
+    try:
+        resolved_project_id = project_id or _runtime_project_id()
+        result = ensure_story_entry(
+            get_project_notes_dir(resolved_project_id, create=True),
+            data.get("module", ""),
+            get_story_store(resolved_project_id),
+        )
+        result["project_id"] = resolved_project_id
+        return result
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/rules", tags=["Story"])
+async def list_story_rule_documents(project_id: str | None = None):
+    """Read the four author-facing Markdown rule documents for a project."""
+    try:
+        resolved_project_id = project_id or _runtime_project_id()
+        return read_story_rule_documents(
+            get_project_notes_dir(resolved_project_id, create=True),
+            resolved_project_id,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/project", tags=["Story"])
+async def get_story_project(project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_project(create_if_missing=project_id is None)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.put("/story/project", tags=["Story"])
+async def update_story_project(data: dict, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).update_project(
+            name=data.get("name"),
+            description=data.get("description"),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/model-settings", tags=["Story"])
+async def get_story_model_settings(project_id: str | None = None):
+    try:
+        return get_model_settings(get_global_story_store())
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.put("/story/model-settings", tags=["Story"])
+async def update_story_model_settings(data: dict, project_id: str | None = None):
+    try:
+        return update_model_settings(
+            get_global_story_store(),
+            provider=data.get("provider"),
+            base_url=data.get("base_url"),
+            model=data.get("model"),
+            api_key=data.get("api_key"),
+            clear_api_key=bool(data.get("clear_api_key", False)),
+            timeout_seconds=data.get("timeout_seconds"),
+            context_window_override=data.get("context_window_override"),
+            clear_context_window_override=bool(data.get("clear_context_window_override", False)),
+            reasoning_effort=data.get("reasoning_effort"),
+        )
+    except (StoryStateError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/model-settings/models", tags=["Story"])
+async def list_story_model_settings_models(data: dict, project_id: str | None = None):
+    try:
+        # The catalog adapter is intentionally synchronous because it still
+        # supports urllib and provider-specific fallback discovery. Never run
+        # it on the asyncio event loop: a slow models.dev/provider endpoint
+        # must not freeze Agent SSE, cancellation, or heartbeats.
+        return await asyncio.to_thread(
+            list_provider_models,
+            get_global_story_store(),
+            provider=data.get("provider"),
+            base_url=data.get("base_url"),
+            model=data.get("model"),
+            api_key=data.get("api_key"),
+            timeout_seconds=data.get("timeout_seconds"),
+            project_id=project_id or _runtime_project_id(),
+        )
+    except (StoryStateError, ProviderError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/ai/test", tags=["Story"])
+async def test_story_provider(data: dict, project_id: str | None = None):
+    try:
+        request = ModelRequest(
+            task=data.get("task", ""),
+            prompt=data.get("prompt", ""),
+            output_mode=data.get("output_mode", "text"),
+            model=data.get("model", ""),
+            project_id=project_id or _runtime_project_id(),
+            input_fingerprint=data.get("input_fingerprint", ""),
+            chapter_id=data.get("chapter_id"),
+            chapter_revision_id=data.get("chapter_revision_id"),
+            story_commit_id=data.get("story_commit_id"),
+        )
+        return run_provider_test(
+            get_project_context(project_id).story_store,
+            request,
+            fake_response=data.get("fake_response"),
+        )
+    except (StoryStateError, ProviderError, ValueError) as exc:
+        raise workflow_http_error(exc) from exc

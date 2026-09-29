@@ -52,6 +52,7 @@ def _context(root: Path) -> AgentToolContext:
         store=StoryStateStore(root, project_id="alpha"),
         notes_root=root,
         workspace_root=root,
+        context_snapshot={"scope": "author"},
     )
 
 

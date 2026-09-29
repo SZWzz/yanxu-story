@@ -742,7 +742,9 @@ def test_context_preview_is_bounded_traceable_and_project_scoped(monkeypatch, tm
             "tag_filters": ["人物资料"],
             "source_ids": [f"entity:{entity['id']}"],
             "max_chars": 300,
-            "scope": "pov",
+            # This API test verifies bounded, traceable project context rather
+            # than POV redaction; make its intended author scope explicit.
+            "scope": "author",
         },
     )
     assert response.status_code == 200

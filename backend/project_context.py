@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from pathlib import Path
 from threading import RLock
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 
-from .story_state import StoryStateStore
+from .story_state import StoryStateError, StoryStateStore
 
 
 class ProjectContext:
@@ -95,3 +95,41 @@ class ProjectContextRegistry:
     def __len__(self) -> int:
         with self._lock:
             return len(self._contexts)
+
+
+def context_for_runtime(runtime: Any, project_id: str | None = None) -> ProjectContext:
+    """Resolve one context from an app-owned runtime and its vault registry."""
+
+    return runtime.project_contexts.get(
+        runtime.config["storage"]["notes_dir"],
+        runtime.project_id if project_id is None else project_id,
+    )
+
+
+def story_store_for_runtime(runtime: Any, project_id: str | None = None) -> StoryStateStore:
+    """Return a project store without recreating an unknown requested project."""
+
+    store = context_for_runtime(runtime, project_id).story_store
+    if project_id is not None and project_id != runtime.project_id:
+        store.get_project(create_if_missing=False)
+    return store
+
+
+def notes_dir_for_runtime(
+    runtime: Any,
+    project_id: str | None = None,
+    *,
+    create: bool = False,
+) -> str:
+    """Resolve a document root only for a project present in the shared catalog."""
+
+    effective_project_id = runtime.project_id if project_id is None else project_id
+    catalog = context_for_runtime(runtime).story_store
+    known_projects = {project["id"] for project in catalog.list_projects()}
+    if effective_project_id not in known_projects:
+        raise StoryStateError(f"project not found: {effective_project_id}")
+
+    notes_root = context_for_runtime(runtime, effective_project_id).notes_root
+    if create:
+        notes_root.mkdir(parents=True, exist_ok=True)
+    return str(notes_root)

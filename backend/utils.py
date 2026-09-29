@@ -782,63 +782,17 @@ def save_uploaded_image(
     *,
     sibling_folder: Optional[str] = None,
 ) -> Optional[str]:
-    """
-    Save uploaded media under the vault.
+    """Compatibility facade for the project attachment writer."""
 
-    Default (sibling_folder is None): store in ``_attachments`` next to the note implied by
-    ``note_path`` (drag/drop, paste, etc.).
+    from .attachment_service import save_uploaded_image as write_attachment
 
-    If ``sibling_folder`` is set (including ``""`` for vault root): store ``drawing-{timestamp}.png``
-    in that folder next to ``.md`` files — used for new drawings from the + menu.
-
-    Returns a relative path from ``notes_dir``, or None on failure.
-    """
-    base = Path(notes_dir)
-
-    if sibling_folder is not None:
-        cf = (sibling_folder or "").strip().replace("\\", "/")
-        segments = [p for p in cf.split("/") if p and p != "."]
-        if any(p == ".." for p in segments):
-            return None
-        dest_dir = base.joinpath(*segments) if segments else base
-        if not validate_path_security(notes_dir, dest_dir / ".nd_probe"):
-            return None
-        try:
-            dest_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            return None
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-        full_path = dest_dir / f"drawing-{timestamp}.png"
-        if not validate_path_security(notes_dir, full_path):
-            return None
-        try:
-            with open(full_path, "wb") as f:
-                f.write(file_data)
-            _scan_cache_invalidate()
-            return str(full_path.relative_to(base).as_posix())
-        except OSError as e:
-            logger.error("Error saving image: %s", e)
-            return None
-
-    sanitized_name = sanitize_filename(filename)
-    ext = Path(sanitized_name).suffix
-    name_without_ext = Path(sanitized_name).stem
-    timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
-    final_filename = f"{name_without_ext}-{timestamp}{ext}"
-    attachments_dir = get_attachment_dir(notes_dir, note_path)
-    attachments_dir.mkdir(parents=True, exist_ok=True)
-    full_path = attachments_dir / final_filename
-    if not validate_path_security(notes_dir, full_path):
-        logger.warning("Security: Attempted to save image outside notes directory: %s", full_path)
-        return None
-    try:
-        with open(full_path, "wb") as f:
-            f.write(file_data)
-        _scan_cache_invalidate()
-        return str(full_path.relative_to(base).as_posix())
-    except OSError as e:
-        logger.error("Error saving image: %s", e)
-        return None
+    return write_attachment(
+        notes_dir,
+        note_path,
+        filename,
+        file_data,
+        sibling_folder=sibling_folder,
+    )
 
 
 # Media file type definitions

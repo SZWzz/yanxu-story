@@ -65,7 +65,7 @@ def _frontend_diff_collections() -> list[str]:
 
 
 def _story_commit_routes() -> set[str]:
-    tree = ast.parse(_read(ROOT / "backend" / "main.py"))
+    tree = ast.parse(_read(ROOT / "backend" / "http" / "routers" / "story_records.py"))
     routes: set[str] = set()
     functions = (ast.FunctionDef, ast.AsyncFunctionDef)
     for node in ast.walk(tree):
@@ -123,7 +123,7 @@ def test_the_history_client_knows_every_collection_the_server_diffs() -> None:
 
 def test_every_story_commit_route_has_a_call_in_the_history_client() -> None:
     routes = _story_commit_routes()
-    assert routes, "backend/main.py 里找不到 /story/commits 路由：这道门禁的检查对象消失了"
+    assert routes, "backend/http/routers/story_records.py 里找不到 /story/commits 路由：这道门禁的检查对象消失了"
     service = _read(HISTORY_SERVICE)
     # The client builds the id from a variable, so the request path is matched textually — and
     # matched whole: a pattern that stops at `/diff` also accepts `/diffs`, which is exactly the

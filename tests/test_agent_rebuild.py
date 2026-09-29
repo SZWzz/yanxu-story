@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tests" / "agent_runtime"))
 
 from backend import main  # noqa: E402
+from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_core.cancellation import CancellationToken  # noqa: E402
 from backend.agent_core.messages import content_text  # noqa: E402
 from backend.agent_core.types import (  # noqa: E402
@@ -545,7 +546,6 @@ def test_write_tool_is_deferred_until_author_approval(tmp_path):
         "run_queued",
         "run_started",
         "model_started",
-        "history_scope",
         "execution_plan",
         "tool_requested",
         "approval_required",
@@ -963,7 +963,7 @@ def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(mo
         lambda _project_id: tmp_path,
         stream_fn_factory=lambda **_kw: core_script(output_text="HTTP 回答"),
     )
-    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
     # `with TestClient(...)` runs the app lifespan, which resolves the vault from
     # `main.config`; unpatched, this test opens the real `data/` vault.
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))

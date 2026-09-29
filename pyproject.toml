@@ -82,7 +82,7 @@ storyide = "backend.cli:main"
 storyide-mcp = "mcp_server:main"
 
 [tool.setuptools]
-packages = ["backend", "backend.agent_core", "backend.agent_runtime", "mcp_server", "plugins"]
+packages = ["backend", "backend.agent_core", "backend.agent_runtime", "backend.bootstrap", "backend.http", "backend.http.routers", "mcp_server", "plugins"]
 include-package-data = true
 
 [tool.setuptools.dynamic]

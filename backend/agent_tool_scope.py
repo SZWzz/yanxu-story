@@ -1,0 +1,589 @@
+"""Turn-bound scope resolution and history projection for Agent execution."""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Mapping
+
+from .agent_tool_contracts import AgentToolContext
+from .scope_projection import project_cognitive_record
+from .story_state import COGNITION_BEARING_RECORD_TYPES, StoryStateError, StoryStateStore
+
+
+def _judgeable(store: StoryStateStore, records: Any) -> list[tuple[str, str]]:
+    """Only pass records belonging to this project into scope adjudication."""
+
+    return store.judgeable_records(records)
+
+
+def _unique_withheld(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[tuple[str, str]] = set()
+    unique: list[dict[str, Any]] = []
+    for row in rows:
+        key = (str(row.get("record_type") or ""), str(row.get("record_id") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(row)
+    return unique
+
+
+def _withheld_record(active: Mapping[str, Any], verdict: Mapping[str, Any]) -> dict[str, Any]:
+    """挡下的那条只回身份与理由 —— §4.3 要的是"不揭露"，连顺带回声都不该有。"""
+
+    return {
+        "record_type": str(verdict.get("record_type") or ""),
+        "record_id": str(verdict.get("record_id") or ""),
+        "reason": str(verdict.get("reason") or ""),
+        "epistemic": str(verdict.get("epistemic") or ""),
+        "coverage_gap": bool(verdict.get("coverage_gap")),
+        "viewer_entity_id": active["viewer_entity_id"],
+    }
+
+
+def _scope_window(
+    limit: int,
+    fetch_page: Callable[[int, int], list[Any]],
+    judge: Callable[[list[Any]], tuple[list[Any], list[dict[str, Any]]]],
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """**先判后切**：一页判一次，凑满名额就停 —— 被挡的那一行不许占掉可给那一行的名额。
+
+    原来各处写的都是 `store.list_*()[: args.limit]` 之后才判范围，两处不对：
+    1. 窗口里被挡的行把名额吃掉，POV 档拿到比 `limit` 少甚至空的列表，而窗口外明明有可给的行 ——
+       这些工具没有 offset，模型问不回来，只能把"没读到"当成"没有"。
+    2. `withheld` 因此只说窗口内挡下的那些，读起来像"这一趟能问的都问过了"。
+
+    也不是一次把整表判完：`filter_records_for_scope` 逐条要开好几次查询（2026-09-27 本机实测约
+    1.2 ms/条），几百行的表会把一次清单调用拖到几百毫秒。判到凑满即停，代价绑在 `limit` 上；
+    只有真被挡下行时才继续往下走。走满名额之后剩下的行既不给也不点名，那正是 `limit` 的含义。
+    """
+
+    kept: list[Any] = []
+    withheld: list[dict[str, Any]] = []
+    previous_page: list[Any] | None = None
+    offset = 0
+    size = max(1, int(limit))
+    while len(kept) < size:
+        page = fetch_page(offset, size)
+        if not page or page == previous_page:
+            break
+        previous_page = page
+        allowed, blocked = judge(page)
+        kept.extend(allowed[: size - len(kept)])
+        withheld.extend(blocked)
+        offset += len(page)
+        if len(page) < size:
+            break
+    return kept, _unique_withheld(withheld)
+
+
+def _sliced(rows: list[Any]) -> Callable[[int, int], list[Any]]:
+    """Expose an in-memory list through the same offset/limit page contract."""
+
+    def fetch(offset: int, size: int) -> list[Any]:
+        return rows[offset : offset + size]
+
+    return fetch
+
+
+def _canonical_record_text(record_type: str, payload: Mapping[str, Any]) -> str:
+    fields = {
+        "fact": ("predicate", "object_value", "status"),
+        "relationship": ("relation_type", "status"),
+        "relationship_episode": ("status", "occurrence", "note"),
+        "event": ("title", "summary", "occurrence"),
+        "thread": ("title", "summary", "status"),
+        "thread_node": ("stage", "note", "occurrence"),
+    }.get(record_type, ())
+    return "\n".join(
+        f"{name}: {payload[name]}" for name in fields if str(payload.get(name) or "").strip()
+    )
+
+
+def _record_verdict(
+    ctx: AgentToolContext, active: Mapping[str, Any], record_type: str, record_id: str
+) -> dict[str, Any] | None:
+    """单条记录的范围判定：None = 可给；否则回挡下的说明（只带身份与理由）。
+
+    拿着 id 再问一次，和从搜索里直接读到正文，是同一条泄漏的两半 —— 只堵前一半
+    等于允许模型用历史里那条 id 把秘密换回来。
+
+    两档都要问：作者档那一支的判定只挡 `visibility`（`#StoryStateStore.record_scope` 里
+    `clean_viewer is None` 那一段），所以"作者能看到自己全部资料"这句不受影响（DEC-007）。
+    """
+
+    verdict = _record_scope_details(ctx, active, record_type, record_id)
+    return None if verdict is None or verdict["allowed"] else _withheld_record(active, verdict)
+
+
+def _chapter_verdict(
+    ctx: AgentToolContext, active: Mapping[str, Any], chapter_id: str
+) -> dict[str, Any] | None:
+    """Use the shared record verdict for chapter-scoped read and workflow tools."""
+
+    return _record_verdict(ctx, active, "chapter", chapter_id)
+
+
+def _record_scope_details(
+    ctx: AgentToolContext, active: Mapping[str, Any], record_type: str, record_id: str
+) -> dict[str, Any] | None:
+    if not str(record_id or "").strip():
+        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，
+        # 送去判定只会得到 `record_id is required` —— 让调用方按"这一层判不动"继续往下走
+        return None
+    return ctx.store.record_scope(
+        record_type=record_type,
+        record_id=record_id,
+        viewer_entity_id=active["viewer_entity_id"] or None,
+        at_position_id=active["story_position_id"] or None,
+        reader_position_id=active.get("reader_position_id") or active["story_position_id"] or None,
+    )
+
+
+def _project_direct_cognitive_record(
+    row: Mapping[str, Any],
+    *,
+    active: Mapping[str, Any],
+    verdict: Mapping[str, Any],
+    record_type: str,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if not active["filtered"] or record_type not in COGNITION_BEARING_RECORD_TYPES:
+        return dict(row), None
+    projected = project_cognitive_record(
+        row,
+        verdict,
+        record_type=record_type,
+        record_id=str(row.get("id") or ""),
+        canonical_text=_canonical_record_text(record_type, row),
+    )
+    if projected is not None:
+        return projected, None
+    return None, {
+        **_withheld_record(active, verdict),
+        "reason": "该视角没有可发送的人物信念投影",
+    }
+
+
+def _scrub(row: Mapping[str, Any] | None, *, keep: tuple[str, ...]) -> dict[str, Any]:
+    """挡下之后仍要能说出"是哪一条"：只留白名单里的身份字段，正文一律不带。"""
+
+    return {key: value for key, value in (row or {}).items() if key in keep}
+
+
+# 旧历史里能被重判的身份：只到"哪条记录"这一格，不猜正文里提到了谁
+_HISTORY_RECORD_TYPES = {
+    "entity",
+    "fact",
+    "relationship",
+    "relationship_episode",
+    "event",
+    "thread",
+    "thread_node",
+    "chapter",
+}
+
+
+def _reference(kind: str, ident: str) -> tuple[str, str] | None:
+    """把一格指认归一成 `(类型, 纯 id)`。
+
+    实测里 RAG 的条目会同时给 `type="chapter"` 与 `id="chapter:chapter_xxx"`，
+    而 `source_id` 还带 `#scene` 这类片段后缀：不归一就会去问一个不存在的记录，
+    一次读工具因此整个报错（判据里那条 `scope reference points at a missing record`）。
+    """
+
+    clean_kind = str(kind or "").strip()
+    clean_id = str(ident or "").strip()
+    if not clean_kind or not clean_id or clean_kind not in _HISTORY_RECORD_TYPES:
+        return None
+    if clean_id.startswith(f"{clean_kind}:"):
+        clean_id = clean_id[len(clean_kind) + 1 :]
+    clean_id = clean_id.split("#", 1)[0].strip()
+    return (clean_kind, clean_id) if clean_id else None
+
+
+def _embedded_json(raw: Any) -> Any:
+    """把"看着是 JSON 的字符串格"解开来：解不出对象/数组就回 None，调用方按原样留着。
+
+    存储层有些列是**整份载荷装在一个字符串里**回来的（`preflight_json`、`payload_json`）。
+    通用树过滤器只走 Mapping/list，不解开就看不见里面写着哪一章（片 9、片 22 各实测到一格）。
+    """
+
+    if not isinstance(raw, str) or raw.lstrip()[:1] not in ("{", "["):
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, (Mapping, list)) else None
+
+
+def _records_inside(
+    node: Any,
+    note_index: Mapping[str, str] | None = None,
+    bare_types: Mapping[str, str] | None = None,
+) -> list[tuple[str, str]]:
+    """从一份旧工具回包里抖出"它端过哪些记录"。
+
+    不看它自己声明的档位：上一回合的回包可能早于这一层（根本没有 `scope` 信封），
+    信它自报就等于让被审的那一方决定怎么审。
+
+    `note_index`（笔记路径→章节 id）是给"按文件回来的那一类条目"补身份的：
+    检索的笔记块只带 `path`，没有 `type/id`，通用过滤器原本认不出它读的是哪一章，
+    于是同一份正文 `read_chapter` 挡住了、检索片段却照样端出去。
+
+    `bare_types`（id→记录类型）是给"整行嵌在别人快照里"的那一类补身份的：
+    审计报告的 `context.entities` / `.facts` 端的是存储层原始行，只有 `id` 没有 `type`。
+    类型由存储层回答，不在这里按 id 前缀猜。
+    """
+
+    found: list[tuple[str, str]] = []
+    if isinstance(node, Mapping):
+        kind = str(node.get("type") or node.get("record_type") or "").strip()
+        ident = str(node.get("id") or node.get("record_id") or "").strip()
+        reference = _reference(kind, ident)
+        if reference is None and not kind and bare_types:
+            reference = _reference(bare_types.get(ident, ""), ident)
+        if reference is not None:
+            found.append(reference)
+        source_id = str(node.get("source_id") or "")
+        prefix, _, rest = source_id.partition(":")
+        reference = _reference(prefix, rest)
+        if reference is not None:
+            found.append(reference)
+        # 有些行不报自己的身份，只报"我这行活在哪一章里"（审计、发现、引用索引都是这形状）
+        located = str(node.get("chapter_id") or "").strip()
+        if located:
+            found.append(("chapter", located))
+        # 提案那一类把身份藏在 `payload` 里：键名自己说了它是哪一类记录（`fact_id`、`entity_id`…）
+        # —— 这是键名直说，不是按 id 前缀猜
+        for kind_name in _HISTORY_RECORD_TYPES - {"chapter"}:
+            subject = str(node.get(f"{kind_name}_id") or "").strip()
+            if subject:
+                found.append((kind_name, subject))
+        if note_index:
+            for raw in (node.get("path"), node.get("note_path"), rest if prefix == "note" else None):
+                chapter_id = note_index.get(str(raw or "").strip().replace("\\", "/"))
+                if chapter_id:
+                    found.append(("chapter", chapter_id))
+        for key, value in node.items():
+            if isinstance(value, (Mapping, list, tuple)):
+                found.extend(_records_inside(value, note_index, bare_types))
+            else:
+                # 有些行的身份装在字符串列里（`setting_candidates.payload_json` 写着 `chapter_id`）：
+                # 键名直说的这一层要能走进去，否则这一行在判定看来"没有身份"，就免检了
+                embedded = _embedded_json(value)
+                if embedded is not None:
+                    found.extend(_records_inside(embedded, note_index, bare_types))
+    elif isinstance(node, (list, tuple)):
+        for item in node:
+            found.extend(_records_inside(item, note_index, bare_types))
+    return found
+
+
+def _history_payloads_of(message: Mapping[str, Any]) -> list[Any]:
+    """一条工具回包里可能带着结果的几个地方，全都当候选读一遍。
+
+    实测形状（会话列里存的中立历史）：`content` 那段文本才是工具回包，而 `details` 是
+    `{"kind": "ok"}` 这样的**状态信封**。只看 `details` 会一行都读不到，
+    于是"挡下了"其实什么都没挡 —— 端到端那一趟就是这么抓到的。
+    """
+
+    payloads: list[Any] = []
+    content = message.get("content")
+    if isinstance(content, str):
+        texts = [content]
+    elif isinstance(content, list):
+        texts = [str(block.get("text") or "") for block in content if isinstance(block, Mapping)]
+    else:
+        texts = []
+    for text in texts:
+        try:
+            payloads.append(json.loads(text))
+        except (TypeError, json.JSONDecodeError):
+            continue
+    details = message.get("details")
+    if isinstance(details, Mapping):
+        payloads.append(details)
+    return payloads
+
+
+def _message_records(message: Mapping[str, Any]) -> list[tuple[str, str]]:
+    records: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for payload in _history_payloads_of(message):
+        for record in _records_inside(payload):
+            if record not in seen:
+                seen.add(record)
+                records.append(record)
+    return records
+
+
+def scope_history_for_turn(
+    store: StoryStateStore,
+    history: list[dict[str, Any]],
+    *,
+    purpose_applied: str,
+    viewer_entity_id: str | None,
+    story_position_id: str | None,
+    reader_position_id: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """把上一回合读进来的资料按**本回合**的视角重判一遍（§6 K06：旧历史不许把秘密带回本轮）。
+
+    只动 `toolResult` 那一格，且只动内容：角色序列与 `tool_call_id` 配对原样保留 ——
+    provider 把"有结果没调用"或反过来的历史当坏请求拒收，一次净化不该把整回合变成发不出去。
+
+    模型自己复述过的那段话（assistant/user 文本）**不擦**：按关键词改写会造出
+    "历史已净化"的假保证，而这一层恰恰给不出那个保证。那一格只报 `history_prose_unbounded`。
+    """
+
+    if purpose_applied == "pov_missing":
+        actions = (
+            [{"kind": "history_withheld", "note": "POV 未设置，本轮不复用历史工具材料"}]
+            if history
+            else []
+        )
+        return [], actions
+    if purpose_applied != "pov_generation" or not viewer_entity_id:
+        return [dict(item) for item in history], []
+    kept: list[dict[str, Any]] = []
+    actions: list[dict[str, Any]] = []
+    position = story_position_id or None
+    reader_position = reader_position_id or position
+    for index, item in enumerate(history):
+        message = dict(item)
+        role = str(message.get("role") or "")
+        if role == "assistant" and str(_history_text_of(message) or "").strip():
+            actions.append(
+                {
+                    "kind": "history_prose_unbounded",
+                    "index": index,
+                    "note": "上一回合的模型自述里可能带着本回合视角不该看的内容：这一层不擦，只报",
+                }
+            )
+            kept.append(message)
+            continue
+        if role not in {"toolResult", "tool"}:
+            kept.append(message)
+            continue
+        records = _message_records(message)
+        if not records:
+            kept.append(message)
+            continue
+        try:
+            verdicts = store.filter_records_for_scope(
+                _judgeable(store, records),
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=position,
+                reader_position_id=reader_position,
+            )
+        except StoryStateError:
+            # 判不动就当没这格？不行：那一格要留下"本轮没能重判历史"这句话
+            actions.append({"kind": "history_scope_unverifiable", "index": index})
+            kept.append(message)
+            continue
+        blocked = verdicts["excluded"]
+        if not blocked:
+            if purpose_applied == "pov_generation":
+                allowed = {
+                    (str(row.get("record_type") or ""), str(row.get("record_id") or "")): row
+                    for row in verdicts["allowed"]
+                }
+                projected, changed = _project_history_message(store, message, allowed)
+                kept.append(projected)
+                if changed:
+                    actions.append(
+                        {
+                            "kind": "history_projected",
+                            "index": index,
+                            "note": "历史中的正典记录已替换为本回合视角的人物认知投影",
+                        }
+                    )
+            else:
+                kept.append(message)
+            continue
+        placeholder = {
+            "withheld_by_history_scope": {
+                "reason": "；".join(
+                    dict.fromkeys(str(row.get("reason") or "") for row in blocked if row.get("reason"))
+                )
+                or "本回合的视角无权再看这一格",
+                "count": len(blocked),
+            },
+            "tool_name": str(message.get("tool_name") or ""),
+            "content": "",
+        }
+        # 占位里不留任何记录 id：那条 id 本身就是"存在这么一条"的线索
+        serialized = json.dumps(placeholder, ensure_ascii=False)
+        # provider 对 `role:"tool"` 期望的是**字符串**，对中立 `toolResult` 期望的是块列表：
+        # 换内容不许顺手换坏形状（一次净化不该把整回合变成发不出去的坏请求）
+        message["content"] = (
+            serialized if isinstance(item.get("content"), str) else [{"type": "text", "text": serialized}]
+        )
+        message["details"] = placeholder
+        kept.append(message)
+        actions.append(
+            {
+                "kind": "history_withheld",
+                "index": index,
+                "tool_name": str(message.get("tool_name") or ""),
+                "records": [f"{row['record_type']}:{row['record_id']}" for row in blocked],
+                "reason": placeholder["withheld_by_history_scope"]["reason"],
+            }
+        )
+    return kept, actions
+
+
+def _project_history_tree(
+    store: StoryStateStore,
+    node: Any,
+    allowed: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> tuple[Any, bool]:
+    """Replace allowed cognition-bearing rows in structured tool history with belief projections."""
+
+    changed = False
+    if isinstance(node, Mapping):
+        row = dict(node)
+        record_type = str(row.get("type") or row.get("record_type") or "").strip()
+        record_id = str(row.get("id") or row.get("record_id") or "").strip()
+        if not record_type and record_id:
+            record_type = str(store.record_types_for_ids([record_id]).get(record_id) or "")
+        key = (record_type, record_id)
+        if record_type in COGNITION_BEARING_RECORD_TYPES and key in allowed:
+            projected = project_cognitive_record(
+                row,
+                allowed[key],
+                record_type=record_type,
+                record_id=record_id,
+                canonical_text=_canonical_record_text(record_type, row),
+            )
+            if projected is not None:
+                return projected, projected != row
+            return {
+                "id": record_id,
+                "record_type": record_type,
+                "epistemic": str(allowed[key].get("epistemic") or "unknown"),
+                "withheld_by_history_scope": "人物认知没有可发送的信念投影",
+            }, True
+        for child_key, value in list(row.items()):
+            projected, child_changed = _project_history_tree(store, value, allowed)
+            if child_changed:
+                row[child_key] = projected
+                changed = True
+        return row, changed
+    if isinstance(node, list):
+        output: list[Any] = []
+        for value in node:
+            projected, child_changed = _project_history_tree(store, value, allowed)
+            output.append(projected)
+            changed = changed or child_changed
+        return output, changed
+    return node, False
+
+
+def _project_history_message(
+    store: StoryStateStore,
+    message: Mapping[str, Any],
+    allowed: Mapping[tuple[str, str], Mapping[str, Any]],
+) -> tuple[dict[str, Any], bool]:
+    """Project JSON tool payloads while preserving provider message/content shape."""
+
+    output = dict(message)
+    changed = False
+    content = output.get("content")
+    blocks = content if isinstance(content, list) else None
+    if blocks is None and isinstance(content, str):
+        try:
+            payload = json.loads(content)
+        except (TypeError, json.JSONDecodeError):
+            payload = None
+        if payload is not None:
+            projected, item_changed = _project_history_tree(store, payload, allowed)
+            if item_changed:
+                output["content"] = json.dumps(projected, ensure_ascii=False)
+                changed = True
+    elif blocks is not None:
+        projected_blocks: list[Any] = []
+        for block in blocks:
+            if not isinstance(block, Mapping) or not isinstance(block.get("text"), str):
+                projected_blocks.append(block)
+                continue
+            try:
+                payload = json.loads(block["text"])
+            except (TypeError, json.JSONDecodeError):
+                projected_blocks.append(block)
+                continue
+            projected, item_changed = _project_history_tree(store, payload, allowed)
+            if item_changed:
+                projected_blocks.append({**dict(block), "text": json.dumps(projected, ensure_ascii=False)})
+                changed = True
+            else:
+                projected_blocks.append(block)
+        if changed:
+            output["content"] = projected_blocks
+    details = output.get("details")
+    if isinstance(details, Mapping):
+        projected, item_changed = _project_history_tree(store, details, allowed)
+        if item_changed:
+            output["details"] = projected
+            changed = True
+    return output, changed
+
+
+def _history_text_of(message: Mapping[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(block.get("text") or "") for block in content if isinstance(block, Mapping)
+        )
+    return ""
+
+
+def resolve_turn_scope(store: StoryStateStore, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve the authoritative reader, story position, and reader position for a turn."""
+
+    from .context_prep import resolve_reader
+
+    scope = str(snapshot.get("scope") or "pov").strip().lower()
+    if scope not in {"pov", "author", "project"}:
+        scope = "pov"
+    bound_id = str(snapshot.get("chapter_id") or "").strip()
+    chapter = store.get_chapter(bound_id) if bound_id else None
+    purpose_applied, viewer, source = resolve_reader(
+        store,
+        chapter=chapter,
+        scope=scope,
+        viewer_entity_id=str(snapshot.get("viewer_entity_id") or "").strip() or None,
+    )
+    position = str(snapshot.get("story_position_id") or "").strip() or None
+    reader_position = str(snapshot.get("reader_position_id") or "").strip() or position
+    return {
+        "scope": scope,
+        "purpose_applied": purpose_applied,
+        "filtered": purpose_applied == "pov_generation",
+        "viewer_entity_id": viewer or "",
+        "viewer_entity_source": source,
+        "story_position_id": position or "",
+        "reader_position_id": reader_position or "",
+        "missing_viewer": purpose_applied == "pov_missing",
+    }
+
+
+def tool_scope(
+    ctx: AgentToolContext,
+    *,
+    chapter_id: str | None = None,
+    allow_missing_pov: bool = False,
+) -> dict[str, Any]:
+    """Resolve the current tool scope and fail closed when the POV is unknown."""
+
+    active = resolve_turn_scope(
+        ctx.store,
+        {**ctx.context_snapshot, "chapter_id": chapter_id or ctx.context_snapshot.get("chapter_id")},
+    )
+    if active.get("missing_viewer") and not allow_missing_pov:
+        raise StoryStateError(
+            "pov_viewer_required: this task has no POV character; set the chapter POV or explicitly choose author scope"
+        )
+    return active

@@ -13,7 +13,7 @@ import json
 import re
 from pathlib import Path
 from threading import RLock
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 from uuid import uuid4
 
 from . import note_index
@@ -37,7 +37,6 @@ from .utils import (
     get_note_content,
     get_notes_by_tag,
     parse_tags,
-    save_note,
     scan_notes_fast_walk,
     validate_path_security,
 )
@@ -714,6 +713,7 @@ def _write_story_document(
     *,
     expected_fingerprint: str | None,
     if_absent: bool = False,
+    before_finalize: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Write one story document *through* the document service, not beside it.
 
@@ -733,6 +733,7 @@ def _write_story_document(
         if_absent=if_absent,
         operation_id=f"story-sync-{uuid4().hex}",
         author="story-sync",
+        before_finalize=before_finalize,
     )
     if result.get("status") != "applied":
         raise StoryStateError(f"story document write not applied: {result.get('status')}")
@@ -810,6 +811,7 @@ def _append_story_rule_block(
     marker: str,
     block: str,
     store: StoryStateStore,
+    before_finalize: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Append one generated block to an author document without overwriting it.
 
@@ -829,18 +831,23 @@ def _append_story_rule_block(
         raise StoryStateError("invalid story rule document path")
 
     with _STORY_RULE_WRITE_LOCK:
-        scaffold = ensure_story_entry(root, key, store)
-        try:
-            content = target.read_text(encoding="utf-8")
-        except OSError as exc:
-            raise StoryStateError("failed to read story rule document") from exc
+        if target.exists() and not target.is_file():
+            raise StoryStateError("story entry path is not a file")
+        document_created = not target.exists()
+        if document_created:
+            content = _story_entry_template(definition)
+        else:
+            try:
+                content = target.read_text(encoding="utf-8")
+            except OSError as exc:
+                raise StoryStateError("failed to read story rule document") from exc
 
         if marker in content:
             return {
                 "module": key,
                 "path": str(definition["path"]),
                 "changed": False,
-                "document_created": scaffold["created"],
+                "document_created": False,
                 "marker": marker,
             }
 
@@ -885,16 +892,19 @@ def _append_story_rule_block(
             root,
             str(definition["path"]),
             new_content,
-            expected_fingerprint=content_fingerprint(content),
+            expected_fingerprint=None if document_created else content_fingerprint(content),
+            if_absent=document_created,
+            before_finalize=before_finalize,
         )
         return {
             "module": key,
             "path": str(definition["path"]),
             "changed": True,
-            "document_created": scaffold["created"],
+            "document_created": document_created,
             "marker": marker,
             "operation_id": operation.get("operation_id"),
             "chapter_revision_id": operation.get("chapter_revision_id"),
+            "content_fingerprint": operation.get("content_fingerprint"),
         }
 
 
@@ -2637,11 +2647,31 @@ def sync_story_rule_documents(
         return result
 
 
+def story_record_document_path(record_type: str, record: Mapping[str, Any]) -> str:
+    """Return the project-relative author document owned by one Story record."""
+
+    kind = str(record_type or "").strip().lower()
+    if kind == "entity":
+        module = _story_entity_module(record.get("kind"))
+    elif kind in {"relationship", "fact"}:
+        module = "relations"
+    elif kind == "thread":
+        module = "threads"
+    else:
+        raise StoryStateError(f"unsupported story record type: {record_type}")
+    definition = STORY_ENTRY_DEFINITIONS.get(module)
+    if definition is None:
+        raise StoryStateError("unsupported story entry")
+    return str(definition["path"])
+
+
 def sync_story_record(
     notes_root: str | Path,
     store: StoryStateStore,
     record_type: str,
     record: Mapping[str, Any],
+    *,
+    before_finalize: Callable[[dict[str, Any]], Any] | None = None,
 ) -> dict[str, Any]:
     """Persist a newly-created Story record in its author-facing Markdown.
 
@@ -2688,7 +2718,9 @@ def sync_story_record(
                 ),
                 status_allowed=ENTITY_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "人物", marker, block, store=store)
+            return _append_story_rule_block(
+                notes_root, module, "人物", marker, block, store=store, before_finalize=before_finalize
+            )
         if module == "threads":
             block = _story_rule_block(
                 marker,
@@ -2696,7 +2728,9 @@ def sync_story_record(
                 (("摘要", summary), ("状态", record.get("status"))),
                 status_allowed=THREAD_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "故事线", marker, block, store=store)
+            return _append_story_rule_block(
+                notes_root, module, "故事线", marker, block, store=store, before_finalize=before_finalize
+            )
         if module == "relations":
             block = _story_rule_block(
                 marker,
@@ -2704,13 +2738,17 @@ def sync_story_record(
                 (("主体", name), ("关系", entity_kind), ("对象", summary or name), ("状态", record.get("status"))),
                 status_allowed=RELATION_STATUSES,
             )
-            return _append_story_rule_block(notes_root, module, "关系", marker, block, store=store)
+            return _append_story_rule_block(
+                notes_root, module, "关系", marker, block, store=store, before_finalize=before_finalize
+            )
         display_kind = _rule_display_entity_kind(entity_kind)
         world_value = summary or f"类型：{display_kind}"
         if summary:
             world_value = f"{summary}（类型：{display_kind}）"
         block = f"{marker}\n- {name}：{_single_line_rule_value(world_value)}"
-        return _append_story_rule_block(notes_root, module, "规则", marker, block, store=store)
+        return _append_story_rule_block(
+            notes_root, module, "规则", marker, block, store=store, before_finalize=before_finalize
+        )
 
     if kind == "relationship":
         source = store.get_entity(str(record.get("source_entity_id") or ""))
@@ -2731,7 +2769,9 @@ def sync_story_record(
             ),
             status_allowed=RELATION_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "relations", "关系", marker, block, store=store)
+        return _append_story_rule_block(
+            notes_root, "relations", "关系", marker, block, store=store, before_finalize=before_finalize
+        )
 
     if kind == "fact":
         subject = store.get_entity(str(record.get("subject_entity_id") or ""))
@@ -2756,7 +2796,9 @@ def sync_story_record(
             ),
             status_allowed=FACT_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "relations", "事实", marker, block, store=store)
+        return _append_story_rule_block(
+            notes_root, "relations", "事实", marker, block, store=store, before_finalize=before_finalize
+        )
 
     if kind == "thread":
         entity_names = []
@@ -2775,7 +2817,9 @@ def sync_story_record(
             ),
             status_allowed=THREAD_STATUSES,
         )
-        return _append_story_rule_block(notes_root, "threads", "故事线", marker, block, store=store)
+        return _append_story_rule_block(
+            notes_root, "threads", "故事线", marker, block, store=store, before_finalize=before_finalize
+        )
 
     raise StoryStateError(f"unsupported story record type: {record_type}")
 
@@ -2867,10 +2911,45 @@ def update_note_tags(
     add: Iterable[Any] = (),
     remove: Iterable[Any] = (),
     expected_fingerprint: str | None = None,
+    document_service: DocumentService | None = None,
+    operation_id: str | None = None,
+    operation_args_hash: str | None = None,
 ) -> dict[str, Any]:
     """Apply an author-confirmed single-note tag update safely."""
 
     root = Path(notes_root).expanduser().resolve()
+    normalized_path = note_path.replace("\\", "/")
+    if document_service is not None:
+        if document_service.notes_root != root:
+            raise StoryStateError("DocumentService belongs to a different project document root")
+        normalized_path = document_service.normalize_path(note_path)
+    normalized_add = sorted(set(normalize_tags(add)))
+    normalized_remove = sorted(set(normalize_tags(remove)))
+    stable_operation_id = operation_id or f"tag-update:{uuid4().hex}"
+    args_hash = operation_args_hash
+    if document_service is not None and args_hash is None:
+        args_hash = document_service._operation_args_fingerprint(
+            {
+                "kind": "update_note_tags",
+                "path": normalized_path,
+                "add": normalized_add,
+                "remove": normalized_remove,
+                "expected_fingerprint": expected_fingerprint,
+            }
+        )
+    if document_service is not None and args_hash is not None:
+        replay = document_service.replay_operation(
+            stable_operation_id,
+            kind="save",
+            path=normalized_path,
+            args_hash=args_hash,
+        )
+        if replay is not None:
+            recorded = replay.get("tag_result")
+            if isinstance(recorded, dict):
+                return recorded
+            raise StoryStateError("tag operation replay result is unavailable")
+
     target = (root / note_path).resolve()
     if not validate_path_security(str(root), target) or target.suffix.lower() != ".md":
         raise StoryStateError("invalid note path")
@@ -2882,15 +2961,33 @@ def update_note_tags(
         raise StoryStateError("content fingerprint conflict")
 
     current = set(normalize_tags(parse_tags(content)))
-    current.update(normalize_tags(add))
-    current.difference_update(normalize_tags(remove))
+    current.update(normalized_add)
+    current.difference_update(normalized_remove)
     next_tags = sorted(current)
     updated_content = update_frontmatter_tags(content, next_tags)
     changed = updated_content != content
-    if changed and not save_note(str(root), note_path, updated_content):
-        raise StoryStateError("failed to save note tags")
+    if changed:
+        if document_service is None:
+            raise StoryStateError("DocumentService is required to write note tags")
+        tag_result = {
+            "path": normalized_path,
+            "tags": next_tags,
+            "changed": True,
+            "content_fingerprint": _content_fingerprint(updated_content),
+            "previous_content_fingerprint": current_fingerprint,
+        }
+        document_service.save_path(
+            normalized_path,
+            updated_content,
+            expected_fingerprint=current_fingerprint,
+            operation_id=stable_operation_id,
+            operation_args_hash=args_hash,
+            author="author",
+            operation_result_extra={"tag_result": tag_result},
+        )
+        return tag_result
     return {
-        "path": note_path,
+        "path": normalized_path,
         "tags": next_tags,
         "changed": changed,
         "content_fingerprint": _content_fingerprint(updated_content),
@@ -2980,8 +3077,33 @@ def apply_tag_batch(
     target_tag: Any,
     preview_id: str,
     paths: Iterable[str] | None = None,
+    document_service: DocumentService | None = None,
+    operation_id: str | None = None,
 ) -> dict[str, Any]:
     """Apply a batch only when the current files still match its preview."""
+    batch_operation_id = operation_id or f"tag-batch:{preview_id}"
+    batch_args_hash = None
+    if document_service is not None:
+        batch_args_hash = document_service._operation_args_fingerprint(
+            {
+                "kind": "tag_batch",
+                "operation": operation,
+                "source_tag": normalize_tag(source_tag),
+                "target_tag": normalize_tag(target_tag),
+                "preview_id": preview_id,
+            }
+        )
+        replay = document_service.replay_operation(
+            batch_operation_id,
+            kind="tag_batch",
+            path="@tag-batch",
+            args_hash=batch_args_hash,
+        )
+        if replay is not None:
+            recorded = replay.get("tag_batch_result")
+            if isinstance(recorded, dict):
+                return {**recorded, "replayed": True}
+            raise StoryStateError("tag batch replay result is unavailable")
 
     preview = preview_tag_batch(
         notes_root,
@@ -2992,28 +3114,80 @@ def apply_tag_batch(
     )
     if not preview_id or preview_id != preview["preview_id"]:
         raise StoryStateError("tag preview is stale")
+    if preview["changes"] and document_service is None:
+        raise StoryStateError("DocumentService is required to apply a tag batch")
 
     root = Path(notes_root).expanduser().resolve()
-    for change in preview["changes"]:
-        before_tags = set(change["before_tags"])
-        after_tags = set(change["after_tags"])
-        result = update_note_tags(
-            root,
-            change["path"],
-            add=sorted(after_tags - before_tags),
-            remove=sorted(before_tags - after_tags),
-            expected_fingerprint=change["before_fingerprint"],
+    if document_service is not None:
+        begun = document_service.begin_journaled_operation(
+            batch_operation_id,
+            document_id=None,
+            path="@tag-batch",
+            kind="tag_batch",
+            args_hash=batch_args_hash or "",
+            intent={"preview": preview},
         )
-        if result["content_fingerprint"] != change["after_fingerprint"]:
-            raise StoryStateError("tag update fingerprint mismatch")
-    return {
+        if begun["replayed"]:
+            recorded = document_service.documents.operation_result(batch_operation_id) or {}
+            result = recorded.get("tag_batch_result")
+            if isinstance(result, dict):
+                return {**result, "replayed": True}
+            raise StoryStateError("tag batch replay result is unavailable")
+
+    try:
+        for change in preview["changes"]:
+            before_tags = set(change["before_tags"])
+            after_tags = set(change["after_tags"])
+            result = update_note_tags(
+                root,
+                change["path"],
+                add=sorted(after_tags - before_tags),
+                remove=sorted(before_tags - after_tags),
+                expected_fingerprint=change["before_fingerprint"],
+                document_service=document_service,
+                operation_id=(
+                    f"{batch_operation_id}:{hashlib.sha256(change['path'].encode('utf-8')).hexdigest()}"
+                ),
+                operation_args_hash=(
+                    document_service._operation_args_fingerprint(
+                        {
+                            "kind": "tag_batch_child",
+                            "batch_args_hash": batch_args_hash,
+                            "path": change["path"],
+                        }
+                    )
+                    if document_service is not None
+                    else None
+                ),
+            )
+            if result["content_fingerprint"] != change["after_fingerprint"]:
+                raise StoryStateError("tag update fingerprint mismatch")
+    except Exception:
+        if document_service is not None:
+            document_service.finish_journaled_operation(
+                batch_operation_id,
+                "outcome_unknown",
+                result={"intent": {"preview": preview}},
+                error_code="tag_batch_interrupted",
+            )
+        raise
+
+    result = {
         "preview_id": preview["preview_id"],
         "operation": preview["operation"],
         "from_tag": preview["from_tag"],
         "to_tag": preview["to_tag"],
         "changed_count": preview["changed_count"],
         "paths": preview["paths"],
+        "replayed": False,
     }
+    if document_service is not None:
+        document_service.finish_journaled_operation(
+            batch_operation_id,
+            "applied",
+            result={"intent": {"preview": preview}, "tag_batch_result": result},
+        )
+    return result
 
 
 def _note_node_id(view: str, path: str) -> str:

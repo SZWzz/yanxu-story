@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
+import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Mapping
 
@@ -35,6 +37,11 @@ def normalize_note_path(note_path: Any) -> str:
 
 def content_fingerprint(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _operation_args_fingerprint(value: Mapping[str, Any]) -> str:
+    encoded = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
+    return content_fingerprint(encoded)
 
 
 class ChapterDocumentAdapter:
@@ -78,9 +85,11 @@ class ChapterDocumentAdapter:
         participant_entity_ids: list[str] | None = None,
         contract: Mapping[str, Any] | None = None,
         author: str = "author",
+        operation_id: str | None = None,
+        operation_args_hash: str | None = None,
     ) -> dict[str, Any]:
         normalized_path = normalize_note_path(note_path)
-        full_path = self._full_path(normalized_path)
+        self._full_path(normalized_path)
         existing_content = get_note_content(str(self.notes_root), normalized_path)
         actual_content = existing_content if content is None else content
         if not isinstance(actual_content, str):
@@ -89,10 +98,67 @@ class ChapterDocumentAdapter:
         if not title:
             raise StoryDocumentError("title is required")
 
+        resolved_operation_id = operation_id or f"chapter-create-{uuid.uuid4().hex}"
+        operation_args_hash = operation_args_hash or _operation_args_fingerprint(
+            {
+                "operation": "chapter_create",
+                "note_path": normalized_path,
+                "title": title,
+                "content": content,
+                "status": status,
+                "pov_entity_id": pov_entity_id,
+                "participant_entity_ids": participant_entity_ids,
+                "contract": contract,
+                "author": author,
+            }
+        )
+        from .document_service import DocumentService
+
+        service = DocumentService(self.store, self.notes_root)
+        chapter_create = {
+            "title": title,
+            "status": status,
+            "pov_entity_id": pov_entity_id,
+            "participant_entity_ids": participant_entity_ids,
+            "contract": contract,
+        }
+        if service.operation_status(resolved_operation_id) is not None:
+            result = service.save_path(
+                normalized_path,
+                actual_content,
+                expected_fingerprint=None,
+                if_absent=True,
+                operation_id=resolved_operation_id,
+                author=author,
+                operation_args_hash=operation_args_hash,
+                chapter_create=chapter_create,
+            )
+            chapter = self.store.get_chapter(str(result.get("chapter_id") or ""))
+            if chapter is None:
+                raise StoryDocumentError("chapter creation did not persist")
+            return self._with_content(chapter)
+
         wrote_content = content is not None or existing_content is None
-        if wrote_content and not save_note(str(self.notes_root), normalized_path, actual_content):
-            raise StoryDocumentError("could not save chapter note")
-        try:
+        if wrote_content:
+            expected_fingerprint = (
+                content_fingerprint(existing_content) if existing_content is not None else None
+            )
+            result = service.save_path(
+                normalized_path,
+                actual_content,
+                expected_fingerprint=expected_fingerprint,
+                if_absent=existing_content is None,
+                operation_id=resolved_operation_id,
+                author=author,
+                operation_args_hash=operation_args_hash,
+                chapter_create=chapter_create,
+            )
+            chapter = self.store.get_chapter(str(result.get("chapter_id") or ""))
+            if chapter is None:
+                raise StoryDocumentError("chapter creation did not persist")
+        else:
+            # Promoting an existing draft without replacement text changes only
+            # story metadata; the author file stays untouched.
             chapter = self.store.create_chapter(
                 note_path=normalized_path,
                 title=title,
@@ -104,9 +170,6 @@ class ChapterDocumentAdapter:
                 contract=contract,
                 author=author,
             )
-        except Exception:
-            self._restore_content(full_path, existing_content)
-            raise
         return self._with_content(chapter)
 
     def update(
@@ -117,12 +180,85 @@ class ChapterDocumentAdapter:
         expected_updated_at: str | None = None,
         expected_content_fingerprint: str | None = None,
         pre_write_check: Callable[[], None] | None = None,
-        after_update: Callable[[dict[str, Any]], None] | None = None,
+        after_update: Callable[[dict[str, Any]], Any] | None = None,
         content: str | None = None,
         content_supplied: bool = False,
         author: str = "author",
+        operation_id: str | None = None,
+        operation_args_hash: str | None = None,
         **changes: Any,
     ) -> dict[str, Any]:
+        if content_supplied:
+            chapter = self.store.get_chapter(chapter_id)
+            if chapter is None:
+                return None
+            if not isinstance(content, str):
+                raise StoryDocumentError("content must be a string")
+            self._full_path(chapter["note_path"])
+            resolved_operation_id = operation_id or f"chapter-update-{uuid.uuid4().hex}"
+            operation_args_hash = operation_args_hash or _operation_args_fingerprint(
+                {
+                    "operation": "chapter_update",
+                    "chapter_id": chapter_id,
+                    "expected_revision_id": expected_revision_id,
+                    "expected_updated_at": expected_updated_at,
+                    "expected_content_fingerprint": expected_content_fingerprint,
+                    "content": content,
+                    "author": author,
+                    "changes": changes,
+                }
+            )
+            from .document_service import DocumentService
+
+            service = DocumentService(self.store, self.notes_root)
+            if service.operation_status(resolved_operation_id) is not None:
+                service.save_path(
+                    chapter["note_path"],
+                    content,
+                    expected_fingerprint=expected_content_fingerprint,
+                    operation_id=resolved_operation_id,
+                    expected_revision_id=expected_revision_id,
+                    expected_updated_at=expected_updated_at,
+                    author=author,
+                    operation_args_hash=operation_args_hash,
+                    chapter_changes=changes,
+                    pre_write_check=pre_write_check,
+                    after_update=after_update,
+                )
+                updated = self.store.get_chapter(chapter_id)
+                return self._with_content(updated) if updated is not None else None
+
+            if expected_revision_id is not None and expected_revision_id != chapter["current_revision_id"]:
+                raise StoryStateError(
+                    f"revision conflict: expected {expected_revision_id}, current {chapter['current_revision_id']}"
+                )
+            old_content = get_note_content(str(self.notes_root), chapter["note_path"])
+            if expected_content_fingerprint is not None:
+                if old_content is None or content_fingerprint(old_content) != expected_content_fingerprint:
+                    raise StoryStateError("chapter content fingerprint conflict")
+
+            expected_fingerprint = (
+                expected_content_fingerprint
+                if expected_content_fingerprint is not None
+                else content_fingerprint(old_content) if old_content is not None else None
+            )
+            service.save_path(
+                chapter["note_path"],
+                content,
+                expected_fingerprint=expected_fingerprint,
+                if_absent=old_content is None,
+                operation_id=resolved_operation_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+                author=author,
+                operation_args_hash=operation_args_hash,
+                chapter_changes=changes,
+                pre_write_check=pre_write_check,
+                after_update=after_update,
+            )
+            updated = self.store.get_chapter(chapter_id)
+            return self._with_content(updated) if updated is not None else None
+
         rollback_state: dict[str, Any] = {}
         try:
             if pre_write_check is not None or after_update is not None:
@@ -180,8 +316,8 @@ class ChapterDocumentAdapter:
         chapter = self.store.get_chapter(chapter_id)
         if chapter is None:
             return None
-        if content_supplied and not isinstance(content, str):
-            raise StoryDocumentError("content must be a string")
+        if content_supplied:
+            raise StoryDocumentError("chapter content writes must go through DocumentService")
         if expected_revision_id is not None and expected_revision_id != chapter["current_revision_id"]:
             raise StoryStateError(
                 f"revision conflict: expected {expected_revision_id}, current {chapter['current_revision_id']}"
@@ -192,22 +328,10 @@ class ChapterDocumentAdapter:
                 raise StoryStateError("chapter content fingerprint conflict")
         if pre_write_check is not None:
             pre_write_check()
-        new_hash = content_fingerprint(content) if content_supplied else None
-        new_length = len(content) if content_supplied else None
-        if content_supplied:
-            rollback_state.update(
-                full_path=self._full_path(chapter["note_path"]),
-                written=content,
-                old_content=old_content,
-            )
-            if not save_note(str(self.notes_root), chapter["note_path"], content):
-                raise StoryDocumentError("could not save chapter note")
         updated = self.store.update_chapter(
             chapter_id,
             expected_revision_id=expected_revision_id,
             expected_updated_at=expected_updated_at,
-            content_hash=new_hash,
-            content_length=new_length,
             author=author,
             **changes,
         )

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.story_state import StoryStateError, StoryStateStore
+from backend.story_state import StoryRevisionError, StoryStateError, StoryStateStore
 
 
 @pytest.fixture
@@ -75,6 +75,58 @@ def test_a_planned_event_never_reads_as_a_payoff_that_already_happened(store):
         store.add_thread_node(
             thread, stage="progress", event_id=planned["id"], position_id=later["id"], occurrence="occurred"
         )
+
+
+def test_event_occurrence_change_aborts_if_a_linked_node_cas_misses(store):
+    """An event can't commit a new status while one linked node keeps the old projection."""
+    thread = _thread(store, "盐帮的债")
+    event = store.create_event(title="账簿尚未翻出", occurrence="planned")
+    node = store.add_thread_node(thread, stage="payoff", event_id=event["id"])
+
+    with store._connect() as connection:
+        connection.execute(
+            """
+            CREATE TRIGGER ignore_linked_occurrence_sync
+            BEFORE UPDATE OF occurrence ON story_thread_nodes
+            WHEN OLD.event_id IS NOT NULL
+            BEGIN
+                SELECT RAISE(IGNORE);
+            END
+            """
+        )
+
+    with pytest.raises(StoryRevisionError, match="linked storyline node"):
+        store.update_event(
+            event["id"], expected_revision_id=event["revision_id"], occurrence="occurred"
+        )
+
+    assert store.get_event(event["id"])["occurrence"] == "planned"
+    assert store.get_thread_node(node["id"])["occurrence"] == "planned"
+
+
+def test_event_occurrence_change_rotates_every_linked_node_revision(store):
+    first_thread = _thread(store, "盐帮的债")
+    second_thread = _thread(store, "潮线帮的船")
+    event = store.create_event(title="账簿尚未翻出", occurrence="planned")
+    nodes = [
+        store.add_thread_node(first_thread, stage="payoff", event_id=event["id"]),
+        store.add_thread_node(second_thread, stage="progress", event_id=event["id"]),
+    ]
+
+    store.update_event(event["id"], expected_revision_id=event["revision_id"], occurrence="occurred")
+
+    for before in nodes:
+        current = store.get_thread_node(before["id"])
+        assert current["occurrence"] == "occurred"
+        assert current["revision_id"] != before["revision_id"]
+        assert current["updated_at"] != before["updated_at"]
+        with pytest.raises(StoryRevisionError, match="stale"):
+            store.update_thread_node(
+                before["id"],
+                expected_revision_id=before["revision_id"],
+                expected_updated_at=before["updated_at"],
+                note="用过期版本覆盖",
+            )
 
 
 def test_nodes_without_a_position_are_reported_as_unranked_not_guessed(store):

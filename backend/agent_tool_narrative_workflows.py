@@ -1,0 +1,272 @@
+"""Author-staged narrative workflow tool adapters."""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping
+
+from .agent_limits import bounded_value as _bounded
+from .agent_tool_context import _context_bundle
+from .agent_tool_contracts import AgentToolContext, _agent_idempotency_key
+from .agent_tool_outcomes import ToolDeferred
+from .agent_tool_schemas import (
+    AskStoryDirectionArgs,
+    CreateAuditArgs,
+    CreateCardSetArgs,
+    CreateDeliveryArgs,
+    CreateNarrativeRunArgs,
+    CreateSettingRunArgs,
+    DiscardCardSetArgs,
+    ReplaceStoryCardArgs,
+    RunNarrativeArgs,
+    StageDraftCandidateArgs,
+    StageSettingCandidatesArgs,
+    SelectStoryCardArgs,
+    UpdateStoryCardArgs,
+)
+from .agent_tool_scope import _chapter_verdict, tool_scope as _tool_scope
+from .agent_tool_story_reads import _narrative_store
+from .story_job_worker import StoryJobWorker
+from .story_narrative import NarrativeError, NarrativeStore
+from .story_review import ReviewError, ReviewService
+from .story_state import StoryStateError
+
+
+def _preview_run_story_narrative(ctx: AgentToolContext, args: RunNarrativeArgs) -> Mapping[str, Any]:
+    run = _narrative_store(ctx).get_run(args.run_id)
+    job = run.get("job") if isinstance(run, Mapping) else None
+    return {
+        "operation": "run_story_narrative",
+        "summary": "执行已排队的叙事任务并同步持久化状态",
+        "target": args.run_id,
+        "run_status": run.get("status") if isinstance(run, Mapping) else None,
+        "job_id": job.get("id") if isinstance(job, Mapping) else None,
+        "job_status": job.get("status") if isinstance(job, Mapping) else None,
+        "risk": "high",
+        "reversible": False,
+        "side_effect": "调用已配置的模型提供方；结果只进入任务记录，不直接修改正典。",
+        "project_id": ctx.project_id,
+    }
+
+
+SCOPE_AUDIT_KEY = "scope_audit"
+
+
+def _narrative_draft_text(run: Mapping[str, Any]) -> str:
+    result = run.get("result") or {}
+    if isinstance(result, Mapping):
+        output = result.get("output")
+        if isinstance(output, str) and output.strip():
+            return output
+        if isinstance(result.get("text"), str) and result["text"].strip():
+            return str(result["text"])
+        if isinstance(output, Mapping):
+            for key in ("content", "draft", "text", "markdown"):
+                if isinstance(output.get(key), str) and output[key].strip():
+                    return str(output[key])
+    return ""
+
+
+async def _create_story_card_set(ctx: AgentToolContext, args: CreateCardSetArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    card_set = narrative.create_card_set(
+        chapter_id=args.chapter_id,
+        expected_revision_id=args.expected_revision_id,
+        count=args.count,
+        seed=args.seed,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "card-set"),
+    )
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _update_story_card(ctx: AgentToolContext, args: UpdateStoryCardArgs) -> dict[str, Any]:
+    card = NarrativeStore(ctx.store, notes_root=ctx.notes_root).update_card(
+        args.card_set_id,
+        args.card_id,
+        locked=args.locked,
+        author_notes=args.author_notes,
+    )
+    return {"project_id": ctx.project_id, "card": _bounded(card, 12_000)}
+
+
+async def _replace_story_card(ctx: AgentToolContext, args: ReplaceStoryCardArgs) -> dict[str, Any]:
+    card = NarrativeStore(ctx.store, notes_root=ctx.notes_root).replace_card(
+        args.card_set_id,
+        args.card_id,
+        seed=args.seed,
+    )
+    return {"project_id": ctx.project_id, "card": _bounded(card, 12_000)}
+
+
+async def _select_story_card(ctx: AgentToolContext, args: SelectStoryCardArgs) -> dict[str, Any]:
+    card_set = NarrativeStore(ctx.store, notes_root=ctx.notes_root).select_card(args.card_set_id, args.card_id)
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _discard_story_card_set(ctx: AgentToolContext, args: DiscardCardSetArgs) -> dict[str, Any]:
+    card_set = NarrativeStore(ctx.store, notes_root=ctx.notes_root).discard_card_set(args.card_set_id)
+    return {"project_id": ctx.project_id, **_bounded(card_set, 24_000)}
+
+
+async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    run = narrative.create_run(
+        chapter_id=args.chapter_id,
+        kind=args.kind,
+        card_set_id=args.card_set_id,
+        selected_card_id=args.selected_card_id,
+        author_instruction=args.author_instruction,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "narrative-run"),
+        max_tokens=args.max_tokens,
+    )
+    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+
+
+async def _run_story_narrative(
+    ctx: AgentToolContext,
+    args: RunNarrativeArgs,
+    *,
+    worker_factory: Callable[..., Any] = StoryJobWorker,
+) -> dict[str, Any]:
+    """Execute one queued run through the durable worker boundary.
+
+    The Agent never calls a provider directly.  The worker owns leasing,
+    provider error states, and durable result recording; this tool only closes
+    the queue-to-status loop for an author-approved run.
+    """
+
+    narrative = _narrative_store(ctx)
+    run = narrative.get_run(args.run_id)
+    job = run.get("job") if isinstance(run, Mapping) else None
+    if not isinstance(job, Mapping):
+        raise NarrativeError("narrative run job not found")
+    job_status = str(job.get("status") or "queued")
+    if job_status != "queued":
+        synced = narrative.sync_run(args.run_id, job=job)
+        return {
+            "project_id": ctx.project_id,
+            "provider_execution": "not_needed",
+            "reason": f"job is already {job_status}",
+            "run": _bounded(synced, 24_000),
+            "job": _bounded(job, 16_000),
+        }
+    worker = worker_factory(
+        ctx.store,
+        worker_id=f"agent-{ctx.session_id}-{ctx.turn_id}"[:120],
+        lease_seconds=120,
+    )
+    result = worker.run_once(str(job["id"]))
+    synced = narrative.sync_run(args.run_id)
+    if result is None:
+        return {
+            "project_id": ctx.project_id,
+            "provider_execution": "not_started",
+            "reason": "queued job could not be claimed; another worker may own the lease",
+            "run": _bounded(synced, 24_000),
+            "job": _bounded(synced.get("job") if isinstance(synced, Mapping) else job, 16_000),
+        }
+    return {
+        "project_id": ctx.project_id,
+        "provider_execution": "executed",
+        "run": _bounded(synced, 24_000),
+        "job": _bounded(result or synced.get("job"), 16_000),
+    }
+
+
+async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRunArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    context = _context_bundle(ctx, args)
+    run = narrative.create_run(
+        chapter_id=None,
+        kind="setting",
+        author_instruction=args.author_instruction,
+        context_manifest=context,
+        idempotency_key=_agent_idempotency_key(ctx, "setting-run"),
+        max_tokens=args.max_tokens,
+    )
+    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+
+
+async def _stage_story_draft_candidate(ctx: AgentToolContext, args: StageDraftCandidateArgs) -> dict[str, Any]:
+    narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
+    run = narrative.get_run(args.run_id)
+    content = args.content or _narrative_draft_text(run)
+    if not content.strip():
+        raise NarrativeError("narrative run has no draft output")
+    candidate = narrative.stage_draft_candidate(
+        args.run_id,
+        title=args.title,
+        content=content,
+        risks=args.risks,
+    )
+    return {"project_id": ctx.project_id, "candidate": _bounded(candidate, 24_000)}
+
+
+async def _stage_story_setting_candidates(ctx: AgentToolContext, args: StageSettingCandidatesArgs) -> dict[str, Any]:
+    candidates = NarrativeStore(ctx.store, notes_root=ctx.notes_root).stage_setting_candidates(args.run_id)
+    return {"project_id": ctx.project_id, **_bounded(candidates, 24_000)}
+
+
+async def _create_story_audit(ctx: AgentToolContext, args: CreateAuditArgs) -> dict[str, Any]:
+    chapter = ctx.store.get_chapter(args.chapter_id)
+    if chapter is None:
+        raise ReviewError("chapter_not_found")
+    # 审计读的是那一章的正文，还会把结果落成一份长期存在的记录 —— 挡下时**不真的产出**
+    active = _tool_scope(ctx, chapter_id=args.chapter_id)
+    blocked = _chapter_verdict(ctx, active, args.chapter_id)
+    if blocked is not None:
+        return {
+            "project_id": ctx.project_id,
+            "chapter_id": args.chapter_id,
+            "scope": active,
+            "withheld": [blocked],
+        }
+    revision_id = args.chapter_revision_id or str(chapter.get("current_revision_id") or "")
+    audit = ReviewService(ctx.store, notes_root=ctx.notes_root).create_audit(
+        chapter_id=args.chapter_id,
+        chapter_revision_id=revision_id,
+        run_rules=args.run_rules,
+    )
+    return {"project_id": ctx.project_id, "audit": _bounded(audit, 28_000), "scope": active, "withheld": []}
+
+
+async def _create_story_delivery(ctx: AgentToolContext, args: CreateDeliveryArgs) -> dict[str, Any]:
+    artifact = NarrativeStore(ctx.store, notes_root=ctx.notes_root).create_delivery(
+        format=args.format,
+        title=args.title,
+        source_story_commit_id=args.source_story_commit_id,
+    )
+    return {"project_id": ctx.project_id, "delivery": _bounded(artifact, 24_000)}
+
+
+async def _ask_story_direction(ctx: AgentToolContext, args: AskStoryDirectionArgs) -> None:
+    """Pause with Agent-generated story directions, without creating a static card set."""
+
+    chapter_id = str(args.chapter_id or ctx.context_snapshot.get("chapter_id") or "").strip()
+    if not chapter_id:
+        raise StoryStateError("ask_story_direction requires a current chapter")
+    # DEC-003④：被挡与不存在必须是同一个外部状态、同一句通用文案 —— 两者差出来的一格事实
+    # 就是"书里有这么一章"，而那一章读者还没翻到。措辞不说"不存在"，也不说"被挡"（§4.3 未知不等于已知不存在）。
+    active = _tool_scope(ctx, chapter_id=chapter_id, allow_missing_pov=True)
+    if (
+        active.get("missing_viewer")
+        or ctx.store.get_chapter(chapter_id) is None
+        or _chapter_verdict(ctx, active, chapter_id) is not None
+    ):
+        raise StoryStateError("ask_story_direction chapter unavailable")
+    raise ToolDeferred(
+        metadata={
+            "kind": "story_direction",
+            "chapter_id": chapter_id,
+            "question": args.question.strip(),
+            "options": list(args.options),
+        }
+    )
+
+
+# Keep direct Python integrations and old persisted tool events readable while
+# moving the public Agent vocabulary away from the retired card-deck metaphor.
+_draw_cards = _ask_story_direction

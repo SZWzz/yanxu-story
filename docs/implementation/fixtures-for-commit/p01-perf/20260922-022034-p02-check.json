@@ -5,7 +5,7 @@
     "generator": "scripts/prepare_commit_fixtures.py",
     "transforms": {
       "lease_token": 0,
-      "machine_path": 0
+      "machine_path": 1
     },
     "not_a_secret_but_inspected": [
       "secret_source"
@@ -13,7 +13,7 @@
   },
   "label": "p02-check",
   "python": "3.12.13",
-  "interpreter": "/Volumes/etx/coding/StoryIDE/.venv/bin/python",
+  "interpreter": "<REPO>/.venv/bin/python",
   "machine": "arm64 / macOS 27.0 / 10 cores",
   "load_avg_before": [
     2.3,

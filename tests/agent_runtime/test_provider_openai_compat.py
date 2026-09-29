@@ -45,7 +45,12 @@ from backend.agent_core.types import (
     ToolResultMessage,
     UserMessage,
 )
-from backend.agent_runtime.provider import CAPABILITY_MATRIX, OpenAICompatStreamFn, capability_for
+from backend.agent_runtime.provider import (
+    CAPABILITY_MATRIX,
+    OpenAICompatStream,
+    OpenAICompatStreamFn,
+    capability_for,
+)
 from wire_fixture import (
     WireFixture,
     delta,
@@ -235,6 +240,64 @@ def test_first_frame_emits_a_start_before_any_text() -> None:
     assert kinds[1:3] == ["text_delta", "text_delta"]
     assert kinds[-1] == "done"
     assert "".join(b.text for b in final.content if isinstance(b, TextContent)) == "第一段第二段"
+
+
+def test_opt_in_provider_batching_emits_product_sized_body_frames_without_losing_text() -> None:
+    answer = "甲" * 3_120
+    pieces = [answer[offset : offset + 24] for offset in range(0, len(answer), 24)]
+    plan = stream_plan(*(delta(content=piece) for piece in pieces), delta(finish_reason="stop"), done_frame())
+    with WireFixture([plan]) as fixture:
+        stream_fn = fn_for(fixture, text_delta_batch_chars=1_024)
+
+        async def collect():
+            stream = await stream_fn(
+                Model(id="fixture-model"),
+                AgentContext(messages=[UserMessage(content="写一段")]),
+                {},
+            )
+            events = [event async for event in stream]
+            return events, await stream.result()
+
+        events, final = run(collect())
+
+    deltas = [event for event in events if event.get("type") == "text_delta"]
+    text_from = lambda message: "".join(block.text for block in message.content if isinstance(block, TextContent))
+    assert [len(event["text_delta"]) for event in deltas] == [1_032, 1_032, 1_032, 24]
+    assert all(event.get("partial") is not None for event in deltas)
+    assert text_from(deltas[-1]["partial"]) == answer
+    assert "".join(event["text_delta"] for event in deltas) == answer
+    assert text_from(final) == answer
+
+
+def test_provider_stream_coalesces_pending_thread_wakeups_without_dropping_frames() -> None:
+    class Loop:
+        def __init__(self):
+            self.callbacks = []
+
+        def call_soon_threadsafe(self, callback):
+            self.callbacks.append(callback)
+
+    class Wake:
+        def __init__(self):
+            self.calls = 0
+
+        def set(self):
+            self.calls += 1
+
+    loop = Loop()
+    wake = Wake()
+    stream = OpenAICompatStream(None)
+    stream.attach(loop, wake)
+
+    for index in range(128):
+        stream._push("delta", index)  # noqa: SLF001 - exercise worker-to-loop notification batching
+
+    assert len(loop.callbacks) == 1, "排队的多帧只需要一个待执行唤醒回调"
+    assert [stream._items.get_nowait() for _ in range(128)] == [  # noqa: SLF001
+        ("delta", index) for index in range(128)
+    ]
+    loop.callbacks[0]()
+    assert wake.calls == 1
 
 
 def test_adapter_frames_project_into_product_deltas_that_rebuild_the_answer() -> None:

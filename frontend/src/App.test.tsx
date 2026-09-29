@@ -337,6 +337,21 @@ describe('<App>', () => {
     const sent: Array<{ url: string; body: Record<string, unknown> }> = [];
     stubRoutes({
       '/api/config': ok(config()),
+      '/context-preview': ok({
+        project_id: 'alpha',
+        session_id: 's1',
+        chapter_id: '',
+        scene: 'chapter_generation',
+        scope: 'pov',
+        fingerprint: 'context-fingerprint',
+        preparation_id: 'preparation-1',
+        viewer_filter_applied: true,
+        purpose_applied: 'pov_missing',
+        manifest: [],
+        coverage_gaps: [],
+        budget: { selected_count: 0, used_chars: 0, max_chars: 12000 },
+        pins: { resolved: [], refused: [] },
+      }),
       '/messages': async (url, init) => {
         sent.push({ url, body: JSON.parse(String(init?.body)) as Record<string, unknown> });
         return Response.json({
