@@ -36,7 +36,6 @@ from .messages import (
     get_current_tools,
     get_tool_state_changes,
     normalize_context,
-    to_tool_declaration,
 )
 from .tool_execution import execute_tool_calls, error_result, tool_call_blocks
 from .types import (
@@ -119,7 +118,7 @@ def _declare_tool_changes(context: AgentContext, pending: list[Any]) -> list[Any
     替换它，保证重放结果恒等于 `context.tools`。
     """
     system_index = next((i for i in range(len(pending) - 1, -1, -1) if getattr(pending[i], "role", None) == "system"), None)
-    executable = [to_tool_declaration(tool) for tool in (context.tools or [])]
+    executable = context.tools or []
     if system_index is not None:
         pending_system = pending[system_index]
         baseline = list(pending)

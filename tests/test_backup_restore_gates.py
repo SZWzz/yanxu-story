@@ -116,6 +116,29 @@ def test_the_author_provider_choice_comes_back_from_the_archive(tmp_path, monkey
     assert settings["model"] == "glm-5.2"
 
 
+def test_project_archive_keeps_global_provider_choice_but_never_the_provider_secret(tmp_path, monkeypatch):
+    secret = "sk-project-backup-must-not-contain-this"
+    credentials = tmp_path.parent / f"{tmp_path.name}-external-credentials" / "providers.json"
+    monkeypatch.setenv(_CONFIG_FILE_ENV, str(credentials))
+    store = _project(tmp_path, "gate-secret-separation")
+    update_model_settings(
+        store,
+        provider="deepseek",
+        model="deepseek-v4-flash",
+        api_key=secret,
+    )
+
+    artifact = create_story_backup(store, tmp_path, tmp_path / "secret-separation.zip")
+
+    with zipfile.ZipFile(artifact) as archive:
+        payloads = {name: archive.read(name) for name in archive.namelist()}
+        manifest = json.loads(payloads["manifest.json"])
+    assert all(secret.encode("utf-8") not in payload for payload in payloads.values())
+    assert str(credentials).encode("utf-8") not in payloads["story.sqlite3"]
+    assert manifest["counts"]["story_model_settings"] == 1
+    assert not any("providers.json" in name for name in payloads)
+
+
 def test_a_deletable_counts_line_is_not_a_deletable_claim(tmp_path):
     """Deleting a count without deleting the manifest's claim that it counted must fail."""
 

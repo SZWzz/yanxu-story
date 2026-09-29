@@ -99,15 +99,42 @@ def test_a_legitimate_cross_tree_diff_is_green(tmp_path):
     old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
     new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
     new = _with(new, {
-        "resume.event_types": new["resume"]["event_types"] + ["assistant_message_delta"],
-        "resume.frame_events": new["resume"]["frame_events"] + ["assistant_message_delta"],
+        "resume.event_types": new["resume"]["event_types"] + ["assistant_message_delta", "memory_scope"],
+        "resume.frame_events": new["resume"]["frame_events"] + ["assistant_message_delta", "memory_scope"],
+        "session_keys": new["session_keys"] + ["attention"],
     })
     _write(tmp_path, "old", old)
     result = _compare(tmp_path, old, new)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "意料之外的差异 0 条" in result.stdout
     assert "[允许]" in result.stdout, "允许分支没被走到 = 它一直是死代码，两棵树真正的差异没人登记"
+    assert "memory_scope" in result.stdout, "范围审计事件没有被明确登记"
+    assert "attention" in result.stdout, "新增会话摘要字段没有被明确登记"
     assert "两侧读者" in result.stdout, "读者身份要打印出来给人核对，而不是悄悄跳过"
+
+
+def test_legacy_comparator_allowances_reject_unmeasured_additions(tmp_path):
+    """R09 实测的三项差异只能按准确形状放行，不能把兼容分支变成通用白名单。"""
+    old = _report(tree=SEEDER, reader="fb2e21e", event_types=list(_BASE_EVENTS), engine=None)
+    new = _report(tree=CURRENT, reader="9c1d2e3", event_types=list(_BASE_EVENTS), engine="core")
+
+    unexpected_event = copy.deepcopy(new)
+    unexpected_event["resume"]["event_types"].append("made_up_event")
+    result = _compare(tmp_path, copy.deepcopy(old), unexpected_event)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "UNEXPECTED resume.event_types" in result.stdout
+
+    repeated_scope = copy.deepcopy(new)
+    repeated_scope["resume"]["event_types"].extend(["memory_scope", "memory_scope"])
+    result = _compare(tmp_path, copy.deepcopy(old), repeated_scope)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "UNEXPECTED resume.event_types" in result.stdout
+
+    unexpected_session_field = copy.deepcopy(new)
+    unexpected_session_field["session_keys"].append("unreviewed_field")
+    result = _compare(tmp_path, copy.deepcopy(old), unexpected_session_field)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "UNEXPECTED session_keys" in result.stdout
 
 
 def test_same_tree_read_twice_is_refused(tmp_path):

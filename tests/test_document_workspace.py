@@ -11,6 +11,8 @@ import json
 import os
 import sqlite3
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import pytest
 
@@ -154,6 +156,8 @@ def test_fingerprint_is_accepted_by_the_existing_tag_write_guard(tmp_path):
         "a.md",
         add=["定稿"],
         expected_fingerprint=service.current_fingerprint(document_id),
+        document_service=service,
+        operation_id="tag-write-1",
     )
     assert result["changed"] is True
 
@@ -161,7 +165,73 @@ def test_fingerprint_is_accepted_by_the_existing_tag_write_guard(tmp_path):
     assert service.current_fingerprint(document_id) == result["content_fingerprint"]
 
     with pytest.raises(StoryStateError, match="fingerprint conflict"):
-        update_note_tags(root, "a.md", add=["再改"], expected_fingerprint="stale-value")
+        update_note_tags(
+            root,
+            "a.md",
+            add=["再改"],
+            expected_fingerprint="stale-value",
+            document_service=service,
+            operation_id="tag-write-stale",
+        )
+
+
+def test_note_tag_operation_replays_its_recorded_result_before_stale_fingerprint_check(tmp_path):
+    from backend.story_knowledge import update_note_tags
+
+    service, root = make_service(tmp_path, "tag-replay")
+    write(root, "a.md", "---\ntags: []\n---\n\n# A\n")
+    service.register_existing()
+    document_id = service.list_documents()[0]["document_id"]
+    fingerprint = service.current_fingerprint(document_id)
+
+    first = update_note_tags(
+        root,
+        "a.md",
+        add=["定稿"],
+        expected_fingerprint=fingerprint,
+        document_service=service,
+        operation_id="tag-replay-1",
+    )
+    replay = update_note_tags(
+        root,
+        "a.md",
+        add=["定稿"],
+        expected_fingerprint=fingerprint,
+        document_service=service,
+        operation_id="tag-replay-1",
+    )
+
+    assert first["changed"] is True
+    assert replay == first
+    assert service.operation_status("tag-replay-1")["status"] == "applied"
+
+
+def test_tag_batch_operation_replays_even_after_its_preview_has_been_applied(tmp_path):
+    from backend.story_knowledge import apply_tag_batch, preview_tag_batch
+
+    service, root = make_service(tmp_path, "tag-batch-replay")
+    write(root, "a.md", "---\ntags: [旧标签]\n---\n\n# A\n")
+    service.register_existing()
+    preview = preview_tag_batch(
+        root, operation="rename", source_tag="旧标签", target_tag="新标签", paths=["a.md"]
+    )
+    args = {
+        "operation": "rename",
+        "source_tag": "旧标签",
+        "target_tag": "新标签",
+        "preview_id": preview["preview_id"],
+        "paths": ["a.md"],
+        "document_service": service,
+        "operation_id": "tag-batch-replay-1",
+    }
+
+    first = apply_tag_batch(root, **args)
+    replay = apply_tag_batch(root, **args)
+
+    assert first["changed_count"] == 1
+    assert replay["replayed"] is True
+    assert replay["paths"] == ["a.md"]
+    assert "新标签" in (root / "a.md").read_text(encoding="utf-8")
 
 
 def test_missing_file_reports_missing_instead_of_raising(tmp_path):
@@ -481,6 +551,96 @@ def test_replaying_an_operation_id_applies_the_write_once(tmp_path):
     assert (root / "a.md").read_text(encoding="utf-8") == on_disk_after_first
 
 
+def test_applied_save_operation_id_cannot_be_reused_for_different_arguments(tmp_path):
+    service, root = _service_for(tmp_path)
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+    document_id = service.list_documents()[0]["document_id"]
+    base = service.current_fingerprint(document_id)
+
+    service.save(document_id, "# B\n", expected_fingerprint=base, operation_id="op-collision")
+    with pytest.raises(StoryStateError, match="operation id.*(arguments|different|reused)"):
+        service.save(document_id, "# C\n", expected_fingerprint=base, operation_id="op-collision")
+
+    assert (root / "a.md").read_text(encoding="utf-8") == "# B\n"
+    assert service.operation_status("op-collision")["status"] == "applied"
+
+
+def test_save_operation_hash_includes_absent_precondition_mode(tmp_path):
+    service, root = _service_for(tmp_path)
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+    document_id = service.list_documents()[0]["document_id"]
+    base = service.current_fingerprint(document_id)
+
+    service.save_path(
+        "a.md", "# B\n", expected_fingerprint=base, if_absent=False,
+        operation_id="op-precondition-kind",
+    )
+    with pytest.raises(StoryStateError, match="different save arguments"):
+        service.save_path(
+            "a.md", "# B\n", expected_fingerprint=base, if_absent=True,
+            operation_id="op-precondition-kind",
+        )
+
+    assert (root / "a.md").read_text(encoding="utf-8") == "# B\n"
+
+
+def test_legacy_applied_save_journal_still_answers_an_identical_replay(tmp_path):
+    service, root = _service_for(tmp_path)
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+    document_id = service.list_documents()[0]["document_id"]
+    base = service.current_fingerprint(document_id)
+    content = "# B\n"
+    operation_id = "op-legacy-replay"
+    legacy_hash = hashlib.sha256(
+        f"a.md|{operation_id}|{base}|{content}".encode("utf-8")
+    ).hexdigest()
+    service.documents.begin_operation(
+        operation_id,
+        document_id=document_id,
+        path="a.md",
+        kind="save",
+        args_hash=legacy_hash,
+    )
+    service._atomic_write(root / "a.md", content)
+    service.documents.finish_operation(
+        operation_id,
+        "applied",
+        result_json=json.dumps({"content_fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest()}),
+    )
+
+    replay = service.save(
+        document_id, content, expected_fingerprint=base, operation_id=operation_id
+    )
+
+    assert replay["replayed"] is True
+    assert replay["content_fingerprint"] == hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def test_failed_create_operation_id_cannot_be_reused_after_precondition_changes(tmp_path):
+    service, root = _service_for(tmp_path)
+    write(root, "a.md", "# Existing\n")
+
+    with pytest.raises(StoryStateError, match="already exists"):
+        service.save_path(
+            "a.md", "# Replacement\n", expected_fingerprint=None, if_absent=True,
+            operation_id="op-failed-create",
+        )
+    assert service.operation_status("op-failed-create")["status"] == "failed"
+
+    (root / "a.md").unlink()
+    with pytest.raises(StoryStateError, match="operation id.*(failed|abandoned|already used)"):
+        service.save_path(
+            "a.md", "# Replacement\n", expected_fingerprint=None, if_absent=True,
+            operation_id="op-failed-create",
+        )
+
+    assert not (root / "a.md").exists()
+    assert service.operation_status("op-failed-create")["status"] == "failed"
+
+
 def test_new_document_requires_an_explicit_absent_precondition(tmp_path):
     service, root = _service_for(tmp_path)
 
@@ -494,6 +654,32 @@ def test_new_document_requires_an_explicit_absent_precondition(tmp_path):
         service.save_path("新文件.md", "# 覆盖\n", expected_fingerprint=None, if_absent=True,
                           operation_id="op-new-2")
     assert (root / "新文件.md").read_text(encoding="utf-8") == "# 新建\n"
+
+
+def test_concurrent_independent_document_creates_are_all_journalled(tmp_path):
+    service, root = _service_for(tmp_path)
+    ready = Barrier(8)
+
+    def create_one(index):
+        ready.wait(timeout=5)
+        try:
+            result = service.save_path(
+                f"parallel/note-{index:02d}.md",
+                f"# Note {index}\n",
+                expected_fingerprint=None,
+                if_absent=True,
+                operation_id=f"op-parallel-{index:02d}",
+            )
+            return str(result.get("status") or "")
+        except Exception as exc:
+            return f"error:{type(exc).__name__}"
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        outcomes = list(pool.map(create_one, range(8)))
+
+    assert outcomes == ["applied"] * 8
+    assert len(service.list_documents()) == 8
+    assert len(list((root / "parallel").glob("note-*.md"))) == 8
 
 
 def test_save_never_leaves_a_temp_file_behind_and_is_atomic(tmp_path):
@@ -516,6 +702,7 @@ def test_interrupted_write_is_reported_as_outcome_unknown(tmp_path, monkeypatch)
     write(root, "a.md", "# A\n")
     service.register_existing()
     document_id = service.list_documents()[0]["document_id"]
+    base = service.current_fingerprint(document_id)
 
     import backend.document_service as module
 
@@ -537,6 +724,66 @@ def test_interrupted_write_is_reported_as_outcome_unknown(tmp_path, monkeypatch)
     status = service.operation_status("op-crash")["status"]
     assert status == "outcome_unknown"
     assert (root / "a.md").read_text(encoding="utf-8") == "# B\n"
+    with pytest.raises(StoryStateError, match="operation outcome unknown"):
+        service.save(
+            document_id,
+            "# B\n",
+            expected_fingerprint=base,
+            operation_id="op-crash",
+        )
+
+
+def test_document_registration_failure_restores_the_file_and_marks_failed(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "register-failure")
+
+    def fail_register(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated registry failure")
+
+    monkeypatch.setattr(service.documents, "register", fail_register)
+    with pytest.raises(sqlite3.OperationalError, match="registry failure"):
+        service.save_path(
+            "new.md",
+            "# 新稿\n",
+            expected_fingerprint=None,
+            if_absent=True,
+            operation_id="register-failure-1",
+        )
+
+    assert not (root / "new.md").exists()
+    assert service.operation_status("register-failure-1")["status"] == "failed"
+    assert service.find_live_by_path("new.md") is None
+
+
+def test_result_journal_failure_rolls_back_the_file_and_database(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "result-journal-failure")
+    real_finish = service.documents.finish_operation
+
+    def fail_applied(operation_id, status, **kwargs):
+        if status == "applied":
+            raise sqlite3.OperationalError("simulated result journal failure")
+        return real_finish(operation_id, status, **kwargs)
+
+    monkeypatch.setattr(service.documents, "finish_operation", fail_applied)
+    with pytest.raises(sqlite3.OperationalError, match="result journal failure"):
+        service.save_path(
+            "new.md",
+            "# 新稿\n",
+            expected_fingerprint=None,
+            if_absent=True,
+            operation_id="result-journal-failure-1",
+        )
+
+    assert not (root / "new.md").exists()
+    assert service.find_live_by_path("new.md") is None
+    assert service.operation_status("result-journal-failure-1")["status"] == "failed"
+    with pytest.raises(StoryStateError, match="failed outcome"):
+        service.save_path(
+            "new.md",
+            "# 新稿\n",
+            expected_fingerprint=None,
+            if_absent=True,
+            operation_id="result-journal-failure-1",
+        )
 
 
 def test_operation_status_is_scoped_per_project(tmp_path):
@@ -712,6 +959,84 @@ def test_rejected_chapter_write_does_not_clobber_a_concurrent_commit(tmp_path):
     assert (root / "c.md").read_text(encoding="utf-8") == concurrent
 
 
+def test_chapter_adapter_content_write_uses_document_journal_and_replays_once(tmp_path):
+    from backend.story_documents import ChapterDocumentAdapter, content_fingerprint
+
+    store = StoryStateStore(tmp_path, project_id="chapter-journal")
+    root = tmp_path / "chapter-journal"
+    root.mkdir()
+    baseline = "# 基线\n"
+    write(root, "c.md", baseline)
+    chapter = store.create_chapter(
+        note_path="c.md",
+        title="第一章",
+        content_hash=content_fingerprint(baseline),
+        content_length=len(baseline),
+    )
+    adapter = ChapterDocumentAdapter(root, store)
+    expected_revision = chapter["current_revision_id"]
+    expected_fingerprint = content_fingerprint(baseline)
+
+    updated = adapter.update(
+        chapter["id"],
+        expected_revision_id=expected_revision,
+        expected_content_fingerprint=expected_fingerprint,
+        content="# 新稿\n",
+        content_supplied=True,
+        operation_id="chapter-save-once",
+    )
+    revision_count = len(store.list_chapter_revisions(chapter["id"]))
+    file_mtime = (root / "c.md").stat().st_mtime_ns
+    replay = adapter.update(
+        chapter["id"],
+        expected_revision_id=expected_revision,
+        expected_content_fingerprint=expected_fingerprint,
+        content="# 新稿\n",
+        content_supplied=True,
+        operation_id="chapter-save-once",
+    )
+
+    operation = DocumentService(store, root).operation_status("chapter-save-once")
+    assert operation is not None and operation["status"] == "applied"
+    assert updated["current_revision_id"] == replay["current_revision_id"]
+    assert len(store.list_chapter_revisions(chapter["id"])) == revision_count == 2
+    assert (root / "c.md").stat().st_mtime_ns == file_mtime
+
+
+def test_chapter_adapter_create_journals_content_and_chapter_identity_together(tmp_path):
+    from backend.story_documents import ChapterDocumentAdapter
+
+    store = StoryStateStore(tmp_path, project_id="chapter-create-journal")
+    root = tmp_path / "chapter-create-journal"
+    root.mkdir()
+    adapter = ChapterDocumentAdapter(root, store)
+
+    chapter = adapter.create(
+        note_path="c.md",
+        title="第一章",
+        content="# 第一章\n",
+        operation_id="chapter-create-once",
+    )
+
+    operation = DocumentService(store, root).operation_status("chapter-create-once")
+    assert operation is not None and operation["status"] == "applied"
+    assert store.find_chapter_by_note_path("c.md")["id"] == chapter["id"]
+    assert (root / "c.md").read_text(encoding="utf-8") == "# 第一章\n"
+    revision_count = len(store.list_chapter_revisions(chapter["id"]))
+    file_mtime = (root / "c.md").stat().st_mtime_ns
+
+    replay = adapter.create(
+        note_path="c.md",
+        title="第一章",
+        content="# 第一章\n",
+        operation_id="chapter-create-once",
+    )
+
+    assert replay["id"] == chapter["id"]
+    assert len(store.list_chapter_revisions(chapter["id"])) == revision_count == 1
+    assert (root / "c.md").stat().st_mtime_ns == file_mtime
+
+
 # ── T08: move / rename with identity and chapter mapping ───────────────────
 def _chapter(store, root, relative="章节/第一章.md", title="第一章"):
     root_join = root / relative
@@ -780,6 +1105,43 @@ def test_move_rejects_overwriting_an_existing_target(tmp_path):
     assert (root / "a.md").exists() and (root / "b.md").exists()
 
 
+def test_move_operation_id_cannot_be_replayed_for_a_different_mapping(tmp_path):
+    service, root = _service_for(tmp_path, "move-operation-args")
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+
+    first = service.move("a.md", "moved.md", operation_id="same-move-id")
+    assert first["status"] == "applied"
+
+    with pytest.raises(StoryStateError, match="different move arguments"):
+        service.move("moved.md", "other.md", operation_id="same-move-id")
+
+    assert (root / "moved.md").read_text(encoding="utf-8") == "# A\n"
+    assert not (root / "other.md").exists()
+
+
+def test_move_database_failure_restores_the_file_and_marks_operation_failed(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "move-database-failure")
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+    original = service.documents.find_by_path("a.md")
+
+    def fail_relocate(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated document path update failure")
+
+    monkeypatch.setattr(service.documents, "relocate", fail_relocate)
+    with pytest.raises(sqlite3.OperationalError, match="path update failure"):
+        service.move("a.md", "moved.md", operation_id="move-db-failure-1")
+
+    assert (root / "a.md").read_text(encoding="utf-8") == "# A\n"
+    assert not (root / "moved.md").exists()
+    assert service.documents.find_by_path("a.md")["document_id"] == original["document_id"]
+    assert service.documents.find_by_path("moved.md") is None
+    assert service.operation_status("move-db-failure-1")["status"] == "failed"
+    with pytest.raises(StoryStateError, match="failed outcome"):
+        service.move("a.md", "moved.md", operation_id="move-db-failure-1")
+
+
 def test_move_rejects_escaping_the_project_root(tmp_path):
     service, root = _service_for(tmp_path)
     write(root, "a.md", "# A\n")
@@ -808,6 +1170,26 @@ def test_folder_rename_rewrites_every_child_path_and_keeps_ids(tmp_path):
     assert {doc["document_id"] for doc in service.list_documents()} == ids_before
     assert (root / "第二卷/子/乙.md").read_text(encoding="utf-8") == "# 乙\n"
     assert not (root / "第一卷").exists()
+
+
+def test_folder_move_database_failure_restores_subtree_and_path_records(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "folder-move-database-failure")
+    write(root, "第一卷/a.md", "# A\n")
+    service.register_existing()
+    original = service.documents.find_by_path("第一卷/a.md")
+
+    def fail_relocate(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated folder path update failure")
+
+    monkeypatch.setattr(service.documents, "relocate", fail_relocate)
+    with pytest.raises(sqlite3.OperationalError, match="folder path update failure"):
+        service.move_folder("第一卷", "第二卷", operation_id="folder-move-db-failure-1")
+
+    assert (root / "第一卷/a.md").read_text(encoding="utf-8") == "# A\n"
+    assert not (root / "第二卷").exists()
+    assert service.documents.find_by_path("第一卷/a.md")["document_id"] == original["document_id"]
+    assert service.documents.find_by_path("第二卷/a.md") is None
+    assert service.operation_status("folder-move-db-failure-1")["status"] == "failed"
 
 
 def test_folder_rename_updates_chapter_paths_in_the_subtree(tmp_path):
@@ -1173,6 +1555,38 @@ def test_trash_replays_from_the_journal_instead_of_failing_twice(tmp_path):
     assert len(service.list_trash()) == 1
 
 
+def test_trash_operation_id_cannot_be_replayed_for_a_different_path(tmp_path):
+    service, root = _service_for(tmp_path, "trash-operation-args")
+    write(root, "a.md", "# A\n")
+    write(root, "b.md", "# B\n")
+    service.register_existing()
+    service.trash("a.md", operation_id="same-trash-id")
+
+    with pytest.raises(StoryStateError, match="different trash arguments"):
+        service.trash("b.md", operation_id="same-trash-id")
+
+    assert (root / "b.md").read_text(encoding="utf-8") == "# B\n"
+    assert len(service.list_trash()) == 1
+
+
+def test_trash_database_failure_restores_the_file_and_marks_operation_failed(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "trash-database-failure")
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+
+    def fail_mark(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated trash registry failure")
+
+    monkeypatch.setattr(service.documents, "mark_trashed", fail_mark)
+    with pytest.raises(sqlite3.OperationalError, match="trash registry failure"):
+        service.trash("a.md", operation_id="trash-db-failure-1")
+
+    assert (root / "a.md").read_text(encoding="utf-8") == "# A\n"
+    assert service.documents.find_by_path("a.md")["trashed_at"] is None
+    assert service.list_trash() == []
+    assert service.operation_status("trash-db-failure-1")["status"] == "failed"
+
+
 def test_restoring_twice_reports_replayed_not_a_second_move(tmp_path):
     service, root = _service_for(tmp_path, "replay-restore")
     write(root, "a.md", "# A\n")
@@ -1185,6 +1599,42 @@ def test_restoring_twice_reports_replayed_not_a_second_move(tmp_path):
     assert first["status"] == "applied"
     assert again["replayed"] is True
     assert (root / "a.md").read_text(encoding="utf-8") == "# A\n"
+
+
+def test_restore_operation_id_cannot_be_replayed_for_a_different_trash_entry(tmp_path):
+    service, root = _service_for(tmp_path, "restore-operation-args")
+    write(root, "a.md", "# A\n")
+    write(root, "b.md", "# B\n")
+    service.register_existing()
+    trash_a = service.trash("a.md", operation_id="trash-a")
+    trash_b = service.trash("b.md", operation_id="trash-b")
+    service.restore(trash_a["trash_id"], operation_id="same-restore-id")
+
+    with pytest.raises(StoryStateError, match="different restore arguments"):
+        service.restore(trash_b["trash_id"], operation_id="same-restore-id")
+
+    assert (root / "a.md").read_text(encoding="utf-8") == "# A\n"
+    assert not (root / "b.md").exists()
+
+
+def test_restore_database_failure_returns_the_file_to_trash(tmp_path, monkeypatch):
+    service, root = _service_for(tmp_path, "restore-database-failure")
+    write(root, "a.md", "# A\n")
+    service.register_existing()
+    entry = service.trash("a.md", operation_id="restore-db-prep")
+    stored_path = service._trash_target(entry["trash_path"])
+
+    def fail_clear(*_args, **_kwargs):
+        raise sqlite3.OperationalError("simulated trash record clear failure")
+
+    monkeypatch.setattr(service.documents, "clear_trash_batch", fail_clear)
+    with pytest.raises(sqlite3.OperationalError, match="record clear failure"):
+        service.restore(entry["trash_id"], operation_id="restore-db-failure-1")
+
+    assert not (root / "a.md").exists()
+    assert stored_path.read_text(encoding="utf-8") == "# A\n"
+    assert service.get_by_trash(entry["trash_id"])["trashed_at"] is not None
+    assert service.operation_status("restore-db-failure-1")["status"] == "failed"
 
 
 # ── T09: batch markdown import / export ────────────────────────────────────
@@ -1282,6 +1732,22 @@ def test_import_replays_the_same_batch_without_writing_twice(tmp_path):
     assert first["imported"] == 2
     assert all(item["replayed"] for item in again["items"])
     assert sorted(doc["path"] for doc in service.list_documents()) == ["a.md", "b.md"]
+
+
+def test_import_batch_id_cannot_turn_changed_content_into_a_replay(tmp_path):
+    service, root = _service_for(tmp_path, "import-operation-args")
+    first = service.import_batch(
+        [{"path": "a.md", "content": "# Original\n"}], batch_id="same-import-id"
+    )
+    assert first["imported"] == 1
+
+    changed = service.import_batch(
+        [{"path": "a.md", "content": "# Changed\n"}], batch_id="same-import-id"
+    )
+
+    assert changed["items"][0]["status"] == "conflict"
+    assert changed["items"][0]["error_code"] == "operation_id_conflict"
+    assert (root / "a.md").read_text(encoding="utf-8") == "# Original\n"
 
 
 def test_import_caps_the_batch_and_the_individual_document(tmp_path):
@@ -1737,7 +2203,9 @@ def test_append_route_does_not_lose_a_concurrent_write(monkeypatch, tmp_path):
         target.write_text(concurrent, encoding="utf-8")
         return stale
 
-    monkeypatch.setattr(main, "get_note_content", read_then_lose_the_race)
+    from backend.http.routers import workspace as workspace_routes
+
+    monkeypatch.setattr(workspace_routes, "get_note_content", read_then_lose_the_race)
 
     appended = client.patch(
         f"/api/notes/日志.md?project_id={project_id}", json={"content": "- 我的追加"}
@@ -1746,6 +2214,26 @@ def test_append_route_does_not_lose_a_concurrent_write(monkeypatch, tmp_path):
     assert appended.status_code == 409, appended.text
     assert appended.json()["detail"]["code"] == "conflict_fingerprint"
     assert target.read_text(encoding="utf-8") == concurrent
+
+
+def test_timestamped_append_replay_does_not_generate_a_second_timestamp(tmp_path, monkeypatch):
+    client, project_id, notes = _notes_client(monkeypatch, tmp_path, "append-operation-replay")
+    target = notes / "日志.md"
+    target.write_text("# 日志\n", encoding="utf-8")
+    payload = {
+        "content": "- 一次追加",
+        "add_timestamp": True,
+        "operation_id": "append-replay-1",
+    }
+
+    first = client.patch(f"/api/notes/日志.md?project_id={project_id}", json=payload)
+    replay = client.patch(f"/api/notes/日志.md?project_id={project_id}", json=payload)
+
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is True
+    assert target.read_text(encoding="utf-8").count("- 一次追加") == 1
+    assert replay.json()["content_fingerprint"] == first.json()["content_fingerprint"]
 
 
 def test_the_document_route_saves_a_chapter_and_moves_its_revision(monkeypatch, tmp_path):
@@ -1901,6 +2389,74 @@ def test_template_create_does_not_replace_an_existing_note(monkeypatch, tmp_path
     assert created.status_code == 409, created.text
     assert created.json()["detail"]["code"] == "already_exists"
     assert target.read_text(encoding="utf-8") == "# 作者写了三万字\n"
+
+
+def test_note_save_replay_does_not_rerun_create_or_save_hooks(monkeypatch, tmp_path):
+    from backend.http.routers import workspace as workspace_routes
+
+    client, project_id, notes = _notes_client(monkeypatch, tmp_path, "note-hook-replay")
+
+    class Hooks:
+        def __init__(self):
+            self.create_calls = 0
+            self.save_calls = 0
+
+        def dispatch(self, event, **payload):
+            if event == "on_note_create":
+                self.create_calls += 1
+                return payload["initial_content"] + "\ncreated\n"
+            if event == "on_note_save":
+                self.save_calls += 1
+                return payload["content"] + f"save-{self.save_calls}\n"
+            return payload.get("content")
+
+    hooks = Hooks()
+    monkeypatch.setattr(workspace_routes, "get_plugin_manager", lambda: hooks)
+    payload = {"content": "# A\n", "if_absent": True, "operation_id": "note-hook-replay-1"}
+
+    first = client.post(f"/api/notes/a.md?project_id={project_id}", json=payload)
+    replay = client.post(f"/api/notes/a.md?project_id={project_id}", json=payload)
+
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is True
+    assert (notes / "a.md").read_text(encoding="utf-8") == "# A\n\ncreated\nsave-1\n"
+    assert (hooks.create_calls, hooks.save_calls) == (1, 1)
+
+
+def test_template_note_replay_does_not_rerun_save_hook(monkeypatch, tmp_path):
+    from backend.http.routers import workspace as workspace_routes
+
+    client, project_id, notes = _notes_client(monkeypatch, tmp_path, "template-hook-replay")
+    (notes / "_templates").mkdir(parents=True, exist_ok=True)
+    (notes / "_templates" / "人物.md").write_text("# {{title}}\n", encoding="utf-8")
+
+    class Hooks:
+        def __init__(self):
+            self.save_calls = 0
+
+        def dispatch(self, event, **payload):
+            if event == "on_note_save":
+                self.save_calls += 1
+                return payload["content"] + f"hook-{self.save_calls}\n"
+            return payload.get("initial_content") or payload.get("content")
+
+    hooks = Hooks()
+    monkeypatch.setattr(workspace_routes, "get_plugin_manager", lambda: hooks)
+    payload = {
+        "templateName": "人物",
+        "notePath": "人物/新人物.md",
+        "operation_id": "template-hook-replay-1",
+    }
+
+    first = client.post(f"/api/templates/create-note?project_id={project_id}", json=payload)
+    replay = client.post(f"/api/templates/create-note?project_id={project_id}", json=payload)
+
+    assert first.status_code == 200, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["replayed"] is True
+    assert (notes / "人物/新人物.md").read_text(encoding="utf-8") == "# 新人物\nhook-1\n"
+    assert hooks.save_calls == 1
 
 
 @pytest.mark.parametrize("kind", ["trash", "restore"])

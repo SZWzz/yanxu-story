@@ -143,6 +143,7 @@ async def _demo(workspace: Path, *, with_novel: bool) -> dict[str, Any]:
         store=story_store,
         notes_root=workspace,
         workspace_root=workspace,
+        context_snapshot={"scope": "author"},
     )
     registry = build_story_tool_registry()
     enabled = tuple(extension.name for extension in EXTENSIONS) if with_novel else base_only()

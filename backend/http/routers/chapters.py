@@ -1,0 +1,268 @@
+"""Chapter and semantic refactor HTTP routes."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter, HTTPException
+
+from ...bootstrap.runtime import current_runtime
+from ...http.errors import story_http_error, workflow_http_error
+from ...project_context import context_for_runtime, notes_dir_for_runtime
+from ...story_documents import ChapterDocumentAdapter
+from ...story_semantics import (
+    analyze_story_document,
+    apply_refactor,
+    find_story_references,
+    preview_refactor,
+)
+from ...story_state import StoryStateError
+from ...utils import get_note_content
+
+api_router = APIRouter()
+
+
+def get_project_context(project_id: str | None = None):
+    """Resolve a project context through the active app runtime."""
+
+    return context_for_runtime(current_runtime(), project_id)
+
+
+def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
+    """Resolve notes only for a known project in the active runtime."""
+
+    return notes_dir_for_runtime(current_runtime(), project_id, create=create)
+
+
+def get_chapter_adapter(project_id: str | None = None) -> ChapterDocumentAdapter:
+    """Bind chapter metadata to the active project's current notes root."""
+
+    context = get_project_context(project_id)
+    notes_dir = get_project_notes_dir(project_id, create=True)
+    return ChapterDocumentAdapter(notes_dir, context.story_store)
+
+
+@api_router.get("/story/chapters", tags=["Story"])
+async def list_story_chapters(
+    status: str | None = None,
+    project_id: str | None = None,
+):
+    try:
+        return {"chapters": get_chapter_adapter(project_id).list(status=status)}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/drafts/promote", tags=["Story"])
+async def promote_story_draft(data: dict, project_id: str | None = None):
+    """Promote an existing Markdown draft without copying its document."""
+    try:
+        note_path = str(data.get("note_path") or "").strip()
+        if not note_path:
+            raise StoryStateError("note_path is required")
+        adapter = get_chapter_adapter(project_id)
+        existing = next((item for item in adapter.list() if item.get("note_path") == note_path), None)
+        if existing is not None:
+            return adapter.get(existing["id"], include_content=True)
+        notes_root = get_project_notes_dir(project_id, create=True)
+        content = data.get("content")
+        if content is None:
+            content = get_note_content(notes_root, note_path) or ""
+        return adapter.create(
+            note_path=note_path,
+            title=str(data.get("title") or Path(note_path).stem),
+            content=str(content),
+            status=str(data.get("status") or "drafting"),
+            operation_id=data.get("operation_id"),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/chapters", tags=["Story"])
+async def create_story_chapter(data: dict, project_id: str | None = None):
+    try:
+        return get_chapter_adapter(project_id).create(
+            note_path=data.get("note_path", data.get("path", "")),
+            title=data.get("title"),
+            content=data.get("content"),
+            status=data.get("status", "planned"),
+            pov_entity_id=data.get("pov_entity_id"),
+            participant_entity_ids=data.get("participant_entity_ids", []),
+            contract=data.get("contract", {}),
+            author=data.get("author", "author"),
+            operation_id=data.get("operation_id"),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}", tags=["Story"])
+async def get_story_chapter(chapter_id: str, project_id: str | None = None):
+    try:
+        chapter = get_chapter_adapter(project_id).get(chapter_id)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        return chapter
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/revisions", tags=["Story"])
+async def list_story_chapter_revisions(chapter_id: str, project_id: str | None = None):
+    try:
+        return {
+            "revisions": get_project_context(project_id).story_store.list_chapter_revisions(
+                chapter_id
+            )
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/chapters/{chapter_id}", tags=["Story"])
+async def update_story_chapter(
+    chapter_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        if "content" in data and not data.get("expected_revision_id") and not data.get(
+            "expected_updated_at"
+        ):
+            # A chapter write without a version is how a stale editor silently
+            # replaces someone else's text. The Agent tool already requires this;
+            # the HTTP entry was the weaker of the two.
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    'code': 'revision_precondition_required',
+                    'message': 'expected_revision_id is required when writing chapter content',
+                },
+            )
+        changes = {
+            field: data[field]
+            for field in (
+                "title",
+                "status",
+                "pov_entity_id",
+                "participant_entity_ids",
+                "contract",
+            )
+            if field in data
+        }
+        chapter = get_chapter_adapter(project_id).update(
+            chapter_id,
+            expected_revision_id=data.get("expected_revision_id"),
+            expected_updated_at=data.get("expected_updated_at"),
+            content=data.get("content"),
+            content_supplied="content" in data,
+            author=data.get("author", "author"),
+            operation_id=data.get("operation_id"),
+            **changes,
+        )
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        return chapter
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/chapters/{chapter_id}/semantic", tags=["Story"])
+async def analyze_story_chapter_semantics(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    try:
+        context = get_project_context(project_id)
+        chapter = get_chapter_adapter(project_id).get(chapter_id)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        latest_commit = context.story_store.list_commits(limit=1)
+        return analyze_story_document(
+            context.story_store,
+            chapter_id,
+            chapter.get("content", ""),
+            document_revision=chapter.get("current_revision_id"),
+            canon_commit_id=latest_commit[0]["id"] if latest_commit else "",
+        )
+    except HTTPException:
+        raise
+    except StoryStateError as exc:
+        if str(exc).startswith("project not found:"):
+            raise HTTPException(status_code=404, detail="project not found") from exc
+        raise story_http_error(exc) from exc
+    except ValueError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/semantic/refactor/preview", tags=["Story"])
+async def preview_story_semantic_refactor(data: dict, project_id: str | None = None):
+    try:
+        context = get_project_context(project_id)
+        chapter_id = str(data.get("chapter_id") or "").strip()
+        chapter = get_chapter_adapter(project_id).get(chapter_id)
+        if chapter is None:
+            raise HTTPException(status_code=404, detail="chapter not found")
+        return preview_refactor(
+            context.story_store,
+            chapter_id,
+            data.get("text", chapter.get("content", "")),
+            entity_id=data.get("entity_id", ""),
+            replacement=data.get("replacement", ""),
+        )
+    except HTTPException:
+        raise
+    except StoryStateError as exc:
+        if str(exc).startswith("project not found:"):
+            raise HTTPException(status_code=404, detail="project not found") from exc
+        raise story_http_error(exc) from exc
+    except ValueError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/semantic/refactor/apply", tags=["Story Control"])
+async def apply_story_semantic_refactor(data: dict, project_id: str | None = None):
+    try:
+        context = get_project_context(project_id)
+        chapter_id = str(data.get("chapter_id") or "").strip()
+        return apply_refactor(
+            context.story_store,
+            get_chapter_adapter(project_id),
+            chapter_id,
+            entity_id=data.get("entity_id", ""),
+            replacement=data.get("replacement", ""),
+            expected_revision_id=data.get("expected_revision_id"),
+            expected_input_fingerprint=data.get("input_fingerprint", ""),
+        )
+    except HTTPException:
+        raise
+    except StoryStateError as exc:
+        if str(exc).startswith("project not found:") or str(exc) == "chapter not found":
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise story_http_error(exc) from exc
+    except ValueError as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/semantic/references", tags=["Story"])
+async def find_story_semantic_references(
+    entity_id: str = "",
+    limit: int = 200,
+    project_id: str | None = None,
+):
+    try:
+        return {
+            "references": find_story_references(
+                get_project_context(project_id).story_store,
+                entity_id,
+                limit=limit,
+                notes_root=get_project_notes_dir(project_id, create=True),
+            )
+        }
+    except StoryStateError as exc:
+        if str(exc).startswith("project not found:"):
+            raise HTTPException(status_code=404, detail="project not found") from exc
+        raise workflow_http_error(exc) from exc
+    except ValueError as exc:
+        raise workflow_http_error(exc) from exc

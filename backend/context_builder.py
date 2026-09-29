@@ -32,7 +32,7 @@ SCENES = {
 MAX_CONTEXT_CHARS = 50_000
 MIN_CONTEXT_TOKENS = 128
 MAX_CONTEXT_TOKENS = 200_000
-CONTEXT_BUILDER_VERSION = "0.4.1"
+CONTEXT_BUILDER_VERSION = "0.4.2"
 
 
 def _text(value: Any) -> str:
@@ -159,6 +159,7 @@ def _event_context(store: StoryStateStore, event: Mapping[str, Any]) -> tuple[st
     occurrence_label = "计划中，尚未发生" if occurrence == "planned" else "已发生"
     position = store.get_position(str(event.get("position_id") or "")) if event.get("position_id") else None
     lines = [
+        f"事件：{_text(event.get('title')) or '故事事件'}",
         f"发生状态：{occurrence_label}",
         f"故事位置：{position.get('label') if position else '未知'}",
     ]
@@ -995,6 +996,7 @@ def build_context(
             int(row.get("included_tokens") or 0),
         ),
     )
+    model_input_fingerprint = hashlib.sha256(model_input.encode("utf-8")).hexdigest()
     fingerprint = _fingerprint(
         {
             "project_id": store.project_id,
@@ -1004,6 +1006,11 @@ def build_context(
             "query": _text(query),
             "tag_filters": sorted(normalize_tag(tag) for tag in tag_filters if normalize_tag(tag)),
             "scope": scope,
+            # The source manifest explains which candidates were selected, but it is not
+            # itself the final payload. Bind the exact packed bytes as well so narrative
+            # freshness and downstream consumers cannot stay fresh when a formatter,
+            # adapter, or packer changes model_input without changing those rows.
+            "model_input_fingerprint": model_input_fingerprint,
             # DEC-004：模型侧指纹不能把作者请求的原始固定/排除 ID 当输入。
             # 隐藏记录的 ID 即使只进入哈希，也会通过指纹差异形成侧信道；可见来源变化已由下面
             # 的裁后 manifest 绑定，完整作者请求则由 context_prep 的 preparation_id 记录。
@@ -1055,6 +1062,7 @@ def build_context(
         "graph_result_count": len(rag_context.get("graph_results", [])),
         "project_summary": _project_inventory(notes_root, store),
         "fingerprint": fingerprint,
+        "model_input_fingerprint": model_input_fingerprint,
         "manifest": manifest,
         "visible_sources": visible_sources,
         "model_input": model_input,

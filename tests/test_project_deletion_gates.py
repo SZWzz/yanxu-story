@@ -284,3 +284,56 @@ def test_a_symlinked_recycle_bin_stops_the_deletion(client, tmp_path):
     assert refused.status_code == 400
     assert "path is invalid" in refused.text
     assert (outside / "keep.md").read_text(encoding="utf-8") == "不属于这个项目"
+
+
+def test_a_symlinked_project_storage_parent_stops_the_deletion(client, tmp_path):
+    """项目目录的父级也必须留在 vault 内，不能先 resolve 再把外部目录当根。"""
+
+    _create_project(client, "outside-project")
+    outside = tmp_path.parent / "outside-projects"
+    victim = outside / "outside-project" / "keep.md"
+    victim.parent.mkdir(parents=True)
+    victim.write_text("项目目录之外的文件", encoding="utf-8")
+
+    projects_root = _vault_root(client) / ".storyide" / "projects"
+    projects_root.rename(projects_root.with_name("projects-saved"))
+    projects_root.symlink_to(outside, target_is_directory=True)
+
+    refused = client.request(
+        "DELETE", "/api/story/projects/outside-project", json={"confirm": True}
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert "path is invalid" in refused.text
+    assert victim.read_text(encoding="utf-8") == "项目目录之外的文件"
+    assert "outside-project" in {
+        project["id"] for project in client.get("/api/story/projects").json()["projects"]
+    }
+
+
+@pytest.mark.parametrize("area", ("trash", "deliveries"))
+def test_a_symlinked_auxiliary_storage_parent_stops_project_deletion(client, tmp_path, area):
+    """回收区和交付目录的父级也不得把删除带出 vault。"""
+
+    project_id = f"outside-{area}"
+    _create_project(client, project_id)
+    outside = tmp_path.parent / f"outside-{area}-root"
+    victim = outside / project_id / "keep.md"
+    victim.parent.mkdir(parents=True)
+    victim.write_text("项目之外的辅助文件", encoding="utf-8")
+
+    area_root = _vault_root(client) / ".storyide" / area
+    area_root.mkdir(parents=True, exist_ok=True)
+    area_root.rename(area_root.with_name(f"{area}-saved"))
+    area_root.symlink_to(outside, target_is_directory=True)
+
+    refused = client.request(
+        "DELETE", f"/api/story/projects/{project_id}", json={"confirm": True}
+    )
+
+    assert refused.status_code == 400, refused.text
+    assert "path is invalid" in refused.text
+    assert victim.read_text(encoding="utf-8") == "项目之外的辅助文件"
+    assert project_id in {
+        project["id"] for project in client.get("/api/story/projects").json()["projects"]
+    }

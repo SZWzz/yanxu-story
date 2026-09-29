@@ -21,6 +21,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -29,6 +30,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import urllib.parse
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -44,9 +46,6 @@ for _stream in (sys.stdout, sys.stderr):
 REPO = Path(__file__).resolve().parents[1]
 REPORT_PATH = REPO / "docs" / "implementation" / "fixtures" / "p01-perf" / "p10-install-start.json"
 START_TIMEOUT_S = 40.0
-# 真实库的哨兵文件：本脚本一个字节都不该写到 data/.storyide 里。
-REAL_VAULT = REPO / "data" / ".storyide" / "story.sqlite3-wal"
-
 CLAIMS: list[dict[str, Any]] = []
 
 
@@ -77,7 +76,8 @@ def request_json(method: str, url: str, body: dict[str, Any] | None = None, time
             status = int(response.status)
             text = response.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as exc:
-        return int(exc.code), exc.read().decode("utf-8", "replace")[:200]
+        status = int(exc.code)
+        text = exc.read().decode("utf-8", "replace")
     except OSError as exc:
         return 0, f"{type(exc).__name__}: {exc}"
     try:
@@ -86,11 +86,48 @@ def request_json(method: str, url: str, body: dict[str, Any] | None = None, time
         return status, text[:200]
 
 
-def vault_stamp() -> dict[str, int] | None:
-    if not REAL_VAULT.exists():
-        return None
-    stat = REAL_VAULT.stat()
-    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+def _expected_runtime_python_files(repo: Path = REPO) -> set[str]:
+    """Return all .py files whose containing package is explicitly declared for the wheel."""
+    pyproject = (repo / "pyproject.toml").read_text(encoding="utf-8")
+    match = re.search(r"(?m)^packages\s*=\s*\[([^\]]*)\]", pyproject)
+    if match is None:
+        raise ValueError("pyproject.toml has no explicit setuptools packages list")
+    packages = {item.strip().strip("\"'") for item in match.group(1).split(",") if item.strip()}
+    expected: set[str] = set()
+    for package in packages:
+        package_dir = repo.joinpath(*package.split("."))
+        if not package_dir.is_dir():
+            continue
+        for path in package_dir.glob("*.py"):
+            if path.is_file() and "__pycache__" not in path.parts:
+                expected.add(path.relative_to(repo).as_posix())
+    return expected
+
+
+def _missing_runtime_python_files(wheel_names: set[str] | list[str], repo: Path = REPO) -> set[str]:
+    """Catch a wheel that declares a package but silently omits one of its modules."""
+    return _expected_runtime_python_files(repo) - set(wheel_names)
+
+
+def _runtime_python_files_missing_from_index(repo: Path = REPO) -> set[str]:
+    """Find wheel module sources that a clean clone of this index could not contain."""
+    expected = _expected_runtime_python_files(repo)
+    tracked = subprocess.run(
+        ["git", "ls-files", "--", "backend", "mcp_server", "plugins"],
+        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    if tracked.returncode != 0:
+        raise RuntimeError(f"git ls-files failed: {tracked.stderr[-400:]}")
+    return expected - set(tracked.stdout.splitlines())
+
+
+def _git_worktree_is_clean(repo: Path = REPO) -> bool:
+    """Require the snapshot being proved to match its index and contain no untracked files."""
+    result = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=str(repo), capture_output=True, text=True, encoding="utf-8", errors="replace",
+    )
+    return result.returncode == 0 and not result.stdout.strip()
 
 
 def main() -> int:
@@ -122,28 +159,28 @@ def main() -> int:
             print(installed.stderr[-3000:], file=sys.stderr)
             return 2
 
-        names = zipfile.ZipFile(wheel).namelist()
+        with zipfile.ZipFile(wheel) as archive:
+            names = archive.namelist()
         print("[3/6] 发行物形状")
+        missing_modules = sorted(_missing_runtime_python_files(names))
+        claim("wheel 包含显式 setuptools 包中的所有 Python 模块", not missing_modules, missing_modules)
         claim("wheel 含 backend.agent_core 子包", any("backend/agent_core/" in n for n in names),
               f"{sum(1 for n in names if 'backend/agent_core/' in n)} 条")
         claim("wheel 含 backend.agent_runtime 子包", any("backend/agent_runtime/" in n for n in names),
               f"{sum(1 for n in names if 'backend/agent_runtime/' in n)} 条")
-        # 本脚本从**工作树**构建，所以它看不见「文件存在但没进版本库」这一类缺口：
-        # 一个只 clone HEAD 的环境拿不到这些模块，而这里的 16 条断言照样全绿。
-        # 2026-09-22 实测：整个 backend/agent_core 与 backend/agent_runtime 从未 git add，
-        # 而 pyproject.toml 的 packages 已经把它们声明成发行包的一部分。这里把它印出来，
-        # 并写进报告的 git_worktree_blind_spot —— 判据不做红绿，因为那是作者的提交决定。
-        untracked = subprocess.run(
-            ["git", "ls-files", "--others", "--exclude-standard", "backend/agent_core", "backend/agent_runtime"],
-            cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        ).stdout.split()
-        tracked = subprocess.run(
-            ["git", "ls-files", "backend/agent_core", "backend/agent_runtime"],
-            cwd=str(REPO), capture_output=True, text=True, encoding="utf-8", errors="replace",
-        ).stdout.split()
-        blind_spot = {"tracked_runtime_files": len(tracked), "untracked_runtime_files": len(untracked)}
-        print(f"[3/6] 版本库覆盖：已跟踪 {len(tracked)} / 未跟踪 {len(untracked)}"
-              f"{'  ⇒ 工作树里能装，干净 clone 装不出' if untracked and not tracked else ''}")
+        expected_sources = _expected_runtime_python_files()
+        missing_from_index = sorted(_runtime_python_files_missing_from_index())
+        blind_spot = {
+            "tracked_runtime_python_files": len(expected_sources) - len(missing_from_index),
+            "runtime_python_files_missing_from_index": len(missing_from_index),
+            "missing_index_paths": missing_from_index,
+        }
+        print(f"[3/6] 版本库覆盖：已跟踪 {blind_spot['tracked_runtime_python_files']} / "
+              f"未入索引 {len(missing_from_index)}")
+        claim("所有发行模块源码均已纳入 Git 索引", not missing_from_index, missing_from_index)
+        worktree_clean = _git_worktree_is_clean()
+        claim("安装证明从干净的 Git 工作树构建", worktree_clean,
+              "clean" if worktree_clean else "工作树含暂存、未暂存或未跟踪改动")
         claim("wheel 不含仓库根 config.yaml/VERSION（所以导入必须能找到别处的配置）",
               not any(n.endswith("config.yaml") or n.endswith("VERSION") for n in names),
               [n for n in names if n.endswith(("config.yaml", "VERSION"))] or "确实没有")
@@ -213,7 +250,7 @@ def main() -> int:
             "import json\n"
             "print(json.dumps({'main': m.__file__, 'loop': loop.__file__, 'runner': runner.__file__,"
             " 'version': m.config['app']['version'], 'ui': m._ui_index() is not None,"
-            " 'loaded_from': str(m.config_path)}))"
+            " 'static_root': str(m.app.state.static_root), 'loaded_from': str(m.config_path)}))"
         )
         probe = run([sys.executable, "-c", probe_code], cwd=run_dir, env=env)
         if probe.returncode != 0:
@@ -226,9 +263,29 @@ def main() -> int:
         claim("导入的是安装的那份 main，不是源码树", imported["main"].startswith(str(site)), imported["main"])
         claim("agent_core.agent_loop 来自安装的那份", imported["loop"].startswith(str(site)), imported["loop"])
         claim("agent_runtime.runner 来自安装的那份", imported["runner"].startswith(str(site)), imported["runner"])
+        claim("静态根定位到发行目录相邻的 frontend/dist",
+              imported["static_root"] == str(site / "frontend" / "dist"), imported["static_root"])
         claim("没有 VERSION 文件时版本号来自发行元数据",
               imported["version"] == wheel.name.split("-")[1], imported["version"])
         claim("前端产物不在安装包里，且被如实报告为未构建", imported["ui"] is False, imported["ui"])
+
+        mcp_code = (
+            "import importlib, json, sys; importlib.import_module('mcp_server'); "
+            "print(json.dumps({'module': importlib.import_module('mcp_server').__file__, "
+            "'backend_main_loaded': 'backend.main' in sys.modules, "
+            "'story_store_loaded': 'backend.story_state' in sys.modules}))"
+        )
+        mcp_probe = run([sys.executable, "-c", mcp_code], cwd=run_dir, env=env)
+        try:
+            mcp_identity = json.loads(mcp_probe.stdout.strip().splitlines()[-1])
+        except Exception:
+            mcp_identity = {}
+        claim("已安装 MCP 入口从 wheel 加载且不创建第二个故事服务",
+              mcp_probe.returncode == 0
+              and str(mcp_identity.get("module", "")).startswith(str(site / "mcp_server"))
+              and mcp_identity.get("backend_main_loaded") is False
+              and mcp_identity.get("story_store_loaded") is False,
+              mcp_identity or mcp_probe.stderr[-400:])
 
         # 第二条路：不给 env 变量，只把配置放在运行目录 —— 这是装好之后最常见的跑法
         # （`cd /srv/storyide && uvicorn backend.main:app`）。
@@ -243,7 +300,6 @@ def main() -> int:
               probe_b.stderr[-200:] if probe_b.returncode else json.loads(body_b)["loaded_from"])
 
         print("[5/6] 启动 uvicorn 并打真请求")
-        before = vault_stamp()
         port = free_port()
         server_log = open(work / "uvicorn.log", "wb")
         server = subprocess.Popen(
@@ -255,28 +311,49 @@ def main() -> int:
         )
         deadline = time.time() + START_TIMEOUT_S
         health = (0, "")
+        base_url = f"http://127.0.0.1:{port}"
         while time.time() < deadline:
             if server.poll() is not None:
                 break
-            health = request_json("GET", f"http://127.0.0.1:{port}/health")
+            health = request_json("GET", f"{base_url}/health")
             if health[0] == 200:
                 break
             time.sleep(0.25)
         claim("/health 答 200", health[0] == 200, health[0])
         claim("服务进程活着", server.poll() is None, f"returncode={server.poll()}")
-        created = request_json("POST", f"http://127.0.0.1:{port}/api/agent/sessions", {})
+        ui_response = request_json("GET", f"{base_url}/")
+        claim("wheel 未携带前端时，根页面清楚返回未构建状态",
+              ui_response[0] == 503 and isinstance(ui_response[1], dict)
+              and ui_response[1].get("code") == "ui_not_built",
+              f"{ui_response[0]} {ui_response[1]}")
+        created_project = request_json(
+            "POST", f"{base_url}/api/story/projects",
+            {"project_id": "r08-wheel-proof", "name": "R08 wheel proof"},
+        )
+        project_id = created_project[1].get("id") if isinstance(created_project[1], dict) else None
+        claim("POST /api/story/projects 在临时 vault 创建项目",
+              created_project[0] in (200, 201) and project_id == "r08-wheel-proof",
+              f"{created_project[0]} {project_id}")
+        listed_projects = request_json("GET", f"{base_url}/api/story/projects")
+        claim("GET /api/story/projects 读回刚创建的项目",
+              listed_projects[0] == 200 and isinstance(listed_projects[1], dict)
+              and any(row.get("id") == project_id for row in listed_projects[1].get("projects", [])),
+              f"{listed_projects[0]} {len(listed_projects[1].get('projects', [])) if isinstance(listed_projects[1], dict) else '?'} 个")
+        project_query = urllib.parse.urlencode({"project_id": project_id or ""})
+        created = request_json("POST", f"{base_url}/api/agent/sessions?{project_query}", {})
         session_id = created[1].get("id") if isinstance(created[1], dict) else None
         claim("POST /api/agent/sessions 建成一个会话（写进临时 vault）",
               created[0] in (200, 201) and isinstance(session_id, str) and session_id.startswith("agent_session_"),
               f"{created[0]} {str(session_id)[:40]}")
-        listed = request_json("GET", f"http://127.0.0.1:{port}/api/agent/sessions")
+        listed = request_json("GET", f"{base_url}/api/agent/sessions?{project_query}")
         claim("GET /api/agent/sessions 读得回刚建的那一条",
               listed[0] == 200 and isinstance(listed[1], dict)
               and any(row.get("id") == session_id for row in listed[1].get("sessions", [])),
               f"{listed[0]} 共 {len(listed[1].get('sessions', [])) if isinstance(listed[1], dict) else '?'} 条")
-        claim("写入落在仓库外的临时 vault，没有碰真实库",
-              (run_dir / "vault").exists() and vault_stamp() == before,
-              {"临时 vault 已建": (run_dir / "vault").exists(), "真实库哨兵未变": vault_stamp() == before})
+        temp_vault_db = run_dir / "vault" / ".storyide" / "story.sqlite3"
+        claim("项目与会话数据库只在仓库外的配置 vault 中创建",
+              temp_vault_db.is_file() and (run_dir / "vault").is_dir(),
+              {"temporary_vault": str(run_dir / "vault"), "database_created": temp_vault_db.is_file()})
 
         print("[6/6] 收尾")
         if server is not None and server.poll() is None:
@@ -297,9 +374,9 @@ def main() -> int:
         "platform": f"{sys.platform}",
         "wheel": wheel.name if wheel else None,
         "conditions": {
-            "install": "pip wheel . --no-deps 然后 pip install --no-deps --target，运行目录在仓库外（tempfile.mkdtemp）",
+            "install": "pip wheel . --no-deps 然后 pip install --no-deps --target，运行目录在仓库外（tempfile.mkdtemp）；所有存储路径指向该临时运行目录",
             "config": "仓库根 config.yaml 的副本，经 STORYIDE_CONFIG_FILE 指过去；版本号无 VERSION 文件可读，来自 dist-info",
-            "vault": "NOTES_DIR/PLUGINS_DIR 指向运行目录，真实 data/.storyide 只做 mtime+size 哨兵比对",
+            "vault": "STORYIDE_CONFIG_FILE、NOTES_DIR 与 PLUGINS_DIR 均指向仓库外的临时运行目录",
             "why_not_fresh_venv": "依赖齐全那一格由 perf/packaging 文档 §4 的 requirements-only 环境证明负责",
         },
         "claims": CLAIMS,

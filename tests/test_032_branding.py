@@ -304,7 +304,7 @@ def test_claiming_an_implicit_project_is_still_one_request():
     这里只保留能对上现实现的那半边，其余随 `tests/test_story_ui.py` 一起归档。
     """
 
-    routes = (ROOT / "backend" / "main.py").read_text(encoding="utf-8")
+    routes = (ROOT / "backend" / "http" / "routers" / "projects.py").read_text(encoding="utf-8")
 
     assert '@api_router.post("/story/projects/{project_id}/claim", tags=["Story"])' in routes
     state = (ROOT / "backend" / "story_state.py").read_text(encoding="utf-8")

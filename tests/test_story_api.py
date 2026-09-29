@@ -7,6 +7,8 @@ from note_client import post_note
 
 
 def test_model_catalog_endpoint_offloads_sync_provider_lookup(monkeypatch, tmp_path):
+    from backend.http.routers import story_settings as story_settings_router
+
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     called = {}
 
@@ -19,8 +21,8 @@ def test_model_catalog_endpoint_offloads_sync_provider_lookup(monkeypatch, tmp_p
         called["offloaded_function"] = function
         return function(*args, **kwargs)
 
-    monkeypatch.setattr(main, "list_provider_models", fake_list_provider_models)
-    monkeypatch.setattr(main.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(story_settings_router, "list_provider_models", fake_list_provider_models)
+    monkeypatch.setattr(story_settings_router.asyncio, "to_thread", fake_to_thread)
 
     response = TestClient(main.app).post(
         "/api/story/model-settings/models",
@@ -33,6 +35,8 @@ def test_model_catalog_endpoint_offloads_sync_provider_lookup(monkeypatch, tmp_p
 
 
 def test_agentic_rag_settings_are_global_and_model_catalog_is_separate(monkeypatch, tmp_path):
+    from backend.http.routers import context as context_router
+
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     client = TestClient(main.app)
 
@@ -75,8 +79,8 @@ def test_agentic_rag_settings_are_global_and_model_catalog_is_separate(monkeypat
         called["offloaded_function"] = function
         return function(*args, **kwargs)
 
-    monkeypatch.setattr(main, "list_agentic_rag_models", fake_list_agentic_models)
-    monkeypatch.setattr(main.asyncio, "to_thread", fake_to_thread)
+    monkeypatch.setattr(context_router, "list_agentic_rag_models", fake_list_agentic_models)
+    monkeypatch.setattr(context_router.asyncio, "to_thread", fake_to_thread)
     models = client.post(
         "/api/story/agentic-rag-settings/models",
         json={"provider": "deepseek", "model": "rag-model"},

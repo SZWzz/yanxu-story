@@ -60,4 +60,4 @@ def pytest_sessionfinish(session, exitstatus):
     print(f"\n[vaultguard] {len(_offenders)} touches of the real vault:")
     for nodeid, name, _ in _offenders:
         print(f"  {nodeid}  ->  data/.storyide/{name}")
-    session.exitstatus = pytest.ExitCodes.TESTS_FAILED
+    session.exitstatus = pytest.ExitCode.TESTS_FAILED

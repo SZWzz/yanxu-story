@@ -247,8 +247,22 @@ def test_a_caller_that_declared_no_version_is_measured_against_the_stored_base(t
 def test_a_crashed_attempt_stays_unknown_and_writes_nothing_by_itself(tmp_path):
     ctx = _staged(tmp_path)
     # The exact state a killed process leaves: a journal row that never finished.
+    args_hash = ctx["documents"]._operation_args_fingerprint(
+        {
+            "path": ctx["path"],
+            "document_id": ctx["target"],
+            "content": ctx["body"],
+            "expected_fingerprint": ctx["fingerprint"],
+            "if_absent": False,
+            "expected_revision_id": None,
+            "expected_updated_at": None,
+            "author": "agent",
+            "chapter_changes": {},
+            "chapter_create": {},
+        }
+    )
     ctx["documents"].documents.begin_operation(
-        "op-crashed", document_id=ctx["target"], path=ctx["path"], kind="save", args_hash="h"
+        "op-crashed", document_id=ctx["target"], path=ctx["path"], kind="save", args_hash=args_hash
     )
     outcome = ctx["service"].apply_artifact(
         "alpha",

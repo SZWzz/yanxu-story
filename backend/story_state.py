@@ -22,6 +22,21 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Mapping
 
+from .story_timeline_rules import (
+    EPISODE_OCCURRENCES,
+    EPISODE_ORIGINS,
+    POSITION_EDGE_KINDS,
+    THREAD_NODE_STAGES,
+    THREAD_NODE_STAGE_ALIASES,
+    THREAD_NODE_STAGE_LABELS,
+    StoryTimelineRuleError,
+    interval_for_episode,
+    intervals_conflict,
+    resolve_thread_node_stage,
+)
+from .story_schema import initialize_extension_schema
+from .story_graph_rules import build_story_graph
+
 
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 ENTITY_KINDS = {
@@ -49,24 +64,8 @@ RELATION_STATUSES = {"active", "ended", "rumored", "secret", "disputed", "unknow
 RELATION_VISIBILITIES = {"public", "private", "pov-limited"}
 RELATION_SOURCES = {"author", "text-explicit", "text-inferred", "ai-proposal"}
 RELATION_CONFIDENCES = {"confirmed", "probable", "uncertain"}
-# K03 §4.2：一段关系在故事时间里的一个阶段。occurrence 把"已经发生的"与"计划要发生的"
-# 分开 —— 计划不能当正典回答给续写；origin 把作者显式写的阶段与迁移出来的基线分开。
-EPISODE_OCCURRENCES = {"occurred", "planned"}
-EPISODE_ORIGINS = {"authored", "legacy"}
-# 先后边与因果边各查各的环：A 早于 B 不等于 A 导致 B。
-POSITION_EDGE_KINDS = {"precedence", "cause"}
-# 故事线节点的三档（§6 K03"埋设、推进和兑现"）。词表封闭：写错一档要么按别名归一，
-# 要么拒 —— 长出一个没人认的状态，等于给作者一个界面不显示的进度。
-THREAD_NODE_STAGES = ("plant", "progress", "payoff")
-THREAD_NODE_STAGE_ALIASES = {
-    "埋设": "plant",
-    "埋伏": "plant",
-    "推进": "progress",
-    "发展": "progress",
-    "兑现": "payoff",
-    "回收": "payoff",
-}
-THREAD_NODE_STAGE_LABELS = {"plant": "埋设", "progress": "推进", "payoff": "兑现"}
+# The compatibility facade re-exports timeline enums and delegates pure rule
+# decisions to `story_timeline_rules`; persistence stays in this module.
 # K04 §4.2：谁知道 / 相信 / 误解 / 怀疑，以及作者**显式写过**"他还不知道"。
 # `unaware` 与"没有认知行"必须分开：后者是覆盖不足，前者是作者裁定过的事实，两者都不能当"已知"。
 COGNITION_STANCES = {"knows", "believes", "misbelieves", "doubts", "unaware"}
@@ -331,6 +330,43 @@ class _TransactionConnectionProxy:
         # The outer transaction owns commit, rollback, and close.
         return False
 
+    def close(self) -> None:
+        # Short-lived store helpers retain their historical `finally: close()`;
+        # closing this proxy must not tear down the transaction they joined.
+        return None
+
+
+class _ConnectionScopeProxy:
+    """Reuse a scoped connection while keeping each helper's commit boundary.
+
+    Unlike `_TransactionConnectionProxy`, this proxy does not join an outer
+    transaction. A helper's `with store._connect()` still commits or rolls
+    back when that helper exits, but the underlying connection remains open
+    until the surrounding `connection_scope()` ends.
+    """
+
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self._connection = connection
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def __enter__(self) -> sqlite3.Connection:
+        return self._connection
+
+    def __exit__(self, exc_type: Any, _exc_value: Any, _traceback: Any) -> bool:
+        if exc_type is None:
+            self._connection.commit()
+        else:
+            self._connection.rollback()
+        return False
+
+    def close(self) -> None:
+        # Preserve sqlite's close-with-pending-work behavior without closing
+        # the connection owned by the surrounding scope.
+        if self._connection.in_transaction:
+            self._connection.rollback()
+
 
 class StoryStateStore:
     """SQLite store scoped to one vault root and one project id."""
@@ -351,16 +387,52 @@ class StoryStateStore:
         self._transaction_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
             f"storyide_transaction_{id(self)}", default=None
         )
+        self._connection_scope: ContextVar[sqlite3.Connection | None] = ContextVar(
+            f"storyide_connection_scope_{id(self)}", default=None
+        )
         self._initialize()
 
-    def _connect(self) -> sqlite3.Connection | _TransactionConnectionProxy:
-        active = self._transaction_connection.get()
-        if active is not None:
-            return _TransactionConnectionProxy(active)
+    def _open_connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, factory=_ClosingConnection)
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
+
+    def _connect(self) -> sqlite3.Connection | _TransactionConnectionProxy | _ConnectionScopeProxy:
+        active = self._transaction_connection.get()
+        if active is not None:
+            return _TransactionConnectionProxy(active)
+        scoped = self._connection_scope.get()
+        if scoped is not None:
+            return _ConnectionScopeProxy(scoped)
+        return self._open_connection()
+
+    @contextmanager
+    def connection_scope(self) -> Iterator[sqlite3.Connection]:
+        """Reuse one connection without changing helper-level transactions.
+
+        This scope only avoids repeatedly opening the same project database.
+        Each helper that uses `with self._connect()` retains its own commit or
+        rollback boundary. Explicit `transaction()` blocks still provide the
+        existing multi-operation atomicity contract.
+        """
+
+        active_transaction = self._transaction_connection.get()
+        if active_transaction is not None:
+            yield active_transaction
+            return
+        active_scope = self._connection_scope.get()
+        if active_scope is not None:
+            yield active_scope
+            return
+
+        connection = self._open_connection()
+        token = self._connection_scope.set(connection)
+        try:
+            yield connection
+        finally:
+            self._connection_scope.reset(token)
+            connection.close()
 
     @contextmanager
     def transaction(self, *, immediate: bool = False) -> Iterator[sqlite3.Connection]:
@@ -379,9 +451,10 @@ class StoryStateStore:
             yield active
             return
 
-        connection = self._connect()
-        if not isinstance(connection, sqlite3.Connection):
-            raise StoryStateError("invalid transaction connection")
+        connection = self._connection_scope.get()
+        owns_connection = connection is None
+        if connection is None:
+            connection = self._open_connection()
         token = self._transaction_connection.set(connection)
         try:
             connection.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
@@ -392,7 +465,8 @@ class StoryStateStore:
             raise
         finally:
             self._transaction_connection.reset(token)
-            connection.close()
+            if owns_connection:
+                connection.close()
 
     def _initialize(self) -> None:
         with self._connect() as connection:
@@ -908,6 +982,7 @@ class StoryStateStore:
             # session and remains stable when the author starts a new chat.
             for project in connection.execute("SELECT id FROM projects").fetchall():
                 self._ensure_agent_profile(connection, str(project[0]))
+            initialize_extension_schema(connection)
             connection.execute(
                 """
                 INSERT INTO schema_meta (key, value)
@@ -2954,67 +3029,18 @@ class StoryStateStore:
             )
 
     def story_graph(self) -> dict[str, list[dict[str, Any]]]:
-        nodes: list[dict[str, Any]] = []
-        edges: list[dict[str, Any]] = []
         entities = self.list_entities(status=None)
-        for entity in entities:
-            nodes.append({
-                "id": entity["id"],
-                "type": "entity",
-                "kind": entity["kind"],
-                "label": entity["name"],
-                "status": entity["status"],
-            })
-        for chapter in self.list_chapters():
-            nodes.append({
-                "id": chapter["id"],
-                "type": "chapter",
-                "label": chapter["title"],
-                "status": chapter["status"],
-            })
-        for thread in self.list_threads():
-            nodes.append({
-                "id": thread["id"],
-                "type": "thread",
-                "label": thread["title"],
-                "status": thread["status"],
-            })
-        for relationship in self.list_relationships():
-            edges.append({
-                "id": relationship["id"],
-                "source": relationship["source_entity_id"],
-                "target": relationship["target_entity_id"],
-                "type": relationship["relation_type"],
-                "status": relationship["status"],
-            })
-        for fact in self.list_facts():
-            if fact["object_entity_id"]:
-                edges.append({
-                    "id": fact["id"],
-                    "source": fact["subject_entity_id"],
-                    "target": fact["object_entity_id"],
-                    "type": "fact",
-                    "label": fact["predicate"],
-                    "status": fact["status"],
-                })
-        for thread in self.list_threads():
-            for entity_id in thread["entity_ids"]:
-                edges.append({
-                    "id": f"{thread['id']}:{entity_id}",
-                    "source": thread["id"],
-                    "target": entity_id,
-                    "type": "thread",
-                    "status": thread["status"],
-                })
-            for chapter_id in thread["chapter_ids"]:
-                edges.append({
-                    "id": f"{thread['id']}:{chapter_id}",
-                    "source": thread["id"],
-                    "target": chapter_id,
-                    "type": "thread",
-                    "status": thread["status"],
-                })
-        return {"nodes": nodes, "edges": edges}
+        chapters = self.list_chapters()
+        threads = self.list_threads()
+        relationships = self.list_relationships()
+        facts = self.list_facts()
+        return build_story_graph(
+            entities=entities,
+            chapters=chapters,
+            threads=threads,
+            relationships=relationships,
+            facts=facts,
+        )
 
     def story_graph_neighborhood(
         self,
@@ -3329,6 +3355,25 @@ class StoryStateStore:
         node_limit: int | None = None,
         edge_limit: int | None = None,
     ) -> dict[str, Any]:
+        """Build the scoped graph from one stable database snapshot."""
+        with self.transaction():
+            return self._story_graph_for_scope_snapshot(
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=at_position_id,
+                reader_position_id=reader_position_id,
+                node_limit=node_limit,
+                edge_limit=edge_limit,
+            )
+
+    def _story_graph_for_scope_snapshot(
+        self,
+        *,
+        viewer_entity_id: str | None = None,
+        at_position_id: str | None = None,
+        reader_position_id: str | None = None,
+        node_limit: int | None = None,
+        edge_limit: int | None = None,
+    ) -> dict[str, Any]:
         """Build a graph DTO with every record judged by the shared scope function.
 
         Kept graph rows carry their full scope verdict (time, evidence and epistemic
@@ -3337,8 +3382,8 @@ class StoryStateStore:
         Structural thread edges are retained only when both endpoint nodes survived.
         """
         graph = self.story_graph()
-        nodes = graph["nodes"][:node_limit] if node_limit is not None else graph["nodes"]
-        edges = graph["edges"][:edge_limit] if edge_limit is not None else graph["edges"]
+        nodes = graph["nodes"]
+        edges = graph["edges"]
         judgeable: list[tuple[str, str]] = [
             (str(row.get("type") or ""), str(row.get("id") or ""))
             for row in nodes
@@ -3369,21 +3414,25 @@ class StoryStateStore:
             (str(item["record_type"]), str(item["record_id"])): item
             for item in judged["excluded"]
         }
-        withheld: list[dict[str, Any]] = []
+        withheld_nodes: list[dict[str, Any]] = []
         visible_nodes: list[dict[str, Any]] = []
-        visible_node_ids: set[str] = set()
         for row in nodes:
             record_type = str(row.get("type") or "")
             record_id = str(row.get("id") or "")
             verdict = allowed.get((record_type, record_id))
             if verdict is not None:
                 visible_nodes.append({**row, "scope": verdict})
-                visible_node_ids.add(record_id)
                 continue
             verdict = excluded.get((record_type, record_id))
             if verdict is not None:
-                withheld.append({**verdict, "graph_kind": "node"})
+                withheld_nodes.append({**verdict, "graph_kind": "node"})
 
+        if node_limit is not None:
+            visible_nodes = visible_nodes[:node_limit]
+            withheld_nodes = withheld_nodes[:node_limit]
+        visible_node_ids = {str(row["id"]) for row in visible_nodes}
+
+        withheld_edges: list[dict[str, Any]] = []
         visible_edges: list[dict[str, Any]] = []
         for row in edges:
             record_id = str(row.get("id") or "")
@@ -3396,7 +3445,7 @@ class StoryStateStore:
                 continue
             verdict = excluded.get((record_type, record_id))
             if verdict is not None:
-                withheld.append({**verdict, "graph_kind": "edge"})
+                withheld_edges.append({**verdict, "graph_kind": "edge"})
 
         visible_edges.extend(
             row
@@ -3404,6 +3453,15 @@ class StoryStateStore:
             if str(row.get("source") or "") in visible_node_ids
             and str(row.get("target") or "") in visible_node_ids
         )
+        visible_edges = [
+            row for row in visible_edges
+            if str(row.get("source") or "") in visible_node_ids
+            and str(row.get("target") or "") in visible_node_ids
+        ]
+        if edge_limit is not None:
+            visible_edges = visible_edges[:edge_limit]
+            withheld_edges = withheld_edges[:edge_limit]
+        withheld = [*withheld_nodes, *withheld_edges]
         clean_viewer = str(viewer_entity_id or "").strip() or None
         return {
             "project_id": self.project_id,
@@ -4218,27 +4276,15 @@ class StoryStateStore:
         end_position_id: Any,
         ordinals: Mapping[str, float],
     ) -> tuple[float, float | None] | None:
-        """把一段阶段换成故事序号区间 **[start, end)**；换不出来就是没有区间，不参与定位回答。"""
-        if not start_position_id or start_position_id not in ordinals:
-            return None
-        end: float | None = None
-        if end_position_id:
-            if end_position_id not in ordinals:
-                return None
-            end = ordinals[end_position_id]
-        return (ordinals[start_position_id], end)
+        """Compatibility facade for the pure story interval rule."""
+        return interval_for_episode(start_position_id, end_position_id, ordinals)
 
     @staticmethod
     def _intervals_conflict(
         left: tuple[float, float | None], right: tuple[float, float | None]
     ) -> bool:
-        a_start, a_end = left
-        b_start, b_end = right
-        if a_end is not None and not (b_start < a_end):
-            return False
-        if b_end is not None and not (a_start < b_end):
-            return False
-        return True
+        """Compatibility facade for the pure half-open overlap rule."""
+        return intervals_conflict(left, right)
 
     def _insert_legacy_relationship_episode(
         self, connection: sqlite3.Connection, relationship_id: str, status: str
@@ -5091,7 +5137,7 @@ class StoryStateStore:
                         (self.project_id, clean_id),
                     ).fetchall()
                     for node in linked:
-                        connection.execute(
+                        node_update = connection.execute(
                             """
                             UPDATE story_thread_nodes
                             SET occurrence = ?, revision_id = ?, updated_at = ?
@@ -5099,6 +5145,12 @@ class StoryStateStore:
                             """,
                             (occurrence, self._new_id("rev"), now, node["id"], self.project_id, node["revision_id"]),
                         )
+                        if node_update.rowcount != 1:
+                            raise StoryRevisionError(
+                                "revision_conflict",
+                                "revision conflict: linked storyline node changed before event update",
+                                status=409,
+                            )
         return self.get_event(clean_id)  # type: ignore[return-value]
 
     def delete_event(
@@ -5170,16 +5222,10 @@ class StoryStateStore:
         return [self._event_row(row) for row in rows]
 
     def _resolve_thread_node_stage(self, value: Any) -> str:
-        raw = str(value or "").strip()
-        if raw in THREAD_NODE_STAGES:
-            return raw
-        mapped = THREAD_NODE_STAGE_ALIASES.get(raw) or THREAD_NODE_STAGE_ALIASES.get(raw.lower())
-        if mapped:
-            return mapped
-        raise StoryStateError(
-            f"unsupported storyline node stage: {value} "
-            f"(expected one of {', '.join(THREAD_NODE_STAGES)} or their Chinese labels)"
-        )
+        try:
+            return resolve_thread_node_stage(value)
+        except StoryTimelineRuleError as exc:
+            raise StoryStateError(str(exc)) from exc
 
     def add_thread_node(
         self,

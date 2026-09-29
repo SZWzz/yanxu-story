@@ -1,0 +1,321 @@
+"""Context preview/read tool adapter, separate from registry and gateway policy."""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Mapping
+
+from .agent_tool_contracts import AgentToolContext
+from .agent_tool_schemas import (
+    _NoArgs,
+    CreateCardSetArgs,
+    CreateNarrativeRunArgs,
+    CreateSettingRunArgs,
+    PreviewStoryContextArgs,
+    SearchStoryArgs,
+    SearchStoryContextArgs,
+)
+from .agent_tool_scope import _scope_window, tool_scope, tool_scope as _tool_scope
+from .agent_limits import bounded_value, bounded_value as _bounded
+from .agent_tool_files import hidden_project_text_paths as _hidden_project_text_paths
+from .agent_tool_scope_filters import _scope_filter_tree, _scope_partition
+from .context_builder import build_context
+from .story_rag import retrieve_story_context
+
+
+async def get_current_context(
+    ctx: AgentToolContext,
+    _args: _NoArgs,
+    *,
+    build_context_fn: Callable[..., dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    # Import lazily to keep the tool adapter independent from the harness at
+    # import time while still sharing the exact runtime budget algorithm.
+    from .agent_harness import context_budget_details, context_retrieval_token_budget
+    from .context_builder import estimate_context_tokens
+
+    chapter_id = str(ctx.context_snapshot.get("chapter_id") or "").strip() or None
+    provider_context_window = int(
+        ctx.context_snapshot.get("provider_context_window")
+        or ctx.context_snapshot.get("context_window")
+        or 0
+    ) or None
+    max_output_tokens = int(ctx.context_snapshot.get("max_output_tokens") or 0) or None
+    runtime_budget = context_budget_details(
+        provider_context_window,
+        max_output_tokens=max_output_tokens,
+    )
+    retrieval_token_budget = context_retrieval_token_budget(
+        provider_context_window,
+        max_output_tokens=max_output_tokens,
+    )
+    context_char_budget = max(
+        128,
+        min(50_000, int(ctx.context_snapshot.get("context_char_budget") or 12_000)),
+    )
+    raw_selection = ctx.context_snapshot.get("selection")
+    selection = (
+        str(raw_selection.get("text") or "").strip()[:4_000]
+        if isinstance(raw_selection, Mapping)
+        else str(raw_selection or "").strip()[:4_000]
+    )
+    active = tool_scope(ctx, allow_missing_pov=True)
+    prepared = ctx.context_snapshot.get("prepared_context_bundle")
+    if isinstance(prepared, Mapping):
+        # The host already rebuilt and validated this exact bundle before the provider
+        # started. Reusing it prevents a later source edit from silently changing the
+        # bytes behind the preview during the same run.
+        bundle = dict(prepared)
+    else:
+        build_bundle = build_context_fn or build_context
+        bundle = build_bundle(
+            ctx.notes_root,
+            ctx.store,
+            scene=str(ctx.context_snapshot.get("scene") or "chapter_generation"),
+            chapter_id=chapter_id,
+            query=str(ctx.context_snapshot.get("query") or ""),
+            max_chars=context_char_budget,
+            max_tokens=int(ctx.context_snapshot.get("context_token_budget") or retrieval_token_budget),
+            scope=active["scope"],
+            source_ids=ctx.context_snapshot.get("source_ids") or [],
+            excluded_source_ids=ctx.context_snapshot.get("excluded_source_ids") or [],
+            viewer_entity_id=active["viewer_entity_id"] or None,
+            story_position_id=active["story_position_id"] or None,
+            reader_position_id=active["reader_position_id"] or None,
+            # 选段进包，而不是拼在包外：交出去的字节必须就是清单与指纹描述的那一份
+            editor_selection={"text": selection} if selection else None,
+        )
+    model_input = str(bundle["model_input"] or "")
+    return {
+        "project_id": ctx.project_id,
+        "chapter_id": chapter_id,
+        "fingerprint": bundle["fingerprint"],
+        "preparation_id": str(bundle.get("agent_preparation_id") or bundle.get("preparation_id") or ""),
+        "scope": active["scope"],
+        "scope_applied": active["purpose_applied"],
+        "viewer_entity_id": active["viewer_entity_id"],
+        "viewer_entity_source": active["viewer_entity_source"],
+        "sources": bundle["visible_sources"],
+        "manifest": bounded_value(bundle.get("manifest", []), 12_000),
+        "coverage_gaps": bundle.get("coverage_gaps", []),
+        "model_input": model_input,
+        "budget": {
+            **dict(bundle["budget"] or {}),
+            "context_char_budget": context_char_budget,
+            "context_token_budget": retrieval_token_budget,
+            "bundle_token_budget": retrieval_token_budget,
+            "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
+            "used_tokens": estimate_context_tokens(model_input),
+            "selection_chars": len(selection),
+            "context_window_source": str(ctx.context_snapshot.get("context_window_source") or "unknown"),
+            **runtime_budget,
+        },
+    }
+
+
+def _arg_or_turn(args: Any, snapshot: Mapping[str, Any], field: str, default: str = "") -> str:
+
+    """这一格是**调用方显式给的**还是模型默认值？显式给的优先，没给就回到这一趟的范围。
+
+
+
+    为什么要用 `model_fields_set` 而不是"空串就算没给"：`scope` 的默认值是 `pov`，
+
+    按值判断分不清"调用方说了 pov"与"调用方没说过、这一趟其实是 author 档"，
+
+    于是快照里的 author 档永远传不进打包层（实测：作者档的包也被裁了同一刀）。
+
+    """
+
+
+
+    if field in getattr(args, "model_fields_set", set()):
+
+        return str(getattr(args, field, "") or "").strip()
+
+    return str(snapshot.get(field) or "").strip() or str(default)
+
+
+
+
+
+def _arg_list_or_turn(args: Any, snapshot: Mapping[str, Any], field: str) -> list[Any]:
+
+    if field in getattr(args, "model_fields_set", set()):
+
+        value = getattr(args, field, [])
+
+    else:
+
+        value = snapshot.get(field, [])
+
+    return value if isinstance(value, list) else []
+
+
+
+
+
+def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs) -> dict[str, Any]:
+
+    # 参数没给的那些格回到**这一趟**的范围（`#_tool_scope` 读的就是这份快照）：
+
+    # 只读 args 时，一条 POV 生成回合里的 preview 会因为"模型没重复传视角"而整份降级成作者范围读。
+
+    snapshot = ctx.context_snapshot or {}
+
+    chapter_id = _arg_or_turn(args, snapshot, "chapter_id") or None
+
+    scene = _arg_or_turn(args, snapshot, "scene", "chapter_generation") or "chapter_generation"
+
+    query = _arg_or_turn(args, snapshot, "query")
+
+    scope = _arg_or_turn(args, snapshot, "scope", "pov") or "pov"
+
+    max_chars = int(getattr(args, "max_chars", 12_000) or 12_000)
+
+    tag_filters = _arg_list_or_turn(args, snapshot, "tag_filters")
+
+    source_ids = _arg_list_or_turn(args, snapshot, "source_ids")
+
+    excluded_source_ids = _arg_list_or_turn(args, snapshot, "excluded_source_ids")
+
+    viewer_entity_id = _arg_or_turn(args, snapshot, "viewer_entity_id") or None
+
+    story_position_id = _arg_or_turn(args, snapshot, "story_position_id") or None
+
+    reader_position_id = _arg_or_turn(args, snapshot, "reader_position_id") or story_position_id
+
+    bundle = build_context(
+
+        ctx.notes_root,
+
+        ctx.store,
+
+        scene=scene,
+
+        chapter_id=chapter_id,
+
+        query=query,
+
+        tag_filters=tag_filters,
+
+        source_ids=source_ids,
+
+        excluded_source_ids=excluded_source_ids,
+
+        max_chars=max_chars,
+
+        scope=scope,
+
+        viewer_entity_id=viewer_entity_id,
+
+        story_position_id=story_position_id,
+
+        reader_position_id=reader_position_id,
+
+    )
+
+    return {
+
+        "fingerprint": bundle["fingerprint"],
+
+        "manifest": bounded_value(bundle["manifest"], 12_000),
+
+        "budget": bundle.get("budget", {}),
+
+        "model_input": bounded_value(bundle["model_input"], max_chars),
+
+        "scene": bundle["scene"],
+
+        "scope": bundle["scope"],
+
+        # 这一格必须自己说清：没筛是因为这一档不需要筛，还是因为认不出视角人物
+
+        "viewer_entity_id": bundle.get("viewer_entity_id", ""),
+
+        "viewer_entity_source": bundle.get("viewer_entity_source", ""),
+
+        "viewer_filter_applied": bool(bundle.get("viewer_filter_applied", False)),
+
+        "coverage_gaps": bundle.get("coverage_gaps", []),
+
+    }
+
+
+
+async def _search_story(ctx: AgentToolContext, args: SearchStoryArgs) -> dict[str, Any]:
+
+    active = _tool_scope(ctx)
+
+    allowed, withheld = _scope_window(
+
+        args.limit,
+
+        lambda offset, size: ctx.store.search_story(args.query, limit=size, offset=offset),
+
+        lambda page: _scope_partition(
+
+            ctx,
+
+            active,
+
+            [(str(row.get("type") or ""), str(row.get("id") or ""), row) for row in page],
+
+        ),
+
+    )
+
+    return {
+
+        "project_id": ctx.project_id,
+
+        "query": args.query,
+
+        "scope": active,
+
+        "results": allowed,
+
+        # 空列表与"有但不许给你"是两件事：前者会让模型结论"故事里没有这把钥匙"
+
+        "withheld": withheld,
+
+    }
+
+
+
+async def _search_story_context(ctx: AgentToolContext, args: SearchStoryContextArgs) -> dict[str, Any]:
+
+    active = _tool_scope(ctx)
+
+    result = retrieve_story_context(
+
+        ctx.notes_root,
+
+        ctx.store,
+
+        args.query,
+
+        limit=args.limit,
+
+        include_story_data=args.include_story_data,
+
+        # 语料层排除，不是拿到之后丢掉：被挡的那几块原本会占掉 `limit` 里可给的那一块
+
+        exclude_paths=_hidden_project_text_paths(ctx),
+
+    )
+
+    filtered, withheld = _scope_filter_tree(ctx, active, result)
+
+    filtered["scope"] = active
+
+    # 检索那一档少了几块，也要说"是挡下的"：否则模型会把"没召回"当成"故事里没有"
+
+    filtered["withheld"] = withheld
+
+    return _bounded(filtered, 28_000)
+
+
+
+async def _preview_story_context(ctx: AgentToolContext, args: PreviewStoryContextArgs) -> dict[str, Any]:
+
+    return _bounded(_context_bundle(ctx, args), 32_000)

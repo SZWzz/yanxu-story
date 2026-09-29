@@ -5,7 +5,7 @@
     "generator": "scripts/prepare_commit_fixtures.py",
     "transforms": {
       "lease_token": 0,
-      "machine_path": 0
+      "machine_path": 1
     },
     "not_a_secret_but_inspected": [
       "secret_source"

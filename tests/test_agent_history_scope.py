@@ -114,6 +114,21 @@ def test_a_wider_scope_read_does_not_ride_history_into_a_pov_turn(tmp_path):
     assert "withheld_by_history_scope" in kept[1]["content"][0]["text"]
 
 
+def test_missing_pov_does_not_report_withheld_history_when_history_is_empty(tmp_path):
+    store, _notes, _shen, _ahe, _chapter, _secret = _novel(tmp_path)
+
+    kept, actions = scope_history_for_turn(
+        store,
+        [],
+        purpose_applied="pov_missing",
+        viewer_entity_id=None,
+        story_position_id=None,
+    )
+
+    assert kept == []
+    assert actions == [], "空历史没有材料可 withheld，不应产出误导性的审计事件"
+
+
 def test_allowed_misbelief_in_history_is_projected_without_canonical_text(tmp_path):
     store, _notes, shen, _ahe, _chapter, fact = _novel(tmp_path)
     store.record_cognition(

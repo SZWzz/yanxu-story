@@ -65,6 +65,9 @@ TOOL_EXEC = REPO / "backend/agent_core/tool_execution.py"
 AGENT = REPO / "backend/agent_core/agent.py"
 PROVIDER = REPO / "backend/agent_runtime/provider.py"
 AGENT_TOOLS = REPO / "backend/agent_tools.py"
+AGENT_TOOL_COMMANDS = REPO / "backend/agent_tool_commands.py"
+AGENT_TOOL_SCOPE = REPO / "backend/agent_tool_scope.py"
+AGENT_TOOL_SCOPE_FILTERS = REPO / "backend/agent_tool_scope_filters.py"
 RUNTIME_TOOLS = REPO / "backend/agent_runtime/tools.py"
 RUNTIME_EXTENSIONS = REPO / "backend/agent_runtime/extensions.py"
 AGENT_STORE = REPO / "backend/agent_store.py"
@@ -106,8 +109,8 @@ MUTATIONS = [
     (
         "M1 packages 清单退回原样",
         PYPROJECT,
+        "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"backend.bootstrap\", \"backend.http\", \"backend.http.routers\", \"mcp_server\", \"plugins\"]",
         "packages = [\"backend\", \"backend.agent_core\", \"backend.agent_runtime\", \"mcp_server\", \"plugins\"]",
-        "packages = [\"backend\", \"mcp_server\", \"plugins\"]",
         "tests/test_agent_core_boundaries.py::test_pyproject_declares_every_backend_package",
     ),
     (
@@ -2730,7 +2733,7 @@ MUTATIONS = [
     (
         'MX123 把单条 getter 的作者档短路放回来：`private` 那条关系又能被 `get_story_fact` 一族的同一形状读回模型输入 —— '
         'DEC-007 写的是"含作者档模型"，凡带 record 身份的行两档都要问判定（DEV-20260927-041）',
-        AGENT_TOOLS,
+        AGENT_TOOL_SCOPE,
         '    if not str(record_id or "").strip():\n        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，\n',
         '    if not active["filtered"]:\n        return None  # MX123：作者档的短路回来\n'
         '    if not str(record_id or "").strip():\n        # 没有身份就没有可判的对象：项目级运行不绑章，那一格是空串而不是某条记录，\n',
@@ -2739,7 +2742,7 @@ MUTATIONS = [
     (
         'MX124 把清单面（`_scope_partition`）的作者档短路放回来：`list_story_relationships` 那一族又在作者档整份端出 '
         '`private` 的自由文本。与 MX123 是两个入口 —— 单条 getter 与批量清单各自一处，撤一处另一处仍然绿',
-        AGENT_TOOLS,
+        AGENT_TOOL_SCOPE_FILTERS,
         '    # 空串、别的项目的 id、已被删掉的引用都不是"本项目的可判记录"：直接送进判定会换来\n',
         '    if not active["filtered"]:\n        return [payload for _type, _id, payload in rows], []  '
         '# MX124：作者档的短路回来\n'
@@ -2767,7 +2770,7 @@ MUTATIONS = [
     (
         'MX127 把 `git status` 那一面的闸摘掉：状态行回的是文件名，而"有这一章、还改了"本身就是那一章的消息。'
         '这一条今天补，是因为片 24 接闸时没留证明，而那格判据在 POSIX 上还一度量的是空读数（DEV-20260927-042）',
-        AGENT_TOOLS,
+        AGENT_TOOL_COMMANDS,
         '    stdout, withheld = _filter_git_status_by_scope(ctx, active, str(result.get("stdout") or ""))\n',
         '    stdout, withheld = str(result.get("stdout") or ""), []  # MX127：状态面又不问判定\n',
         'tests/test_agent_tool_scope.py::test_the_git_status_face_does_not_name_a_chapter_the_reader_has_not_reached',
@@ -2829,21 +2832,21 @@ MUTATIONS = [
     (
         'MX135 retry 不带 attempt 前进：第二次跑看起来像第一次，作者与后续排障都读不出这是第几回',
         STORY_JOBS,
-        'attempt=int(row["attempt"]) + 1,',
+        'attempt=latest_attempt + 1,',
         'attempt=1,',
         'tests/test_job_late_result.py::test_retry_carries_the_bindings_forward_and_counts_the_attempt',
     ),
     (
         'MX136 把精确隐藏条数放回模型面（DEC-011 裁掉的那一枚）：`withheld` 又随被挡材料增减变长，'
         '而桩服务收到的真实请求体是这条性质唯一的端到端证据',
-        AGENT_TOOLS,
+        AGENT_TOOL_SCOPE_FILTERS,
         '        "scope_limited": True,\n',
         '        "scope_limited": True,\n        "count": len(rows),  # MX136：精确条数回到模型面\n',
         'tests/test_agent_stub_provider.py::test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records',
     ),
     (
         'MX137 聚合里连"为什么挡"都抹掉：模型只剩一句空壳提示，就会把空结果读成「书里没有这一条」（§4.3）',
-        AGENT_TOOLS,
+        AGENT_TOOL_SCOPE_FILTERS,
         '            {"record_type": t, "reason": r, "epistemic": e, "coverage_gap": g}\n',
         '            {"record_type": t, "epistemic": e, "coverage_gap": g}\n',
         'tests/test_agent_stub_provider.py::test_a_pov_tool_result_reaches_the_provider_without_naming_withheld_records',

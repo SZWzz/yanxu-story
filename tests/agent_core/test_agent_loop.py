@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from backend.agent_core import agent_loop as agent_loop_module
+from backend.agent_core import messages as messages_module
 from backend.agent_core.agent_loop import AgentLoopConfig, run_agent_loop, run_agent_loop_continue
 from backend.agent_core.cancellation import CancellationToken
 from backend.agent_core.events import (
@@ -608,6 +610,26 @@ def test_tool_set_change_is_declared_as_a_system_message_before_the_request() ->
     sent = stream.calls[0][1]
     assert [m.role for m in sent.messages][0] == "system"
     assert [t.name for t in (sent.messages[0].tools_added or [])] == ["t"]
+
+
+def test_tool_change_projection_does_not_normalize_current_tools_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    tools = [make_tool(f"tool_{index}", ok_result) for index in range(3)]
+    normalize = messages_module.to_tool_declaration
+    calls = 0
+
+    def counting_normalize(item):
+        nonlocal calls
+        calls += 1
+        return normalize(item)
+
+    monkeypatch.setattr(messages_module, "to_tool_declaration", counting_normalize)
+    monkeypatch.setattr(agent_loop_module, "to_tool_declaration", counting_normalize, raising=False)
+    stream = ScriptedStream(assistant(TextContent(text="答")))
+    context = AgentContext(messages=[], tools=tools)
+
+    run(run_agent_loop([user("go")], context, AgentLoopConfig(stream_fn=stream, tools=tools), None, RecordingSink()))
+
+    assert calls == 3 * len(tools)
 
 
 def test_transform_context_on_a_continue_run_does_not_rewrite_the_shared_transcript() -> None:

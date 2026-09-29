@@ -11,6 +11,7 @@ P01 Provider 能力清单 §4 的 hazard 的上游现成解）。
 
 import pytest
 
+from backend.agent_core import messages as messages_module
 from backend.agent_core.messages import (
     collapse_system_messages,
     create_initial_system_message,
@@ -139,6 +140,26 @@ def test_changed_definition_counts_as_removal_plus_addition() -> None:
 def test_identical_declarations_produce_no_changes() -> None:
     changes = get_tool_state_changes([tool("a")], [tool("a")])
     assert changes.tools_added == () and changes.tools_removed == ()
+
+
+def test_tool_state_diff_normalizes_each_declaration_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    previous = [tool(f"tool_{index}") for index in range(3)]
+    current = [tool(f"tool_{index}") for index in range(3)]
+    current[1].parameters = {"type": "object", "required": ["updated"]}
+    normalize = messages_module.to_tool_declaration
+    normalized_names: list[str] = []
+
+    def counting_normalize(item):
+        normalized_names.append(item.name)
+        return normalize(item)
+
+    monkeypatch.setattr(messages_module, "to_tool_declaration", counting_normalize)
+
+    changes = messages_module.get_tool_state_changes(previous, current)
+
+    assert len(normalized_names) == len(previous) + len(current)
+    assert [item.name for item in changes.tools_added] == ["tool_1"]
+    assert [item.name for item in changes.tools_removed] == ["tool_1"]
 
 
 def test_declaration_comparison_ignores_execution_only_fields() -> None:

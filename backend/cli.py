@@ -22,6 +22,8 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from .bootstrap.config import resolve_server_bind
+
 
 def _is_installed_layout(module_file: str | os.PathLike[str]) -> bool:
     """这个模块是从 site-packages/dist-packages 里加载的吗。
@@ -38,9 +40,7 @@ def resolve_bind() -> tuple[str, int]:
     from . import main as backend_main
 
     server = backend_main.config.get("server") or {}
-    host = str(os.getenv("STORYIDE_HOST", "").strip() or server.get("host") or "127.0.0.1").strip()
-    port_raw = os.getenv("PORT", "").strip() or server.get("port") or 8000
-    return host, int(port_raw)
+    return resolve_server_bind(server, os.environ)
 
 
 def _missing_asset_warnings() -> list[str]:

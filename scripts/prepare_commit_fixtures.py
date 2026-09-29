@@ -64,8 +64,13 @@ def _token(value: str) -> str:
 
 
 def _pathify(text: str) -> tuple[str, int]:
-    """把机器专属路径换成稳定占位。三类都要归：HOME、两/var/folders 变体、/tmp。"""
+    """把仓库、HOME、临时目录等机器路径换成稳定占位。"""
     hits = 0
+    repo_root = str(REPO)
+    if repo_root and repo_root in text:
+        count = text.count(repo_root)
+        text = text.replace(repo_root, "<REPO>")
+        hits += count
     if HOME and HOME in text:
         text = text.replace(HOME, "<HOME>")
         hits += 1

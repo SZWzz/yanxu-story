@@ -51,69 +51,6 @@ class ReviewService:
     def __init__(self, store: StoryStateStore, *, notes_root: str | Path | None = None) -> None:
         self.store = store
         self.notes_root = Path(notes_root).expanduser().resolve() if notes_root else None
-        self._ensure_tables()
-
-    def _ensure_tables(self) -> None:
-        with self.store._connect() as connection:
-            connection.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS story_audits (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    chapter_id TEXT NOT NULL,
-                    chapter_revision_id TEXT NOT NULL,
-                    input_fingerprint TEXT NOT NULL,
-                    rule_version TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    report_json TEXT NOT NULL DEFAULT '{}',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_findings (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    audit_id TEXT NOT NULL,
-                    rule_id TEXT NOT NULL,
-                    rule_version TEXT NOT NULL,
-                    severity TEXT NOT NULL,
-                    message TEXT NOT NULL,
-                    source_json TEXT NOT NULL DEFAULT '{}',
-                    status TEXT NOT NULL DEFAULT 'active',
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_waivers (
-                    id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    finding_id TEXT NOT NULL,
-                    audit_id TEXT NOT NULL,
-                    input_fingerprint TEXT NOT NULL,
-                    scope TEXT NOT NULL DEFAULT 'chapter',
-                    reason TEXT NOT NULL,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_proposal_meta (
-                    proposal_id TEXT PRIMARY KEY,
-                    project_id TEXT NOT NULL,
-                    task TEXT NOT NULL DEFAULT 'canon-proposal',
-                    input_fingerprint TEXT NOT NULL DEFAULT '',
-                    chapter_revision_id TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS story_review_idempotency (
-                    project_id TEXT NOT NULL,
-                    idempotency_key TEXT NOT NULL,
-                    payload_sha256 TEXT NOT NULL,
-                    commit_id TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY(project_id, idempotency_key)
-                );
-                CREATE INDEX IF NOT EXISTS idx_story_findings_audit_status
-                    ON story_findings(project_id, audit_id, status, severity);
-                CREATE INDEX IF NOT EXISTS idx_story_waivers_finding
-                    ON story_waivers(project_id, finding_id, input_fingerprint);
-                """
-            )
 
     @staticmethod
     def _latest_commit_id(connection: Any, project_id: str) -> str | None:
@@ -1008,6 +945,7 @@ class ReviewService:
                     participant_entity_ids=changes.pop("participant_entity_ids", None),
                     contract=changes.pop("contract", None),
                     author="author via Agent",
+                    operation_id=f"story-review:{proposal['id']}",
                 )
                 if changes:
                     raise ReviewError(f"unsupported chapter fields: {', '.join(sorted(changes))}")
@@ -1020,6 +958,7 @@ class ReviewService:
                 content=content,
                 content_supplied=content_supplied,
                 author="author via Agent",
+                operation_id=f"story-review:{proposal['id']}",
                 **changes,
             )
             return {"chapter": updated}

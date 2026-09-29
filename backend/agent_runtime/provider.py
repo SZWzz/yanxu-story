@@ -304,11 +304,14 @@ class OpenAICompatStream:
     取消是有界的：消费者置位 `_stop`，读取线程在处理完**当前这一行**后关连接。
     """
 
-    def __init__(self, parser: _Parser) -> None:
+    def __init__(self, parser: _Parser, *, text_delta_batch_chars: int = 0) -> None:
         self._parser = parser
+        self._text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         self.token: Any = None
         self._items: "queue.SimpleQueue[tuple[str, Any]]" = queue.SimpleQueue()
         self._wake: asyncio.Event | None = None
+        self._wake_lock = threading.Lock()
+        self._wake_pending = False
         self._finished = False
         self._stop = threading.Event()
         self._final: AssistantMessage | None = None
@@ -325,13 +328,30 @@ class OpenAICompatStream:
         「没人接管的线程异常」，真出问题时你会把它误当成实现故障。帧留在队列里即可。
         """
         self._items.put((kind, payload))
+        self._schedule_wake()
+
+    def _schedule_wake(self) -> None:
+        """Coalesce queued frame notifications while the event loop is still asleep."""
         wake, loop = self._wake, self._loop
         if wake is None or loop is None:
             return
+        with self._wake_lock:
+            if self._wake_pending:
+                return
+            self._wake_pending = True
         try:
-            loop.call_soon_threadsafe(wake.set)
+            loop.call_soon_threadsafe(self._notify_wake)
         except RuntimeError:
+            with self._wake_lock:
+                self._wake_pending = False
             return
+
+    def _notify_wake(self) -> None:
+        with self._wake_lock:
+            self._wake_pending = False
+        wake = self._wake
+        if wake is not None:
+            wake.set()
 
     def _fail(self, message: str, *, code: str = "provider_failed", aborted: bool = False) -> None:
         """终态失败：保留已经到达的部分内容，但 `stopReason` 明确写 error/aborted。
@@ -356,27 +376,63 @@ class OpenAICompatStream:
         self._wake = wake
 
     async def __aiter__(self):
+        carried: tuple[str, Any] | None = None
+        pending_text: list[str] = []
+        pending_chars = 0
         while True:
-            kind, payload = await self._next_item()
+            if carried is None:
+                kind, payload = await self._next_item()
+            else:
+                kind, payload = carried
+                carried = None
             if kind == "stop":
                 return
             if kind == "delta":
                 frame_type, frame_text = payload
-                if not self._emitted_start:
-                    self._emitted_start = True
-                    yield {"type": "start", "partial": self._parser.snapshot(terminal=False)}
-                # 增量文字随帧走，键名与帧类型同名（`text_delta` / `thinking_delta`）。
-                # 只带 `partial` 是不够的：投影器要的是「这一帧新增了什么」，
-                # 让它去 diff 快照会把「同一段文字被重发」看成新增。
-                yield {"type": frame_type, frame_type: frame_text, "partial": self._parser.snapshot(terminal=False)}
-            elif kind == "done":
+                if self._text_delta_batch_chars and frame_type == "text_delta":
+                    pending_text.append(str(frame_text))
+                    pending_chars += len(str(frame_text))
+                    if pending_chars < self._text_delta_batch_chars:
+                        continue
+                    frame_text = "".join(pending_text)
+                    pending_text.clear()
+                    pending_chars = 0
+                elif pending_text:
+                    carried = (kind, payload)
+                    frame_type = "text_delta"
+                    frame_text = "".join(pending_text)
+                    pending_text.clear()
+                    pending_chars = 0
+                for event in self._delta_events(frame_type, frame_text):
+                    yield event
+                continue
+            if pending_text:
+                carried = (kind, payload)
+                for event in self._delta_events("text_delta", "".join(pending_text)):
+                    yield event
+                pending_text.clear()
+                pending_chars = 0
+                continue
+            if kind == "done":
                 self._final = payload
                 yield {"type": "done"}
                 return
-            elif kind == "error":
+            if kind == "error":
                 self._final = payload
                 yield {"type": "error"}
                 return
+
+    def _delta_events(self, frame_type: str, frame_text: str) -> list[dict[str, Any]]:
+        partial = self._parser.snapshot(terminal=False)
+        events: list[dict[str, Any]] = []
+        if not self._emitted_start:
+            self._emitted_start = True
+            events.append({"type": "start", "partial": partial})
+        # 增量文字随帧走，键名与帧类型同名（`text_delta` / `thinking_delta`）。
+        # 只带 `partial` 是不够的：投影器要的是「这一帧新增了什么」，
+        # 让它去 diff 快照会把「同一段文字被重发」看成新增。
+        events.append({"type": frame_type, frame_type: frame_text, "partial": partial})
+        return events
 
     def cancel_requested(self) -> bool:
         """取消信号的**唯一**判据：消费者等不到帧时看它，读线程读完一行后也看它。
@@ -404,6 +460,12 @@ class OpenAICompatStream:
                 if self._finished and self._thread is not None and not self._thread.is_alive():
                     return ("error", self._fail_eof())
                 self._wake.clear()
+                # A producer can enqueue between the first empty check and clear().
+                # Recheck before waiting so that notification cannot be lost.
+                try:
+                    return self._items.get_nowait()
+                except queue.Empty:
+                    pass
                 try:
                     await asyncio.wait_for(self._wake.wait(), timeout=0.25)
                 except asyncio.TimeoutError:
@@ -428,9 +490,7 @@ class OpenAICompatStream:
         """宿主取消时调用：让读取线程在处理完当前行后收手。"""
         self._stop.set()
         self._finished = True
-        wake, loop = self._wake, self._loop
-        if wake is not None and loop is not None:
-            loop.call_soon_threadsafe(wake.set)
+        self._schedule_wake()
 
     async def result(self) -> AssistantMessage:
         if self._final is None:
@@ -452,6 +512,7 @@ class OpenAICompatStreamFn:
         timeout_seconds: float = 30.0,
         endpoint_path: str = "/chat/completions",
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
+        text_delta_batch_chars: int = 0,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
@@ -461,6 +522,7 @@ class OpenAICompatStreamFn:
         self.timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
         self.endpoint_path = "/" + str(endpoint_path or "/chat/completions").strip("/")
         self.header_builder = header_builder
+        self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
         if not self.base_url:
             raise ValueError("Provider Adapter 需要 base_url：core 不接受「没有端点就先攒着请求」的形状")
 
@@ -517,7 +579,7 @@ class OpenAICompatStreamFn:
             model_id=getattr(model, "id", "") or self.model_name,
             provider=self.provider,
         )
-        stream = OpenAICompatStream(parser)
+        stream = OpenAICompatStream(parser, text_delta_batch_chars=self.text_delta_batch_chars)
         stream.token = (options or {}).get("signal")
         loop = asyncio.get_running_loop()
         stream.attach(loop, asyncio.Event())

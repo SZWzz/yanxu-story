@@ -107,16 +107,14 @@ def test_every_agent_call_the_ui_makes_exists_on_the_server() -> None:
     """
     from backend import main
 
-    # 路由挂在 `api_router` 上（`app.routes` 里看不到它们，除非过一次生命周期，而且那里只有
-    # 顶层的 19 条）—— 直接读那张表，路径已经带 `/api` 前缀。
+    # 业务路由现在按领域嵌套在 APIRouter 中。公开 OpenAPI 会展开 include 树，
+    # 因而检查的是实际暴露给客户端的 method/path，而不是内部容器当前是否扁平。
     served: set[tuple[str, str]] = set()
-    for route in main.api_router.routes:
-        methods = getattr(route, "methods", None) or set()
-        path = getattr(route, "path", "")
+    for path, operations in main.app.openapi()["paths"].items():
         if not path.startswith("/api/agent"):
             continue
-        for method in methods - {"HEAD", "OPTIONS"}:
-            served.add((method, re.sub(r"\{[^}]*\}", "{}", path)))
+        for method in operations.keys() & {"get", "post", "put", "patch", "delete"}:
+            served.add((method.upper(), re.sub(r"\{[^}]*\}", "{}", path)))
     assert len(served) >= 20, f"只看到 {len(served)} 条 agent 路由，路由表没读到别说「都对着」"
 
     called = [
@@ -209,12 +207,13 @@ def _mutating_agent_routes() -> list[str]:
     from backend import main
 
     out: list[str] = []
-    for route in main.api_router.routes:
-        path = getattr(route, "path", "")
-        methods = getattr(route, "methods", None) or set()
+    for path, operations in main.app.openapi()["paths"].items():
         if not path.startswith("/api/agent"):
             continue
-        out += [f"{method} {path}" for method in sorted(methods - {"GET", "HEAD", "OPTIONS"})]
+        out += [
+            f"{method.upper()} {path}"
+            for method in sorted(operations.keys() & {"post", "put", "patch", "delete"})
+        ]
     assert len(out) >= 14, f"只看到 {len(out)} 条可变 agent 路由，路由表没读到不许说「都对着」"
     return sorted(out)
 

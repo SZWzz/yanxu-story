@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
 from backend import ai as ai_module
 from backend import main  # noqa: E402
+from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_harness import _public_value  # noqa: E402
 from backend.agent_service import AgentService  # noqa: E402
 from backend.agent_store import AgentStore  # noqa: E402
@@ -36,7 +37,7 @@ def test_agent_http_rejects_provider_model_and_reasoning_authority_fields(monkey
         lambda _project_id: tmp_path,
         stream_fn_factory=lambda **_kw: core_script(output_text="ok"),
     )
-    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
     # `with TestClient(...)` runs the app lifespan, and the lifespan resolves the
     # vault from `main.config`. Without these two lines the real `data/` vault is
     # opened (and `ensure_directories` pointed at it) by an ordinary test run.
@@ -72,7 +73,7 @@ def test_agent_http_rejects_a_context_preview_after_a_fact_revision(monkeypatch,
     )
     store.record_cognition(person["id"], record_type="fact", record_id=fact["id"], stance="knows")
     service = AgentService(lambda _project_id: store, lambda _project_id: notes)
-    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
     monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
     monkeypatch.setattr(main, "_project_contexts", {})
 

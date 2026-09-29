@@ -12,11 +12,12 @@ preview 冻结、operation 幂等、lease/unknown 结算**不能重写第二遍*
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
 from pydantic import BaseModel
@@ -29,9 +30,13 @@ from backend.agent_store import AgentStore
 from backend.agent_tools import (
     AgentToolContext,
     AgentToolRegistry,
+    ApplyPatchArgs,
     ToolDefinition,
+    WriteFileArgs,
+    _apply_patch,
     _tool_args_hash,
     build_story_tool_registry,
+    _write_file,
 )
 from backend.story_state import StoryStateStore
 
@@ -50,6 +55,16 @@ class _WriteArgs(BaseModel):
     expected_hash: str | None = None
 
 
+class _CountedSchemaArgs(BaseModel):
+    value: str
+    schema_calls: ClassVar[int] = 0
+
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        cls.schema_calls += 1
+        return super().model_json_schema(*args, **kwargs)
+
+
 def _context(tmp_path: Path, **overrides: Any) -> AgentToolContext:
     store = StoryStateStore(tmp_path, project_id="alpha")
     values: dict[str, Any] = {
@@ -64,6 +79,107 @@ def _context(tmp_path: Path, **overrides: Any) -> AgentToolContext:
     }
     values.update(overrides)
     return AgentToolContext(**values)
+
+
+def test_approved_agent_file_write_uses_the_document_operation_journal(tmp_path):
+    from backend.document_service import DocumentService
+
+    context = _context(tmp_path, operation_id="agent-write-operation-1")
+    args = WriteFileArgs(path="drafts/scene.md", content="第一稿")
+
+    result = run(_write_file(context, args))
+
+    service = DocumentService(context.store, context.notes_root)
+    operation = service.operation_status("agent-write-operation-1")
+    assert operation is not None, "Agent write_file must use DocumentService's operation journal"
+    assert operation["status"] == "applied"
+    assert (tmp_path / "drafts/scene.md").read_text(encoding="utf-8") == "第一稿"
+    recorded_result = service.documents.operation_result("agent-write-operation-1")
+    assert result["after_hash"] == recorded_result["content_fingerprint"]
+
+
+def test_agent_file_write_targets_the_workspace_root_when_it_differs_from_notes_root(tmp_path):
+    notes_root = tmp_path / "notes"
+    workspace_root = tmp_path / "workspace"
+    notes_root.mkdir()
+    workspace_root.mkdir()
+    context = _context(
+        tmp_path,
+        notes_root=notes_root,
+        workspace_root=workspace_root,
+        operation_id="agent-write-split-roots-1",
+    )
+
+    result = run(_write_file(context, WriteFileArgs(path="draft.md", content="工作区草稿")))
+
+    assert result["path"] == "draft.md"
+    assert (workspace_root / "draft.md").read_text(encoding="utf-8") == "工作区草稿"
+    assert not (notes_root / "draft.md").exists()
+
+
+def test_agent_file_write_retry_returns_the_journaled_create_without_rewriting(tmp_path):
+    context = _context(tmp_path, operation_id="agent-write-retry-1")
+    args = WriteFileArgs(path="drafts/scene.md", content="第一稿")
+
+    first = run(_write_file(context, args))
+    path = tmp_path / "drafts/scene.md"
+    bytes_after_first = path.read_bytes()
+    replay = run(_write_file(context, args))
+
+    assert replay["after_hash"] == first["after_hash"]
+    assert path.read_bytes() == bytes_after_first
+
+
+def test_agent_file_append_retry_does_not_append_the_content_twice(tmp_path):
+    context = _context(tmp_path, operation_id="agent-append-retry-1")
+    path = tmp_path / "drafts/scene.md"
+    path.parent.mkdir()
+    path.write_text("第一段\n", encoding="utf-8", newline="")
+    expected_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    args = WriteFileArgs(
+        path="drafts/scene.md",
+        content="第二段\n",
+        mode="append",
+        expected_hash=expected_hash,
+    )
+
+    first = run(_write_file(context, args))
+    bytes_after_first = path.read_bytes()
+    mtime_after_first = path.stat().st_mtime_ns
+    replay = run(_write_file(context, args))
+
+    assert path.read_bytes() == bytes_after_first == "第一段\n第二段\n".encode("utf-8")
+    assert path.stat().st_mtime_ns == mtime_after_first
+    assert replay["after_hash"] == first["after_hash"]
+
+
+def test_agent_apply_patch_uses_document_journal_and_replays_without_rewriting(tmp_path):
+    from backend.document_service import DocumentService
+
+    context = _context(tmp_path, operation_id="agent-patch-operation-1")
+    path = tmp_path / "drafts/scene.md"
+    path.parent.mkdir()
+    path.write_text("第一稿\n", encoding="utf-8", newline="")
+    expected_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    args = ApplyPatchArgs(
+        path="drafts/scene.md",
+        find="第一稿",
+        replace="第二稿",
+        expected_hash=expected_hash,
+    )
+
+    first = run(_apply_patch(context, args))
+    bytes_after_first = path.read_bytes()
+    mtime_after_first = path.stat().st_mtime_ns
+    replay = run(_apply_patch(context, args))
+
+    operation = DocumentService(context.store, context.notes_root).operation_status(
+        "agent-patch-operation-1"
+    )
+    assert operation is not None and operation["status"] == "applied"
+    assert replay["after_hash"] == first["after_hash"]
+    assert path.read_bytes() == bytes_after_first
+    assert path.stat().st_mtime_ns == mtime_after_first
 
 
 def _echo_registry(handler: Any) -> AgentToolRegistry:
@@ -99,6 +215,32 @@ def test_the_gateway_body_exists_once(tmp_path):
     # 授权判定在网关体里只有一处（`stale` 结算在两处 except 里是上游那对重复守卫，不是第二份网关）
     assert gateway_body.count("decide_tool_authorization(") == 1
     assert "await self._invoke_definition(" in source
+
+
+def test_core_tool_schemas_are_cached_without_sharing_mutable_projection_dicts(tmp_path):
+    _CountedSchemaArgs.schema_calls = 0
+    registry = AgentToolRegistry(
+        [
+            ToolDefinition(
+                name="echo",
+                description="Echo one value back.",
+                args_model=_CountedSchemaArgs,
+                category="story.read",
+                access="read",
+                handler=lambda _context, _args: {"ok": True},
+            )
+        ]
+    )
+    context = _context(tmp_path)
+
+    first = next(item for item in core_tools(registry, context) if item.name == "echo")
+    first.parameters["properties"]["value"]["x-test-mutation"] = True
+    second = next(item for item in core_tools(registry, context) if item.name == "echo")
+
+    assert _CountedSchemaArgs.schema_calls == 1, "每回合不应重新构造同一参数 schema"
+    assert "x-test-mutation" not in second.parameters["properties"]["value"], (
+        "某回合修改投影不能污染后续模型请求"
+    )
 
 
 def test_both_gateway_faces_refuse_an_unapproved_call_identically(tmp_path):

@@ -847,6 +847,7 @@ def test_a_restarted_service_still_tells_the_task_the_artifact_and_the_write(tmp
 
 def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkeypatch):
     import backend.main as main
+    from backend.http.routers import agent as agent_routes
 
     client, _main, vault = agent_env
     project_id = main._story_project_id
@@ -856,7 +857,7 @@ def test_the_messages_route_carries_the_workflow_onto_the_turn(agent_env, monkey
         lambda _pid: vault,
         stream_fn_factory=lambda **_kw: core_script(output_text="发现一处矛盾。\n"),
     )
-    monkeypatch.setattr(main, "get_story_agent_service", lambda: service)
+    monkeypatch.setattr(agent_routes, "get_story_agent_service", lambda: service)
 
     session = client.post(f"/api/agent/sessions?project_id={project_id}", json={}).json()["id"]
     accepted = client.post(

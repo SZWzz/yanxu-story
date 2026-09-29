@@ -126,7 +126,7 @@ def _setup(tmp_path: Path):
         store=store,
         notes_root=tmp_path,
         workspace_root=tmp_path,
-        context_snapshot={"chapter_id": chapter["id"]},
+        context_snapshot={"chapter_id": chapter["id"], "scope": "author"},
         authorization_mode="ask",
         operation_journal=journal,
     )

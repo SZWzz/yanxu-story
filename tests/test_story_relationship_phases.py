@@ -528,7 +528,14 @@ def test_events_and_thread_nodes_are_context_candidates_with_shared_scope_filter
         ("thread_node", parent_hidden_node["id"]),
     ):
         store.record_cognition(
-            viewer, record_type=record_type, record_id=record_id, stance="knows", content="阿文知道"
+            viewer,
+            record_type=record_type,
+            record_id=record_id,
+            stance="knows",
+            # The event/node assertions below verify that confirmed cognition
+            # can carry the canonical source when the author supplied no
+            # separate belief wording.
+            content="" if record_id in {visible_event["id"], visible_node["id"]} else "阿文知道",
         )
         position = later["id"] if record_id in {planned_event["id"], planned_node["id"]} else current["id"]
         store.record_disclosure(record_type=record_type, record_id=record_id, position_id=position)
@@ -590,3 +597,31 @@ def test_events_and_thread_nodes_are_context_candidates_with_shared_scope_filter
     ):
         assert secret not in pov_bundle["model_input"], f"范围挡下的正文泄漏进模型输入：{secret}"
     assert "密约已签" not in pov_bundle["model_input"], "节点候选把被挡事件的标题嵌套泄漏"
+
+
+def test_story_timeline_rules_are_pure_and_kept_behind_store_facade(store):
+    from backend.story_timeline_rules import (
+        StoryTimelineRuleError,
+        interval_for_episode,
+        intervals_conflict,
+        resolve_thread_node_stage,
+    )
+
+    ordinals = {"early": 10.0, "boundary": 20.0, "late": 30.0}
+    early = interval_for_episode("early", "boundary", ordinals)
+    next_phase = interval_for_episode("boundary", "late", ordinals)
+
+    assert early == (10.0, 20.0)
+    assert next_phase == (20.0, 30.0)
+    assert intervals_conflict(early, next_phase) is False, "阶段边界使用左闭右开区间"
+    assert intervals_conflict(early, (15.0, None)) is True
+    assert interval_for_episode("missing", "late", ordinals) is None
+    assert store._interval("early", "boundary", ordinals) == early
+    assert store._intervals_conflict(early, (15.0, None)) is True
+
+    assert resolve_thread_node_stage("兑现") == "payoff"
+    assert store._resolve_thread_node_stage("兑现") == "payoff"
+    with pytest.raises(StoryTimelineRuleError, match="unsupported storyline node stage"):
+        resolve_thread_node_stage("不明阶段")
+    with pytest.raises(StoryStateError, match="unsupported storyline node stage"):
+        store._resolve_thread_node_stage("不明阶段")

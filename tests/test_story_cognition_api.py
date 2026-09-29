@@ -254,6 +254,51 @@ def test_graph_projection_filters_pov_edges_and_carries_the_scope_verdict(client
     assert bounded["scope"]["viewer_entity_id"] == wen
 
 
+def test_graph_edge_limit_is_applied_after_pov_filtering(client):
+    """An earlier withheld edge must not consume a later visible edge's output slot."""
+    from backend.main import get_story_store
+
+    viewer = _person(client, "示例人物")
+    hidden_target = _person(client, "陆大有")
+    visible_target = _person(client, "顾潮生")
+    hidden = client.post(
+        "/api/story/relationships",
+        json={
+            "source_entity_id": viewer,
+            "target_entity_id": hidden_target,
+            "relation_type": "rival",
+        },
+    ).json()
+    visible = client.post(
+        "/api/story/relationships",
+        json={
+            "source_entity_id": viewer,
+            "target_entity_id": visible_target,
+            "relation_type": "friend",
+        },
+    ).json()
+    client.post(
+        "/api/story/cognitions",
+        json={
+            "knower_entity_id": viewer,
+            "record_type": "relationship",
+            "record_id": visible["id"],
+            "stance": "knows",
+        },
+    )
+
+    graph = get_story_store(None).story_graph_for_scope(
+        viewer_entity_id=viewer,
+        node_limit=20,
+        edge_limit=1,
+    )
+
+    assert [edge["id"] for edge in graph["edges"]] == [visible["id"]], graph
+    assert [row["record_id"] for row in graph["withheld"] if row.get("graph_kind") == "edge"] == [
+        hidden["id"]
+    ]
+
+
 def test_the_surface_refuses_bad_refs_and_unknown_words_without_a_500(client):
     wen = _person(client, "示例人物")
     fact = _fact(client, wen)

@@ -146,7 +146,10 @@ class DocumentStore:
     def register(self, path: str, *, kind: str = "note") -> dict[str, Any]:
         document_id = f"doc_{uuid.uuid4().hex[:20]}"
         timestamp = _now()
-        with self.store.transaction() as connection:
+        # This is a read-then-write transaction. Acquire SQLite's writer slot
+        # before the path lookup so concurrent registrations serialize instead
+        # of racing to upgrade the same deferred read snapshot.
+        with self.store.transaction(immediate=True) as connection:
             existing = connection.execute(
                 "SELECT document_id FROM documents "
                 "WHERE project_id = ? AND path = ? AND trashed_at IS NULL",
@@ -315,11 +318,13 @@ class DocumentStore:
     ) -> dict[str, Any]:
         """Record an attempt, or return the earlier attempt with the same id.
 
-        A row still marked `running` means a previous process died mid-write: the
-        caller must not apply again, because it cannot know whether the bytes
-        landed. That is reported as `outcome_unknown`, never retried blind.
+        A row marked `running` or `outcome_unknown` means a previous process died
+        mid-write: the caller must not apply again, because it cannot know whether
+        the bytes landed. That state is never retried blind.
         """
-        with self.store.transaction() as connection:
+        # The lookup and journal insert must be one serialized decision under
+        # concurrent independent document saves.
+        with self.store.transaction(immediate=True) as connection:
             existing = connection.execute(
                 "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
                 (self.store.project_id, operation_id),
@@ -328,7 +333,7 @@ class DocumentStore:
             if existing is not None:
                 return {
                     "replayed": existing["status"] == "applied",
-                    "in_doubt": existing["status"] == "running",
+                    "in_doubt": existing["status"] in {"running", "outcome_unknown"},
                     "abandoned_failed": existing["status"] == "failed",
                     "operation": self._public_operation(existing),
                 }

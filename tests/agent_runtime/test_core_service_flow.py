@@ -25,6 +25,7 @@ from pydantic import BaseModel
 from backend.agent_runtime.checkpoint import load_checkpoint
 from backend.agent_runtime.history import migrate_sessions
 from backend.agent_runtime.runner import CoreHarness
+from backend.agent_harness import HarnessEvent
 from backend.agent_service import AgentService
 from backend.agent_store import AgentStore
 from backend.agent_tool_outcomes import ToolDeferred
@@ -146,10 +147,22 @@ async def _settle(service: AgentService, session_id: str, want: set[str], turn_i
 
 
 def _submit_and_wait(
-    service: AgentService, session_id: str, request_id: str, content: str, want: set[str]
+    service: AgentService,
+    session_id: str,
+    request_id: str,
+    content: str,
+    want: set[str],
+    *,
+    context: dict[str, Any] | None = None,
 ):
     async def go():
-        submission = await service.submit_message("alpha", session_id, request_id=request_id, content=content)
+        submission = await service.submit_message(
+            "alpha",
+            session_id,
+            request_id=request_id,
+            content=content,
+            context=context or {"scope": "author"},
+        )
         return await _settle(service, session_id, want, turn_id=submission.turn["id"])
 
     return _run(go())
@@ -165,6 +178,46 @@ def _resolve_and_wait(service: AgentService, session_id: str, turn_id: str, want
 
 def _type(event: dict[str, Any]) -> str:
     return str(event.get("type") or event.get("event_type") or "")
+
+
+def test_recording_assistant_delta_reuses_one_store_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    story_store = StoryStateStore(tmp_path / "vault", project_id="alpha")
+    store = AgentStore(story_store)
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="request-1", prompt="写一段")
+    worker_id = "test-worker"
+    attempt = store.claim_attempt(turn["current_attempt_id"], worker_id=worker_id)
+    assert attempt is not None
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
+    service._stores["alpha"] = store
+    service._recovered_projects.add("alpha")
+
+    opened = 0
+    open_connection = story_store._open_connection
+
+    def count_open():
+        nonlocal opened
+        opened += 1
+        return open_connection()
+
+    monkeypatch.setattr(story_store, "_open_connection", count_open)
+
+    _run(service._record_harness_event(
+        "alpha",
+        session["id"],
+        turn["id"],
+        attempt["run_id"],
+        attempt["id"],
+        HarnessEvent("assistant_message_delta", "running", {"text_delta": "灯塔亮了。"}),
+        [],
+        worker_id=worker_id,
+        lease_token=attempt["lease_token"],
+        store=store,
+    ))
+
+    assert opened == 1
+    assert store.get_turn(turn["id"])["assistant_text"] == "灯塔亮了。"
+    assert [event["type"] for event in store.list_events(session["id"])] == ["assistant_message_delta"]
 
 
 def _events(service: AgentService, session_id: str) -> list[str]:

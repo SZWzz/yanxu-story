@@ -1,0 +1,356 @@
+"""Resolve one isolated StoryIDE configuration snapshot.
+
+The resolver performs no vault or plugin I/O. Callers receive a fresh mutable
+view from ``ConfigSnapshot.as_dict()`` so apps and tests cannot share nested
+configuration dictionaries accidentally.
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.metadata
+import logging
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+from urllib.parse import urlparse
+
+import bcrypt
+import yaml
+
+logger = logging.getLogger("uvicorn.error")
+
+
+class ConfigError(ValueError):
+    """A configuration document has an invalid shape or value."""
+
+
+def _freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({str(key): _freeze(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze(item) for item in value)
+    return copy.deepcopy(value)
+
+
+def _thaw(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _thaw(item) for key, item in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(item) for item in value]
+    return copy.deepcopy(value)
+
+
+@dataclass(frozen=True)
+class ConfigSnapshot:
+    """Validated settings and the sources used to construct them."""
+
+    _values: Mapping[str, Any]
+    config_path: Path
+    version_path: Path | None
+    project_id: str
+    demo_mode: bool
+    options: Mapping[str, Any]
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return an independent mutable copy for legacy call sites."""
+
+        return _thaw(self._values)
+
+
+def _startup_file(
+    filename: str,
+    env_var: str | None = None,
+    *,
+    source_root: Path,
+    cwd: Path,
+    environ: Mapping[str, str],
+) -> Path | None:
+    override = str(environ.get(env_var, "")).strip() if env_var else ""
+    if override:
+        path = Path(override).expanduser()
+        if not path.is_file():
+            raise FileNotFoundError(f"{env_var} points at a missing file: {path}")
+        return path
+    for path in (source_root / filename, cwd / filename):
+        if path.is_file():
+            return path
+    return None
+
+
+def _section(config: dict[str, Any], name: str) -> dict[str, Any]:
+    value = config.get(name)
+    if not isinstance(value, dict):
+        raise ConfigError(f"{name} must be a mapping")
+    return value
+
+
+def _validate_and_default(config: Any) -> dict[str, Any]:
+    if not isinstance(config, dict):
+        raise ConfigError("configuration root must be a mapping")
+
+    app = _section(config, "app")
+    server = _section(config, "server")
+    storage = _section(config, "storage")
+    authentication = _section(config, "authentication")
+    story = config.setdefault("story", {})
+    if not isinstance(story, dict):
+        raise ConfigError("story must be a mapping")
+    search = config.setdefault("search", {})
+    ui = config.setdefault("ui", {})
+    if not isinstance(search, dict):
+        raise ConfigError("search must be a mapping")
+    if not isinstance(ui, dict):
+        raise ConfigError("ui must be a mapping")
+    search.setdefault("enabled", True)
+    ui.setdefault("default_theme", "light")
+    ui.setdefault("autosave_delay_ms", 1000)
+
+    app.setdefault("name", "StoryIDE")
+    app_name = str(app.get("name") or "").strip()
+    if not app_name:
+        raise ConfigError("app.name must be a non-empty string")
+    app["name"] = app_name
+
+    server.setdefault("host", "127.0.0.1")
+    server["host"] = str(server.get("host") or "").strip()
+    if not server["host"]:
+        raise ConfigError("server.host must be a non-empty string")
+    raw_port = server.get("port", 8000)
+    if isinstance(raw_port, bool):
+        raise ConfigError("server.port must be an integer between 1 and 65535")
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("server.port must be an integer between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise ConfigError("server.port must be an integer between 1 and 65535")
+    server["port"] = port
+    allowed_origins = server.get("allowed_origins", ["http://127.0.0.1:8000"])
+    if not isinstance(allowed_origins, list) or any(not isinstance(item, str) for item in allowed_origins):
+        raise ConfigError("server.allowed_origins must be a list of strings")
+    server["allowed_origins"] = [item.strip() for item in allowed_origins]
+
+    for key, default in (("notes_dir", "./data"), ("plugins_dir", "./plugins")):
+        value = storage.get(key, default)
+        if not isinstance(value, (str, os.PathLike)) or not str(value).strip():
+            raise ConfigError(f"storage.{key} must be a non-empty path")
+        storage[key] = str(value)
+
+    enabled = authentication.setdefault("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("authentication.enabled must be a boolean")
+    authentication.setdefault("password", "")
+    authentication.setdefault("password_hash", "")
+    authentication.setdefault("api_key", "")
+    authentication.setdefault("secret_key", "")
+    story.setdefault("project_id", "default")
+    story_id = str(story.get("project_id") or "default").strip()
+    if not story_id:
+        story_id = "default"
+    story["project_id"] = story_id
+    return config
+
+
+def validate_runtime_security(resolved_config: Mapping[str, Any]) -> None:
+    """Reject deployment combinations that make local-first defaults public."""
+
+    server = resolved_config.get("server") or {}
+    authentication = resolved_config.get("authentication") or {}
+    host = str(server.get("host") or "").strip().lower()
+    auth_enabled = bool(authentication.get("enabled", False))
+    allowed_origins = [str(origin).strip() for origin in (server.get("allowed_origins") or [])]
+
+    if host not in {"127.0.0.1", "localhost", "::1"} and not auth_enabled:
+        raise RuntimeError(
+            f"Refusing non-loopback host '{host or '<empty>'}' with authentication disabled; "
+            "bind to loopback or enable authentication with explicit credentials."
+        )
+    if not auth_enabled:
+        return
+
+    secret_key = str(authentication.get("secret_key") or "").strip()
+    if secret_key in {"", "change_this_to_a_random_secret_key_in_production", "insecure_default_key_change_this"}:
+        raise RuntimeError(
+            "Authentication is enabled but authentication.secret_key is empty or uses a default value. "
+            "Set AUTHENTICATION_SECRET_KEY to a random secret before starting."
+        )
+    has_password = bool(str(authentication.get("password_hash") or "").strip())
+    has_api_key = bool(str(authentication.get("api_key") or "").strip())
+    if not has_password and not has_api_key:
+        raise RuntimeError(
+            "Authentication is enabled but no password or API key is configured. "
+            "Set AUTHENTICATION_PASSWORD or AUTHENTICATION_API_KEY before starting."
+        )
+    if "*" in allowed_origins:
+        raise RuntimeError(
+            "Authentication is enabled but CORS allowed_origins contains a wildcard; "
+            "set explicit browser origins before starting."
+        )
+
+
+def resolve_server_bind(
+    server: Mapping[str, Any], environ: Mapping[str, str] | None = None
+) -> tuple[str, int]:
+    """Resolve the bind host and port with the shared CLI/config precedence."""
+
+    env = os.environ if environ is None else environ
+    host = str(env.get("STORYIDE_HOST", "")).strip() or str(
+        server.get("host") or "127.0.0.1"
+    ).strip()
+    port_raw = str(env.get("PORT", "")).strip() or server.get("port") or 8000
+    try:
+        port = int(port_raw)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError("server.port must be an integer between 1 and 65535") from exc
+    if not 1 <= port <= 65535:
+        raise ConfigError("server.port must be an integer between 1 and 65535")
+    if not host:
+        raise ConfigError("server.host must be a non-empty string")
+    return host, port
+
+
+def load_config_snapshot(
+    *,
+    source_root: str | os.PathLike[str] | None = None,
+    cwd: str | os.PathLike[str] | None = None,
+    environ: Mapping[str, str] | None = None,
+) -> ConfigSnapshot:
+    """Load and validate config without importing the app or opening a vault."""
+
+    env = os.environ if environ is None else environ
+    app_root = Path(source_root or Path(__file__).resolve().parents[2]).expanduser().resolve()
+    workdir = Path(cwd or Path.cwd()).expanduser().resolve()
+    config_path = _startup_file(
+        "config.yaml", "STORYIDE_CONFIG_FILE", source_root=app_root, cwd=workdir, environ=env
+    )
+    if config_path is None:
+        raise FileNotFoundError(
+            "config.yaml not found. Looked in the application root "
+            f"({app_root / 'config.yaml'}) and the working directory "
+            f"({workdir / 'config.yaml'}); an installed distribution can be pointed at "
+            "one with the STORYIDE_CONFIG_FILE environment variable."
+        )
+
+    logger.info("Config loaded from %s", config_path)
+    try:
+        with config_path.open("r", encoding="utf-8") as stream:
+            loaded = yaml.safe_load(stream)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML in {config_path}: {exc}") from exc
+    config = _validate_and_default(loaded)
+    config["server"]["host"], config["server"]["port"] = resolve_server_bind(
+        config["server"], env
+    )
+
+    version_path = _startup_file("VERSION", source_root=app_root, cwd=workdir, environ=env)
+    if version_path is None:
+        try:
+            version = importlib.metadata.version("storyide")
+        except importlib.metadata.PackageNotFoundError as exc:
+            raise FileNotFoundError(
+                "VERSION file not found (checked "
+                f"{app_root / 'VERSION'} and {workdir / 'VERSION'}), and this is "
+                "not an installed distribution either, so there is no package metadata to "
+                "read the version from."
+            ) from exc
+    else:
+        version = version_path.read_text(encoding="utf-8").strip()
+    config["app"]["version"] = version
+
+    if str(env.get("APP_NAME", "")).strip():
+        config["app"]["name"] = str(env["APP_NAME"]).strip()
+    if "AUTHENTICATION_ENABLED" in env:
+        config["authentication"]["enabled"] = str(env.get("AUTHENTICATION_ENABLED", "false")).lower() in {
+            "true", "1", "yes"
+        }
+    if "AUTHENTICATION_PASSWORD" in env:
+        plain_password = str(env.get("AUTHENTICATION_PASSWORD", "")).strip()
+        if plain_password:
+            config["authentication"]["password_hash"] = bcrypt.hashpw(
+                plain_password.encode("utf-8"), bcrypt.gensalt()
+            ).decode("utf-8")
+    elif str(config["authentication"].get("password") or "").strip():
+        plain_password = str(config["authentication"]["password"]).strip()
+        config["authentication"]["password_hash"] = bcrypt.hashpw(
+            plain_password.encode("utf-8"), bcrypt.gensalt()
+        ).decode("utf-8")
+        del config["authentication"]["password"]
+    if "AUTHENTICATION_SECRET_KEY" in env:
+        config["authentication"]["secret_key"] = str(env.get("AUTHENTICATION_SECRET_KEY", ""))
+    if "AUTHENTICATION_API_KEY" in env:
+        config["authentication"]["api_key"] = str(env.get("AUTHENTICATION_API_KEY", "")).strip()
+    for env_key, config_key in (("NOTES_DIR", "notes_dir"), ("PLUGINS_DIR", "plugins_dir")):
+        if env_key in env:
+            config["storage"][config_key] = str(env.get(env_key, ""))
+    if "STORY_PROJECT_ID" in env:
+        story_id = str(env.get("STORY_PROJECT_ID", "")).strip()
+        if story_id:
+            config["story"]["project_id"] = story_id
+
+    config = _validate_and_default(config)
+    validate_runtime_security(config)
+    demo_mode = str(env.get("DEMO_MODE", "false")).lower() in {"true", "1", "yes"}
+
+    def env_int(name: str, default: int, *, fallback_on_invalid: bool = False) -> int:
+        try:
+            value = int(str(env.get(name, default)))
+        except (TypeError, ValueError) as exc:
+            if fallback_on_invalid:
+                return default
+            raise ConfigError(f"{name} must be an integer") from exc
+        if value < 0:
+            raise ConfigError(f"{name} must be zero or greater")
+        return value
+
+    autosave_raw = env_int(
+        "AUTOSAVE_DELAY_MS",
+        int(config["ui"].get("autosave_delay_ms", 1000)),
+        fallback_on_invalid=True,
+    )
+    theme_raw = str(env.get("DEFAULT_THEME") or config["ui"].get("default_theme") or "light").strip()
+    share_raw = str(env.get("SHARE_PUBLIC_ORIGIN") or config["server"].get("share_public_origin") or "")
+    parsed_share = urlparse(share_raw.strip()) if share_raw.strip() else None
+    share_origin = (
+        f"{parsed_share.scheme}://{parsed_share.netloc}"
+        if parsed_share and parsed_share.scheme in {"http", "https"} and parsed_share.netloc
+        else ""
+    )
+    options = {
+        "already_donated": str(env.get("ALREADY_DONATED", "false")).lower() in {"true", "1", "yes"},
+        "upload_max_image_mb": env_int("UPLOAD_MAX_IMAGE_MB", 10),
+        "upload_max_audio_mb": env_int("UPLOAD_MAX_AUDIO_MB", 50),
+        "upload_max_video_mb": env_int("UPLOAD_MAX_VIDEO_MB", 100),
+        "upload_max_pdf_mb": env_int("UPLOAD_MAX_PDF_MB", 20),
+        "upload_max_note_mb": env_int("UPLOAD_MAX_NOTE_MB", 10),
+        "archive_max_folder_mb": env_int("ARCHIVE_MAX_FOLDER_MB", 500),
+        "autosave_delay_ms": max(250, min(60000, autosave_raw)),
+        "default_theme": theme_raw or "light",
+        "share_public_origin": share_origin,
+        "share_public_origin_raw": share_raw,
+    }
+    return ConfigSnapshot(
+        _values=_freeze(config),
+        config_path=config_path,
+        version_path=version_path,
+        project_id=str(config["story"]["project_id"]),
+        demo_mode=demo_mode,
+        options=_freeze(options),
+    )
+
+
+def startup_file(filename: str, env_var: str | None = None) -> Path | None:
+    """Compatibility path resolver used by older imports."""
+
+    return _startup_file(
+        filename,
+        env_var,
+        source_root=Path(__file__).resolve().parents[2],
+        cwd=Path.cwd(),
+        environ=os.environ,
+    )

@@ -1,0 +1,264 @@
+"""SQLite schema for story workflow extension tables.
+
+StoryStateStore is the single initialization owner. Domain services consume
+these tables but never create or migrate them during construction or reads.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+NARRATIVE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS card_sets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    chapter_revision_id TEXT NOT NULL,
+    contract_revision_id TEXT NOT NULL,
+    story_commit_id TEXT,
+    context_fingerprint TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    idempotency_key TEXT,
+    context_manifest_json TEXT NOT NULL DEFAULT '{}',
+    seed INTEGER NOT NULL,
+    count INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    selected_card_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_cards (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    card_set_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    premise TEXT NOT NULL,
+    instruction TEXT NOT NULL,
+    beats_json TEXT NOT NULL DEFAULT '[]',
+    entity_impacts_json TEXT NOT NULL DEFAULT '[]',
+    thread_impacts_json TEXT NOT NULL DEFAULT '[]',
+    continuity_risks_json TEXT NOT NULL DEFAULT '[]',
+    position INTEGER NOT NULL,
+    locked INTEGER NOT NULL DEFAULT 0,
+    author_notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS narrative_runs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    card_set_id TEXT,
+    selected_card_id TEXT,
+    kind TEXT NOT NULL,
+    job_id TEXT,
+    idempotency_key TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    context_manifest_json TEXT NOT NULL DEFAULT '{}',
+    result_json TEXT,
+    error_json TEXT,
+    input_fingerprint TEXT NOT NULL,
+    context_fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS draft_candidates (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    narrative_run_id TEXT NOT NULL,
+    base_revision_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    risks_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL,
+    applied_revision_id TEXT,
+    author_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS delivery_artifacts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    source_story_commit_id TEXT,
+    chapter_order_json TEXT NOT NULL,
+    included_chapter_ids_json TEXT NOT NULL,
+    metadata_json TEXT NOT NULL DEFAULT '{}',
+    format TEXT NOT NULL,
+    preflight_json TEXT NOT NULL,
+    manifest_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    artifact_path TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS setting_candidates (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    narrative_run_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    risks_json TEXT NOT NULL DEFAULT '[]',
+    context_fingerprint TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL,
+    applied_entity_id TEXT,
+    applied_relationship_id TEXT,
+    applied_fact_id TEXT,
+    applied_thread_id TEXT,
+    author_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_card_sets_project_chapter
+    ON card_sets(project_id, chapter_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_story_cards_project_set_position
+    ON story_cards(project_id, card_set_id, position, created_at);
+CREATE INDEX IF NOT EXISTS idx_narrative_runs_project_chapter
+    ON narrative_runs(project_id, chapter_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_draft_candidates_project_chapter
+    ON draft_candidates(project_id, chapter_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_delivery_artifacts_project_created
+    ON delivery_artifacts(project_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_setting_candidates_project_run
+    ON setting_candidates(project_id, narrative_run_id, created_at);
+"""
+
+
+REVIEW_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_audits (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_id TEXT NOT NULL,
+    chapter_revision_id TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    rule_version TEXT NOT NULL,
+    status TEXT NOT NULL,
+    report_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_findings (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    audit_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    rule_version TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    message TEXT NOT NULL,
+    source_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_waivers (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    audit_id TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'chapter',
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_proposal_meta (
+    proposal_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task TEXT NOT NULL DEFAULT 'canon-proposal',
+    input_fingerprint TEXT NOT NULL DEFAULT '',
+    chapter_revision_id TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_review_idempotency (
+    project_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    commit_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_story_findings_audit_status
+    ON story_findings(project_id, audit_id, status, severity);
+CREATE INDEX IF NOT EXISTS idx_story_waivers_finding
+    ON story_waivers(project_id, finding_id, input_fingerprint);
+"""
+
+
+JOBS_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_jobs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    task TEXT NOT NULL,
+    status TEXT NOT NULL,
+    input_json TEXT NOT NULL,
+    input_fingerprint TEXT NOT NULL DEFAULT '',
+    chapter_id TEXT,
+    chapter_revision_id TEXT,
+    story_commit_id TEXT,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    worker_id TEXT,
+    lease_token TEXT,
+    lease_expires_at TEXT,
+    result_json TEXT,
+    error_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS story_job_events (
+    job_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    project_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(job_id, seq)
+);
+CREATE TABLE IF NOT EXISTS story_job_idempotency (
+    project_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL,
+    job_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_story_jobs_project_status
+    ON story_jobs(project_id, status, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_story_job_events_project_job
+    ON story_job_events(project_id, job_id, seq);
+"""
+
+
+def _add_column_if_missing(connection: Any, table: str, column: str, definition: str) -> None:
+    columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
+    if column not in columns:
+        connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def initialize_extension_schema(connection: Any) -> None:
+    """Create and upgrade all review, job, and narrative tables idempotently."""
+    connection.executescript(REVIEW_SCHEMA)
+    connection.executescript(JOBS_SCHEMA)
+    connection.executescript(NARRATIVE_SCHEMA)
+
+    _add_column_if_missing(
+        connection, "draft_candidates", "author_message", "TEXT NOT NULL DEFAULT ''"
+    )
+    _add_column_if_missing(connection, "setting_candidates", "applied_thread_id", "TEXT")
+    _add_column_if_missing(connection, "card_sets", "idempotency_key", "TEXT")
+    _add_column_if_missing(
+        connection,
+        "card_sets",
+        "context_manifest_json",
+        "TEXT NOT NULL DEFAULT '{}'",
+    )
+    connection.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_card_sets_project_idempotency
+        ON card_sets(project_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL AND idempotency_key <> ''
+        """
+    )

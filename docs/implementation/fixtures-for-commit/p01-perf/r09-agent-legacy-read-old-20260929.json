@@ -1,0 +1,197 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/p01-perf/r09-agent-legacy-read-old-20260929.json",
+    "original_sha256": "4c8928c7de786e6ebc5233bb051cbb6888c3dbadc8aeb172dec1b6e1de276266",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 2
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "tree": "/private<TMPDIR>",
+  "reader_tree": "fb2e21e",
+  "seeded_by": "/private<TMPDIR>",
+  "conditions": {
+    "vault": "复制副本后打开；原库只读，不被迁移写脏；data/.storyide 不在射程内",
+    "provider": "桩重开在库里记的同一条 base_url（同端口）上；读侧不重写模型设置，否则会被「Provider 配置快照不许漂」守卫按设计拒掉",
+    "stub": {
+      "tool_plan": [],
+      "text": "夜色压下来，灯塔还在转。"
+    },
+    "seed": {
+      "seeded_head": "fb2e21e",
+      "provider_port": 52807,
+      "pending_session": "agent_session_b285f8deff7e40bc8eb89ab431f532c4",
+      "quiet_session": "agent_session_6d28365c2665432a8859653cb4add506",
+      "seed_stub": {
+        "tool_plan": [
+          [
+            {
+              "id": "call_legacy_mem",
+              "function": {
+                "name": "propose_agent_memory",
+                "arguments": {
+                  "kind": "preference",
+                  "content": "作者喜欢短句"
+                }
+              }
+            }
+          ]
+        ],
+        "text": "夜色压下来，灯塔还在转。"
+      }
+    }
+  },
+  "session_count": 2,
+  "session_keys": [
+    "agent_id",
+    "archived",
+    "authorization_mode",
+    "chapter_id",
+    "context",
+    "created_at",
+    "id",
+    "project_id",
+    "title",
+    "updated_at"
+  ],
+  "sessions": {
+    "agent_session_6d28365c2665432a8859653cb4add506": {
+      "event_types": [
+        "run_queued",
+        "run_started",
+        "model_started",
+        "execution_plan",
+        "run_usage",
+        "assistant_message_completed",
+        "artifact_staged",
+        "run_finished"
+      ],
+      "detail_keys": [
+        "events",
+        "has_more",
+        "last_sequence",
+        "next_cursor",
+        "session",
+        "turns"
+      ],
+      "engine": null,
+      "was_pending": false
+    },
+    "agent_session_b285f8deff7e40bc8eb89ab431f532c4": {
+      "event_types": [
+        "run_queued",
+        "run_started",
+        "model_started",
+        "execution_plan",
+        "tool_requested",
+        "approval_required",
+        "run_waiting"
+      ],
+      "detail_keys": [
+        "events",
+        "has_more",
+        "last_sequence",
+        "next_cursor",
+        "session",
+        "turns"
+      ],
+      "engine": null,
+      "was_pending": true
+    }
+  },
+  "pending_card_still_there": true,
+  "approval_payload_keys": [
+    "approvals"
+  ],
+  "resume": {
+    "resolve_status": 200,
+    "resolve_body_keys": [
+      "assistant_text",
+      "attempt_count",
+      "chapter_id",
+      "context",
+      "created_at",
+      "error_code",
+      "error_message",
+      "id",
+      "pending_interaction",
+      "project_id",
+      "prompt",
+      "request_id",
+      "session_id",
+      "status",
+      "updated_at",
+      "version"
+    ],
+    "frame_events": [
+      "run_queued",
+      "run_started",
+      "model_started",
+      "execution_plan",
+      "tool_requested",
+      "approval_required",
+      "run_waiting",
+      "heartbeat",
+      "approval_resolved",
+      "run_started",
+      "model_started",
+      "execution_plan",
+      "tool_requested",
+      "tool_finished",
+      "run_usage",
+      "assistant_message_completed",
+      "artifact_staged",
+      "run_finished"
+    ],
+    "event_types": [
+      "run_queued",
+      "run_started",
+      "model_started",
+      "execution_plan",
+      "tool_requested",
+      "approval_required",
+      "run_waiting",
+      "approval_resolved",
+      "run_started",
+      "model_started",
+      "execution_plan",
+      "tool_requested",
+      "tool_finished",
+      "run_usage",
+      "assistant_message_completed",
+      "artifact_staged",
+      "run_finished"
+    ],
+    "tool_pairing": {
+      "requested": [
+        "call_legacy_mem",
+        "call_legacy_mem"
+      ],
+      "finished": [
+        "call_legacy_mem"
+      ],
+      "orphan_finished": [],
+      "unanswered_requested": [],
+      "finished_twice": []
+    },
+    "result_shape": [
+      [
+        "agent_id",
+        "memory",
+        "message",
+        "project_id",
+        "status"
+      ]
+    ],
+    "memory_rows": 0,
+    "failure": [],
+    "turn_status": null
+  },
+  "server_log_errors": [
+    "--- 最后一段 traceback（0 行）---"
+  ]
+}
