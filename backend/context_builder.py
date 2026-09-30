@@ -617,6 +617,9 @@ def collect_context_candidates(
     source_ids: Iterable[str] = (),
     scope: str = "pov",
     story_position_id: str | None = None,
+    agent_memory_sources_sink: list[dict[str, Any]] | None = None,
+    agent_memory_source_count_sink: list[int] | None = None,
+    include_agent_memory_candidates: bool = True,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """发现候选资料 —— **只有一个所有者**。
 
@@ -679,12 +682,26 @@ def collect_context_candidates(
     # project-Agent scoped and may explain working preferences or prior
     # decisions, but it never replaces the current chapter or StoryState
     # canon.  The outer packer applies the same provider-derived budget.
-    candidates.extend(
-        AgentMemoryStore(store).context_sources(
-            _text(query),
-            limit=8,
+    agent_memory = AgentMemoryStore(store)
+    if include_agent_memory_candidates:
+        memory_sources = agent_memory.context_sources(_text(query), limit=8)
+        memory_source_count = len(memory_sources)
+    else:
+        # A POV with no resolved reader cannot use any Agent memory. Keep the
+        # audit count without reading and hashing the full working-memory file.
+        memory_sources = []
+        memory_source_count = (
+            agent_memory.context_source_count(_text(query), limit=8)
+            if agent_memory_source_count_sink is not None
+            else 0
         )
-    )
+    if agent_memory_source_count_sink is not None:
+        agent_memory_source_count_sink.append(memory_source_count)
+    if agent_memory_sources_sink is not None:
+        # Keep an unmodified copy for the core Agent's separately scoped
+        # memory channel. The normal author-facing bundle never exposes it.
+        agent_memory_sources_sink.extend(dict(source) for source in memory_sources)
+    candidates.extend(memory_sources)
 
     # A source can be discovered through the current chapter, a tag, and RAG
     # at the same time. Keep the highest-priority occurrence and merge the
@@ -844,6 +861,7 @@ def build_context(
     story_position_id: str | None = None,
     reader_position_id: str | None = None,
     editor_selection: Mapping[str, Any] | None = None,
+    include_agent_memory_sources: bool = False,
 ) -> dict[str, Any]:
     """Build a bounded, traceable and author-reviewable ContextBundle."""
 
@@ -880,6 +898,12 @@ def build_context(
     # 本模块拥有发现），放到文件头会形成循环导入 —— 依赖方向是"适配层 → 服务"，不是反向。
     from .context_prep import prepare_task_context
 
+    agent_memory_sources: list[dict[str, Any]] | None = (
+        [] if include_agent_memory_sources else None
+    )
+    agent_memory_source_count: list[int] | None = (
+        [] if include_agent_memory_sources else None
+    )
     artifact = prepare_task_context(
         store,
         task_type=TASK_TYPE_BY_SCENE[scene],
@@ -901,6 +925,8 @@ def build_context(
         reader_position_id=reader_position_id,
         include_scene_window=True,
         apply_viewer_filter=scope == "pov",
+        agent_memory_sources_sink=agent_memory_sources,
+        agent_memory_source_count_sink=agent_memory_source_count,
     )
     rag_context = artifact.get("retrieval_source") or {}
 
@@ -1095,4 +1121,14 @@ def build_context(
         "viewer_entity_id": artifact["viewer_entity_id"],
         "viewer_entity_source": artifact["viewer_entity_source"],
         "partial_count": sum(1 for row in manifest if row["partial"]),
+        **(
+            {"_agent_memory_sources": agent_memory_sources}
+            if agent_memory_sources is not None
+            else {}
+        ),
+        **(
+            {"_agent_memory_source_count": agent_memory_source_count[0]}
+            if agent_memory_source_count
+            else {}
+        ),
     }

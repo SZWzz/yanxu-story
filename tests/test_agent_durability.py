@@ -402,6 +402,50 @@ def test_retry_uses_the_session_authorization_mode_for_the_new_attempt(tmp_path)
     assert retry["config"]["authorization_mode"] == "full"
 
 
+def test_retry_preserves_per_attempt_usage_and_aggregate_ignores_duplicate_events(tmp_path):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="usage-retry", prompt="重试用量")
+    first = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert first is not None
+    first_usage = {
+        "requests": 1, "tool_calls": 2, "input_tokens": 11, "output_tokens": 4,
+        "total_tokens": 15, "cost": None, "price_version": None, "duration_ms": 23,
+    }
+    store.finalize_terminal(
+        attempt_id=first["id"], status="failed", error_code="provider_failed",
+        error_message="合成失败", usage=first_usage, worker_id="worker", lease_token=first["lease_token"],
+    )
+
+    retry = store.create_retry_attempt(turn["id"])
+
+    assert retry["retry_of_attempt_id"] == first["id"]
+    assert store.get_attempt(first["id"])["usage"] == first_usage
+    second = store.claim_attempt(retry["id"], worker_id="worker")
+    assert second is not None
+    second_usage = {
+        "requests": 1, "tool_calls": 0, "input_tokens": 7, "output_tokens": 3,
+        "total_tokens": 10, "cost": None, "price_version": None, "duration_ms": 19,
+    }
+    store.finalize_success(
+        attempt_id=second["id"], assistant_text="完成", result_history=[], usage=second_usage,
+        worker_id="worker", lease_token=second["lease_token"],
+    )
+    for duplicate in range(2):
+        store.append_event(
+            session["id"], turn_id=turn["id"], run_id=second["run_id"], attempt_id=second["id"],
+            event_type="run_usage", status="reported", payload=second_usage,
+        )
+
+    attempts = store.list_attempts(turn["id"])
+    assert [attempt["usage"] for attempt in attempts] == [first_usage, second_usage]
+    assert store.aggregate_usage_for_turn(turn["id"]) == {
+        "state": "partial", "attempts": 2, "reported_attempts": 2,
+        "requests": 2, "tool_calls": 2, "input_tokens": 18, "output_tokens": 7,
+        "total_tokens": 25, "cost": None, "price_version": None,
+    }
+
+
 def test_a_fresh_approval_is_not_poisoned_by_an_expired_row_of_an_earlier_attempt(tmp_path):
     """上一 attempt 留下的过期行，不许把**这一 attempt** 的合法批准一起否掉。
 
@@ -790,6 +834,55 @@ def test_terminal_finalize_rolls_back_history_and_events_together(tmp_path, monk
     )
     assert result["turn"]["status"] == "succeeded"
     assert [event["type"] for event in store.list_events(session["id"])] == ["run_finished"]
+
+
+def test_event_batch_rolls_back_atomically_and_assigns_consecutive_sequences(tmp_path, monkeypatch):
+    store = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="event-batch", prompt="原子事件")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    specs = [
+        {
+            "turn_id": turn["id"],
+            "run_id": claimed["run_id"],
+            "attempt_id": claimed["id"],
+            "event_type": event_type,
+            "status": "running",
+            "payload": {"attempt": 1},
+        }
+        for event_type in ("run_started", "model_started")
+    ]
+    original = store._append_event_connection
+    call_count = 0
+
+    def fail_on_second(*args, **kwargs):
+        nonlocal call_count
+        call_count += 1
+        if call_count == 2:
+            raise RuntimeError("simulated second event failure")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_append_event_connection", fail_on_second)
+    with pytest.raises(RuntimeError, match="simulated second event failure"):
+        store.append_event_batch(
+            session["id"],
+            specs,
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+        )
+    assert store.list_events(session["id"]) == []
+
+    monkeypatch.setattr(store, "_append_event_connection", original)
+    events = store.append_event_batch(
+        session["id"],
+        specs,
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    assert [event["type"] for event in events] == ["run_started", "model_started"]
+    assert [event["sequence"] for event in events] == [1, 2]
+    assert [event["sequence"] for event in store.list_events(session["id"])] == [1, 2]
 
 
 def test_late_attempt_cannot_overwrite_outcome_unknown(tmp_path):

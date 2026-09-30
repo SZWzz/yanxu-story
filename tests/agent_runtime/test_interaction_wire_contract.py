@@ -194,7 +194,20 @@ def test_the_author_action_bodies_use_only_fields_the_server_accepts(fn_name, mo
 # 理由写的是「屏幕上从来没有这个按钮」。现在按钮有了（`agent.ts::reconcileOperation` +
 # `Timeline.tsx::UnknownRecovery`），那条理由已经和代码不符，所以整条撤销 ——
 # 留着它就是一份会说谎的记录，比少一条守卫更糟。
-EXEMPT_MUTATING_ROUTES: dict[str, tuple[str, str]] = {}
+EXEMPT_MUTATING_ROUTES: dict[str, tuple[str, str]] = {
+    "POST /api/agent/tasks/{task_id}/batches": (
+        "N03-A exposes the durable batch record before N03-D connects its progress controls to the UI.",
+        "tests/test_agent_tasks.py::test_task_batch_binds_selected_item_to_existing_turn_and_attempt",
+    ),
+    "POST /api/agent/tasks/{task_id}/batches/{batch_id}/pause": (
+        "N03-B persists the pause request before N03-D adds the in-conversation pause control.",
+        "tests/test_agent_tasks.py::test_pause_requested_survives_store_reopen_and_blocks_queued_attempt_claim",
+    ),
+    "POST /api/agent/tasks/{task_id}/batches/{batch_id}/resume": (
+        "N03-C exposes explicit, revalidated resume before N03-D adds the in-conversation resume control.",
+        "tests/test_agent_tasks.py::test_resume_task_batch_route_is_idempotent_and_uses_control_cas",
+    ),
+}
 
 
 def _client_corpus() -> str:

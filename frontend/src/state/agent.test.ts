@@ -211,6 +211,26 @@ describe('composer and turn actions', () => {
     expect(useAgentStore.getState().drafts.s1).toBe('');
   });
 
+  it('submits the selected batch item with the message and clears that binding after acceptance', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: session('s1'),
+      turn: { id: 't-batch', session_id: 's1', status: 'queued' },
+    });
+    useAgentStore.getState().setTaskBinding({
+      taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章',
+    });
+    useAgentStore.getState().setDraft('s1', '检查第一章的伏笔');
+
+    expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('accepted');
+    expect(sendMessage).toHaveBeenCalledWith('alpha', expect.objectContaining({
+      sessionId: 's1',
+      taskBinding: { taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章' },
+    }));
+    expect(useAgentStore.getState().taskBinding).toBeNull();
+  });
+
   it('puts the author’s own message in the transcript as soon as the turn is accepted', async () => {
     await useAgentStore.getState().openSession('alpha', 's1');
     vi.mocked(sendMessage).mockResolvedValueOnce({

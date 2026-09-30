@@ -1250,6 +1250,8 @@ def prepare_task_context(
     budget: Mapping[str, Any] | None = None,
     include_scene_window: bool = True,
     apply_viewer_filter: bool = True,
+    agent_memory_sources_sink: list[dict[str, Any]] | None = None,
+    agent_memory_source_count_sink: list[int] | None = None,
 ) -> dict[str, Any]:
     """§5.1 的唯一入口：把一次任务请求准备成"真正发给模型的那一版"产物。"""
     clean_task = _text(task_type)
@@ -1315,6 +1317,11 @@ def prepare_task_context(
         # K03 片 4：所读那一幕要跟着发现走 —— 关系按**那一幕的阶段**决定算不算现场材料。
         # 只在这里不传，`_story_sources` 那个参数就是死配置（生产上永远不生效的那种）。
         story_position_id=clean_position,
+        agent_memory_sources_sink=agent_memory_sources_sink,
+        agent_memory_source_count_sink=agent_memory_source_count_sink,
+        include_agent_memory_candidates=not (
+            apply_viewer_filter and effective_purpose == "pov_missing"
+        ),
     )
     rows: list[dict[str, Any]] = []
     rows += _current_text_candidates(

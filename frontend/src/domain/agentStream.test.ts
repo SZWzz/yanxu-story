@@ -13,7 +13,7 @@ function event(sequence: number, type: string, extra: Partial<AgentEventPayload>
   return {
     sequence,
     type,
-    status: '',
+    status: extra.status ?? '',
     turn_id: extra.turn_id ?? 'turn-1',
     run_id: extra.run_id ?? 'run-1',
     attempt_id: extra.attempt_id ?? '',
@@ -160,6 +160,33 @@ describe('stream projection', () => {
     expect(eventLabels(unknown.turns['turn-1'])).toContain('未确认');
     expect(eventLabels(emptyProjection().turns['x'] ?? { outcome: 'none' })).toBe('等待中');
   });
+
+  it('keeps retry lineage when the same attempt moves from queued to running', () => {
+    const state = applyEvents(emptyProjection(), [
+      event(1, 'run_failed', {
+        attempt_id: 'attempt-1',
+        payload: { code: 'provider_failed' },
+      }),
+      event(2, 'run_retry', {
+        attempt_id: 'attempt-2',
+        run_id: 'run-2',
+        status: 'queued',
+        payload: { attempt_no: 2, retry_of_attempt_id: 'attempt-1' },
+      }),
+      event(3, 'run_started', {
+        attempt_id: 'attempt-2',
+        run_id: 'run-2',
+        status: 'running',
+      }),
+    ]);
+
+    expect(state.turns['turn-1'].attempts.find((attempt) => attempt.id === 'attempt-2')).toMatchObject({
+      attempt_no: 2,
+      trigger: 'retry',
+      status: 'running',
+      retry_of_attempt_id: 'attempt-1',
+    });
+  });
 });
 
 describe('timeline hydration', () => {
@@ -187,6 +214,27 @@ describe('timeline hydration', () => {
     expect(state.turns['turn-1'].outcome).toBe('failed');
     expect(state.turns['turn-1'].errorCode).toBe('provider_unavailable');
     expect(state.turns['turn-1'].prompt).toBe('写一段');
+  });
+
+  it('can restore the same event snapshot repeatedly without duplicating its answer', () => {
+    const snapshot = {
+      session: { id: 's1' },
+      turns: [{ id: 'turn-1', status: 'succeeded', prompt: '续写', assistant_text: '完整回答' }],
+      events: [],
+      last_sequence: 18,
+      has_more: false,
+      event_protocol_version: 1,
+      event_epoch: 'epoch-a',
+      event_cursor: 'cursor-18',
+    };
+
+    const first = reduceTimeline(snapshot);
+    const restored = reduceTimeline(snapshot, first);
+
+    expect(restored.turns['turn-1'].assistantText).toBe('完整回答');
+    expect(restored.events).toHaveLength(0);
+    expect(restored.eventEpoch).toBe('epoch-a');
+    expect(restored.eventCursor).toBe('cursor-18');
   });
 
   it('keeps what the author has already seen when the page is older', () => {

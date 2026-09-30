@@ -2569,8 +2569,11 @@ MUTATIONS = [
         'MX105 让交付延迟不再核对帧 id 与行 id：#23 的口径要求"事件必须通过 ID 对应"，'
         '去掉这一步就退回"第一个带名事件 vs 某一行"的假配对 —— 数字照样有，但配不上行',
         P06_PERF,
-        '        if not frame_id or not payload_id or str(frame_id) != str(payload_id):',
-        '        if False:',
+        '        valid_sequence = (\n            isinstance(cursor_sequence, int)\n'
+        '            and not isinstance(cursor_sequence, bool)\n            and cursor_sequence >= 0\n'
+        '            and payload_sequence is not None\n            and str(cursor_sequence) == str(payload_sequence)\n'
+        '        )',
+        '        valid_sequence = True  # MX105：不再核对游标 sequence',
         'tests/test_p06_quiet_window.py::test_generation_to_delivery_refuses_unmatched_ids',
     ),
     (
@@ -2800,25 +2803,25 @@ MUTATIONS = [
         'tests/test_context_prep_service.py::test_a_retrieval_snippet_never_splits_a_canon_marker',
     ),
     (
-        'MX131 把"讨活抢输就换下一条"退回成"抢输就抛 already_claimed"：8 个 worker 各要一条活时 6 个被撵出去，'
-        '队列在竞争下排不空（DEV-20260927-044 量到的正是这一族；线程版与跨进程版同时红）',
+        'MX131 移除 Agent/Story Job 共用的全局运行槽检查：Agent 占槽期间 Story Job 仍被领取，'
+        '违反 N05 的共享容量合同',
         STORY_JOBS,
-        '                    tried.append(str(row["id"]))\n',
-        '                    raise JobError("already_claimed")  # MX131：换下一条那一步退回成撵走 worker\n',
-        'tests/test_job_late_result.py::test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error',
+        '            if not has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n            ):\n',
+        '            if has_execution_slot(\n                connection,\n                project_id=self.store.project_id,\n                parent_attempt_id=parent_attempt_id,\n                parent_lease_token=parent_lease_token,\n            ):  # MX131：available slot 与 busy slot 的分支反转\n',
+        'tests/test_agent_admission.py::test_agent_and_story_job_claims_share_one_global_running_slot',
     ),
     (
         'MX132 heartbeat 不再比对票面（只要求"有张票"）：任何拿着旧票的人都能替现任 holder 续租约',
         STORY_JOBS,
-        'WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token = ?\n                """,\n                (expires, _now(), job_id',
-        'WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token IS NOT NULL\n                """,\n                (expires, _now(), job_id',
+        'UPDATE story_jobs SET lease_expires_at = ?, updated_at = ?\n                WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token = ?\n                  AND lease_expires_at > ?\n                """,\n                (expires, now, job_id',
+        'UPDATE story_jobs SET lease_expires_at = ?, updated_at = ?\n                WHERE id = ? AND project_id = ? AND status = \'running\' AND lease_token IS NOT NULL\n                  AND lease_expires_at > ?\n                """,\n                (expires, now, job_id',
         'tests/test_job_late_result.py::test_a_heartbeat_only_moves_the_lease_of_the_worker_that_holds_it',
     ),
     (
         'MX133 把到期回收的比较反过来：过期租约永远回收不到，迟到的那一趟会一直被当成"还在跑"',
         STORY_JOBS,
-        "AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?",
-        "AND lease_expires_at IS NOT NULL AND lease_expires_at >= ?",
+        "AND (lease_expires_at IS NULL OR lease_expires_at <= ?)",
+        "AND (lease_expires_at IS NULL OR lease_expires_at >= ?)",
         'tests/test_job_late_result.py::test_an_expired_lease_becomes_outcome_unknown_instead_of_a_silent_handover',
     ),
     (

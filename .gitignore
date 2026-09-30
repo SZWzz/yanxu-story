@@ -70,9 +70,6 @@ video/
 # 未入库文件挂在 git status 里，并把 test_release_paths 那条 Dockerfile 守卫撑红。
 frontend/vendor/
 frontend/public/vendor/
-frontend/.agent-build/
-frontend/agent-react.js
-frontend/dist-app/
 
 # CJK 字体分包产物与源字体：由 scripts/fetch-cjk-font.py 生成，均为二进制载荷。
 # 契约文件 src/design/fonts.css 仍进版本库。

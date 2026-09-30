@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import copy
+import importlib.util
 import json
 import subprocess
 import sys
@@ -462,3 +463,232 @@ def test_a_shell_leaking_on_both_sides_still_goes_red(tmp_path):
     result = _compare(tmp_path, old, new)
     assert result.returncode == 1, result.stdout + result.stderr
     assert "旧树那一侧同时扫出 1 处" in result.stdout, result.stdout
+
+
+def test_the_tool_scenario_chooses_author_scope_explicitly(monkeypatch):
+    """旧工具探针没有 POV，不能再把拒绝扩权的安全边界误读成 read_file 回归。"""
+    spec = importlib.util.spec_from_file_location("p10_probe_for_scope_test", SCRIPT)
+    assert spec and spec.loader
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    observed = {}
+
+    def fake_http(method, url, body=None, **_kwargs):
+        observed.update(method=method, url=url, body=body)
+        return 200, {"id": "session-test"}
+
+    monkeypatch.setattr(probe, "_http", fake_http)
+    def fake_run_turn(*_args, **kwargs):
+        observed["turn_body"] = kwargs.get("extra_body")
+        return {"turn_status": "succeeded"}
+
+    monkeypatch.setattr(probe, "_run_turn", fake_run_turn)
+    result = probe.scenario_tool("http://local", 1234)
+
+    assert result["turn_status"] == "succeeded"
+    assert observed["body"] == {"authorization_mode": "auto", "context": {"scope": "author"}}
+    assert observed["turn_body"] == {"context": {"scope": "author"}}
+
+
+def test_the_contract_comparator_classifies_exact_scope_and_usage_additions(tmp_path):
+    """N/K 的范围投影事件与 usage 字段可以新增，但逐项字段仍受限。"""
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    old_text = old["scenarios"]["text"]
+    new_text = new["scenarios"]["text"]
+    old_text.update({
+        "durable_events": ["run_queued", "model_started", "run_usage", "run_finished"],
+        "sse_events": ["heartbeat", "run_queued", "model_started", "run_usage", "run_finished"],
+        "durable_keys_by_event": {
+            "run_queued": ["request_id"], "run_finished": ["has_answer"],
+            "run_usage": ["cost", "requests", "total_tokens"],
+        },
+        "first_durable_keys_by_event": {},
+        "sse_keys_by_event": {},
+    })
+    new_text.update({
+        "durable_events": ["run_queued", "model_started", "run_usage", "memory_scope", "run_finished"],
+        "sse_events": ["heartbeat", "run_queued", "model_started", "run_usage", "memory_scope", "run_finished"],
+        "durable_keys_by_event": {
+            "run_queued": ["request_id"],
+            "memory_scope": ["scope", "unjudged_prose", "withheld"],
+            "run_finished": ["has_answer", "usage"],
+            "run_usage": ["cost", "requests", "total_tokens"],
+        },
+        "first_durable_keys_by_event": {
+            "memory_scope": ["scope", "unjudged_prose", "withheld"],
+        },
+        "sse_keys_by_event": {
+            "memory_scope": ["created_at", "id", "payload", "project_id", "sequence",
+                             "session_id", "status", "turn_id", "type"],
+        },
+    })
+    old["scenarios"]["approval"] = {
+        "durable_events": ["run_started", "model_started", "approval_required"],
+        "durable_after_approve": ["approval_resolved", "run_started", "model_started", "run_finished"],
+        "resumed_events": ["approval_resolved", "run_started", "model_started", "run_finished"],
+        "durable_keys_by_event": {},
+        "suspended_keys_by_event": {},
+    }
+    new["scenarios"]["approval"] = {
+        "durable_events": ["run_started", "model_started", "memory_scope", "approval_required"],
+        "durable_after_approve": ["approval_resolved", "run_started", "model_started", "history_scope",
+                                  "memory_scope", "run_finished"],
+        "resumed_events": ["approval_resolved", "run_started", "model_started", "history_scope",
+                           "memory_scope", "run_finished"],
+        "durable_keys_by_event": {
+            "memory_scope": ["scope", "unjudged_prose", "withheld"],
+            "history_scope": ["actions", "scope"],
+        },
+        "suspended_keys_by_event": {
+            "memory_scope": ["created_at", "id", "payload", "project_id", "sequence",
+                             "session_id", "status", "turn_id", "type"],
+        },
+    }
+
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "N/K scope" in result.stdout, result.stdout
+
+
+def test_scope_allowance_rejects_an_unregistered_payload_key(tmp_path):
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    old["scenarios"]["text"]["durable_events"] = ["run_queued"]
+    new["scenarios"]["text"]["durable_events"] = ["run_queued", "memory_scope"]
+    new["scenarios"]["text"]["durable_keys_by_event"] = {
+        "memory_scope": ["scope", "unjudged_prose", "withheld", "unfiltered_body"],
+    }
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "unfiltered_body" in result.stdout, result.stdout
+
+
+def test_author_read_file_scope_projection_is_exactly_classified(tmp_path):
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    old_result = {
+        "project_id": "default", "path": "notes.md", "content": "海边的信号塔\n",
+        "line_start": 1, "line_end": 1, "truncated": False,
+    }
+    new_result = {
+        **old_result,
+        "scope": {
+            "scope": "author", "purpose_applied": "author_view", "filtered": False,
+            "viewer_entity_id": "", "viewer_entity_source": "", "story_position_id": "",
+            "reader_position_id": "", "missing_viewer": False,
+        },
+        "withheld": [],
+    }
+    old["scenarios"]["tool"] = {
+        "result_shape": [sorted(old_result)],
+        "tool_detail": [{"type": "tool_finished", "brief": {
+            "tool_name": "read_file", "result": old_result, "error": None,
+        }}],
+    }
+    new["scenarios"]["tool"] = {
+        "result_shape": [sorted(new_result)],
+        "tool_detail": [{"type": "tool_finished", "brief": {
+            "tool_name": "read_file", "result": new_result, "error": None,
+        }}],
+    }
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "author-view scope projection" in result.stdout
+
+    new["scenarios"]["tool"]["tool_detail"][0]["brief"]["result"]["scope"]["leaked"] = True
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "leaked" in result.stdout
+
+
+def test_artifact_lineage_and_applied_result_add_only_the_registered_keys(tmp_path):
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    old["scenarios"]["staged"] = {"artifact": {"keys": ["artifact_id", "status", "turn_id"]}}
+    new["scenarios"]["staged"] = {"artifact": {"keys": [
+        "artifact_id", "applied_result", "item_id", "parent_artifact_id", "status", "task_id", "turn_id",
+    ]}}
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "artifact lineage" in result.stdout, result.stdout
+
+    new["scenarios"]["staged"]["artifact"]["keys"].append("provider_secret")
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "provider_secret" in result.stdout, result.stdout
+
+
+def test_mixed_batch_scope_events_do_not_hide_the_registered_once_only_resume(tmp_path):
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    before = ["run_queued", "run_started", "model_started", "tool_requested", "tool_requested",
+              "approval_required", "user_question_required", "run_waiting"]
+    resumed_old = before + ["approval_resolved", "user_question_answered", "run_started", "model_started",
+                            "tool_requested", "tool_requested", "tool_finished", "tool_finished", "run_finished"]
+    resumed_new = ["run_queued", "run_started", "model_started", "memory_scope", "tool_requested",
+                   "tool_requested", "user_question_required", "approval_required", "run_waiting",
+                   "user_question_answered", "approval_resolved", "run_started", "model_started",
+                   "history_scope", "memory_scope", "tool_requested", "tool_finished",
+                   "assistant_message_delta", "run_finished"]
+    cards = [
+        {"type": "approval_required", "payload_keys": ["approvals"]},
+        {"type": "user_question_required", "payload_keys": ["calls"]},
+    ]
+    old["scenarios"]["mixed_batch"] = {
+        "durable_events": before,
+        "sse_events": ["heartbeat", *before],
+        "durable_events_after": resumed_old,
+        "sse_events_after": resumed_old,
+        "cards": cards,
+        "card_event": "approval_required",
+        "card_payload_keys": ["approvals"],
+        "resolve_calls": [{"kind": "approval"}, {"kind": "question"}],
+        "item_count": 2,
+        "question_cards_total": 1,
+        "failure": [],
+        "tool_finished_count": 2,
+    }
+    new["scenarios"]["mixed_batch"] = {
+        "durable_events": ["run_queued", "run_started", "model_started", "memory_scope", "tool_requested",
+                           "tool_requested", "user_question_required", "approval_required", "run_waiting"],
+        "sse_events": ["heartbeat", "run_queued", "run_started", "model_started", "memory_scope",
+                       "tool_requested", "tool_requested", "user_question_required", "approval_required", "run_waiting"],
+        "durable_events_after": resumed_new,
+        "sse_events_after": resumed_new,
+        "cards": list(reversed(cards)),
+        "card_event": "user_question_required",
+        "card_payload_keys": ["calls"],
+        "resolve_calls": [{"kind": "question"}, {"kind": "approval"}],
+        "item_count": 2,
+        "question_cards_total": 1,
+        "failure": [],
+        "tool_finished_count": 1,
+    }
+
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "混批" in result.stdout, result.stdout
+
+
+def test_cancel_request_diagnostic_is_not_allowed_when_cancel_did_not_land(tmp_path):
+    old = _report(tree=SEEDER, head="fb2e21e", engine="True", retry=_FIXED)
+    new = _report(tree=CURRENT, head="worktree", engine="False", retry=_FIXED)
+    old["scenarios"]["cancel"] = {
+        "cancel_status": 200,
+        "durable_events": ["run_started", "model_started", "run_canceled"],
+        "sse_events": ["run_started", "model_started", "run_canceled"],
+    }
+    new["scenarios"]["cancel"] = {
+        "cancel_status": 200,
+        "durable_events": ["run_started", "model_started", "run_cancel_requested", "run_canceled"],
+        "sse_events": ["run_started", "model_started", "run_cancel_requested", "run_canceled"],
+    }
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "取消诊断" in result.stdout
+
+    new["scenarios"]["cancel"]["durable_events"].remove("run_canceled")
+    result = _compare(tmp_path, old, new)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "run_cancel_requested" in result.stdout

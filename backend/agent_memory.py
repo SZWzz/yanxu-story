@@ -237,6 +237,12 @@ def _compact_markdown(markdown: str, max_bytes: int) -> tuple[str, bool]:
     return result, True
 
 
+def _short_term_compaction_limit(max_bytes: int) -> int:
+    """Compact working memory before it reaches its hard byte ceiling."""
+
+    return max(96, int(max_bytes * SHORT_TERM_MEMORY_COMPACTION_THRESHOLD))
+
+
 MEMORY_SOURCE_TYPES = {
     "agent_short_term_memory",
     "agent_memory",
@@ -596,7 +602,10 @@ class AgentMemoryStore:
                 content = self.working_path.read_text(encoding="utf-8")
             except (OSError, UnicodeError) as exc:
                 raise AgentMemoryError("Agent short-term memory could not be read") from exc
-            clean, compacted = _compact_markdown(content, self.max_short_term_bytes)
+            clean, compacted = _compact_markdown(
+                content,
+                _short_term_compaction_limit(self.max_short_term_bytes),
+            )
             revision = int(self.profile().get("memory_revision") or 0)
             if clean != content:
                 self._write_working_file(clean)
@@ -641,7 +650,10 @@ class AgentMemoryStore:
                 raise AgentMemoryConflict(
                     f"short-term memory revision conflict: expected {expected_revision}, current {current_revision}"
                 )
-            clean, compacted = _compact_markdown(content, self.max_short_term_bytes)
+            clean, compacted = _compact_markdown(
+                content,
+                _short_term_compaction_limit(self.max_short_term_bytes),
+            )
             self._write_working_file(clean)
             try:
                 updated = self.story_store.bump_agent_memory_revision(
@@ -1008,6 +1020,10 @@ class AgentMemoryStore:
             raise AgentMemoryError("offset must be a non-negative integer")
         needle = str(query or "").strip().casefold()
         results = self.list_long_term(status="active", limit=MAX_MEMORY_SEARCH_RESULTS)
+        if not results:
+            # Chunks only score active memories. Avoid hashing the query and
+            # reading the chunk table when there is nothing to rank.
+            return []
         query_terms = set(_WORD_RE.findall(needle))
         query_vector = _memory_vector(needle) if needle else []
         now = datetime.now(timezone.utc)
@@ -1080,6 +1096,24 @@ class AgentMemoryStore:
         ranked.sort(key=lambda item: float(item.get("score") or 0), reverse=True)
         results = ranked
         return results[offset : offset + max(1, min(int(limit), MAX_MEMORY_SEARCH_RESULTS))]
+
+    def context_source_count(self, query: str = "", *, limit: int = 8) -> int:
+        """Count usable memory sources without loading the working-memory body."""
+
+        has_working_memory = False
+        with self._lock:
+            self._assert_working_path()
+            try:
+                with self.working_path.open("r", encoding="utf-8") as handle:
+                    for line in handle:
+                        if line.replace("\x00", "").strip():
+                            has_working_memory = True
+                            break
+            except FileNotFoundError:
+                pass
+            except (OSError, UnicodeError) as exc:
+                raise AgentMemoryError("Agent short-term memory could not be read") from exc
+        return int(has_working_memory) + len(self.search(query, limit=limit))
 
     def context_sources(self, query: str = "", *, limit: int = 8) -> list[dict[str, Any]]:
         """Return bounded Agent-memory sources for ContextBuilder composition."""

@@ -304,9 +304,18 @@ class OpenAICompatStream:
     取消是有界的：消费者置位 `_stop`，读取线程在处理完**当前这一行**后关连接。
     """
 
-    def __init__(self, parser: _Parser, *, text_delta_batch_chars: int = 0) -> None:
+    def __init__(
+        self,
+        parser: _Parser,
+        *,
+        text_delta_batch_chars: int = 0,
+        text_delta_batch_max_wait_seconds: float = 0.05,
+    ) -> None:
         self._parser = parser
         self._text_delta_batch_chars = max(0, int(text_delta_batch_chars))
+        self._text_delta_batch_max_wait_seconds = max(
+            0.001, min(float(text_delta_batch_max_wait_seconds), 5.0)
+        )
         self.token: Any = None
         self._items: "queue.SimpleQueue[tuple[str, Any]]" = queue.SimpleQueue()
         self._wake: asyncio.Event | None = None
@@ -379,39 +388,88 @@ class OpenAICompatStream:
         carried: tuple[str, Any] | None = None
         pending_text: list[str] = []
         pending_chars = 0
+        pending_since: float | None = None
+        emitted_text_delta = False
+        loop = asyncio.get_running_loop()
+
+        def flush_pending() -> list[dict[str, Any]]:
+            nonlocal pending_chars, pending_since
+            text = "".join(pending_text)
+            pending_text.clear()
+            pending_chars = 0
+            pending_since = None
+            return self._delta_events("text_delta", text) if text else []
+
         while True:
             if carried is None:
-                kind, payload = await self._next_item()
+                if pending_text and self._text_delta_batch_chars:
+                    assert pending_since is not None
+                    remaining = (
+                        pending_since
+                        + self._text_delta_batch_max_wait_seconds
+                        - loop.time()
+                    )
+                    if remaining <= 0:
+                        for event in flush_pending():
+                            yield event
+                        continue
+                    try:
+                        kind, payload = await asyncio.wait_for(
+                            self._next_item(), timeout=remaining
+                        )
+                    except asyncio.TimeoutError:
+                        for event in flush_pending():
+                            yield event
+                        continue
+                else:
+                    kind, payload = await self._next_item()
             else:
                 kind, payload = carried
                 carried = None
+
+            if kind in {"stop", "done", "error"} and pending_text:
+                carried = (kind, payload)
+                for event in flush_pending():
+                    yield event
+                continue
             if kind == "stop":
                 return
             if kind == "delta":
                 frame_type, frame_text = payload
                 if self._text_delta_batch_chars and frame_type == "text_delta":
+                    if not emitted_text_delta:
+                        emitted_text_delta = True
+                        for event in self._delta_events(frame_type, str(frame_text)):
+                            yield event
+                        continue
                     pending_text.append(str(frame_text))
                     pending_chars += len(str(frame_text))
+                    if pending_since is None:
+                        pending_since = loop.time()
                     if pending_chars < self._text_delta_batch_chars:
                         continue
                     frame_text = "".join(pending_text)
                     pending_text.clear()
                     pending_chars = 0
+                    pending_since = None
+                    emitted_text_delta = True
                 elif pending_text:
                     carried = (kind, payload)
                     frame_type = "text_delta"
                     frame_text = "".join(pending_text)
                     pending_text.clear()
                     pending_chars = 0
+                    pending_since = None
+                    for event in self._delta_events(frame_type, frame_text):
+                        yield event
+                    continue
                 for event in self._delta_events(frame_type, frame_text):
                     yield event
                 continue
             if pending_text:
                 carried = (kind, payload)
-                for event in self._delta_events("text_delta", "".join(pending_text)):
+                for event in flush_pending():
                     yield event
-                pending_text.clear()
-                pending_chars = 0
                 continue
             if kind == "done":
                 self._final = payload
@@ -513,6 +571,7 @@ class OpenAICompatStreamFn:
         endpoint_path: str = "/chat/completions",
         header_builder: Callable[[dict[str, Any]], Mapping[str, str]] | None = None,
         text_delta_batch_chars: int = 0,
+        text_delta_batch_max_wait_seconds: float = 0.05,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.provider = normalize_provider_name(provider) if provider else provider
@@ -523,6 +582,9 @@ class OpenAICompatStreamFn:
         self.endpoint_path = "/" + str(endpoint_path or "/chat/completions").strip("/")
         self.header_builder = header_builder
         self.text_delta_batch_chars = max(0, int(text_delta_batch_chars))
+        self.text_delta_batch_max_wait_seconds = max(
+            0.001, min(float(text_delta_batch_max_wait_seconds), 5.0)
+        )
         if not self.base_url:
             raise ValueError("Provider Adapter 需要 base_url：core 不接受「没有端点就先攒着请求」的形状")
 
@@ -579,7 +641,11 @@ class OpenAICompatStreamFn:
             model_id=getattr(model, "id", "") or self.model_name,
             provider=self.provider,
         )
-        stream = OpenAICompatStream(parser, text_delta_batch_chars=self.text_delta_batch_chars)
+        stream = OpenAICompatStream(
+            parser,
+            text_delta_batch_chars=self.text_delta_batch_chars,
+            text_delta_batch_max_wait_seconds=self.text_delta_batch_max_wait_seconds,
+        )
         stream.token = (options or {}).get("signal")
         loop = asyncio.get_running_loop()
         stream.attach(loop, asyncio.Event())

@@ -8,6 +8,7 @@ import type { AgentEventPayload, StreamProjection } from '../../domain/agentStre
 
 type Handlers = {
   after: number;
+  cursor?: string | null;
   signal?: AbortSignal;
   onEvent: (event: AgentEventPayload) => void;
   onStatus: (status: string, detail?: string) => void;
@@ -34,6 +35,8 @@ const timeline = (lastSequence = 0) => ({
     events: [],
     last_sequence: lastSequence,
     has_more: false,
+    event_epoch: 'epoch-1',
+    event_cursor: `cursor-${lastSequence}`,
   },
 });
 
@@ -69,7 +72,7 @@ describe('agent stream wiring', () => {
     vi.mocked(fetchTimeline).mockResolvedValueOnce(timeline(7) as never);
     await mount();
     expect(calls).toHaveLength(1);
-    expect(calls[0].after).toBe(7);
+    expect(calls[0].cursor).toBe('cursor-7');
     expect(useAgentStore.getState().streams.s1?.status).toBe('connecting');
 
     act(() => calls[0].onStatus('open'));
@@ -80,7 +83,7 @@ describe('agent stream wiring', () => {
     await mount();
     act(() => {
       calls[0].onStatus('open');
-      calls[0].onEvent({ sequence: 1, type: 'run_started', turn_id: 't1', payload: {} });
+      calls[0].onEvent({ sequence: 1, type: 'run_started', turn_id: 't1', cursor: 'cursor-1', payload: {} });
       calls[0].onStatus('retry', 'network');
     });
     expect(useAgentStore.getState().streams.s1?.status).toBe('retry');
@@ -95,7 +98,7 @@ describe('agent stream wiring', () => {
       await Promise.resolve();
     });
     expect(calls).toHaveLength(2);
-    expect(calls[1].after).toBe(1);
+    expect(calls[1].cursor).toBe('cursor-1');
   });
 
   it('does not hammer the server: the retry delay grows', async () => {
@@ -177,6 +180,37 @@ describe('agent stream wiring', () => {
       tool: 'write_document',
       path: '章节/第八章.md',
     });
+  });
+
+  it('replaces an expired cursor with a fresh snapshot before reconnecting', async () => {
+    await mount();
+    vi.mocked(fetchTimeline).mockResolvedValueOnce(timeline(4) as never);
+
+    act(() => calls[0].onStatus('cursor-expired', 'expired'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(fetchTimeline)).toHaveBeenCalledTimes(2);
+    expect(calls).toHaveLength(2);
+    expect(calls[1].cursor).toBe('cursor-4');
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(4);
+  });
+
+  it('ignores a late frame from the connection invalidated by recovery', async () => {
+    await mount();
+    vi.mocked(fetchTimeline).mockResolvedValueOnce(timeline(4) as never);
+    act(() => calls[0].onStatus('cursor-expired', 'expired'));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    act(() => calls[0].onEvent({ sequence: 99, type: 'run_finished', turn_id: 't1', payload: {} }));
+
+    expect(useAgentStore.getState().streams.s1?.projection.lastSequence).toBe(4);
+    expect(useAgentStore.getState().streams.s1?.projection.events).toHaveLength(0);
   });
 
   it('aborts the previous session’s connection when the author switches', async () => {

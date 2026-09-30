@@ -80,6 +80,17 @@ const optionTexts = (select: HTMLElement) =>
   Array.from(select.querySelectorAll('option')).map((node) => node.textContent?.trim() ?? '');
 
 describe('composer task type', () => {
+  it('keeps the selected batch target visible beside the input until the author clears it', () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+    act(() => useAgentStore.getState().setTaskBinding({
+      taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章',
+    }));
+
+    expect(screen.getByRole('status', { name: '批次执行目标' }).textContent).toContain('第一章');
+    fireEvent.click(screen.getByRole('button', { name: '取消目标绑定' }));
+    expect(screen.queryByRole('status', { name: '批次执行目标' })).toBeNull();
+  });
+
   it('任务类型收进一个菜单，四项都在，当前值就写在菜单上', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
     expect(optionTexts(taskMenu())).toEqual(['普通回答', '续写本章', '局部重写', '连续性检查']);

@@ -1320,6 +1320,11 @@ app.include_router(health_router)
 app.include_router(api_router)
 app.include_router(pages_router)
 
+# Factory apps copy only routes registered by the module-level application.
+# Startup appends plugin routes to ``app.router.routes``; keeping this immutable
+# template prevents a later app from inheriting plugins owned by an earlier one.
+_STATIC_APP_ROUTES = tuple(app.router.routes)
+
 
 # ============================================================================
 # Startup warmup
@@ -1424,7 +1429,7 @@ def create_app(snapshot=None) -> FastAPI:
     application.state.static_root = static_path
     application.state.themes_dir = THEMES_DIR
     application.state.locales_dir = LOCALES_DIR
-    application.router.routes.extend(copy.copy(route) for route in app.router.routes)
+    application.router.routes.extend(copy.copy(route) for route in _STATIC_APP_ROUTES)
     application.exception_handlers.update(app.exception_handlers)
     allowed_origins = settings.get('server', {}).get(
         'allowed_origins', ["http://127.0.0.1:8000"]

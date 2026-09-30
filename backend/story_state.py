@@ -36,6 +36,8 @@ from .story_timeline_rules import (
 )
 from .story_schema import initialize_extension_schema
 from .story_graph_rules import build_story_graph
+from .schema_versions import AGENT_SCHEMA_VERSION, STORY_SCHEMA_VERSION
+from .sqlite_support import open_readonly
 
 
 PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -113,7 +115,7 @@ CHAPTER_STATUSES = {"planned", "drafting", "review", "completed", "archived"}
 FACT_STATUSES = {"active", "superseded", "disputed", "archived"}
 THREAD_STATUSES = {"open", "resolved", "dormant", "archived"}
 SCHEMA_NAME = "storyide-story-state"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = STORY_SCHEMA_VERSION
 RELATION_TYPES = {
     "romantic": {"label": "Romantic", "direction": "symmetric", "source_kinds": ("character",), "target_kinds": ("character",)},
     "spouse": {"label": "Spouse", "direction": "symmetric", "source_kinds": ("character",), "target_kinds": ("character",)},
@@ -380,10 +382,12 @@ class StoryStateStore:
     ) -> None:
         self.vault_root = Path(vault_root).expanduser().resolve()
         self.state_dir = self.vault_root / ".storyide"
-        self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "story.sqlite3"
         self.project_id = self._validate_project_id(project_id)
         self.default_project_id = self._validate_project_id(default_project_id)
+        if self.db_path.is_file():
+            self._assert_supported_schema_before_write(self.db_path)
+        self.state_dir.mkdir(parents=True, exist_ok=True)
         self._transaction_connection: ContextVar[sqlite3.Connection | None] = ContextVar(
             f"storyide_transaction_{id(self)}", default=None
         )
@@ -391,6 +395,79 @@ class StoryStateStore:
             f"storyide_connection_scope_{id(self)}", default=None
         )
         self._initialize()
+
+    @staticmethod
+    def _assert_supported_schema_before_write(database: Path) -> None:
+        """Reject databases owned by a newer or malformed schema before opening RW."""
+
+        try:
+            connection = open_readonly(database, timeout=5)
+            try:
+                tables = {
+                    str(row[0])
+                    for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    ).fetchall()
+                }
+                if "schema_meta" in tables:
+                    columns = {
+                        str(row[1])
+                        for row in connection.execute('PRAGMA table_info("schema_meta")')
+                    }
+                    if not {"key", "value"}.issubset(columns):
+                        raise StoryStateError("story schema metadata is invalid; refusing to modify this database")
+                    values = dict(connection.execute("SELECT key, value FROM schema_meta").fetchall())
+                    schema_name = values.get("schema_name")
+                    if schema_name is not None and schema_name != SCHEMA_NAME:
+                        raise StoryStateError(
+                            f"unsupported story schema name: {schema_name!r}; refusing to modify this database"
+                        )
+                    try:
+                        story_version = int(values.get("schema_version", 0))
+                    except (TypeError, ValueError) as exc:
+                        raise StoryStateError(
+                            "story schema version is invalid; refusing to modify this database"
+                        ) from exc
+                    if story_version > SCHEMA_VERSION:
+                        raise StoryStateError(
+                            f"unsupported story state schema version: {story_version}"
+                        )
+
+                if "agent_v2_schema_meta" in tables:
+                    columns = {
+                        str(row[1])
+                        for row in connection.execute('PRAGMA table_info("agent_v2_schema_meta")')
+                    }
+                    if not {"id", "schema_version"}.issubset(columns):
+                        raise StoryStateError("Agent schema metadata is invalid; refusing to modify this database")
+                    row = connection.execute(
+                        "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+                    ).fetchone()
+                    if row is None:
+                        raise StoryStateError("Agent schema metadata is incomplete; refusing to modify this database")
+                    try:
+                        agent_version = int(row[0])
+                    except (TypeError, ValueError) as exc:
+                        raise StoryStateError(
+                            "Agent schema metadata is invalid; refusing to modify this database"
+                        ) from exc
+                    if agent_version > AGENT_SCHEMA_VERSION:
+                        raise StoryStateError(
+                            f"unsupported Agent schema version: {agent_version} "
+                            f"(supported: {AGENT_SCHEMA_VERSION})"
+                        )
+                # Keep Agent's detailed partial-shape checks ahead of Story DDL too.
+                # AgentStore performs the same gate before its own writes, but the
+                # Story store is initialized first in the runtime.
+                from .agent_store import AgentStore
+
+                AgentStore._preflight_task_schema(connection)
+            finally:
+                connection.close()
+        except StoryStateError:
+            raise
+        except sqlite3.DatabaseError as exc:
+            raise StoryStateError(f"database schema preflight failed: {exc}") from exc
 
     def _open_connection(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.db_path, factory=_ClosingConnection)
@@ -1518,6 +1595,19 @@ class StoryStateStore:
             # Agent v2 rows are durable runtime state, but remain project
             # scoped.  Delete children before turns/sessions when foreign-key
             # enforcement is enabled on an existing database.
+            # N02/N03 task projections reference tasks/items/turns/attempts;
+            # remove batch bindings and task children first so deleted_rows
+            # reports each table's actual direct deletion count.
+            "agent_v2_task_batch_controls",
+            "agent_v2_task_batch_items",
+            "agent_v2_task_batches",
+            "agent_v2_task_sessions",
+            "agent_v2_task_summaries",
+            "agent_v2_task_decisions",
+            "agent_v2_task_items",
+            "agent_v2_tasks",
+            "agent_v2_event_snapshots",
+            "agent_v2_event_state",
             "agent_v2_events",
             "agent_v2_interactions",
             "agent_v2_operations",

@@ -2,6 +2,22 @@
   "generated_by": "scripts/prepare_commit_fixtures.py",
   "note": "原始证据仍在 docs/implementation/fixtures/；本目录是可提交副本",
   "files": {
+    "n09-installed-wheel.json": {
+      "original_sha256": "f49ba940d8e8c7922a6288ceb70b53cf1a5b293ddb0f4ef524dca7e8007d3d37",
+      "cleaned_sha256": "68ad5296589ed6831e2e9ad5ea2fd5ccd02fa3c412942937cde879190858a338",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "n09-load.json": {
+      "original_sha256": "3bc443aa6e7db624b8c0d587d79b2f215a7ce426f848667f13caf73f000ba796",
+      "cleaned_sha256": "fd998dc82e49a6999030634f11e634ea59478d487ca5086904a05ee61fe61960",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 0
+      }
+    },
     "p01-history/_manifest.json": {
       "original_sha256": "eb44491b9129b7d6b04456d9c2cd6d736205b6b5022cd15a3011a14d797a4cc1",
       "cleaned_sha256": "1a00fabc46038bf5ab8b39a2c67d9fbaf2dbe4f9bdf36c821023b170e10ee591",
@@ -101,6 +117,206 @@
     "p01-perf/20260922-182034-p10-core-final.json": {
       "original_sha256": "ae0637a75ea848473cef7cb71135db588a3aaa47ad22d0d2dd8080dcacf2018d",
       "cleaned_sha256": "e231e73fdcc63effbe91b58a167ad9ed3ca8fbbdb2b91456fc269484755e46da",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/docs/implementation/fixtures/p01-perf/n10-p06-A-final-20260930.json": {
+      "original_sha256": "57b030d04f66a43a6f62fc269e4fd2ea6504996249cf34568f52da1afd7fc8d2",
+      "cleaned_sha256": "a47e0d5fc4b08f7d7aaf1ed7b86a6e70f36c360af18be7805909c48ff5be0154",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-A-before-watermark-repeat.json": {
+      "original_sha256": "557ccd0a3fc859bde82baa60bd057debb5b903c20a961c424d9d43daf99506fc",
+      "cleaned_sha256": "d62f6f46a0931c5ef2b68067b7dff5a1fb9204e849223bd99f96370090000046",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-A-cursorfix-run1.json": {
+      "original_sha256": "cb0c361620e8a06b06dddf9727a8dc0a6224a790da11e83c9ddb10f3eab24a7c",
+      "cleaned_sha256": "64dc7be88c467bf4a9febb5bb2e17a5a927916fd72c1e993e5fdf6ecc2a19080",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-A-cursorfix.json": {
+      "original_sha256": "910512468e9caff527bc22a1d5ab155f8251a2e822ea73b847c5bfff6e98807b",
+      "cleaned_sha256": "82f641ffbc228475db19e77e36349e063c3e6f1f21c3616df81e592faa48ecc7",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-A-watermark-optimized.json": {
+      "original_sha256": "151e839ddfb3f18bfc389fc1558f43ca0f2efd6f345d3597424516ad9592bd2b",
+      "cleaned_sha256": "2aa1daee8393d976b3ebd38a6f5dd38c83f089fc4853f75f430e2481ef461976",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-A.json": {
+      "original_sha256": "bdee947f64163fd74367ce49da2830a32de537a1305f06b6a3b4872095058b04",
+      "cleaned_sha256": "51f19c2682221551beb5197e5bcfba985e91ac2e3350818490e3bd1aa097cad0",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-B-before-streamctx.json": {
+      "original_sha256": "71379932723c42bb465f0e450d2ed16bfb01188ab5079d8c2b33f186de21ba6a",
+      "cleaned_sha256": "ac49f2c4826d2a1bc3c3f930932da2137c82712cc45421bb9cca59d3787abee5",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-B-cursorfix.json": {
+      "original_sha256": "6be94a236ee7e09e7b10d2cc431f79bf2c16afd9bcbfcf4bf40bce10ddfe04ba",
+      "cleaned_sha256": "38aedc0552713d64b586daae11882426a88862b93451295428f0bf1c782fb9c3",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n09-p06-B-streamctx-noisy.json": {
+      "original_sha256": "b119a069bee71a1ab09ccbc21367dd75c51ed76cafa04635e25816c8de2673bd",
+      "cleaned_sha256": "d288e00f1b27c28ab1f2c6a8d84a80f62e4c8d97849c9fd07d37d8e4e24d2b3f",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-batched-start-events-20260930.json": {
+      "original_sha256": "7a86e5e2117df4b3b1e60ead1482d57b23e5ee65c50fa5e20e6a483526416eaa",
+      "cleaned_sha256": "eb1cad1e12114eb1fae3bb1857a0b459072f607cc90eddf543ad8891e3e2551f",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-batched-start-events-repeat1-20260930.json": {
+      "original_sha256": "2a781b7b1810ffa51442d936a27029b6bb462dca6d7aca68d7ccaa2fa5d8c874",
+      "cleaned_sha256": "618ef8308fdfc78787b06dadf774a43b07bc41b729dd44e0d466052ac5be47ef",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-context-reuse-20260930.json": {
+      "original_sha256": "a57f4feaaec504a711d5aa072e58b38d6bc5c1a5574940656f8bb544f11e5116",
+      "cleaned_sha256": "7920a1d8d8c05ff7b5413c94db758b471dc7b157688b239a6b097c5d7dcc3460",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-empty-search-20260930.json": {
+      "original_sha256": "b14795c1a17d7257320b1b8b9da8082861810aa2eddfaaaf904f668ba447965b",
+      "cleaned_sha256": "1158b32a7c7c750dc63c8a1f837f9bd7d80656429b44d522f200751809cbb773",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-empty-search-retry1-20260930.json": {
+      "original_sha256": "26ad206ad12f416387f27ed2c3126e335ce9bf75f059823ee25f2e808aa67984",
+      "cleaned_sha256": "49edc9672bb7940bd4ab1c697c033624020ecc809abfc2621ad0edf31bc78a3c",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-memory-headroom-20260930.json": {
+      "original_sha256": "d71f2ca18a3806c22d09328d130cc3e38dd2518e3de356d3bbce5a9384569a61",
+      "cleaned_sha256": "2498f26be575102dbefc1ea9b335021c2fcc81bb6a80443f1645853d4a4f4bcc",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-memory-headroom-repeat1-20260930.json": {
+      "original_sha256": "53363ac9a0d1d085326d423cad9c5cba9dfa528d00b4a29d2395832457949077",
+      "cleaned_sha256": "3d1f735a8d84e122ca5ee28271856e43792c31a3dd2f6e0adcc25c91e8059726",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-no-reader-fastpath-20260930.json": {
+      "original_sha256": "c04606b2cc76249854500f301f7336912503e0f828f808ba0fe5d3cd51f41396",
+      "cleaned_sha256": "2e439cf4f92ab025f43ecdab2bada4fd369718f624c9760c3b81fc71d1330d9c",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-no-reader-fastpath-repeat1-20260930.json": {
+      "original_sha256": "85a85eeb141c4f11713439b76f82f755ec0cbe865344d10957caeffee0c205b8",
+      "cleaned_sha256": "16b5e6a3f53dc63ef84409208eba964b1c60468a214b5db86999298fb205d3d7",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-serial-20260930.json": {
+      "original_sha256": "73f36c84dc6b6e17597de77e04b3115c88939964973d74320f80115ca4fcf58f",
+      "cleaned_sha256": "003d88d817743c957f352e87a2b36955f393bf14f44d5a94b16cd8fef53307a9",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-final-serial-repeat1-20260930.json": {
+      "original_sha256": "7bb21e27e0d3b17c38d7f8de7eb3c5602cdc28155f0da3b8f36b16d43de8502e",
+      "cleaned_sha256": "363e7bd94449544dfb5995378ede4a38e1244cf551bb7c59f6e0b9e52e76bcd9",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-streaming-20260930.json": {
+      "original_sha256": "a925fa4c5bbe08bddf7cc3704087e68ce45dc99ec8c60092245a98b629b2ea7f",
+      "cleaned_sha256": "d03531717c07701d800af65257add578eec0cc6b51066f3c286362ce9781b913",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-A-streaming-repeat1-20260930.json": {
+      "original_sha256": "a73bdba82ef262126ed33fc14a0f2e768ae1cfdc6061472769c3c2a980300148",
+      "cleaned_sha256": "e5bbd681e3f26baa8a1d5e535564ced0dfa334d17baa595c3e17d9c13c493c8c",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-B-final-batched-start-events-20260930.json": {
+      "original_sha256": "9e1caa0da99df724440c4a7ac37bc18e8de7df359782b6c03121197b2ed567d7",
+      "cleaned_sha256": "8863e057da6a17776b82618e484cc5434dbdfcb012cbda8b9c6ab07be0826d38",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-B-final-serial-20260930.json": {
+      "original_sha256": "419932dad95c918b2891fe1d504211c2b9c5bcaa9f417d4cc487d34ce01ac704",
+      "cleaned_sha256": "e144cec4ea63e8c5a884ebbf1c29b1faab45c7b81799932aac3ac6024c5d76ba",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/n10-p06-B-streaming-20260930.json": {
+      "original_sha256": "9edc053798846ba8c11f3f3ff7e62e95786bab844f9e4c1a32079b57bfc9f5ea",
+      "cleaned_sha256": "6dac5463a3b142f893029dfdadabe1f598e83cb20bf85e1e1251fabbc09d906e",
       "transforms": {
         "lease_token": 0,
         "machine_path": 1
@@ -376,6 +592,30 @@
       "transforms": {
         "lease_token": 0,
         "machine_path": 8
+      }
+    },
+    "p01-perf/r-review-deliveryB-20260929.json": {
+      "original_sha256": "9a084d3e2aeb1ef01b088dde97fe54a2d4f0daebdb630afd17e718032758ff60",
+      "cleaned_sha256": "898362e73801421954cebbacc8265c8adf90b90774e566c5f138fccf5e2cb828",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/r-review-formalA-20260929.json": {
+      "original_sha256": "f13771bf087b14d15620079aadb445fda3dcde8767e5016470da2aa3611af55b",
+      "cleaned_sha256": "6061839926a89890df44aec4bcde96cde940003833f2aee4f4f117af99e07af8",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
+      }
+    },
+    "p01-perf/r-review-formalA-retry1-20260929.json": {
+      "original_sha256": "8d85cd352bbf0e8247fca39e0f25b6ab2a68a173468b1ef831555591bd4ef031",
+      "cleaned_sha256": "fdb5edbd6fe282462b7e984a94ef2cf6131c926b177c94b7923e13fdce7a6388",
+      "transforms": {
+        "lease_token": 0,
+        "machine_path": 1
       }
     },
     "p01-perf/r09-ab-random-current1-20260929.json": {

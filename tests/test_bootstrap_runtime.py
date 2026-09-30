@@ -219,6 +219,142 @@ def test_two_app_instances_mount_routes_from_their_own_plugin_directories(tmp_pa
     assert restarted_first.json() == {"marker": "first"}
 
 
+def test_factory_app_does_not_inherit_plugins_from_a_started_default_app(tmp_path):
+    """`main.app` 的启动插件路由不得进入后续 factory app 的静态路由表。"""
+    import json
+    import os
+
+    from child_process import run_python_child
+
+    first_root = tmp_path / "default-app"
+    second_root = tmp_path / "factory-app"
+    first = _snapshot(first_root, "Default", "default-project")
+    second = _snapshot(second_root, "Factory", "factory-project")
+    plugins = Path(first.as_dict()["storage"]["plugins_dir"])
+    plugins.mkdir(parents=True)
+    (plugins / "private_probe.py").write_text(
+        "from fastapi import APIRouter\n"
+        "class Plugin:\n"
+        "    enabled = True\n"
+        "    def get_routes(self):\n"
+        "        router = APIRouter()\n"
+        "        @router.get('/origin')\n"
+        "        async def origin(): return {'owner': 'FIRST_PRIVATE_PLUGIN'}\n"
+        "        return router\n",
+        encoding="utf-8",
+    )
+    script = """
+import json, os
+from pathlib import Path
+from fastapi.testclient import TestClient
+from backend import main
+from backend.bootstrap.config import load_config_snapshot
+main._sweep_stale_archives = lambda: None
+with TestClient(main.app) as first_client:
+    first = first_client.get('/api/plugins/private_probe/origin')
+    root = Path(os.environ['SECOND_CONFIG']).parent
+    snapshot = load_config_snapshot(source_root=root, cwd=root,
+        environ={'STORYIDE_CONFIG_FILE': os.environ['SECOND_CONFIG']})
+    second_app = main.create_app(snapshot)
+    with TestClient(second_app) as second_client:
+        second = second_client.get('/api/plugins/private_probe/origin')
+        print(json.dumps({'first': first.status_code, 'second': second.status_code,
+                          'body': second.text}))
+"""
+    env = dict(os.environ)
+    env.update(
+        STORYIDE_CONFIG_FILE=str(first_root / "config.yaml"),
+        NOTES_DIR=str(first_root / "vault"),
+        PLUGINS_DIR=str(plugins),
+        SECOND_CONFIG=str(second_root / "config.yaml"),
+    )
+    result = run_python_child(["-c", script], cwd=Path(__file__).resolve().parents[1], env=env, timeout=25)
+
+    assert result.returncode == 0, result.stderr
+    output = json.loads(result.stdout.strip().splitlines()[-1])
+    assert output["first"] == 200, output
+    assert output["second"] == 404, output
+
+
+def test_failed_project_file_removal_can_resume_after_runtime_restart(tmp_path, monkeypatch):
+    """文件清理失败后保留持久删除意图，新 runtime 可幂等完成清理。"""
+    import backend.project_service as project_service
+    from backend.bootstrap.runtime import AppRuntime
+    from backend.project_context import context_for_runtime
+    from backend.story_state import StoryStateError
+
+    snapshot = _snapshot(tmp_path / "delete-restart", "Delete", "default")
+    runtime = AppRuntime(snapshot)
+    project_service.create_project(runtime, {"project_id": "novel", "name": "小说"})
+    context = context_for_runtime(runtime, "novel")
+    context.notes_root.mkdir(parents=True, exist_ok=True)
+    (context.notes_root / "chapter.md").write_text("正文", encoding="utf-8")
+
+    original_rmtree = project_service.shutil.rmtree
+
+    def fail_removal(*_args, **_kwargs):
+        raise PermissionError("injected sharing violation")
+
+    monkeypatch.setattr(project_service.shutil, "rmtree", fail_removal)
+    with pytest.raises(PermissionError, match="sharing violation"):
+        project_service.delete_project(runtime, "novel", {"confirm": True})
+    assert context.notes_root.joinpath("chapter.md").is_file()
+
+    monkeypatch.setattr(project_service.shutil, "rmtree", original_rmtree)
+    restarted_runtime = AppRuntime(snapshot)
+    with pytest.raises(StoryStateError, match="deletion cleanup is pending"):
+        project_service.create_project(
+            restarted_runtime, {"project_id": "novel", "name": "新的小说"}
+        )
+    resumed = project_service.delete_project(restarted_runtime, "novel", {"confirm": True})
+
+    assert resumed["storage_removed"] is True
+    assert resumed["project_id"] == "novel"
+    assert not context.notes_root.exists()
+    recreated = project_service.create_project(
+        restarted_runtime, {"project_id": "novel", "name": "新小说"}
+    )
+    assert recreated["id"] == "novel"
+
+
+def test_project_delete_recovery_marks_database_counts_unknown_after_commit_crash(
+    tmp_path, monkeypatch
+):
+    """SQLite 已提交但 journal 尚未记下行数时，恢复结果明确标记未知。"""
+    import backend.project_service as project_service
+    from backend.bootstrap.runtime import AppRuntime
+    from backend.project_context import context_for_runtime
+
+    snapshot = _snapshot(tmp_path / "delete-commit-crash", "Delete", "default")
+    runtime = AppRuntime(snapshot)
+    project_service.create_project(runtime, {"project_id": "novel", "name": "小说"})
+    context = context_for_runtime(runtime, "novel")
+    context.notes_root.mkdir(parents=True, exist_ok=True)
+    (context.notes_root / "chapter.md").write_text("正文", encoding="utf-8")
+
+    original_write = project_service._write_project_deletion_journal
+    writes = 0
+
+    def fail_database_deleted_state(directory, path, value):
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError("injected crash after SQLite commit")
+        return original_write(directory, path, value)
+
+    monkeypatch.setattr(project_service, "_write_project_deletion_journal", fail_database_deleted_state)
+    with pytest.raises(OSError, match="after SQLite commit"):
+        project_service.delete_project(runtime, "novel", {"confirm": True})
+
+    monkeypatch.setattr(project_service, "_write_project_deletion_journal", original_write)
+    restarted_runtime = AppRuntime(snapshot)
+    resumed = project_service.delete_project(restarted_runtime, "novel", {"confirm": True})
+
+    assert resumed["deleted_rows"] is None
+    assert resumed["storage_removed"] is True
+    assert not context.notes_root.exists()
+
+
 @pytest.mark.asyncio
 async def test_agent_service_shutdown_awaits_and_clears_owned_background_tasks():
     from backend.agent_service import AgentService

@@ -100,6 +100,8 @@ export function Composer({
   const settingsStatus = useSettingsStore((state) => state.status);
   const settings = useSettingsStore((state) => state.settings);
   const setDraft = useAgentStore((state) => state.setDraft);
+  const taskBinding = useAgentStore((state) => state.taskBinding);
+  const setTaskBinding = useAgentStore((state) => state.setTaskBinding);
   const submit = useAgentStore((state) => state.submit);
   const setMode = useAgentStore((state) => state.setMode);
   const status = useAgentStore((state) => state.status);
@@ -151,6 +153,9 @@ export function Composer({
     setReferenceOpen(false);
     referenceRequest.current += 1;
   }, [projectId, sessionId]);
+  useEffect(() => {
+    setTaskBinding(null);
+  }, [projectId, sessionId, setTaskBinding]);
 
   const contextScene: AgentContextSelection['scene'] =
     workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation';
@@ -380,6 +385,18 @@ export function Composer({
 
   return (
     <div className="flex shrink-0 flex-col gap-2">
+      {taskBinding ? (
+        <div role="status" aria-label="批次执行目标" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2 text-[12px] text-ink">
+          <span>本条消息将登记到批次目标：{taskBinding.label}</span>
+          <button
+            type="button"
+            className="rounded-full px-2 py-1 text-accent-ink hover:bg-hover"
+            onClick={() => setTaskBinding(null)}
+          >
+            取消目标绑定
+          </button>
+        </div>
+      ) : null}
       {selection ? (
         <p className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3">
           <span className="rounded-chip bg-inset px-2 py-0.5">

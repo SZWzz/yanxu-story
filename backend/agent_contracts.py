@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Mapping
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .agent_limits import bounded_value
 
@@ -47,6 +47,89 @@ class AgentMessageRequest(AgentRequestModel):
     # artifact may write where, and an unknown name is refused instead of quietly
     # degrading to "just answer".
     workflow: Literal["", "continue_chapter", "rewrite_selection", "continuity_check"] = ""
+    task_id: str | None = Field(default=None, max_length=160)
+    batch_id: str | None = Field(default=None, max_length=160)
+    item_id: str | None = Field(default=None, max_length=160)
+
+    @model_validator(mode="after")
+    def validate_task_batch_binding(self) -> "AgentMessageRequest":
+        binding = (self.task_id, self.batch_id, self.item_id)
+        if any(value is not None for value in binding) and not all(
+            str(value or "").strip() for value in binding
+        ):
+            raise ValueError("task_id, batch_id and item_id must be provided together")
+        return self
+
+
+class AgentTaskItemRequest(AgentRequestModel):
+    """One stable, version-bound target in a durable author task."""
+
+    target_kind: Literal["chapter", "document"]
+    target_id: str = Field(min_length=1, max_length=128)
+    base_version: str = Field(min_length=1, max_length=128)
+    label: str = Field(default="", max_length=160)
+
+
+class AgentTaskCreateRequest(AgentRequestModel):
+    """Plan a task; this endpoint does not start a model run or grant authority."""
+
+    request_id: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=160)
+    items: list[AgentTaskItemRequest] = Field(min_length=1, max_length=32)
+
+
+class AgentTaskBatchCreateRequest(AgentRequestModel):
+    """Create an ordered batch from stable items already owned by a task."""
+
+    request_id: str = Field(min_length=1, max_length=160)
+    item_ids: list[str] = Field(min_length=1, max_length=32)
+
+
+class AgentTaskBatchPauseRequest(AgentRequestModel):
+    request_id: str = Field(min_length=1, max_length=160)
+    expected_control_version: int = Field(ge=1, le=1_000_000)
+
+
+class AgentTaskBatchResumeRequest(AgentRequestModel):
+    request_id: str = Field(min_length=1, max_length=160)
+    expected_control_version: int = Field(ge=1, le=1_000_000)
+
+
+class AgentTaskSessionLinkRequest(AgentRequestModel):
+    """Associate an existing same-project session without copying its authority."""
+
+    request_id: str = Field(min_length=1, max_length=160)
+    session_id: str = Field(min_length=1, max_length=160)
+    item_id: str | None = Field(default=None, max_length=160)
+    relation: Literal["continuation", "item_work", "review"] = "continuation"
+
+
+class AgentTaskSummaryCreateRequest(AgentRequestModel):
+    """Create a reviewable summary, optionally bound to one linked source revision."""
+
+    request_id: str = Field(min_length=1, max_length=160)
+    content_text: str = Field(min_length=1, max_length=20_000)
+    item_id: str | None = Field(default=None, max_length=160)
+    source_turn_id: str | None = Field(default=None, max_length=160)
+    source_artifact_id: str | None = Field(default=None, max_length=160)
+    source_version: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class AgentTaskSummaryEditRequest(AgentRequestModel):
+    request_id: str = Field(min_length=1, max_length=160)
+    expected_version: int = Field(ge=1, le=1_000_000)
+    content_text: str = Field(min_length=1, max_length=20_000)
+
+
+class AgentTaskDecisionEditRequest(AgentRequestModel):
+    request_id: str = Field(min_length=1, max_length=160)
+    expected_version: int = Field(ge=1, le=1_000_000)
+    content_text: str = Field(min_length=1, max_length=20_000)
+
+
+class AgentTaskActionRequest(AgentRequestModel):
+    request_id: str = Field(min_length=1, max_length=160)
+    expected_version: int = Field(ge=1, le=1_000_000)
 
 
 class AgentInteractionRequest(AgentRequestModel):
@@ -93,6 +176,7 @@ class AgentArtifactReviseRequest(AgentRequestModel):
     target_document_id: str | None = Field(default=None, max_length=128)
     target_chapter_id: str | None = Field(default=None, max_length=128)
     base_fingerprint: str | None = Field(default=None, max_length=128)
+    parent_artifact_id: str | None = Field(default=None, max_length=160)
     # Deliberately a plain string: the store owns the status vocabulary (it also refuses
     # `applied`, which no PATCH may set), and a Literal here would answer this mistake
     # with an untyped 400 instead of the documented `invalid_patch` code.
@@ -161,18 +245,51 @@ def public_turn(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
     return bounded_value(projected, 64_000)
 
 
+def public_attempt(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """A retryable execution's author-facing provenance without its config or transcript."""
+    if value is None:
+        return None
+    allowed = (
+        "id", "turn_id", "run_id", "attempt_no", "trigger", "status",
+        "retry_of_attempt_id", "error_code", "created_at", "started_at", "completed_at",
+    )
+    projected = {key: value[key] for key in allowed if key in value}
+    usage = value.get("usage")
+    if isinstance(usage, Mapping):
+        usage_allowed = (
+            "requests", "tool_calls", "input_tokens", "output_tokens", "total_tokens",
+            "cost", "price_version", "duration_ms",
+        )
+        safe_usage = {key: usage[key] for key in usage_allowed if key in usage}
+        # A bare number is not an estimate. Cost is reportable only when its exact
+        # pricing table/version travels with the value.
+        if not str(safe_usage.get("price_version") or "").strip():
+            safe_usage["cost"] = None
+            safe_usage["price_version"] = None
+        projected["usage"] = safe_usage
+    else:
+        projected["usage"] = None
+    return bounded_value(projected, 8_000)
+
+
 ARTIFACT_FIELDS = (
     "artifact_id",
     "project_id",
     "session_id",
     "turn_id",
     "attempt_id",
+    "task_id",
+    "item_id",
     "kind",
     "title",
     "artifact_version",
     "target_document_id",
     "target_chapter_id",
     "base_fingerprint",
+    "parent_artifact_id",
+    "applied_result",
+    "revision_history",
+    "revision_history_truncated",
     "content_ref",
     "content_sha256",
     "content_chars",

@@ -102,6 +102,16 @@ def test_apply_writes_the_reviewed_text_once_and_marks_the_artifact_applied(tmp_
     stored = ctx["store"].get_artifact(ctx["artifact_id"])
     assert stored["status"] == "applied"
     assert stored["applied_operation_id"] == "op-apply-1"
+    assert stored["applied_result"] == {
+        "operation_id": "op-apply-1",
+        "document_id": ctx["target"],
+        "path": ctx["path"],
+        "content_fingerprint": outcome["content_fingerprint"],
+        "chapter_id": None,
+        "chapter_revision_id": None,
+        "status": "applied",
+        "replayed": False,
+    }
     types = [event["type"] for event in ctx["store"].list_events(ctx["session_id"])]
     assert "artifact_applied" in types
 

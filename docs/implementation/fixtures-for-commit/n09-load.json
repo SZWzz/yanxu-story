@@ -1,0 +1,81 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/n09-load.json",
+    "original_sha256": "3bc443aa6e7db624b8c0d587d79b2f215a7ce426f848667f13caf73f000ba796",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 0
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "fixture": "n09-load-v1",
+  "conditions": {
+    "temporary_vault": true,
+    "project_count": 2,
+    "files_per_project": 500,
+    "total_markdown_files": 1000,
+    "file_encoding": "UTF-8; Unicode Chinese filenames",
+    "agent_history_messages": 100,
+    "history_chars": 50790,
+    "event_count": 1000,
+    "pause_resume_cycles_per_project": 20,
+    "concurrency": 2,
+    "provider_calls": 0,
+    "real_vault_access": false
+  },
+  "environment": {
+    "python": "3.12.13",
+    "sqlite": "3.54.0",
+    "platform": "macOS-27.0.1-arm64-arm-64bit",
+    "processor_count": 10,
+    "temp_filesystem_free_bytes_at_end": 131481600000
+  },
+  "timings_ms": {
+    "total_without_report_write": 2432.478,
+    "write_1000_files": 67.17,
+    "open_two_project_stores": 20.474,
+    "write_long_history": 2.379,
+    "append_events": 1924.621,
+    "recovery_snapshot": 1.166,
+    "two_project_pause_resume_competition": 73.043,
+    "project_backup": 132.908,
+    "project_restore": 180.784
+  },
+  "storage_bytes": {
+    "database_after_store_open_including_wal": 905216,
+    "database_before_backup_including_wal": 1761280,
+    "backup_zip": 197989,
+    "restored_database_including_wal": 1777664
+  },
+  "memory_peak_rss_bytes": {
+    "process_start_bytes": 40108032,
+    "after_store_open_bytes": 42319872,
+    "after_history_events_bytes": 43925504,
+    "after_competition_bytes": 44318720,
+    "after_backup_restore_bytes": 48594944
+  },
+  "results": {
+    "files_written": {
+      "alpha": 500,
+      "beta": 500
+    },
+    "restored_alpha_files": 500,
+    "expected_alpha_files": 500,
+    "recovery_watermark": 1000,
+    "recovery_project_id": "alpha",
+    "competition": {
+      "elapsed_ms": 73.043,
+      "cycles_per_project": 20,
+      "completed_cycles": {
+        "alpha": 20,
+        "beta": 20
+      },
+      "errors": [],
+      "elapsed_ms_including_wrapper": 73.087
+    }
+  },
+  "interpretation": "single sample; measured values only, no N09 performance threshold declared"
+}

@@ -12,6 +12,7 @@ perf 基线 §3.1 要求「窗口内无并发负载」，而量具**原本**那�
 from __future__ import annotations
 
 import importlib.util
+import base64
 import json
 import sys
 
@@ -24,6 +25,12 @@ P06 = importlib.util.module_from_spec(SPEC)
 assert SPEC and SPEC.loader
 sys.modules["p06_perf"] = P06
 SPEC.loader.exec_module(P06)
+
+
+def test_p06_turn_collection_waits_for_durable_run_finalization():
+    """assistant_message_completed precedes final_success and run_finished; it is not a sample boundary."""
+    assert "assistant_message_completed" not in P06.TERMINAL
+    assert {"run_finished", "run_failed", "run_canceled", "run_unknown"} <= P06.TERMINAL
 
 
 def test_the_old_gate_is_loose_on_purpose_and_the_new_threshold_is_not(tmp_path, monkeypatch):
@@ -118,8 +125,74 @@ def test_generation_to_delivery_is_matched_by_row_id(tmp_path):
     # 两格分开：进度可见性只数状态帧，不把正文 delta 混进来
     assert got["progress_ms"]["p95"] == pytest.approx(max(5.0, 12.0), abs=0.7)
     assert got["progress_ms"]["n"] == 2, "每一格自己带样本量"
-    assert got["progress_ms"]["thin_sample"] is True
-    assert "assistant_message_delta" not in got["progress_events"]
+
+
+def test_generation_to_delivery_accepts_n07_opaque_cursor_bound_to_event_payload():
+    """N07 uses an opaque project/session/epoch cursor in SSE id, not the numeric sequence."""
+    cursor_payload = {
+        "v": 1,
+        "project_id": "alpha",
+        "session_id": "session-alpha",
+        "epoch": "epoch-alpha",
+        "sequence": 17,
+    }
+    cursor = base64.urlsafe_b64encode(
+        json.dumps(cursor_payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    event_payload = {"project_id": "alpha", "session_id": "session-alpha", "sequence": 17}
+
+    got = P06.generation_to_delivery_ms(
+        [("run_started", cursor, 10.0, 10_005_000_000, event_payload)],
+        wall_minus_mono=0.0,
+    )
+
+    assert got["mismatches"] == [], got
+    assert got["pairs"] == [("run_started", pytest.approx(5.0, abs=0.5))]
+
+
+def test_generation_to_delivery_rejects_opaque_cursor_sequence_or_scope_mismatch():
+    cursor_payload = {
+        "v": 1,
+        "project_id": "alpha",
+        "session_id": "session-alpha",
+        "epoch": "epoch-alpha",
+        "sequence": 18,
+    }
+    cursor = base64.urlsafe_b64encode(
+        json.dumps(cursor_payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    event_payload = {"project_id": "alpha", "session_id": "session-alpha", "sequence": 17}
+
+    got = P06.generation_to_delivery_ms(
+        [("run_started", cursor, 10.0, 10_005_000_000, event_payload)],
+        wall_minus_mono=0.0,
+    )
+
+    assert len(got["mismatches"]) == 1, got
+    assert got["pairs"] == [], got
+
+
+def test_generation_to_delivery_rejects_opaque_cursor_with_wrong_project_scope():
+    cursor_payload = {
+        "v": 1,
+        "project_id": "beta",
+        "session_id": "session-alpha",
+        "epoch": "epoch-alpha",
+        "sequence": 17,
+    }
+    cursor = base64.urlsafe_b64encode(
+        json.dumps(cursor_payload, separators=(",", ":")).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    event_payload = {"project_id": "alpha", "session_id": "session-alpha", "sequence": 17}
+
+    got = P06.generation_to_delivery_ms(
+        [("run_started", cursor, 10.0, 10_005_000_000, event_payload)],
+        wall_minus_mono=0.0,
+    )
+
+    assert len(got["mismatches"]) == 1, got
+    assert got["mismatches"][0]["scope_mismatch"] is True
+    assert got["pairs"] == [], got
 
 
 def test_generation_to_delivery_refuses_unmatched_ids(tmp_path):

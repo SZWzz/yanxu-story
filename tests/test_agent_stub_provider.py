@@ -28,6 +28,7 @@ import asyncio
 import json
 import re
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,7 @@ from backend.ai import update_model_settings  # noqa: E402
 from backend.document_service import DocumentService  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from child_process import popen_python_child  # noqa: E402
+import stub_openai_server as stub_server  # noqa: E402
 from stub_openai_server import StubProvider, requests_seen  # noqa: E402
 from wire_fixture import WireFixture, delta, requests_of, stream_plan  # noqa: E402
 
@@ -68,6 +70,49 @@ SENTINEL_KEY = "sk-LIVE-canary-never-echo-me"
 # 决定给哪句话、哪颗按钮，所以「散文当代码」必须在这里就红。
 MACHINE_CODE = re.compile(r"[a-z][a-z0-9_]{2,60}")
 HAN = re.compile(r"[一-鿿]")
+
+
+def test_streaming_stub_sends_the_first_text_frame_before_serializing_the_tail(monkeypatch):
+    """P06's first-token timing must not include prebuilding every long-answer SSE frame."""
+    original_dumps = stub_server.json.dumps
+    serialized = 0
+
+    def counted_dumps(*args, **kwargs):
+        nonlocal serialized
+        serialized += 1
+        return original_dumps(*args, **kwargs)
+
+    monkeypatch.setattr(stub_server.json, "dumps", counted_dumps)
+
+    class Sink:
+        def __init__(self):
+            self.writes: list[tuple[bytes, int]] = []
+
+        def write(self, value):
+            payload = bytes(value)
+            self.writes.append((payload, serialized))
+            return len(payload)
+
+        def flush(self):
+            return None
+
+    handler = object.__new__(stub_server._Handler)
+    handler.server = SimpleNamespace(
+        model_id="stub-writer", chunk_size=24, abort_after_bytes=None, stream_frames=True,
+    )
+    handler.wfile = Sink()
+    handler.send_response = lambda *_args, **_kwargs: None
+    handler.send_header = lambda *_args, **_kwargs: None
+    handler.end_headers = lambda *_args, **_kwargs: None
+    handler.close_connection = False
+
+    handler._complete(text="灯塔的光每六秒扫过一次。" * 20)
+
+    first_text = next((row for row in handler.wfile.writes if "灯塔".encode("utf-8") in row[0]), None)
+    assert first_text is not None
+    assert first_text[1] == 2, "role + first text should be serialized before later frames"
+    assert serialized > 10
+    assert len(handler.wfile.writes) > 10
 
 
 def _run(coro):

@@ -1,5 +1,9 @@
 # StoryIDE 重建项目规划
 
+> 2026-10-01 阶段更新：N01–N10 已验收关闭；TODO-001～013 已编入 [M01–M07 详细实施计划](superpowers/plans/2026-09-30-todo-implementation-plan.md)，作为后续阶段。新版 M 承接原保存/历史/交付/连接等收尾义务，并明确覆盖统一资料卡、上下文及审稿修稿能力。M 尚未开工，见 [M 进度](implementation/m-todo-progress.md)。
+
+> 2026-10-01 当前接续：R 已收口，N01–N10 已交付并验收（N07：DEV-20260930-094；N08：DEV-20260930-095；N09：DEV-20260930-096；N10：DEV-20261001-098）。N 详细方案见 [N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md)、[合同台账](implementation/n-contracts.md)、[隔离基线](implementation/n-baseline.md)、[升级证明](implementation/n-upgrade-proof.md)和[确定性评测报告](implementation/n-evaluation.md)。主线 R → N → M；旧兼容能力与证据继续保留，按 [RET 专项实施期](superpowers/plans/2026-09-29-legacy-retirement-plan.md)独立盘点、迁移和有条件退役。下文历史 M0–M7 不等于后续 M01–M07。
+
 > 2026-09-22 分层排期澄清：[旧 L 任务处置与当前交接](superpowers/plans/2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md)。必要 Agent 分层归 P01–P10；全局应用/API/文档/故事分层延后，P10 后重估，版本未定。不并行执行 L 任务或 B05。
 
 > 2026-09-22 排期裁定（作者）：**0.4.0 已收口并入库（`fb2e21e`），下一阶段直接执行 0.6.0 对照 pi-agent-core 重写 Python Harness；0.5.0 的 B05-01…05 延后，暂不实施**。执行 [Python 移植与宿主接入计划](superpowers/plans/2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md)，包含 P01–P10、固定源码版本、TS/Python 语义映射、Provider、工具、持久审批与历史迁移门禁。原 0.6.0 全局分层改为本次必需的局部边界整理；原 0.7.0 Node sidecar / TypeScript 插件原样兼容路线撤销。当前已进入分阶段实施，生产切换与完成状态以专项进度为准；旧方案保留为历史参考。

@@ -1,0 +1,480 @@
+"""Read-only schema inspection and explicit, copy-based vault upgrades.
+
+Diagnostics never construct a store. Migration simulation and real upgrades run only
+against temporary copies; the source vault is kept as the recovery point.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from .schema_versions import AGENT_SCHEMA_VERSION
+from .sqlite_support import open_readonly
+from .story_state import (
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    StoryStateError,
+    StoryStateStore,
+    _schema_pending_work,
+    _schema_shape,
+)
+
+
+class UpgradeError(ValueError):
+    """An upgrade cannot safely proceed with the supplied source or target."""
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _source_fingerprint(database: Path) -> str:
+    """Include SQLite's WAL, which can hold committed writes not yet in the main file."""
+
+    entries = []
+    for path in (database, Path(f"{database}-wal")):
+        if path.is_file():
+            entries.append((path.name, path.stat().st_size, _sha256(path)))
+        else:
+            entries.append((path.name, None, None))
+    encoded = json.dumps(entries, ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _read_database_metadata(database: Path, project_id: str) -> dict[str, Any]:
+    try:
+        connection = open_readonly(database, timeout=5)
+        try:
+            check = str(connection.execute("PRAGMA quick_check").fetchone()[0])
+            if check != "ok":
+                return {"status": "manual_review", "reason": f"SQLite integrity check: {check}"}
+            tables = {
+                str(row[0])
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            story_name: str | None = None
+            story_version: int | None = None
+            if "schema_meta" in tables:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute('PRAGMA table_info("schema_meta")')
+                }
+                if not {"key", "value"}.issubset(columns):
+                    return {"status": "manual_review", "reason": "story schema metadata is invalid"}
+                values = dict(connection.execute("SELECT key, value FROM schema_meta").fetchall())
+                story_name = str(values.get("schema_name") or "") or None
+                raw_story_version = values.get("schema_version")
+                try:
+                    story_version = int(raw_story_version) if raw_story_version is not None else 0
+                except (TypeError, ValueError):
+                    return {"status": "manual_review", "reason": "story schema version is invalid"}
+                if story_name is not None and story_name != SCHEMA_NAME:
+                    return {
+                        "status": "unsupported_schema",
+                        "reason": f"unsupported story schema name: {story_name}",
+                        "schema_name": story_name,
+                        "schema_version": story_version,
+                    }
+                if story_version > SCHEMA_VERSION:
+                    return {
+                        "status": "unsupported_schema",
+                        "reason": f"story schema {story_version} is newer than supported {SCHEMA_VERSION}",
+                        "schema_name": story_name,
+                        "schema_version": story_version,
+                    }
+
+            agent_version: int | None = None
+            if "agent_v2_schema_meta" in tables:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute('PRAGMA table_info("agent_v2_schema_meta")')
+                }
+                if not {"id", "schema_version"}.issubset(columns):
+                    return {"status": "manual_review", "reason": "Agent schema metadata is invalid"}
+                row = connection.execute(
+                    "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+                ).fetchone()
+                if row is None:
+                    return {"status": "manual_review", "reason": "Agent schema metadata is incomplete"}
+                try:
+                    agent_version = int(row[0])
+                except (TypeError, ValueError):
+                    return {"status": "manual_review", "reason": "Agent schema version is invalid"}
+                if agent_version > AGENT_SCHEMA_VERSION:
+                    return {
+                        "status": "unsupported_schema",
+                        "reason": f"Agent schema {agent_version} is newer than supported {AGENT_SCHEMA_VERSION}",
+                        "schema_name": story_name,
+                        "schema_version": story_version,
+                        "agent_schema_version": agent_version,
+                    }
+            return {
+                "status": "supported",
+                "reason": None,
+                "schema_name": story_name or SCHEMA_NAME,
+                "schema_version": story_version,
+                "target_schema_version": SCHEMA_VERSION,
+                "agent_schema_version": agent_version,
+                "target_agent_schema_version": AGENT_SCHEMA_VERSION,
+                "project_id": project_id,
+            }
+        finally:
+            connection.close()
+    except (sqlite3.DatabaseError, OSError) as exc:
+        return {"status": "manual_review", "reason": f"database cannot be read safely: {type(exc).__name__}: {exc}"}
+
+
+def _database_signature(database: Path) -> dict[str, Any]:
+    """Fingerprint schema objects and every logical row in a migration copy.
+
+    Shape-only diffs miss constraint changes and same-count backfills. Preflight is
+    an explicit maintenance command, so it pays the read cost to compare both.
+    Only hashes and table names leave this helper; database contents stay private.
+    """
+
+    connection = sqlite3.connect(database)
+    try:
+        schema_rows = connection.execute(
+            "SELECT type, name, tbl_name, COALESCE(sql, '') FROM sqlite_master "
+            "WHERE type IN ('table', 'index', 'trigger', 'view') "
+            "AND name NOT LIKE 'sqlite_%' ORDER BY type, name"
+        ).fetchall()
+        schema_payload: list[Any] = [tuple(row) for row in schema_rows]
+        tables = [
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()
+        ]
+        table_hashes: dict[str, str] = {}
+        row_counts: dict[str, int] = {}
+        for table in tables:
+            quoted = '"' + table.replace('"', '""') + '"'
+            index_details = []
+            for index_row in connection.execute(f"PRAGMA index_list({quoted})").fetchall():
+                index_name = str(index_row[1])
+                index_quoted = '"' + index_name.replace('"', '""') + '"'
+                columns = [tuple(item) for item in connection.execute(f"PRAGMA index_xinfo({index_quoted})")]
+                index_details.append((tuple(index_row), columns))
+            schema_payload.append((table, [tuple(row) for row in connection.execute(f"PRAGMA table_info({quoted})")], index_details))
+            digest = hashlib.sha256()
+            count = 0
+            for row in connection.execute(f"SELECT * FROM {quoted}"):
+                values = []
+                for value in row:
+                    if isinstance(value, bytes):
+                        values.append({"blob": value.hex()})
+                    else:
+                        values.append(value)
+                encoded = json.dumps(values, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                digest.update(encoded.encode("utf-8"))
+                digest.update(b"\n")
+                count += 1
+            table_hashes[table] = digest.hexdigest()
+            row_counts[table] = count
+        encoded_schema = json.dumps(schema_payload, ensure_ascii=False, sort_keys=True, default=str, separators=(",", ":"))
+        return {
+            "schema_sha256": hashlib.sha256(encoded_schema.encode("utf-8")).hexdigest(),
+            "table_sha256": table_hashes,
+            "row_counts": row_counts,
+        }
+    finally:
+        connection.close()
+
+
+def diagnose_database(vault_root: str | Path, *, project_id: str = "default") -> dict[str, Any]:
+    """Inspect schema markers through SQLite read-only mode; do not construct a Store."""
+
+    try:
+        project_id = StoryStateStore._validate_project_id(project_id)
+    except StoryStateError as exc:
+        raise UpgradeError(str(exc)) from exc
+    root = Path(vault_root).expanduser().resolve()
+    database = root / ".storyide" / "story.sqlite3"
+    if not database.exists():
+        return {
+            "status": "new_vault",
+            "path": str(database),
+            "project_id": project_id,
+            "target_schema_version": SCHEMA_VERSION,
+            "target_agent_schema_version": AGENT_SCHEMA_VERSION,
+        }
+    if not database.is_file():
+        return {"status": "manual_review", "path": str(database), "reason": "database path is not a file"}
+    details = _read_database_metadata(database, project_id)
+    details["path"] = str(database)
+    details["database_sha256"] = _sha256(database)
+    details["source_fingerprint"] = _source_fingerprint(database)
+    return details
+
+
+def _snapshot_database(source: Path, destination: Path) -> None:
+    """Make a self-contained consistent SQLite snapshot without opening source RW."""
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.tmp-{os.getpid()}")
+    read_connection: sqlite3.Connection | None = None
+    write_connection: sqlite3.Connection | None = None
+    try:
+        read_connection = open_readonly(source, timeout=5)
+        write_connection = sqlite3.connect(temporary)
+        read_connection.backup(write_connection)
+        integrity = str(write_connection.execute("PRAGMA integrity_check").fetchone()[0])
+        if integrity != "ok":
+            raise UpgradeError(f"snapshot integrity check failed: {integrity}")
+        # The source may use WAL. Keep a portable, single-file recovery image rather
+        # than copying its journal mode into a backup that has no WAL sidecar.
+        write_connection.execute("PRAGMA journal_mode = DELETE")
+        write_connection.commit()
+        write_connection.close()
+        write_connection = None
+        read_connection.close()
+        read_connection = None
+        os.replace(temporary, destination)
+    except (sqlite3.DatabaseError, OSError) as exc:
+        raise UpgradeError(f"SQLite snapshot failed: {type(exc).__name__}: {exc}") from exc
+    finally:
+        if read_connection is not None:
+            read_connection.close()
+        if write_connection is not None:
+            write_connection.close()
+        for leftover in (temporary, Path(f"{temporary}-wal"), Path(f"{temporary}-shm")):
+            try:
+                leftover.unlink()
+            except FileNotFoundError:
+                pass
+
+
+def _migrate_database(vault_root: Path, *, project_id: str) -> dict[str, Any]:
+    """Run every owned SQLite initializer against a disposable vault copy."""
+
+    from .agent_memory import AgentMemoryStore
+    from .agent_store import AgentStore
+    from .document_store import DocumentStore
+
+    store = StoryStateStore(vault_root, project_id=project_id)
+    AgentStore(store)
+    AgentMemoryStore(store)
+    DocumentStore(store)
+    return {
+        "story_schema_version": int(store.schema_info()["schema_version"]),
+        "agent_schema_version": int(AgentStore.get_agent_schema_version(store)),
+    }
+
+
+def _space_report(path: Path, required_bytes: int) -> dict[str, int | bool]:
+    usage = shutil.disk_usage(path)
+    return {
+        "free_bytes": int(usage.free),
+        "required_bytes": int(required_bytes),
+        "sufficient": usage.free >= required_bytes,
+    }
+
+
+def preflight_upgrade(vault_root: str | Path, *, project_id: str = "default") -> dict[str, Any]:
+    """Simulate current migrations on a temporary DB copy, leaving the source untouched."""
+
+    diagnosis = diagnose_database(vault_root, project_id=project_id)
+    if diagnosis["status"] != "supported":
+        return {
+            **diagnosis,
+            "pending": [],
+            "simulation": "not_run",
+            "source_sha256_before": diagnosis.get("database_sha256"),
+            "source_sha256_after": diagnosis.get("database_sha256"),
+        }
+    database = Path(diagnosis["path"])
+    before_hash = _sha256(database)
+    required = max(16 * 1024 * 1024, database.stat().st_size * 2)
+    space = _space_report(Path(tempfile.gettempdir()), required)
+    if not space["sufficient"]:
+        return {
+            **diagnosis,
+            "status": "manual_review",
+            "reason": "insufficient disk space in temporary storage for migration simulation",
+            "pending": [],
+            "simulation": "not_run",
+            "source_sha256_before": before_hash,
+            "source_sha256_after": _sha256(database),
+            "space": space,
+        }
+    try:
+        with tempfile.TemporaryDirectory(prefix="storyide-preflight-") as temporary:
+            copied_root = Path(temporary)
+            copied_database = copied_root / ".storyide" / "story.sqlite3"
+            copied_database.parent.mkdir(parents=True)
+            _snapshot_database(database, copied_database)
+            before_shape = _schema_shape(copied_database)
+            before_signature = _database_signature(copied_database)
+            migrated = _migrate_database(copied_root, project_id=project_id)
+            after_shape = _schema_shape(copied_database)
+            after_signature = _database_signature(copied_database)
+            pending = _schema_pending_work(before_shape, after_shape)
+            changed_tables = sorted(
+                table
+                for table in set(before_signature["table_sha256"]) | set(after_signature["table_sha256"])
+                if before_signature["table_sha256"].get(table) != after_signature["table_sha256"].get(table)
+            )
+            schema_changed = before_signature["schema_sha256"] != after_signature["schema_sha256"]
+            signature_delta = {"schema_changed": schema_changed, "data_changed_tables": changed_tables}
+        after_hash = _sha256(database)
+        source_fingerprint_after = _source_fingerprint(database)
+        if before_hash != after_hash or diagnosis["source_fingerprint"] != source_fingerprint_after:
+            return {
+                **diagnosis,
+                "status": "manual_review",
+                "reason": "source database changed while preflight was running",
+                "pending": pending,
+                "simulation": "completed_on_temporary_copy",
+                "migration": migrated,
+                "migration_delta": signature_delta,
+                "source_sha256_before": before_hash,
+                "source_sha256_after": after_hash,
+                "space": space,
+            }
+        return {
+            **diagnosis,
+            "status": "upgrade_required" if pending or schema_changed or changed_tables else "up_to_date",
+            "pending": pending,
+            "simulation": "completed_on_temporary_copy",
+            "migration": migrated,
+            "migration_delta": signature_delta,
+            "source_sha256_before": before_hash,
+            "source_sha256_after": after_hash,
+            "space": space,
+        }
+    except Exception as exc:
+        after_hash = _sha256(database) if database.is_file() else None
+        return {
+            **diagnosis,
+            "status": "manual_review",
+            "reason": f"migration simulation failed: {type(exc).__name__}: {exc}",
+            "pending": [],
+            "simulation": "failed_on_temporary_copy",
+            "source_sha256_before": before_hash,
+            "source_sha256_after": after_hash,
+            "space": space,
+        }
+
+
+def _copy_vault_files(source: Path, target: Path) -> None:
+    db_names = {"story.sqlite3", "story.sqlite3-wal", "story.sqlite3-shm"}
+
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        path = Path(directory).resolve()
+        if path == (source / ".storyide").resolve():
+            return db_names & set(names)
+        return set()
+
+    shutil.copytree(source, target, symlinks=True, ignore=ignore)
+
+
+def upgrade_vault(
+    vault_root: str | Path,
+    target_root: str | Path,
+    backup_path: str | Path,
+    *,
+    project_id: str = "default",
+) -> dict[str, Any]:
+    """Produce a migrated vault copy and a validated pre-upgrade SQLite recovery file.
+
+    The original vault is never opened read/write or replaced. Stop StoryIDE while
+    running this command so Markdown files and the SQLite snapshot describe one point
+    in time; publication is an atomic directory rename into a new target.
+    """
+
+    source = Path(vault_root).expanduser().resolve()
+    source_db = source / ".storyide" / "story.sqlite3"
+    target = Path(target_root).expanduser().resolve()
+    backup = Path(backup_path).expanduser().resolve()
+    if not source.is_dir() or not source_db.is_file():
+        raise UpgradeError("source vault or story database does not exist")
+    if target.exists():
+        raise UpgradeError("upgrade target must not already exist")
+    if not target.parent.is_dir() or not backup.parent.is_dir():
+        raise UpgradeError("target and backup parent directories must already exist")
+    if target == source or target in source.parents or source in target.parents:
+        raise UpgradeError("upgrade target must be outside the source vault tree")
+    if backup.exists():
+        raise UpgradeError("pre-upgrade backup already exists")
+    if backup == source_db or source in backup.parents:
+        raise UpgradeError("pre-upgrade backup must be outside the source vault")
+    if backup == target or target in backup.parents:
+        raise UpgradeError("backup and target paths must be separate")
+
+    before_fingerprint = _source_fingerprint(source_db)
+    before_sha256 = _sha256(source_db)
+    preflight = preflight_upgrade(source, project_id=project_id)
+    if preflight["status"] not in {"upgrade_required", "up_to_date"}:
+        raise UpgradeError(str(preflight.get("reason") or f"preflight status: {preflight['status']}"))
+
+    other_bytes = sum(
+        path.stat().st_size
+        for path in source.rglob("*")
+        if path.is_file() and path not in {source_db, Path(f"{source_db}-wal"), Path(f"{source_db}-shm")}
+    )
+    database_bytes = source_db.stat().st_size
+    required_target = max(16 * 1024 * 1024, other_bytes + 2 * database_bytes)
+    required_backup = max(16 * 1024 * 1024, database_bytes)
+    if os.stat(target.parent).st_dev == os.stat(backup.parent).st_dev:
+        shared_space = _space_report(target.parent, required_target + required_backup)
+        target_space = backup_space = shared_space
+    else:
+        target_space = _space_report(target.parent, required_target)
+        backup_space = _space_report(backup.parent, required_backup)
+    if not target_space["sufficient"] or not backup_space["sufficient"]:
+        raise UpgradeError(
+            "insufficient disk space for a recoverable upgrade copy "
+            f"(target={target_space}, backup={backup_space})"
+        )
+
+    _snapshot_database(source_db, backup)
+    backup_check = _read_database_metadata(backup, project_id)
+    if backup_check["status"] != "supported":
+        raise UpgradeError(f"pre-upgrade backup validation failed: {backup_check.get('reason')}")
+    if before_fingerprint != _source_fingerprint(source_db):
+        raise UpgradeError("source database changed while creating the pre-upgrade backup")
+
+    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.upgrade-", dir=target.parent))
+    try:
+        staging.rmdir()
+        _copy_vault_files(source, staging)
+        staged_database = staging / ".storyide" / "story.sqlite3"
+        staged_database.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(backup, staged_database)
+        migration = _migrate_database(staging, project_id=project_id)
+        verification = _read_database_metadata(staged_database, project_id)
+        if verification["status"] != "supported":
+            raise UpgradeError(f"migrated copy validation failed: {verification.get('reason')}")
+        if before_fingerprint != _source_fingerprint(source_db):
+            raise UpgradeError("source database changed while the upgrade copy was running")
+        staging.rename(target)
+        return {
+            "status": "upgraded_copy",
+            "project_id": project_id,
+            "source_path": str(source),
+            "target_path": str(target),
+            "backup_path": str(backup),
+            "source_sha256_before": before_sha256,
+            "source_sha256_after": _sha256(source_db),
+            "migration": migration,
+            "migration_delta": preflight.get("migration_delta", {}),
+            "pending": preflight.get("pending", []),
+            "backup_integrity": "ok",
+        }
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise

@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
@@ -22,12 +22,30 @@ from ...agent_contracts import (
     AgentSessionRequest,
     AgentSessionUpdateRequest,
     AgentShortTermMemoryRequest,
+    AgentTaskCreateRequest,
+    AgentTaskActionRequest,
+    AgentTaskBatchCreateRequest,
+    AgentTaskBatchPauseRequest,
+    AgentTaskBatchResumeRequest,
+    AgentTaskDecisionEditRequest,
+    AgentTaskSummaryCreateRequest,
+    AgentTaskSummaryEditRequest,
+    AgentTaskSessionLinkRequest,
     public_artifact,
 )
+from ...agent_diagnostics import AgentDiagnosticsService
 from ...agent_host import get_story_agent_service
 from ...agent_memory import AgentMemoryConflict, AgentMemoryStore
+from ...agent_task_service import AgentTaskService
 from ...agent_service import AgentContextPreviewConflict
-from ...agent_store import AgentConflict, AgentExpired
+from ...agent_store import (
+    AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
+    AgentConflict,
+    AgentEventCursorExpired,
+    AgentExpired,
+    AgentPayloadTooLarge,
+)
+from ...execution_admission import AdmissionError
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import story_http_error
 from ...project_context import story_store_for_runtime
@@ -48,6 +66,12 @@ def get_story_store(project_id: str | None = None):
     return story_store_for_runtime(current_runtime(), project_id)
 
 
+def get_story_agent_task_service() -> AgentTaskService:
+    """Construct task use cases over the active app's project Store provider."""
+
+    return AgentTaskService(get_story_store)
+
+
 def _runtime_project_id() -> str:
     return current_runtime().project_id
 
@@ -59,6 +83,25 @@ def _agent_project_id(project_id: str | None) -> str:
 
 
 def _agent_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, AgentEventCursorExpired):
+        return HTTPException(
+            status_code=409,
+            detail={
+                "code": "event_cursor_expired",
+                "message": str(error),
+                "recovery": error.recovery,
+            },
+        )
+    if isinstance(error, AdmissionError):
+        return HTTPException(
+            status_code=error.status,
+            detail={"code": error.code, "message": str(error)},
+        )
+    if isinstance(error, AgentPayloadTooLarge):
+        return HTTPException(
+            status_code=413,
+            detail={"code": "payload_too_large", "message": str(error)},
+        )
     if isinstance(error, AgentExpired):
         return HTTPException(status_code=410, detail="agent interaction expired")
     if isinstance(error, AgentMemoryConflict):
@@ -113,6 +156,341 @@ def _public_agent_memory_payload(value: Mapping[str, Any], memory: AgentMemorySt
         except (OSError, ValueError):
             result[key] = ""
     return result
+
+
+@api_router.post("/agent/tasks", tags=["Agent"])
+async def create_agent_task(
+    data: dict,
+    response: Response,
+    project_id: str | None = None,
+):
+    """Create an ordered, project-scoped plan without starting a model run."""
+
+    request_model = _agent_request_model(AgentTaskCreateRequest, data)
+    resolved_project_id = _agent_project_id(project_id)
+    try:
+        task, created = get_story_agent_task_service().create_task(
+            resolved_project_id,
+            request_id=request_model.request_id,
+            title=request_model.title,
+            items=[item.model_dump() for item in request_model.items],
+        )
+        response.status_code = 201 if created else 200
+        return {"task": task}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks", tags=["Agent"])
+async def list_agent_tasks(
+    project_id: str | None = None,
+    limit: int = 50,
+):
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        return {
+            "project_id": resolved_project_id,
+            "tasks": get_story_agent_task_service().list_tasks(resolved_project_id, limit=limit),
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}", tags=["Agent"])
+async def get_agent_task(task_id: str, project_id: str | None = None):
+    try:
+        task = get_story_agent_task_service().get_task(_agent_project_id(project_id), task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="agent task not found")
+        return {"task": task}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}/items/{item_id}", tags=["Agent"])
+async def get_agent_task_item(
+    task_id: str,
+    item_id: str,
+    project_id: str | None = None,
+):
+    try:
+        item = get_story_agent_task_service().get_task_item(
+            _agent_project_id(project_id),
+            task_id,
+            item_id,
+        )
+        if item is None:
+            raise HTTPException(status_code=404, detail="agent task not found")
+        return {"item": item}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/batches", tags=["Agent"])
+async def create_agent_task_batch(
+    task_id: str,
+    data: dict,
+    response: Response,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskBatchCreateRequest, data)
+    try:
+        batch, created = get_story_agent_task_service().create_task_batch(
+            _agent_project_id(project_id),
+            task_id,
+            request_id=request_model.request_id,
+            item_ids=request_model.item_ids,
+        )
+        response.status_code = 201 if created else 200
+        return {"batch": batch}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}/batches", tags=["Agent"])
+async def list_agent_task_batches(
+    task_id: str,
+    project_id: str | None = None,
+    limit: int = 50,
+):
+    try:
+        task_service = get_story_agent_task_service()
+        resolved_project_id = _agent_project_id(project_id)
+        if task_service.get_task(resolved_project_id, task_id) is None:
+            raise HTTPException(status_code=404, detail="agent task not found")
+        return {
+            "project_id": resolved_project_id,
+            "task_id": task_id,
+            "batches": task_service.list_task_batches(
+                resolved_project_id, task_id, limit=limit
+            ),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}/batches/{batch_id}", tags=["Agent"])
+async def get_agent_task_batch(
+    task_id: str,
+    batch_id: str,
+    project_id: str | None = None,
+):
+    try:
+        batch = get_story_agent_task_service().get_task_batch(
+            _agent_project_id(project_id), task_id, batch_id
+        )
+        if batch is None:
+            raise HTTPException(status_code=404, detail="agent task batch not found")
+        return {"batch": batch}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/batches/{batch_id}/pause", tags=["Agent"])
+async def pause_agent_task_batch(
+    task_id: str,
+    batch_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskBatchPauseRequest, data)
+    try:
+        batch, _created = get_story_agent_task_service().request_task_batch_pause(
+            _agent_project_id(project_id),
+            task_id,
+            batch_id,
+            request_id=request_model.request_id,
+            expected_control_version=request_model.expected_control_version,
+        )
+        return {"batch": batch}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/batches/{batch_id}/resume", tags=["Agent"])
+async def resume_agent_task_batch(
+    task_id: str,
+    batch_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskBatchResumeRequest, data)
+    try:
+        batch = get_story_agent_service().resume_task_batch(
+            _agent_project_id(project_id),
+            task_id,
+            batch_id,
+            request_id=request_model.request_id,
+            expected_control_version=request_model.expected_control_version,
+        )
+        return {"batch": batch}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/sessions", tags=["Agent"])
+async def link_agent_task_session(
+    task_id: str,
+    data: dict,
+    response: Response,
+    project_id: str | None = None,
+):
+    """Link a same-project session while keeping its transcript and authorization local."""
+
+    request_model = _agent_request_model(AgentTaskSessionLinkRequest, data)
+    try:
+        link, created = get_story_agent_task_service().link_task_session(
+            _agent_project_id(project_id),
+            task_id,
+            request_id=request_model.request_id,
+            session_id=request_model.session_id,
+            item_id=request_model.item_id,
+            relation=request_model.relation,
+        )
+        response.status_code = 201 if created else 200
+        return {"link": link}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}/summaries", tags=["Agent"])
+async def list_agent_task_summaries(
+    task_id: str,
+    project_id: str | None = None,
+    limit: int = 50,
+):
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        summaries = get_story_agent_task_service().list_task_summaries(
+            resolved_project_id, task_id, limit=limit
+        )
+        return {"project_id": resolved_project_id, "task_id": task_id, "summaries": summaries}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/summaries", tags=["Agent"])
+async def create_agent_task_summary(
+    task_id: str,
+    data: dict,
+    response: Response,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskSummaryCreateRequest, data)
+    try:
+        summary, created = get_story_agent_task_service().create_task_summary(
+            _agent_project_id(project_id), task_id, **request_model.model_dump()
+        )
+        response.status_code = 201 if created else 200
+        return {"summary": summary}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.patch("/agent/tasks/{task_id}/summaries/{summary_id}", tags=["Agent"])
+async def revise_agent_task_summary(
+    task_id: str,
+    summary_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskSummaryEditRequest, data)
+    try:
+        summary, _created = get_story_agent_task_service().revise_task_summary(
+            _agent_project_id(project_id),
+            task_id,
+            summary_id,
+            **request_model.model_dump(),
+        )
+        return {"summary": summary}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/summaries/{summary_id}/accept", tags=["Agent"])
+async def accept_agent_task_summary(
+    task_id: str,
+    summary_id: str,
+    data: dict,
+    response: Response,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskActionRequest, data)
+    try:
+        summary, decision, created = get_story_agent_task_service().accept_task_summary(
+            _agent_project_id(project_id),
+            task_id,
+            summary_id,
+            **request_model.model_dump(),
+        )
+        response.status_code = 201 if created else 200
+        return {"summary": summary, "decision": decision}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/tasks/{task_id}/decisions", tags=["Agent"])
+async def list_agent_task_decisions(
+    task_id: str,
+    project_id: str | None = None,
+    limit: int = 50,
+):
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        decisions = get_story_agent_task_service().list_task_decisions(
+            resolved_project_id, task_id, limit=limit
+        )
+        return {"project_id": resolved_project_id, "task_id": task_id, "decisions": decisions}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.patch("/agent/tasks/{task_id}/decisions/{decision_id}", tags=["Agent"])
+async def revise_agent_task_decision(
+    task_id: str,
+    decision_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskDecisionEditRequest, data)
+    try:
+        decision, _created = get_story_agent_task_service().revise_task_decision(
+            _agent_project_id(project_id),
+            task_id,
+            decision_id,
+            **request_model.model_dump(),
+        )
+        return {"decision": decision}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.post("/agent/tasks/{task_id}/decisions/{decision_id}/accept", tags=["Agent"])
+async def accept_agent_task_decision(
+    task_id: str,
+    decision_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    request_model = _agent_request_model(AgentTaskActionRequest, data)
+    try:
+        decision, _created = get_story_agent_task_service().accept_task_decision(
+            _agent_project_id(project_id),
+            task_id,
+            decision_id,
+            **request_model.model_dump(),
+        )
+        return {"decision": decision}
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
 
 
 @api_router.get("/agent/memory", tags=["Agent"])
@@ -306,6 +684,40 @@ async def list_agent_artifacts(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.get("/agent/artifacts", tags=["Agent"])
+async def list_project_agent_artifacts(
+    project_id: str | None = None,
+    limit: int = 100,
+    cursor: str | None = None,
+):
+    try:
+        resolved_project_id = _agent_project_id(project_id)
+        page = get_story_agent_service().list_project_artifacts(
+            resolved_project_id, limit=limit, cursor=cursor
+        )
+        return {
+            **page,
+            "artifacts": [public_artifact(row) for row in page["artifacts"]],
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/artifacts/{artifact_id}", tags=["Agent"])
+async def get_project_agent_artifact(artifact_id: str, project_id: str | None = None):
+    try:
+        artifact = get_story_agent_service().get_project_artifact(
+            _agent_project_id(project_id), artifact_id
+        )
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="agent artifact not found")
+        return public_artifact(artifact, include_content=True)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.get("/agent/sessions/{session_id}/artifacts/{artifact_id}", tags=["Agent"])
 async def get_agent_artifact(session_id: str, artifact_id: str, project_id: str | None = None):
     try:
@@ -379,9 +791,11 @@ async def revise_agent_artifact(
             ("target_document_id", request_model.target_document_id),
             ("target_chapter_id", request_model.target_chapter_id),
             ("base_fingerprint", request_model.base_fingerprint),
+            ("parent_artifact_id", request_model.parent_artifact_id),
             ("status", request_model.status),
         )
         if value is not None
+        or (key == "parent_artifact_id" and key in request_model.model_fields_set)
     }
     if not patch:
         raise HTTPException(
@@ -519,6 +933,9 @@ async def send_agent_message(
             content=request_model.content,
             chapter_id=request_model.chapter_id,
             context=context,
+            task_id=request_model.task_id,
+            batch_id=request_model.batch_id,
+            item_id=request_model.item_id,
         )
         return JSONResponse(
             status_code=202 if submission.created else 200,
@@ -563,6 +980,58 @@ async def list_agent_events(
         raise _agent_http_error(exc) from exc
 
 
+@api_router.get("/agent/sessions/{session_id}/events/recovery", tags=["Agent"])
+async def get_agent_event_recovery(session_id: str, project_id: str | None = None):
+    try:
+        recovery = get_story_agent_service().event_recovery_snapshot(
+            _agent_project_id(project_id), session_id
+        )
+        return {
+            "project_id": recovery["project_id"],
+            "session_id": recovery["session_id"],
+            "protocol_version": recovery["protocol_version"],
+            "epoch": recovery["epoch"],
+            "watermark": recovery["watermark"],
+            "earliest_replayable_sequence": recovery["earliest_replayable_sequence"],
+            "snapshot_watermark": recovery["snapshot_watermark"],
+            "compatibility_gate_satisfied": recovery["compatibility_gate_satisfied"],
+            "cursor": recovery["cursor"],
+            "automatic_cleanup_enabled": recovery["automatic_cleanup_enabled"],
+            "timeline": recovery["timeline"],
+        }
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/events/retention-preview", tags=["Agent"])
+async def preview_agent_event_retention(
+    session_id: str,
+    project_id: str | None = None,
+    through_sequence: int | None = None,
+):
+    """Report candidate rows and SQLite space measurements without deleting."""
+
+    try:
+        return get_story_agent_service().preview_event_retention(
+            _agent_project_id(project_id), session_id, through_sequence=through_sequence
+        )
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
+@api_router.get("/agent/sessions/{session_id}/diagnostics", tags=["Agent"])
+async def get_agent_session_diagnostics(
+    session_id: str,
+    project_id: str | None = None,
+):
+    """Return bounded runtime diagnostics without reading manuscript content."""
+    try:
+        project_story_store = get_story_store(_agent_project_id(project_id))
+        return AgentDiagnosticsService(project_story_store).session_report(session_id)
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+
+
 @api_router.get(
     "/agent/sessions/{session_id}/events/stream",
     tags=["Agent"],
@@ -573,20 +1042,56 @@ async def stream_agent_events(
     request: Request,
     project_id: str | None = None,
     after: int = 0,
+    cursor: str | None = None,
 ):
     resolved_project_id = _agent_project_id(project_id)
     service = get_story_agent_service()
+    if cursor is not None and request.headers.get("x-agent-event-protocol") != str(
+        AGENT_EVENT_RECOVERY_PROTOCOL_VERSION
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "event_recovery_protocol_required",
+                "message": "event cursor recovery protocol header is required",
+            },
+        )
     try:
-        service.timeline(resolved_project_id, session_id, after=after)
+        stream_context = service.resolve_event_stream_context(
+            resolved_project_id, session_id, after=after, cursor=cursor
+        )
     except Exception as exc:
         raise _agent_http_error(exc) from exc
 
     async def iterator():
-        async for event in service.events_stream(resolved_project_id, session_id, after=after):
-            if await request.is_disconnected():
-                break
-            payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
-            yield f"id: {event['sequence']}\nevent: {event['type']}\ndata: {payload}\n\n"
+        try:
+            async for event in service.events_stream(
+                resolved_project_id,
+                session_id,
+                after=stream_context["resume_after"],
+                cursor=cursor,
+            ):
+                if await request.is_disconnected():
+                    break
+                cursor_id = service.encode_event_cursor(
+                    resolved_project_id,
+                    session_id,
+                    stream_context["epoch"],
+                    int(event["sequence"]),
+                )
+                payload = json.dumps(event, ensure_ascii=False, separators=(",", ":"))
+                yield f"id: {cursor_id}\nevent: {event['type']}\ndata: {payload}\n\n"
+        except AgentEventCursorExpired as exc:
+            payload = json.dumps(
+                {
+                    "sequence": int(exc.recovery["watermark"]),
+                    "type": "recovery_required",
+                    "recovery": exc.recovery,
+                },
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            yield f"event: recovery_required\ndata: {payload}\n\n"
 
     return StreamingResponse(
         iterator(),

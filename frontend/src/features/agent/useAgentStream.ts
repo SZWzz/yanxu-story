@@ -24,6 +24,8 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
     if (!sessionId) return;
     const store = useAgentStore.getState();
     let cancelled = false;
+    let streamGeneration = 0;
+    let recoveryInFlight: Promise<void> | null = null;
 
     const clearTimer = () => {
       if (timer.current) clearTimeout(timer.current);
@@ -34,11 +36,15 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
       controller.current?.abort();
       const local = new AbortController();
       controller.current = local;
-      const after = useAgentStore.getState().streams[sessionId]?.projection.lastSequence ?? 0;
+      const connectionGeneration = ++streamGeneration;
+      const projection = useAgentStore.getState().streams[sessionId]?.projection;
+      const after = projection?.lastSequence ?? 0;
       await streamAgentEvents(projectId, sessionId, {
         after,
+        cursor: projection?.eventCursor,
         signal: local.signal,
         onEvent: (event) => {
+          if (cancelled || connectionGeneration !== streamGeneration) return;
           const projection = useAgentStore.getState().ingestEvent(sessionId, event);
           // Artifacts are read from their own endpoint: the frame says one changed, the
           // list is what is true. (The frame itself carries no body on purpose.)
@@ -47,10 +53,17 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
           // timeline rather than letting the author read a truncated session.
           // A turn that just started waiting needs the same re-read for a different
           // reason — the approval's details live on the turn row, not the event.
-          if (!cancelled && (projection.missingFrom !== null || event.type === 'run_waiting')) void resync();
+          if (
+            !cancelled &&
+            (
+              projection.missingFrom !== null ||
+              event.type === 'run_waiting' ||
+              event.type === 'recovery_required'
+            )
+          ) void resync();
         },
         onStatus: (status, detail) => {
-          if (cancelled) return;
+          if (cancelled || connectionGeneration !== streamGeneration) return;
           const agent = useAgentStore.getState();
           if (status === 'open') {
             attempts.current = 0;
@@ -63,6 +76,11 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
           }
           if (status === 'failed') {
             agent.setStreamStatus(sessionId, 'failed', detail ?? undefined);
+            return;
+          }
+          if (status === 'cursor-expired') {
+            agent.setStreamStatus(sessionId, 'retry', detail ?? 'event cursor expired');
+            void resync();
             return;
           }
           // 'closed' or 'retry': the session is still the one on screen, so the
@@ -84,7 +102,17 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
     };
 
     const resync = async () => {
-      await useAgentStore.getState().refreshSession(projectId, sessionId);
+      if (recoveryInFlight) return recoveryInFlight;
+      streamGeneration += 1;
+      controller.current?.abort();
+      recoveryInFlight = useAgentStore
+        .getState()
+        .refreshSession(projectId, sessionId)
+        .finally(() => {
+          recoveryInFlight = null;
+          if (!cancelled && useAgentStore.getState().activeSessionId === sessionId) void connect();
+        });
+      return recoveryInFlight;
     };
 
     void store.openSession(projectId, sessionId).then(() => {
@@ -93,6 +121,7 @@ export function useAgentStream(projectId: string, sessionId: string | null) {
 
     return () => {
       cancelled = true;
+      streamGeneration += 1;
       clearTimer();
       controller.current?.abort();
       controller.current = null;

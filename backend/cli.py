@@ -20,7 +20,11 @@ host / port 的解析沿用现有那条链，不另起一份：`backend.main` �
 from __future__ import annotations
 
 import os
+import argparse
+import json
+import sys
 from pathlib import Path
+from typing import Sequence
 
 from .bootstrap.config import resolve_server_bind
 
@@ -60,6 +64,14 @@ def _missing_asset_warnings() -> list[str]:
 
 
 def main() -> None:
+    """Installed ``storyide`` entry: serve with no arguments, manage vaults explicitly."""
+
+    if Path(sys.argv[0]).name.lower() in {"storyide", "storyide.exe"}:
+        raise SystemExit(cli_main(sys.argv[1:]))
+    _run_server()
+
+
+def _run_server() -> None:
     import uvicorn
 
     from . import main as backend_main
@@ -77,5 +89,99 @@ def main() -> None:
     uvicorn.run(backend_main.app, host=host, port=port)
 
 
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="storyide", description="StoryIDE local-first writing workspace")
+    commands = parser.add_subparsers(dest="command")
+
+    diagnose = commands.add_parser("diagnose", help="read schema metadata without opening a Store")
+    diagnose.add_argument("--vault-root", "--vault", dest="vault_root")
+    diagnose.add_argument("--project-id")
+
+    preflight = commands.add_parser("preflight", help="simulate migrations on a temporary database copy")
+    preflight.add_argument("--vault-root", "--vault", dest="vault_root")
+    preflight.add_argument("--project-id")
+
+    upgrade = commands.add_parser("upgrade", help="write a migrated vault copy and pre-upgrade recovery DB")
+    upgrade.add_argument("--vault-root", "--vault", dest="vault_root")
+    upgrade.add_argument("--project-id")
+    upgrade.add_argument("--target", required=True, help="new output vault directory; it must not exist")
+    upgrade.add_argument("--backup", required=True, help="new pre-upgrade .sqlite3 backup outside the source vault")
+
+    restore = commands.add_parser("restore", help="restore a project ZIP backup into a new vault directory")
+    restore.add_argument("backup", help="StoryIDE project backup .zip")
+    restore.add_argument("--target", required=True, help="new or empty target directory")
+    restore.add_argument("--project-id")
+    return parser
+
+
+def _configured_vault(project_id: str | None) -> tuple[Path, str]:
+    from .bootstrap.config import load_config_snapshot
+
+    snapshot = load_config_snapshot()
+    config = snapshot.as_dict()
+    root = Path(config["storage"]["notes_dir"]).expanduser()
+    if not root.is_absolute():
+        root = Path.cwd() / root
+    return root.resolve(), str(project_id or snapshot.project_id)
+
+
+def _explicit_vault(vault_root: str, project_id: str | None) -> tuple[Path, str]:
+    resolved_project = project_id or os.environ.get("STORY_PROJECT_ID") or "default"
+    return Path(vault_root).expanduser().resolve(), str(resolved_project)
+
+
+def _print_report(report: dict) -> None:
+    print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2), flush=True)
+
+
+def cli_main(argv: Sequence[str] | None = None) -> int:
+    """Dispatch the installed CLI without importing the app for read-only commands."""
+
+    args = _parser().parse_args(argv)
+    if args.command is None:
+        _run_server()
+        return 0
+
+    try:
+        from .upgrade import UpgradeError, diagnose_database, preflight_upgrade, upgrade_vault
+
+        if args.command == "restore":
+            from .story_backup import restore_story_backup
+
+            if args.project_id:
+                project_id = str(args.project_id)
+            else:
+                _configured_root, project_id = _configured_vault(None)
+            result = restore_story_backup(args.backup, args.target, project_id=project_id)
+            _print_report({"status": "restored", **result})
+            return 0
+
+        if args.vault_root:
+            root, project_id = _explicit_vault(args.vault_root, args.project_id)
+        else:
+            root, project_id = _configured_vault(args.project_id)
+        if args.command == "diagnose":
+            report = diagnose_database(root, project_id=project_id)
+            _print_report(report)
+            return 0 if report["status"] in {"supported", "new_vault"} else 2
+        if args.command == "preflight":
+            report = preflight_upgrade(root, project_id=project_id)
+            _print_report(report)
+            return 0 if report["status"] in {"upgrade_required", "up_to_date", "new_vault"} else 2
+        if args.command == "upgrade":
+            report = upgrade_vault(
+                root,
+                args.target,
+                args.backup,
+                project_id=project_id,
+            )
+            _print_report(report)
+            return 0
+    except Exception as exc:
+        print(f"storyide: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        return 2
+    return 2
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(cli_main())

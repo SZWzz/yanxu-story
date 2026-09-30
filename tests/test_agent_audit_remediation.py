@@ -268,8 +268,8 @@ def test_agent_can_execute_a_queued_narrative_run_through_worker_boundary(tmp_pa
         def __init__(self, _store, **kwargs):
             self.kwargs = kwargs
 
-        def run_once(self, job_id):
-            calls.append(job_id)
+        def run_once(self, job_id, *, parent_attempt_id=None, parent_lease_token=None):
+            calls.append((job_id, parent_attempt_id, parent_lease_token))
             return {"id": job_id, "status": "succeeded"}
 
     monkeypatch.setattr(agent_tools, "StoryJobWorker", FakeWorker)
@@ -281,7 +281,9 @@ def test_agent_can_execute_a_queued_narrative_run_through_worker_boundary(tmp_pa
 
     result = _run(definition.handler(context, definition.args_model(run_id=run_id)))
 
-    assert calls == [created["run"]["job"]["id"]]
+    assert calls == [(
+        created["run"]["job"]["id"], context.attempt_id, context.lease_token
+    )]
     assert result["provider_execution"] == "executed"
     assert result["run"]["status"] == "succeeded"
 
@@ -303,7 +305,7 @@ def test_agent_reports_when_a_queued_narrative_run_cannot_be_claimed(tmp_path, m
         def __init__(self, _store, **_kwargs):
             pass
 
-        def run_once(self, _job_id):
+        def run_once(self, _job_id, *, parent_attempt_id=None, parent_lease_token=None):
             return None
 
     monkeypatch.setattr(agent_tools, "StoryJobWorker", BusyWorker)

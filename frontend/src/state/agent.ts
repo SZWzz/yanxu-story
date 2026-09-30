@@ -19,6 +19,7 @@ import {
   sendMessage,
   setAuthorizationMode,
   type AgentSessionRow,
+  type AgentTaskBinding,
   type AgentWorkflow,
   type ArchiveFilter,
   type AuthorizationMode,
@@ -88,7 +89,9 @@ interface AgentState {
   streams: Record<string, StreamState>;
   drafts: Record<string, string>;
   /** The submission the author is waiting on, so a retry reuses its request id. */
-  pending: Record<string, { requestId: string; content: string }>;
+  pending: Record<string, { requestId: string; content: string; taskBinding: AgentTaskBinding | null }>;
+  taskBinding: AgentTaskBinding | null;
+  setTaskBinding: (binding: AgentTaskBinding | null) => void;
 
   reset: () => void;
   forgetProject: (projectId: string) => void;
@@ -190,6 +193,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     streams: {},
     drafts: {},
     pending: {},
+    taskBinding: null,
     workflow: '' as AgentWorkflow,
 
     reset: () =>
@@ -208,6 +212,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         streams: {},
         drafts: {},
         pending: {},
+        taskBinding: null,
         workflow: '' as AgentWorkflow,
       })),
 
@@ -223,6 +228,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         projectId,
         generation: state.generation,
         archive,
+        taskBinding: state.projectId === projectId ? state.taskBinding : null,
         status: 'loading',
         detail: '',
       }));
@@ -300,8 +306,15 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         });
         return;
       }
+      const currentProjection = get().streams[sessionId]?.projection ?? emptyProjection();
+      const serverEpoch = result.timeline.event_epoch;
+      const epochChanged = Boolean(
+        currentProjection.eventEpoch && serverEpoch && currentProjection.eventEpoch !== serverEpoch,
+      );
+      const restoredBehindCursor = result.timeline.last_sequence < currentProjection.lastSequence;
+      const baseline = epochChanged || restoredBehindCursor ? emptyProjection() : currentProjection;
       patchStream(sessionId, {
-        projection: reduceTimeline(result.timeline, get().streams[sessionId]?.projection ?? emptyProjection()),
+        projection: reduceTimeline(result.timeline, baseline),
       });
     },
 
@@ -330,6 +343,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     setDraft: (sessionId, text) => set({ drafts: { ...get().drafts, [sessionId]: text } }),
 
+    setTaskBinding: (taskBinding) => set({ taskBinding }),
+
     setWorkflow: (workflow) => set({ workflow }),
 
     submit: async (projectId, sessionId, selection = null, contextSelection) => {
@@ -339,7 +354,11 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       if (submitsInFlight.has(flight)) return 'in-flight';
       const workflow = get().workflow;
       const existing = get().pending[sessionId];
-      const request = existing ?? { requestId: newRequestId(), content };
+      const request = existing ?? {
+        requestId: newRequestId(),
+        content,
+        taskBinding: get().taskBinding,
+      };
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
@@ -354,6 +373,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
           sessionId,
           requestId: request.requestId,
           content,
+          taskBinding: request.taskBinding,
           // The task type the author chose is what shapes the artifact the run produces;
           // a plain answer sends the field absent rather than an empty string.
           ...(workflow ? { workflow } : {}),
@@ -401,6 +421,13 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       }
       if (result.kind === 'accepted') {
         set({ drafts: { ...get().drafts, [sessionId]: '' } });
+        const selectedBinding = get().taskBinding;
+        if (
+          request.taskBinding && selectedBinding &&
+          request.taskBinding.taskId === selectedBinding.taskId &&
+          request.taskBinding.batchId === selectedBinding.batchId &&
+          request.taskBinding.itemId === selectedBinding.itemId
+        ) set({ taskBinding: null });
         const stream = get().streams[sessionId];
         if (stream) {
           patchStream(sessionId, {

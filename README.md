@@ -14,6 +14,33 @@ python -m venv .venv
 
 Open <http://127.0.0.1:8765/>.
 
+## Vault maintenance
+
+The installed `storyide` command can inspect or simulate a vault upgrade without changing it. Stop StoryIDE before making a migrated copy so its Markdown files and database come from the same point in time:
+
+```bash
+storyide diagnose --vault /path/to/vault
+storyide preflight --vault /path/to/vault
+storyide upgrade --vault /path/to/vault \
+  --target /path/to/vault-upgraded \
+  --backup /path/to/recovery/pre-upgrade.sqlite3
+storyide restore /path/to/project-backup.zip --target /path/to/restored-vault
+```
+
+`upgrade` writes a new vault directory and a standalone pre-upgrade SQLite snapshot; it leaves the source vault in place. `restore` accepts a StoryIDE project ZIP and writes to a new or empty directory. Keep the original vault as the whole-vault rollback copy. See [N09 upgrade proof](docs/implementation/n-upgrade-proof.md) for statuses, limitations, and verification evidence.
+
+## Execution capacity
+
+The local runtime admits one active model execution reservation across the vault. The
+default queue limits are 200 queued executions globally, 50 per project, and 32 per
+Agent session. A compact execution JSON payload is limited to 512 KiB measured as
+UTF-8 bytes. Full queues return `429 capacity_exceeded`; oversized payloads return
+`413 payload_too_large`. Accepted work stays in the local Story database. A narrative
+job started as part of an Agent tool call shares that Agent attempt's reservation.
+
+Run one StoryIDE application process with one Uvicorn worker. SQLite leases protect
+claims across processes, but complete multi-worker scheduling is not supported.
+
 The local launcher and `config.yaml` bind to `127.0.0.1` by default. To make a deliberate
 LAN or hosted deployment, set `STORYIDE_HOST`, enable authentication, provide
 `AUTHENTICATION_SECRET_KEY` plus a password or API key, and replace the local

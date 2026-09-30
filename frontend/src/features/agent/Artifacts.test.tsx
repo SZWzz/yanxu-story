@@ -3,13 +3,22 @@ import { fireEvent, render, screen } from '@testing-library/react';
 
 import { ArtifactList } from './Artifacts';
 import { useArtifactsStore } from '../../state/artifacts';
-import { applyArtifact, previewArtifactApply } from '../../services/agent';
+import {
+  applyArtifact,
+  fetchArtifact,
+  fetchProjectArtifact,
+  fetchProjectArtifactPage,
+  previewArtifactApply,
+  reviseArtifact,
+} from '../../services/agent';
 import { readDocument } from '../../services/documents';
 import type { AgentArtifactRow } from '../../services/agent';
 
 vi.mock('../../services/agent', () => ({
   fetchArtifactPage: vi.fn(async () => ({ kind: 'ok', artifacts: [], nextCursor: null, hasMore: false })),
   fetchArtifact: vi.fn(async () => ({ kind: 'ok', artifact: {} })),
+  fetchProjectArtifactPage: vi.fn(async () => ({ kind: 'ok', artifacts: [], nextCursor: null, hasMore: false })),
+  fetchProjectArtifact: vi.fn(async () => ({ kind: 'not-found' })),
   reviseArtifact: vi.fn(async () => ({ kind: 'ok', artifact: {} })),
   applyArtifact: vi.fn(),
   previewArtifactApply: vi.fn(),
@@ -160,5 +169,105 @@ describe('artifact card', () => {
     expect(apply.getAttribute('disabled')).not.toBeNull();
     fireEvent.click(apply);
     expect(applyArtifact).not.toHaveBeenCalled();
+  });
+
+  it('lets the author link a same-project source artifact with an explicit clear option', async () => {
+    vi.mocked(fetchProjectArtifactPage).mockResolvedValueOnce({
+      kind: 'ok',
+      artifacts: [
+        row({ artifact_id: 'a1' }),
+        row({ artifact_id: 'source-2', session_id: 's2', turn_id: 'old-turn', title: '上一版结尾', artifact_version: 4 }),
+      ],
+      nextCursor: null,
+      hasMore: false,
+    });
+    vi.mocked(reviseArtifact).mockResolvedValueOnce({
+      kind: 'ok', artifact: row({ artifact_version: 2, parent_artifact_id: 'source-2' }),
+    });
+    renderList();
+
+    fireEvent.click(screen.getByRole('button', { name: '关联来源' }));
+    const select = await screen.findByLabelText('来源成果');
+    expect(select.textContent).toContain('不关联来源');
+    expect(select.textContent).toContain('上一版结尾');
+    fireEvent.change(select, { target: { value: 'source-2' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存来源关系' }));
+
+    expect(reviseArtifact).toHaveBeenCalledWith('alpha', 's1', 'a1', {
+      expectedArtifactVersion: 1,
+      parentArtifactId: 'source-2',
+    });
+  });
+
+  it('shows a linked source and the durable target fingerprint after apply', async () => {
+    vi.mocked(fetchProjectArtifact).mockResolvedValueOnce({
+      kind: 'ok',
+      artifact: row({
+        artifact_id: 'source-1', session_id: 's2', turn_id: 'old-turn', title: '最初的草稿',
+        artifact_version: 3, content: '原始段落正文', task_id: 'task-source', item_id: 'item-source',
+      }),
+    });
+    useArtifactsStore.setState({
+      rows: [row({
+        parent_artifact_id: 'source-1',
+        task_id: 'task-current',
+        item_id: 'item-current',
+        status: 'applied',
+        applied_operation_id: 'op-applied',
+        applied_result: {
+          operation_id: 'op-applied', document_id: 'doc-1', path: '章节/第一章.md',
+          content_fingerprint: 'sha256-result', status: 'applied', replayed: false,
+        },
+      })],
+    });
+    const { container } = renderList();
+
+    expect(await screen.findByText(/最初的草稿/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '查看来源正文' }));
+    expect(await screen.findByText('原始段落正文')).toBeTruthy();
+    expect(container.textContent).toContain('章节/第一章.md');
+    expect(container.textContent).toContain('task-current');
+    expect(container.textContent).toContain('task-source');
+    expect(container.textContent).toContain('sha256-result');
+    expect(container.textContent).toContain('op-applied');
+  });
+
+  it('keeps an old source id visible when its source artifact is no longer readable', async () => {
+    vi.mocked(fetchProjectArtifact).mockResolvedValueOnce({ kind: 'not-found' });
+    useArtifactsStore.setState({ rows: [row({ parent_artifact_id: 'legacy-source-id' })] });
+    const { container } = renderList();
+
+    expect(await screen.findByRole('status')).toBeTruthy();
+    expect(container.textContent).toContain('来源成果当前不可读取');
+    expect(container.textContent).toContain('legacy-source-id');
+  });
+
+  it('shows the durable version audit trail after loading the artifact body', async () => {
+    vi.mocked(fetchArtifact).mockResolvedValueOnce({
+      kind: 'ok',
+      artifact: row({
+        content: '当前修订正文',
+        artifact_version: 2,
+        revision_history: [
+          {
+            sequence: 10, type: 'artifact_staged', artifact_version: 1, status: 'staged',
+            content_sha256: 'hash-original', content_chars: 8, created_at: '2026-09-30T10:00:00Z',
+          },
+          {
+            sequence: 12, type: 'artifact_revised', artifact_version: 2, status: 'staged',
+            content_sha256: 'hash-current', content_chars: 6, created_at: '2026-09-30T10:05:00Z',
+          },
+        ],
+      }),
+    });
+    const { container } = renderList();
+    fireEvent.click(screen.getByRole('button', { name: '查看全文' }));
+
+    const history = await screen.findByTestId('artifact-revision-history');
+    fireEvent.click(history.querySelector('summary') as HTMLElement);
+    expect(history.textContent).toContain('第 1 版 · 初次生成');
+    expect(history.textContent).toContain('第 2 版 · 作者修订');
+    expect(history.textContent).toContain('hash-current');
+    expect(container.textContent).toContain('旧版正文未保存');
   });
 });

@@ -16,13 +16,20 @@ import re
 import sqlite3
 import threading
 import uuid
+from decimal import Decimal, InvalidOperation
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Sequence
 
 from .agent_authorization import normalize_authorization_mode
-from .agent_contracts import public_event, public_operation, public_session, public_turn
+from .agent_contracts import public_attempt, public_event, public_operation, public_session, public_turn
+from .execution_admission import (
+    ensure_payload_within_limit,
+    ensure_queue_capacity,
+    has_execution_slot,
+)
 from .agent_limits import bounded_value, serialized_size
 from .story_state import StoryStateError, StoryStateStore
+from .schema_versions import AGENT_SCHEMA_VERSION as CURRENT_AGENT_SCHEMA_VERSION
 
 
 SESSION_ARCHIVES = ("active", "archived", "all")
@@ -32,6 +39,11 @@ CURSOR_SEPARATOR = "|"
 # text: the UI maps it to a label and a target binding, so a stray kind would render as
 # an unlabeled object nobody can apply.
 _ARTIFACT_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+_ARTIFACT_SELECT_SQL = """SELECT artifact.rowid AS rowid, artifact.*,
+    task_item.task_id AS task_id, task_item.item_id AS item_id
+    FROM agent_v2_artifacts AS artifact
+    LEFT JOIN agent_v2_task_batch_items AS task_item
+      ON task_item.project_id = artifact.project_id AND task_item.turn_id = artifact.turn_id"""
 
 
 def _encode_artifact_cursor(rowid: int) -> str:
@@ -98,6 +110,97 @@ def _json(value: Any, default: Any) -> Any:
         return default
 
 
+def _aggregate_attempt_usage(attempts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Sum one durable snapshot per attempt; absent fields remain unknown."""
+    rows = list(attempts)
+    reports = [row.get("usage") for row in rows if isinstance(row.get("usage"), Mapping)]
+
+    def sum_known(field: str) -> int | None:
+        values = [report.get(field) for report in reports]
+        if not rows or len(values) != len(rows) or any(
+            not isinstance(value, int) or isinstance(value, bool) or value < 0 for value in values
+        ):
+            return None
+        return sum(values)
+
+    price_versions = {
+        str(report.get("price_version") or "").strip()
+        for report in reports
+        if str(report.get("price_version") or "").strip()
+    }
+    cost: str | None = None
+    price_version: str | None = None
+    if len(reports) == len(rows) and rows and len(price_versions) == 1:
+        amounts: list[Decimal] = []
+        for report in reports:
+            raw_cost = report.get("cost")
+            try:
+                amount = Decimal(str(raw_cost))
+                if not amount.is_finite() or amount < 0:
+                    raise InvalidOperation
+                amounts.append(amount)
+            except (InvalidOperation, TypeError, ValueError):
+                amounts = []
+                break
+        if len(amounts) == len(rows):
+            cost = format(sum(amounts, Decimal("0")).normalize(), "f")
+            price_version = next(iter(price_versions))
+
+    reported_attempts = len(reports)
+    if not rows or reported_attempts == 0 or reported_attempts < len(rows) or any(
+        str(row.get("status") or "") == "outcome_unknown" for row in rows
+    ):
+        state = "unknown"
+    elif any(str(row.get("status") or "") != "succeeded" for row in rows):
+        state = "partial"
+    elif any(sum_known(field) is None for field in ("input_tokens", "output_tokens", "total_tokens")):
+        state = "partial"
+    else:
+        state = "complete"
+    return {
+        "state": state,
+        "attempts": len(rows),
+        "reported_attempts": reported_attempts,
+        "requests": sum_known("requests"),
+        "tool_calls": sum_known("tool_calls"),
+        "input_tokens": sum_known("input_tokens"),
+        "output_tokens": sum_known("output_tokens"),
+        "total_tokens": sum_known("total_tokens"),
+        "cost": cost,
+        "price_version": price_version,
+    }
+
+
+def _attempt_usage_json(usage: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(usage, Mapping):
+        return None
+
+    def nonnegative_integer(field: str) -> int | None:
+        value = usage.get(field)
+        return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+    price_version = str(usage.get("price_version") or "").strip() or None
+    cost_value = usage.get("cost")
+    if isinstance(cost_value, Mapping):
+        cost_value = cost_value.get("total")
+    cost: str | None = None
+    if price_version is not None and cost_value is not None:
+        try:
+            amount = Decimal(str(cost_value))
+            if amount.is_finite() and amount >= 0:
+                cost = format(amount.normalize(), "f")
+        except (InvalidOperation, TypeError, ValueError):
+            pass
+    snapshot = {
+        field: nonnegative_integer(field)
+        for field in (
+            "requests", "tool_calls", "input_tokens", "output_tokens", "total_tokens", "duration_ms"
+        )
+    }
+    snapshot.update({"cost": cost, "price_version": price_version if cost is not None else None})
+    return json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
+
+
 UNANSWERED_TOOL_RESULT_TEXT = "作者未回答（该交互已过期或被取消），这一笔没有执行。"
 
 
@@ -134,8 +237,22 @@ class AgentConflict(ValueError):
     status_code = 409
 
 
+class AgentEventCursorExpired(AgentConflict):
+    """The durable cursor predates replayable rows and needs a snapshot reset."""
+
+    def __init__(self, recovery: Mapping[str, Any]) -> None:
+        super().__init__("agent event cursor expired; recover from the supplied snapshot")
+        self.recovery = dict(recovery)
+
+
 class AgentExpired(AgentConflict):
     status_code = 410
+
+
+class AgentPayloadTooLarge(ValueError):
+    """A valid Agent request exceeded its explicit UTF-8 byte budget."""
+
+    status_code = 413
 
 
 TERMINAL_TURN_STATUSES = {"succeeded", "failed", "canceled", "expired", "outcome_unknown"}
@@ -180,6 +297,28 @@ CHECKPOINT_OUTCOME_STATUSES = frozenset({"completed", "suspended", "failed", "ca
 # enough room for a known large context window without allowing unbounded
 # history growth; the service still applies the per-run provider-derived cap.
 MAX_AGENT_HISTORY_STORAGE_CHARS = 480_000
+AGENT_TASK_SUMMARY_SCHEMA_VERSION = 4
+AGENT_TASK_BATCH_SCHEMA_VERSION = 5
+AGENT_TASK_BATCH_CONTROL_SCHEMA_VERSION = 6
+AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION = 7
+AGENT_ATTEMPT_USAGE_SCHEMA_VERSION = 8
+AGENT_EVENT_RECOVERY_SCHEMA_VERSION = 9
+AGENT_SCHEMA_VERSION = CURRENT_AGENT_SCHEMA_VERSION
+AGENT_EVENT_RECOVERY_PROTOCOL_VERSION = 1
+AGENT_EVENT_SNAPSHOT_SCHEMA_VERSION = 1
+AGENT_EVENT_RETENTION_AUTO_ENABLED = False
+MAX_AGENT_EVENT_SNAPSHOT_BYTES = 10 * 1024 * 1024
+MAX_AGENT_EVENT_RECOVERY_TURNS = 1000
+COMPRESSIBLE_AGENT_EVENT_TYPES = frozenset({
+    "assistant_message_delta",
+    "assistant_message_completed",
+    "tool_progress",
+})
+AGENT_TASK_LINK_SCHEMA_VERSION = 3
+MAX_AGENT_TASK_ITEMS = 32
+MAX_AGENT_TASK_REQUEST_BYTES = 40 * 1024
+MAX_AGENT_TASK_SUMMARY_CHARS = 20_000
+MAX_AGENT_TASK_SUMMARY_REQUEST_BYTES = 78 * 1024
 
 # A staged answer is stored next to the turn, so it takes the same ceiling as the
 # assistant text it came from; a *revision* is author-typed and takes the same limit
@@ -232,8 +371,166 @@ class AgentStore:
         connection.execute("PRAGMA foreign_keys = ON")
         return connection
 
+    @staticmethod
+    def _agent_task_tables(connection: sqlite3.Connection) -> set[str]:
+        return {
+            str(row[0])
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+    @classmethod
+    def _preflight_task_schema(cls, connection: sqlite3.Connection) -> int:
+        """Reject an unknown/partial task schema before Agent initialization writes."""
+
+        tables = cls._agent_task_tables(connection)
+        task_tables = {
+            "agent_v2_tasks",
+            "agent_v2_task_items",
+            "agent_v2_task_sessions",
+            "agent_v2_task_summaries",
+            "agent_v2_task_decisions",
+        }
+        batch_tables = {"agent_v2_task_batches", "agent_v2_task_batch_items"}
+        batch_control_table = "agent_v2_task_batch_controls"
+        event_recovery_tables = {"agent_v2_event_state", "agent_v2_event_snapshots"}
+        if "agent_v2_schema_meta" not in tables:
+            if (task_tables | event_recovery_tables) & tables:
+                raise StoryStateError("Agent task schema marker is missing; refusing to modify this database")
+            return 1  # The pre-N Agent v2 schema was unversioned and is treated as v1.
+
+        columns = {
+            str(row[1])
+            for row in connection.execute('PRAGMA table_info("agent_v2_schema_meta")').fetchall()
+        }
+        if not {"id", "schema_version"}.issubset(columns):
+            raise StoryStateError("Agent schema metadata is invalid")
+        row = connection.execute(
+            "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            raise StoryStateError("Agent schema metadata is incomplete")
+        try:
+            version = int(row[0])
+        except (TypeError, ValueError) as exc:
+            raise StoryStateError("Agent schema metadata is invalid") from exc
+        if version < 1 or version > AGENT_SCHEMA_VERSION:
+            raise StoryStateError(
+                f"unsupported Agent schema version: {version} (supported: {AGENT_SCHEMA_VERSION})"
+            )
+        if version < AGENT_EVENT_RECOVERY_SCHEMA_VERSION and event_recovery_tables & tables:
+            raise StoryStateError("Agent event recovery schema is partially upgraded; refusing to modify this database")
+        if version == 1 and (task_tables | batch_tables | {batch_control_table}) & tables:
+            raise StoryStateError("Agent task schema is partially upgraded; refusing to modify this database")
+        if version >= 2:
+            missing = task_tables - tables
+            if missing:
+                raise StoryStateError(
+                    "Agent task schema is incomplete: " + ", ".join(sorted(missing))
+                )
+            required_columns = {
+                "agent_v2_tasks": {
+                    "task_id", "project_id", "request_id", "request_hash", "title",
+                    "status", "control_version", "created_at", "updated_at",
+                },
+                "agent_v2_task_items": {
+                    "item_id", "project_id", "task_id", "target_kind", "target_id",
+                    "base_version", "label", "ordinal", "status", "version",
+                    "created_at", "updated_at",
+                },
+                "agent_v2_task_sessions": {
+                    "link_id", "project_id", "task_id", "item_id", "session_id",
+                    "relation", "created_at",
+                },
+                "agent_v2_task_summaries": {
+                    "summary_id", "project_id", "task_id", "item_id", "revision",
+                    "status", "content_text", "source_turn_id", "source_artifact_id",
+                    "source_version", "version", "created_at", "updated_at",
+                },
+                "agent_v2_task_decisions": {
+                    "decision_id", "project_id", "task_id", "item_id", "revision",
+                    "status", "content_text", "source_turn_id", "source_artifact_id",
+                    "source_version", "accepted_at", "version", "created_at", "updated_at",
+                },
+            }
+            if version >= 3:
+                required_columns["agent_v2_task_sessions"].update({"request_id", "request_hash"})
+            if version >= 4:
+                required_columns["agent_v2_task_summaries"].update(
+                    {"request_id", "request_hash", "stale_reason"}
+                )
+                required_columns["agent_v2_task_decisions"].update(
+                    {
+                        "request_id", "request_hash", "accept_request_id",
+                        "accept_request_hash", "source_summary_id", "stale_reason",
+                    }
+                )
+            if version >= 5:
+                missing_batches = batch_tables - tables
+                if missing_batches:
+                    raise StoryStateError(
+                        "Agent task batch schema is incomplete: "
+                        + ", ".join(sorted(missing_batches))
+                    )
+                required_columns["agent_v2_task_batches"] = {
+                    "batch_id", "project_id", "task_id", "request_id", "request_hash",
+                    "status", "control_version", "created_at", "updated_at",
+                }
+                required_columns["agent_v2_task_batch_items"] = {
+                    "batch_item_id", "project_id", "task_id", "batch_id", "item_id",
+                    "ordinal", "turn_id", "attempt_id", "run_id", "created_at", "updated_at",
+                }
+            if version >= 6:
+                if batch_control_table not in tables:
+                    raise StoryStateError("Agent task batch control schema is incomplete")
+                required_columns[batch_control_table] = {
+                    "control_id", "project_id", "task_id", "batch_id", "request_id",
+                    "request_hash", "action", "expected_control_version",
+                    "result_control_version", "result_status", "created_at",
+                }
+            if version >= AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION:
+                required_columns.setdefault("agent_v2_artifacts", set()).add("parent_artifact_id")
+            if version >= AGENT_ATTEMPT_USAGE_SCHEMA_VERSION:
+                required_columns.setdefault("agent_v2_artifacts", set()).add("applied_result_json")
+                required_columns.setdefault("agent_v2_attempts", set()).update(
+                    {"retry_of_attempt_id", "usage_json"}
+                )
+            if version >= AGENT_EVENT_RECOVERY_SCHEMA_VERSION:
+                missing_event_tables = event_recovery_tables - tables
+                if missing_event_tables:
+                    raise StoryStateError(
+                        "Agent event recovery schema is incomplete: "
+                        + ", ".join(sorted(missing_event_tables))
+                    )
+                required_columns["agent_v2_event_state"] = {
+                    "project_id", "session_id", "epoch", "last_sequence",
+                    "earliest_replayable_sequence", "snapshot_watermark", "protocol_version",
+                    "cleanup_enabled", "updated_at",
+                }
+                required_columns["agent_v2_event_snapshots"] = {
+                    "project_id", "session_id", "epoch", "snapshot_schema_version",
+                    "watermark", "projection_json", "created_at",
+                }
+            incomplete = []
+            for table, required in required_columns.items():
+                present = {
+                    str(column[1])
+                    for column in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+                }
+                absent = required - present
+                if absent:
+                    incomplete.append(f"{table} ({', '.join(sorted(absent))})")
+            if incomplete:
+                raise StoryStateError("Agent task schema is incomplete: " + "; ".join(incomplete))
+        return version
+
     def _initialize(self) -> None:
         with self._lock, self._connect() as connection:
+            # This read-only check must happen before CREATE/ALTER or project-row
+            # backfills below. Older code must not mutate a database owned by a
+            # newer Agent schema.
+            self._preflight_task_schema(connection)
             connection.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS agent_v2_sessions (
@@ -306,6 +603,7 @@ class AgentStore:
                     run_id TEXT NOT NULL,
                     attempt_no INTEGER NOT NULL,
                     trigger TEXT NOT NULL DEFAULT 'submit',
+                    retry_of_attempt_id TEXT,
                     status TEXT NOT NULL DEFAULT 'queued',
                     base_history_json TEXT NOT NULL DEFAULT '[]',
                     result_history_json TEXT NOT NULL DEFAULT '[]',
@@ -317,6 +615,7 @@ class AgentStore:
                     cancel_requested INTEGER NOT NULL DEFAULT 0,
                     error_code TEXT,
                     error_message TEXT,
+                    usage_json TEXT,
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     started_at TEXT,
@@ -433,6 +732,7 @@ class AgentStore:
                     content_sha256 TEXT NOT NULL,
                     content_chars INTEGER NOT NULL,
                     source_manifest_json TEXT NOT NULL DEFAULT '{}',
+                    applied_result_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'staged',
                     incomplete INTEGER NOT NULL DEFAULT 0,
                     applied_operation_id TEXT,
@@ -514,10 +814,2293 @@ class AgentStore:
                 connection.execute(
                     "ALTER TABLE agent_v2_operations ADD COLUMN preview_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            self._initialize_task_schema(connection)
+
+    @staticmethod
+    def _create_event_recovery_tables(connection: sqlite3.Connection) -> None:
+        """Install project-scoped event watermarks and durable recovery projections."""
+
+        connection.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_sessions_project_id "
+            "ON agent_v2_sessions(project_id, id)"
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS agent_v2_event_state (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                epoch TEXT NOT NULL,
+                last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0),
+                earliest_replayable_sequence INTEGER NOT NULL CHECK(earliest_replayable_sequence >= 1),
+                snapshot_watermark INTEGER NOT NULL DEFAULT 0 CHECK(snapshot_watermark >= 0),
+                protocol_version INTEGER NOT NULL,
+                cleanup_enabled INTEGER NOT NULL DEFAULT 0 CHECK(cleanup_enabled IN (0, 1)),
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY(project_id, session_id),
+                FOREIGN KEY(project_id, session_id)
+                    REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS agent_v2_event_snapshots (
+                project_id TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                epoch TEXT NOT NULL,
+                snapshot_schema_version INTEGER NOT NULL,
+                watermark INTEGER NOT NULL CHECK(watermark >= 0),
+                projection_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY(project_id, session_id),
+                FOREIGN KEY(project_id, session_id)
+                    REFERENCES agent_v2_sessions(project_id, id) ON DELETE CASCADE
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_v2_event_snapshots_watermark "
+            "ON agent_v2_event_snapshots(project_id, session_id, watermark)"
+        )
+
+    @staticmethod
+    def _create_task_session_indexes(connection: sqlite3.Connection) -> None:
+        """Enforce request and logical link uniqueness, including nullable item links."""
+
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_sessions_request
+            ON agent_v2_task_sessions(project_id, request_id)"""
+        )
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_sessions_task_scope
+            ON agent_v2_task_sessions(project_id, task_id, session_id)
+            WHERE item_id IS NULL"""
+        )
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_sessions_item_scope
+            ON agent_v2_task_sessions(project_id, task_id, item_id, session_id)
+            WHERE item_id IS NOT NULL"""
+        )
+
+    @staticmethod
+    def _create_task_summary_indexes(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_summaries_request
+            ON agent_v2_task_summaries(project_id, request_id)"""
+        )
+
+    @staticmethod
+    def _create_task_decision_indexes(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_decisions_request
+            ON agent_v2_task_decisions(project_id, request_id)"""
+        )
+        connection.execute(
+            """CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_v2_task_decisions_accept_request
+            ON agent_v2_task_decisions(project_id, accept_request_id)
+            WHERE accept_request_id IS NOT NULL"""
+        )
+
+    @staticmethod
+    def _create_task_batch_tables(connection: sqlite3.Connection) -> None:
+        """Install project-scoped batch/item bindings to existing Agent attempts."""
+
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS agent_v2_task_batches (
+                batch_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'planned',
+                control_version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(project_id, batch_id),
+                UNIQUE(project_id, request_id),
+                FOREIGN KEY(project_id, task_id)
+                    REFERENCES agent_v2_tasks(project_id, task_id) ON DELETE CASCADE
+            )"""
+        )
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS agent_v2_task_batch_items (
+                batch_item_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                batch_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                ordinal INTEGER NOT NULL,
+                turn_id TEXT,
+                attempt_id TEXT,
+                run_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(project_id, batch_item_id),
+                UNIQUE(project_id, batch_id, item_id),
+                UNIQUE(project_id, batch_id, ordinal),
+                UNIQUE(project_id, turn_id),
+                UNIQUE(project_id, attempt_id),
+                FOREIGN KEY(project_id, batch_id)
+                    REFERENCES agent_v2_task_batches(project_id, batch_id) ON DELETE CASCADE,
+                FOREIGN KEY(project_id, task_id, item_id)
+                    REFERENCES agent_v2_task_items(project_id, task_id, item_id) ON DELETE CASCADE,
+                FOREIGN KEY(turn_id) REFERENCES agent_v2_turns(id) ON DELETE SET NULL,
+                FOREIGN KEY(attempt_id) REFERENCES agent_v2_attempts(id) ON DELETE SET NULL
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batches_task "
+            "ON agent_v2_task_batches(project_id, task_id, created_at, batch_id)"
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_items_order "
+            "ON agent_v2_task_batch_items(project_id, batch_id, ordinal, batch_item_id)"
+        )
+
+    @staticmethod
+    def _create_task_batch_control_table(connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """CREATE TABLE IF NOT EXISTS agent_v2_task_batch_controls (
+                control_id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                batch_id TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                action TEXT NOT NULL CHECK(action IN ('pause', 'resume')),
+                expected_control_version INTEGER NOT NULL,
+                result_control_version INTEGER NOT NULL,
+                result_status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                UNIQUE(project_id, control_id),
+                UNIQUE(project_id, batch_id, request_id),
+                FOREIGN KEY(project_id, batch_id)
+                    REFERENCES agent_v2_task_batches(project_id, batch_id) ON DELETE CASCADE
+            )"""
+        )
+        connection.execute(
+            "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_batch_controls_batch "
+            "ON agent_v2_task_batch_controls(project_id, batch_id, created_at, control_id)"
+        )
+
+    @classmethod
+    def _initialize_task_schema(cls, connection: sqlite3.Connection) -> None:
+        """Install the additive N02 schema and marker as one SQLite transaction."""
+
+        version = cls._preflight_task_schema(connection)
+        if version == AGENT_SCHEMA_VERSION:
+            return
+        # The legacy Agent tables/columns above are idempotently prepared first.
+        # Commit that compatibility step, then keep every N table and its version
+        # marker atomic: a crash cannot leave unversioned task rows behind.
+        connection.commit()
+        connection.execute("BEGIN IMMEDIATE")
+        try:
+            current = connection.execute(
+                "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+            ).fetchone() if "agent_v2_schema_meta" in cls._agent_task_tables(connection) else None
+            current_version = int(current[0]) if current is not None else 1
+            if current_version > AGENT_SCHEMA_VERSION:
+                raise StoryStateError(
+                    f"unsupported Agent schema version: {current_version} (supported: {AGENT_SCHEMA_VERSION})"
+                )
+            if current_version == AGENT_SCHEMA_VERSION:
+                connection.commit()
+                return
+            if current_version == AGENT_TASK_BATCH_SCHEMA_VERSION:
+                cls._create_task_batch_control_table(connection)
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_TASK_BATCH_CONTROL_SCHEMA_VERSION, _now()),
+                )
+                cls._preflight_task_schema(connection)
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version == AGENT_TASK_BATCH_CONTROL_SCHEMA_VERSION:
+                artifact_columns = {
+                    str(row[1])
+                    for row in connection.execute('PRAGMA table_info("agent_v2_artifacts")').fetchall()
+                }
+                if "parent_artifact_id" not in artifact_columns:
+                    connection.execute(
+                        "ALTER TABLE agent_v2_artifacts ADD COLUMN parent_artifact_id TEXT"
+                    )
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_v2_artifacts_parent "
+                    "ON agent_v2_artifacts(project_id, parent_artifact_id) "
+                    "WHERE parent_artifact_id IS NOT NULL"
+                )
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION, _now()),
+                )
+                cls._preflight_task_schema(connection)
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version == AGENT_ARTIFACT_LINEAGE_SCHEMA_VERSION:
+                attempt_columns = {
+                    str(row[1])
+                    for row in connection.execute('PRAGMA table_info("agent_v2_attempts")').fetchall()
+                }
+                if "retry_of_attempt_id" not in attempt_columns:
+                    connection.execute("ALTER TABLE agent_v2_attempts ADD COLUMN retry_of_attempt_id TEXT")
+                if "usage_json" not in attempt_columns:
+                    connection.execute("ALTER TABLE agent_v2_attempts ADD COLUMN usage_json TEXT")
+                artifact_columns = {
+                    str(row[1])
+                    for row in connection.execute('PRAGMA table_info("agent_v2_artifacts")').fetchall()
+                }
+                if "applied_result_json" not in artifact_columns:
+                    connection.execute(
+                        "ALTER TABLE agent_v2_artifacts "
+                        "ADD COLUMN applied_result_json TEXT NOT NULL DEFAULT '{}'"
+                    )
+                # Before v8, only a successful turn retained usage. Associate that
+                # snapshot with its successful current attempt; earlier failed runs
+                # remain explicitly unknown because no durable evidence exists.
+                rows = connection.execute(
+                    """SELECT attempt.id, turn.usage_json FROM agent_v2_attempts AS attempt
+                    JOIN agent_v2_turns AS turn ON turn.project_id = attempt.project_id
+                      AND turn.id = attempt.turn_id AND turn.current_attempt_id = attempt.id
+                    WHERE attempt.status = 'succeeded' AND attempt.usage_json IS NULL
+                      AND turn.usage_json IS NOT NULL AND turn.usage_json != '' AND turn.usage_json != '{}'"""
+                ).fetchall()
+                for row in rows:
+                    legacy_usage = _json(row["usage_json"], {})
+                    if isinstance(legacy_usage, Mapping):
+                        normalized_usage = _attempt_usage_json(legacy_usage)
+                        if normalized_usage is None:
+                            continue
+                        connection.execute(
+                            "UPDATE agent_v2_attempts SET usage_json = ? WHERE id = ? AND usage_json IS NULL",
+                            (normalized_usage, row["id"]),
+                        )
+                event_rows = connection.execute(
+                    """SELECT event.project_id, event.payload_json FROM agent_v2_events AS event
+                    WHERE event.type = 'artifact_applied'
+                    ORDER BY event.sequence""",
+                ).fetchall()
+                for event_row in event_rows:
+                    payload = _json(event_row["payload_json"], {})
+                    if not isinstance(payload, Mapping) or not payload.get("artifact_id"):
+                        continue
+                    result = {
+                        key: payload[key]
+                        for key in ("operation_id", "document_id", "path", "content_sha256")
+                        if key in payload
+                    }
+                    if result:
+                        connection.execute(
+                            "UPDATE agent_v2_artifacts SET applied_result_json = ? "
+                            "WHERE project_id = ? AND artifact_id = ? AND status = 'applied' "
+                            "AND applied_result_json = '{}'",
+                            (
+                                json.dumps(result, ensure_ascii=False, separators=(",", ":")),
+                                event_row["project_id"],
+                                payload["artifact_id"],
+                            ),
+                        )
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_agent_v2_attempts_retry_source "
+                    "ON agent_v2_attempts(project_id, retry_of_attempt_id) "
+                    "WHERE retry_of_attempt_id IS NOT NULL"
+                )
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_ATTEMPT_USAGE_SCHEMA_VERSION, _now()),
+                )
+                cls._preflight_task_schema(connection)
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version == AGENT_ATTEMPT_USAGE_SCHEMA_VERSION:
+                cls._create_event_recovery_tables(connection)
+                now = _now()
+                sessions = connection.execute(
+                    "SELECT id, project_id FROM agent_v2_sessions ORDER BY project_id, id"
+                ).fetchall()
+                for session in sessions:
+                    last_sequence = connection.execute(
+                        "SELECT COALESCE(MAX(sequence), 0) FROM agent_v2_events "
+                        "WHERE project_id = ? AND session_id = ?",
+                        (session["project_id"], session["id"]),
+                    ).fetchone()[0]
+                    connection.execute(
+                        """INSERT INTO agent_v2_event_state(
+                            project_id, session_id, epoch, last_sequence,
+                            earliest_replayable_sequence, snapshot_watermark,
+                            protocol_version, cleanup_enabled, updated_at
+                        ) VALUES (?, ?, ?, ?, 1, 0, ?, 0, ?)""",
+                        (
+                            session["project_id"], session["id"], uuid.uuid4().hex,
+                            int(last_sequence), AGENT_EVENT_RECOVERY_PROTOCOL_VERSION, now,
+                        ),
+                    )
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_EVENT_RECOVERY_SCHEMA_VERSION, now),
+                )
+                cls._preflight_task_schema(connection)
+                connection.commit()
+                return
+            if current_version == 4:
+                cls._create_task_batch_tables(connection)
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_TASK_BATCH_SCHEMA_VERSION, _now()),
+                )
+                # Do not stamp a partial v5 shape as current (for example, if
+                # an interrupted/manual migration left one table behind).
+                cls._preflight_task_schema(connection)
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version == 2:
+                duplicate_unscoped = connection.execute(
+                    """SELECT 1 FROM agent_v2_task_sessions
+                    WHERE item_id IS NULL
+                    GROUP BY project_id, task_id, session_id
+                    HAVING COUNT(*) > 1 LIMIT 1"""
+                ).fetchone()
+                if duplicate_unscoped is not None:
+                    raise StoryStateError(
+                        "Agent task session schema has duplicate task/session links; refusing to upgrade"
+                    )
+                link_columns = {
+                    str(row[1])
+                    for row in connection.execute(
+                        'PRAGMA table_info("agent_v2_task_sessions")'
+                    ).fetchall()
+                }
+                if "request_id" not in link_columns:
+                    connection.execute(
+                        "ALTER TABLE agent_v2_task_sessions "
+                        "ADD COLUMN request_id TEXT NOT NULL DEFAULT ''"
+                    )
+                if "request_hash" not in link_columns:
+                    connection.execute(
+                        "ALTER TABLE agent_v2_task_sessions "
+                        "ADD COLUMN request_hash TEXT NOT NULL DEFAULT ''"
+                    )
+                connection.execute(
+                    """UPDATE agent_v2_task_sessions
+                    SET request_id = 'legacy:' || link_id
+                    WHERE request_id IS NULL OR request_id = ''"""
+                )
+                connection.execute(
+                    """UPDATE agent_v2_task_sessions
+                    SET request_hash = 'legacy:' || link_id
+                    WHERE request_hash IS NULL OR request_hash = ''"""
+                )
+                cls._create_task_session_indexes(connection)
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_TASK_LINK_SCHEMA_VERSION, _now()),
+                )
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version == 3:
+                columns_by_table = {
+                    table: {
+                        str(row[1])
+                        for row in connection.execute(f'PRAGMA table_info("{table}")').fetchall()
+                    }
+                    for table in ("agent_v2_task_summaries", "agent_v2_task_decisions")
+                }
+                additions = {
+                    "agent_v2_task_summaries": {
+                        "request_id": "TEXT NOT NULL DEFAULT ''",
+                        "request_hash": "TEXT NOT NULL DEFAULT ''",
+                        "stale_reason": "TEXT NOT NULL DEFAULT ''",
+                    },
+                    "agent_v2_task_decisions": {
+                        "request_id": "TEXT NOT NULL DEFAULT ''",
+                        "request_hash": "TEXT NOT NULL DEFAULT ''",
+                        "accept_request_id": "TEXT",
+                        "accept_request_hash": "TEXT",
+                        "source_summary_id": "TEXT",
+                        "stale_reason": "TEXT NOT NULL DEFAULT ''",
+                    },
+                }
+                for table, fields in additions.items():
+                    for column, declaration in fields.items():
+                        if column not in columns_by_table[table]:
+                            connection.execute(
+                                f'ALTER TABLE "{table}" ADD COLUMN "{column}" {declaration}'
+                            )
+                connection.execute(
+                    """UPDATE agent_v2_task_summaries
+                    SET request_id = 'legacy:summary:' || summary_id,
+                        request_hash = 'legacy:summary:' || summary_id
+                    WHERE request_id IS NULL OR request_id = '' OR request_hash IS NULL OR request_hash = ''"""
+                )
+                connection.execute(
+                    """UPDATE agent_v2_task_decisions
+                    SET request_id = 'legacy:decision:' || decision_id,
+                        request_hash = 'legacy:decision:' || decision_id
+                    WHERE request_id IS NULL OR request_id = '' OR request_hash IS NULL OR request_hash = ''"""
+                )
+                cls._create_task_summary_indexes(connection)
+                cls._create_task_decision_indexes(connection)
+                connection.execute(
+                    "UPDATE agent_v2_schema_meta SET schema_version = ?, updated_at = ? WHERE id = 1",
+                    (AGENT_TASK_SUMMARY_SCHEMA_VERSION, _now()),
+                )
+                connection.commit()
+                return cls._initialize_task_schema(connection)
+            if current_version != 1:
+                raise StoryStateError("Agent schema metadata is invalid")
+
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_tasks (
+                    task_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    request_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    title TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'planned',
+                    control_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, task_id),
+                    UNIQUE(project_id, request_id)
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_task_items (
+                    item_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    target_kind TEXT NOT NULL CHECK(target_kind IN ('chapter', 'document')),
+                    target_id TEXT NOT NULL,
+                    base_version TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    ordinal INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, item_id),
+                    UNIQUE(project_id, task_id, item_id),
+                    UNIQUE(project_id, task_id, target_kind, target_id),
+                    UNIQUE(project_id, task_id, ordinal),
+                    FOREIGN KEY(project_id, task_id)
+                        REFERENCES agent_v2_tasks(project_id, task_id) ON DELETE CASCADE
+                )"""
+            )
+            connection.execute(
+                """CREATE INDEX IF NOT EXISTS idx_agent_v2_task_items_order
+                    ON agent_v2_task_items(project_id, task_id, ordinal, item_id)"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_task_sessions (
+                    link_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    item_id TEXT,
+                    session_id TEXT NOT NULL,
+                    relation TEXT NOT NULL DEFAULT 'continuation',
+                    request_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(project_id, link_id),
+                    UNIQUE(project_id, task_id, item_id, session_id),
+                    FOREIGN KEY(project_id, task_id)
+                        REFERENCES agent_v2_tasks(project_id, task_id) ON DELETE CASCADE,
+                    FOREIGN KEY(project_id, item_id)
+                        REFERENCES agent_v2_task_items(project_id, item_id) ON DELETE CASCADE,
+                    FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE
+                )"""
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_sessions_session "
+                "ON agent_v2_task_sessions(project_id, session_id, task_id)"
+            )
+            cls._create_task_session_indexes(connection)
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_task_summaries (
+                    summary_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    item_id TEXT,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'pending_review',
+                    content_text TEXT NOT NULL,
+                    source_turn_id TEXT,
+                    source_artifact_id TEXT,
+                    source_version TEXT,
+                    request_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    stale_reason TEXT NOT NULL DEFAULT '',
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, summary_id),
+                    UNIQUE(project_id, task_id, revision),
+                    FOREIGN KEY(project_id, task_id)
+                        REFERENCES agent_v2_tasks(project_id, task_id) ON DELETE CASCADE,
+                    FOREIGN KEY(project_id, item_id)
+                        REFERENCES agent_v2_task_items(project_id, item_id) ON DELETE CASCADE,
+                    FOREIGN KEY(source_turn_id) REFERENCES agent_v2_turns(id),
+                    FOREIGN KEY(source_artifact_id) REFERENCES agent_v2_artifacts(artifact_id)
+                )"""
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_summaries_source "
+                "ON agent_v2_task_summaries(project_id, task_id, status, revision)"
+            )
+            cls._create_task_summary_indexes(connection)
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_task_decisions (
+                    decision_id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    task_id TEXT NOT NULL,
+                    item_id TEXT,
+                    revision INTEGER NOT NULL DEFAULT 1,
+                    status TEXT NOT NULL DEFAULT 'proposed',
+                    content_text TEXT NOT NULL,
+                    source_turn_id TEXT,
+                    source_artifact_id TEXT,
+                    source_version TEXT,
+                    source_summary_id TEXT,
+                    accepted_at TEXT,
+                    request_id TEXT NOT NULL,
+                    request_hash TEXT NOT NULL,
+                    accept_request_id TEXT,
+                    accept_request_hash TEXT,
+                    stale_reason TEXT NOT NULL DEFAULT '',
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, decision_id),
+                    UNIQUE(project_id, task_id, revision),
+                    FOREIGN KEY(project_id, task_id)
+                        REFERENCES agent_v2_tasks(project_id, task_id) ON DELETE CASCADE,
+                    FOREIGN KEY(project_id, item_id)
+                        REFERENCES agent_v2_task_items(project_id, item_id) ON DELETE CASCADE,
+                    FOREIGN KEY(source_turn_id) REFERENCES agent_v2_turns(id),
+                    FOREIGN KEY(source_artifact_id) REFERENCES agent_v2_artifacts(artifact_id)
+                )"""
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS idx_agent_v2_task_decisions_source "
+                "ON agent_v2_task_decisions(project_id, task_id, status, revision)"
+            )
+            cls._create_task_decision_indexes(connection)
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS agent_v2_schema_meta (
+                    id INTEGER PRIMARY KEY CHECK(id = 1),
+                    schema_version INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                "INSERT INTO agent_v2_schema_meta(id, schema_version, updated_at) VALUES(1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET schema_version = excluded.schema_version, "
+                "updated_at = excluded.updated_at",
+                (AGENT_TASK_SUMMARY_SCHEMA_VERSION, _now()),
+            )
+            connection.commit()
+            return cls._initialize_task_schema(connection)
+        except Exception:
+            connection.rollback()
+            raise
+
+    @staticmethod
+    def get_agent_schema_version(story_store: StoryStateStore) -> int:
+        with story_store._connect() as connection:
+            exists = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_v2_schema_meta'"
+            ).fetchone()
+            if exists is None:
+                return 1
+            row = connection.execute(
+                "SELECT schema_version FROM agent_v2_schema_meta WHERE id = 1"
+            ).fetchone()
+            if row is None:
+                raise StoryStateError("Agent schema metadata is incomplete")
+            return int(row[0])
 
     @staticmethod
     def _id(prefix: str) -> str:
         return f"{prefix}_{uuid.uuid4().hex}"
+
+    @staticmethod
+    def _task_item_public(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "item_id": str(row["item_id"]),
+            "target_kind": str(row["target_kind"]),
+            "target_id": str(row["target_id"]),
+            "base_version": str(row["base_version"]),
+            "label": str(row["label"] or ""),
+            "ordinal": int(row["ordinal"]),
+            "status": str(row["status"]),
+            "version": int(row["version"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _task_session_public(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "link_id": str(row["link_id"]),
+            "project_id": str(row["project_id"]),
+            "task_id": str(row["task_id"]),
+            "item_id": str(row["item_id"]) if row["item_id"] is not None else None,
+            "session_id": str(row["session_id"]),
+            "relation": str(row["relation"]),
+            "created_at": str(row["created_at"]),
+        }
+
+    @staticmethod
+    def _task_summary_public(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "summary_id": str(row["summary_id"]),
+            "project_id": str(row["project_id"]),
+            "task_id": str(row["task_id"]),
+            "item_id": str(row["item_id"]) if row["item_id"] is not None else None,
+            "revision": int(row["revision"]),
+            "status": str(row["status"]),
+            "content_text": str(row["content_text"]),
+            "source_turn_id": str(row["source_turn_id"]) if row["source_turn_id"] else None,
+            "source_artifact_id": str(row["source_artifact_id"]) if row["source_artifact_id"] else None,
+            "source_version": str(row["source_version"]) if row["source_version"] is not None else None,
+            "stale_reason": str(row["stale_reason"] or ""),
+            "version": int(row["version"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _task_decision_public(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "decision_id": str(row["decision_id"]),
+            "project_id": str(row["project_id"]),
+            "task_id": str(row["task_id"]),
+            "item_id": str(row["item_id"]) if row["item_id"] is not None else None,
+            "revision": int(row["revision"]),
+            "status": str(row["status"]),
+            "content_text": str(row["content_text"]),
+            "source_turn_id": str(row["source_turn_id"]) if row["source_turn_id"] else None,
+            "source_artifact_id": str(row["source_artifact_id"]) if row["source_artifact_id"] else None,
+            "source_version": str(row["source_version"]) if row["source_version"] is not None else None,
+            "source_summary_id": str(row["source_summary_id"]) if row["source_summary_id"] else None,
+            "accepted_at": str(row["accepted_at"]) if row["accepted_at"] else None,
+            "stale_reason": str(row["stale_reason"] or ""),
+            "version": int(row["version"]),
+            "created_at": str(row["created_at"]),
+            "updated_at": str(row["updated_at"]),
+        }
+
+    @staticmethod
+    def _task_request_hash(payload: Mapping[str, Any]) -> str:
+        encoded = json.dumps(
+            dict(payload), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
+        if len(encoded) > MAX_AGENT_TASK_SUMMARY_REQUEST_BYTES:
+            raise AgentPayloadTooLarge("task summary or decision payload exceeds the UTF-8 byte limit")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def _task_source_version_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        task_id: str,
+        item_id: str | None,
+        source_turn_id: str | None = None,
+        source_artifact_id: str | None = None,
+    ) -> int | None:
+        """Return a source version only when its session is linked to this task."""
+
+        if source_turn_id and source_artifact_id:
+            raise ValueError("a task summary can bind one source kind at a time")
+        if not source_turn_id and not source_artifact_id:
+            return None
+        if source_turn_id:
+            query = """SELECT turn.version
+                FROM agent_v2_turns AS turn
+                WHERE turn.project_id = ? AND turn.id = ? AND EXISTS (
+                    SELECT 1 FROM agent_v2_task_sessions AS link
+                    WHERE link.project_id = turn.project_id
+                      AND link.task_id = ? AND link.session_id = turn.session_id"""
+            params: list[Any] = [self.project_id, source_turn_id, task_id]
+            if item_id is not None:
+                query += " AND (link.item_id IS NULL OR link.item_id = ?)"
+                params.append(item_id)
+            query += ")"
+            row = connection.execute(query, params).fetchone()
+        else:
+            query = """SELECT artifact.artifact_version
+                FROM agent_v2_artifacts AS artifact
+                WHERE artifact.project_id = ? AND artifact.artifact_id = ? AND EXISTS (
+                    SELECT 1 FROM agent_v2_task_sessions AS link
+                    WHERE link.project_id = artifact.project_id
+                      AND link.task_id = ? AND link.session_id = artifact.session_id"""
+            params = [self.project_id, source_artifact_id, task_id]
+            if item_id is not None:
+                query += " AND (link.item_id IS NULL OR link.item_id = ?)"
+                params.append(item_id)
+            query += ")"
+            row = connection.execute(query, params).fetchone()
+        if row is None:
+            raise KeyError("task source not found")
+        return int(row[0])
+
+    def _mark_task_sources_stale_connection(
+        self, connection: sqlite3.Connection, task_id: str
+    ) -> None:
+        now = _now()
+        for table, id_column, active_statuses in (
+            ("agent_v2_task_summaries", "summary_id", ("pending_review", "accepted")),
+            ("agent_v2_task_decisions", "decision_id", ("proposed", "accepted")),
+        ):
+            placeholders = ",".join("?" for _ in active_statuses)
+            rows = connection.execute(
+                f"""SELECT * FROM {table}
+                WHERE project_id = ? AND task_id = ? AND status IN ({placeholders})
+                  AND (source_turn_id IS NOT NULL OR source_artifact_id IS NOT NULL)""",
+                (self.project_id, task_id, *active_statuses),
+            ).fetchall()
+            for row in rows:
+                stale_reason = ""
+                try:
+                    actual_version = self._task_source_version_connection(
+                        connection,
+                        task_id=task_id,
+                        item_id=str(row["item_id"]) if row["item_id"] is not None else None,
+                        source_turn_id=str(row["source_turn_id"]) if row["source_turn_id"] else None,
+                        source_artifact_id=(
+                            str(row["source_artifact_id"]) if row["source_artifact_id"] else None
+                        ),
+                    )
+                except KeyError:
+                    actual_version = None
+                    stale_reason = "source_missing_or_unlinked"
+                if not stale_reason and str(actual_version) != str(row["source_version"]):
+                    stale_reason = "source_version_changed"
+                if stale_reason:
+                    connection.execute(
+                        f"""UPDATE {table} SET status = 'stale', stale_reason = ?,
+                            version = version + 1, updated_at = ?
+                            WHERE project_id = ? AND {id_column} = ? AND version = ?""",
+                        (stale_reason, now, self.project_id, row[id_column], row["version"]),
+                    )
+
+    @staticmethod
+    def _normalize_task_summary_text(content_text: str) -> str:
+        content = str(content_text or "")
+        if not content.strip():
+            raise ValueError("task summary or decision content is empty")
+        if len(content) > MAX_AGENT_TASK_SUMMARY_CHARS:
+            raise ValueError("task summary or decision content exceeds 20000 characters")
+        return content
+
+    @staticmethod
+    def _require_task_connection(connection: sqlite3.Connection, project_id: str, task_id: str) -> None:
+        if connection.execute(
+            "SELECT 1 FROM agent_v2_tasks WHERE project_id = ? AND task_id = ?",
+            (project_id, task_id),
+        ).fetchone() is None:
+            raise KeyError("agent task not found")
+
+    def list_task_summaries(self, task_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_task_connection(connection, self.project_id, str(task_id))
+            self._mark_task_sources_stale_connection(connection, str(task_id))
+            rows = connection.execute(
+                """SELECT * FROM agent_v2_task_summaries
+                WHERE project_id = ? AND task_id = ? ORDER BY revision DESC, summary_id DESC LIMIT ?""",
+                (self.project_id, str(task_id), bounded_limit),
+            ).fetchall()
+            return [self._task_summary_public(row) for row in rows]
+
+    def list_task_decisions(self, task_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._require_task_connection(connection, self.project_id, str(task_id))
+            self._mark_task_sources_stale_connection(connection, str(task_id))
+            rows = connection.execute(
+                """SELECT * FROM agent_v2_task_decisions
+                WHERE project_id = ? AND task_id = ? ORDER BY revision DESC, decision_id DESC LIMIT ?""",
+                (self.project_id, str(task_id), bounded_limit),
+            ).fetchall()
+            return [self._task_decision_public(row) for row in rows]
+
+    def create_task_summary(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        content_text: str,
+        item_id: str | None = None,
+        source_turn_id: str | None = None,
+        source_artifact_id: str | None = None,
+        source_version: int | None = None,
+    ) -> tuple[dict[str, Any], bool]:
+        task_id = str(task_id or "").strip()
+        request_id = str(request_id or "").strip()
+        content = self._normalize_task_summary_text(content_text)
+        item_id = str(item_id or "").strip() or None
+        source_turn_id = str(source_turn_id or "").strip() or None
+        source_artifact_id = str(source_artifact_id or "").strip() or None
+        if not task_id or not request_id or len(request_id) > 160:
+            raise ValueError("task_id and request_id are required")
+        if source_turn_id and source_artifact_id:
+            raise ValueError("a task summary can bind one source kind at a time")
+        if bool(source_turn_id or source_artifact_id) != (source_version is not None):
+            raise ValueError("source_version is required exactly when a source is bound")
+        payload = {
+            "operation": "create_task_summary",
+            "task_id": task_id,
+            "item_id": item_id,
+            "content_text": content,
+            "source_turn_id": source_turn_id,
+            "source_artifact_id": source_artifact_id,
+            "source_version": source_version,
+        }
+        request_hash = self._task_request_hash(payload)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND request_id = ?",
+                (self.project_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("summary request_id was already used with a different payload")
+                self._mark_task_sources_stale_connection(connection, task_id)
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                    (self.project_id, str(prior["summary_id"])),
+                ).fetchone()
+                if current is None:
+                    raise AgentConflict("idempotent task summary is incomplete")
+                return self._task_summary_public(current), False
+
+            self._require_task_connection(connection, self.project_id, task_id)
+            if item_id is not None and connection.execute(
+                """SELECT 1 FROM agent_v2_task_items
+                WHERE project_id = ? AND task_id = ? AND item_id = ?""",
+                (self.project_id, task_id, item_id),
+            ).fetchone() is None:
+                raise KeyError("task source not found")
+            actual_source_version = self._task_source_version_connection(
+                connection,
+                task_id=task_id,
+                item_id=item_id,
+                source_turn_id=source_turn_id,
+                source_artifact_id=source_artifact_id,
+            )
+            if actual_source_version != source_version:
+                raise AgentConflict("task summary source version changed")
+            revision = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM agent_v2_task_summaries "
+                    "WHERE project_id = ? AND task_id = ?",
+                    (self.project_id, task_id),
+                ).fetchone()[0]
+            )
+            now = _now()
+            summary_id = self._id("agent_task_summary")
+            connection.execute(
+                """INSERT INTO agent_v2_task_summaries(
+                    summary_id, project_id, task_id, item_id, revision, status, content_text,
+                    source_turn_id, source_artifact_id, source_version, request_id, request_hash,
+                    stale_reason, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, '', 1, ?, ?)""",
+                (
+                    summary_id,
+                    self.project_id,
+                    task_id,
+                    item_id,
+                    revision,
+                    content,
+                    source_turn_id,
+                    source_artifact_id,
+                    str(actual_source_version) if actual_source_version is not None else None,
+                    request_id,
+                    request_hash,
+                    now,
+                    now,
+                ),
+            )
+            row = connection.execute(
+                "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                (self.project_id, summary_id),
+            ).fetchone()
+            if row is None:
+                raise AgentConflict("task summary was not persisted")
+            return self._task_summary_public(row), True
+
+    def _task_public(self, connection: sqlite3.Connection, task_id: str) -> dict[str, Any] | None:
+        task = connection.execute(
+            "SELECT * FROM agent_v2_tasks WHERE project_id = ? AND task_id = ?",
+            (self.project_id, task_id),
+        ).fetchone()
+        if task is None:
+            return None
+        items = connection.execute(
+            "SELECT * FROM agent_v2_task_items WHERE project_id = ? AND task_id = ? "
+            "ORDER BY ordinal, item_id",
+            (self.project_id, task_id),
+        ).fetchall()
+        sessions = connection.execute(
+            """SELECT * FROM agent_v2_task_sessions
+            WHERE project_id = ? AND task_id = ? ORDER BY created_at, link_id""",
+            (self.project_id, task_id),
+        ).fetchall()
+        return {
+            "task_id": str(task["task_id"]),
+            "project_id": str(task["project_id"]),
+            "request_id": str(task["request_id"]),
+            "title": str(task["title"]),
+            "status": str(task["status"]),
+            "control_version": int(task["control_version"]),
+            "items": [self._task_item_public(row) for row in items],
+            "sessions": [self._task_session_public(row) for row in sessions],
+            "created_at": str(task["created_at"]),
+            "updated_at": str(task["updated_at"]),
+        }
+
+    def _task_batch_public(
+        self, connection: sqlite3.Connection, batch_id: str
+    ) -> dict[str, Any] | None:
+        batch = connection.execute(
+            "SELECT * FROM agent_v2_task_batches WHERE project_id = ? AND batch_id = ?",
+            (self.project_id, str(batch_id)),
+        ).fetchone()
+        if batch is None:
+            return None
+        rows = connection.execute(
+            """SELECT batch_item.*,
+                      attempt.status AS attempt_status,
+                      turn.status AS turn_status,
+                      attempt.run_id AS current_run_id
+            FROM agent_v2_task_batch_items AS batch_item
+            LEFT JOIN agent_v2_attempts AS attempt
+              ON attempt.project_id = batch_item.project_id AND attempt.id = batch_item.attempt_id
+            LEFT JOIN agent_v2_turns AS turn
+              ON turn.project_id = batch_item.project_id AND turn.id = batch_item.turn_id
+            WHERE batch_item.project_id = ? AND batch_item.batch_id = ?
+            ORDER BY batch_item.ordinal, batch_item.batch_item_id""",
+            (self.project_id, str(batch_id)),
+        ).fetchall()
+        turn_ids = sorted({str(row["turn_id"]) for row in rows if row["turn_id"] is not None})
+        attempts_by_turn: dict[str, list[dict[str, Any]]] = {turn_id: [] for turn_id in turn_ids}
+        if turn_ids:
+            placeholders = ", ".join("?" for _ in turn_ids)
+            attempt_rows = connection.execute(
+                f"SELECT * FROM agent_v2_attempts WHERE project_id = ? AND turn_id IN ({placeholders}) "
+                "ORDER BY turn_id, attempt_no, id",
+                (self.project_id, *turn_ids),
+            ).fetchall()
+            for attempt_row in attempt_rows:
+                attempt = self._attempt_row(attempt_row)
+                if attempt is not None:
+                    attempts_by_turn.setdefault(str(attempt["turn_id"]), []).append(attempt)
+        counts = {
+            status: 0
+            for status in (
+                "pending", "queued", "running", "waiting_user", "succeeded",
+                "failed", "canceled", "outcome_unknown", "unknown",
+            )
+        }
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            raw_status = str(
+                row["attempt_status"]
+                or row["turn_status"]
+                or ("pending" if row["turn_id"] is None else "unknown")
+            )
+            status = raw_status if raw_status in counts else "unknown"
+            counts[status] += 1
+            items.append(
+                {
+                    "batch_item_id": str(row["batch_item_id"]),
+                    "item_id": str(row["item_id"]),
+                    "ordinal": int(row["ordinal"]),
+                    "status": status,
+                    "turn_id": str(row["turn_id"]) if row["turn_id"] is not None else None,
+                    "attempt_id": str(row["attempt_id"]) if row["attempt_id"] is not None else None,
+                    "run_id": str(row["current_run_id"] or row["run_id"])
+                    if row["current_run_id"] or row["run_id"]
+                    else None,
+                    "attempts": [
+                        public_attempt(attempt)
+                        for attempt in attempts_by_turn.get(str(row["turn_id"] or ""), [])
+                    ],
+                    "usage": _aggregate_attempt_usage(
+                        attempts_by_turn.get(str(row["turn_id"] or ""), [])
+                    ),
+                    "created_at": str(row["created_at"]),
+                    "updated_at": str(row["updated_at"]),
+                }
+            )
+
+        persisted_status = str(batch["status"])
+        if persisted_status in {"pause_requested", "paused", "canceled", "outcome_unknown"}:
+            status = persisted_status
+        elif counts["outcome_unknown"]:
+            status = "outcome_unknown"
+        elif counts["waiting_user"]:
+            status = "waiting_user"
+        elif counts["running"]:
+            status = "running"
+        elif counts["queued"]:
+            status = "queued"
+        elif items and counts["succeeded"] == len(items):
+            status = "succeeded"
+        elif counts["failed"]:
+            status = "partially_failed" if counts["succeeded"] or counts["pending"] else "failed"
+        elif counts["canceled"]:
+            status = "canceled"
+        elif counts["succeeded"]:
+            status = "in_progress"
+        else:
+            status = persisted_status
+
+        return {
+            "batch_id": str(batch["batch_id"]),
+            "project_id": str(batch["project_id"]),
+            "task_id": str(batch["task_id"]),
+            "request_id": str(batch["request_id"]),
+            "status": status,
+            "control_version": int(batch["control_version"]),
+            "items": items,
+            "usage": _aggregate_attempt_usage(
+                [attempt for values in attempts_by_turn.values() for attempt in values]
+            ),
+            "progress": {
+                "completed": counts["succeeded"],
+                "total": len(items),
+                "counts": counts,
+            },
+            "created_at": str(batch["created_at"]),
+            "updated_at": str(batch["updated_at"]),
+        }
+
+    @staticmethod
+    def _normalize_task_batch_request(
+        *, request_id: str, item_ids: Sequence[str], task_id: str
+    ) -> tuple[str, list[str], str]:
+        normalized_request_id = str(request_id or "").strip()
+        normalized_task_id = str(task_id or "").strip()
+        if not normalized_request_id or len(normalized_request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        if not normalized_task_id or len(normalized_task_id) > 160:
+            raise ValueError("task_id must contain 1 to 160 characters")
+        if not isinstance(item_ids, Sequence) or isinstance(item_ids, (str, bytes)):
+            raise ValueError("batch item_ids must be a list")
+        if not 1 <= len(item_ids) <= MAX_AGENT_TASK_ITEMS:
+            raise ValueError(f"batch must contain 1 to {MAX_AGENT_TASK_ITEMS} items")
+        normalized_items = [str(item_id or "").strip() for item_id in item_ids]
+        if any(not item_id or len(item_id) > 160 for item_id in normalized_items):
+            raise ValueError("each batch item_id must contain 1 to 160 characters")
+        if len(set(normalized_items)) != len(normalized_items):
+            raise ValueError("batch item_ids must be unique")
+        payload = {"task_id": normalized_task_id, "item_ids": normalized_items}
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > MAX_AGENT_TASK_REQUEST_BYTES:
+            raise AgentPayloadTooLarge("task batch payload exceeds the UTF-8 byte limit")
+        request_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        return normalized_request_id, normalized_items, request_hash
+
+    def create_task_batch(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        item_ids: Sequence[str],
+    ) -> tuple[dict[str, Any], bool]:
+        """Persist an ordered task batch without creating another execution engine."""
+
+        normalized_task_id = str(task_id or "").strip()
+        normalized_request_id, normalized_item_ids, request_hash = self._normalize_task_batch_request(
+            task_id=normalized_task_id,
+            request_id=request_id,
+            item_ids=item_ids,
+        )
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            task = connection.execute(
+                "SELECT 1 FROM agent_v2_tasks WHERE project_id = ? AND task_id = ?",
+                (self.project_id, normalized_task_id),
+            ).fetchone()
+            if task is None:
+                raise KeyError("agent task not found")
+            existing = connection.execute(
+                "SELECT batch_id, request_hash FROM agent_v2_task_batches "
+                "WHERE project_id = ? AND request_id = ?",
+                (self.project_id, normalized_request_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["request_hash"]) != request_hash:
+                    raise AgentConflict("task batch request_id was already used with a different payload")
+                batch = self._task_batch_public(connection, str(existing["batch_id"]))
+                if batch is None:
+                    raise AgentConflict("idempotent task batch record is incomplete")
+                return batch, False
+
+            placeholders = ", ".join("?" for _ in normalized_item_ids)
+            found = {
+                str(row[0])
+                for row in connection.execute(
+                    f"SELECT item_id FROM agent_v2_task_items WHERE project_id = ? AND task_id = ? "
+                    f"AND item_id IN ({placeholders})",
+                    (self.project_id, normalized_task_id, *normalized_item_ids),
+                ).fetchall()
+            }
+            if found != set(normalized_item_ids):
+                raise KeyError("agent task item not found")
+
+            batch_id = self._id("agent_task_batch")
+            connection.execute(
+                """INSERT INTO agent_v2_task_batches(
+                    batch_id, project_id, task_id, request_id, request_hash, status,
+                    control_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'planned', 1, ?, ?)""",
+                (
+                    batch_id, self.project_id, normalized_task_id, normalized_request_id,
+                    request_hash, now, now,
+                ),
+            )
+            for ordinal, item_id in enumerate(normalized_item_ids):
+                connection.execute(
+                    """INSERT INTO agent_v2_task_batch_items(
+                        batch_item_id, project_id, task_id, batch_id, item_id, ordinal,
+                        turn_id, attempt_id, run_id, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?)""",
+                    (
+                        self._id("agent_task_batch_item"), self.project_id, normalized_task_id,
+                        batch_id, item_id, ordinal, now, now,
+                    ),
+                )
+            batch = self._task_batch_public(connection, batch_id)
+            if batch is None:
+                raise AgentConflict("task batch creation did not produce a readable record")
+            return batch, True
+
+    def get_task_batch(self, task_id: str, batch_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM agent_v2_task_batches WHERE project_id = ? "
+                "AND task_id = ? AND batch_id = ?",
+                (self.project_id, str(task_id), str(batch_id)),
+            ).fetchone()
+            return self._task_batch_public(connection, str(batch_id)) if row is not None else None
+
+    def request_task_batch_pause(
+        self,
+        task_id: str,
+        batch_id: str,
+        *,
+        request_id: str,
+        expected_control_version: int,
+    ) -> tuple[dict[str, Any], bool]:
+        """Persist an author pause request without canceling current work or approval."""
+
+        normalized_task_id = str(task_id or "").strip()
+        normalized_batch_id = str(batch_id or "").strip()
+        normalized_request_id = str(request_id or "").strip()
+        expected_version = int(expected_control_version)
+        if not normalized_task_id or len(normalized_task_id) > 160:
+            raise ValueError("task_id must contain 1 to 160 characters")
+        if not normalized_batch_id or len(normalized_batch_id) > 160:
+            raise ValueError("batch_id must contain 1 to 160 characters")
+        if not normalized_request_id or len(normalized_request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        if expected_version < 1 or expected_version > 1_000_000:
+            raise ValueError("expected_control_version must be between 1 and 1000000")
+        payload = {
+            "action": "pause",
+            "task_id": normalized_task_id,
+            "batch_id": normalized_batch_id,
+            "expected_control_version": expected_version,
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        request_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
+            batch = connection.execute(
+                """SELECT * FROM agent_v2_task_batches
+                WHERE project_id = ? AND task_id = ? AND batch_id = ?""",
+                (self.project_id, normalized_task_id, normalized_batch_id),
+            ).fetchone()
+            if batch is None:
+                raise KeyError("agent task batch not found")
+            prior = connection.execute(
+                """SELECT request_hash FROM agent_v2_task_batch_controls
+                WHERE project_id = ? AND batch_id = ? AND request_id = ?""",
+                (self.project_id, normalized_batch_id, normalized_request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("task batch control request_id was reused with a different payload")
+                prior_result = self._task_batch_public(connection, normalized_batch_id)
+                if prior_result is None:
+                    raise AgentConflict("idempotent task batch control is incomplete")
+                return prior_result, False
+
+            current = self._task_batch_public(connection, normalized_batch_id)
+            if current is None:
+                raise KeyError("agent task batch not found")
+            if int(batch["control_version"]) != expected_version:
+                raise AgentConflict("task batch control version precondition failed")
+            if current["status"] in {
+                "pause_requested", "paused", "canceled", "succeeded", "failed", "outcome_unknown",
+            }:
+                raise AgentConflict("task batch cannot be paused from its current state")
+            if not any(
+                item["status"] in {"pending", "queued", "running", "waiting_user"}
+                for item in current["items"]
+            ):
+                raise AgentConflict("task batch has no remaining work to pause")
+
+            next_version = expected_version + 1
+            cursor = connection.execute(
+                """UPDATE agent_v2_task_batches
+                SET status = 'pause_requested', control_version = ?, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND batch_id = ? AND control_version = ?""",
+                (
+                    next_version, now, self.project_id, normalized_task_id,
+                    normalized_batch_id, expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("task batch changed before pause request")
+            connection.execute(
+                """INSERT INTO agent_v2_task_batch_controls(
+                    control_id, project_id, task_id, batch_id, request_id, request_hash,
+                    action, expected_control_version, result_control_version,
+                    result_status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pause', ?, ?, 'pause_requested', ?)""",
+                (
+                    self._id("agent_task_batch_control"), self.project_id,
+                    normalized_task_id, normalized_batch_id, normalized_request_id,
+                    request_hash, expected_version, next_version, now,
+                ),
+            )
+            self._settle_task_batch_pause_connection(
+                connection, normalized_batch_id, now=now
+            )
+            result = self._task_batch_public(connection, normalized_batch_id)
+            if result is None:
+                raise AgentConflict("task batch pause request did not produce a readable record")
+            return result, True
+
+    def _settle_task_batch_pause_connection(
+        self, connection: sqlite3.Connection, batch_id: str, *, now: str
+    ) -> str | None:
+        """Confirm pause only after every bound attempt and operation has a known boundary."""
+
+        batch = connection.execute(
+            "SELECT status FROM agent_v2_task_batches WHERE project_id = ? AND batch_id = ?",
+            (self.project_id, str(batch_id)),
+        ).fetchone()
+        if batch is None or str(batch["status"]) != "pause_requested":
+            return str(batch["status"]) if batch is not None else None
+
+        rows = connection.execute(
+            """SELECT batch_item.turn_id, attempt.status AS attempt_status,
+                      turn.status AS turn_status
+            FROM agent_v2_task_batch_items AS batch_item
+            LEFT JOIN agent_v2_attempts AS attempt
+              ON attempt.project_id = batch_item.project_id AND attempt.id = batch_item.attempt_id
+            LEFT JOIN agent_v2_turns AS turn
+              ON turn.project_id = batch_item.project_id AND turn.id = batch_item.turn_id
+            WHERE batch_item.project_id = ? AND batch_item.batch_id = ?""",
+            (self.project_id, str(batch_id)),
+        ).fetchall()
+        attempt_statuses = {
+            str(row["attempt_status"] or "pending") for row in rows
+        } | {str(row["turn_status"] or "pending") for row in rows}
+        turn_ids = [str(row["turn_id"]) for row in rows if row["turn_id"]]
+        running = bool(attempt_statuses & {"running"})
+        operation_statuses: set[str] = set()
+        if turn_ids:
+            placeholders = ", ".join("?" for _ in turn_ids)
+            operation_statuses = {
+                str(row[0])
+                for row in connection.execute(
+                    f"SELECT status FROM agent_v2_operations WHERE project_id = ? "
+                    f"AND turn_id IN ({placeholders})",
+                    (self.project_id, *turn_ids),
+                ).fetchall()
+            }
+        if "outcome_unknown" in attempt_statuses or "outcome_unknown" in operation_statuses:
+            target_status = "outcome_unknown"
+        elif running or operation_statuses & {"planned", "running"}:
+            return "pause_requested"
+        else:
+            target_status = "paused"
+
+        connection.execute(
+            "UPDATE agent_v2_task_batches SET status = ?, updated_at = ? "
+            "WHERE project_id = ? AND batch_id = ? AND status = 'pause_requested'",
+            (target_status, now, self.project_id, str(batch_id)),
+        )
+        connection.execute(
+            """UPDATE agent_v2_task_batch_controls SET result_status = ?
+            WHERE control_id = (
+                SELECT control_id FROM agent_v2_task_batch_controls
+                WHERE project_id = ? AND batch_id = ? AND action = 'pause'
+                ORDER BY created_at DESC, control_id DESC LIMIT 1
+            )""",
+            (target_status, self.project_id, str(batch_id)),
+        )
+        return target_status
+
+    def settle_task_batch_pause(self, batch_id: str) -> dict[str, Any] | None:
+        """Advance a pause request at a run boundary; unknown work is never called paused."""
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            self._settle_task_batch_pause_connection(connection, batch_id, now=_now())
+            return self._task_batch_public(connection, str(batch_id))
+
+    def has_task_batch_control_request(self, batch_id: str, request_id: str) -> bool:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM agent_v2_task_batch_controls "
+                "WHERE project_id = ? AND batch_id = ? AND request_id = ? LIMIT 1",
+                (self.project_id, str(batch_id), str(request_id)),
+            ).fetchone()
+        return row is not None
+
+    def request_task_batch_resume(
+        self,
+        task_id: str,
+        batch_id: str,
+        *,
+        request_id: str,
+        expected_control_version: int,
+        authorization_modes: Mapping[str, str],
+    ) -> tuple[dict[str, Any], bool]:
+        """Explicitly reopen a safely paused batch after host-side revalidation."""
+
+        normalized_task_id = str(task_id or "").strip()
+        normalized_batch_id = str(batch_id or "").strip()
+        normalized_request_id = str(request_id or "").strip()
+        expected_version = int(expected_control_version)
+        if not normalized_task_id or len(normalized_task_id) > 160:
+            raise ValueError("task_id must contain 1 to 160 characters")
+        if not normalized_batch_id or len(normalized_batch_id) > 160:
+            raise ValueError("batch_id must contain 1 to 160 characters")
+        if not normalized_request_id or len(normalized_request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        if expected_version < 1 or expected_version > 1_000_000:
+            raise ValueError("expected_control_version must be between 1 and 1000000")
+        payload = {
+            "action": "resume",
+            "task_id": normalized_task_id,
+            "batch_id": normalized_batch_id,
+            "expected_control_version": expected_version,
+        }
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        request_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        normalized_authorizations = {
+            str(attempt_id): normalize_authorization_mode(mode)
+            for attempt_id, mode in authorization_modes.items()
+        }
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            now = _now()
+            batch = connection.execute(
+                "SELECT * FROM agent_v2_task_batches WHERE project_id = ? AND task_id = ? AND batch_id = ?",
+                (self.project_id, normalized_task_id, normalized_batch_id),
+            ).fetchone()
+            if batch is None:
+                raise KeyError("agent task batch not found")
+            prior = connection.execute(
+                "SELECT request_hash FROM agent_v2_task_batch_controls "
+                "WHERE project_id = ? AND batch_id = ? AND request_id = ?",
+                (self.project_id, normalized_batch_id, normalized_request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("task batch control request_id was reused with a different payload")
+                prior_result = self._task_batch_public(connection, normalized_batch_id)
+                if prior_result is None:
+                    raise AgentConflict("idempotent task batch control is incomplete")
+                return prior_result, False
+
+            current = self._task_batch_public(connection, normalized_batch_id)
+            if current is None:
+                raise KeyError("agent task batch not found")
+            if current["status"] != "paused":
+                raise AgentConflict("task batch must reach a safe paused boundary before resume")
+            if int(batch["control_version"]) != expected_version:
+                raise AgentConflict("task batch control version precondition failed")
+            if any(item["status"] in {"outcome_unknown", "unknown"} for item in current["items"]):
+                raise AgentConflict("task batch contains work with an unknown outcome")
+
+            bound_turn_ids = [str(item["turn_id"]) for item in current["items"] if item.get("turn_id")]
+            if bound_turn_ids:
+                placeholders = ", ".join("?" for _ in bound_turn_ids)
+                active = connection.execute(
+                    f"SELECT 1 FROM agent_v2_attempts WHERE project_id = ? "
+                    f"AND turn_id IN ({placeholders}) AND status = 'running' LIMIT 1",
+                    (self.project_id, *bound_turn_ids),
+                ).fetchone()
+                if active is not None:
+                    raise AgentConflict("task batch has a running attempt")
+                unresolved_operation = connection.execute(
+                    f"SELECT 1 FROM agent_v2_operations WHERE project_id = ? "
+                    f"AND turn_id IN ({placeholders}) AND status IN ('planned', 'running', 'outcome_unknown') LIMIT 1",
+                    (self.project_id, *bound_turn_ids),
+                ).fetchone()
+                if unresolved_operation is not None:
+                    raise AgentConflict("task batch has an operation without a proven outcome")
+
+            queued_rows = connection.execute(
+                """SELECT attempt.id, attempt.status, attempt.config_json
+                FROM agent_v2_task_batch_items AS batch_item
+                JOIN agent_v2_attempts AS attempt
+                  ON attempt.project_id = batch_item.project_id AND attempt.id = batch_item.attempt_id
+                WHERE batch_item.project_id = ? AND batch_item.batch_id = ?
+                  AND attempt.status = 'queued'""",
+                (self.project_id, normalized_batch_id),
+            ).fetchall()
+            queued_ids = {str(row["id"]) for row in queued_rows}
+            if queued_ids != set(normalized_authorizations):
+                raise AgentConflict("queued batch attempts changed during resume validation")
+            for row in queued_rows:
+                config = _json(row["config_json"], {})
+                config["authorization_mode"] = normalized_authorizations[str(row["id"])]
+                connection.execute(
+                    "UPDATE agent_v2_attempts SET config_json = ?, version = version + 1 "
+                    "WHERE id = ? AND project_id = ? AND status = 'queued'",
+                    (
+                        json.dumps(config, ensure_ascii=False, separators=(",", ":")),
+                        str(row["id"]), self.project_id,
+                    ),
+                )
+
+            next_version = expected_version + 1
+            cursor = connection.execute(
+                """UPDATE agent_v2_task_batches SET status = 'queued', control_version = ?, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND batch_id = ?
+                  AND status = 'paused' AND control_version = ?""",
+                (
+                    next_version, now, self.project_id, normalized_task_id,
+                    normalized_batch_id, expected_version,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise AgentConflict("task batch changed before resume")
+            connection.execute(
+                """INSERT INTO agent_v2_task_batch_controls(
+                    control_id, project_id, task_id, batch_id, request_id, request_hash,
+                    action, expected_control_version, result_control_version,
+                    result_status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'resume', ?, ?, 'queued', ?)""",
+                (
+                    self._id("agent_task_batch_control"), self.project_id,
+                    normalized_task_id, normalized_batch_id, normalized_request_id,
+                    request_hash, expected_version, next_version, now,
+                ),
+            )
+            result = self._task_batch_public(connection, normalized_batch_id)
+            if result is None:
+                raise AgentConflict("task batch resume did not produce a readable record")
+            return result, True
+
+    def list_task_batches(self, task_id: str, *, limit: int = 50) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(
+                "SELECT batch_id FROM agent_v2_task_batches WHERE project_id = ? AND task_id = ? "
+                "ORDER BY created_at DESC, batch_id DESC LIMIT ?",
+                (self.project_id, str(task_id), bounded_limit),
+            ).fetchall()
+            return [
+                batch
+                for row in rows
+                if (batch := self._task_batch_public(connection, str(row["batch_id"]))) is not None
+            ]
+
+    def get_turn_batch_binding(self, turn_id: str) -> dict[str, str] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT task_id, batch_id, item_id
+                FROM agent_v2_task_batch_items
+                WHERE project_id = ? AND turn_id = ?""",
+                (self.project_id, str(turn_id)),
+            ).fetchone()
+        if row is None:
+            return None
+        return {key: str(row[key]) for key in ("task_id", "batch_id", "item_id")}
+
+    def attempt_blocked_by_task_batch_control(self, attempt_id: str) -> bool:
+        with self._lock, self._connect() as connection:
+            return self._attempt_blocked_by_task_batch_control_connection(
+                connection, str(attempt_id)
+            )
+
+    def _attempt_blocked_by_task_batch_control_connection(
+        self, connection: sqlite3.Connection, attempt_id: str
+    ) -> bool:
+        current = connection.execute(
+            """SELECT batch_item.batch_id, batch_item.ordinal, batch.status
+            FROM agent_v2_task_batch_items AS batch_item
+            JOIN agent_v2_task_batches AS batch
+              ON batch.project_id = batch_item.project_id AND batch.batch_id = batch_item.batch_id
+            WHERE batch_item.project_id = ? AND batch_item.attempt_id = ? LIMIT 1""",
+            (self.project_id, str(attempt_id)),
+        ).fetchone()
+        if current is None:
+            return False
+        if str(current["status"]) in {"pause_requested", "paused", "canceled", "outcome_unknown"}:
+            return True
+        batch_id = str(current["batch_id"])
+        ordinal = int(current["ordinal"])
+        active_peer = connection.execute(
+            """SELECT 1 FROM agent_v2_task_batch_items AS peer
+            JOIN agent_v2_attempts AS attempt
+              ON attempt.project_id = peer.project_id AND attempt.id = peer.attempt_id
+            WHERE peer.project_id = ? AND peer.batch_id = ?
+              AND peer.attempt_id != ? AND attempt.status = 'running' LIMIT 1""",
+            (self.project_id, batch_id, str(attempt_id)),
+        ).fetchone()
+        if active_peer is not None:
+            return True
+        earlier = connection.execute(
+            """SELECT attempt.status AS attempt_status, turn.status AS turn_status,
+                      prior.turn_id
+            FROM agent_v2_task_batch_items AS prior
+            LEFT JOIN agent_v2_attempts AS attempt
+              ON attempt.project_id = prior.project_id AND attempt.id = prior.attempt_id
+            LEFT JOIN agent_v2_turns AS turn
+              ON turn.project_id = prior.project_id AND turn.id = prior.turn_id
+            WHERE prior.project_id = ? AND prior.batch_id = ? AND prior.ordinal < ?""",
+            (self.project_id, batch_id, ordinal),
+        ).fetchall()
+        return any(
+            str(row["attempt_status"] or row["turn_status"] or "pending") != "succeeded"
+            for row in earlier
+        )
+
+    def validate_task_batch_binding(
+        self,
+        session_id: str,
+        *,
+        task_id: str,
+        batch_id: str,
+        item_id: str,
+    ) -> None:
+        """Fail invalid task/session associations before message preparation side effects."""
+
+        normalized = tuple(str(value or "").strip() for value in (task_id, batch_id, item_id))
+        if not all(normalized):
+            raise ValueError("task_id, batch_id and item_id must be provided together")
+        with self._lock, self._connect() as connection:
+            batch_item = connection.execute(
+                """SELECT batch_item.batch_item_id, batch_item.turn_id, batch_item.attempt_id,
+                          batch.status AS batch_status
+                FROM agent_v2_task_batch_items AS batch_item
+                JOIN agent_v2_task_batches AS batch
+                  ON batch.project_id = batch_item.project_id AND batch.batch_id = batch_item.batch_id
+                WHERE batch_item.project_id = ? AND batch_item.task_id = ?
+                  AND batch_item.batch_id = ? AND batch_item.item_id = ?""",
+                (self.project_id, *normalized),
+            ).fetchone()
+            if batch_item is None:
+                raise KeyError("agent task batch item not found")
+            linked_session = connection.execute(
+                """SELECT 1 FROM agent_v2_task_sessions
+                WHERE project_id = ? AND task_id = ? AND session_id = ?
+                  AND (item_id IS NULL OR item_id = ?)
+                LIMIT 1""",
+                (self.project_id, normalized[0], str(session_id), normalized[2]),
+            ).fetchone()
+            if linked_session is None:
+                raise AgentConflict("session must be linked to the task before binding a turn")
+            if str(batch_item["batch_status"]) in {
+                "pause_requested", "paused", "canceled", "outcome_unknown",
+            }:
+                raise AgentConflict("task batch is not accepting new turns")
+            if batch_item["turn_id"] is not None or batch_item["attempt_id"] is not None:
+                raise AgentConflict("task batch item already has a turn")
+
+    @staticmethod
+    def _normalize_task_request(
+        *, request_id: str, title: str, items: Sequence[Mapping[str, Any]]
+    ) -> tuple[str, str, list[dict[str, str]], str]:
+        normalized_request_id = str(request_id or "").strip()
+        normalized_title = str(title or "").strip()
+        if not normalized_request_id or len(normalized_request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        if not normalized_title or len(normalized_title) > 160:
+            raise ValueError("task title must contain 1 to 160 characters")
+        if not isinstance(items, Sequence) or isinstance(items, (str, bytes)):
+            raise ValueError("task items must be a list")
+        if not 1 <= len(items) <= MAX_AGENT_TASK_ITEMS:
+            raise ValueError(f"task must contain 1 to {MAX_AGENT_TASK_ITEMS} items")
+        normalized_items: list[dict[str, str]] = []
+        targets: set[tuple[str, str]] = set()
+        for raw in items:
+            if not isinstance(raw, Mapping):
+                raise ValueError("each task item must be an object")
+            target_kind = str(raw.get("target_kind") or "").strip()
+            target_id = str(raw.get("target_id") or "").strip()
+            base_version = str(raw.get("base_version") or "").strip()
+            label = str(raw.get("label") or "").strip()
+            if target_kind not in {"chapter", "document"}:
+                raise ValueError("unsupported task target kind")
+            if not target_id or len(target_id) > 128:
+                raise ValueError("target_id must contain 1 to 128 characters")
+            if not base_version or len(base_version) > 128:
+                raise ValueError("base_version must contain 1 to 128 characters")
+            if len(label) > 160:
+                raise ValueError("task item label exceeds 160 characters")
+            identity = (target_kind, target_id)
+            if identity in targets:
+                raise ValueError("a task cannot contain the same target more than once")
+            targets.add(identity)
+            normalized_items.append(
+                {
+                    "target_kind": target_kind,
+                    "target_id": target_id,
+                    "base_version": base_version,
+                    "label": label,
+                }
+            )
+        payload = {"title": normalized_title, "items": normalized_items}
+        encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > MAX_AGENT_TASK_REQUEST_BYTES:
+            raise AgentPayloadTooLarge("task payload exceeds the UTF-8 byte limit")
+        request_hash = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+        return normalized_request_id, normalized_title, normalized_items, request_hash
+
+    def create_task(
+        self,
+        *,
+        request_id: str,
+        title: str,
+        items: Sequence[Mapping[str, Any]],
+    ) -> tuple[dict[str, Any], bool]:
+        """Create a project-scoped task or return its idempotent prior result."""
+
+        normalized_request_id, normalized_title, normalized_items, request_hash = (
+            self._normalize_task_request(request_id=request_id, title=title, items=items)
+        )
+        now = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            existing = connection.execute(
+                "SELECT task_id, request_hash FROM agent_v2_tasks "
+                "WHERE project_id = ? AND request_id = ?",
+                (self.project_id, normalized_request_id),
+            ).fetchone()
+            if existing is not None:
+                if str(existing["request_hash"]) != request_hash:
+                    raise AgentConflict("task request_id was already used with a different payload")
+                task = self._task_public(connection, str(existing["task_id"]))
+                if task is None:
+                    raise AgentConflict("idempotent task record is incomplete")
+                return task, False
+
+            task_id = self._id("agent_task")
+            connection.execute(
+                """INSERT INTO agent_v2_tasks(
+                    task_id, project_id, request_id, request_hash, title, status,
+                    control_version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'planned', 1, ?, ?)""",
+                (
+                    task_id,
+                    self.project_id,
+                    normalized_request_id,
+                    request_hash,
+                    normalized_title,
+                    now,
+                    now,
+                ),
+            )
+            for ordinal, item in enumerate(normalized_items):
+                connection.execute(
+                    """INSERT INTO agent_v2_task_items(
+                        item_id, project_id, task_id, target_kind, target_id,
+                        base_version, label, ordinal, status, version, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, ?, ?)""",
+                    (
+                        self._id("agent_task_item"),
+                        self.project_id,
+                        task_id,
+                        item["target_kind"],
+                        item["target_id"],
+                        item["base_version"],
+                        item["label"],
+                        ordinal,
+                        now,
+                        now,
+                    ),
+                )
+            task = self._task_public(connection, task_id)
+            if task is None:
+                raise AgentConflict("task creation did not produce a readable record")
+            return task, True
+
+    def get_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            return self._task_public(connection, str(task_id))
+
+    def get_task_item(self, task_id: str, item_id: str) -> dict[str, Any] | None:
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                """SELECT * FROM agent_v2_task_items
+                WHERE project_id = ? AND task_id = ? AND item_id = ?""",
+                (self.project_id, str(task_id), str(item_id)),
+            ).fetchone()
+        return self._task_item_public(row) if row is not None else None
+
+    def link_task_session(
+        self,
+        task_id: str,
+        *,
+        request_id: str,
+        session_id: str,
+        item_id: str | None = None,
+        relation: str = "continuation",
+    ) -> tuple[dict[str, Any], bool]:
+        """Link an existing same-project session without moving its history or authority."""
+
+        normalized_task_id = str(task_id or "").strip()
+        normalized_request_id = str(request_id or "").strip()
+        normalized_session_id = str(session_id or "").strip()
+        normalized_item_id = str(item_id or "").strip() or None
+        normalized_relation = str(relation or "").strip()
+        if not normalized_task_id or len(normalized_task_id) > 160:
+            raise ValueError("task_id must contain 1 to 160 characters")
+        if not normalized_request_id or len(normalized_request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        if not normalized_session_id or len(normalized_session_id) > 160:
+            raise ValueError("session_id must contain 1 to 160 characters")
+        if normalized_item_id is not None and len(normalized_item_id) > 160:
+            raise ValueError("item_id exceeds 160 characters")
+        if normalized_relation not in {"continuation", "item_work", "review"}:
+            raise ValueError("unsupported task session relation")
+
+        request_payload = {
+            "task_id": normalized_task_id,
+            "item_id": normalized_item_id,
+            "session_id": normalized_session_id,
+            "relation": normalized_relation,
+        }
+        request_hash = hashlib.sha256(
+            json.dumps(request_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+            .encode("utf-8")
+        ).hexdigest()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                """SELECT link_id, request_hash FROM agent_v2_task_sessions
+                WHERE project_id = ? AND request_id = ?""",
+                (self.project_id, normalized_request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict(
+                        "task session request_id was already used with a different payload"
+                    )
+                existing = connection.execute(
+                    """SELECT * FROM agent_v2_task_sessions
+                    WHERE project_id = ? AND link_id = ?""",
+                    (self.project_id, str(prior["link_id"])),
+                ).fetchone()
+                if existing is None:
+                    raise AgentConflict("idempotent task session link is incomplete")
+                return self._task_session_public(existing), False
+
+            task = connection.execute(
+                "SELECT 1 FROM agent_v2_tasks WHERE project_id = ? AND task_id = ?",
+                (self.project_id, normalized_task_id),
+            ).fetchone()
+            session = connection.execute(
+                "SELECT 1 FROM agent_v2_sessions WHERE project_id = ? AND id = ?",
+                (self.project_id, normalized_session_id),
+            ).fetchone()
+            if task is None or session is None:
+                raise KeyError("agent task/session resource not found")
+            if normalized_item_id is not None:
+                item = connection.execute(
+                    """SELECT 1 FROM agent_v2_task_items
+                    WHERE project_id = ? AND task_id = ? AND item_id = ?""",
+                    (self.project_id, normalized_task_id, normalized_item_id),
+                ).fetchone()
+                if item is None:
+                    raise KeyError("agent task/session resource not found")
+
+            if normalized_item_id is None:
+                duplicate = connection.execute(
+                    """SELECT link_id FROM agent_v2_task_sessions
+                    WHERE project_id = ? AND task_id = ? AND session_id = ? AND item_id IS NULL""",
+                    (self.project_id, normalized_task_id, normalized_session_id),
+                ).fetchone()
+            else:
+                duplicate = connection.execute(
+                    """SELECT link_id FROM agent_v2_task_sessions
+                    WHERE project_id = ? AND task_id = ? AND session_id = ? AND item_id = ?""",
+                    (self.project_id, normalized_task_id, normalized_session_id, normalized_item_id),
+                ).fetchone()
+            if duplicate is not None:
+                raise AgentConflict("task session is already linked")
+
+            link_id = self._id("agent_task_session")
+            created_at = _now()
+            connection.execute(
+                """INSERT INTO agent_v2_task_sessions(
+                    link_id, project_id, task_id, item_id, session_id, relation,
+                    request_id, request_hash, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    link_id,
+                    self.project_id,
+                    normalized_task_id,
+                    normalized_item_id,
+                    normalized_session_id,
+                    normalized_relation,
+                    normalized_request_id,
+                    request_hash,
+                    created_at,
+                ),
+            )
+            created = connection.execute(
+                "SELECT * FROM agent_v2_task_sessions WHERE project_id = ? AND link_id = ?",
+                (self.project_id, link_id),
+            ).fetchone()
+            if created is None:
+                raise AgentConflict("task session link was not persisted")
+            return self._task_session_public(created), True
+
+    def list_tasks(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock, self._connect() as connection:
+            task_ids = connection.execute(
+                """SELECT task_id FROM agent_v2_tasks
+                WHERE project_id = ? ORDER BY updated_at DESC, task_id DESC LIMIT ?""",
+                (self.project_id, bounded_limit),
+            ).fetchall()
+            return [
+                task
+                for row in task_ids
+                if (task := self._task_public(connection, str(row["task_id"]))) is not None
+            ]
+
+    def revise_task_summary(
+        self,
+        task_id: str,
+        summary_id: str,
+        *,
+        request_id: str,
+        expected_version: int,
+        content_text: str,
+    ) -> tuple[dict[str, Any], bool]:
+        task_id = str(task_id or "").strip()
+        summary_id = str(summary_id or "").strip()
+        request_id = str(request_id or "").strip()
+        content = self._normalize_task_summary_text(content_text)
+        if not request_id or len(request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        payload = {
+            "operation": "revise_task_summary",
+            "task_id": task_id,
+            "summary_id": summary_id,
+            "expected_version": int(expected_version),
+            "content_text": content,
+        }
+        request_hash = self._task_request_hash(payload)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND request_id = ?",
+                (self.project_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("summary request_id was already used with a different payload")
+                self._mark_task_sources_stale_connection(connection, task_id)
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                    (self.project_id, str(prior["summary_id"])),
+                ).fetchone()
+                if current is None:
+                    raise AgentConflict("idempotent task summary is incomplete")
+                return self._task_summary_public(current), False
+
+            self._require_task_connection(connection, self.project_id, task_id)
+            self._mark_task_sources_stale_connection(connection, task_id)
+            current = connection.execute(
+                """SELECT * FROM agent_v2_task_summaries
+                WHERE project_id = ? AND task_id = ? AND summary_id = ?""",
+                (self.project_id, task_id, summary_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError("task summary not found")
+            if str(current["status"]) == "stale":
+                connection.commit()
+                raise AgentConflict("task summary source is stale")
+            if int(current["version"]) != int(expected_version):
+                raise AgentConflict("task summary version precondition failed")
+            if str(current["status"]) != "pending_review":
+                raise AgentConflict("only a pending task summary can be edited")
+            next_revision = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM agent_v2_task_summaries "
+                    "WHERE project_id = ? AND task_id = ?",
+                    (self.project_id, task_id),
+                ).fetchone()[0]
+            )
+            now = _now()
+            connection.execute(
+                """UPDATE agent_v2_task_summaries SET status = 'superseded',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND summary_id = ? AND version = ?""",
+                (now, self.project_id, summary_id, expected_version),
+            )
+            next_id = self._id("agent_task_summary")
+            connection.execute(
+                """INSERT INTO agent_v2_task_summaries(
+                    summary_id, project_id, task_id, item_id, revision, status, content_text,
+                    source_turn_id, source_artifact_id, source_version, request_id, request_hash,
+                    stale_reason, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, '', 1, ?, ?)""",
+                (
+                    next_id,
+                    self.project_id,
+                    task_id,
+                    current["item_id"],
+                    next_revision,
+                    content,
+                    current["source_turn_id"],
+                    current["source_artifact_id"],
+                    current["source_version"],
+                    request_id,
+                    request_hash,
+                    now,
+                    now,
+                ),
+            )
+            revised = connection.execute(
+                "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                (self.project_id, next_id),
+            ).fetchone()
+            if revised is None:
+                raise AgentConflict("task summary revision was not persisted")
+            return self._task_summary_public(revised), True
+
+    def accept_task_summary(
+        self,
+        task_id: str,
+        summary_id: str,
+        *,
+        request_id: str,
+        expected_version: int,
+    ) -> tuple[dict[str, Any], dict[str, Any], bool]:
+        task_id = str(task_id or "").strip()
+        summary_id = str(summary_id or "").strip()
+        request_id = str(request_id or "").strip()
+        if not request_id or len(request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        payload = {
+            "operation": "accept_task_summary",
+            "task_id": task_id,
+            "summary_id": summary_id,
+            "expected_version": int(expected_version),
+        }
+        request_hash = self._task_request_hash(payload)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND request_id = ?",
+                (self.project_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("decision request_id was already used with a different payload")
+                self._mark_task_sources_stale_connection(connection, task_id)
+                decision = connection.execute(
+                    "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                    (self.project_id, str(prior["decision_id"])),
+                ).fetchone()
+                summary = connection.execute(
+                    "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                    (self.project_id, str(prior["source_summary_id"] or "")),
+                ).fetchone()
+                if decision is None or summary is None:
+                    raise AgentConflict("idempotent summary acceptance is incomplete")
+                return self._task_summary_public(summary), self._task_decision_public(decision), False
+
+            self._require_task_connection(connection, self.project_id, task_id)
+            self._mark_task_sources_stale_connection(connection, task_id)
+            summary = connection.execute(
+                """SELECT * FROM agent_v2_task_summaries
+                WHERE project_id = ? AND task_id = ? AND summary_id = ?""",
+                (self.project_id, task_id, summary_id),
+            ).fetchone()
+            if summary is None:
+                raise KeyError("task summary not found")
+            if str(summary["status"]) == "stale":
+                connection.commit()
+                raise AgentConflict("task summary source is stale")
+            if int(summary["version"]) != int(expected_version):
+                raise AgentConflict("task summary version precondition failed")
+            if str(summary["status"]) != "pending_review":
+                raise AgentConflict("only a pending task summary can be accepted")
+
+            now = _now()
+            scope_item = summary["item_id"]
+            connection.execute(
+                """UPDATE agent_v2_task_summaries SET status = 'superseded',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND status = 'accepted'
+                  AND ((item_id IS NULL AND ? IS NULL) OR item_id = ?)""",
+                (now, self.project_id, task_id, scope_item, scope_item),
+            )
+            connection.execute(
+                """UPDATE agent_v2_task_decisions SET status = 'superseded',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND status = 'accepted'
+                  AND ((item_id IS NULL AND ? IS NULL) OR item_id = ?)""",
+                (now, self.project_id, task_id, scope_item, scope_item),
+            )
+            updated = connection.execute(
+                """UPDATE agent_v2_task_summaries SET status = 'accepted',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND summary_id = ?
+                  AND version = ? AND status = 'pending_review'""",
+                (now, self.project_id, task_id, summary_id, expected_version),
+            )
+            if int(updated.rowcount or 0) != 1:
+                raise AgentConflict("task summary version precondition failed")
+            revision = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM agent_v2_task_decisions "
+                    "WHERE project_id = ? AND task_id = ?",
+                    (self.project_id, task_id),
+                ).fetchone()[0]
+            )
+            decision_id = self._id("agent_task_decision")
+            connection.execute(
+                """INSERT INTO agent_v2_task_decisions(
+                    decision_id, project_id, task_id, item_id, revision, status, content_text,
+                    source_turn_id, source_artifact_id, source_version, source_summary_id,
+                    accepted_at, request_id, request_hash, accept_request_id, accept_request_hash,
+                    stale_reason, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'accepted', ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, '', 1, ?, ?)""",
+                (
+                    decision_id,
+                    self.project_id,
+                    task_id,
+                    scope_item,
+                    revision,
+                    summary["content_text"],
+                    summary["source_turn_id"],
+                    summary["source_artifact_id"],
+                    summary["source_version"],
+                    summary_id,
+                    now,
+                    request_id,
+                    request_hash,
+                    now,
+                    now,
+                ),
+            )
+            updated_summary = connection.execute(
+                "SELECT * FROM agent_v2_task_summaries WHERE project_id = ? AND summary_id = ?",
+                (self.project_id, summary_id),
+            ).fetchone()
+            decision = connection.execute(
+                "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                (self.project_id, decision_id),
+            ).fetchone()
+            if updated_summary is None or decision is None:
+                raise AgentConflict("accepted task summary or decision was not persisted")
+            return self._task_summary_public(updated_summary), self._task_decision_public(decision), True
+
+    def revise_task_decision(
+        self,
+        task_id: str,
+        decision_id: str,
+        *,
+        request_id: str,
+        expected_version: int,
+        content_text: str,
+    ) -> tuple[dict[str, Any], bool]:
+        task_id = str(task_id or "").strip()
+        decision_id = str(decision_id or "").strip()
+        request_id = str(request_id or "").strip()
+        content = self._normalize_task_summary_text(content_text)
+        if not request_id or len(request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        payload = {
+            "operation": "revise_task_decision",
+            "task_id": task_id,
+            "decision_id": decision_id,
+            "expected_version": int(expected_version),
+            "content_text": content,
+        }
+        request_hash = self._task_request_hash(payload)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND request_id = ?",
+                (self.project_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["request_hash"]) != request_hash:
+                    raise AgentConflict("decision request_id was already used with a different payload")
+                self._mark_task_sources_stale_connection(connection, task_id)
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                    (self.project_id, str(prior["decision_id"])),
+                ).fetchone()
+                if current is None:
+                    raise AgentConflict("idempotent task decision is incomplete")
+                return self._task_decision_public(current), False
+
+            self._require_task_connection(connection, self.project_id, task_id)
+            self._mark_task_sources_stale_connection(connection, task_id)
+            current = connection.execute(
+                """SELECT * FROM agent_v2_task_decisions
+                WHERE project_id = ? AND task_id = ? AND decision_id = ?""",
+                (self.project_id, task_id, decision_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError("task decision not found")
+            if str(current["status"]) == "stale":
+                connection.commit()
+                raise AgentConflict("task decision source is stale")
+            if int(current["version"]) != int(expected_version):
+                raise AgentConflict("task decision version precondition failed")
+            if str(current["status"]) not in {"proposed", "accepted"}:
+                raise AgentConflict("only an active task decision can be edited")
+            revision = int(
+                connection.execute(
+                    "SELECT COALESCE(MAX(revision), 0) + 1 FROM agent_v2_task_decisions "
+                    "WHERE project_id = ? AND task_id = ?",
+                    (self.project_id, task_id),
+                ).fetchone()[0]
+            )
+            now = _now()
+            connection.execute(
+                """UPDATE agent_v2_task_decisions SET status = 'superseded',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND decision_id = ? AND version = ?""",
+                (now, self.project_id, decision_id, expected_version),
+            )
+            next_id = self._id("agent_task_decision")
+            connection.execute(
+                """INSERT INTO agent_v2_task_decisions(
+                    decision_id, project_id, task_id, item_id, revision, status, content_text,
+                    source_turn_id, source_artifact_id, source_version, source_summary_id,
+                    accepted_at, request_id, request_hash, accept_request_id, accept_request_hash,
+                    stale_reason, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'proposed', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, NULL, '', 1, ?, ?)""",
+                (
+                    next_id,
+                    self.project_id,
+                    task_id,
+                    current["item_id"],
+                    revision,
+                    content,
+                    current["source_turn_id"],
+                    current["source_artifact_id"],
+                    current["source_version"],
+                    current["source_summary_id"],
+                    request_id,
+                    request_hash,
+                    now,
+                    now,
+                ),
+            )
+            revised = connection.execute(
+                "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                (self.project_id, next_id),
+            ).fetchone()
+            if revised is None:
+                raise AgentConflict("task decision revision was not persisted")
+            return self._task_decision_public(revised), True
+
+    def accept_task_decision(
+        self,
+        task_id: str,
+        decision_id: str,
+        *,
+        request_id: str,
+        expected_version: int,
+    ) -> tuple[dict[str, Any], bool]:
+        task_id = str(task_id or "").strip()
+        decision_id = str(decision_id or "").strip()
+        request_id = str(request_id or "").strip()
+        if not request_id or len(request_id) > 160:
+            raise ValueError("request_id must contain 1 to 160 characters")
+        payload = {
+            "operation": "accept_task_decision",
+            "task_id": task_id,
+            "decision_id": decision_id,
+            "expected_version": int(expected_version),
+        }
+        request_hash = self._task_request_hash(payload)
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            prior = connection.execute(
+                """SELECT * FROM agent_v2_task_decisions
+                WHERE project_id = ? AND accept_request_id = ?""",
+                (self.project_id, request_id),
+            ).fetchone()
+            if prior is not None:
+                if str(prior["accept_request_hash"]) != request_hash:
+                    raise AgentConflict("decision acceptance request_id was already used with a different payload")
+                self._mark_task_sources_stale_connection(connection, task_id)
+                current = connection.execute(
+                    "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                    (self.project_id, str(prior["decision_id"])),
+                ).fetchone()
+                if current is None:
+                    raise AgentConflict("idempotent task decision acceptance is incomplete")
+                return self._task_decision_public(current), False
+
+            self._require_task_connection(connection, self.project_id, task_id)
+            self._mark_task_sources_stale_connection(connection, task_id)
+            current = connection.execute(
+                """SELECT * FROM agent_v2_task_decisions
+                WHERE project_id = ? AND task_id = ? AND decision_id = ?""",
+                (self.project_id, task_id, decision_id),
+            ).fetchone()
+            if current is None:
+                raise KeyError("task decision not found")
+            if str(current["status"]) == "stale":
+                connection.commit()
+                raise AgentConflict("task decision source is stale")
+            if int(current["version"]) != int(expected_version):
+                raise AgentConflict("task decision version precondition failed")
+            if str(current["status"]) != "proposed":
+                raise AgentConflict("only a proposed task decision can be accepted")
+            now = _now()
+            connection.execute(
+                """UPDATE agent_v2_task_decisions SET status = 'superseded',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND status = 'accepted'
+                  AND decision_id != ?
+                  AND ((item_id IS NULL AND ? IS NULL) OR item_id = ?)""",
+                (now, self.project_id, task_id, decision_id, current["item_id"], current["item_id"]),
+            )
+            updated = connection.execute(
+                """UPDATE agent_v2_task_decisions SET status = 'accepted', accepted_at = ?,
+                    accept_request_id = ?, accept_request_hash = ?, stale_reason = '',
+                    version = version + 1, updated_at = ?
+                WHERE project_id = ? AND task_id = ? AND decision_id = ?
+                  AND version = ? AND status = 'proposed'""",
+                (now, request_id, request_hash, now, self.project_id, task_id, decision_id, expected_version),
+            )
+            if int(updated.rowcount or 0) != 1:
+                raise AgentConflict("task decision version precondition failed")
+            accepted = connection.execute(
+                "SELECT * FROM agent_v2_task_decisions WHERE project_id = ? AND decision_id = ?",
+                (self.project_id, decision_id),
+            ).fetchone()
+            if accepted is None:
+                raise AgentConflict("accepted task decision was not persisted")
+            return self._task_decision_public(accepted), True
 
     def _session_row(self, row: sqlite3.Row | None) -> dict[str, Any] | None:
         if row is None:
@@ -594,6 +3177,20 @@ class AgentStore:
                     str(title or "").strip()[:160],
                     normalize_authorization_mode(authorization_mode),
                     now,
+                    now,
+                ),
+            )
+            connection.execute(
+                """INSERT INTO agent_v2_event_state(
+                    project_id, session_id, epoch, last_sequence,
+                    earliest_replayable_sequence, snapshot_watermark,
+                    protocol_version, cleanup_enabled, updated_at
+                ) VALUES (?, ?, ?, 0, 1, 0, ?, 0, ?)""",
+                (
+                    self.project_id,
+                    session_id,
+                    uuid.uuid4().hex,
+                    AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
                     now,
                 ),
             )
@@ -863,16 +3460,65 @@ class AgentStore:
         model: str = "",
         reasoning_effort: str = "none",
         config: Mapping[str, Any] | None = None,
+        task_id: str | None = None,
+        batch_id: str | None = None,
+        item_id: str | None = None,
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
+        raw_binding = (task_id, batch_id, item_id)
+        binding = tuple(str(value or "").strip() for value in raw_binding)
+        if any(value is not None for value in raw_binding) and not all(binding):
+            raise ValueError("task_id, batch_id and item_id must be provided together")
         turn_id = self._id("agent_turn")
         now = _now()
         attempt_id = self._id("agent_attempt")
         run_id = self._id("agent_run")
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            context_value = dict(context or session.get("context") or {})
+            execution_payload = {
+                "prompt": prompt,
+                "context": context_value,
+                "config": dict(config or {}),
+                "base_history": session.get("message_history") or [],
+                "chapter_id": chapter_id or session.get("chapter_id"),
+                "task_id": task_id,
+                "batch_id": batch_id,
+                "item_id": item_id,
+            }
+            ensure_payload_within_limit(execution_payload)
+            batch_item: sqlite3.Row | None = None
+            if all(binding):
+                normalized_task_id, normalized_batch_id, normalized_item_id = binding
+                batch_item = connection.execute(
+                    """SELECT batch_item.batch_item_id, batch_item.turn_id, batch_item.attempt_id,
+                              batch.status AS batch_status
+                    FROM agent_v2_task_batch_items AS batch_item
+                    JOIN agent_v2_task_batches AS batch
+                      ON batch.project_id = batch_item.project_id AND batch.batch_id = batch_item.batch_id
+                    WHERE batch_item.project_id = ? AND batch_item.task_id = ?
+                      AND batch_item.batch_id = ? AND batch_item.item_id = ?""",
+                    (self.project_id, normalized_task_id, normalized_batch_id, normalized_item_id),
+                ).fetchone()
+                if batch_item is None:
+                    raise KeyError("agent task batch item not found")
+                linked_session = connection.execute(
+                    """SELECT 1 FROM agent_v2_task_sessions
+                    WHERE project_id = ? AND task_id = ? AND session_id = ?
+                      AND (item_id IS NULL OR item_id = ?)
+                    LIMIT 1""",
+                    (self.project_id, normalized_task_id, session_id, normalized_item_id),
+                ).fetchone()
+                if linked_session is None:
+                    raise AgentConflict("session must be linked to the task before binding a turn")
+                if str(batch_item["batch_status"]) in {
+                    "pause_requested", "paused", "canceled", "outcome_unknown",
+                }:
+                    raise AgentConflict("task batch is not accepting new turns")
+                if batch_item["turn_id"] is not None or batch_item["attempt_id"] is not None:
+                    raise AgentConflict("task batch item already has a turn")
             connection.execute(
                 """
                 INSERT INTO agent_v2_turns
@@ -888,7 +3534,7 @@ class AgentStore:
                     request_id,
                     prompt,
                     chapter_id or session.get("chapter_id"),
-                    json.dumps(dict(context or session.get("context") or {}), ensure_ascii=False),
+                    json.dumps(context_value, ensure_ascii=False),
                     provider,
                     model,
                     reasoning_effort,
@@ -896,6 +3542,11 @@ class AgentStore:
                     now,
                     now,
                 ),
+            )
+            # Insert the turn first so a duplicate request_id still reaches its
+            # unique constraint and remains an idempotent replay under the service.
+            ensure_queue_capacity(
+                connection, project_id=self.project_id, session_id=session_id
             )
             connection.execute(
                 """
@@ -915,6 +3566,24 @@ class AgentStore:
                     now,
                 ),
             )
+            if batch_item is not None:
+                cursor = connection.execute(
+                    """UPDATE agent_v2_task_batch_items
+                    SET turn_id = ?, attempt_id = ?, run_id = ?, updated_at = ?
+                    WHERE project_id = ? AND batch_item_id = ? AND turn_id IS NULL AND attempt_id IS NULL""",
+                    (
+                        turn_id, attempt_id, run_id, now, self.project_id,
+                        str(batch_item["batch_item_id"]),
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    raise AgentConflict("task batch item was bound concurrently")
+                connection.execute(
+                    """UPDATE agent_v2_task_batches SET status = 'queued',
+                        control_version = control_version + 1, updated_at = ?
+                    WHERE project_id = ? AND batch_id = ? AND status = 'planned'""",
+                    (now, self.project_id, binding[1]),
+                )
             connection.execute(
                 "UPDATE agent_v2_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
                 (now, session_id, self.project_id),
@@ -1035,6 +3704,8 @@ class AgentStore:
         for key, default in defaults.items():
             if key in item:
                 item[key.removesuffix("_json")] = _json(item.pop(key), default)
+        if "usage_json" in item:
+            item["usage"] = _json(item.pop("usage_json"), None)
         return item
 
     def get_attempt(self, attempt_id: str) -> dict[str, Any] | None:
@@ -1066,6 +3737,10 @@ class AgentStore:
             ).fetchall()
         return [self._attempt_row(row) for row in rows if row is not None]
 
+    def aggregate_usage_for_turn(self, turn_id: str) -> dict[str, Any]:
+        """Return an attempt-deduplicated usage projection for one project turn."""
+        return _aggregate_attempt_usage(self.list_attempts(turn_id))
+
     @staticmethod
     def _lease_expiry(seconds: float) -> str:
         return (datetime.now(timezone.utc) + timedelta(seconds=max(1.0, seconds))).isoformat(timespec="microseconds")
@@ -1089,6 +3764,12 @@ class AgentStore:
                 (attempt_id, self.project_id),
             ).fetchone()
             if attempt is None or str(attempt["status"]) != "queued":
+                return None
+            if self._attempt_blocked_by_task_batch_control_connection(connection, attempt_id):
+                return None
+            if not has_execution_slot(
+                connection, project_id=self.project_id, session_id=str(attempt["session_id"])
+            ):
                 return None
             current_turn = connection.execute(
                 "SELECT created_at FROM agent_v2_turns WHERE id = ? AND project_id = ?",
@@ -1143,15 +3824,19 @@ class AgentStore:
         lease_token: str,
         lease_seconds: float = 60.0,
     ) -> bool:
+        now = _now()
         with self._lock, self._connect() as connection:
             cursor = connection.execute(
                 """
                 UPDATE agent_v2_attempts
                 SET lease_expires_at = ?, version = version + 1
                 WHERE id = ? AND project_id = ? AND status = 'running'
-                  AND worker_id = ? AND lease_token = ?
+                  AND worker_id = ? AND lease_token = ? AND lease_expires_at > ?
                 """,
-                (self._lease_expiry(lease_seconds), attempt_id, self.project_id, worker_id, lease_token),
+                (
+                    self._lease_expiry(lease_seconds), attempt_id, self.project_id,
+                    worker_id, lease_token, now,
+                ),
             )
         return cursor.rowcount == 1
 
@@ -1182,8 +3867,10 @@ class AgentStore:
             return None
         if lease_token is not None and row["lease_token"] != lease_token:
             return None
-        if row["status"] == "running" and row["lease_expires_at"] and row["lease_expires_at"] <= _now():
-            return None
+        if row["status"] == "running":
+            lease_expires_at = row["lease_expires_at"]
+            if not lease_expires_at or lease_expires_at <= _now():
+                return None
         return row
 
     def save_attempt_history(
@@ -1236,6 +3923,7 @@ class AgentStore:
         checkpoint: Mapping[str, Any] | None = None,
         expires_in_seconds: float = 1800.0,
         required_events: Sequence[Mapping[str, Any]] | None = None,
+        usage: Mapping[str, Any] | None = None,
         worker_id: str | None = None,
         lease_token: str | None = None,
     ) -> dict[str, Any]:
@@ -1268,9 +3956,12 @@ class AgentStore:
             history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
             if len(history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
                 raise ValueError("agent attempt history exceeds the storage limit")
+            usage_json = _attempt_usage_json(usage)
             attempt_cursor = connection.execute(
-                "UPDATE agent_v2_attempts SET status = 'waiting_user', result_history_json = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND status = 'running'",
-                (history_json, attempt_id),
+                "UPDATE agent_v2_attempts SET status = 'waiting_user', result_history_json = ?, "
+                "usage_json = COALESCE(?, usage_json), lease_token = NULL, lease_expires_at = NULL, "
+                "version = version + 1 WHERE id = ? AND status = 'running'",
+                (history_json, usage_json, attempt_id),
             )
             if attempt_cursor.rowcount != 1:
                 raise AgentConflict("agent attempt lease is no longer active")
@@ -2049,6 +4740,11 @@ class AgentStore:
             "UPDATE agent_v2_turns SET status = 'queued', pending_json = '', current_attempt_id = ?, attempt_count = ?, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ?",
             (resume_id, attempt_count, now, turn_id, self.project_id),
         )
+        connection.execute(
+            "UPDATE agent_v2_task_batch_items SET attempt_id = ?, run_id = ?, updated_at = ? "
+            "WHERE project_id = ? AND turn_id = ?",
+            (resume_id, resume_run_id, now, self.project_id, turn_id),
+        )
         resume_row = connection.execute(
             "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
             (resume_id, self.project_id),
@@ -2227,6 +4923,7 @@ class AgentStore:
         history_json = json.dumps(result_history, ensure_ascii=False, separators=(",", ":"))
         if len(history_json) > MAX_AGENT_HISTORY_STORAGE_CHARS:
             raise ValueError("agent attempt history exceeds the storage limit")
+        attempt_usage_json = _attempt_usage_json(usage)
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             attempt = self._lease_matches(connection, attempt_id, worker_id=worker_id, lease_token=lease_token)
@@ -2238,8 +4935,10 @@ class AgentStore:
             turn_id = str(attempt["turn_id"])
             session_id = str(attempt["session_id"])
             cursor = connection.execute(
-                "UPDATE agent_v2_attempts SET status = 'succeeded', result_history_json = ?, completed_at = ?, error_code = NULL, error_message = NULL, version = version + 1 WHERE id = ? AND status = 'running' AND version = ?",
-                (history_json, now, attempt_id, attempt["version"]),
+                "UPDATE agent_v2_attempts SET status = 'succeeded', result_history_json = ?, "
+                "usage_json = COALESCE(?, usage_json), completed_at = ?, error_code = NULL, "
+                "error_message = NULL, version = version + 1 WHERE id = ? AND status = 'running' AND version = ?",
+                (history_json, attempt_usage_json, now, attempt_id, attempt["version"]),
             )
             if cursor.rowcount != 1:
                 raise AgentConflict("agent attempt is no longer writable")
@@ -2296,7 +4995,10 @@ class AgentStore:
                 attempt_id=attempt_id,
                 event_type="run_finished",
                 status="succeeded",
-                payload=event_payload or {"has_answer": bool(assistant_text)},
+                payload={
+                    **dict(event_payload or {"has_answer": bool(assistant_text)}),
+                    **({"usage": _json(attempt_usage_json, {})} if attempt_usage_json is not None else {}),
+                },
                 created_at=now,
             )
             row = connection.execute(
@@ -2318,6 +5020,7 @@ class AgentStore:
         item = dict(row)
         item.pop("rowid", None)
         item["source_manifest"] = _json(item.pop("source_manifest_json", "{}"), {})
+        item["applied_result"] = _json(item.pop("applied_result_json", "{}"), {})
         item["content"] = item.pop("content_text", "")
         item["incomplete"] = bool(item.get("incomplete"))
         # Where the bytes are and which bytes they are: T16 reads through this ref and
@@ -2397,7 +5100,7 @@ class AgentStore:
             ),
         )
         stored = connection.execute(
-            "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+            _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
             (self.project_id, artifact_id),
         ).fetchone()
         event = self._append_event_connection(
@@ -2425,7 +5128,7 @@ class AgentStore:
     def get_artifact(self, artifact_id: str, *, session_id: str | None = None) -> dict[str, Any] | None:
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
                 (self.project_id, artifact_id),
             ).fetchone()
             if row is None:
@@ -2436,6 +5139,55 @@ class AgentStore:
                 # not become a way to probe whether another session holds a given id.
                 return None
             return stored
+
+    def list_artifact_revision_history(self, artifact_id: str, *, limit: int = 100) -> dict[str, Any]:
+        """Return a bounded audit trail of artifact versions without old bodies."""
+        size = max(1, min(int(limit), 100))
+        with self._connect() as connection:
+            artifact = connection.execute(
+                "SELECT session_id, turn_id FROM agent_v2_artifacts "
+                "WHERE project_id = ? AND artifact_id = ?",
+                (self.project_id, artifact_id),
+            ).fetchone()
+            if artifact is None:
+                raise KeyError("artifact not found")
+            rows = connection.execute(
+                """SELECT sequence, type, status, payload_json, created_at
+                FROM agent_v2_events
+                WHERE project_id = ? AND session_id = ? AND turn_id = ?
+                  AND type IN ('artifact_staged', 'artifact_revised', 'artifact_applied')
+                  AND json_valid(payload_json)
+                  AND json_extract(payload_json, '$.artifact_id') = ?
+                ORDER BY sequence DESC LIMIT ?""",
+                (
+                    self.project_id,
+                    str(artifact["session_id"]),
+                    str(artifact["turn_id"]),
+                    artifact_id,
+                    size + 1,
+                ),
+            ).fetchall()
+        truncated = len(rows) > size
+        events: list[dict[str, Any]] = []
+        for row in reversed(rows[:size]):
+            payload = _json(row["payload_json"], {})
+            if not isinstance(payload, Mapping):
+                continue
+            events.append(
+                {
+                    "sequence": int(row["sequence"]),
+                    "type": str(row["type"]),
+                    "artifact_version": int(payload.get("artifact_version") or 0),
+                    "status": str(payload.get("status") or row["status"] or ""),
+                    "content_sha256": str(payload.get("content_sha256") or "") or None,
+                    "content_chars": payload.get("content_chars")
+                    if isinstance(payload.get("content_chars"), int)
+                    else None,
+                    "parent_artifact_id": str(payload.get("parent_artifact_id") or "") or None,
+                    "created_at": str(row["created_at"]),
+                }
+            )
+        return {"revision_history": events, "revision_history_truncated": truncated}
 
     def list_artifacts(
         self,
@@ -2451,7 +5203,7 @@ class AgentStore:
         if status is not None and status not in ARTIFACT_STATUSES:
             raise ValueError("invalid artifact status")
         after = _decode_artifact_cursor(cursor) if cursor else 0
-        clauses = ["project_id = ?", "session_id = ?", "rowid > ?"]
+        clauses = ["artifact.project_id = ?", "artifact.session_id = ?", "artifact.rowid > ?"]
         params: list[Any] = [self.project_id, session_id, after]
         if kind:
             clauses.append("kind = ?")
@@ -2461,15 +5213,45 @@ class AgentStore:
             params.append(status)
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE "
+                _ARTIFACT_SELECT_SQL + " WHERE "
                 + " AND ".join(clauses)
-                + " ORDER BY rowid ASC LIMIT ?",
+                + " ORDER BY artifact.rowid ASC LIMIT ?",
                 (*params, size + 1),
             ).fetchall()
         page = rows[:size]
         return {
             "artifacts": [
                 {key: value for key, value in self._artifact_dict(row).items() if key not in {"content", "rowid"}}
+                for row in page
+            ],
+            "next_cursor": _encode_artifact_cursor(int(page[-1]["rowid"])) if len(rows) > size and page else None,
+            "has_more": len(rows) > size,
+        }
+
+    def list_project_artifacts(self, *, limit: int = 100, cursor: str | None = None) -> dict[str, Any]:
+        """Recent summaries for author-picked lineage sources within this project."""
+        size = max(1, min(int(limit), 100))
+        before = _decode_artifact_cursor(cursor) if cursor else None
+        clauses = ["artifact.project_id = ?"]
+        params: list[Any] = [self.project_id]
+        if before is not None:
+            clauses.append("artifact.rowid < ?")
+            params.append(before)
+        with self._connect() as connection:
+            rows = connection.execute(
+                _ARTIFACT_SELECT_SQL + " WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY artifact.rowid DESC LIMIT ?",
+                (*params, size + 1),
+            ).fetchall()
+        page = rows[:size]
+        return {
+            "artifacts": [
+                {
+                    key: value
+                    for key, value in self._artifact_dict(row).items()
+                    if key not in {"content", "rowid"}
+                }
                 for row in page
             ],
             "next_cursor": _encode_artifact_cursor(int(page[-1]["rowid"])) if len(rows) > size and page else None,
@@ -2493,7 +5275,7 @@ class AgentStore:
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
                 (self.project_id, artifact_id),
             ).fetchone()
             if row is None:
@@ -2505,10 +5287,23 @@ class AgentStore:
                 raise AgentConflict(f"artifact is {current['status']}, not staged")
             connection.execute(
                 "UPDATE agent_v2_artifacts SET status = 'applied', applied_operation_id = ?, "
+                "applied_result_json = ?, "
                 "target_document_id = COALESCE(?, target_document_id), updated_at = ? "
                 "WHERE project_id = ? AND artifact_id = ?",
                 (
                     operation_id,
+                    json.dumps(
+                        {
+                            key: result[key]
+                            for key in (
+                                "operation_id", "document_id", "path", "content_fingerprint",
+                                "chapter_id", "chapter_revision_id", "status", "replayed",
+                            )
+                            if key in result
+                        },
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    ),
                     result.get("document_id"),
                     now,
                     self.project_id,
@@ -2516,7 +5311,7 @@ class AgentStore:
                 ),
             )
             updated = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
                 (self.project_id, artifact_id),
             ).fetchone()
             event = self._append_event_connection(
@@ -2556,7 +5351,7 @@ class AgentStore:
         """
         fields = {
             "title", "content", "kind", "target_document_id", "target_chapter_id",
-            "base_fingerprint", "source_manifest", "status",
+            "base_fingerprint", "source_manifest", "status", "parent_artifact_id",
         }
         unknown = set(patch) - fields
         if unknown:
@@ -2583,7 +5378,7 @@ class AgentStore:
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
                 (self.project_id, artifact_id),
             ).fetchone()
             if row is None:
@@ -2601,6 +5396,7 @@ class AgentStore:
                 "target_document_id": current["target_document_id"],
                 "target_chapter_id": current["target_chapter_id"],
                 "base_fingerprint": current["base_fingerprint"], "status": current["status"],
+                "parent_artifact_id": current["parent_artifact_id"],
             }
             for key in ("title", "kind", "content", "target_document_id", "target_chapter_id", "base_fingerprint"):
                 if key in patch:
@@ -2611,8 +5407,35 @@ class AgentStore:
                         if key == "title"
                         else str(patch[key])
                     )
+            if "parent_artifact_id" in patch:
+                proposed["parent_artifact_id"] = _optional_text(patch["parent_artifact_id"], 160)
             if status is not None:
                 proposed["status"] = str(status)
+            parent_artifact_id = proposed["parent_artifact_id"]
+            if parent_artifact_id:
+                if parent_artifact_id == artifact_id:
+                    raise AgentConflict("artifact lineage cycle")
+                parent = connection.execute(
+                    "SELECT parent_artifact_id FROM agent_v2_artifacts "
+                    "WHERE project_id = ? AND artifact_id = ?",
+                    (self.project_id, parent_artifact_id),
+                ).fetchone()
+                if parent is None:
+                    raise KeyError("artifact parent not found")
+                visited: set[str] = set()
+                ancestor_id: str | None = parent_artifact_id
+                while ancestor_id:
+                    if ancestor_id == artifact_id or ancestor_id in visited:
+                        raise AgentConflict("artifact lineage cycle")
+                    visited.add(ancestor_id)
+                    ancestor = connection.execute(
+                        "SELECT parent_artifact_id FROM agent_v2_artifacts "
+                        "WHERE project_id = ? AND artifact_id = ?",
+                        (self.project_id, ancestor_id),
+                    ).fetchone()
+                    if ancestor is None:
+                        break
+                    ancestor_id = str(ancestor["parent_artifact_id"] or "") or None
             if all(proposed[key] == current[key] for key in proposed) and (
                 "source_manifest" not in patch
                 or dict(patch.get("source_manifest") or {}) == dict(current["source_manifest"])
@@ -2634,6 +5457,7 @@ class AgentStore:
                 "UPDATE agent_v2_artifacts SET title = ?, kind = ?, content_text = ?, "
                 "content_sha256 = ?, content_chars = ?, target_document_id = ?, "
                 "target_chapter_id = ?, base_fingerprint = ?, source_manifest_json = ?, "
+                "parent_artifact_id = ?, "
                 "status = ?, artifact_version = artifact_version + 1, updated_at = ? "
                 "WHERE project_id = ? AND artifact_id = ? AND artifact_version = ?",
                 (
@@ -2646,6 +5470,7 @@ class AgentStore:
                     proposed["target_chapter_id"],
                     proposed["base_fingerprint"],
                     json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),
+                    proposed["parent_artifact_id"],
                     proposed["status"],
                     now,
                     self.project_id,
@@ -2654,7 +5479,7 @@ class AgentStore:
                 ),
             )
             updated = connection.execute(
-                "SELECT rowid, * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+                _ARTIFACT_SELECT_SQL + " WHERE artifact.project_id = ? AND artifact.artifact_id = ?",
                 (self.project_id, artifact_id),
             ).fetchone()
             revision_event = self._append_event_connection(
@@ -2671,6 +5496,7 @@ class AgentStore:
                     "status": str(updated["status"]),
                     "content_sha256": digest,
                     "content_chars": len(body),
+                    "parent_artifact_id": updated["parent_artifact_id"],
                 },
                 created_at=now,
             )
@@ -2692,6 +5518,7 @@ class AgentStore:
         run_id: str | None = None,
         event_type: str | None = None,
         payload: Mapping[str, Any] | None = None,
+        usage: Mapping[str, Any] | None = None,
         incomplete_artifact: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Commit a terminal state, and optionally the unfinished text it left behind.
@@ -2703,14 +5530,18 @@ class AgentStore:
         if status not in {"failed", "canceled", "outcome_unknown"}:
             raise ValueError("invalid terminal Agent status")
         now = _now()
+        attempt_usage_json = _attempt_usage_json(usage)
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
             attempt = self._lease_matches(connection, attempt_id, worker_id=worker_id, lease_token=lease_token)
             if attempt is None or attempt["status"] not in {"running", "queued", "waiting_user"}:
                 raise AgentConflict("agent attempt is no longer writable")
             cursor = connection.execute(
-                "UPDATE agent_v2_attempts SET status = ?, error_code = ?, error_message = ?, completed_at = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND project_id = ? AND version = ?",
-                (status, error_code, error_message, now, attempt_id, self.project_id, attempt["version"]),
+                "UPDATE agent_v2_attempts SET status = ?, error_code = ?, error_message = ?, "
+                "usage_json = COALESCE(?, usage_json), completed_at = ?, lease_token = NULL, "
+                "lease_expires_at = NULL, version = version + 1 "
+                "WHERE id = ? AND project_id = ? AND version = ?",
+                (status, error_code, error_message, attempt_usage_json, now, attempt_id, self.project_id, attempt["version"]),
             )
             if cursor.rowcount != 1:
                 raise AgentConflict("agent attempt is no longer writable")
@@ -2755,7 +5586,10 @@ class AgentStore:
                 attempt_id=attempt_id,
                 event_type=event_type or ("run_unknown" if status == "outcome_unknown" else f"run_{status}"),
                 status=status,
-                payload=payload or {"code": error_code, "message": error_message},
+                payload={
+                    **dict(payload or {"code": error_code, "message": error_message}),
+                    **({"usage": _json(attempt_usage_json, {})} if attempt_usage_json is not None else {}),
+                },
                 created_at=now,
             )
             row = connection.execute(
@@ -2783,12 +5617,34 @@ class AgentStore:
                 raise KeyError("agent attempt not found")
             status = str(attempt["status"])
             if status == "running":
+                if int(attempt["cancel_requested"] or 0):
+                    row = connection.execute(
+                        "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
+                        (attempt["turn_id"], self.project_id),
+                    ).fetchone()
+                    return {
+                        "turn": self._turn_row(row),
+                        "attempt": self._attempt_row(attempt),
+                        "event": None,
+                        "requested": True,
+                    }
                 cursor = connection.execute(
-                    "UPDATE agent_v2_attempts SET cancel_requested = 1, version = version + 1 WHERE id = ? AND project_id = ? AND status = 'running'",
+                    "UPDATE agent_v2_attempts SET cancel_requested = 1, version = version + 1 WHERE id = ? AND project_id = ? AND status = 'running' AND cancel_requested = 0",
                     (attempt_id, self.project_id),
                 )
                 if cursor.rowcount != 1:
                     raise AgentConflict("agent attempt changed before cancellation")
+                event = self._append_event_connection(
+                    connection,
+                    str(attempt["session_id"]),
+                    turn_id=str(attempt["turn_id"]),
+                    run_id=str(attempt["run_id"]),
+                    attempt_id=attempt_id,
+                    event_type="run_cancel_requested",
+                    status="running",
+                    payload={},
+                    created_at=now,
+                )
                 row = connection.execute(
                     "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
                     (attempt["turn_id"], self.project_id),
@@ -2801,7 +5657,7 @@ class AgentStore:
                             (attempt_id, self.project_id),
                         ).fetchone()
                     ),
-                    "event": None,
+                    "event": self._event_row(event),
                     "requested": True,
                 }
             if status in HANDED_OFF_ATTEMPT_STATUSES:
@@ -2954,6 +5810,17 @@ class AgentStore:
             base_history_value = _mark_unanswered_tool_results(
                 base_history_value, {str(row["tool_call_id"]) for row in unanswered_rows}
             )
+            ensure_payload_within_limit(
+                {
+                    "prompt": str(turn["prompt"] or ""),
+                    "context": _json(turn["context_json"], {}),
+                    "config": config,
+                    "base_history": base_history_value,
+                }
+            )
+            ensure_queue_capacity(
+                connection, project_id=self.project_id, session_id=str(turn["session_id"])
+            )
             deferred_results: dict[str, Any] = {}
             latest_interaction = connection.execute(
                 "SELECT attempt_id FROM agent_v2_interactions WHERE turn_id = ? AND project_id = ? AND status = 'resolved' ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -2995,11 +5862,30 @@ class AgentStore:
                 ),
             )
             connection.execute(
-                "INSERT INTO agent_v2_attempts (id, project_id, session_id, turn_id, run_id, attempt_no, trigger, status, base_history_json, deferred_results_json, config_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)"
-                , (attempt_id, self.project_id, turn["session_id"], turn_id, run_id, attempt_no, trigger,
-                   json.dumps(base_history_value, ensure_ascii=False, separators=(",", ":")),
-                   json.dumps(deferred_results, ensure_ascii=False, separators=(",", ":")),
-                   json.dumps(config, ensure_ascii=False, separators=(",", ":")), now))
+                "INSERT INTO agent_v2_attempts "
+                "(id, project_id, session_id, turn_id, run_id, attempt_no, trigger, retry_of_attempt_id, "
+                "status, base_history_json, deferred_results_json, config_json, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
+                (
+                    attempt_id,
+                    self.project_id,
+                    turn["session_id"],
+                    turn_id,
+                    run_id,
+                    attempt_no,
+                    trigger,
+                    str(previous_attempt["id"]) if previous_attempt is not None else None,
+                    json.dumps(base_history_value, ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(deferred_results, ensure_ascii=False, separators=(",", ":")),
+                    json.dumps(config, ensure_ascii=False, separators=(",", ":")),
+                    now,
+                ),
+            )
+            connection.execute(
+                "UPDATE agent_v2_task_batch_items SET attempt_id = ?, run_id = ?, updated_at = ? "
+                "WHERE project_id = ? AND turn_id = ?",
+                (attempt_id, run_id, now, self.project_id, turn_id),
+            )
             row = connection.execute(
                 "SELECT * FROM agent_v2_attempts WHERE id = ? AND project_id = ?",
                 (attempt_id, self.project_id),
@@ -3407,6 +6293,51 @@ class AgentStore:
             ).fetchall()
         return [self._attempt_row(row) for row in rows if row is not None]
 
+    def _event_state_connection(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+    ) -> sqlite3.Row:
+        row = connection.execute(
+            "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        if row is not None:
+            return row
+        session = connection.execute(
+            "SELECT id FROM agent_v2_sessions WHERE project_id = ? AND id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        if session is None:
+            raise KeyError("agent session not found")
+        last_sequence = int(connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) FROM agent_v2_events "
+            "WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchone()[0])
+        connection.execute(
+            """INSERT INTO agent_v2_event_state(
+                project_id, session_id, epoch, last_sequence,
+                earliest_replayable_sequence, snapshot_watermark,
+                protocol_version, cleanup_enabled, updated_at
+            ) VALUES (?, ?, ?, ?, 1, 0, ?, 0, ?)""",
+            (
+                self.project_id,
+                session_id,
+                uuid.uuid4().hex,
+                last_sequence,
+                AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
+                _now(),
+            ),
+        )
+        row = connection.execute(
+            "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        if row is None:
+            raise AgentConflict("Agent event state could not be initialized")
+        return row
+
     def _append_event_connection(
         self,
         connection: sqlite3.Connection,
@@ -3422,11 +6353,12 @@ class AgentStore:
     ) -> sqlite3.Row:
         from .agent_limits import bounded_value
 
-        row = connection.execute(
-            "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM agent_v2_events WHERE session_id = ? AND project_id = ?",
-            (session_id, self.project_id),
-        ).fetchone()
-        sequence = int(row["next_sequence"] if row else 1)
+        state = self._event_state_connection(connection, session_id)
+        # The state row is the durable sequence authority. Every current append updates
+        # it in this same BEGIN IMMEDIATE transaction; v8→v9 backfills it from existing
+        # events, and compaction never lowers it. Recounting the event table on every
+        # append duplicated that invariant check on the stream hot path.
+        sequence = int(state["last_sequence"]) + 1
         safe_payload = bounded_value(dict(payload or {}), 12_000)
         cursor = connection.execute(
             """
@@ -3440,6 +6372,11 @@ class AgentStore:
                 sequence, event_type, status,
                 json.dumps(safe_payload, ensure_ascii=False, separators=(",", ":")), created_at,
             ),
+        )
+        connection.execute(
+            "UPDATE agent_v2_event_state SET last_sequence = ?, updated_at = ? "
+            "WHERE project_id = ? AND session_id = ?",
+            (sequence, created_at, self.project_id, session_id),
         )
         connection.execute(
             "UPDATE agent_v2_sessions SET updated_at = ? WHERE id = ? AND project_id = ?",
@@ -3496,6 +6433,459 @@ class AgentStore:
             )
         return self._event_row(event)  # type: ignore[arg-type]
 
+    def append_event_batch(
+        self,
+        session_id: str,
+        events: Sequence[Mapping[str, Any]],
+        *,
+        worker_id: str | None = None,
+        lease_token: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Append ordered events for one attempt in a single durable transaction."""
+
+        if isinstance(events, (str, bytes)) or not isinstance(events, Sequence):
+            raise ValueError("agent event batch must be a sequence")
+        if not events:
+            return []
+
+        normalized: list[dict[str, Any]] = []
+        for event in events:
+            if not isinstance(event, Mapping):
+                raise ValueError("agent event batch entries must be mappings")
+            values = {
+                "turn_id": str(event.get("turn_id") or ""),
+                "run_id": str(event.get("run_id") or ""),
+                "attempt_id": str(event.get("attempt_id") or ""),
+                "event_type": str(event.get("event_type") or ""),
+                "status": str(event.get("status") or ""),
+                "payload": event.get("payload"),
+            }
+            if any(not values[key] for key in ("turn_id", "run_id", "attempt_id", "event_type", "status")):
+                raise ValueError("agent event batch entries require turn, run, attempt, type, and status")
+            if values["payload"] is not None and not isinstance(values["payload"], Mapping):
+                raise ValueError("agent event payload must be a mapping")
+            normalized.append(values)
+
+        identity = tuple(normalized[0][key] for key in ("turn_id", "run_id", "attempt_id"))
+        if any(
+            tuple(event[key] for key in ("turn_id", "run_id", "attempt_id")) != identity
+            for event in normalized[1:]
+        ):
+            raise ValueError("agent event batch must belong to one turn, run, and attempt")
+
+        rows: list[sqlite3.Row] = []
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            session = connection.execute(
+                "SELECT id FROM agent_v2_sessions WHERE id = ? AND project_id = ?",
+                (session_id, self.project_id),
+            ).fetchone()
+            if session is None:
+                raise KeyError("agent session not found")
+            if worker_id is not None or lease_token is not None:
+                if not worker_id or not lease_token:
+                    raise AgentConflict("a complete Agent lease is required for event writes")
+                attempt = self._lease_matches(
+                    connection,
+                    identity[2],
+                    worker_id=worker_id,
+                    lease_token=lease_token,
+                )
+                if attempt is None or str(attempt["turn_id"]) != identity[0] or attempt["status"] != "running":
+                    raise AgentConflict("agent event lease is no longer active")
+            for event in normalized:
+                row = self._append_event_connection(
+                    connection,
+                    session_id,
+                    turn_id=event["turn_id"],
+                    run_id=event["run_id"],
+                    attempt_id=event["attempt_id"],
+                    event_type=event["event_type"],
+                    status=event["status"],
+                    payload=event["payload"],
+                    created_at=_now(),
+                )
+                if row is None:
+                    raise AgentConflict("agent event append did not produce a durable row")
+                rows.append(row)
+        return [self._event_row(row) for row in rows]
+
+    @staticmethod
+    def _encode_event_cursor(project_id: str, session_id: str, epoch: str, sequence: int) -> str:
+        raw = json.dumps(
+            {
+                "v": AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
+                "project_id": project_id,
+                "session_id": session_id,
+                "epoch": epoch,
+                "sequence": int(sequence),
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+    @staticmethod
+    def _decode_event_cursor(cursor: str) -> dict[str, Any]:
+        value = str(cursor or "").strip()
+        if not value or len(value) > 1024:
+            raise ValueError("invalid agent event cursor")
+        try:
+            padded = value + "=" * (-len(value) % 4)
+            raw = base64.urlsafe_b64decode(padded.encode("ascii"))
+            decoded = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, binascii.Error, json.JSONDecodeError) as exc:
+            raise ValueError("invalid agent event cursor") from exc
+        if not isinstance(decoded, Mapping) or decoded.get("v") != AGENT_EVENT_RECOVERY_PROTOCOL_VERSION:
+            raise ValueError("invalid agent event cursor")
+        sequence = decoded.get("sequence")
+        if not isinstance(sequence, int) or isinstance(sequence, bool) or sequence < 0:
+            raise ValueError("invalid agent event cursor")
+        return dict(decoded)
+
+    def make_event_cursor(self, session_id: str, sequence: int) -> str:
+        normalized_sequence = int(sequence)
+        if normalized_sequence < 0:
+            raise ValueError("event cursor sequence must be nonnegative")
+        with self._lock, self._connect() as connection:
+            state = connection.execute(
+                "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if state is None:
+                raise KeyError("agent session not found")
+            if normalized_sequence > int(state["last_sequence"]):
+                raise ValueError("event cursor is ahead of the durable watermark")
+            return self._encode_event_cursor(
+                self.project_id, session_id, str(state["epoch"]), normalized_sequence
+            )
+
+    def _timeline_at_connection(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+        watermark: int,
+    ) -> dict[str, Any]:
+        session_row = connection.execute(
+            "SELECT * FROM agent_v2_sessions WHERE project_id = ? AND id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        if session_row is None:
+            raise KeyError("agent session not found")
+        turns_rows = connection.execute(
+            """SELECT * FROM agent_v2_turns WHERE project_id = ? AND session_id = ?
+            ORDER BY created_at, id LIMIT ?""",
+            (self.project_id, session_id, MAX_AGENT_EVENT_RECOVERY_TURNS + 1),
+        ).fetchall()
+        if len(turns_rows) > MAX_AGENT_EVENT_RECOVERY_TURNS:
+            raise AgentConflict(
+                f"event recovery snapshot exceeds the {MAX_AGENT_EVENT_RECOVERY_TURNS}-turn limit"
+            )
+        turns: list[dict[str, Any]] = []
+        for turn_row in turns_rows:
+            turn = self._turn_row(turn_row)
+            if turn is None:
+                continue
+            attempt_rows = connection.execute(
+                """SELECT * FROM agent_v2_attempts
+                WHERE project_id = ? AND turn_id = ? ORDER BY created_at, id""",
+                (self.project_id, str(turn["id"])),
+            ).fetchall()
+            attempts = [
+                value
+                for row in attempt_rows
+                if (value := self._attempt_row(row)) is not None
+            ]
+            projected = public_turn(turn) or {}
+            projected["attempts"] = [
+                public_attempt(attempt) for attempt in attempts if attempt is not None
+            ]
+            projected["usage"] = _aggregate_attempt_usage(attempts)
+            turns.append(projected)
+        safe_session = self.public_session(self._session_row(session_row)) or {}
+        timeline = {
+            "session": safe_session,
+            "turns": turns,
+            "events": [],
+            "last_sequence": int(watermark),
+            "has_more": False,
+            "next_cursor": int(watermark),
+        }
+        timeline_bytes = len(
+            json.dumps(timeline, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        )
+        if timeline_bytes > MAX_AGENT_EVENT_SNAPSHOT_BYTES:
+            raise AgentConflict("event recovery snapshot exceeds the 10 MiB safety limit")
+        return timeline
+
+    def _event_recovery_snapshot_connection(
+        self,
+        connection: sqlite3.Connection,
+        session_id: str,
+    ) -> dict[str, Any]:
+        state = connection.execute(
+            "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+            (self.project_id, session_id),
+        ).fetchone()
+        if state is None:
+            raise KeyError("agent session not found")
+        watermark = int(state["last_sequence"])
+        timeline = self._timeline_at_connection(connection, session_id, watermark)
+        checkpoint = connection.execute(
+            """SELECT snapshot_schema_version, watermark FROM agent_v2_event_snapshots
+            WHERE project_id = ? AND session_id = ? AND epoch = ?""",
+            (self.project_id, session_id, str(state["epoch"])),
+        ).fetchone()
+        return {
+            "protocol_version": AGENT_EVENT_RECOVERY_PROTOCOL_VERSION,
+            "project_id": self.project_id,
+            "session_id": session_id,
+            "epoch": str(state["epoch"]),
+            "watermark": watermark,
+            "earliest_replayable_sequence": int(state["earliest_replayable_sequence"]),
+            "snapshot_watermark": int(checkpoint["watermark"]) if checkpoint else 0,
+            "snapshot_schema_version": int(checkpoint["snapshot_schema_version"]) if checkpoint else None,
+            "compatibility_gate_satisfied": bool(state["cleanup_enabled"]),
+            "cursor": self._encode_event_cursor(
+                self.project_id, session_id, str(state["epoch"]), watermark
+            ),
+            "automatic_cleanup_enabled": AGENT_EVENT_RETENTION_AUTO_ENABLED,
+            "timeline": timeline,
+        }
+
+    def get_event_recovery_snapshot(self, session_id: str) -> dict[str, Any]:
+        """Read one internally consistent, project-scoped client recovery point."""
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN")
+            return self._event_recovery_snapshot_connection(connection, session_id)
+
+    def resolve_event_cursor(self, session_id: str, cursor: str) -> int:
+        return self.resolve_event_stream_context(session_id, cursor=cursor)["resume_after"]
+
+    def resolve_event_stream_context(
+        self,
+        session_id: str,
+        *,
+        after: int = 0,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """Resolve a stream cursor and epoch without building the recovery timeline.
+
+        A complete recovery projection is needed only when the supplied position has
+        expired. Healthy stream setup reads the small durable event-state row.
+        """
+
+        decoded: dict[str, Any] | None = None
+        if cursor is not None:
+            decoded = self._decode_event_cursor(cursor)
+            if decoded.get("project_id") != self.project_id:
+                raise ValueError("event cursor belongs to another project")
+            if decoded.get("session_id") != session_id:
+                raise ValueError("event cursor belongs to another session")
+            sequence = int(decoded["sequence"])
+        else:
+            sequence = max(0, int(after))
+
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN")
+            state = connection.execute(
+                "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if state is None:
+                raise KeyError("agent session not found")
+            earliest = int(state["earliest_replayable_sequence"])
+            last_sequence = int(state["last_sequence"])
+            if decoded is not None:
+                expired = (
+                    decoded.get("epoch") != str(state["epoch"])
+                    or sequence < earliest - 1
+                    or sequence > last_sequence
+                )
+            else:
+                expired = (
+                    sequence < earliest - 1
+                    or bool(state["cleanup_enabled"])
+                    or sequence > last_sequence
+                )
+            if expired:
+                raise AgentEventCursorExpired(
+                    self._event_recovery_snapshot_connection(connection, session_id)
+                )
+            return {"resume_after": sequence, "epoch": str(state["epoch"])}
+
+    def resolve_event_stream_position(
+        self,
+        session_id: str,
+        *,
+        after: int = 0,
+        cursor: str | None = None,
+    ) -> int:
+        """Resolve both protocol cursors and the legacy integer cursor safely."""
+        return self.resolve_event_stream_context(
+            session_id, after=after, cursor=cursor
+        )["resume_after"]
+
+    @staticmethod
+    def _event_storage_stats(connection: sqlite3.Connection, database_path) -> dict[str, int]:
+        page_count = int(connection.execute("PRAGMA page_count").fetchone()[0])
+        freelist_count = int(connection.execute("PRAGMA freelist_count").fetchone()[0])
+        page_size = int(connection.execute("PRAGMA page_size").fetchone()[0])
+        try:
+            file_size = int(database_path.stat().st_size)
+        except OSError:
+            file_size = 0
+        return {
+            "page_count": page_count,
+            "freelist_pages": freelist_count,
+            "page_size_bytes": page_size,
+            "freelist_bytes": freelist_count * page_size,
+            "file_size_bytes": file_size,
+        }
+
+    def _after_event_compaction_delete(self) -> None:
+        """Fault-injection seam used to prove snapshot/delete transaction recovery."""
+
+    def compact_agent_events(
+        self,
+        session_id: str,
+        *,
+        through_sequence: int | None = None,
+        dry_run: bool = True,
+        compatibility_version: int | None = None,
+    ) -> dict[str, Any]:
+        """Preview or explicitly compact replayable event payloads; never runs automatically."""
+
+        with self._lock, self._connect() as connection:
+            if dry_run:
+                connection.execute("BEGIN")
+            else:
+                if compatibility_version != AGENT_EVENT_RECOVERY_PROTOCOL_VERSION:
+                    raise AgentConflict(
+                        "event cleanup requires an explicit compatible recovery protocol version"
+                    )
+                connection.execute("BEGIN IMMEDIATE")
+            state = connection.execute(
+                "SELECT * FROM agent_v2_event_state WHERE project_id = ? AND session_id = ?",
+                (self.project_id, session_id),
+            ).fetchone()
+            if state is None:
+                raise KeyError("agent session not found")
+            head = int(state["last_sequence"])
+            watermark = head if through_sequence is None else int(through_sequence)
+            if watermark < 0 or watermark != head:
+                raise AgentConflict("event compaction must snapshot the current durable watermark")
+            active = connection.execute(
+                """SELECT 1 FROM agent_v2_turns AS turn
+                LEFT JOIN agent_v2_attempts AS attempt
+                  ON attempt.project_id = turn.project_id
+                 AND attempt.id = turn.current_attempt_id
+                WHERE turn.project_id = ? AND turn.session_id = ?
+                  AND (
+                    turn.status IN ('queued', 'running', 'waiting_user', 'outcome_unknown')
+                    OR attempt.status IN ('queued', 'running', 'waiting_user', 'outcome_unknown')
+                    OR (turn.pending_json IS NOT NULL AND turn.pending_json NOT IN ('', '{}', 'null'))
+                  )
+                LIMIT 1""",
+                (self.project_id, session_id),
+            ).fetchone()
+            placeholders = ", ".join("?" for _ in COMPRESSIBLE_AGENT_EVENT_TYPES)
+            eligible = connection.execute(
+                f"""SELECT id, sequence, type FROM agent_v2_events
+                WHERE project_id = ? AND session_id = ? AND sequence <= ?
+                  AND type IN ({placeholders}) ORDER BY sequence""",
+                (self.project_id, session_id, watermark, *sorted(COMPRESSIBLE_AGENT_EVENT_TYPES)),
+            ).fetchall()
+            storage_before = self._event_storage_stats(connection, self.story_store.db_path)
+            blocked_reason = "active_or_unresolved_turn" if active is not None else None
+            candidate_count = 0 if blocked_reason else len(eligible)
+            result: dict[str, Any] = {
+                "dry_run": bool(dry_run),
+                "automatic_cleanup_enabled": AGENT_EVENT_RETENTION_AUTO_ENABLED,
+                "cleanup_blocked_reason": blocked_reason,
+                "project_id": self.project_id,
+                "session_id": session_id,
+                "epoch": str(state["epoch"]),
+                "watermark": watermark,
+                "earliest_replayable_sequence": int(state["earliest_replayable_sequence"]),
+                "candidate_event_count": candidate_count,
+                "protected_event_count": max(0, int(connection.execute(
+                    "SELECT COUNT(*) FROM agent_v2_events WHERE project_id = ? AND session_id = ? AND sequence <= ?",
+                    (self.project_id, session_id, watermark),
+                ).fetchone()[0]) - candidate_count),
+                "deleted_event_count": 0,
+                "storage_before": storage_before,
+                "storage_after": storage_before,
+            }
+            if dry_run or candidate_count == 0:
+                return result
+
+            timeline = self._timeline_at_connection(connection, session_id, watermark)
+            projection = {
+                "snapshot_schema_version": AGENT_EVENT_SNAPSHOT_SCHEMA_VERSION,
+                "project_id": self.project_id,
+                "session_id": session_id,
+                "epoch": str(state["epoch"]),
+                "watermark": watermark,
+                "timeline": timeline,
+            }
+            projection_json = json.dumps(
+                projection, ensure_ascii=False, separators=(",", ":")
+            )
+            if len(projection_json.encode("utf-8")) > MAX_AGENT_EVENT_SNAPSHOT_BYTES:
+                raise AgentConflict("event recovery snapshot exceeds 10 MiB; no events were compacted")
+            connection.execute(
+                """INSERT INTO agent_v2_event_snapshots(
+                    project_id, session_id, epoch, snapshot_schema_version,
+                    watermark, projection_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id, session_id) DO UPDATE SET
+                    epoch = excluded.epoch,
+                    snapshot_schema_version = excluded.snapshot_schema_version,
+                    watermark = excluded.watermark,
+                    projection_json = excluded.projection_json,
+                    created_at = excluded.created_at""",
+                (
+                    self.project_id,
+                    session_id,
+                    str(state["epoch"]),
+                    AGENT_EVENT_SNAPSHOT_SCHEMA_VERSION,
+                    watermark,
+                    projection_json,
+                    _now(),
+                ),
+            )
+            deleted = connection.execute(
+                f"""DELETE FROM agent_v2_events
+                WHERE project_id = ? AND session_id = ? AND sequence <= ?
+                  AND type IN ({placeholders})""",
+                (self.project_id, session_id, watermark, *sorted(COMPRESSIBLE_AGENT_EVENT_TYPES)),
+            )
+            self._after_event_compaction_delete()
+            deleted_count = int(deleted.rowcount or 0)
+            if deleted_count:
+                connection.execute(
+                    """UPDATE agent_v2_event_state SET
+                        earliest_replayable_sequence = ?, snapshot_watermark = ?,
+                        cleanup_enabled = 1, updated_at = ?
+                    WHERE project_id = ? AND session_id = ?""",
+                    (watermark + 1, watermark, _now(), self.project_id, session_id),
+                )
+            connection.commit()
+            storage_after = self._event_storage_stats(connection, self.story_store.db_path)
+            result.update(
+                {
+                    "deleted_event_count": deleted_count,
+                    "earliest_replayable_sequence": watermark + 1 if deleted_count else result["earliest_replayable_sequence"],
+                    "snapshot_watermark": watermark if deleted_count else int(state["snapshot_watermark"]),
+                    "storage_after": storage_after,
+                    "freelist_delta_pages": storage_after["freelist_pages"] - storage_before["freelist_pages"],
+                    "file_size_delta_bytes": storage_after["file_size_bytes"] - storage_before["file_size_bytes"],
+                }
+            )
+            return result
+
     def list_events(
         self,
         session_id: str,
@@ -3523,10 +6913,15 @@ class AgentStore:
         if session is None:
             raise KeyError("agent session not found")
         events = self.list_events(session_id, after=after, limit=limit, public=True)
-        turns = [
-            public_turn(turn)
-            for turn in self.list_timeline_turns(session_id, limit=100)
-        ]
+        turns = []
+        for turn in self.list_timeline_turns(session_id, limit=100):
+            projected = public_turn(turn) or {}
+            attempts = self.list_attempts(str(turn["id"]))
+            projected["attempts"] = [
+                public_attempt(attempt) for attempt in attempts if attempt is not None
+            ]
+            projected["usage"] = _aggregate_attempt_usage(attempts)
+            turns.append(projected)
         has_more = len(events) >= max(1, min(int(limit), 500))
         return {
             "session": self.public_session(session),

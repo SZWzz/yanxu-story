@@ -1,0 +1,81 @@
+{
+  "_provenance": {
+    "cleaned_from": "docs/implementation/fixtures/n09-installed-wheel.json",
+    "original_sha256": "f49ba940d8e8c7922a6288ceb70b53cf1a5b293ddb0f4ef524dca7e8007d3d37",
+    "generator": "scripts/prepare_commit_fixtures.py",
+    "transforms": {
+      "lease_token": 0,
+      "machine_path": 1
+    },
+    "not_a_secret_but_inspected": [
+      "secret_source"
+    ]
+  },
+  "fixture": "n09-installed-wheel-v1",
+  "python": "3.12.13",
+  "platform": "darwin",
+  "wheel": "storyide-0.6.0-py3-none-any.whl",
+  "workdir_outside_repository": true,
+  "vault_outside_repository": true,
+  "claims": [
+    {
+      "claim": "installed entry point starts /health",
+      "ok": true,
+      "detail": [
+        200,
+        {
+          "status": "healthy",
+          "app": "StoryIDE",
+          "version": "0.6.0",
+          "alive": true,
+          "ready": true,
+          "ui": {
+            "built": false,
+            "code": "ui_not_built"
+          }
+        }
+      ]
+    },
+    {
+      "claim": "backend.main resolves to the installed wheel",
+      "ok": true,
+      "detail": "<TMPDIR>"
+    },
+    {
+      "claim": "installed package writes an isolated project backup fixture",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "claim": "installed CLI read-only diagnose",
+      "ok": true,
+      "detail": "supported"
+    },
+    {
+      "claim": "installed CLI preflight leaves source DB hash unchanged",
+      "ok": true,
+      "detail": {
+        "status": "up_to_date",
+        "before": "f4c431a686b77f371c3f876bb4fa4fbb78f1b74701c57b9802f381372b91b9e3",
+        "after": "f4c431a686b77f371c3f876bb4fa4fbb78f1b74701c57b9802f381372b91b9e3"
+      }
+    },
+    {
+      "claim": "installed CLI creates recoverable migrated copy",
+      "ok": true,
+      "detail": {
+        "returncode": 0,
+        "status": "upgraded_copy"
+      }
+    },
+    {
+      "claim": "installed CLI ZIP restore is readable in the installed package",
+      "ok": true,
+      "detail": {
+        "status": "restored",
+        "readback": "安装态角色"
+      }
+    }
+  ],
+  "ok": true
+}

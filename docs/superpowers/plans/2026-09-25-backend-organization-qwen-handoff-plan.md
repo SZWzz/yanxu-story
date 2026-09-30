@@ -1,6 +1,6 @@
 # StoryIDE 后端整理 R01–R09：详细实施计划
 
-补写日期：2026-09-28。状态：**计划已补齐并完成；R01–R08 已按顺序收口（R05 证据见 DEV-20260929-056；R06 handler owner、76 项目录合同与 gateway 边界见 DEV-20260929-057–072，组合门 860 passed）；`agent_tools` 保留唯一 authorization/journal gateway 与兼容 facade，R06 无授权旁路。R07 项目/cache、backup/restore、settings/credential、share/export、attachment 与 archive temp services 见 DEV-20260929-073–075；R08 兼容面、依赖守卫、R01 合同复核与仓库外 wheel 安装见 DEV-20260929-076。R09 全量、旧库/遗留 vault、合同、安装、前端/browser、Docker、文档与 P06 A/B 固定预算均通过，R09 已验收；N01 尚未开始（DEV-20260929-078）**。沿用历史进度已引用的文件名以修复入口；本文是依据当前代码重新编写的计划，不声称恢复了 2026-09-25 原稿。
+补写日期：2026-09-28。状态：**计划已补齐并完成；R01–R08 已按顺序收口（R05 证据见 DEV-20260929-056；R06 handler owner、76 项目录合同与 gateway 边界见 DEV-20260929-057–072，组合门 860 passed）；`agent_tools` 保留唯一 authorization/journal gateway 与兼容 facade，R06 无授权旁路。R07 项目/cache、backup/restore、settings/credential、share/export、attachment 与 archive temp services 见 DEV-20260929-073–075；删除清理失败后的重试与 ID 复用保护由 DEV-20260929-080 补齐。R08 兼容面、依赖守卫、R01 合同复核与仓库外 wheel 安装见 DEV-20260929-076。R09 全量、旧库/遗留 vault、合同、安装、前端/browser、Docker、文档与 P06 A/B 固定预算均通过；DEV-079 复核指出 Provider 慢流刷新缺口，DEV-080 补入定时刷新并以新全量 Python **1734 passed** 和 P06 A/B 窗口复核。R02 app factory 插件路由隔离也在 DEV-080 复验。R01–R09 已验收；N01 尚未开始（DEV-20260929-078、080）**。沿用历史进度已引用的文件名以修复入口；本文是依据当前代码重新编写的计划，不声称恢复了 2026-09-25 原稿。
 
 主线：P → F → K → **R → N → M**。R 是后端结构与职责整理，不是已撤销的 0.7.0 Harness 方案；版本号、发布日期不在本次决定。阶段定义沿用 [R 历史进度](../../implementation/backend-organization-progress.md)，当前事实与后续实施记录统一进入[开发档案](../../DEVELOPMENT.md)。
 

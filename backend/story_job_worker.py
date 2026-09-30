@@ -59,11 +59,19 @@ class StoryJobWorker:
         )
         return request, task, output_mode
 
-    def run_once(self, job_id: str | None = None) -> dict[str, Any] | None:
+    def run_once(
+        self,
+        job_id: str | None = None,
+        *,
+        parent_attempt_id: str | None = None,
+        parent_lease_token: str | None = None,
+    ) -> dict[str, Any] | None:
         claimed = self.jobs.claim(
             worker_id=self.worker_id,
             lease_seconds=self.lease_seconds,
             job_id=job_id,
+            parent_attempt_id=parent_attempt_id,
+            parent_lease_token=parent_lease_token,
         )
         if claimed is None:
             return None

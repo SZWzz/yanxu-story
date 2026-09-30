@@ -27,9 +27,29 @@ def _store(tmp_path, project_id="alpha"):
     return AgentStore(StoryStateStore(tmp_path, project_id=project_id))
 
 
-def _finalize(store, session_id, *, prompt, text, run_id, artifact=None, kind="assistant_answer", **extra):
+def _finalize(
+    store,
+    session_id,
+    *,
+    prompt,
+    text,
+    run_id,
+    artifact=None,
+    kind="assistant_answer",
+    task_id=None,
+    batch_id=None,
+    item_id=None,
+    **extra,
+):
     """One complete turn, driven the way the service drives it: claim → finalize."""
-    turn = store.create_turn(session_id, request_id=f"req-{run_id}", prompt=prompt)
+    turn = store.create_turn(
+        session_id,
+        request_id=f"req-{run_id}",
+        prompt=prompt,
+        task_id=task_id,
+        batch_id=batch_id,
+        item_id=item_id,
+    )
     claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
     assert claimed is not None
     result = store.finalize_success(
@@ -184,6 +204,150 @@ def test_revising_bumps_the_version_cas_protects_it_and_leaves_an_event(tmp_path
         store.revise_artifact(artifact_id, expected_artifact_version=1, patch={"title": "迟到修订"})
     assert store.get_artifact(artifact_id)["artifact_version"] == 2
     assert len([e for e in store.list_events(session["id"]) if e["type"] == "artifact_revised"]) == 1
+
+
+def test_artifact_lineage_links_across_sessions_in_one_project_and_is_visible_in_summaries(tmp_path):
+    store = _store(tmp_path)
+    first_session = store.create_session(title="起始任务")
+    second_session = store.create_session(title="接续任务")
+    _turn, parent_result = _finalize(store, first_session["id"], prompt="起草", text="旧稿", run_id="lineage-parent")
+    _turn, child_result = _finalize(store, second_session["id"], prompt="修订", text="新稿", run_id="lineage-child")
+    parent_id = parent_result["artifact"]["artifact_id"]
+    child_id = child_result["artifact"]["artifact_id"]
+
+    linked = store.revise_artifact(
+        child_id, expected_artifact_version=1, patch={"parent_artifact_id": parent_id},
+    )
+
+    assert linked["artifact_version"] == 2
+    assert linked["parent_artifact_id"] == parent_id
+    assert store.get_artifact(child_id)["parent_artifact_id"] == parent_id
+    assert store.list_artifacts(second_session["id"])["artifacts"][0]["parent_artifact_id"] == parent_id
+
+
+def test_project_artifact_source_picker_pages_newest_first(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session()
+    ids = [
+        _finalize(store, session["id"], prompt=f"写{index}", text=f"成果{index}", run_id=f"source-page-{index}")[1]["artifact"]["artifact_id"]
+        for index in range(3)
+    ]
+
+    first = store.list_project_artifacts(limit=2)
+    second = store.list_project_artifacts(limit=2, cursor=first["next_cursor"])
+
+    assert [item["artifact_id"] for item in first["artifacts"]] == list(reversed(ids))[0:2]
+    assert first["has_more"] is True
+    assert [item["artifact_id"] for item in second["artifacts"]] == [ids[0]]
+
+
+def test_artifact_lineage_links_distinct_tasks_in_the_same_project(tmp_path):
+    store = _store(tmp_path)
+    parent_task, _ = store.create_task(
+        request_id="lineage-task-parent",
+        title="首稿任务",
+        items=[{"target_kind": "document", "target_id": "doc-parent", "base_version": "fp-1", "label": "首稿"}],
+    )
+    child_task, _ = store.create_task(
+        request_id="lineage-task-child",
+        title="续写任务",
+        items=[{"target_kind": "document", "target_id": "doc-child", "base_version": "fp-2", "label": "续写"}],
+    )
+    parent_item = parent_task["items"][0]["item_id"]
+    child_item = child_task["items"][0]["item_id"]
+    parent_batch, _ = store.create_task_batch(
+        parent_task["task_id"], request_id="lineage-batch-parent", item_ids=[parent_item]
+    )
+    child_batch, _ = store.create_task_batch(
+        child_task["task_id"], request_id="lineage-batch-child", item_ids=[child_item]
+    )
+    parent_session = store.create_session(title="首稿会话")
+    child_session = store.create_session(title="续写会话")
+    store.link_task_session(
+        parent_task["task_id"], request_id="lineage-link-parent", session_id=parent_session["id"],
+        item_id=parent_item, relation="item_work",
+    )
+    store.link_task_session(
+        child_task["task_id"], request_id="lineage-link-child", session_id=child_session["id"],
+        item_id=child_item, relation="item_work",
+    )
+    _turn, parent = _finalize(
+        store, parent_session["id"], prompt="首稿", text="旧成果", run_id="task-parent",
+        task_id=parent_task["task_id"], batch_id=parent_batch["batch_id"], item_id=parent_item,
+    )
+    _turn, child = _finalize(
+        store, child_session["id"], prompt="续写", text="新成果", run_id="task-child",
+        task_id=child_task["task_id"], batch_id=child_batch["batch_id"], item_id=child_item,
+    )
+
+    linked = store.revise_artifact(
+        child["artifact"]["artifact_id"], expected_artifact_version=1,
+        patch={"parent_artifact_id": parent["artifact"]["artifact_id"]},
+    )
+
+    assert parent_task["task_id"] != child_task["task_id"]
+    assert linked["parent_artifact_id"] == parent["artifact"]["artifact_id"]
+    parent_detail = store.get_artifact(parent["artifact"]["artifact_id"])
+    child_summary = store.list_project_artifacts(limit=10)["artifacts"][0]
+    assert parent_detail["content"] == "旧成果"
+    assert (parent_detail["task_id"], parent_detail["item_id"]) == (parent_task["task_id"], parent_item)
+    assert (child_summary["task_id"], child_summary["item_id"]) == (child_task["task_id"], child_item)
+
+
+def test_artifact_lineage_rejects_a_parent_from_another_project_as_not_found(tmp_path):
+    alpha = _store(tmp_path, "alpha")
+    beta = _store(tmp_path, "beta")
+    alpha_session = alpha.create_session()
+    beta_session = beta.create_session()
+    _turn, child = _finalize(alpha, alpha_session["id"], prompt="写", text="子成果", run_id="foreign-child")
+    _turn, foreign_parent = _finalize(beta, beta_session["id"], prompt="写", text="外部成果", run_id="foreign-parent")
+
+    with pytest.raises(KeyError, match="artifact parent not found"):
+        alpha.revise_artifact(
+            child["artifact"]["artifact_id"], expected_artifact_version=1,
+            patch={"parent_artifact_id": foreign_parent["artifact"]["artifact_id"]},
+        )
+
+
+def test_artifact_lineage_rejects_cycles(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session()
+    artifacts = [
+        _finalize(store, session["id"], prompt=f"写{index}", text=f"成果{index}", run_id=f"lineage-{index}")[1]["artifact"]
+        for index in range(3)
+    ]
+    first_id, second_id, third_id = [artifact["artifact_id"] for artifact in artifacts]
+
+    store.revise_artifact(second_id, expected_artifact_version=1, patch={"parent_artifact_id": first_id})
+    store.revise_artifact(third_id, expected_artifact_version=1, patch={"parent_artifact_id": second_id})
+    with pytest.raises(AgentConflict, match="lineage cycle"):
+        store.revise_artifact(first_id, expected_artifact_version=1, patch={"parent_artifact_id": third_id})
+
+
+def test_agent_schema_v6_upgrade_preserves_artifacts_and_adds_lineage_field(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    store = AgentStore(story_store)
+    session = store.create_session()
+    _turn, result = _finalize(store, session["id"], prompt="保留", text="旧成果", run_id="v6-artifact")
+    artifact_id = result["artifact"]["artifact_id"]
+    with store._connect() as connection:
+        connection.execute("DROP TABLE IF EXISTS agent_v2_event_snapshots")
+        connection.execute("DROP TABLE IF EXISTS agent_v2_event_state")
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_sessions_project_id")
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_artifacts_parent")
+        connection.execute("DROP INDEX IF EXISTS idx_agent_v2_attempts_retry_source")
+        connection.execute("ALTER TABLE agent_v2_artifacts DROP COLUMN parent_artifact_id")
+        connection.execute("ALTER TABLE agent_v2_artifacts DROP COLUMN applied_result_json")
+        connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN retry_of_attempt_id")
+        connection.execute("ALTER TABLE agent_v2_attempts DROP COLUMN usage_json")
+        connection.execute("UPDATE agent_v2_schema_meta SET schema_version = 6 WHERE id = 1")
+
+    upgraded = AgentStore(story_store)
+
+    assert AgentStore.get_agent_schema_version(story_store) == 9
+    preserved = upgraded.get_artifact(artifact_id)
+    assert preserved["content"] == "旧成果"
+    assert preserved["parent_artifact_id"] is None
 
 
 def test_discarding_is_terminal_and_only_the_four_review_statuses_are_storeable(tmp_path):
@@ -435,6 +599,49 @@ def test_the_three_routes_answer_with_the_documented_shape(client):
     assert revised["target_document_id"] == "doc-9"
 
 
+def test_artifact_parent_link_is_public_and_explicit_null_clears_it(client):
+    service = main.get_story_agent_service()
+    store = service._store(main._story_project_id)
+    parent_session = store.create_session(title="来源")
+    child_session = store.create_session(title="续写")
+    _turn, parent_result = _finalize(
+        store, parent_session["id"], prompt="起草", text="来源稿", run_id="web-lineage-parent"
+    )
+    _turn, child_result = _finalize(
+        store, child_session["id"], prompt="续写", text="后续稿", run_id="web-lineage-child"
+    )
+    parent_id = parent_result["artifact"]["artifact_id"]
+    child_id = child_result["artifact"]["artifact_id"]
+    url = f"/api/agent/sessions/{child_session['id']}/artifacts/{child_id}?project_id={main._story_project_id}"
+
+    linked = client.patch(
+        url, json={"expected_artifact_version": 1, "parent_artifact_id": parent_id}
+    )
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["parent_artifact_id"] == parent_id
+    assert linked.json()["artifact_version"] == 2
+    revised_parent = client.patch(
+        f"/api/agent/sessions/{parent_session['id']}/artifacts/{parent_id}?project_id={main._story_project_id}",
+        json={"expected_artifact_version": 1, "title": "来源稿修订"},
+    )
+    assert revised_parent.status_code == 200, revised_parent.text
+    source = client.get(f"/api/agent/artifacts/{parent_id}?project_id={main._story_project_id}")
+    assert source.status_code == 200, source.text
+    assert source.json()["content"] == "来源稿"
+    assert [entry["artifact_version"] for entry in source.json()["revision_history"]] == [1, 2]
+    assert source.json()["revision_history"][-1]["content_sha256"] == source.json()["content_sha256"]
+    main.get_story_store().create_project(project_id="beta", name="另一项目")
+    foreign = client.get(f"/api/agent/artifacts/{parent_id}?project_id=beta")
+    assert foreign.status_code == 404
+
+    cleared = client.patch(
+        url, json={"expected_artifact_version": 2, "parent_artifact_id": None}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["parent_artifact_id"] is None
+    assert cleared.json()["artifact_version"] == 3
+
+
 def test_the_patch_route_answers_the_machine_readable_refusals(client):
     session_id, artifact_id = _stage(client)
     url = f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}"
@@ -465,14 +672,23 @@ def test_reads_never_leak_model_history_and_another_session_is_the_same_404(clie
     one = client.get(
         f"/api/agent/sessions/{session_id}/artifacts/{artifact_id}?project_id={main._story_project_id}"
     ).json()
-    # DTO 排除原始模型历史与隐藏推理：成果只有身份、来源、绑定与正文。
+    # DTO 排除原始模型历史与隐藏推理；版本审计只暴露受限摘要，不含旧正文。
     allowed = {
         "artifact_id", "project_id", "session_id", "turn_id", "attempt_id", "kind", "title",
+        "task_id", "item_id",
         "artifact_version", "target_document_id", "target_chapter_id", "base_fingerprint",
+        "parent_artifact_id", "applied_result",
+        "revision_history", "revision_history_truncated",
         "content_ref", "content_sha256", "content_chars", "content", "source_manifest",
         "status", "incomplete", "applicable", "applied_operation_id", "created_at", "updated_at",
     }
     assert set(one) <= allowed, sorted(set(one) - allowed)
+    history_fields = {
+        "sequence", "type", "artifact_version", "status", "content_sha256",
+        "content_chars", "parent_artifact_id", "created_at",
+    }
+    assert all(set(entry) <= history_fields for entry in one["revision_history"])
+    assert all("content" not in entry and "model_history" not in entry for entry in one["revision_history"])
 
     cross_session = client.get(
         f"/api/agent/sessions/{other['id']}/artifacts/{artifact_id}?project_id={main._story_project_id}"

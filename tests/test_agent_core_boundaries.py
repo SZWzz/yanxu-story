@@ -746,7 +746,12 @@ def test_only_the_persistence_layer_opens_a_database_connection() -> None:
     能机械判的命题是这两个：整个 `backend/` 里只有持久层文件开数据库连接；core 与 runtime 都不 import sqlite3。
     白名单要是不小心写宽了，下面那圈「这些文件真存在」的断言会一起失效，所以两边都有牙。
     """
-    allowed = {"backend/story_state.py", "backend/story_backup.py"}
+    allowed = {
+        "backend/story_state.py",
+        "backend/story_backup.py",
+        "backend/sqlite_support.py",
+        "backend/upgrade.py",
+    }
     for name in sorted(allowed):
         assert (REPO_ROOT / name).is_file(), f"白名单里的持久层文件不在了：{name}（这条守卫就变成空转）"
     connect_sites: list[str] = []

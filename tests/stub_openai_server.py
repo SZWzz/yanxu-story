@@ -89,11 +89,14 @@ class _Handler(BaseHTTPRequestHandler):
             }
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
 
-        pieces: list[bytes] = [chunk({"role": "assistant", "content": ""})]
-        if tool_calls:
-            for index, call in enumerate(tool_calls):
-                pieces.append(
-                    chunk(
+        abort = getattr(self.server, "abort_after_bytes", None)
+        stream_frames = bool(getattr(self.server, "stream_frames", False)) and abort is None
+
+        def pieces():
+            yield chunk({"role": "assistant", "content": ""})
+            if tool_calls:
+                for index, call in enumerate(tool_calls):
+                    yield chunk(
                         {
                             "tool_calls": [
                                 {
@@ -108,44 +111,59 @@ class _Handler(BaseHTTPRequestHandler):
                             ]
                         }
                     )
-                )
-            pieces.append(chunk({}, "tool_calls"))
-        else:
-            answer = text or ""
-            size = getattr(self.server, "chunk_size", 24)
-            for start in range(0, len(answer), size):
-                pieces.append(chunk({"content": answer[start : start + size]}))
-            pieces.append(chunk({}, "stop"))
-        pieces.append(
-            b"data: "
-            + json.dumps(
-                {
-                    "id": "chatcmpl-stub",
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model,
-                    "choices": [],
-                    "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
-                }
-            ).encode("utf-8")
-            + b"\n\n"
-        )
-        pieces.append(b"data: [DONE]\n\n")
-        stream = b"".join(pieces)
+                yield chunk({}, "tool_calls")
+            else:
+                answer = text or ""
+                size = getattr(self.server, "chunk_size", 24)
+                for start in range(0, len(answer), size):
+                    yield chunk({"content": answer[start : start + size]})
+                yield chunk({}, "stop")
+            yield (
+                b"data: "
+                + json.dumps(
+                    {
+                        "id": "chatcmpl-stub",
+                        "object": "chat.completion.chunk",
+                        "created": created,
+                        "model": model,
+                        "choices": [],
+                        "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+                    }
+                ).encode("utf-8")
+                + b"\n\n"
+            )
+            yield b"data: [DONE]\n\n"
+
+        if stream_frames:
+            # P06 needs the first provider frame to arrive before the rest of a long
+            # answer is serialized. Otherwise local fixture work is misreported as
+            # time-to-first-token. Default test mode retains its single-write shape.
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("cache-control", "no-cache")
+            self.send_header("connection", "close")
+            self.end_headers()
+            for piece in pieces():
+                self.wfile.write(piece)
+                self.wfile.flush()
+            self.close_connection = True
+            return
+
+        materialized = list(pieces())
+        stream = b"".join(materialized)
 
         self.send_response(200)
         self.send_header("content-type", "text/event-stream")
         self.send_header("cache-control", "no-cache")
         self.send_header("content-length", str(len(stream)))
         self.end_headers()
-        abort = getattr(self.server, "abort_after_bytes", None)
         if abort is None:
             self.wfile.write(stream)
             return
         # 按**整帧**边界截：半行 JSON 会先撞进解码错误，测出来的是解析行为而不是
         # 「连接断了」。断掉之后必须关掉连接，让客户端看见的就是承诺过 N 字节却只收到 M 字节。
         sent = 0
-        for piece in pieces:
+        for piece in materialized:
             if sent + len(piece) > abort or sent >= abort:
                 break
             sent += len(piece)
@@ -210,6 +228,7 @@ class StubProvider:
         chunk_size: int = 24,
         port: int = 0,
         abort_after_bytes: int | None = None,
+        stream_frames: bool = False,
     ):
         # port=0 让内核挑端口（既有全部调用方的行为）；只有「跨运行必须沿用同一个 provider 线」
         # 的量具（p10_legacy_vault_proof）才显式钉一个端口 —— 换 URL 会被配置漂移守卫正确地拒掉。
@@ -221,6 +240,7 @@ class StubProvider:
         # 报出，正文写到第 N 字节就把连接断掉。没有这个旋钮，量具只能测「响应之前失败」，
         # 那一类是显式失败不是 unknown —— 副作用是否已发生无从判断才是 unknown 的定义。
         self.server.abort_after_bytes = None if abort_after_bytes is None else max(1, int(abort_after_bytes))
+        self.server.stream_frames = bool(stream_frames)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     @property

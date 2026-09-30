@@ -586,10 +586,26 @@ def _collect() -> dict[str, Any]:
                     (json.loads(line[5:].strip()) for line in sse_lines if line.startswith("data:")),
                     {},
                 )
+                raw_frame_id = next(
+                    (line[3:].strip() for line in sse_lines if line.startswith("id:")), "0"
+                )
+                try:
+                    decoded_frame_id = AgentStore._decode_event_cursor(raw_frame_id)
+                except ValueError:
+                    frame_id_sequence = int(raw_frame_id)
+                else:
+                    if (
+                        decoded_frame_id.get("project_id") != main._story_project_id
+                        or decoded_frame_id.get("session_id") != stream_session_id
+                    ):
+                        raise AssertionError("SSE cursor was not scoped to its project and session")
+                    frame_id_sequence = int(decoded_frame_id["sequence"])
                 http_sse_contract = {"status_code": sse_status, "headers": sse_headers}
                 http_sse_behavior = {
                     "after_cursor": stream_cursor,
-                    "frame_id": int(next((line[3:].strip() for line in sse_lines if line.startswith("id:")), "0")),
+                    # The public SSE id is an opaque recovery cursor; the sanitized
+                    # report records its sequence only after checking its binding.
+                    "frame_id": frame_id_sequence,
                     "event_name": next((line[7:].strip() for line in sse_lines if line.startswith("event:")), ""),
                     "payload_sequence": int(sse_data.get("sequence") or 0),
                     "payload_type": str(sse_data.get("type") or ""),
