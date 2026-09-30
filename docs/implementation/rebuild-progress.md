@@ -3345,3 +3345,36 @@ F07：`scripts/vendor_assets.py` 跑通（5 个库 / 11.8MB），补上 `.gitign
 pytest 用例改成显式前提（新增 `unvendored_export_assets` fixture），不再靠工作树没跑过采集。
 perf-budget 两条仍红、预算一格未放宽；`dist` 包体对 F01 基线 +12.3 kB raw / +1.1 kB gzip。
 全量后端 24 红与干净 worktree 基线**逐条同名**，绿侧 +8 条是新判据。
+# 2026-09-29 工具残留清理
+
+本轮裁定只清理已无仓库消费者的工具配置：删除根目录仅声明 Playwright 的
+`package.json`，删除 `.gitignore` 中三条旧构建规则（`frontend/.agent-build/`、
+`frontend/agent-react.js`、`frontend/dist-app/`）。三个旧路径在本机均不存在。
+CI、Docker、品牌图片脚本及浏览器测试均使用 `frontend/` 依赖；仓库外调用方无法静态确认，
+后续工具调用统一使用 `npm --prefix frontend run test:browser`。
+
+保留 locales 公开接口、themes 导出/分享、插件体系和统计/图谱 API，退役需单独列出兼容性
+范围与迁移验证。`plugins/contrib/search_open_tasks.py` 有明确的手动安装说明，继续保留为
+可选示例。验收证据、历史归档、原始测量数据及用户数据不做清理；已有工作树修改保持原样。
+
+这是工具配置清理，无产品行为修改，未新增测试。验证：
+
+- `.venv/bin/python -m pytest -q tests/test_delivery.py tests/test_docs_anchor_check.py`：59 passed。
+- `npm --prefix frontend run test:browser -- --list`：成功发现 25 个文件中的 98 条测试；
+  仅验证配置加载和测试发现，未执行浏览器用例。
+- Node `createRequire` 从 `frontend/package.json` 解析 `@playwright/test` 和 `playwright`：
+  两者均落在 `frontend/node_modules/`，没有回退到根目录依赖。
+- `git diff --check`：通过。无环境阻塞；未运行全量测试或真实 provider canary。
+
+## 2026-09-29 N 与 RET 方案交接
+
+按作者要求补齐 N01–N10 Luna 详细实施方案及 RET 专项实施期，统一当前计划入口；
+实施状态与验证记录见开发档案 DEV-20260929-081。本轮仅文档，N01 未实施，保留项未退役。
+
+## 2026-09-30 TODO 详细实施排期
+
+按作者要求将 TODO-001～013 纳入 [M01–M07 方案](../superpowers/plans/2026-09-30-todo-implementation-plan.md)，同步待办状态、计划索引、项目规划、N→M 交接及开发档案。新增 [M 进度](m-todo-progress.md)，阶段均未开始。计划包含八类资料统一卡片、双入口迁移、上下文、审稿修稿、恢复和整体验收，保留原 M 收尾义务。仅文档修改，未运行产品测试、真实 Provider 或真实 vault 操作。文档结构、映射和新链接使用项目 Python 校验；结果见 M 进度的本轮验证记录。
+
+## 2026-10-01 N10 固定门关闭
+
+承接 DEV-20260930-097 的 P06 A long-turn 超限，保持 80 ms 固定门继续压回合准备阶段：无活动长期记忆时短路检索，复用已验证的上下文来源快照，POV 缺失时免读记忆正文但保留审计计数，短期记忆在 80% 容量阈值压缩；最终将 `run_started` 与 `model_started` 两个事件行放入同一 SQLite 事务，仍保持原顺序。测试先因缺少批量接口而失败，新增原子回滚与 sequence 判据后通过。最终两个 A 窗口 long-turn P95 为 **79.719 / 78.385 ms**，B 正文 delta P95 为 **44.669 ms**；全量 Python 1852 passed / 4 skipped，vaultguard clean。完整门、失败与中间窗口均记录在 [N10 验收](n-acceptance.md) 和 [DEV-20261001-098](../DEVELOPMENT.md)。**N01–N10 已验收关闭；M 尚未启动。**

@@ -205,6 +205,8 @@ def test_a_provider_error_becomes_a_failed_outcome_without_an_answer(tmp_path):
     assert outcome.status == "failed", "error 终态不许被当成 completed"
     assert outcome.output is None, "半个回答不是答案"
     assert outcome.detail["code"] == "provider_unavailable"
+    assert outcome.usage["requests"] == 1
+    assert outcome.usage["input_tokens"] is None and outcome.usage["output_tokens"] is None
     assert sink.of("run_failed") and not sink.of("assistant_message_completed")
     assert not sink.of("run_usage"), "失败的一回合不报 usage —— 报了就像跑完了一样"
 

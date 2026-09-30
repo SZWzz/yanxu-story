@@ -388,8 +388,8 @@ test.describe('T20 性能门禁（§10.3）', () => {
     expect(rows.at(-1)?.answer ?? -1).toBe(MESSAGES - 1);
     expect(rowsAfterScroll.length).toBe(rows.length);
     expect(rowsAfterScroll.at(-1)?.answer ?? -1).toBe(MESSAGES - 1);
-    // 作者原话只随 `turns` 最新页（后端 limit=100，且 UI 没有"更早"入口）到达：
-    // 这是本轮量出来的产品形状，T20 记录里的 C-TL-01。窗口哪天变了要能看见。
+    // Recovery snapshot is the authoritative baseline, so author prompts must be
+    // present for the entire supported 1000-turn history, including after compaction.
     expect(withPrompt, `带作者原话的行数是 ${withPrompt}，不是记录里的 ${TURN_TEXT_WINDOW}`).toBe(
       TURN_TEXT_WINDOW,
     );
@@ -397,7 +397,7 @@ test.describe('T20 性能门禁（§10.3）', () => {
 });
 
 const EVENTS_PER_TURN = 5;
-const TURN_TEXT_WINDOW = 100;
+const TURN_TEXT_WINDOW = 1000;
 const ANSWER_PATTERN = /第 (\d+) 条回答/;
 const PROMPT_PATTERN = /第 \d+ 次提问/;
 

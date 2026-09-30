@@ -158,7 +158,11 @@ async def _run_story_narrative(
         worker_id=f"agent-{ctx.session_id}-{ctx.turn_id}"[:120],
         lease_seconds=120,
     )
-    result = worker.run_once(str(job["id"]))
+    result = worker.run_once(
+        str(job["id"]),
+        parent_attempt_id=ctx.attempt_id,
+        parent_lease_token=ctx.lease_token,
+    )
     synced = narrative.sync_run(args.run_id)
     if result is None:
         return {

@@ -4,6 +4,7 @@ import { Composer } from '../features/agent/Composer';
 import { Timeline } from '../features/agent/Timeline';
 import { StoryPanel } from '../features/story/StoryPanel';
 import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
+import { TaskContextPanel } from '../features/agent/TaskContextPanel';
 import { Button } from '../components/ui/Button';
 import { useArtifactsStore } from '../state/artifacts';
 import { useSettingsStore } from '../state/settings';
@@ -32,6 +33,8 @@ export function AgentWorkspace({
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [storyOpen, setStoryOpen] = useState(false);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const [taskContextOpen, setTaskContextOpen] = useState(false);
+  const [taskContextMounted, setTaskContextMounted] = useState(false);
   useEffect(() => {
     if (!sessionId) return;
     void loadArtifacts(projectId, sessionId);
@@ -52,6 +55,17 @@ export function AgentWorkspace({
         <span data-testid="workspace-status" className="text-[12px] text-ink-3">
           项目 {projectId}
         </span>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-pressed={taskContextOpen}
+          onClick={() => {
+            setTaskContextOpen((open) => !open);
+            setTaskContextMounted(true);
+          }}
+        >
+          多目标任务
+        </Button>
         <Button
           className="ml-auto"
           variant="secondary"
@@ -84,6 +98,11 @@ export function AgentWorkspace({
           之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
           （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
       <div className="mx-auto flex min-h-0 w-full max-w-[var(--reading-max)] flex-1 flex-col gap-3">
+        {taskContextMounted ? (
+          <div hidden={!taskContextOpen} className="max-h-[42%] shrink-0 overflow-y-auto">
+            <TaskContextPanel projectId={projectId} sessionId={sessionId} />
+          </div>
+        ) : null}
         {storyOpen ? (
           <StoryPanel projectId={projectId} />
         ) : deliveryOpen ? (

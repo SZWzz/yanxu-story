@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import http.client
 import json
 import os
@@ -35,7 +37,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 # 输出里全是中文与非 ASCII 符号，而 Windows 中文语言区的 stdout 默认是 GBK：一个「↔」就能让
 # 仪器在打印自己那条判据时 UnicodeEncodeError 崩掉（实测 2026-09-25：电池跑到 MX107 那行崩在
@@ -69,15 +71,15 @@ HEARTBEAT = "heartbeat"
 CLOCK_DRIFT_TOLERANCE_S = 0.005
 ORDERED_ROWS = ["run_queued", "run_started", "model_started", "execution_plan", "run_usage",
                 "assistant_message_completed", "run_finished"]
+# assistant_message_completed precedes finalize_success and the best-effort memory projection;
+# artifact_staged also precedes run_finished. Waiting only for durable run terminals prevents
+# the next sequential sample from overlapping the previous turn's finalization.
 TERMINAL = {
     "run_finished", "run_failed", "run_canceled", "run_unknown",
-    "assistant_message_completed", "artifact_staged",
 }
-# 两种形状都要测，因为 `_record_harness_event` 的 `assistant_delta_buffer` 分支把 assistant delta
-# 按 **1024 字符**合并（`agent_service.py` 里那个 `1_024` 阈值；写符号名不写行号 —— 行号会烂）：
-# 短回答（<1 KiB）整轮只有 1 个 delta，而且是在 `assistant_message_completed` 时才冲出来。
-# 所以「逐 token 帧开销」在当前路径上不存在对应物 —— 能测的是「1 KiB 批的到达节奏」
-# 与「短回答的首帧=回合结束」这一事实。0.6.0 若把帧变细，那是**要登记的行为变化**，不是等价。
+# 两种形状都要测。Provider 与 `_record_harness_event` 都按 1,024 字符合并后续增量，且有
+# 50 ms 最长等待；每回合首个正文增量立即发送。短回答会先看到首帧，后续小帧在超时、非正文
+# 帧或终态前刷新。因此「逐 token 帧开销」仍不存在对应物，量的是首段交付、合并批节奏与回合耗时。
 SHORT_ANSWER = "灯塔的光每六秒扫过一次。她数到第三下就听见了脚步声。"
 # 必须 >1024 字符才会看到合并阈值守卫真的在中间放帧（第一版写成 936 字符，于是两形状都只有
 # 一个尾帧，测不到帧间间隔 —— 这正是「口径要对着实现去核」而不是对着措辞去猜）。
@@ -273,7 +275,7 @@ class _SseReader:
         if self.response.status != 200:
             raise RuntimeError(f"SSE 打开失败 {self.response.status}: {self.response.read()[:200]}")
         self._name: str | None = None
-        self._id: str | None = None      # SSE 的 `id:` 字段 = durable 行的 sequence（#23 要的就是这个）
+        self._id: str | None = None      # N07 的 `id:` 是不透明恢复游标；旧协议也可能发数字 sequence。
         self._data: list[str] = []
 
     def __call__(self):
@@ -324,7 +326,7 @@ class _RawSseReader:
         if b" 200 " not in head.split(b"\r\n", 1)[0]:
             raise RuntimeError("SSE 打开失败：" + head.split(b"\r\n", 1)[0].decode("latin-1"))
         self._name: str | None = None
-        self._id: str | None = None      # SSE 的 `id:` 字段 = durable 行的 sequence（#23 要的就是这个）
+        self._id: str | None = None      # N07 的 `id:` 是不透明恢复游标；旧协议也可能发数字 sequence。
         self._data: list[str] = []
 
     def __call__(self):
@@ -372,7 +374,7 @@ SPANS = ["写锁等待", "INSERT", "commit", "进程内发布", "传输", "客�
 
 
 def generation_to_delivery_ms(frames, wall_minus_mono: float) -> dict[str, Any]:
-    """#23 批准的口径：**事件生成 → 客户端完整接收并解析该事件** 的延迟（按行 id 配对）。
+    """#23 批准的口径：**事件生成 → 客户端完整接收并解析该事件** 的延迟（按事件游标配对）。
 
     起点核实过才敢命名：`backend/agent_store.py` 的 `append_event` 先 `now = _now()` 再
     `BEGIN IMMEDIATE`，所以 `created_at` 是**生成时刻**，不是提交时刻。这一段因此含着
@@ -380,8 +382,9 @@ def generation_to_delivery_ms(frames, wall_minus_mono: float) -> dict[str, Any]:
     但**不能叫"提交后"**，否则"锁等了三毫秒"会被记成网络的账。
 
     边界（作者裁定要求写明）：
-      * **配对**：SSE 帧的 `id:`（= durable 行的 `sequence`）必须与载荷自带的行 id 一致；
-        不一致的帧不进统计，单独列进 `mismatches` —— 宁可少一格数字，不给你一个配不上行的延迟。
+      * **配对**：N07 SSE `id:` 是 Base64URL 不透明游标，解开后核对 durable 行的 `sequence`、
+        `project_id` 和 `session_id`。仍兼容旧版数字 `id:`。不一致的帧不进统计，单独列进
+        `mismatches` —— 宁可少一格数字，不给你一个配不上行的延迟。
       * **时钟**：到达是 `perf_counter_ns()`（单调），`created_at` 是服务端墙钟；两者靠
         `wall − monotonic` 的差换算，**每回合重取一次**（`_wall_minus_mono`）—— 原来只在
         import 时取一次，中途一次 NTP 步进或机器休眠就能污染整批数字而不留痕迹。剩下的误差
@@ -398,17 +401,64 @@ def generation_to_delivery_ms(frames, wall_minus_mono: float) -> dict[str, Any]:
     pairs: list[tuple[str, float]] = []
     mismatches: list[dict[str, Any]] = []
     clock_anomalies: list[dict[str, Any]] = []
-    for name, frame_id, created_at, arrival_ns, payload_id in frames:
+    for name, frame_id, created_at, arrival_ns, payload_proof in frames:
         if created_at is None:
             continue
-        if not frame_id or not payload_id or str(frame_id) != str(payload_id):
-            mismatches.append({"event": name, "frame_id": frame_id, "payload_id": payload_id})
+
+        if isinstance(payload_proof, Mapping):
+            payload_sequence = payload_proof.get("sequence", payload_proof.get("id"))
+            payload_project = payload_proof.get("project_id")
+            payload_session = payload_proof.get("session_id")
+        else:  # Existing synthetic/legacy callers pass the row id directly.
+            payload_sequence = payload_proof
+            payload_project = payload_session = None
+
+        cursor_claim: Mapping[str, Any] | None = None
+        if frame_id and str(frame_id).isdigit():
+            cursor_sequence: Any = int(str(frame_id))
+        elif frame_id:
+            try:
+                padded = str(frame_id) + "=" * (-len(str(frame_id)) % 4)
+                raw = base64.b64decode(padded.encode("ascii"), altchars=b"-_", validate=True)
+                decoded = json.loads(raw.decode("utf-8"))
+                if isinstance(decoded, Mapping) and decoded.get("v") == 1:
+                    cursor_claim = decoded
+                    cursor_sequence = decoded.get("sequence")
+                else:
+                    cursor_sequence = None
+            except (binascii.Error, UnicodeDecodeError, ValueError, json.JSONDecodeError):
+                cursor_sequence = None
+        else:
+            cursor_sequence = None
+
+        valid_sequence = (
+            isinstance(cursor_sequence, int)
+            and not isinstance(cursor_sequence, bool)
+            and cursor_sequence >= 0
+            and payload_sequence is not None
+            and str(cursor_sequence) == str(payload_sequence)
+        )
+        scope_mismatch = False
+        if cursor_claim is not None:
+            scope_mismatch = (
+                not cursor_claim.get("project_id")
+                or not cursor_claim.get("session_id")
+                or (payload_project is not None and cursor_claim.get("project_id") != payload_project)
+                or (payload_session is not None and cursor_claim.get("session_id") != payload_session)
+            )
+        if not valid_sequence or scope_mismatch:
+            mismatches.append({
+                "event": name,
+                "cursor_sequence": cursor_sequence,
+                "payload_sequence": payload_sequence,
+                "scope_mismatch": scope_mismatch,
+            })
             continue
         delivered_ms = (arrival_ns / 1e9 + wall_minus_mono - float(created_at)) * 1000
         if delivered_ms < 0:
             # 到达不可能早于生成 —— 只有两种解释：两套钟没对齐（NTP 步进、机器休眠），
             # 或者 produced 与到达被不同进程记错。两种都不许悄悄进分位数。
-            clock_anomalies.append({"event": name, "row_id": frame_id,
+            clock_anomalies.append({"event": name, "sequence": cursor_sequence,
                                     "computed_ms": round(delivered_ms, 3)})
             continue
         pairs.append((name, round(delivered_ms, 3)))
@@ -485,16 +535,20 @@ def _measure_turn(port: int, base: str) -> dict[str, Any]:
                 events.append((name, at))
                 first_arrival.setdefault(name, at)
                 frame_created: float | None = None
-                frame_payload_id: Any = None
+                frame_payload_proof: Any = None
                 try:
                     body = json.loads(data)
                     if isinstance(body, dict):
                         stamp = body.get("created_at")
                         frame_created = datetime.fromisoformat(str(stamp)).timestamp() if stamp else None
-                        frame_payload_id = body.get("sequence", body.get("id"))
+                        frame_payload_proof = {
+                            "sequence": body.get("sequence", body.get("id")),
+                            "project_id": body.get("project_id"),
+                            "session_id": body.get("session_id"),
+                        }
                 except (json.JSONDecodeError, TypeError, ValueError):
                     pass
-                delivery_frames.append((name, row_id, frame_created, at, frame_payload_id))
+                delivery_frames.append((name, row_id, frame_created, at, frame_payload_proof))
                 if name not in row_created:
                     try:
                         stamped = json.loads(data).get("created_at")
@@ -591,7 +645,7 @@ def _measure_turn(port: int, base: str) -> dict[str, Any]:
 
 
 def _control_group(base_url: str) -> dict[str, Any]:
-    """同帧数、同文本，但直连 stub：把「StoryIDE 每帧成本」与「stub 一次性写完字节」分开。"""
+    """同帧数、同文本直连逐帧桩：测绕过 StoryIDE 转发时的帧间隔下界。"""
     payload = json.dumps({"model": "stub-writer", "messages": [{"role": "user", "content": "x"}], "stream": True}).encode()
     url = urllib.request.Request(f"{base_url}/chat/completions", data=payload, method="POST",
                                  headers={"content-type": "application/json"})
@@ -663,7 +717,7 @@ def _summarize(samples: list[dict[str, Any]], failures: list[str]) -> dict[str, 
         "sse_delivery_ms": _quantiles([s["sse_delivery_ms"] for s in good]),
         "server_side_ms": _quantiles([v for v in (s.get("server_side_ms") for s in good) if v is not None]),
         "delivery_ms": _quantiles([v for v in (s.get("delivery_ms") for s in good) if v is not None]),
-        # #23 的口径：**事件生成 → 客户端交付**（按 durable 行 id 配对；起点在 BEGIN IMMEDIATE
+        # #23 的口径：**事件生成 → 客户端交付**（校验 opaque cursor 与 durable sequence/scope；起点在 BEGIN IMMEDIATE
         # 之前，所以这段含写锁与 commit，见 `generation_to_delivery_ms`）。旧 `first_event_ms`
         # 保留作诊断，但**不再当预算那行** —— §3.10 已证明桩秒回时它量的是回合跑完 + 送达常数。
         "generation_to_delivery_progress_ms": _quantiles(
@@ -705,7 +759,12 @@ def _run_pass(shape: str, answer: str) -> tuple[dict[str, Any], dict[str, Any]]:
     samples: list[dict[str, Any]] = []
     failures: list[str] = []
     try:
-        with StubProvider(text=answer, chunk_size=CHUNK, delay_seconds=STUB_DELAY) as stub:
+        with StubProvider(
+            text=answer,
+            chunk_size=CHUNK,
+            delay_seconds=STUB_DELAY,
+            stream_frames=True,
+        ) as stub:
             _seed_vault(vault, stub.base_url)
             control = _control_group(stub.base_url)
             _log(f"[{shape}] 对照组（直连 stub）帧数 {control['frames']}，帧间隔 {_quantiles(control['gaps_ms'])}")
@@ -750,7 +809,7 @@ def _run_pass(shape: str, answer: str) -> tuple[dict[str, Any], dict[str, Any]]:
         "frames": control["frames"],
         "content_frames": control["content_frames"],
         "gaps_ms": _quantiles(control["gaps_ms"]),
-        "note": "stub 一次性把整段 SSE 字节写完，所以这里的帧间隔≈0；它是**下界对照**，不是生产到达节奏",
+        "note": "桩逐帧写出且不加延迟；直连的帧间隔是绕过 StoryIDE 转发的下界，不是生产到达节奏",
     }
     return _summarize(samples, failures), control_summary
 
@@ -852,6 +911,7 @@ def main() -> int:
             "load1": round(load1, 3),
             "stub_chunk_size": CHUNK,
             "stub_delay_seconds": STUB_DELAY,
+            "stub_stream_mode": "frame-by-frame",
             "client_tcp_nodelay": TCP_NODELAY,
             "sse_reader": READER,
             "processes": PROCESSES,
@@ -864,12 +924,12 @@ def main() -> int:
             "shapes_narrowed_by_env": sorted(SHAPES) != sorted(shapes),
             "vault": "每形状一个一次性临时目录，跑完删除；未触碰 data/.storyide/",
             "transport": "真 uvicorn 子进程 + 真 socket + 真 SSE 解析（不是 ASGITransport 捷径）",
-            "provider": "本地 OpenAI 形状桩 tests/stub_openai_server.py，不是真 Provider（§8 第 4 条另报告）",
+            "provider": "本地 OpenAI 形状桩 tests/stub_openai_server.py，逐帧发送，不是真 Provider（§8 第 4 条另报告）",
         },
         "delta_coalescing_policy": {
-            "code": "backend/agent_service.py::_record_harness_event（assistant_delta_buffer 分支，阈值 1_024）",
-            "rule": "assistant delta 累积到 1024 字符才发一帧；剩余在 assistant_message_completed 时补一帧",
-            "consequence": "回答 <1 KiB 时整轮只有 1 个 delta，且它与最终文本同时到达 —— 「逐 token 帧开销」在当前路径没有对应物",
+            "code": "backend/agent_service.py#_record_harness_event + backend/agent_runtime/provider.py#OpenAICompatStream",
+            "rule": "每回合首个 assistant delta 立即发送；后续增量累计到 1024 字符或等待 50 ms 刷新；遇非正文帧及终态先刷新",
+            "consequence": "短回答可在终态前交付首段正文；逐 token 帧开销仍不适用于当前路径",
         },
         "passes": passes,
     }

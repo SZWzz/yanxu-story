@@ -92,7 +92,9 @@ def _mixed_allowed(left: Any, right: Any, *, calls: int, questions: int) -> bool
     新树多出来的帧一律不放行（`assistant_message_delta` 在调用前先剥掉，那是 §5.1 单独登记过的）。"""
     if not (isinstance(left, list) and isinstance(right, list)):
         return False
-    strip = lambda seq: [x for x in seq if x != "assistant_message_delta"]  # noqa: E731
+    strip = lambda seq: [  # noqa: E731
+        x for x in seq if x not in {"assistant_message_delta", "memory_scope", "history_scope"}
+    ]
     a, b = strip(left), strip(right)
     extra_old, extra_new = Counter(a) - Counter(b), Counter(b) - Counter(a)
     if extra_new:
@@ -274,8 +276,11 @@ def _boot(vault: Path, port: int) -> subprocess.Popen:
     raise RuntimeError("uvicorn 没在 45 s 内答 /health")
 
 
-def _create_session(base: str, mode: str) -> tuple[int, Any]:
-    return _http("POST", f"{base}/api/agent/sessions", {"authorization_mode": mode})
+def _create_session(base: str, mode: str, *, context: Mapping[str, Any] | None = None) -> tuple[int, Any]:
+    body: dict[str, Any] = {"authorization_mode": mode}
+    if context is not None:
+        body["context"] = dict(context)
+    return _http("POST", f"{base}/api/agent/sessions", body)
 
 
 def _result_shape(stored: list[dict]) -> list[list[str]]:
@@ -345,10 +350,17 @@ def scenario_text(base: str, port: int) -> dict[str, Any]:
 
 
 def scenario_tool(base: str, port: int) -> dict[str, Any]:
-    status, session = _create_session(base, "auto")
+    # K requires an explicit reader when a tool reads story material. The old probe
+    # created a POV-less session and accidentally measured the safe refusal as a
+    # read_file regression. The synthetic contract scenario explicitly selects the
+    # author's scope so both engines measure the same successful file-read path.
+    status, session = _create_session(base, "auto", context={"scope": "author"})
     if status not in (200, 201):
         return {"create_status": status}
-    return {"create_status": status, **_run_turn(base, port, session["id"], "用工具读文件")}
+    return {"create_status": status, **_run_turn(
+        base, port, session["id"], "用工具读文件",
+        extra_body={"context": {"scope": "author"}},
+    )}
 
 
 def scenario_approval(base: str, port: int) -> dict[str, Any]:
@@ -1192,7 +1204,28 @@ _MISSING = object()
 _ID_VALUE = re.compile(r"\b(?:agent_|story_)?(?:session|turn|attempt|chapter|artifact|operation|interaction|document|revision|call|message)_[0-9a-f]{6,}\b")
 _VOLATILE_PATH = re.compile(r"(^|\.)(server_log_tail|[a-z_]*_at|note_path|content_ref)$")
 _EVENT_LISTS = {"sse_events", "durable_events", "suspended_events", "resumed_events", "durable_after_approve",
-                "event_types"}
+                "event_types", "durable_events_after", "sse_events_after", "first_events",
+                "first_durable_events"}
+
+_N_SCOPE_EVENT_KEYS = {
+    "memory_scope": ["scope", "unjudged_prose", "withheld"],
+    "history_scope": ["actions", "scope"],
+}
+_N_SSE_ENVELOPE_KEYS = [
+    "created_at", "id", "payload", "project_id", "sequence", "session_id", "status", "turn_id", "type",
+]
+_CANCEL_REQUEST_EVENT = "run_cancel_requested"
+_N_ARTIFACT_ADDITIONS = {"applied_result", "item_id", "parent_artifact_id", "task_id"}
+_AUTHOR_VIEW_SCOPE = {
+    "scope": "author",
+    "purpose_applied": "author_view",
+    "filtered": False,
+    "viewer_entity_id": "",
+    "viewer_entity_source": "",
+    "story_position_id": "",
+    "reader_position_id": "",
+    "missing_viewer": False,
+}
 
 
 def _mask(value: Any) -> Any:
@@ -1221,6 +1254,150 @@ def _flatten(value: Any, prefix: str = "") -> dict[str, Any]:
     else:
         out[prefix] = _mask(value)
     return out
+
+
+def _scenario_has_event(value: Any, event: str) -> bool:
+    if isinstance(value, Mapping):
+        return event in value or any(_scenario_has_event(child, event) for child in value.values())
+    if isinstance(value, list):
+        return event in value or any(_scenario_has_event(child, event) for child in value)
+    return False
+
+
+def _scope_event_map_allowed(scenario: str, report: Mapping[str, Any], path: str,
+                             left: Any, right: Any) -> bool:
+    """Only the registered public event keys may be added for K scope provenance."""
+    if left is not _MISSING:
+        return False
+    parts = path.split(".")
+    if len(parts) < 2 or parts[-2] not in {
+        "durable_keys_by_event", "first_durable_keys_by_event", "sse_keys_by_event",
+        "suspended_keys_by_event",
+    }:
+        return False
+    event = parts[-1]
+    envelope_events = {"sse_keys_by_event", "suspended_keys_by_event"}
+    expected_keys = _N_SSE_ENVELOPE_KEYS if parts[-2] in envelope_events else _N_SCOPE_EVENT_KEYS.get(event)
+    if event not in _N_SCOPE_EVENT_KEYS or right != expected_keys:
+        return False
+    return _scenario_has_event(report, event)
+
+
+def _classified_event_additions(name: str, old_scenario: Mapping[str, Any],
+                                new_scenario: Mapping[str, Any], path: str,
+                                left: Any, right: Any) -> tuple[Any, Any, list[str]] | None:
+    """Remove only additive scope markers, plus the explicitly measured cancel request.
+
+    All other event differences continue through the existing fail-closed rules. Scope
+    markers are allowed at most once per model attempt, and only on the new side.
+    """
+    if path.rsplit(".", 1)[-1] not in _EVENT_LISTS or not (
+        isinstance(left, list) and isinstance(right, list)
+    ):
+        return None
+    if any(event in left for event in _N_SCOPE_EVENT_KEYS):
+        return None
+    added = Counter(right) - Counter(left)
+    scope_added = {event: added[event] for event in _N_SCOPE_EVENT_KEYS if added[event]}
+    if scope_added:
+        attempts = Counter(right)["model_started"]
+        if any(count > attempts for count in scope_added.values()):
+            return None
+    remove = set(scope_added)
+    if added[_CANCEL_REQUEST_EVENT]:
+        if not (
+            name == "cancel"
+            and added[_CANCEL_REQUEST_EVENT] == 1
+            and Counter(left)[_CANCEL_REQUEST_EVENT] == 0
+            and old_scenario.get("cancel_status") == new_scenario.get("cancel_status") == 200
+            and Counter(left)["run_canceled"] == Counter(right)["run_canceled"] == 1
+        ):
+            return None
+        remove.add(_CANCEL_REQUEST_EVENT)
+    if not remove:
+        return None
+    return (
+        [event for event in left if event not in remove],
+        [event for event in right if event not in remove],
+        sorted(remove),
+    )
+
+
+def _usage_key_addition_allowed(name: str, scenario: Mapping[str, Any], path: str,
+                                left: Any, right: Any) -> bool:
+    if not path.startswith("durable_keys_by_event.") or not isinstance(left, list) or not isinstance(right, list):
+        return False
+    event = path.rsplit(".", 1)[-1]
+    if Counter(right) - Counter(left) != Counter({"usage": 1}) or Counter(left) - Counter(right):
+        return False
+    if event == "run_finished":
+        return _scenario_has_event(scenario, "run_usage")
+    if event == "run_failed":
+        final = scenario.get("turn_final") or {}
+        return name == "unknown" and final.get("status") == "failed" and scenario.get("operations_count") == 0
+    return False
+
+
+def _artifact_lineage_addition_allowed(path: str, left: Any, right: Any) -> bool:
+    if path != "artifact.keys" or not isinstance(left, list) or not isinstance(right, list):
+        return False
+    return not (Counter(left) - Counter(right)) and Counter(right) - Counter(left) == Counter(_N_ARTIFACT_ADDITIONS)
+
+
+def _author_read_file_projection_is_exact(old_scenario: Mapping[str, Any],
+                                           new_scenario: Mapping[str, Any]) -> bool:
+    """Require the N/K author-view fields to be the only additions to successful reads."""
+    def completed_reads(scenario: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+        reads = []
+        for row in scenario.get("tool_detail", []):
+            if not isinstance(row, Mapping) or row.get("type") != "tool_finished":
+                continue
+            brief = row.get("brief")
+            if not isinstance(brief, Mapping) or brief.get("tool_name") != "read_file":
+                continue
+            result = brief.get("result")
+            if brief.get("error") is not None or not isinstance(result, Mapping):
+                return []
+            reads.append((brief, result))
+        return reads
+
+    old_reads, new_reads = completed_reads(old_scenario), completed_reads(new_scenario)
+    if not old_reads or len(old_reads) != len(new_reads):
+        return False
+    for (old_brief, old_result), (new_brief, new_result) in zip(old_reads, new_reads):
+        if old_brief.get("tool_name") != new_brief.get("tool_name"):
+            return False
+        if set(new_result) - set(old_result) != {"scope", "withheld"} or set(old_result) - set(new_result):
+            return False
+        if any(old_result[key] != new_result[key] for key in old_result):
+            return False
+        if new_result.get("scope") != _AUTHOR_VIEW_SCOPE or new_result.get("withheld") != []:
+            return False
+    return True
+
+
+def _author_read_file_scope_addition_allowed(name: str, old_scenario: Mapping[str, Any],
+                                              new_scenario: Mapping[str, Any], path: str,
+                                              left: Any, right: Any) -> bool:
+    if name != "tool" or not _author_read_file_projection_is_exact(
+        old_scenario, new_scenario,
+    ):
+        return False
+    parts = path.split(".")
+    if len(parts) == 2 and parts[0] == "result_shape":
+        return (
+            isinstance(left, list) and isinstance(right, list)
+            and not (Counter(left) - Counter(right))
+            and Counter(right) - Counter(left) == Counter({"scope": 1, "withheld": 1})
+        )
+    if left is not _MISSING:
+        return False
+    if len(parts) == 5 and parts[0] == "tool_detail" and parts[2:4] == ["brief", "result"]:
+        return parts[4] == "withheld" and right == []
+    if (len(parts) == 6 and parts[0] == "tool_detail"
+            and parts[2:5] == ["brief", "result", "scope"]):
+        return parts[5] in _AUTHOR_VIEW_SCOPE and right == _AUTHOR_VIEW_SCOPE[parts[5]]
+    return False
 
 
 _ALLOWED_RETRY_LIVE_CONFIG = (
@@ -1441,6 +1618,24 @@ def compare(old_path: Path, new_path: Path) -> int:
                 continue
             compared += 1
             left, right = flat_a.get(path, _MISSING), flat_b.get(path, _MISSING)
+            if _scope_event_map_allowed(name, b, path, left, right):
+                print(f"  [允许] {full}: N/K scope 事件只新增登记过的公开键")
+                continue
+            if _usage_key_addition_allowed(name, b, path, left, right):
+                print(f"  [允许] {full}: N04 attempt usage 只增加 usage 投影键")
+                continue
+            if name == "staged" and _artifact_lineage_addition_allowed(path, left, right):
+                print(f"  [允许] {full}: N04 artifact lineage 只新增 {sorted(_N_ARTIFACT_ADDITIONS)}")
+                continue
+            if _author_read_file_scope_addition_allowed(name, a, b, path, left, right):
+                print(f"  [允许] {full}: author-view scope projection 只增加登记过的范围字段")
+                continue
+            n_event_adjustment = _classified_event_additions(name, a, b, path, left, right)
+            if n_event_adjustment is not None:
+                left, right, removed_events = n_event_adjustment
+                if left == right:
+                    print(f"  [允许] {full}: N/K scope 与取消诊断事件已逐项登记 {removed_events}")
+                    continue
             if left == right:
                 continue
             leaf = path.rsplit(".", 1)[-1]

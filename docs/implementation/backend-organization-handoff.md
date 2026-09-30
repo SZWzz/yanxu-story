@@ -1,6 +1,6 @@
 # StoryIDE 后端整理交接：R → N
 
-状态：R01–R09 已收口并验收通过；P06 正式 A/B 性能窗口满足固定预算。本文为 R→N 交接材料，N01 尚未启动。实施过程见[开发档案](../DEVELOPMENT.md#dev-20260929-078--r09-性能修复与最终验收)，逐模块调用者和原始合同见[后端合同台账](backend-organization-contracts.md)。
+状态：R01–R09 已收口；DEV-079 独立复核发现的 R02 app 路由隔离、R07 删除恢复和 R09 慢流刷新问题均由 DEV-080 修复并重验。当前全量 Python **1734 passed**，本轮正式 P06 A/B 满足固定预算。N01 尚未启动。实施过程见[开发档案](../DEVELOPMENT.md)，逐模块调用者和原始合同见[后端合同台账](backend-organization-contracts.md)，复核发现见[R 审查报告](r-plan-review-20260929.md)。
 
 ## 1. 最终职责图
 
@@ -56,7 +56,8 @@ R01 使用同一探针比较修复后固定树与整理树：240/240 路由核�
 
 | 门 | 结果 |
 | --- | --- |
-| Python 全量 suite | **1728 passed, 1 skipped, 1 warning in 184.32s**；在当前源码的干净隔离快照运行，vaultguard clean。唯一 warning 是 Starlette/AnyIO `BlockingPortal` 弃用提示。 |
+| Python 全量 suite | DEV-078 阶段验收为 **1728 passed, 1 skipped, 1 warning in 184.32s**；DEV-080 修复后在当前工作树 **1734 passed, 1 warning in 183.65s**，vaultguard clean。唯一 warning 是 Starlette/AnyIO `BlockingPortal` 弃用提示。 |
+| R 复核修复 | DEV-079 的三个独立复现 **3 failed** 后转为通过；默认 app 先启动插件、factory app 未安装该插件时返回 404。项目删除失败后可跨 runtime 恢复，待删 ID 在清理完成前不可复用；SQLite 已提交但行数记录中断时返回 `deleted_rows: null`。Provider 首段立即发出，后续正文最多等待 50 ms，宿主小增量同样有定时刷新。相关回归在最终全量 suite 中通过，vaultguard clean。 |
 | K 审查修复复现 | `docs/implementation/k-plan-review-repro-20260928.py`：**6 passed**，vaultguard clean。 |
 | 前端 | typecheck 通过；Vitest **53 files / 665 passed**；Vite build 通过，仍提示主 JS chunk 大于 500 kB。 |
 | 浏览器真实宿主 | **98 passed**；生产构建 + throwaway vault，含临时项目作者流程、授权写入、撤销/恢复、Agent 断线重连与 1,000 文稿/消息性能场景。7 个离线浏览器库在本轮均可用。 |
@@ -64,19 +65,19 @@ R01 使用同一探针比较修复后固定树与整理树：240/240 路由核�
 | Agent 遗留 vault 跨树回放 | 旧 `fb2e21e` 造库、旧树与当前树分别读取同一临时库，26 格比对、未分类差异 **0**；审批卡读回并续跑，StubProvider 本地运行。新增 `memory_scope`、会话 `attention` 与流式增量按窄形状登记。未知事件、重复 scope 事件和未审会话字段回归判红。 |
 | R01 公共合同复核 | 同一字节探针顺序比较固定树 `7df5732` 与当前树：`240/240` route core、`76/76` 工具定义、35 个环境变量集合，以及 DB/schema/backup shape 相同。依赖/环境读取模块归属、import graph、symbol inventory、lifespan 调用名的差异是 R 模块迁移；OpenAPI 唯一项是已登记的 SSE media type 更正。最终模型输入带上 K 修复要求的事件细节。并发文稿写入探针当前 8/8 落盘；固定树样本受 SQLite 竞争影响，作为观察值单列。当前 hash：contract `a9bc9478aa9d9cadc2bab217fea15d59ff8b50caccd6df0ef7da46ca4d14c4ab`，behavior `35009060f035e417ddd10ebe1aa8d9475902e86f350f836a1bec9c6a503cfeeb`。 |
 | 干净发行物 | release-paths **20 passed**；wheel 含显式包中 **117/117** 个 Python 模块、0 遗漏；仓库外安装后的 CLI/MCP、health、临时项目/会话写读均通过。 |
-| Docker / 核心 demo / 文档锚点 | `docker compose config --quiet`、`scripts/p10_core_only_demo.py`、文档锚点与 mutation anchor preflight 已通过；最终文档更新后的锚点/`git diff --check` 以本记录收尾命令为准。 |
+| Docker / 核心 demo / 文档锚点 | `docker compose config --quiet`、`scripts/p10_core_only_demo.py`、`.venv/bin/python scripts/docs_anchor_check.py`（2830 项，坏引用 0）、mutation anchor preflight（382 项，坏锚点 0）与 `git diff --check` 通过。 |
 | K01 上下文基准 | 五轮中位数均在 K10 固定预算内：续写 **383.6/400 ms**、改写 **344.0/350 ms**、连续性 **98.4/335 ms**、规划 **350.3/355 ms**；100 条建立/探测 **539.6/188.2**（≤650/190），1,000 条 **3501.8/595.3**（≤4300/650），10,000 条 **32920.8/4701.8**（≤40000/5400）。改写单轮最大 351.8 ms、100 条探测最大 191.1 ms 略超，但 K10 口径按五轮中位数裁预算。全部报告隔离有效、真实 vault 哈希前后为空/未触碰；首个相对 `--out` 调用写完后只在展示相对路径时抛异常，改用绝对路径的完整采集退出 0。 |
-| P06 A：`STUB_DELAY=0` | 最终正式安静窗口 peak load1 **1.711**，每形状 n=104。首事件 P95 短/长答 **25.676/25.542 ms**（≤40 ms）；整回合 P95 短/长答 **64.188/74.282 ms**（长答≤80 ms），长答 worst **75.336 ms**；长答帧间隔 P95 **0.096 ms**（≤12 ms）。零延迟桩不具生成→交付预算资格，报告明确 eligible=false。 |
-| P06 B：`STUB_DELAY=0.25` | 最终正式安静窗口 peak load1 **1.398**、时钟漂移 **0.104 ms**、n=104 回合/416 个进度配对，ID 错配/时钟异常均为 0。生成到客户端进度 P95 **24.033 ms**、worst **25.200 ms**，满足作者固定 ≤50 ms。 |
-| 同条件 R 前对照 | 固定树 7df5732 的旧有效样本中，A 长答整回合 P95 **140.815/144.485 ms**，B 进度交付 P95 **63.769 ms**；早期 R 样本也曾超过预算。当前最终 A/B 窗口在相同 4×27 参数和原阈值下通过，首事件 POST 段差异已消失。早期失败样本保留在历史记录和夹具中，不作为最终结果。 |
+| P06 A：`STUB_DELAY=0` | DEV-078 阶段窗口 peak **1.711**；DEV-080 复核窗口 peak **1.863/2.0**，短/长各 n=104。首事件 P95 **26.159/26.700 ms**（≤40 ms）；整回合 P95 **69.764/77.837 ms**（长答≤80 ms）。一次前置窗口 peak **2.122** 超安静阈值，已保留并明确排除；未调整阈值。零延迟桩不具生成→交付预算资格，eligible=false。 |
+| P06 B：`STUB_DELAY=0.25` | DEV-078 阶段窗口 peak **1.398**；DEV-080 复核窗口 peak **1.999/2.0**，漂移 **0.165 ms**、n=104 回合/416 个进度配对，ID 错配/时钟异常均为 0。进度交付 P95 **25.014 ms**；正文生成到交付 P95 **38.193 ms**、worst **41.989 ms**，均满足作者固定 ≤50 ms。 |
+| 同条件 R 前对照 | 固定树 `7df5732` 的旧有效样本中，A 长答整回合 P95 **140.815/144.485 ms**，B 进度交付 P95 **63.769 ms**；早期 R 样本也曾超过预算。DEV-078 优化后窗口在相同 4×27 参数和原阈值下通过，当时首事件 POST 段差异已消失。DEV-080 修复复核缺口后的当前 A/B 新窗口见上两行；失败安静条件样本保留并排除。 |
 
-性能口径仍按窗口分别判定：A 使用 `P06_STUB_DELAY=0`、short+long、4×27 回合、每进程丢 1 个；B 使用 `P06_STUB_DELAY=0.25`、short、同样 4×27。阈值未调整。A/B 报告使用本机 StubProvider、临时 vault、真 uvicorn/socket/SSE，能证明当前路径符合固定本机预算，不代表真实 Provider 或其他机器体验。
+性能口径仍按窗口分别判定：A 使用 `P06_STUB_DELAY=0`、short+long、4×27 回合、每进程丢 1 个；B 使用 `P06_STUB_DELAY=0.25`、short、同样 4×27。阈值未调整。DEV-080 报告为 `r-review-formalA-retry1-20260929.json` 与 `r-review-deliveryB-20260929.json`；首次 A 的安静条件失败样本 `r-review-formalA-20260929.json` 保留为排除记录。A/B 报告使用本机 StubProvider、临时 vault、真 uvicorn/socket/SSE，能证明当前路径符合固定本机预算，不代表真实 Provider 或其他机器体验。
 
 **交接状态**：R09 的性能与全链路门已通过，本文件与[开发档案](../DEVELOPMENT.md)共同记录 R→N 交付。N01 尚未开始；交接只提供能力候选，不替代 N 计划的开工记录。
 
 ## 5. 限制与 N01 输入
 
-截至最终验证，R 实施没有发现需要转交的授权、CAS、项目隔离、恢复或发行正确性缺陷。R09 已关闭；N01 尚未开始，后续可按新计划评估以下能力缺口：
+截至 DEV-080 最终验证，R 实施没有尚待转交的授权、CAS、项目隔离、删除恢复或发行正确性缺陷；本轮复核的三个缺口均已关闭。R09 已关闭；N01 尚未开始，后续可按新计划评估以下能力缺口：
 
 - 多目标任务和可续用的持久摘要；
 - 批量任务进度；

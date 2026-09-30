@@ -9,9 +9,11 @@ def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 24
-    assert routes[0].path == "/agent/memory"
-    assert routes[-1].path == "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile"
+    assert len(routes) == 46
+    paths = {route.path for route in routes}
+    assert "/agent/memory" in paths
+    assert "/agent/tasks" in paths
+    assert "/agent/sessions/{session_id}/turns/{turn_id}/operations/{operation_id}/reconcile" in paths
     assert all(route.path.startswith("/agent/") for route in routes)
     registrations = [
         (route.path, method)
@@ -58,17 +60,21 @@ def test_agent_event_stream_replays_after_cursor_and_stops_on_disconnect(monkeyp
     calls: list[tuple] = []
 
     class EventService:
-        def timeline(self, project_id, session_id, *, after):
-            calls.append(("timeline", project_id, session_id, after))
-            return {"events": []}
+        def resolve_event_stream_context(self, project_id, session_id, *, after, cursor):
+            calls.append(("context", project_id, session_id, after, cursor))
+            return {"resume_after": after, "epoch": "epoch-test"}
 
-        async def events_stream(self, project_id, session_id, *, after):
-            calls.append(("stream", project_id, session_id, after))
+        async def events_stream(self, project_id, session_id, *, after, cursor):
+            calls.append(("stream", project_id, session_id, after, cursor))
             try:
                 yield {"sequence": after + 1, "type": "assistant_message_delta", "text": "one"}
                 yield {"sequence": after + 2, "type": "assistant_message_delta", "text": "two"}
             finally:
                 calls.append(("closed",))
+
+        def encode_event_cursor(self, project_id, session_id, epoch, sequence):
+            calls.append(("encode", project_id, session_id, epoch, sequence))
+            return f"cursor-{sequence}"
 
     monkeypatch.setattr(agent, "get_story_agent_service", lambda: EventService())
 
@@ -110,10 +116,11 @@ def test_agent_event_stream_replays_after_cursor_and_stops_on_disconnect(monkeyp
 
     assert response.media_type == "text/event-stream"
     assert calls == [
-        ("timeline", "alpha", "session-1", 41),
-        ("stream", "alpha", "session-1", 41),
+        ("context", "alpha", "session-1", 41, None),
+        ("stream", "alpha", "session-1", 41, None),
+        ("encode", "alpha", "session-1", "epoch-test", 42),
         ("closed",),
     ]
     assert chunks == [
-        'id: 42\nevent: assistant_message_delta\ndata: {"sequence":42,"type":"assistant_message_delta","text":"one"}\n\n'
+        'id: cursor-42\nevent: assistant_message_delta\ndata: {"sequence":42,"type":"assistant_message_delta","text":"one"}\n\n'
     ]

@@ -1,11 +1,51 @@
 # StoryIDE 开发档案
 
-更新：2026-09-29。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口。
+更新：2026-09-30。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
 
-2026-09-29 当前 R 主线（DEV-20260929-078）：R01–R09 已按顺序完成，R09 全量验收通过。对 Provider 唤醒、事件批量写入、工具 schema 投影和 Store 连接复用做最小优化后，P06 A/B 两个正式窗口均满足既定预算；全量 Python、前端、浏览器、旧库/遗留 vault、合同、安装、Docker 和文档门均通过。N01 尚未开始。共享工作树保留 25 个未入索引 backend 文件和原混合 Git 状态；真实 Provider 未运行，真实 vault 未读取。最终证据见下方 DEV-20260929-078 与 [R→N 交接](implementation/backend-organization-handoff.md)。
+2026-09-30 TODO 排期（仅规划）：作者要求按 FUTURE_WORK 的 TODO 制定详细实施计划，新增 [M01–M07 方案](superpowers/plans/2026-09-30-todo-implementation-plan.md)及 [M 进度](implementation/m-todo-progress.md)。N10 完成后按导航/统一卡片→材料与协议→审稿→段落修稿及恢复→章节/故事线→整体验收执行，估算 41 个有效工作日加约 25% 缓冲。统一卡片覆盖各类资料；仅迁移故事资料/交付入口，“打开文稿”保持原样。原 M 义务保留，RET 独立，A 路线缺失及重复项在 M01 盘点。当前 N10 验收仍开放：修正 P06 收集器终态边界后，两次合格长答窗口 P95 为 80.144 ms、81.877 ms，均高于固定 80 ms；P06 B 串行窗口已通过。M 未实施。完整证据见 [N10 验收](implementation/n-acceptance.md)、[N10 交接草案](implementation/n-handoff.md) 与 DEV-20260930-097。
+
+2026-09-30 N07 durable event retention、快照与游标恢复（DEV-20260930-094）：Agent schema 升至 v9，新增 project-scoped epoch/watermark 与快照表；从 v8 迁移时保留已有事件并按最大 sequence 初始化耐久水位，删除事件后也不复用 sequence。Recovery GET 在一个 SQLite 读事务中返回完整 turn/attempt 投影、epoch、水位、最早可回放 sequence 与不透明 session/project/epoch 绑定 cursor；当前恢复投影硬限为 1,000 回合、10 MiB UTF-8，超限显式冲突而不截断。SSE 新协议优先用 opaque cursor；旧数字游标在清理兼容门开启后被拒绝并要求恢复。清理默认 dry-run、自动清理关闭；只可显式清理可靠投影覆盖的 delta/completed/progress 事件，活动回合、审批、unknown 和操作审计均保留，快照、删除与水位推进在同一事务提交。备份/恢复与项目删除覆盖两张新表，不执行 VACUUM。
+
+N07 空间读数（临时 vault，40 条各含 2,048 个 CJK 字符的增量事件）：候选/删除均 40；page_count 301 保持不变，freelist 从 0 增至 80 页（320 KiB），SQLite 文件仍为 1,232,896 bytes（delta 0）。这证明页已可复用，不证明文件已缩小；自动清理仍关闭。
+
+N07 验证：`tests/test_agent_event_recovery.py`、事件流、备份/删除覆盖与 v1–v8 升级选择共 **27 passed, 1 deselected**，vaultguard clean；被排除的 cursor 跨 session/project 测试单独 **1 passed** 且 vaultguard clean。合并运行时同一用例窗口曾收到 `data/.storyide/story.sqlite3-shm` mtime 变化报告；单测隔离复跑 clean，来源未能确认，不将合并那次记作 vaultguard 通过。前端相关 Vitest **102 passed**、typecheck/build 通过；bundle 主 JS 1,167.22 KB（仍高于 500 KB 建议线）。生产产物浏览器全门 **99 passed（2.3 分钟）**；其中 1000 回合历史含 5,000 条事件重放、1,000/1,000 条作者原话、完整打开 733 ms、首绘 640 ms。文档锚点门待收尾。未运行真实 Provider canary、真实 vault 操作或 RET 退役；随后进入 N08。
+
+2026-09-30 N08 确定性评测与报告（DEV-20260930-095）：新增 `scripts/n_evaluation.py`，固定 `n-evaluation-v1` / `k10-synthetic-v1` fixture、环境和源码 SHA-256；新增同 session/epoch、仅 project 不同的 cursor 硬判据，避免旧跨项目测试被 session mismatch 误挡。`docs/implementation/n-evaluation.md` 将同名/别名、否定误解/回忆、时点/认知、计划/正典、长章、目标 stale、摘要失效、pause/resume、谱系/重复 usage、事件恢复映射到硬断言，并将确定性、性能、真实质量分栏。固定 pytest 套件同环境重复 **2 轮，各 309 passed、0 failed、0 skipped**；需 loopback 的 stub 初次因沙箱 socket 权限失败，获准本机绑定后两轮通过。合并轮次的 vaultguard 均报告不同的 `story.sqlite3-shm` mtime 窗口；命中测试使用 `tmp_path`，但来源未确认，单独复跑的分页竞态测试 clean，不把合并报告标为 clean。`n-evaluation.md` 专项锚点 **20/20 OK**；真实 Provider 写作质量未运行。随后进入 N09。
+
+2026-09-30 N06 统一诊断与观测（DEV-20260930-093）：新增只读 `AgentDiagnosticsService` 与 `GET /api/agent/sessions/{session_id}/diagnostics`。报告按服务端 project/session scope 投影最近 100 个 attempt、至多 1200 个生命周期 milestone 和 200 个 operation 状态；给出排队/运行/首正文/取消收敛耗时、重启恢复计数、usage 完整度及全局/项目/session 容量占用。attempt/event 时钟倒退标 anomaly；高增量流只留下首正文时间，不让 delta 淹没生命周期状态。诊断 SQL 只读现有 owner 行，未增 schema、未接 `/api/stats` 或外发遥测；响应不取 prompt、正文、异常文本、provider 帧、operation 参数/结果/错误或文件路径。运行取消由 owner 幂等记录不带理由的 `run_cancel_requested` 事件，用于计算收敛时间。
+
+N06 验证：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_diagnostics.py --tb=short`（**10 passed**，vaultguard clean）；Agent/事件/队列/任务/取消组合（命令见下）**127 passed**，vaultguard clean。启动、发布路径与 Agent 重建组合 **78 passed, 1 failed, 1 deselected**；唯一失败 `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 检出 6 个未入索引路径（含本轮新增模块、先前已有的 `agent_task_service.py` 与 TaskContextPanel 文件），共享索引按要求保留，未暂存。`.venv/bin/python -m py_compile` 与 `git diff --check` 通过；P02 `--check-anchors` 382 项 stale 0、保留既有 MX9/MX134 重复锚点。未运行完整 mutation battery、真实 Provider canary、真实 vault 或 RET 退役。随后进入 N07。
+
+N06 Agent/事件/队列/任务/取消组合命令：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_diagnostics.py tests/test_agent_event_stream.py tests/test_agent_durability.py tests/test_agent_tasks.py tests/test_agent_admission.py tests/test_agent_release_hardening.py tests/test_job_late_result.py tests/test_http_story_workflows_router.py --tb=short`。
+
+2026-09-30 N05 容量、背压与公平调度（DEV-20260930-092）：共享 `execution_admission` 接入既有 AgentStore/AgentService 和 DurableJobService/StoryJobWorker，不增第三个模型循环或 schema。默认全局/项目/Agent session running 槽为 **1/1/1**；混合 Agent/Story Job queued 行上限为 **200/50/32**；执行 JSON payload 上限 **512 KiB UTF-8**。满队列返回 429 `capacity_exceeded`，payload 超限返回 413 `payload_too_large`，事务回滚且不留半条记录；Story Job enqueue 与 claim 均在 `BEGIN IMMEDIATE` 下检查。Agent runnable attempts 按已知项目轮转；paused batch 和同 session 前序 `waiting_user` 不挡住其他 runnable project。Agent 内嵌 `run_story_narrative` 通过父 attempt + lease token 复用同一槽，过期/错误 token 不可续租或冒领；过期/null lease 不占槽且 heartbeat/迟到结算被拒，当前 project 恢复时保留显式 `outcome_unknown`。既有慢 SSE、取消、Provider timeout 与重启恢复路径通过回归。README 已声明单 StoryIDE 进程/单 Uvicorn worker；跨进程 SQLite claim 保护不等于多 worker 全链路支持。
+
+N05 验证：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_admission.py tests/test_job_late_result.py tests/test_ai_jobs_rag.py tests/test_http_story_workflows_router.py tests/test_agent_durability.py tests/test_agent_event_stream.py tests/test_agent_tasks.py tests/test_agent_audit_remediation.py tests/agent_runtime/test_core_service_flow.py tests/test_agent_rebuild.py -k 'not test_a_provider_that_goes_silent_becomes_provider_timeout_not_a_hanging_turn' --tb=short`（**186 passed, 1 deselected**，vaultguard clean）；被排除的 loopback timeout 用例用仓库已授权的精确命令单独重跑（**1 passed**，vaultguard clean）。唯一告警为既有 Starlette/AnyIO `BlockingPortal` 弃用。无 real Provider canary、真实 vault 或 RET 退役。随后进入 N06。
+
+2026-09-30 N04 成果谱系与重试用量（DEV-20260930-091）：Agent schema v7/v8 增加同项目无环 artifact parent、retry source、每 attempt 耐久 usage 与 applied result；成功的旧 attempt usage 和旧 apply 证据按白名单迁移，非法/无价格版本的费用保持未知。项目成果 API 提供 task/item 归属、来源详情与不含旧正文的限量修订审计；成果区可选择/清除来源、查看可用来源全文、失败 attempt、版本摘要和实际写入 operation/路径/写后指纹/章节修订。apply 仍走 fingerprint/CAS 和作者确认，Story Commit 仍由原作者流程单独创建。后端 artifact/runtime/task 聚焦 **121 passed**、备份/删除/恢复 **42 passed**，vaultguard clean；前端 **691 passed**、typecheck/build 通过，生产 bundle 浏览器门 **99 passed**。F07 对比度用例最初命中折叠的用量说明，改为只采可见段落后单项与全门通过。构建主 JS 为 1,165.81 KB，仍有既有 500 KB 建议提示。未运行真实 Provider canary、真实 vault 或 RET 退役。N04 退出，进入 N05 容量、背压、公平性与取消。
+
+N04 验证命令：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_artifacts.py tests/test_agent_artifacts_apply.py tests/test_agent_durability.py tests/agent_runtime/test_core_runner.py tests/test_agent_tasks.py --tb=short`（121 passed）；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_project_backup_service.py tests/test_project_deletion_gates.py tests/test_backup_restore_gates.py --tb=short`（42 passed）；`npm --prefix frontend test`（691 passed）、`npm --prefix frontend run typecheck`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser`（99 passed）。`.venv/bin/python scripts/docs_anchor_check.py`：2834 anchors，0 defect；`git diff --check` clean。
+
+2026-09-30 N03-D 对话批次进度与刷新恢复（DEV-20260930-090）：现有任务上下文区从服务端读取批次，展示 completed/total、各状态计数和 item 状态；可为未分批目标创建耐久 batch，但不会自动启动模型。当前会话关联后，作者逐项选择目标到输入区，再由既有 Composer/AgentService 发送绑定 task/batch/item 的消息；暂停与继续使用稳定 request_id 和 control_version CAS。切换任务与刷新会重新读取项目内批次，整页刷新后暂停状态仍可恢复。前端测试 **682 passed**、typecheck/build 通过，生产 bundle 浏览器门 **99 passed**（含刷新恢复/继续）；没有 backend schema 变更。构建仍有主 JS bundle 超过 500 KB 建议线的既有提示。真实 Provider canary、真实 vault 与 RET 退役均未运行。N01、N02、N03-A/B/C/D 已退出，N04 成果谱系与重试用量接续。
+
+2026-09-30 N02-D 现有对话 UI 接入（DEV-20260930-086）：对话内可创建/切换多目标任务、按文稿名/路径筛选并绑定 1–32 个有当前指纹的文稿、把不同同项目会话显式关联、浏览目标/来源/摘要/决定，并人工创建、修订和接受摘要/决定。任务选择不 remount Composer；同一 session 的未提交文本保留。任务创建遇到网络/服务端未知结果时锁定表单并用缓存的目标指纹、原 payload 与原 request_id 重试。真实临时 vault 的浏览器链路覆盖三文稿、session link 和摘要接受。前端全套 **676 passed**、类型检查/构建通过、生产 bundle 浏览器门 **99 passed**；任务 API 路由调用守卫通过且 vaultguard clean。构建有既有 bundle size 提示（主 JS 约 1.15 MB，超过 500 KB 建议线）。N02 全部切片退出，进入 N03。未运行真实 Provider canary、未读真实 vault、未执行 RET 退役。
+
+2026-09-30 N02-C 摘要与作者决定闭环（DEV-20260930-085）：支持 task 摘要创建、CAS 修订、待审/接受、由接受动作生成持久决定；决定编辑产生待确认修订；来源 turn.version 或 artifact_version 改变后持久标 stale 且拒绝接受。Agent schema 升至 v4，保留 v3 旧 summary/decision 行并补幂等/失效元数据；20,000 字符文本的规范化摘要请求限制为 78 KiB UTF-8。task/schema/summary/backup/delete 聚焦回归 **47 passed**、vaultguard clean；随后进入 N02-D。未运行真实 Provider、未读真实 vault、未执行 RET 退役。
+
+2026-09-30 N02-B 同项目跨会话关联（DEV-20260930-084）：在 N02-A task/item 基础上，新增 request-id 幂等的 session link；task 读取返回 link 元数据，不返回 transcript 或授权。关联校验 task、item、session 均属同一 project；外部 project 与不匹配的 item 返回相同 404。Agent schema 升至 v3，v2 旧 link 可保留并安全回填，重复的旧未限定 link 拒绝升级且不改数据库。task/link/迁移/备份/删除聚焦回归 **43 passed**、vaultguard clean；随后进入 N02-C。未运行真实 Provider、未读真实 vault、未执行 RET 退役。
+
+2026-09-30 N02-A 任务/目标身份闭环（DEV-20260930-083）：在 Agent 专属 schema v2 新增有序 task/item、服务端稳定 ID、request_id + payload hash 幂等、项目边界与 40 KiB UTF-8 payload cap；接入 task 创建/读取 API，并纳入备份、恢复和项目删除。旧无 marker Agent 库升级保留 session 行；未知 schema 在写入前拒绝。聚焦回归 **38 passed**、vaultguard clean；随后进入 N02-B。未运行真实 Provider、未读真实 vault、未执行 RET 退役。
+
+2026-09-30 N01 盘点与合同冻结（DEV-20260930-082）：N01 逐项核对 B05、AgentStore/AgentService、story_jobs、备份/删除、K/R 交接；新增 [N 合同台账](implementation/n-contracts.md) 与 [N 基线](implementation/n-baseline.md)。隔离聚焦回归 **531 passed**、vaultguard clean；N02–N10 owner、测试计划、数据影响和合成规模已登记。无产品代码/schema 变更；随后进入 N02。真实 Provider、真实 vault 与 RET 退役均未执行。
+
+2026-09-29 N/RET 规划记录（DEV-20260929-081）：作者要求制定供 Luna 后续接手的 N 详细方案，并给当前保留项排实施期。[N01–N10](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md)已补齐目标、切片、数据/协议、失败测试、退出门与开工提示词，估算 35 个有效工作日加缓冲；[RET 专项](superpowers/plans/2026-09-29-legacy-retirement-plan.md)安排 N 内保留/盘点、N10 后证据筛选、M 内迁移及 M07 后兼容期满足时分批退役。截至当日 N01 与 RET 删除均未启动，未创建或发送 Luna 任务；本条只记录规划，不代表产品验证。旧计划文件名沿用以修复既有 N 链接，实际接手人为 Luna。
+
+2026-09-29 R 状态记录（DEV-20260929-080）：DEV-079 发现的应用级插件路由隔离、项目删除失败恢复、Provider 慢流定时刷新三项问题已修复并重新验收。R02、R07、R09 相关退出条件已补证。详见下方 DEV-079/080、[R 审查报告](implementation/r-plan-review-20260929.md)与更新后的[R→N 交接](implementation/backend-organization-handoff.md)。
+
+2026-09-29 R01–R09 结构整理与全链路验收（DEV-20260929-078）仍是历史阶段记录；DEV-079/080 补齐独立复核发现的三个正确性/流式缺口并重新核验相关退出条件。当前全量 Python 为 **1734 passed**，P06 A/B 使用本轮新窗口通过既定预算。N01 尚未开始。真实 Provider 未运行，真实 vault 未读取；共享工作树的原有混合 Git 状态及未跟踪材料保留。当前证据见 DEV-20260929-080 与 [R→N 交接](implementation/backend-organization-handoff.md)。
 
 2026-09-28 计划实施状态（DEV-20260928-033）：R01 合同与基线已收口，R02 配置/装配/生命周期开始实施。[R01 合同台账](implementation/backend-organization-contracts.md)和下方记录保留同探针差分、完整验证读数及真实 vault 误触事件；该事件没有被读取、检查或回滚。R 后端整理仍按 R02 → R09 顺序，不恢复撤销的 0.7.0 Harness 方案。
 
@@ -55,7 +95,7 @@
 | K09 | 退出复核通过（DEV-20260928-028）：后端焦点/类型/时点/POV 过滤和 100 节点/200 边上限；旧无焦点 API 兼容；POV 投影不回传被过滤边身份；节点/关系有可访问清单与详情证据导航 | [K 计划](superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md)、DEV-20260928-028 |
 | K10 | 退出复核通过（DEV-20260928-029）：确定性 §7 场景、隔离/范围硬门、后端/前端/浏览器全量门、旧库与备份恢复、安装启动及同条件性能复测均有证据；真实 Provider 质量单独待授权 | [K10 验收与交付](implementation/k10-acceptance.md)、[K 计划](superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md) |
 | K10 | 当前阶段：连载场景确定性夹具、宿主集成、全量门禁、迁移/备份恢复、K01 同条件性能对照与交付说明尚未验收；真实 Provider 评估仍需单独授权 | [K 计划](superpowers/plans/2026-09-22-story-knowledge-context-qwen-plan.md)、DEV-20260928-028 |
-| R / N / M | R01–R09 已验收，P06 A/B 性能预算通过；N01 尚未启动（DEV-20260929-078） | [计划索引](superpowers/plans/README.md) |
+| R / N / M | R01–R09 已验收；DEV-080 关闭复核缺口；N01–N09 已交付，当前 N10；P06 A 串行长答预算仍开放，B 串行交付窗口通过 | [计划索引](superpowers/plans/README.md)、[N 合同](implementation/n-contracts.md)、[N09 升级证明](implementation/n-upgrade-proof.md) |
 | 作者工作流前端补充 UX01–UX05 | 仍未实施：UX01 在当前切片完成后独立修复；UX02–UX04 并入 K08；UX03-V 已有前端设计审查交接；UX05 并入 M02。主线 K → R → N → M 与原依赖不变 | DEV-20260926-009、DEV-20260926-024、[Qwen 计划](superpowers/plans/2026-09-26-author-workflow-frontend-qwen-plan.md) |
 | A01–A05 作者工作流后续能力 | 作者已确认排期并形成专项路线，尚未实施。A01–A03 排在 M 后；A04 受 K09/K10、OPEN-018 和 M01 证据约束；A05 先做需求评估，实施另行立项 | DEV-20260926-026、[A 路线](superpowers/plans/2026-09-26-author-workflow-expansion-roadmap.md) |
 
@@ -139,6 +179,112 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 后续每项决定须写来源、范围和类型：作者确认、技术建议、待确认、已被替代。技术建议可以指导授权范围内的常规实现，但不能冒充作者批准。被替代的决定保留原文并链接后继 ID。
 
 ## 开发记录
+
+### DEV-20260930-096 — N09：只读升级预检、安装版 CLI 与负载证明
+
+- 日期 / 实施者：2026-09-30 / Codex。
+- 依据：N01–N10 计划 §4 N09、§5 验证矩阵；N09 的合同、schema 与数据边界见 `implementation/n-contracts.md`。
+- RED：先写 `tests/test_upgrade_workflow.py` 的未知 Story/Agent schema 首写拒绝、只读诊断/预检、升级副本、恢复与 CLI 判据；实现前 **7 项预期失败**。P06 新增 N07 opaque cursor 配对/作用域判据，旧配对器不能通过。
+- 实施：集中 schema 版本；Store 首次写入前只读拒绝超前/不完整 schema；增加只读 diagnose、临时副本全迁移预检、逐表 schema/data 指纹、复制式升级、预升级 SQLite 快照与 ZIP restore CLI。升级只写新目标，保留源；需停服以让数据库与 Markdown 来自同一时间点。P06 只改量具游标解析，不改生产事件协议。
+- 验证：升级/备份聚焦命令 **75 passed**，同一命令加 `-p vaultguard` 为 **75 passed, vaultguard clean**；包含任务/事件/Admission 的 195 项扩展组合为 195 passed，但批次 guard 报告两个 `story.sqlite3-shm` mtime 窗口；对应两个用例之后各自单独启用 guard 均 clean，合并批次来源未确认，不冒称 clean。`tests/test_p06_quiet_window.py` **19 passed**。安装 wheel 7/7 claims 通过，/health 200，外部目录 diagnose/preflight/升级副本/ZIP restore 均成立；两项目、1,000 中文名稿件、1,000 事件及 40 次 pause/resume 的一次性负载完成，RSS peak 48,594,944 bytes。细节见 [N09 升级证明](implementation/n-upgrade-proof.md)。
+- P06 / 判定边界：修正配对器后 A 安静窗口 peak load 1.967，0 cursor mismatch/0 clock anomaly；short/long 各 104 回合，首事件 P95 34.011/33.282 ms，整回合 P95 86.409/92.642 ms。长答超过既有 80 ms 门，需 N10 同条件复测并解释，N09 不报全性能通过。B 使用 250 ms stub，但 peak load 2.425，P95≤50 ms 门判定撤销；虽记录到 27.264 ms 进度帧 P95，不作预算结论。
+- 未做 / 风险 / 阻塞：只验证 macOS 27 arm64 与 CPython 3.12.13；Windows/Linux、实际磁盘耗尽、断电级中断、真实 vault 与真实 Provider 均未测。维护命令要求停服；升级目标为新 vault，不覆盖源；wheel health 显示 `ui_not_built`。P06 B 需在合格安静窗口重跑，长答 80 ms 差异在 N10 继续追踪。未运行 P02 mutation battery 或 RET 删除。
+- 退出条件：未知 schema 首写拒绝、预检源 hash/WAL 稳定、空间/坏输入/失败中断/备份/恢复/非空目标、外部 wheel 启动维护及 1,000 文件负载均有证据；平台未验证项已命名。N09 实施与交付完成，性能差异转入 N10 最终验收，不抹为通过。
+- 提交状态：未暂存、未提交、未推送；保留此前全部共享工作树改动。
+- 下一步：N10 执行全量 Python、前端、浏览器、Docker、旧库与合同差分门，从空项目复演 pause→restart→resume→review→authorized apply，并完成 `n-acceptance.md` 与 `n-handoff.md`。
+
+### DEV-20260930-089 — N03-C：安全暂停边界与显式恢复
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N03-C；batch item 仍复用既有 session/turn/attempt 与唯一 AgentService 调度器。
+- RED：先加 idle pause、item 顺序 claim、resume CAS 三条判据。idle pause 返回 `pause_requested` 而非可证实的 `paused`；第二个 session 的后序 item 可抢先 claim；显式 resume 路由缺失。逐项按安全边界实现。
+- 实施：pause 请求与 claim 保持同一 SQLite 写序列；无 running attempt/operation 时立即确认 `paused`，在途 attempt 保持 `pause_requested`，服务端只在 turn 收尾且所有相关 operation 均非 planned/running 后结算。审批等待被视作安全等待点，interaction/card 保持 pending；任一 attempt/operation outcome unknown 则批次进入 `outcome_unknown`，禁止普通 resume。claim 现在要求更早 ordinal 已 succeeded、批次内无其他 running attempt，故跨 session 也串行。每个 turn 结算后由现有 AgentService 唤醒 durable queue。
+- 恢复：新增 `POST /agent/tasks/{task_id}/batches/{batch_id}/resume`，以 `request_id` fingerprint 与 `expected_control_version` CAS 解锁。resume 逐项复核未完成目标的 chapter revision 或 document fingerprint；queued attempt 必须无 active worker/lease、operation 不含 planned/running/unknown，session 必须仍存在。当前 session authorization_mode 覆盖 queued attempt 的旧快照；持久 context_window/max_output_tokens 通过原有预算校验后才放行，新 lease 仅由后续 claim 创建。批次累计 usage/cap 尚未建模，仍归 N04/N05 负责；未声称已验证累计剩余用量。
+- 关联修正：审批恢复和显式 retry 创建新 attempt 时，同事务更新 batch item 指针到最新 attempt/run；否则进度会停留在旧的 waiting_user/failed attempt。
+- 验证：test-first RED 观察到 idle 状态与乱序 claim 两条失败，resume 路由此前不存在；task/迁移/控制全套 **31 passed**，vaultguard clean；pause→restart→resume 三 item each-once 服务链 **1 passed**；core service/checkpoint/rebuild（排除 loopback fixture）**72 passed, 1 deselected**，此前获准的 loopback 单测单独 **1 passed**；项目 backup/delete/Agent 表覆盖 **16 passed**；Agent 路由 wire guard **9 passed**。各 pytest 均启用 vaultguard，干净。py_compile 与 `git diff --check` 通过；仅既有 Starlette/AnyIO `BlockingPortal` 弃用告警。
+- 边界：本片不建 batch 累计用量/费用 cap，不改 turn/attempt 的既有终态枚举，也不接批次 UI；累计 usage/cap 由 N04/N05，UI 由 N03-D。真实 Provider canary、真实 vault 和 RET 退役未运行。
+- 退出条件：pause 只有在安全边界被证实时才落 `paused`；unknown operation 不可 resume；顺序 claim、重启阻塞、resume 幂等/CAS、目标版本与权限复核、三 item each-once 均有证据。
+- 提交状态：未提交；保留共享工作树既有混合改动。
+- 下一步：N03-D 在现有对话上下文面显示 batch/item 进度与控制，刷新后从服务端恢复状态。
+
+### DEV-20260930-090 — N03-D：对话批次进度与刷新恢复
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N03-D；复用现有多目标任务上下文面、AgentService 消息入口、batch API 与唯一 Composer，不新增工作台、调度器或模型循环。
+- RED：先加批次 service 与暂停恢复 UI 判据。实现前 service 用例因 `fetchAgentTaskBatches` 不存在而失败；组件用例无法读到后端的 `paused · completed/total` 状态。
+- 实施：对话任务面板载入批次并展示批次状态、completed/total、各状态计数、逐 item 状态；对未分批目标提供作者选择与持久创建，创建只登记批次，不自动调用模型。已关联当前会话的作者可把批次下一项绑定到输入区，Composer 始终显示目标并允许取消；既有 `sendMessage` 仅增加 task_id/batch_id/item_id 三个绑定字段，attempt 与授权仍走原服务端入口。暂停/继续发送 request_id 与 control_version，未知结果保留相同幂等键供重试。
+- 刷新恢复：每次选择任务或重新打开页面从服务端重新列出批次；另有显式“刷新进度”。恢复后的暂停批次保留状态和控制版本，继续仍由服务端复验安全条件。
+- 验证：新增 service、store、面板、Composer 判据；`npm --prefix frontend test` **682 passed**，`npm --prefix frontend run typecheck` 通过，`npm --prefix frontend run build` 通过，`npm --prefix frontend run test:browser` **99 passed**，其中真实临时 vault 完整覆盖创建三目标任务/批次、暂停、整页刷新、继续。构建提示主 JS bundle 约 1,154 kB，超过 500 kB 建议线但未失败。
+- 边界：不自动派发下一项；作者仍需在已关联会话中写消息并显式提交，当前授权和批准边界不变。批次累计 usage/cap 仍待 N04/N05 建模。真实 Provider canary、真实 vault、RET 退役均未运行。
+- 退出条件：对话内可查看当前批次进度并暂停/继续；刷新后从服务端恢复而非依赖前端队列；三 item 各状态有可读文本；消息与既有 turn/attempt 持久绑定。
+- 提交状态：未提交；保留共享工作树既有混合改动。
+- 下一步：N04 成果谱系、失败重试来源与用量关联。
+
+### DEV-20260930-088 — N03-B：持久暂停请求与 attempt claim 门
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N03-B；沿用 N03-A batch/item 身份与既有 Agent attempt owner，不增建 worker，也不把暂停并入 cancel。
+- RED：新增暂停 API 契约时因路由不存在返回 **405**；补充迁移覆盖后又发现 v4→v5 只迁到 v5、没有继续 v5→v6，修正迁移递归与版本断言后转绿。
+- 实施：Agent schema v6 新增 project-scoped `agent_v2_task_batch_controls` 控制账本与 `(project_id, batch_id, request_id)` 幂等键；`POST /agent/tasks/{task_id}/batches/{batch_id}/pause` 校验同项目 task/batch，以 `expected_control_version` CAS 写入 `pause_requested`。SQLite `BEGIN IMMEDIATE` 将 pause 与 queued attempt claim 串行化；claim 检查未通过时，已恢复的本地调度任务退出而不反复轮询或调用 Provider。接口明确返回请求状态，不伪装在途 turn 已安全停止。
+- 数据：v5→v6 在事务中创建控制表并预检完整形状；v4→v5→v6 递归升级。控制账本加入项目备份计数、restore 与删除顺序；同项目隔离、请求重放、payload 冲突、CAS 冲突均有判据。
+- 验证：test-first 路由 RED 405；`tests/test_agent_tasks.py` **24 passed**；项目 backup/delete **15 passed**；Agent 表覆盖 **1 passed**；路由 wire 守卫 **2 passed**；core service/checkpoint/rebuild 回归合计 **72 passed**（其中本地 loopback fixture 在沙箱内因 socket bind 权限失败，获准后单独重跑该用例 **1 passed**）。上述 pytest 均启用 vaultguard；py_compile 与 `git diff --check` 通过。唯一提示为既有 Starlette/AnyIO `BlockingPortal` 弃用告警。
+- 边界：本片只建立耐久 `pause_requested` 和阻止新 claim/派发的门；尚未处理在途 operation 的安全停点、证明 batch `paused`、显式 resume 的来源/授权/预算/lease 复核，也未接入批次 UI。审批中暂停保留 waiting_user 与待处理交互。真实 Provider canary、真实 vault 与 RET 退役均未运行。
+- 退出条件：持久控制、pause/claim 串行化、重启不派发、审批不被拒绝、项目备份/删除覆盖均有聚焦证据；进入 N03-C 处理已授权执行的安全边界与可验证继续。
+- 提交状态：未提交；保持共享工作树和原有混合改动。
+- 下一步：N03-C 为在途执行定义可证实安全边界，并实现显式 resume 与重验证。
+
+### DEV-20260930-087 — N03-A：持久批次与现有 turn/attempt 绑定
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N03-A；复用现有 Agent session、turn、attempt、run_id 和 claim/lease，不建并行执行器。
+- RED：先新增三目标批次→首项 turn/attempt 绑定用例；运行时因 `POST /agent/tasks/{task_id}/batches` 尚不存在而以 **405** 失败。随后同项目 session 范围判据发现拒绝请求仍把空 session 标题改成 prompt；预检前移后该副作用消失，turn 创建事务内继续二次校验以覆盖并发变化。
+- 实施：Agent schema v5 新增 `agent_v2_task_batches` 与 `agent_v2_task_batch_items`。创建批次时固定有序 item 清单；消息 DTO 可提交 task/batch/item 三元组，服务端要求 session 已显式关联任务，且 batch/item 同属当前 project/task。Store 在 `BEGIN IMMEDIATE` 事务里新建既有 turn、首个 attempt 并写入 batch-item 的 turn_id/attempt_id/run_id，任何校验或并发冲突都回滚整条 turn。相同 request_id/payload 返回已有 batch/turn；绑定不同 payload 返回 409。GET 返回逐 item attempt 状态、completed/total 与状态计数，均从已有账本读取。
+- 数据：v4→v5 增量迁移并保留旧 task；两个新表均带 project_id，加入 backup manifest 行计数/restore 和项目删除子表顺序。Agent v3 升级测试也验证递归迁移到 v5；迁移前形状检查不会让不完整 v5 表被标记为当前版本。
+- 验证：单用例 RED 为 405；随后 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_tasks.py` **20 passed**；backup/delete 套件 **15 passed**；Agent 路由 wire 套件 **2 passed**；所有 vaultguard clean。`git diff --check` 通过。环境仅有既有 Starlette/AnyIO `BlockingPortal` 弃用提示。
+- 边界：本片只持久化批次和 item 到 turn/attempt 的身份关联，不实现 pause/resume 或自动派发，也不把新增 POST 伪装成 UI 已接入；wire guard 暂以此集成测试说明该 POST 将由 N03-D 接入。真实 Provider canary、真实 vault 和 RET 退役均未运行。
+- 退出条件：N03-A 的稳定关联、幂等、同项目 session 关联、迁移/备份/删除均有聚焦证据；N03 继续由 N03-B 加持久 pause_requested，再处理安全边界与恢复。
+- 提交状态：未提交；保持共享工作树和原有混合改动。
+- 下一步：N03-B 持久 pause_requested，并证明与 claim 竞争时不会启动新的授权 operation。
+
+### DEV-20260930-086 — N02-D：现有对话 UI 接入
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N02-D；复用现有 `agent.ts`、Agent 对话、Composer、文稿树、任务/摘要/决定 API；不建并行工作台或状态源。
+- RED：先加 API service 契约，四组新增用例因 `createAgentTask`、任务读取/关联/摘要/决定方法不存在而失败。面板的三目标创建、手工摘要与当前会话关联判据先于面板实现添加；真实浏览器流程在第一轮先暴露 test selector 对重复 `role=status` 和关联会话标题的歧义，修正测试定位后通过。另加第 33 份文稿可搜索判据，未实现搜索时因缺少搜索控件而失败。
+- 实施：对话 header 新增可收起的多目标任务上下文区，内嵌当前项目的 task selector、目标文稿、显式关联会话、摘要与决定。新建任务从共享文稿树选已登记文件，逐份用现有 `readDocument` 读取当前 fingerprint，支持最多 32 个目标；名称/路径搜索能访问前 32 份以外的文件。选任务不更换 session、不卸载 Composer。可关联当前会话，也可换左侧会话后接续关联；UI 展示 link 元数据，提示历史与授权保持独立。人工摘要先为待审，作者可 CAS 编辑/接受；接受生成决定，proposed 决定可编辑/接受，accepted 决定可修订。来源 id/version 与 stale 原因可见，stale 项不提供接受操作。
+- 未知结果：任务 POST 的网络断开或 HTTP 5xx 映射到 `unknown`。创建面板锁住表单，以缓存的原目标 fingerprint、规范 payload、request_id 重试，避免重读出新版本后改用新幂等键；断线后实际读文稿次数仍为一次。各 summary/decision 写请求按操作与参数 fingerprint 保留 request_id；无模型时摘要可人工维护，不调用模型。
+- 验证：`npm --prefix frontend test` **676 passed**；`npm --prefix frontend run build`（含 typecheck）通过；`npm --prefix frontend run test:browser` **99 passed**，新增真实临时 vault 三文稿→task→同项目 session link→手工摘要→接受决定链路；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_interaction_wire_contract.py::test_every_mutating_agent_route_is_either_called_by_the_ui_or_explained` **1 passed**，vaultguard clean。构建提示主 JS 1,146.80 kB 超过 500 kB 建议线；无构建失败。
+- 边界：不启动 Agent turn、不授权正典写入、不复制或合并 session transcript，不改变既有 Composer 文本和 session authorization。真实 Provider canary、真实 vault、RET 退役均未运行。
+
+### DEV-20260930-085 — N02-C：持久摘要、作者决定与来源失效
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N02-C；N01 合同冻结的待审/接受、来源版本、CAS、项目隔离及备份/恢复约束。
+- RED：摘要 create/list/edit/accept 和决定 edit/accept 的集成判据先添加；新摘要 POST 初始返回 405。覆盖合成 turn 与 artifact 两种 source、项目隔离、请求幂等、版本 CAS、stale 拒绝与字节 cap。
+- 实施：task summary 支持无 source 的作者手工维护，也可绑定同 task 已关联 session 中的 turn 或 artifact。源绑定传当前 turn.version 或 artifact.artifact_version；payload fingerprint 绑定 source/item/content。summary 创建为 pending_review，CAS 编辑产生新 revision 并将旧 revision 标 superseded；显式接受在同一事务中把 summary 标 accepted 并新建 accepted decision。decision 编辑保留旧行并生成 proposed revision；作者再显式接受后才成为 accepted。list 与编辑/接受操作检查 source 版本；变化时持久写 stale/stale_reason，source 缺失或已脱离 task 时写 source_missing_or_unlinked；stale 内容不能被接受。
+- 迁移 / 数据：Agent marker 升至 v4。v3 summary/decision 行在原事务中补 request fingerprint、stale_reason、decision acceptance idempotency 字段，旧行 content/status/revision 保留并回填 `legacy:<id>` request key；v2→v3 session link→v4 summary/decision 可连续升级。`StoryStateStore.SCHEMA_VERSION` 不变；summary/decision 已在 backup/delete 表清单内，本轮验证恢复内容与项目隔离。
+- 验证：RED 后运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_tasks.py tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion tests/test_backup_restore_gates.py tests/test_project_backup_service.py`：**47 passed, 1 warning**，vaultguard clean。包括 v2 link、v3 summary/decision 升级，重复旧 NULL-item link 阻断无写入，40 KiB task 与 78 KiB summary UTF-8 过限拒绝，backup/restore/delete、跨项目 source、turn/artifact source stale、幂等与 CAS。warning 为既有 Starlette/AnyIO `BlockingPortal` 弃用提示。
+- 边界：N02-C 不调用模型、不自动生成摘要，不自动改正典；source stale 在 list 或相应写操作时惰性计算并持久写入。摘要不能替代 K 的 scope/provenance。N02-D 接入现有对话/成果 UI，并处理 mutating-route 前端调用守卫。
+
+### DEV-20260930-084 — N02-B：同项目跨会话显式关联
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N02-B；N02-A 建立的 task/item 身份与 N01 冻结的跨项目、历史/授权隔离合同。
+- RED：跨会话关联、跨项目拒绝、同 request_id 冲突、重复逻辑 link 拒绝和 v2 link schema 升级判据先行。新关联 API 起初返回 405；实现后第一轮发现外部 session 与错误 item 的 404 文案不同，再统一为同一不可探测错误。
+- 实施：task session link 使用 request_id 与规范化参数 SHA-256；重复同一请求回放原 link（200），参数冲突返回 409；相同 task/session/item 的不同 request_id 不能重复建关联。只存 session ID、可选 item ID 与 relation，不复制 history、不改变 authorization。task GET 返回关联元数据但不含 transcript。SQLite request-id 唯一索引与覆盖 NULL item 的两个部分唯一索引保护持久身份。
+- 迁移 / 数据：Agent marker 升至 v3。v2 link 表在一个事务中补 request_id/hash 并将旧行标为 `legacy:<link_id>`；已存在多个相同 task/session 且 item 为空的旧记录时，拒绝创建不可能满足唯一约束的升级，不更改 schema、marker 或行。旧 link 及 task rows 保留；backup manifest/restore 使用当前 Agent schema 版本，project delete 继续级联清理 link。
+- 验证：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_tasks.py tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion tests/test_backup_restore_gates.py tests/test_project_backup_service.py`：**43 passed, 1 warning**，vaultguard clean。另跑 N01 聚焦回归组合：**529 passed, 2 failed**。一个静态守卫报告 `POST /api/agent/tasks` 尚未被 UI 调用，将在 N02-D 接入；另一个 release-path 守卫报告新增的 `backend/agent_task_service.py` 尚未进入 Git index。保持混合工作树原样，未 stage；因此该守卫当前不能证明干净 checkout 能打包此新增文件。`git diff --check` 通过；N02-B 文档更新后的锚点检查 **2832 anchors: OK 1978 / 无从判断 762 / 上游未 vendored 40 / 上游多处同名 52**。warning 为既有 Starlette/AnyIO `BlockingPortal` 弃用提示。
+- 边界：跨会话只建立可追踪关系，不合并历史、不继承授权，也不触发模型执行。task 摘要/决定、来源失效与 CAS 属于 N02-C；现有界面消费 task/link 属于 N02-D。
+
+### DEV-20260930-083 — N02-A：有序多目标任务与 schema v2
+
+- 日期 / 实施者：2026-09-30，Codex。
+- 依据：N 计划 N02-A；N01 冻结的身份、幂等、项目隔离、备份与迁移合同。
+- RED：新 task API 初始返回 405；任务持久化/多目标/幂等、同名目标稳定身份、跨项目不可探测 404、客户端 body 不可指定 `project_id` 等判据均先于实现添加。schema v1 升级/未知版本、备份恢复/删除与表覆盖守卫先跑红；payload 上限判据先观察到 201，证明既有 64 KiB cap 对合法 DTO 不可达。
+- 实施：增加 Agent 专属 schema marker v2 与五张 task/item/session-link/summary/decision 表；旧 marker-less 数据按 v1 只读识别后升级，不改旧 session/history。新增 `AgentTaskService` 及 task create/list/get/item GET；服务端生成稳定 task/item ID，item ordinal 持久，request_id 在 project 内唯一，规范化 payload hash 冲突返回 409，task 内重复 target 拒绝。新增 40 KiB UTF-8 规范化 JSON 限额，超限返回 413 `payload_too_large`，并验证拒绝不落部分 task。task 表计数进入 backup manifest；restore 校验 Agent schema version；project delete 按子表优先序清理。
+- 数据 / 兼容：`StoryStateStore.SCHEMA_VERSION` 不变。Agent schema marker 是数据库级元数据，不属于 project 行数；五张 project-scoped 表进入备份/恢复/删除覆盖。高于当前支持的 Agent schema 版本在 Agent DDL 前拒绝。旧 session 与另一个 project 的 task 均保留且互不可见。
+- 验证：RED 后运行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_tasks.py tests/test_agent_p08_checkpoint.py::test_every_agent_table_is_covered_by_backup_and_project_deletion tests/test_backup_restore_gates.py tests/test_project_backup_service.py`：**38 passed, 1 warning**，vaultguard clean。warning 是现有 Starlette/AnyIO `BlockingPortal` 弃用提示。测试中的项目删除 row count 修正为 3 个 item；它是夹具期望值，不是产品缺陷。`git diff --check` 通过；文档锚点检查当时输出 2831 anchors: OK 1977 / 无从判断 762 / 上游未 vendored 40 / 上游多处同名 52。
+- 边界：本片不启动模型、不绑定目标到真实正文、不执行 task；旧 base_version 在 N03 执行前重验。跨 session 写关联、摘要/作者决定、摘要 stale/CAS 与 UI 显示属于 N02-B/C/D。
 
 ### DEV-20260926-001 — 统一开发档案与记录职责
 
@@ -4195,12 +4341,13 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     上限 `#_CLAIM_SCAN_LIMIT = 200` —— 有上限才不做无界循环，到顶就回 `None` 让泵循环下一轮再来。
   抽出 `#_write_claim` 一份（`rowcount == 1` 才算领到），两条问法共用，不再各写一份 UPDATE。
 - 判据三条（先红后绿）：
-  1. `tests/test_job_late_result.py#test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error`（新写）——
+  1. 历史判据 `test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error`（新写）——
      受控插桩演"扫描看见的那条在落笔前被人拿走"（新触发器 `steal-scan`，用**同一条 ORDER BY** 找受害者，不假设谁最早）。
      RED 原文：`backend.story_jobs.JobError: already_claimed`。绿了钉：拿到的是下一条、被抢那条的 `worker_id`/`lease_token` 仍是别人的、
      抢输那一趟**不留领取痕迹**。
      我自己写错过一次断言：先写成"事件流里应有一笔 other-worker 的 `running`"，红在自己身上 ——
      拦截器是拿裸 UPDATE 演对手的，不会替它写事件；实际形状是只有 `queued` 那一笔（判据写错，不是产品缺陷）。
+     N05 的全局单槽替代了允许同一时刻领取下一条的旧语义；当前判据见 `tests/test_job_late_result.py#test_an_anonymous_claim_respects_the_global_slot_after_another_worker_claims`，共享 Agent/Story Job 槽见 `tests/test_agent_admission.py#test_agent_and_story_job_claims_share_one_global_running_slot`。
   2. 线程版 `test_real_threads_contending_for_jobs_never_both_own_the_same_one`：每条线程改成**讨活讨到没有为止**
      （生产里就是这个形状），并新增 `assert errors == []`。RED 原文（**不加负载也红**）：
      `第 1 轮有 worker 吃到异常：['w7: JobError: already_claimed', …共 6 条]`。
@@ -5467,6 +5614,64 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 未做 / 风险 / 阻塞：真实 Provider canary 未运行，Windows 未验证，`data/.storyide/` 未读取/变更；P02 完整 mutation battery 未运行。P06 使用本地 StubProvider 与本机临时 vault，不能证明真实模型质量或其他机器性能。保留原始 mixed index/worktree 与 25 个未跟踪 backend 文件；没有 stage、commit 或 push。
 - 退出条件逐项结论：R01 合同变化已分类；K 修复、Agent 恢复、schema 迁移、全量 Python/前端/browser、干净安装、Docker、core-only demo 与文档静态门均有当前证据；P06 固定 A/B 预算通过。**R09 验收通过；N01 尚未启动。**
 - 下一步：交付 R→N handoff。N01 的能力范围仍按后续计划与作者的开工指示处理；本记录不将 R 验收自动记为 N01 已开始。
+
+### DEV-20260929-079 — R 实施独立复核：隔离、删除恢复与慢流缺口
+
+- 日期 / 实施者：2026-09-29 / Codex。用户将当前审查目标从 K 改为 R；基准 HEAD `78ef620`，读取 R 计划、合同台账、交接及 DEV-078。
+- 交付：[R 实施审查报告](implementation/r-plan-review-20260929.md)与[独立复现脚本](implementation/r-plan-review-repro-20260929.py)。RR-01/P1 为默认 app 启动后 factory 继承插件 handler；RR-02/P1 为文件删除失败后 DB 已删且操作不可重试；RR-03/P2 为新增 Provider 批量层缺最大刷新时间。
+- 归因：RR-01 为 R 的 app factory 隔离缺口；RR-02 在 `7df5732` 已存在，是 R07 恢复验收漏项，不误报为新回归；RR-03 的 Provider 层是 R09 新增，但旧宿主层已有批量，未把所有浏览器慢流体验归因于 R。
+- 验证：独立应有行为判据 **3 failed**，vaultguard clean；复现命令在报告中。常规七文件回归首次被沙箱禁止 localhost socket.bind，**62 passed / 51 failed** 的环境失败不算产品缺陷；获得回环监听授权后原命令重跑 **113 passed, 1 warning in 33.88s**，vaultguard clean。只有本地模拟 Provider，无真实模型调用。
+- 修改范围：仅审查报告、复现脚本和本档案；产品代码未改。文档本地链接、Python 语法与 `git diff --check` 通过。
+- 未做：未跑全量、浏览器、安装或 P06 正式性能门，未触碰真实 vault；未暂存、提交或推送。插件复现子进程显式使用临时配置/vault，禁用了归档全局扫描 hook。
+- 结论与下一步：R 已有实质交付与历史全量证据，但 R02/R07/R09 相关出口还需修复并重新核验。保留原验收记录，不自动撤销整项重构；不把基础隔离/恢复缺口移交 N/M。
+
+### DEV-20260929-080 — 修复 R 复核缺口并重验 R02/R07/R09
+
+- 日期 / 实施者：2026-09-29 / Codex。依据：R01–R09 计划 §R02、§R07、§R09 与 §5.2；独立复核 DEV-079 和 [审查报告](implementation/r-plan-review-20260929.md)。
+- 改动范围与原因：`backend/main.py` 让每个 app factory 从静态路由快照装配，避免默认 app 已启动插件后把插件路由复制到后续 app；`backend/project_service.py` 在删库前持久化删除意图，数据库删除后记录可恢复阶段，文件清理失败可跨 runtime 重试，待清理 ID 暂不允许重用；若进程在 SQLite 提交后、记录行数前中断，重试明确返回 `deleted_rows: null`；`backend/agent_runtime/provider.py` 与 `backend/agent_service.py` 对首段正文立即发送，后续小段最长等待 50 ms 并于帧边界/终态刷新。P06 基准元数据同步记录 1024 字符或 50 ms 的批量策略。更新 R 当前状态、阶段台账、交接和计划索引；审查报告与复现脚本原样保留。
+- RED/GREEN：DEV-079 的三项复现先得 **3 failed**、vaultguard clean；四项核心新测试首次运行 **4 failed**，分别复现跨 app 路由继承、删除不能恢复、小 Provider 帧直到终态才刷新、宿主小增量未按时间刷新。按实现补入测试后对应判据通过；额外的项目 ID 重用防护先红后绿，SQLite 已提交后的崩溃窗口测试验证未知行数显式为 null。最终关注 suite **106 passed, 1 warning**，删除恢复/边界 suite **15 passed, 1 warning**，错误/取消语义 **6 passed**，均 vaultguard clean。
+- 全量验证：`.venv/bin/python -m pytest -q`：**1734 passed, 1 warning in 183.65s**，vaultguard clean；唯一 warning 为现有 Starlette/AnyIO `BlockingPortal` 弃用提示。`.venv/bin/python -m compileall -q backend scripts/p06_perf_stream_baseline.py`、`docker compose config --quiet`、`git diff --check`、`.venv/bin/python scripts/p02_mutation_proof.py --check-anchors`（382 项，坏锚点 0；保留既有重复 MX9/MX134）通过。清理后的 P06 提交夹具由 `scripts/prepare_commit_fixtures.py --check` 与 `--verify-pinned` 验证，`tests/test_commit_fixture_integrity.py` **12 passed**；三个新报告的 digest 已加入外置 pin 表。`.venv/bin/python scripts/docs_anchor_check.py`：2830 项，OK 1976、无从判断 762、上游未 vendored 40、上游多处同名 52，坏引用 0。
+- P06 正式复测：A 使用 `P06_PROCESSES=4 P06_TURNS=27 P06_DROP_FIRST=1 P06_STUB_DELAY=0 P06_SHAPES=short,long`。首次窗口 peak load1 **2.122** 超过未改的 **2.0** 安静阈值，保留为无效条件样本；重跑窗口 peak **1.863/2.0**，短/长首事件 P95 **26.159/26.700 ms**，整回合 P95 **69.764/77.837 ms**，均满足固定预算。B 使用同样 4×27、每进程丢 1 个，`P06_STUB_DELAY=0.25 P06_SHAPES=short`；peak **1.999/2.0**、416 个配对无 ID/时钟异常，进度交付 P95 **25.014 ms**，正文生成到交付 P95 **38.193 ms**、worst **41.989 ms**，满足 ≤50 ms 固定预算。P06 原始窗口为 `r-review-formalA-20260929.json`（失败条件样本）、`r-review-formalA-retry1-20260929.json` 与 `r-review-deliveryB-20260929.json`；cleaned 副本已纳入受 pin 保护的提交夹具。
+- 退出条件逐项结论：R02 以“默认 app 已启动插件、第二个未安装插件的 app 请求返回 404”的回归确认路由注册属于各实例；R07 以文件清理失败后跨 runtime 重试、删除期间拒绝复用 ID、清理完成后可重建及提交窗口未知行数测试确认删除可恢复且不虚报；R09 以首段即时送达、50 ms 最大刷新等待的 Provider 与宿主测试、全量 Python 和新的正式 P06 A/B 结果关闭慢流与性能复核项。R02/R07/R09 相关退出条件已重新核验，N01 尚未启动。
+- 未做 / 风险 / 阻塞：真实 Provider canary 未运行，未读取真实 `data/.storyide/`，未运行会原位改写源码的 P02 mutation battery。当前本轮没有修改前端代码；DEV-078 的前端 typecheck/build、665 个 Vitest、98 个 browser tests 与安装/迁移/合同门沿用其对应证据。未提交、未推送；保留此前本地修改、审查报告/复现脚本与 K baseline 文件。
+- 下一步：R→N 交接材料已同步。是否开始 N01 仍按作者的开工指示，不因 R 复核关闭自动开始。
+
+### DEV-20260930-082 — N01 当前树盘点、合同冻结与隔离基线
+
+- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求开始 N 计划；N01–N10 计划 §4 N01；基准 HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`。
+- 改动范围与原因：新增 [N 合同与去重台账](implementation/n-contracts.md)，基于当前符号逐项核对 B05，冻结 task/item/session、summary/decision、状态、API、错误、事务、schema、owner、RET 保留边界；新增 [N 基线与合成场景](implementation/n-baseline.md)，记录当前隔离回归及后续规模/量法。更新计划索引、项目规划和本档案的当前状态。产品 Python/前端、schema、真实 vault 均未修改。
+- 工作树保护：开工时 HEAD 为上述 hash，已有 19 个 tracked path 变更及未跟踪的 K/R baseline、审查文件和计划材料。没有 stage、commit、reset、checkout、清理或覆盖这些材料；基线代表既有 R 变更叠加的 dirty working tree，不冒充 HEAD 基线。
+- 验证命令 / 环境 / 结果：聚焦命令 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py tests/test_agent_artifacts.py tests/test_agent_p08_checkpoint.py tests/test_agent_stream_recovery.py tests/agent_runtime tests/test_agent_authorization.py tests/test_project_backup_service.py tests/test_backup_restore_gates.py tests/test_agent_release_hardening.py tests/test_release_paths.py tests/test_backend_bootstrap.py tests/test_bootstrap_runtime.py tests/test_story_api.py tests/test_story_knowledge.py tests/test_agent_context_scope.py tests/test_agent_memory.py`，loopback 获批后 **531 passed, 1 warning in 75.86s**；vaultguard clean。首次沙箱内执行因 `PermissionError: [Errno 1] Operation not permitted` 阻止 provider fixture 绑定 `127.0.0.1`，58 项失败均在 socket bind；同命令获批重跑通过。唯一 warning 是现有 Starlette/AnyIO `BlockingPortal` 弃用提示。环境为 macOS 27.0.1 arm64、Python 3.12.13、SQLite 3.54.0。
+- 盘点结论：当前 Agent durable graph 为 project→session→turn→attempt→operation/artifact/event；task/item/link/持久暂停/task summary/跨任务 lineage/event snapshot 尚缺。AgentService queued attempts 与 DurableJobService/story_jobs 是不同执行 owner，没有共享 admission 证据。AgentStore 的 schema 初始化可幂等补列但无独立 schema marker；StoryState schema 为 2；backup 有显式 Agent 表清单、project delete 动态发现 project-scoped 表。详细逐项 owner/测试/数据影响见 `n-contracts.md`。
+- 未做 / 风险 / 阻塞：未跑全量 Python、前端/browser、P06 新窗口、wheel、真实 Provider、mutation battery；未读写 `data/.storyide/`。P06 A/B 与 K10 数据仅按 DEV-080/K10 历史值引用；N 新指标未批准的阈值明记 report-only。初次 loopback 权限阻塞已由授权重跑解除。
+- 退出条件逐项结论：B05 每项均登记当前符号、唯一 owner、测试计划和数据影响；Agent/backup/bootstrap/release/K/R 聚焦 suite 无未解释断言红项；合成多项目、同名目标、3-item task、长 history、事件和 1,000 文件规模已冻结；RET 保留范围明确。**N01 退出，N02 可开始。**
+- 提交或未提交状态：仅文档改动叠加在用户原工作树；未暂存、未提交、未推送。
+- 下一步：N02 先为稳定 task/item 绑定、跨 session 关联与持久 summary 写聚焦失败用例，逐个小片实施；同步迁移、项目 A/B、backup/restore/delete 与 history 不变式。
+
+### DEV-20260930-097 — N10 全链路验收与 M 交接准备
+
+- 日期 / 实施者：2026-09-30 / Codex。依据：作者要求启动 N 计划目标；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10；承接 DEV-20260930-096。HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`；共享树已有大量 tracked 修改和 untracked 实施文件，全部保留。
+- 改动范围与原因：P06 桩增加可选逐帧 SSE 写出/flush，P06 量测脚本启用该模式，新增“首个正文帧先于尾部序列化”测试；添加三目标 batch 的 pause/restart/显式 resume/review/作者 apply/ZIP restore 链接验收测试。创建 [N10 验收](implementation/n-acceptance.md) 与 [N→M 交接草案](implementation/n-handoff.md)，同步 N 合同、升级证明、N/M 计划头部与计划索引。更新 MX105 变异锚点，使其钉住当前 cursor sequence 校验逻辑。
+- RED/GREEN 与聚焦验证：逐帧桩判据先在旧桩上失败，再随可选 flush 实现通过；`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_stub_provider.py::test_streaming_stub_sends_the_first_text_frame_before_serializing_the_tail tests/test_p06_quiet_window.py --tb=short` 为 **20 passed，vaultguard clean**；完整 `tests/test_agent_stub_provider.py` 获准 loopback 后 **22 passed，vaultguard clean**。`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/agent_runtime/test_core_service_flow.py tests/test_agent_artifacts_apply.py tests/test_backup_restore_gates.py --tb=short` 为 **70 passed，vaultguard clean**。
+- N10 差分 / 全量门：P10 合同差分 **431 格、11 个命名豁免、0 个未预期差异**；旧库恢复差分 **26 格、0 个未预期差异**。完整临时 Git/源码快照 `/tmp/storyide-n10-clean-snapshot-20260930-v3` 中 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard` 为 **1847 passed, 4 skipped, 1 warning in 190.43s**，vaultguard clean；skip 来自快照不含被忽略的 raw reports。共享树 release clean-checkout 守卫看到 9 个未跟踪发行源码/测试文件，因此未改共享索引，也未把共享树那一轮判作全量通过。前端 typecheck 通过、Vitest 54 files/**695 passed**、build 通过、browser **99 passed**；Docker config 通过；外部 wheel 7/7 claims；fixture `--check`、`--verify-pinned` 与完整性测试 **12 passed**。
+- P06 窗口：发现 `assistant_message_completed` 早于 durable `run_finished`，旧收集器会在前一回合执行 `finalize_success`/记忆投影时开始下一 session。新增失败判据后，终态集合改为等待 `run_finished` 或真实失败/取消/未知终态。修正前流式 A/B 报告保留为诊断值。最终串行 A 使用 `4×27, DROP_FIRST=1, delay=0, short+long`，各 104 样本，安静峰值 **1.405/2.0** 与 **1.534/2.0**；long 回合 P95 **80.144 ms** 与 **81.877 ms**（固定 ≤80 ms，均未通过），short 为 72.304/77.019 ms。0 cursor mismatch、0 clock anomaly。串行 B 用 delay=0.25、short、104 样本，安静峰值 **1.976/2.0**；生成→交付 progress P95 **23.864 ms**，delta P95 **40.398 ms**、worst **44.209 ms**，0 mismatch/anomaly，满足 ≤50 ms。更早整包序列化模式报告保留但不作当前测量。
+- 收尾复核：串行 A/B 新报告纳入清理版并完成外部摘要 pin；106 个 fixture 的 `prepare_commit_fixtures.py --check`、`--verify-pinned` 与完整性测试 12 passed。文档锚点最新统计为 2,837 总数、0 缺陷、762 无从判断；`git diff --check` 通过。数据证据显示超限主要出现在 durable `model_started` 之后、`memory_scope`/`execution_plan` 之前的回合准备阶段；它缩小了排查范围，但尚未定位到可验证的产品根因或修复。
+- 其他状态 / 风险：stub、旧库和合同差分均为合成数据；不访问真实 `data/.storyide/`，不调用真实 Provider，真实写作质量仍未知。未验证 Windows/Linux、真实磁盘耗尽或断电级中断；RET 未动。P06 long-turn 的轻微超限没有已验证的安全修复，不能归为环境噪声；不降低预算、不挑样本。
+- 退出条件逐项结论：三目标链、旧库复演、N01 合同差分、Python 快照全量、前端/browser、安装、Docker、夹具均有通过证据。P06 B 已通过；修正量具边界后的 P06 A long-turn 必需门仍失败两次。**N10 未验收完成；M01–M07 尚未启动。**
+- 提交或未提交状态：未暂存、未提交、未推送；不改共享 index，不清理原 raw evidence 和用户文件。
+- 下一步：保持 80 ms 门，查明并验证长答回合开销来源；修复后重跑合格安静 A。N10 所有强制门关闭并更新验收/交接状态后再启动 M01。
+
+### DEV-20261001-098 — N10 固定性能门与全链路验收关闭
+
+- 日期 / 实施者：2026-10-01 / Codex。依据：接续 DEV-20260930-097，按 N10 未关闭门继续；[N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md) §N10。基准 HEAD `78ef62061f0e2b8eff7ac958f7719f54f23dadd2`，分支 `codex/k-context-contract-repairs`；保留共享树已有修改。
+- 改动范围与原因：为减少启动阶段重复 SQLite 提交，新增 `AgentStore.append_event_batch`，在一个 `BEGIN IMMEDIATE` 事务内按序写入同一 attempt 的事件；`AgentService._run_turn` 用它批量持久化 `run_started` 与 `model_started`，事务提交后仍按序发布两个独立事件。补故障注入测试：第二条写入异常时第一条回滚，成功时事件顺序与连续 sequence 不变。N10 末轮同时保留记忆搜索空态快返、上下文来源快照复用、POV 缺失时跳过记忆正文候选读取并继续审计计数、短期记忆在 80% 容量阈值压缩等优化；作者可见数据、scope 审计、事件次序不变。
+- RED/GREEN 与聚焦回归：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py::test_event_batch_rolls_back_atomically_and_assigns_consecutive_sequences --tb=short` 在实现前因 `append_event_batch` 不存在而失败，实现后 **1 passed，vaultguard clean**。随后 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard tests/test_agent_durability.py tests/test_agent_event_recovery.py tests/test_http_agent_router.py --tb=short` 为 **54 passed，1 个既有 Starlette/AnyIO 弃用警告，vaultguard clean**。
+- P06 固定窗口：A 命令为 `P06_PROCESSES=4 P06_TURNS=27 P06_DROP_FIRST=1 P06_STUB_DELAY=0 P06_SHAPES=short,long .venv/bin/python scripts/p06_perf_stream_baseline.py`，最终报告 `n10-p06-A-final-batched-start-events-20260930.json` 与 `n10-p06-A-final-batched-start-events-repeat1-20260930.json`；long 整回合 P95 **79.719 / 78.385 ms**，short P95 **67.477 / 75.351 ms**，每形状 n=104，安静峰值 **1.700 / 1.834**，首事件 P95 short/long 为 **24.903/25.622** 与 **25.413/26.293 ms**，ID 错配和时钟异常均为 0。B 命令使用同样 4×27 参数、`P06_STUB_DELAY=0.25 P06_SHAPES=short`；`n10-p06-B-final-batched-start-events-20260930.json` 峰值 **1.992/2.0**，progress P95 **21.105 ms**、正文 delta P95 **44.669 ms**，416/728 帧、0 ID 错配、0 时钟异常，漂移 0.000143 s。B 的 worst 单帧分别 93.017/88.712 ms；固定门按 P95 判定，没有改成最大值或放宽门。
+- 中间窗口与取舍：serial A 两次 80.144/81.877 ms，no-reader fast path 窗口 77.788/89.107 ms，context reuse 86.079 ms；其他空搜索/记忆 headroom 窗口以及不合格安静门样本都留存并记录在 [N10 验收](implementation/n-acceptance.md)，不拿中间单次 77.788 ms 当通过。最后代码下独立两趟 A 均过 80 ms，B 过 50 ms P95 门。
+- 全量与交付门：同步后的完整临时 Git/源码快照 `/tmp/storyide-n10-clean-snapshot-20260930-v3` 执行 `PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard`：**1852 passed, 4 skipped, 1 warning in 192.74s；vaultguard clean**。最终源码 `.venv/bin/python scripts/n09_install_upgrade_proof.py` 的安装态 claims **7/7 passed**；`docker compose config --quiet` 通过。116 个净化夹具由 `prepare_commit_fixtures.py --check`、`--verify-pinned` 和 `tests/test_commit_fixture_integrity.py` **12 passed** 验证，所有摘要由测试外部的 `PINNED_CLEANED_SHA256` 固定。
+- 静态门与范围：`scripts/docs_anchor_check.py --show-unverifiable` 为 **2,838 锚点、0 缺陷**，其中 762 个“无从判断”按成因列示；`scripts/p02_mutation_proof.py --check-anchors` 为 **382 项、0 个坏锚点、2 个既有重复锚点**，未运行原位改写 mutation battery；`git diff --check` 与 Docker 配置通过。前端 typecheck、54 files/695 Vitest、build 与 99 browser tests 复用 DEV-097 已通过证据，本轮无前端代码修改。
+- 退出条件与限制：三目标链、N01 合同差分、旧库恢复、Python/前端/安装/Docker/文档/夹具和 P06 固定 A/B 门均已通过，**N10 验收关闭**。真实 vault 未读取或写入、真实 Provider canary 未运行、RET 未退役；Windows/Linux、真实磁盘耗尽和断电级中断未验证。M01–M07 尚未启动。
+- 提交或未提交状态：共享工作树与用户既有修改均保留；没有暂存、提交、推送、重置或清理，共享索引未改动。性能 raw 证据保留在忽略目录，提交版证据有独立摘要 pin。
 
 ## 记录与归档规则
 

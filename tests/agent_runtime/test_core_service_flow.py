@@ -30,6 +30,8 @@ from backend.agent_service import AgentService
 from backend.agent_store import AgentStore
 from backend.agent_tool_outcomes import ToolDeferred
 from backend.agent_tools import AgentToolContext, AgentToolRegistry, ToolDefinition
+from backend.story_backup import create_story_backup, restore_story_backup
+from backend.story_documents import ChapterDocumentAdapter
 from backend.story_state import StoryStateStore
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -649,14 +651,84 @@ def test_a_plain_answer_turn_puts_the_expected_event_sequence_on_the_wire(tmp_pa
     events = service.timeline("alpha", session["id"])["events"]
     types = [event["type"] for event in events]
     assert types[:4] == ["run_queued", "run_started", "model_started", "execution_plan"], types
-    # 增量被攒成一行是服务侧的设计（不足 1024 字符不落库），所以这里要数的是「有没有这一行、
-    # 里面是不是作者读过的那段字」，不是帧数。
+    # 首段即时落库，后续不足 1,024 字符的批次在完成帧前刷新；重连仍应重建完整答案。
     deltas = [event for event in events if event["type"] == "assistant_message_delta"]
-    assert len(deltas) == 1, f"逐字投影没落成一行，重连的浏览器只能等整回合：{types}"
-    assert deltas[0]["payload"]["text_delta"] == "信号塔亮着。", deltas[0]["payload"]
+    assert [event["payload"]["text_delta"] for event in deltas] == ["信号塔", "亮着。"], deltas
+    assert "".join(event["payload"]["text_delta"] for event in deltas) == "信号塔亮着。"
     assert types.index("assistant_message_completed") > types.index("assistant_message_delta"), types
     assert types[-1] == "run_finished", types
     assert types.count("run_finished") == 1, types
+
+
+def test_small_assistant_deltas_flush_while_the_provider_is_still_waiting(tmp_path):
+    """服务层的 durable coalescer 必须给小批次设置刷新期限。"""
+
+    class PausingStream:
+        def __init__(self):
+            self.index = 0
+            self.provider_waiting = asyncio.Event()
+            self.release_provider = asyncio.Event()
+            self.final = _said(_text("首段后续"))
+
+        async def __call__(self, _model, _context, _options=None):
+            await asyncio.sleep(0)
+            return self
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.index == 0:
+                self.index += 1
+                return {"type": "start", "partial": _said(_text(""))}
+            if self.index in {1, 2}:
+                text = "首段" if self.index == 1 else "后续"
+                self.index += 1
+                return {
+                    "type": "text_delta",
+                    "text_delta": text,
+                    "partial": _said(_text(text)),
+                }
+            if self.index == 3:
+                self.index += 1
+                self.provider_waiting.set()
+                await self.release_provider.wait()
+                return {"type": "done", "partial": self.final}
+            raise StopAsyncIteration
+
+        async def result(self):
+            return self.final
+
+    async def scenario():
+        stream = PausingStream()
+        service, _journal, _store = _service(
+            tmp_path, stream=stream, calls={"core": 0}
+        )
+        session = service.create_session("alpha", authorization_mode="ask")
+        submission = await service.submit_message(
+            "alpha", session["id"], request_id="slow-small-deltas", content="写一段"
+        )
+        await asyncio.wait_for(stream.provider_waiting.wait(), timeout=5)
+        for _ in range(40):
+            deltas = [
+                event
+                for event in service.timeline("alpha", session["id"])["events"]
+                if event["type"] == "assistant_message_delta"
+            ]
+            if len(deltas) >= 2:
+                break
+            await asyncio.sleep(0.01)
+        stream.release_provider.set()
+        await _settle(
+            service,
+            session["id"],
+            {"succeeded", "failed"},
+            turn_id=submission.turn["id"],
+        )
+        return deltas
+
+    deltas = _run(scenario())
+    assert [item["payload"]["text_delta"] for item in deltas[:2]] == ["首段", "后续"], deltas
 
 
 def test_an_unreadable_history_column_blocks_the_turn_instead_of_forgetting_it(tmp_path):
@@ -737,6 +809,372 @@ def test_a_question_answered_by_the_author_reopens_the_run_without_reasking(tmp_
     assert "作者回答" in prompt and "让主角追查灯塔" in prompt, prompt
     assert "继续本章" in prompt, prompt
     assert asks == ["本章接下来走哪条线？"], f"提问被执行了 {len(asks)} 次：{asks}"
+
+
+def test_task_batch_pause_restart_resume_runs_each_queued_item_once(tmp_path):
+    """Pause at the first finished item, restart, then explicitly resume the remaining items."""
+
+    from threading import Event
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    journal = AgentStore(store)
+    chapters = [
+        store.create_chapter(
+            note_path=f"chapters/batch-{index}.md",
+            title=f"合成章节 {index}",
+            content_hash=f"chapter-body-{index}",
+            content_length=14,
+        )
+        for index in range(3)
+    ]
+    task, _ = journal.create_task(
+        request_id="batch-each-once-task",
+        title="三项目批次",
+        items=[
+            {
+                "target_kind": "chapter",
+                "target_id": chapter["id"],
+                "base_version": chapter["current_revision_id"],
+                "label": chapter["title"],
+            }
+            for chapter in chapters
+        ],
+    )
+    sessions = [journal.create_session(title=f"批次会话 {index}") for index in range(3)]
+    for index, session in enumerate(sessions):
+        journal.link_task_session(
+            task["task_id"],
+            request_id=f"batch-each-once-link-{index}",
+            session_id=session["id"],
+            item_id=task["items"][index]["item_id"],
+        )
+    batch, _ = journal.create_task_batch(
+        task["task_id"],
+        request_id="batch-each-once-batch",
+        item_ids=[item["item_id"] for item in task["items"]],
+    )
+    turns = [
+        journal.create_turn(
+            session["id"],
+            request_id=f"batch-each-once-turn-{index}",
+            prompt=f"为合成章节 {index} 准备可审阅草稿。",
+            task_id=task["task_id"],
+            batch_id=batch["batch_id"],
+            item_id=task["items"][index]["item_id"],
+            config={"authorization_mode": "ask"},
+        )
+        for index, session in enumerate(sessions)
+    ]
+
+    started = Event()
+    release = Event()
+    first_factory_calls = []
+
+    class GatedScript:
+        def __init__(self):
+            self.script = core_script(output_text="第一项目已完成，草稿待审。")
+
+        async def __call__(self, model, context, options=None):
+            started.set()
+            while not release.is_set():
+                await asyncio.sleep(0.005)
+            return await self.script(model, context, options)
+
+    def first_stream_factory(**_kwargs):
+        first_factory_calls.append(True)
+        return GatedScript()
+
+    first_service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=first_stream_factory,
+        heartbeat_interval=0.02,
+    )
+    resumed_factory_calls = []
+
+    def resumed_stream_factory(**_kwargs):
+        index = len(resumed_factory_calls) + 2
+        resumed_factory_calls.append(index)
+        return core_script(output_text=f"第 {index} 项完成，草稿待审。")
+
+    resumed_service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=resumed_stream_factory,
+        heartbeat_interval=0.02,
+    )
+
+    async def scenario():
+        first_service._schedule_queued_attempts("alpha")
+        await asyncio.wait_for(asyncio.to_thread(started.wait, 5), timeout=6)
+        requested, _ = journal.request_task_batch_pause(
+            task["task_id"],
+            batch["batch_id"],
+            request_id="batch-each-once-pause",
+            expected_control_version=2,
+        )
+        assert requested["status"] == "pause_requested"
+        release.set()
+
+        for _ in range(500):
+            current = journal.get_task_batch(task["task_id"], batch["batch_id"])
+            if current["status"] == "paused" and current["items"][0]["status"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the first item did not settle at a durable pause boundary")
+
+        await first_service.shutdown(grace_seconds=1)
+        await resumed_service.start(project_ids=["alpha"])
+        await asyncio.sleep(0.05)
+        paused = journal.get_task_batch(task["task_id"], batch["batch_id"])
+        assert paused["status"] == "paused"
+        assert [item["status"] for item in paused["items"]] == ["succeeded", "queued", "queued"]
+        assert first_factory_calls == [True], "startup while paused must not dispatch another item"
+        assert resumed_factory_calls == []
+
+        resumed = resumed_service.resume_task_batch(
+            "alpha",
+            task["task_id"],
+            batch["batch_id"],
+            request_id="batch-each-once-resume",
+            expected_control_version=3,
+        )
+        assert resumed["control_version"] == 4
+        for _ in range(800):
+            current = journal.get_task_batch(task["task_id"], batch["batch_id"])
+            if current["status"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("the resumed batch did not finish all queued items")
+        await resumed_service.shutdown(grace_seconds=1)
+        return current
+
+    completed = asyncio.run(scenario())
+    assert [item["status"] for item in completed["items"]] == ["succeeded"] * 3
+    assert len(first_factory_calls) == 1
+    assert resumed_factory_calls == [2, 3]
+    assert [journal.get_turn(turn["id"])["attempt_count"] for turn in turns] == [1, 1, 1]
+
+
+def test_n10_batch_review_apply_and_backup_restore_chain(tmp_path):
+    """Empty project → multi-target batch → pause/restart/resume → review/apply → restore."""
+
+    from threading import Event
+
+    project_id = "alpha"
+    store = StoryStateStore(tmp_path, project_id=project_id)
+    journal = AgentStore(store)
+    documents = ChapterDocumentAdapter(tmp_path, store)
+    chapters = [
+        documents.create(
+            note_path=f"chapters/n10-{index}.md",
+            title=f"N10 章节 {index}",
+            content=f"第 {index} 章的初稿。",
+            status="drafting",
+            operation_id=f"n10-chapter-{index}",
+        )
+        for index in range(3)
+    ]
+    assert journal.list_project_artifacts()["artifacts"] == []
+    task, _ = journal.create_task(
+        request_id="n10-multi-target-task",
+        title="三章续写验收",
+        items=[
+            {
+                "target_kind": "chapter",
+                "target_id": chapter["id"],
+                "base_version": chapter["current_revision_id"],
+                "label": chapter["title"],
+            }
+            for chapter in chapters
+        ],
+    )
+    context = {"scope": "author", "workflow": "continue_chapter"}
+    sessions = [
+        journal.create_session(
+            chapter_id=chapter["id"],
+            context=context,
+            title=f"N10 批次会话 {index}",
+            authorization_mode="ask",
+        )
+        for index, chapter in enumerate(chapters)
+    ]
+    for index, session in enumerate(sessions):
+        journal.link_task_session(
+            task["task_id"],
+            request_id=f"n10-session-link-{index}",
+            session_id=session["id"],
+            item_id=task["items"][index]["item_id"],
+        )
+    batch, _ = journal.create_task_batch(
+        task["task_id"],
+        request_id="n10-multi-target-batch",
+        item_ids=[item["item_id"] for item in task["items"]],
+    )
+    turns = [
+        journal.create_turn(
+            session["id"],
+            request_id=f"n10-turn-{index}",
+            prompt=f"续写第 {index} 章。",
+            chapter_id=chapter["id"],
+            context=context,
+            task_id=task["task_id"],
+            batch_id=batch["batch_id"],
+            item_id=task["items"][index]["item_id"],
+            config={"authorization_mode": "ask"},
+        )
+        for index, (session, chapter) in enumerate(zip(sessions, chapters))
+    ]
+
+    started = Event()
+    release = Event()
+    first_factory_calls: list[bool] = []
+
+    class GatedScript:
+        def __init__(self):
+            self.script = core_script(output_text="第一章续写已完成。")
+
+        async def __call__(self, model, run_context, options=None):
+            started.set()
+            while not release.is_set():
+                await asyncio.sleep(0.005)
+            return await self.script(model, run_context, options)
+
+    def first_stream_factory(**_kwargs):
+        first_factory_calls.append(True)
+        return GatedScript()
+
+    first_service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=first_stream_factory,
+        heartbeat_interval=0.02,
+    )
+
+    async def first_run():
+        first_service._schedule_queued_attempts(project_id)
+        await asyncio.wait_for(asyncio.to_thread(started.wait, 5), timeout=6)
+        requested, _ = journal.request_task_batch_pause(
+            task["task_id"],
+            batch["batch_id"],
+            request_id="n10-batch-pause",
+            expected_control_version=2,
+        )
+        assert requested["status"] == "pause_requested"
+        release.set()
+        for _ in range(500):
+            current = journal.get_task_batch(task["task_id"], batch["batch_id"])
+            if current["status"] == "paused" and current["items"][0]["status"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("N10 batch did not stop at the durable pause boundary")
+        await first_service.shutdown(grace_seconds=1)
+        return current
+
+    paused = asyncio.run(first_run())
+    assert [item["status"] for item in paused["items"]] == ["succeeded", "queued", "queued"]
+    assert first_factory_calls == [True]
+
+    # Reopen the project from disk so the resume is a genuine runtime restart.
+    restarted_store = StoryStateStore(tmp_path, project_id=project_id)
+    restarted_journal = AgentStore(restarted_store)
+    resumed_factory_calls: list[int] = []
+
+    def resumed_stream_factory(**_kwargs):
+        number = len(resumed_factory_calls) + 2
+        resumed_factory_calls.append(number)
+        return core_script(output_text=f"第 {number} 章续写已完成。")
+
+    resumed_service = AgentService(
+        lambda _project_id: restarted_store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=resumed_stream_factory,
+        heartbeat_interval=0.02,
+    )
+
+    async def resume_after_restart():
+        await resumed_service.start(project_ids=[project_id])
+        await asyncio.sleep(0.05)
+        still_paused = restarted_journal.get_task_batch(task["task_id"], batch["batch_id"])
+        assert still_paused["status"] == "paused"
+        assert resumed_factory_calls == [], "startup must not implicitly resume the paused batch"
+        resumed = resumed_service.resume_task_batch(
+            project_id,
+            task["task_id"],
+            batch["batch_id"],
+            request_id="n10-batch-resume",
+            expected_control_version=3,
+        )
+        assert resumed["control_version"] == 4
+        for _ in range(800):
+            current = restarted_journal.get_task_batch(task["task_id"], batch["batch_id"])
+            if current["status"] == "succeeded":
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("N10 resumed batch did not finish")
+        await resumed_service.shutdown(grace_seconds=1)
+        return current
+
+    completed = asyncio.run(resume_after_restart())
+    assert [item["status"] for item in completed["items"]] == ["succeeded"] * 3
+    assert resumed_factory_calls == [2, 3]
+    assert [restarted_journal.get_turn(turn["id"])["attempt_count"] for turn in turns] == [1, 1, 1]
+
+    first_session_id = sessions[0]["id"]
+    staged_rows = resumed_service.list_artifacts(project_id, first_session_id, status="staged")["artifacts"]
+    assert len(staged_rows) == 1
+    artifact = resumed_service.get_artifact(project_id, first_session_id, staged_rows[0]["artifact_id"])
+    assert artifact is not None and artifact["status"] == "staged"
+    assert artifact["content"] == "第一章续写已完成。"
+    assert artifact["task_id"] == task["task_id"]
+    assert artifact["item_id"] == task["items"][0]["item_id"]
+    assert artifact["target_chapter_id"] == chapters[0]["id"]
+
+    preview = resumed_service.preview_artifact_apply(
+        project_id,
+        first_session_id,
+        artifact["artifact_id"],
+        artifact_version=artifact["artifact_version"],
+        target_version=artifact["base_fingerprint"],
+    )
+    assert preview["status"] == "ready"
+    assert preview["placement"] == "append"
+    assert preview["written_text"] == "第 0 章的初稿。\n\n第一章续写已完成。"
+    assert (tmp_path / chapters[0]["note_path"]).read_text(encoding="utf-8") == "第 0 章的初稿。"
+
+    # Applying is the explicit author authorization step; the model only produced a staged artifact.
+    applied = resumed_service.apply_artifact(
+        project_id,
+        first_session_id,
+        artifact["artifact_id"],
+        artifact_version=artifact["artifact_version"],
+        request_id="n10-author-apply",
+        target_version=preview["target_version"],
+    )
+    assert applied["status"] == "applied"
+    assert (tmp_path / chapters[0]["note_path"]).read_text(encoding="utf-8") == preview["written_text"]
+    applied_artifact = resumed_service.get_artifact(project_id, first_session_id, artifact["artifact_id"])
+    assert applied_artifact is not None and applied_artifact["status"] == "applied"
+    assert applied_artifact["applied_result"]["chapter_revision_id"] == applied["chapter_revision_id"]
+
+    archive = create_story_backup(restarted_store, tmp_path, tmp_path / "n10-accepted-project.zip")
+    restored_root = tmp_path / "n10-restored-project"
+    restore_story_backup(archive, restored_root, project_id=project_id)
+    restored_store = StoryStateStore(restored_root, project_id=project_id)
+    restored_journal = AgentStore(restored_store)
+    restored_documents = ChapterDocumentAdapter(restored_root, restored_store)
+    restored_batch = restored_journal.get_task_batch(task["task_id"], batch["batch_id"])
+    restored_artifact = restored_journal.get_artifact(artifact["artifact_id"], session_id=first_session_id)
+    restored_chapter = restored_documents.get(chapters[0]["id"])
+    assert restored_batch is not None and restored_batch["status"] == "succeeded"
+    assert restored_artifact is not None and restored_artifact["status"] == "applied"
+    assert restored_artifact["applied_result"]["chapter_revision_id"] == applied["chapter_revision_id"]
+    assert restored_chapter is not None and restored_chapter["current_revision_id"] == applied["chapter_revision_id"]
+    assert restored_chapter["content"] == preview["written_text"]
 
 
 def test_cancelling_a_suspended_core_batch_leaves_nothing_to_approve(tmp_path):

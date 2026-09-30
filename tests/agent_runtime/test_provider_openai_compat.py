@@ -262,11 +262,47 @@ def test_opt_in_provider_batching_emits_product_sized_body_frames_without_losing
 
     deltas = [event for event in events if event.get("type") == "text_delta"]
     text_from = lambda message: "".join(block.text for block in message.content if isinstance(block, TextContent))
-    assert [len(event["text_delta"]) for event in deltas] == [1_032, 1_032, 1_032, 24]
+    assert [len(event["text_delta"]) for event in deltas] == [24, 1_032, 1_032, 1_032]
     assert all(event.get("partial") is not None for event in deltas)
     assert text_from(deltas[-1]["partial"]) == answer
     assert "".join(event["text_delta"] for event in deltas) == answer
     assert text_from(final) == answer
+
+
+def test_provider_batching_emits_first_text_and_flushes_small_slow_frames() -> None:
+    """Size batching must have a time bound, including the first short body frame."""
+    from backend.agent_runtime.provider import OpenAICompatStream, _Parser
+
+    async def scenario():
+        parser = _Parser(model_id="fixture", provider="openai")
+        stream = OpenAICompatStream(
+            parser,
+            text_delta_batch_chars=1_024,
+            text_delta_batch_max_wait_seconds=0.05,
+        )
+        stream.attach(asyncio.get_running_loop(), asyncio.Event())
+        iterator = stream.__aiter__()
+
+        parser.text.append("首个短片段")
+        stream._push("delta", ("text_delta", "首个短片段"))  # noqa: SLF001
+        start = await asyncio.wait_for(anext(iterator), timeout=0.2)
+        first = await asyncio.wait_for(anext(iterator), timeout=0.2)
+
+        parser.text.append("后续片段")
+        stream._push("delta", ("text_delta", "后续片段"))  # noqa: SLF001
+        second = await asyncio.wait_for(anext(iterator), timeout=0.2)
+        stream._push("done", parser.snapshot(terminal=True))  # noqa: SLF001
+        terminal = await asyncio.wait_for(anext(iterator), timeout=0.2)
+        with pytest.raises(StopAsyncIteration):
+            await anext(iterator)
+        return start, first, second, terminal
+
+    start, first, second, terminal = run(scenario())
+    assert start["type"] == "start"
+    assert first["type"] == second["type"] == "text_delta"
+    assert first["text_delta"] == "首个短片段"
+    assert second["text_delta"] == "后续片段"
+    assert terminal["type"] == "done"
 
 
 def test_provider_stream_coalesces_pending_thread_wakeups_without_dropping_frames() -> None:

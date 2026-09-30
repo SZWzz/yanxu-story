@@ -10,6 +10,8 @@
 
 export interface AgentEventPayload {
   sequence: number;
+  /** Opaque, session-bound durable cursor carried in the SSE `id:` field. */
+  cursor?: string;
   type: string;
   status?: string;
   turn_id?: string;
@@ -17,6 +19,38 @@ export interface AgentEventPayload {
   attempt_id?: string;
   created_at?: string;
   payload?: Record<string, unknown>;
+}
+
+export interface AgentAttemptUsage {
+  requests: number | null;
+  tool_calls: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  total_tokens: number | null;
+  cost: string | null;
+  price_version: string | null;
+  duration_ms?: number | null;
+}
+
+export interface AgentUsageSummary extends AgentAttemptUsage {
+  state: 'complete' | 'partial' | 'unknown';
+  attempts: number;
+  reported_attempts: number;
+}
+
+export interface AgentAttemptView {
+  id: string;
+  turn_id: string;
+  run_id: string;
+  attempt_no: number;
+  trigger: string;
+  status: string;
+  retry_of_attempt_id: string | null;
+  error_code?: string | null;
+  created_at?: string;
+  started_at?: string | null;
+  completed_at?: string | null;
+  usage: AgentAttemptUsage | null;
 }
 
 export type TurnOutcome =
@@ -47,10 +81,14 @@ export interface TurnView {
   errorMessage: string | null;
   waiting: Record<string, unknown> | null;
   attemptCount: number;
+  attempts: AgentAttemptView[];
+  usage: AgentUsageSummary | null;
 }
 
 export interface StreamProjection {
   lastSequence: number;
+  eventCursor: string | null;
+  eventEpoch: string | null;
   events: AgentEventPayload[];
   turns: Record<string, TurnView>;
   /** Turn ids ordered by first durable sequence, with row-only turns trailing. */
@@ -84,6 +122,8 @@ const TURN_STATUS_BY_NAME: Record<string, TurnOutcome> = {
 export function emptyProjection(): StreamProjection {
   return {
     lastSequence: 0,
+    eventCursor: null,
+    eventEpoch: null,
     events: [],
     turns: {},
     order: [],
@@ -106,6 +146,8 @@ function turnOf(state: StreamProjection, turnId: string): TurnView {
     errorMessage: null,
     waiting: null,
     attemptCount: 0,
+    attempts: [],
+    usage: null,
   };
 }
 
@@ -175,6 +217,7 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   let next: StreamProjection = {
     ...state,
     lastSequence: Math.max(state.lastSequence, sequence),
+    eventCursor: event.cursor ?? state.eventCursor,
     events: insertOrdered(state.events, { ...event, sequence }),
   };
 
@@ -208,10 +251,34 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   const terminal = TERMINAL_BY_TYPE[event.type];
   if (terminal) {
     const known = turnOf(next, turnId);
+    const usage = event.payload?.usage;
+    const attemptId = String(event.attempt_id ?? '');
+    const existingAttempt = known.attempts.find((attempt) => attempt.id === attemptId);
+    const attempts = attemptId
+      ? [
+          ...known.attempts.filter((attempt) => attempt.id !== attemptId),
+          {
+            id: attemptId,
+            turn_id: turnId,
+            run_id: String(event.run_id ?? existingAttempt?.run_id ?? ''),
+            attempt_no: existingAttempt?.attempt_no ?? Math.max(1, known.attemptCount),
+            trigger: existingAttempt?.trigger ?? (event.type === 'run_retry' ? 'retry' : 'submit'),
+            status: event.status ?? terminal,
+            retry_of_attempt_id: existingAttempt?.retry_of_attempt_id ?? null,
+            error_code: String((event.payload ?? {}).code ?? '') || existingAttempt?.error_code || null,
+            created_at: existingAttempt?.created_at ?? event.created_at,
+            started_at: existingAttempt?.started_at ?? null,
+            completed_at: event.created_at ?? existingAttempt?.completed_at ?? null,
+            usage: usage && typeof usage === 'object' ? (usage as AgentAttemptUsage) : existingAttempt?.usage ?? null,
+          },
+        ]
+      : known.attempts;
     // The backend's failure payloads are {code, message, retryable, partial_text}.
     return withTurn(next, turnId, {
       outcome: terminal,
       waiting: null,
+      attempts,
+      usage: null,
       errorCode: String((event.payload ?? {}).code ?? '') || known.errorCode || terminal,
       errorMessage: String((event.payload ?? {}).message ?? '') || known.errorMessage || null,
     }, sequence);
@@ -243,6 +310,30 @@ export function applyEvent(state: StreamProjection, event: AgentEventPayload): S
   if (event.type === 'run_queued' || event.type === 'run_started' || event.type === 'run_retry') {
     const patch: Partial<TurnView> = { outcome: 'running' };
     if (event.type === 'run_retry') patch.attemptCount = (next.turns[turnId]?.attemptCount ?? 0) + 1;
+    const attemptId = String(event.attempt_id ?? '');
+    if (attemptId) {
+      const known = turnOf(next, turnId);
+      const payload = event.payload ?? {};
+      const existingAttempt = known.attempts.find((row) => row.id === attemptId);
+      const attemptNo = Number(
+        payload.attempt_no ?? existingAttempt?.attempt_no ?? (event.type === 'run_retry' ? known.attemptCount + 1 : 1),
+      );
+      const attempt: AgentAttemptView = {
+        id: attemptId,
+        turn_id: turnId,
+        run_id: String(event.run_id ?? existingAttempt?.run_id ?? ''),
+        attempt_no: Number.isFinite(attemptNo) ? attemptNo : known.attemptCount + 1,
+        trigger: existingAttempt?.trigger ?? (event.type === 'run_retry' ? 'retry' : 'submit'),
+        status: event.status ?? 'queued',
+        retry_of_attempt_id:
+          typeof payload.retry_of_attempt_id === 'string'
+            ? payload.retry_of_attempt_id
+            : existingAttempt?.retry_of_attempt_id ?? null,
+        usage: existingAttempt?.usage ?? null,
+      };
+      patch.attempts = [...known.attempts.filter((row) => row.id !== attemptId), attempt];
+      patch.usage = null;
+    }
     const prompt = String((event.payload ?? {}).prompt ?? '');
     if (prompt) patch.prompt = prompt;
     return withTurn(next, turnId, patch, sequence);
@@ -334,6 +425,11 @@ export interface TimelineBody {
   last_sequence?: number;
   has_more?: boolean;
   next_cursor?: number;
+  event_protocol_version?: number;
+  event_epoch?: string;
+  event_cursor?: string;
+  event_watermark?: number;
+  earliest_replayable_sequence?: number;
 }
 
 /**
@@ -348,6 +444,8 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
   if (Number.isFinite(cursor) && cursor > state.lastSequence) {
     state = { ...state, lastSequence: cursor };
   }
+  if (typeof body.event_epoch === 'string') state = { ...state, eventEpoch: body.event_epoch };
+  if (typeof body.event_cursor === 'string') state = { ...state, eventCursor: body.event_cursor };
   for (const turn of body.turns ?? []) {
     const turnId = String(turn.id ?? '');
     if (!turnId) continue;
@@ -370,6 +468,11 @@ export function reduceTimeline(body: TimelineBody, existing: StreamProjection = 
           ? (interaction as Record<string, unknown>)
           : known.waiting,
       attemptCount: Number(turn.attempt_count ?? known.attemptCount ?? 0),
+      attempts: Array.isArray(turn.attempts) ? (turn.attempts as AgentAttemptView[]) : known.attempts,
+      usage:
+        turn.usage && typeof turn.usage === 'object'
+          ? (turn.usage as AgentUsageSummary)
+          : known.usage,
     });
   }
   // A timeline page that is behind the live cursor carries no gap information.

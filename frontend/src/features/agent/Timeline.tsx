@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useAgentStore } from '../../state/agent';
 import { streamStatus } from '../../domain/agentStream';
 import type { TurnView } from '../../domain/agentStream';
+import type { AgentAttemptUsage } from '../../domain/agentStream';
 import { renderPreview } from '../../domain/preview';
 import { fetchTurnOperations, reconcileOperation } from '../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../services/agent';
@@ -151,6 +152,8 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
         </span>
       </p>
 
+      <AttemptUsage turn={turn} />
+
       {/* unknown 不是"失败了再试一次"：那一笔可能已经落地，重试就是第二次写入。
           RTK §4 写明 outcome_unknown 不得被普通 retry 覆盖，所以这里既不给重试，
           也不许把它写成成功 —— 出口是服务端那一笔 operation 的账。 */}
@@ -158,8 +161,59 @@ function TurnRow({ projectId, sessionId, turn }: { projectId: string; sessionId:
         <UnknownRecovery projectId={projectId} sessionId={sessionId} turn={turn} />
       ) : null}
 
-      <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} />
+      <ArtifactList projectId={projectId} sessionId={sessionId} turnId={turn.turnId} attempts={turn.attempts} />
     </li>
+  );
+}
+
+const ATTEMPT_STATUS_LABEL: Record<string, string> = {
+  queued: '排队中', running: '执行中', waiting_user: '等待确认', succeeded: '已完成',
+  failed: '失败', canceled: '已取消', expired: '已过期', outcome_unknown: '结果未知',
+  resolved: '已交接', reconciled: '已核对',
+};
+
+function usageDetail(usage: AgentAttemptUsage | null): string {
+  if (!usage) return '用量未知';
+  const requests = usage.requests === null ? '请求数未知' : `请求 ${usage.requests} 次`;
+  const tokens = [usage.input_tokens, usage.output_tokens, usage.total_tokens].every((value) => value === null)
+    ? 'token 数未知'
+    : `输入 ${usage.input_tokens ?? '未知'} · 输出 ${usage.output_tokens ?? '未知'} · 合计 ${usage.total_tokens ?? '未知'} tokens`;
+  const cost = usage.cost !== null && usage.price_version
+    ? `费用 ${usage.cost}（价格版本 ${usage.price_version}）`
+    : '费用未知';
+  return [requests, tokens, cost].join(' · ');
+}
+
+function AttemptUsage({ turn }: { turn: TurnView }) {
+  if (turn.attempts.length === 0) return null;
+  const attemptNoById = new Map(turn.attempts.map((attempt) => [attempt.id, attempt.attempt_no]));
+  const aggregate = turn.usage;
+  const summary = aggregate
+    ? `${aggregate.attempts} 次 · ${aggregate.state === 'complete' ? '用量完整' : aggregate.state === 'partial' ? '用量部分可知' : '累计用量未知'}`
+    : `${turn.attempts.length} 次`;
+  return (
+    <details className="ml-2 rounded-control bg-inset px-2 py-1 text-[11px] text-ink-2" data-testid="attempt-usage">
+      <summary className="cursor-pointer">尝试与用量 · {summary}</summary>
+      <ol className="mt-1 space-y-1">
+        {turn.attempts
+          .slice()
+          .sort((left, right) => left.attempt_no - right.attempt_no)
+          .map((attempt) => {
+            const parentNo = attempt.retry_of_attempt_id
+              ? attemptNoById.get(attempt.retry_of_attempt_id)
+              : undefined;
+            const retrySource = attempt.retry_of_attempt_id
+              ? ` · 重试自第 ${parentNo ?? '?'} 次`
+              : '';
+            return (
+              <li key={attempt.id} data-attempt={attempt.id}>
+                第 {attempt.attempt_no} 次 · {ATTEMPT_STATUS_LABEL[attempt.status] ?? '状态未知'}{retrySource}
+                <p className="pl-2 text-ink-3">{usageDetail(attempt.usage)}</p>
+              </li>
+            );
+          })}
+      </ol>
+    </details>
   );
 }
 

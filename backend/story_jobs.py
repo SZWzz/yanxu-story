@@ -13,6 +13,12 @@ import json
 import uuid
 from typing import Any, Mapping
 
+from .execution_admission import (
+    ensure_payload_within_limit,
+    ensure_queue_capacity,
+    has_execution_slot,
+)
+
 
 JOB_STATUSES = {
     "queued",
@@ -24,8 +30,7 @@ JOB_STATUSES = {
     "stale",
 }
 
-# 讨活那一路一次最多跳过多少条"被抢先"的候选（`#DurableJobService.claim`）。
-# 有了上限，`claim` 在最坏情形下也是 O(上限) 条 UPDATE，而不是跟着队列长度无界转。
+# 匿名 claim 的候选扫描有显式上限，避免异常竞争形状带来无界更新循环。
 _CLAIM_SCAN_LIMIT = 200
 
 
@@ -135,6 +140,9 @@ class DurableJobService:
             if row is not None:
                 return self._row(row)
 
+        ensure_payload_within_limit(input_dict)
+        ensure_queue_capacity(connection, project_id=self.store.project_id)
+
         now = _now()
         job_id = f"job_{uuid.uuid4().hex}"
         connection.execute(
@@ -182,7 +190,7 @@ class DurableJobService:
         story_commit_id: str | None = None,
         attempt: int = 1,
     ) -> dict[str, Any]:
-        with self.store._connect() as connection:
+        with self.store.transaction(immediate=True) as connection:
             return self._enqueue_connection(
                 connection,
                 task=task,
@@ -249,7 +257,7 @@ class DurableJobService:
             """
             SELECT id, attempt FROM story_jobs
             WHERE project_id = ? AND status = 'running'
-              AND lease_expires_at IS NOT NULL AND lease_expires_at <= ?
+              AND (lease_expires_at IS NULL OR lease_expires_at <= ?)
             """,
             (self.store.project_id, now),
         ).fetchall()
@@ -279,15 +287,15 @@ class DurableJobService:
         worker_id: str,
         lease_seconds: int = 60,
         job_id: str | None = None,
+        parent_attempt_id: str | None = None,
+        parent_lease_token: str | None = None,
     ) -> tuple[dict[str, Any], str] | None:
-        """领一条活来干；`job_id` 给定就是"就要这一条"，没给就是"手边有活就给一条"。
+        """Claim one durable job under the shared global/project running caps.
 
-        两种问法在**抢输的时候**必须不同：
-        - 点名那一条被别人抢先 ⇒ `JobError("already_claimed")`。调用方要的就是那条，换一条是替它做决定。
-        - 讨活 ⇒ 跳过被抢走的那条，接着看下一条。一次 `claim` 仍然只给一条活（这是性质），
-          但"我刚才看见它还在排队"与落笔之间被人拿走了不该把 worker 撵出去 ——
-          2026-09-27 实测：8 个线程各要一条活时 6 个吃到 `already_claimed`，队列在竞争下**排不空**
-          （判据 `tests/test_job_late_result.py#test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error`）。
+        ``BEGIN IMMEDIATE`` serializes capacity checks and state changes across
+        the Agent and Story Job owners. A named request for a row already running
+        reports ``already_claimed``; anonymous demand returns ``None`` while any
+        owner holds the global slot.
         """
 
         worker_id = str(worker_id or "").strip()
@@ -298,7 +306,22 @@ class DurableJobService:
         now_text = now.isoformat(timespec="microseconds")
         expires = (now + timedelta(seconds=lease_seconds)).isoformat(timespec="microseconds")
         with self.store._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             self._recover_expired(connection, now_text)
+            if not has_execution_slot(
+                connection,
+                project_id=self.store.project_id,
+                parent_attempt_id=parent_attempt_id,
+                parent_lease_token=parent_lease_token,
+            ):
+                if job_id:
+                    requested = connection.execute(
+                        "SELECT status FROM story_jobs WHERE id = ? AND project_id = ?",
+                        (job_id, self.store.project_id),
+                    ).fetchone()
+                    if requested is not None and requested["status"] == "running":
+                        raise JobError("already_claimed")
+                return None
             tried: list[str] = []
             while True:
                 row = self._claim_candidate(connection, job_id=job_id, tried=tried)
@@ -358,14 +381,16 @@ class DurableJobService:
         return int(claimed.rowcount or 0) == 1
 
     def heartbeat(self, job_id: str, lease_token: str, *, lease_seconds: int = 60) -> bool:
+        now = _now()
         expires = (datetime.now(timezone.utc) + timedelta(seconds=max(1, int(lease_seconds)))).isoformat(timespec="microseconds")
         with self.store._connect() as connection:
             result = connection.execute(
                 """
                 UPDATE story_jobs SET lease_expires_at = ?, updated_at = ?
                 WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+                  AND lease_expires_at > ?
                 """,
-                (expires, _now(), job_id, self.store.project_id, lease_token),
+                (expires, now, job_id, self.store.project_id, lease_token, now),
             )
         return result.rowcount == 1
 
@@ -387,8 +412,9 @@ class DurableJobService:
                 """
                 SELECT * FROM story_jobs
                 WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+                  AND lease_expires_at > ?
                 """,
-                (job_id, self.store.project_id, lease_token),
+                (job_id, self.store.project_id, lease_token, now),
             ).fetchone()
             if row is None:
                 raise JobError("lease_invalid")
@@ -396,21 +422,24 @@ class DurableJobService:
             # 租约到期被回收、另一个 worker 接手）都必须让这次结算作废，
             # 否则迟到的结果会把已经成立的那一次变更盖掉（实测留下
             # `queued → running → canceled → succeeded` 这种自相矛盾的账）。
+            settled_at = _now()
             settled = connection.execute(
                 """
                 UPDATE story_jobs
                 SET status = ?, result_json = ?, error_json = ?, lease_token = NULL,
                     lease_expires_at = NULL, worker_id = NULL, updated_at = ?
                 WHERE id = ? AND project_id = ? AND status = 'running' AND lease_token = ?
+                  AND lease_expires_at > ?
                 """,
                 (
                     final_status,
                     _json(dict(result)) if result is not None else None,
                     _json(dict(error)) if error is not None else None,
-                    now,
+                    settled_at,
                     job_id,
                     self.store.project_id,
                     lease_token,
+                    settled_at,
                 ),
             )
             if int(settled.rowcount or 0) == 0:

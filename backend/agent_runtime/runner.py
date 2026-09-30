@@ -334,6 +334,7 @@ class CoreHarness:
             return CoreRunOutcome(
                 status="canceled",
                 messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
                 detail={"code": "canceled", "message": terminal.error_message or "已取消"},
             )
         if terminal is not None and terminal.stop_reason is StopReason.ERROR:
@@ -348,6 +349,7 @@ class CoreHarness:
             return CoreRunOutcome(
                 status="failed",
                 messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
                 detail={"code": code, "message": str(detail).strip()},
             )
         stopped = stop_run_payload(new_messages)
@@ -357,11 +359,15 @@ class CoreHarness:
             return CoreRunOutcome(
                 status="failed",
                 messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
                 detail={"code": str(stopped.get("code") or "agent_failed"),
                         "message": str(stopped.get("message") or "")},
             )
         if pending is not None:
-            return CoreRunOutcome(status="suspended", pending=pending, messages=tuple(transcript))
+            return CoreRunOutcome(
+                status="suspended", pending=pending, messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
+            )
         output = _final_text(new_messages)
         if output is None and self.max_turns is not None and face.assistant_turns >= self.max_turns:
             # 请求数正好等于上限、又没有收尾正文：这一跑是被上限砍断的，不是模型说胡话。
@@ -370,6 +376,7 @@ class CoreHarness:
             return CoreRunOutcome(
                 status="failed",
                 messages=tuple(transcript),
+                usage=face.projector.usage_payload(),
                 detail={
                     "code": "usage_limit_exceeded",
                     "message": f"Agent 达到本次运行的轮数上限（{self.max_turns} 轮），请缩小任务后重试。",

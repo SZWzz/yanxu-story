@@ -1,0 +1,106 @@
+{
+  "R1_旧表的形状被补齐": {
+    "旧树几张表": 10,
+    "现树几张表": 21,
+    "旧表里没被认出来的": []
+  },
+  "R2_旧行一条不丢且值不变": {
+    "对不上的": "无"
+  },
+  "R3_每条旧关系恰好一段无时点的阶段": {
+    "旧关系": 2,
+    "各几段": [
+      1,
+      1
+    ]
+  },
+  "R4_旧库升级到新 schema 代次": {
+    "旧": "1",
+    "新": "2",
+    "现树补上的标记行": [
+      "legacy_default_project_marked"
+    ]
+  },
+  "R5_旧提交现在仍读得回来": {
+    "提交在列表里": true,
+    "差分集合数": 33,
+    "有内容的那几族": [
+      "entities",
+      "facts",
+      "relationship_episodes",
+      "relationships",
+      "threads"
+    ]
+  },
+  "R6_旧库续得上新形状": {
+    "位置写读": [
+      "第1幕（新代码补的）",
+      90.0
+    ]
+  },
+  "R7_两条轴各自单独决定读数且原因分得开": {
+    "A_两轴都空": {
+      "可给": [],
+      "原因": [
+        "no cognition recorded for this viewer"
+      ]
+    },
+    "B_只挂认知就翻成可给": {
+      "可给": [
+        "fact_05809ceaf6ef4112957f66fd850db556",
+        "fact_fd8133f5d8bd4413b4bbc20caace7abe"
+      ],
+      "原因": []
+    },
+    "C_再加一条晚披露又挡": {
+      "可给": [
+        "fact_fd8133f5d8bd4413b4bbc20caace7abe"
+      ],
+      "原因": [
+        "not disclosed to the reader at this position"
+      ]
+    },
+    "D_读到披露之后又放开": {
+      "可给": [
+        "fact_05809ceaf6ef4112957f66fd850db556"
+      ],
+      "原因": []
+    },
+    "E_不传阅读时点": {
+      "可给": [],
+      "原因": [
+        "reader disclosure position is unknown"
+      ]
+    },
+    "写进去的认知条数": 2
+  },
+  "R8_旧库对视角读者的默认形状": {
+    "送判条数": 11,
+    "可给": 5,
+    "挡下": 6,
+    "挡下原因": [
+      "no cognition recorded for this viewer"
+    ],
+    "挡下里报了覆盖缺口的": 6,
+    "各类型可给几条": {
+      "chapter": 2,
+      "entity": 3,
+      "fact": 0,
+      "relationship": 0,
+      "thread": 0
+    },
+    "各类型几条": {
+      "chapter": 2,
+      "entity": 3,
+      "fact": 2,
+      "relationship": 2,
+      "thread": 2
+    },
+    "作者档可给": 11
+  },
+  "_conditions": {
+    "旧树": "67269eed678a66d871197c1d4ee90752c185b3c9",
+    "现树": "402820f451a9a237b98e32e102bb79c4f688559a",
+    "工作目录名": "k02-oldvault-w09boq_u"
+  }
+}

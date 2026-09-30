@@ -1,10 +1,14 @@
 # StoryIDE 计划入口与状态
 
-更新：2026-09-29。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
+更新：2026-09-30。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
 
 ## 当前唯一开发主线
 
-R 主计划 [R01–R09 后端整理](2026-09-25-backend-organization-qwen-handoff-plan.md) 已完成验收（DEV-20260929-078）；P06 正式 A/B、全量 Python、前端/browser、旧库/遗留 vault、合同、安装、Docker、core-only demo 与文档门均有当前证据。R→N 最终交接见[handoff](../../implementation/backend-organization-handoff.md)，N01 尚未启动。R01–R08 的边界与历史证据保留如下：R05 最终模型输入 fingerprint、history/backup 协作由 328 项聚焦回归复核（DEV-20260929-056）。R06 完成工具 contracts/schema、scope/path/context 与历史 projector/window/filter policy、story context/search/read/report、file/memory/proposal/narrative workflow adapters、task/turn-order/approval/SSE 宿主协调、唯一 tool-definition catalog、Skills 与 command/Git adapters；76 项目录合同保持，860 项 Agent/core/runtime/story 回归通过（DEV-20260929-057–072）。`agent_tools` 保留唯一 authorization/journal gateway 和兼容 facade，授权无旁路。R07 项目 lifecycle/cache、ZIP、attachment 与 archive temp services 已完成（DEV-20260929-073–075）。R08 依赖/纯模块 I/O/router 注册守卫、setuptools 覆盖与安装布局见 DEV-20260929-076。共享工作树保留 25 个未入索引 backend 模块和原 Git index 状态；clean install 在隔离的当前源码快照执行，没有调整用户 index。
+2026-10-01 阶段更新：N01–N10 已验收关闭，结果见 [N10 验收](../../implementation/n-acceptance.md) 与 [N→M 交接](../../implementation/n-handoff.md)。TODO-001～013 已编入 [M01–M07 详细实施计划](2026-09-30-todo-implementation-plan.md)，接续 N10；[M 进度](../../implementation/m-todo-progress.md)当前全部未开始。新版 M 保留原打磨义务并增加统一资料卡及审稿修稿能力。本轮完成 N，尚未启动 M。
+
+2026-10-01 N01–N10 已交付并验收关闭（N04 见 DEV-20260930-091，N05 见 DEV-20260930-092，N06 见 DEV-20260930-093，N07 见 DEV-20260930-094，N08 见 DEV-20260930-095，N10 见 DEV-20261001-098）：[N01–N10 详细方案](2026-09-25-backend-capabilities-qwen-plan.md)的当前合同、B05 去重与隔离基线见 [N 合同](../../implementation/n-contracts.md) 和 [N 基线](../../implementation/n-baseline.md)。最终 P06 A/B 固定门已通过。旧 API、插件及示例、主题、语言包和验收证据在 N 全期保留；[RET 专项实施期](2026-09-29-legacy-retirement-plan.md)安排 N 内盘点、N10 后证据筛选、M 内迁移及 M07 后有条件退役。M 与真实 Provider 操作尚未启动。
+
+R 主计划 [R01–R09 后端整理](2026-09-25-backend-organization-qwen-handoff-plan.md) 已完成验收；DEV-079 独立复核发现的 app 路由隔离、删除恢复、Provider 慢流刷新三项缺口由 DEV-080 修复并复核，当前全量 Python **1734 passed**，新 P06 A/B 正式窗口满足预算。R→N 最终交接见[handoff](../../implementation/backend-organization-handoff.md)。R01–R08 的边界与历史证据保留如下：R05 最终模型输入 fingerprint、history/backup 协作由 328 项聚焦回归复核（DEV-20260929-056）。R06 完成工具 contracts/schema、scope/path/context 与历史 projector/window/filter policy、story context/search/read/report、file/memory/proposal/narrative workflow adapters、task/turn-order/approval/SSE 宿主协调、唯一 tool-definition catalog、Skills 与 command/Git adapters；76 项目录合同保持，860 项 Agent/core/runtime/story 回归通过（DEV-20260929-057–072）。`agent_tools` 保留唯一 authorization/journal gateway 和兼容 facade，授权无旁路。R07 项目 lifecycle/cache、ZIP、attachment 与 archive temp services 已完成（DEV-20260929-073–075、080）。R08 依赖/纯模块 I/O/router 注册守卫、setuptools 覆盖与安装布局见 DEV-20260929-076。共享工作树保留既有用户与审查材料；clean install 在隔离的当前源码快照执行，没有调整用户 index。
 
 已交付基线：P 线已收口入库（§8 验收 1/2/3/5/6 成立，4 的真实 Provider 复跑按作者 2026-09-25 裁定**记名跳过**）；F01–F07 已完成，详细证据见 [F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md) 和开发档案。作者指定的 [K01–K10 故事知识与任务上下文计划](2026-09-22-story-knowledge-context-qwen-plan.md) 已全部通过退出复核（DEV-20260928-029）；性能、范围、迁移与兼容证据见 [K10 验收与交付](../../implementation/k10-acceptance.md)。OPEN-018 仍未裁定，现有界面只表达故事时点，不替代稿件顺序语义。真实 Provider 写作质量仍单独等待作者授权；后续开发按路线图执行，不因 K 计划完成而自动开工。当前事实与证据以 [开发档案](../../DEVELOPMENT.md) 为准。
 
@@ -13,8 +17,8 @@ R 主计划 [R01–R09 后端整理](2026-09-25-backend-organization-qwen-handof
     → 0.6.0 Python core：P01…P10 已收口入库
     → 前端体验改进 F01…F07：已交付
     → 故事知识与任务上下文 K01…K10：退出记录与后续修复见开发档案
-    → R01…R09 后端整理：已验收（DEV-20260929-078）
-    → 后续候选 N01…N10 能力补齐 → M01…M07 整体打磨（N01 尚未开工）
+    → R01…R09 后端整理：已验收并关闭复核缺口（DEV-20260929-078、080）
+    → N01…N10 能力补齐：已验收关闭 → M01…M07 整体打磨：尚未开始
 
 原 B05 剩余能力由 N 承接；后端结构整理由 R 承接，均不重开旧 L/H 序列
 Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
@@ -33,12 +37,15 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 | [PRODUCT](../../../PRODUCT.md) | 当前产品方向和作者控制边界；不是版本任务队列 |
 | [AGENTS](../../../AGENTS.md) / [RTK](../../../RTK.md) | 工程约束、测试与运行边界；迁移按当前主计划的阶段执行 |
 | [项目规划](../../PROJECT_PLAN.md) | 当前排期摘要；其历史汇编不能覆盖本入口 |
+| [后续待办](../../FUTURE_WORK.md) | TODO-001～013 已排入 M，未实施；其余一般候选及状态的权威清单 |
+| [M01–M07 TODO 实施计划](2026-09-30-todo-implementation-plan.md) / [M 进度](../../implementation/m-todo-progress.md) | N10 后执行；导航、统一资料卡、材料分层、审稿修稿、恢复与整体验收；当前仅计划 |
 | [0.4.0 工作区主计划](2026-09-20-storyide-0.4.0-agent-workspace-plan.md) / [T 交接](2026-09-20-storyide-0.4.0-qwen-handoff.md) | 已交付产品/契约基线，不重跑 T01 或重建 frontend |
 | [B04/B05 后端计划](2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md) | B04 由 T 任务吸收；B05-01…05 全部延期，包括 B05-04 |
 | [Python core P 计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) | **P01→P10 已实施完毕并入库推送**（`284c325`，评审三条在 `49b0f82`）；§8 六条 1/2/3/5/6 成立（5 的进度交付预算经作者重裁为 P95 ≤ 50 ms，整回合那一格仍按移交记）。**验收 4 第一次真跑过**（第六十二次，作者给临时凭据并授权）：provider 可达、拿到终态正文，但报告量出 `text_delta` 为 0 —— 混合帧丢通道那个真缺陷已在第六十三次修完（`MX122` 钉住）。**验收 4 仍不算结**：修完之后复跑一次才算，而复跑要**新的凭据 + 重新授权**（给过的那份出现在对话里，建议已按轮换处理）。`main` 上 CI 的三族红已逐条收口，且**推送后的 CI 复验已到位**：`ead4138` 那一趟五个 job 全绿，`[perf]` 行里 `"cores":2` / `budgetVerdict:"withheld"` 真走过，a11y 装 CJK 字体后整门 69 passed（专项进度 §69）。版本已按作者 2026-09-24 核准抬到 `0.6.0` |
 | [前端工作区改进 F 计划](2026-09-22-frontend-workspace-polish-plan.md) / [F 专项进度](../../implementation/v0.6.0-frontend-workspace-progress.md) | **F01–F07 已交付**。F 的完整范围、退出证据与遗留项见专项进度；真实 Provider 复跑、vendor 跨平台和非 F 线问题仍按各自授权/环境状态追踪。 |
 | [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md) / [K 专项历史](../../implementation/story-knowledge-context-progress.md) | K01–K10 退出复核通过（DEV-20260928-029）；K10 验收细节见 [K10 交付记录](../../implementation/k10-acceptance.md)。OPEN-018 与真实 Provider 质量保持各自状态。 |
-| [后端整理 R01–R09 计划](2026-09-25-backend-organization-qwen-handoff-plan.md) / [R 合同台账](../../implementation/backend-organization-contracts.md) / [R 历史进度](../../implementation/backend-organization-progress.md) | 已验收；N01 未启动；完整门禁与性能证据见 DEV-20260929-078。 |
+| [后端整理 R01–R09 计划](2026-09-25-backend-organization-qwen-handoff-plan.md) / [R 合同台账](../../implementation/backend-organization-contracts.md) / [R 历史进度](../../implementation/backend-organization-progress.md) | 已验收；DEV-080 修复并复核 R02/R07/R09 三项缺口，全量 Python 与新 P06 A/B 通过；后续 N01–N10 已全部验收。 |
+| [能力补齐 N01–N10 计划](2026-09-25-backend-capabilities-qwen-plan.md) / [N 合同](../../implementation/n-contracts.md) / [N 验收](../../implementation/n-acceptance.md) / [N 交接](../../implementation/n-handoff.md) | **N01–N10 已验收关闭**：端到端链、contract differential、旧库恢复、Python/前端/安装/Docker/夹具与固定 P06 A/B 门均通过；M 尚未开始。 |
 | [旧 L 分层计划](2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md) | 顶部任务处置表有效；历史 L 正文不执行；剩余全局分层 P10 后重估 |
 | [旧 H / 0.7.0 方案](2026-09-21-storyide-0.7.0-harness-qwen-plan.md) | 历史撤销方案；不恢复 Node 或 TS 插件源码兼容承诺 |
 | 2026-09-03 至 2026-09-19 的计划 | 历史需求、缺陷与实现证据；不自动视为已完成，也不是当前独立执行队列。可被 P 任务引用其不变量与测试，不能按原开工提示词重新实施 |

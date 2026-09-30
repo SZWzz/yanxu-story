@@ -11,6 +11,7 @@ import tempfile
 import zipfile
 from typing import Any
 
+from .agent_store import AGENT_SCHEMA_VERSION, AgentStore
 from .agent_memory import AgentMemoryStore
 from .document_store import DocumentStore
 from .provider_credentials import secret_file_paths
@@ -144,11 +145,21 @@ _OPTIONAL_COUNTED_TABLES = (
     "agent_v2_sessions",
     "agent_v2_turns",
     "agent_v2_events",
+    "agent_v2_event_state",
+    "agent_v2_event_snapshots",
     "agent_v2_attempts",
     "agent_v2_interactions",
     "agent_v2_operations",
     "agent_v2_checkpoints",
     "agent_v2_history_envelopes",
+    "agent_v2_task_batch_controls",
+    "agent_v2_task_batch_items",
+    "agent_v2_task_batches",
+    "agent_v2_task_decisions",
+    "agent_v2_task_summaries",
+    "agent_v2_task_sessions",
+    "agent_v2_task_items",
+    "agent_v2_tasks",
     "agent_profiles",
     "agent_memory_items",
     "agent_memory_chunks",
@@ -266,6 +277,10 @@ def create_story_backup(
         temporary_path = Path(temporary)
         database = temporary_path / "story.sqlite3"
         try:
+            # Task rows are durable Agent project state. Initialize the additive
+            # Agent schema before taking a snapshot so its tables and schema
+            # version are represented by the same database image.
+            AgentStore(store)
             # Initialize the project Agent memory schema before taking the
             # SQLite snapshot so counts, rows, and the working Markdown file
             # describe the same point in time.
@@ -347,6 +362,7 @@ def create_story_backup(
             "format": "storyide-backup",
             "schema_name": SCHEMA_NAME,
             "schema_version": SCHEMA_VERSION,
+            "agent_schema_version": AgentStore.get_agent_schema_version(store),
             "project_id": store.project_id,
             "files": files,
             # Only database-referenced, project-local exports are included; the rest of
@@ -420,11 +436,17 @@ def restore_story_backup(
                     raise BackupError("backup contains unsafe member")
                 manifest = json.loads(archive.read("manifest.json"))
                 backup_schema_version = int(manifest.get("schema_version", -1))
+                try:
+                    backup_agent_schema_version = int(manifest.get("agent_schema_version", 1))
+                except (TypeError, ValueError) as exc:
+                    raise BackupError("unsupported backup Agent schema") from exc
                 if (
                     manifest.get("format") != "storyide-backup"
                     or manifest.get("schema_name") != SCHEMA_NAME
                     or backup_schema_version < 1
                     or backup_schema_version > SCHEMA_VERSION
+                    or backup_agent_schema_version < 1
+                    or backup_agent_schema_version > AGENT_SCHEMA_VERSION
                     or str(manifest.get("project_id")) != str(project_id)
                 ):
                     raise BackupError("unsupported backup identity or schema")
@@ -529,6 +551,10 @@ def restore_story_backup(
         DocumentStore(restored_store)
         if restored_store.get_project()["id"] != project_id:
             raise BackupError("restored project identity mismatch")
+        stored_agent_schema_version = AgentStore.get_agent_schema_version(restored_store)
+        if stored_agent_schema_version != backup_agent_schema_version:
+            raise BackupError("backup Agent schema metadata does not match its database")
+        AgentStore(restored_store)
         if (staging / "agent-memory" / "working.md").exists():
             restored_memory = AgentMemoryStore(restored_store)
             restored_memory.working_path.parent.mkdir(parents=True, exist_ok=True)

@@ -117,6 +117,32 @@ describe('Timeline', () => {
     expect(retryTurn).toHaveBeenCalledWith('alpha', 's1', 't1');
   });
 
+  it('shows each retry attempt and leaves missing usage and price versions unknown', () => {
+    seed([
+      { sequence: 1, type: 'run_queued', turn_id: 't1', attempt_id: 'at-1', run_id: 'run-1', payload: { prompt: '重试前的用量' } },
+      {
+        sequence: 2, type: 'run_failed', status: 'failed', turn_id: 't1', attempt_id: 'at-1', run_id: 'run-1',
+        payload: { code: 'provider_failed', usage: { requests: 1, tool_calls: 0, input_tokens: 12, output_tokens: null, total_tokens: null, cost: null, price_version: null } },
+      },
+      {
+        sequence: 3, type: 'run_retry', status: 'queued', turn_id: 't1', attempt_id: 'at-2', run_id: 'run-2',
+        payload: { attempt_no: 2, retry_of_attempt_id: 'at-1' },
+      },
+      {
+        sequence: 4, type: 'run_failed', status: 'failed', turn_id: 't1', attempt_id: 'at-2', run_id: 'run-2',
+        payload: { code: 'provider_failed', usage: { requests: 1, tool_calls: 0, input_tokens: null, output_tokens: null, total_tokens: null, cost: null, price_version: null } },
+      },
+    ]);
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    const disclosure = screen.getByTestId('attempt-usage');
+    fireEvent.click(disclosure.querySelector('summary') as HTMLElement);
+    expect(disclosure.textContent).toContain('第 1 次 · 失败');
+    expect(disclosure.textContent).toContain('第 2 次 · 失败 · 重试自第 1 次');
+    expect(disclosure.textContent).toContain('输入 12 · 输出 未知 · 合计 未知 tokens');
+    expect(disclosure.textContent).toContain('费用未知');
+  });
+
   it('lists what an approval will do before offering 批准', () => {
     seed([
       { sequence: 1, type: 'run_started', turn_id: 't1', payload: {} },

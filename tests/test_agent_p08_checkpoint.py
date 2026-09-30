@@ -218,6 +218,13 @@ def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
     with sqlite3.connect(database) as connection:
         rows = list(connection.execute("SELECT name, sql FROM sqlite_master WHERE type='table'"))
         tables = {name for name, _sql in rows if name.startswith("agent_v2")}
+        global_metadata = {"agent_v2_schema_meta"}
+        if global_metadata & tables:
+            metadata_columns = {
+                row[1]
+                for row in connection.execute("PRAGMA table_info(agent_v2_schema_meta)")
+            }
+            assert "project_id" not in metadata_columns
         cascades = {
             name
             for name, sql in rows
@@ -228,10 +235,11 @@ def test_every_agent_table_is_covered_by_backup_and_project_deletion(tmp_path):
     assert tables, "没读到任何 agent_v2 表"
     backed_up = set(_string_list("backend/story_backup.py"))
     deleted = set(_string_list("backend/story_state.py"))
+    project_tables = tables - global_metadata
 
-    assert tables - backed_up == set(), f"这些表不在备份清单里，恢复后会静默丢：{sorted(tables - backed_up)}"
-    assert tables - deleted - cascades == set(), (
-        f"这些表既没被项目删除、也没有级联外键，删项目会留残数据：{sorted(tables - deleted - cascades)}"
+    assert project_tables - backed_up == set(), f"这些表不在备份清单里，恢复后会静默丢：{sorted(project_tables - backed_up)}"
+    assert project_tables - deleted - cascades == set(), (
+        f"这些表既没被项目删除、也没有级联外键，删项目会留残数据：{sorted(project_tables - deleted - cascades)}"
     )
 
 

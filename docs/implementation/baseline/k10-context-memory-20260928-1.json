@@ -1,0 +1,1199 @@
+{
+  "work_root": "/private/tmp/storyide-k01-baseline-hdap9s_3",
+  "isolation": {
+    "no_http_server_started": true,
+    "repo_vault_db_sha256_before": "00233ff4135d0d2505c7ffff961ca6c2b004f1e44ed4cabd68203d05c9062354",
+    "temp_roots": [
+      "/private/tmp/storyide-k01-baseline-hdap9s_3/main"
+    ],
+    "k01-main_db": "/private/tmp/storyide-k01-baseline-hdap9s_3/main/.storyide/story.sqlite3",
+    "k01-rival_db": "/private/tmp/storyide-k01-baseline-hdap9s_3/main/.storyide/story.sqlite3",
+    "repo_vault_db_sha256_after": "00233ff4135d0d2505c7ffff961ca6c2b004f1e44ed4cabd68203d05c9062354"
+  },
+  "probes": [
+    {
+      "probe": "第40章续写",
+      "scene": "chapter_generation",
+      "scope": "pov",
+      "max_chars": 12000,
+      "chapter": "第40章",
+      "elapsed_ms": 331.0,
+      "candidates": 564,
+      "selected": 37,
+      "omitted": 527,
+      "used_chars": 11040,
+      "model_input_chars": 11040,
+      "budget_exceeded": false,
+      "constraint_token_in_package": true,
+      "constraint_token_occurrences": 3,
+      "plan_text_in_package": false,
+      "selected_memory_sources": 0,
+      "memory_candidate_sources": 0,
+      "revised_text_in_package": true,
+      "duplicate_text_groups": 0,
+      "duplicate_examples": [],
+      "duplicate_note_paths": 1,
+      "duplicate_note_path_examples": [
+        {
+          "path": "章节/0040.md",
+          "source_ids": [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+          ]
+        }
+      ],
+      "missing_required": {
+        "第40章续写": [
+          "note:章节/0040.md"
+        ],
+        "人物状态": [
+          "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+          "entity:ent_e45052f24c144cf88706fb903960e822"
+        ]
+      },
+      "forbidden_ids_selected": [],
+      "forbidden_tokens_in_model_input": [],
+      "selected_ids": [
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+        "chapter:chapter_035845a951f44e07bec990daa980080a",
+        "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+        "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+        "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+        "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+        "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+        "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+        "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+        "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+        "chapter:chapter_3eced94553c54091b3afa042e4271982",
+        "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+        "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+        "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+        "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+        "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+        "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+        "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+        "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+        "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+        "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+        "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+        "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+        "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+        "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+        "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+        "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+        "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+        "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+        "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+        "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+        "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+        "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+        "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+        "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+        "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+      ],
+      "selected_priority_order": [
+        [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          10
+        ],
+        [
+          "chapter:chapter_035845a951f44e07bec990daa980080a",
+          50
+        ],
+        [
+          "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+          50
+        ],
+        [
+          "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+          50
+        ],
+        [
+          "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+          50
+        ],
+        [
+          "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+          50
+        ],
+        [
+          "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+          50
+        ],
+        [
+          "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+          50
+        ],
+        [
+          "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+          50
+        ],
+        [
+          "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+          50
+        ],
+        [
+          "chapter:chapter_3eced94553c54091b3afa042e4271982",
+          50
+        ],
+        [
+          "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+          50
+        ]
+      ],
+      "fingerprint": "f6bbce958b5d2103"
+    },
+    {
+      "probe": "局部改写",
+      "scene": "chapter_generation",
+      "scope": "pov",
+      "max_chars": 4000,
+      "chapter": "第40章",
+      "elapsed_ms": 290.6,
+      "candidates": 564,
+      "selected": 37,
+      "omitted": 527,
+      "used_chars": 3680,
+      "model_input_chars": 3680,
+      "budget_exceeded": false,
+      "constraint_token_in_package": true,
+      "constraint_token_occurrences": 3,
+      "plan_text_in_package": false,
+      "selected_memory_sources": 0,
+      "memory_candidate_sources": 0,
+      "revised_text_in_package": true,
+      "duplicate_text_groups": 0,
+      "duplicate_examples": [],
+      "duplicate_note_paths": 1,
+      "duplicate_note_path_examples": [
+        {
+          "path": "章节/0040.md",
+          "source_ids": [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+          ]
+        }
+      ],
+      "missing_required": {
+        "第40章续写": [
+          "note:章节/0040.md"
+        ]
+      },
+      "forbidden_ids_selected": [],
+      "forbidden_tokens_in_model_input": [],
+      "selected_ids": [
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+        "chapter:chapter_035845a951f44e07bec990daa980080a",
+        "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+        "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+        "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+        "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+        "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+        "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+        "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+        "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+        "chapter:chapter_3eced94553c54091b3afa042e4271982",
+        "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+        "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+        "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+        "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+        "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+        "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+        "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+        "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+        "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+        "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+        "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+        "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+        "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+        "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+        "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+        "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+        "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+        "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+        "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+        "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+        "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+        "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+        "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+        "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+        "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+      ],
+      "selected_priority_order": [
+        [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          10
+        ],
+        [
+          "chapter:chapter_035845a951f44e07bec990daa980080a",
+          50
+        ],
+        [
+          "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+          50
+        ],
+        [
+          "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+          50
+        ],
+        [
+          "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+          50
+        ],
+        [
+          "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+          50
+        ],
+        [
+          "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+          50
+        ],
+        [
+          "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+          50
+        ],
+        [
+          "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+          50
+        ],
+        [
+          "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+          50
+        ],
+        [
+          "chapter:chapter_3eced94553c54091b3afa042e4271982",
+          50
+        ],
+        [
+          "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+          50
+        ]
+      ],
+      "fingerprint": "fa36ac11a95a07df"
+    },
+    {
+      "probe": "连续性检查",
+      "scene": "continuity_review",
+      "scope": "pov",
+      "max_chars": 12000,
+      "chapter": "第12章",
+      "elapsed_ms": 276.2,
+      "candidates": 536,
+      "selected": 120,
+      "omitted": 416,
+      "used_chars": 11040,
+      "model_input_chars": 11040,
+      "budget_exceeded": false,
+      "constraint_token_in_package": false,
+      "constraint_token_occurrences": 0,
+      "plan_text_in_package": false,
+      "selected_memory_sources": 0,
+      "memory_candidate_sources": 0,
+      "revised_text_in_package": false,
+      "duplicate_text_groups": 0,
+      "duplicate_examples": [],
+      "duplicate_note_paths": 1,
+      "duplicate_note_path_examples": [
+        {
+          "path": "章节/0012.md",
+          "source_ids": [
+            "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+            "note:章节/0012.md",
+            "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7#scene"
+          ]
+        }
+      ],
+      "missing_required": {},
+      "forbidden_ids_selected": [],
+      "forbidden_tokens_in_model_input": [],
+      "selected_ids": [
+        "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+        "note:章节/0012.md",
+        "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+        "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+        "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+        "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+        "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+        "entity:ent_96826a08d3e7493cb8a074098526f109",
+        "entity:ent_9bd093c2d627497daa8ec649838696f2",
+        "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+        "entity:ent_b25271eec8da4303893d8238069747e5",
+        "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+        "entity:ent_e45052f24c144cf88706fb903960e822",
+        "fact:fact_0018688e1b29456588480ed751d6afed",
+        "fact:fact_0026dfff155b47939499f81396287a5b",
+        "fact:fact_002725dfb64c4246abde12759a9a394b",
+        "fact:fact_011af6550a4c4adeaa79e0d2a27444dc",
+        "fact:fact_0129c77e8db4495f9457b8f0b08692c4",
+        "fact:fact_015f753d8a2e4093a1a84e6a8d67fa5b",
+        "fact:fact_01b0dba3f65545e687a509bbe1051b6c",
+        "fact:fact_01d2692f0ceb44b4a6240577ec93a9e3",
+        "fact:fact_0212b42429c84570ba38b7ff517de5b9",
+        "fact:fact_0288e7cf0db94ab4b8c578d0ad015da4",
+        "fact:fact_035a4671317b4ac2a27d33bbd26a4ace",
+        "fact:fact_03b8ce157efa41fea6597fa8007805a4",
+        "fact:fact_03e0790f02b64c3b92e9be3417ca395b",
+        "fact:fact_04191a74d7db4f029d79f5f37cfe043b",
+        "fact:fact_043b6dba55dd4ce58d7735f7e00be033",
+        "fact:fact_057b20696b6c48698835503ebfeb769a",
+        "fact:fact_06a6b644378a4499a4652a76b241f7df",
+        "fact:fact_06d037548c554278a7a5053754027396",
+        "fact:fact_06e30de5c1144e51bdfd39da2f9694aa",
+        "fact:fact_0797753834c94bbab33e4d971c4044ad",
+        "fact:fact_07a069b4d6724f869d19c2822a2dc62b",
+        "fact:fact_07cbbbd6751245488affa182b32e90e1",
+        "fact:fact_07f20f0c71024040bec7452cfa124a01",
+        "fact:fact_09504f43be9a4e34bcee8111779ec75d",
+        "fact:fact_0a2a359731e24902acd2c45c2a6c49ac",
+        "fact:fact_0b0ff3d47f564b489a9aa60c8f319432",
+        "fact:fact_0b45488d8fc24800b12fb2cee893b150",
+        "fact:fact_0b937ba0ba7240718bf68d1f6a65c62c",
+        "fact:fact_0bd1b2716035444fbbc8cd5f4421bbfb",
+        "fact:fact_0caf7bbc55d84b1d967e35604c526501",
+        "fact:fact_0d0d808f72bc475395af3faa3484dc73",
+        "fact:fact_0d249525979845a9ba4d5156140fe385",
+        "fact:fact_0dba4b44cbf74007b00d7c029f154980",
+        "fact:fact_0e2cd6c662a849a1a0531c6f11499acd",
+        "fact:fact_0ee08abc37e9494bb4962423e5f0403b",
+        "fact:fact_100cb41a1d34417181298fa909dd42e7",
+        "fact:fact_1022dc63bb77443ab76f44b42db67dab",
+        "fact:fact_109610bcde7b459887b415dd5f2de341",
+        "fact:fact_11502525bb404480a0e738ae1eeb7d3d",
+        "fact:fact_12c62a4139ae40eaa91c08f8404c52f0",
+        "fact:fact_136e1f53e9294b93ae1ee00d1d3f69b5",
+        "fact:fact_158432d1d8d540e5ba13243f8e2072cd",
+        "fact:fact_15c41367ce5c49d98b64f13def0ecfa1",
+        "fact:fact_16e13a79b6dd45b086b3b9d99cb819f4",
+        "fact:fact_1754b68f03084db29f3a5237d0e56318",
+        "fact:fact_1758f237f9794cae978c65e7b4fd7143",
+        "fact:fact_182ad828b0144135bde9f6eddb6f3dfb",
+        "fact:fact_18dc27afeba44a6a99b972a60f8ffd74",
+        "fact:fact_1a3e221fe2c44726a2ddd6caccd3fd3c",
+        "fact:fact_1a79bed7b605457895eb871634ba6597",
+        "fact:fact_1a7e5f8fb12f467181c706cc4082f708",
+        "fact:fact_1aa48acf079b46d0b859a8caba3af3b5",
+        "fact:fact_1ae54e43c1904b438830c008ed2b9cb6",
+        "fact:fact_1b1bf58a673d41a6941b151449840b8a",
+        "fact:fact_1b6389bded6d4eafaf2759816ff3e2da",
+        "fact:fact_1c8530844d784b36b1b719f6e2545e90",
+        "fact:fact_1cb89e0c45084a2f8ae88a2584456d63",
+        "fact:fact_1e472971625c414f98e81987f8e35d04",
+        "fact:fact_1eb6107938ac4d94a937937a7802e5e2",
+        "fact:fact_1ec6e55a22b2409883f7219e64751f55",
+        "fact:fact_1f6677cd05304993a9ab77babce68ef2",
+        "fact:fact_1f78a1d2daa64b9bafacf5e0e81ef858",
+        "fact:fact_1f886a5426d444a9a17c42e675f713a2",
+        "fact:fact_2066cf22a92549a18b8c908e02423b6f",
+        "fact:fact_20719ddb36ac4dad9102e3c298fd8f05",
+        "fact:fact_210e9a5df2e94975bdfb039447946056",
+        "fact:fact_21143b40e8ac4060a574388381d3afd2",
+        "fact:fact_218296c208134f94ac8627fc104c00b8",
+        "fact:fact_22bbc1f568e24d3d947b03d540982ecf",
+        "fact:fact_22c9c558b3684f86ab3684c4e682148f",
+        "fact:fact_233617299364441eaed72a58b1981ec8",
+        "fact:fact_23c08af28a7940369fb93474f9603ed9",
+        "fact:fact_241a56ec3924407ebf2e5a354747663f",
+        "fact:fact_245585119edd49b6b331eb5ed17e2250",
+        "fact:fact_259f2203eee94e3f86125dd932d7c3ff",
+        "fact:fact_26095bddfc38425b915141cdb7897a48",
+        "fact:fact_26d4316ca1204f42a1156003182e7c8c",
+        "fact:fact_28a0b98302744f19965c646ee176e33e",
+        "fact:fact_29184f56086d43e190eb1c66d3a1c60c",
+        "fact:fact_29a94671fba54ec1a158327cde63c736",
+        "fact:fact_2bdf4f018a1f4830a388d5a98f441d62",
+        "fact:fact_2c3d5f35dcd749d0980e029b16e1deff",
+        "fact:fact_2ce6947c95d74068b16046079dedbb7f",
+        "fact:fact_2d08582d11954164a271a3b6b884c225",
+        "fact:fact_2d5e5f5a40234d83919d634e837da84e",
+        "fact:fact_2ec37db625164aff9e533fa20858d53f",
+        "fact:fact_2f31830a0157420ca48a67c2d82ed155",
+        "fact:fact_30c852a13d35494b89bc7d48b28aac80",
+        "fact:fact_30dbb162979d4b078f595f6d57d40c13",
+        "fact:fact_337f845467a14f03b0717afbbf485a61",
+        "fact:fact_3393d5b4a89d4485b7d80172313fde82",
+        "fact:fact_34a169a44c194406bd1e9db286dc789b",
+        "fact:fact_3546aaa806bb48939210dd037e4df960",
+        "fact:fact_3582194aa6194919a5214cc17d51c679",
+        "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+        "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+        "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+        "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+        "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+        "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+        "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+        "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+        "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+        "chapter:chapter_efe3f4fecf4940faa959d12a2468a77d",
+        "chapter:chapter_f91ba3ac073e488fb3b4104a2980d2d3",
+        "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7#scene",
+        "contract:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7"
+      ],
+      "selected_priority_order": [
+        [
+          "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+          10
+        ],
+        [
+          "note:章节/0012.md",
+          15
+        ],
+        [
+          "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+          25
+        ],
+        [
+          "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+          25
+        ],
+        [
+          "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+          25
+        ],
+        [
+          "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+          25
+        ],
+        [
+          "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+          25
+        ],
+        [
+          "entity:ent_96826a08d3e7493cb8a074098526f109",
+          25
+        ],
+        [
+          "entity:ent_9bd093c2d627497daa8ec649838696f2",
+          25
+        ],
+        [
+          "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+          25
+        ],
+        [
+          "entity:ent_b25271eec8da4303893d8238069747e5",
+          25
+        ],
+        [
+          "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+          25
+        ]
+      ],
+      "fingerprint": "cd9657d5b8dd9bac"
+    },
+    {
+      "probe": "规划",
+      "scene": "outline_direction",
+      "scope": "pov",
+      "max_chars": 12000,
+      "chapter": "第40章",
+      "elapsed_ms": 295.1,
+      "candidates": 564,
+      "selected": 73,
+      "omitted": 491,
+      "used_chars": 7084,
+      "model_input_chars": 7084,
+      "budget_exceeded": false,
+      "constraint_token_in_package": true,
+      "constraint_token_occurrences": 4,
+      "plan_text_in_package": false,
+      "selected_memory_sources": 0,
+      "memory_candidate_sources": 0,
+      "revised_text_in_package": true,
+      "duplicate_text_groups": 0,
+      "duplicate_examples": [],
+      "duplicate_note_paths": 19,
+      "duplicate_note_path_examples": [
+        {
+          "path": "章节/0040.md",
+          "source_ids": [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            "note:章节/0040.md",
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+          ]
+        },
+        {
+          "path": "章节/0008.md",
+          "source_ids": [
+            "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+            "note:章节/0008.md"
+          ]
+        },
+        {
+          "path": "章节/0007.md",
+          "source_ids": [
+            "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+            "note:章节/0007.md"
+          ]
+        },
+        {
+          "path": "章节/0006.md",
+          "source_ids": [
+            "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+            "note:章节/0006.md"
+          ]
+        },
+        {
+          "path": "章节/0005.md",
+          "source_ids": [
+            "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+            "note:章节/0005.md"
+          ]
+        }
+      ],
+      "missing_required": {
+        "伏笔线": [
+          "thread:thread_790d9fc0428e4684ba8f79cfdf0d6f0f"
+        ]
+      },
+      "forbidden_ids_selected": [],
+      "forbidden_tokens_in_model_input": [],
+      "selected_ids": [
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+        "note:章节/0040.md",
+        "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+        "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+        "entity:ent_e45052f24c144cf88706fb903960e822",
+        "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+        "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+        "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+        "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+        "entity:ent_96826a08d3e7493cb8a074098526f109",
+        "entity:ent_9bd093c2d627497daa8ec649838696f2",
+        "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+        "entity:ent_b25271eec8da4303893d8238069747e5",
+        "chapter:chapter_035845a951f44e07bec990daa980080a",
+        "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+        "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+        "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+        "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+        "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+        "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+        "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+        "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+        "chapter:chapter_3eced94553c54091b3afa042e4271982",
+        "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+        "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+        "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+        "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+        "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+        "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+        "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+        "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+        "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+        "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+        "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+        "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+        "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+        "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+        "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+        "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+        "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+        "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+        "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+        "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+        "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+        "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+        "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+        "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+        "chapter:chapter_c33e880d74b64c769335c94df06a4a3c",
+        "chapter:chapter_d23bc981bc1d4d7a83166b082f517e29",
+        "chapter:chapter_ea37e01586a44ea4879e51905ca12aee",
+        "chapter:chapter_efe3f4fecf4940faa959d12a2468a77d",
+        "chapter:chapter_f91ba3ac073e488fb3b4104a2980d2d3",
+        "note:章节/0001.md",
+        "note:章节/0002.md",
+        "note:章节/0003.md",
+        "note:章节/0004.md",
+        "note:章节/0005.md",
+        "note:章节/0006.md",
+        "note:章节/0007.md",
+        "note:章节/0008.md",
+        "note:章节/0009.md",
+        "note:章节/0010.md",
+        "note:章节/0011.md",
+        "note:章节/0012.md",
+        "note:章节/0019.md",
+        "note:章节/0022.md",
+        "note:章节/0025.md",
+        "note:章节/0030.md",
+        "note:章节/0031.md",
+        "note:章节/0038.md",
+        "note:章节/0056.md",
+        "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+        "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+      ],
+      "selected_priority_order": [
+        [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          10
+        ],
+        [
+          "note:章节/0040.md",
+          15
+        ],
+        [
+          "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+          20
+        ],
+        [
+          "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+          20
+        ],
+        [
+          "entity:ent_e45052f24c144cf88706fb903960e822",
+          20
+        ],
+        [
+          "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+          25
+        ],
+        [
+          "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+          25
+        ],
+        [
+          "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+          25
+        ],
+        [
+          "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+          25
+        ],
+        [
+          "entity:ent_96826a08d3e7493cb8a074098526f109",
+          25
+        ],
+        [
+          "entity:ent_9bd093c2d627497daa8ec649838696f2",
+          25
+        ],
+        [
+          "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+          25
+        ]
+      ],
+      "fingerprint": "695f4dd4f26f858b"
+    }
+  ],
+  "scales": [
+    {
+      "records_requested": 500,
+      "shape": {
+        "projects": [
+          "k01-main",
+          "k01-rival"
+        ],
+        "chapters": 60,
+        "main_entities": 11,
+        "rival_entities": 1,
+        "facts": 433,
+        "relationships": 59,
+        "threads": 2,
+        "long_chapter_chars": 31810,
+        "observations": {
+          "relationship_triple_cap": 56,
+          "second_alliance_accepted": false,
+          "second_alliance_error": "StoryStateError: relationship already exists",
+          "secret_ids": {
+            "status_filtered": "rel_c241dcf4faa94a71afebe48cdb430780",
+            "visibility_only": "rel_4a6c46ec3b8643a0b3973250afa88a58"
+          },
+          "revision_changes_hash": true
+        }
+      },
+      "fixture_build_ms": null,
+      "probe": {
+        "probe": "第40章续写",
+        "scene": "chapter_generation",
+        "scope": "pov",
+        "max_chars": 12000,
+        "chapter": "第40章",
+        "elapsed_ms": 331.0,
+        "candidates": 564,
+        "selected": 37,
+        "omitted": 527,
+        "used_chars": 11040,
+        "model_input_chars": 11040,
+        "budget_exceeded": false,
+        "constraint_token_in_package": true,
+        "constraint_token_occurrences": 3,
+        "plan_text_in_package": false,
+        "selected_memory_sources": 0,
+        "memory_candidate_sources": 0,
+        "revised_text_in_package": true,
+        "duplicate_text_groups": 0,
+        "duplicate_examples": [],
+        "duplicate_note_paths": 1,
+        "duplicate_note_path_examples": [
+          {
+            "path": "章节/0040.md",
+            "source_ids": [
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+            ]
+          }
+        ],
+        "missing_required": {
+          "第40章续写": [
+            "note:章节/0040.md"
+          ],
+          "人物状态": [
+            "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+            "entity:ent_e45052f24c144cf88706fb903960e822"
+          ]
+        },
+        "forbidden_ids_selected": [],
+        "forbidden_tokens_in_model_input": [],
+        "selected_ids": [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          "chapter:chapter_035845a951f44e07bec990daa980080a",
+          "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+          "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+          "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+          "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+          "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+          "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+          "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+          "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+          "chapter:chapter_3eced94553c54091b3afa042e4271982",
+          "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+          "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+          "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+          "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+          "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+          "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+          "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+          "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+          "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+          "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+          "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+          "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+          "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+          "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+          "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+          "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+          "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+          "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+          "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+          "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+          "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+          "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+          "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+          "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+          "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+        ],
+        "selected_priority_order": [
+          [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            10
+          ],
+          [
+            "chapter:chapter_035845a951f44e07bec990daa980080a",
+            50
+          ],
+          [
+            "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+            50
+          ],
+          [
+            "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+            50
+          ],
+          [
+            "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+            50
+          ],
+          [
+            "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+            50
+          ],
+          [
+            "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+            50
+          ],
+          [
+            "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+            50
+          ],
+          [
+            "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+            50
+          ],
+          [
+            "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+            50
+          ],
+          [
+            "chapter:chapter_3eced94553c54091b3afa042e4271982",
+            50
+          ],
+          [
+            "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+            50
+          ]
+        ],
+        "fingerprint": "f6bbce958b5d2103"
+      },
+      "reused_main_fixture": true
+    }
+  ],
+  "scenarios": {
+    "scope_difference": {
+      "pov_selected": 37,
+      "author_selected": 37,
+      "only_in_author": [],
+      "only_in_author_count": 0,
+      "only_in_pov": [],
+      "only_in_pov_count": 0,
+      "secret_selected_under_pov": false
+    },
+    "secret_budget": {
+      "tight_selected": 37,
+      "loose_selected": 73,
+      "status_filtered_secret": "rel_c241dcf4faa94a71afebe48cdb430780",
+      "visibility_only_secret": "rel_4a6c46ec3b8643a0b3973250afa88a58",
+      "status_filtered_in_tight": false,
+      "status_filtered_in_loose": false,
+      "visibility_only_in_tight": false,
+      "visibility_only_in_loose": false,
+      "forbidden_ids_in_loose": [],
+      "loose_probe": {
+        "probe": "第40章续写·预算给足",
+        "scene": "chapter_generation",
+        "scope": "pov",
+        "max_chars": 50000,
+        "chapter": "第40章",
+        "elapsed_ms": 290.8,
+        "candidates": 564,
+        "selected": 73,
+        "omitted": 491,
+        "used_chars": 12620,
+        "model_input_chars": 12620,
+        "budget_exceeded": false,
+        "constraint_token_in_package": true,
+        "constraint_token_occurrences": 4,
+        "plan_text_in_package": false,
+        "selected_memory_sources": 0,
+        "memory_candidate_sources": 0,
+        "revised_text_in_package": true,
+        "duplicate_text_groups": 0,
+        "duplicate_examples": [],
+        "duplicate_note_paths": 14,
+        "duplicate_note_path_examples": [
+          {
+            "path": "章节/0040.md",
+            "source_ids": [
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+              "note:章节/0040.md",
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+            ]
+          },
+          {
+            "path": "章节/0025.md",
+            "source_ids": [
+              "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+              "note:章节/0025.md"
+            ]
+          },
+          {
+            "path": "章节/0038.md",
+            "source_ids": [
+              "chapter:chapter_3eced94553c54091b3afa042e4271982",
+              "note:章节/0038.md"
+            ]
+          },
+          {
+            "path": "章节/0021.md",
+            "source_ids": [
+              "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+              "note:章节/0021.md"
+            ]
+          },
+          {
+            "path": "章节/0039.md",
+            "source_ids": [
+              "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+              "note:章节/0039.md"
+            ]
+          }
+        ],
+        "missing_required": {},
+        "forbidden_ids_selected": [],
+        "forbidden_tokens_in_model_input": [],
+        "selected_ids": [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          "note:章节/0040.md",
+          "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+          "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+          "entity:ent_e45052f24c144cf88706fb903960e822",
+          "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+          "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+          "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+          "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+          "entity:ent_96826a08d3e7493cb8a074098526f109",
+          "entity:ent_9bd093c2d627497daa8ec649838696f2",
+          "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+          "entity:ent_b25271eec8da4303893d8238069747e5",
+          "chapter:chapter_035845a951f44e07bec990daa980080a",
+          "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+          "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+          "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+          "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+          "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+          "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+          "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+          "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+          "chapter:chapter_3eced94553c54091b3afa042e4271982",
+          "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+          "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+          "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+          "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+          "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+          "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+          "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+          "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+          "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+          "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+          "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+          "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+          "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+          "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+          "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+          "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+          "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+          "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+          "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+          "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+          "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+          "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+          "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+          "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+          "chapter:chapter_c33e880d74b64c769335c94df06a4a3c",
+          "chapter:chapter_d23bc981bc1d4d7a83166b082f517e29",
+          "chapter:chapter_ea37e01586a44ea4879e51905ca12aee",
+          "chapter:chapter_efe3f4fecf4940faa959d12a2468a77d",
+          "chapter:chapter_f91ba3ac073e488fb3b4104a2980d2d3",
+          "note:章节/0001.md",
+          "note:章节/0011.md",
+          "note:章节/0012.md",
+          "note:章节/0015.md",
+          "note:章节/0018.md",
+          "note:章节/0021.md",
+          "note:章节/0022.md",
+          "note:章节/0025.md",
+          "note:章节/0027.md",
+          "note:章节/0030.md",
+          "note:章节/0036.md",
+          "note:章节/0038.md",
+          "note:章节/0039.md",
+          "note:章节/0045.md",
+          "note:章节/0048.md",
+          "note:章节/0049.md",
+          "note:章节/0050.md",
+          "note:章节/0054.md",
+          "note:章节/0055.md",
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+          "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+        ],
+        "selected_priority_order": [
+          [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            10
+          ],
+          [
+            "note:章节/0040.md",
+            15
+          ],
+          [
+            "entity:ent_5cdc77e9761f4ed3a11003da5b5aa063",
+            20
+          ],
+          [
+            "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+            20
+          ],
+          [
+            "entity:ent_e45052f24c144cf88706fb903960e822",
+            20
+          ],
+          [
+            "entity:ent_0b06dc80b19c4c65947eefbf349bbfbf",
+            25
+          ],
+          [
+            "entity:ent_53a074c8edcc46c98ae72502a4e166f3",
+            25
+          ],
+          [
+            "entity:ent_53c6cfd680cb4450b31ad954a2f59422",
+            25
+          ],
+          [
+            "entity:ent_5876a4ffcd0a48329e23d5c605b456bb",
+            25
+          ],
+          [
+            "entity:ent_96826a08d3e7493cb8a074098526f109",
+            25
+          ],
+          [
+            "entity:ent_9bd093c2d627497daa8ec649838696f2",
+            25
+          ],
+          [
+            "entity:ent_9f9ebb118073424a89ae28424a46dd27",
+            25
+          ]
+        ],
+        "fingerprint": "e8233d4eefb17b5c"
+      }
+    },
+    "memory_duplicate": {
+      "memory_id": "agent_memory_23d833fcc19c4f00822228a773fe9834",
+      "activated_revision": 2,
+      "long_term_active_count": 1,
+      "channel_candidates_for_probe_query": 1,
+      "channel_candidates_for_memory_title": 1,
+      "channel_candidate_ids": [
+        "agent-memory:agent_memory_23d833fcc19c4f00822228a773fe9834"
+      ],
+      "probe": {
+        "probe": "第40章续写",
+        "scene": "chapter_generation",
+        "scope": "pov",
+        "max_chars": 12000,
+        "chapter": "第40章",
+        "elapsed_ms": 296.4,
+        "candidates": 565,
+        "selected": 37,
+        "omitted": 528,
+        "used_chars": 11040,
+        "model_input_chars": 11040,
+        "budget_exceeded": false,
+        "constraint_token_in_package": true,
+        "constraint_token_occurrences": 3,
+        "plan_text_in_package": false,
+        "selected_memory_sources": 0,
+        "memory_candidate_sources": 1,
+        "revised_text_in_package": true,
+        "duplicate_text_groups": 0,
+        "duplicate_examples": [],
+        "duplicate_note_paths": 1,
+        "duplicate_note_path_examples": [
+          {
+            "path": "章节/0040.md",
+            "source_ids": [
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+              "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene"
+            ]
+          }
+        ],
+        "missing_required": {
+          "第40章续写": [
+            "note:章节/0040.md"
+          ],
+          "人物状态": [
+            "entity:ent_c1cd0601c2344303b8a0b1cfc03e8dd1",
+            "entity:ent_e45052f24c144cf88706fb903960e822"
+          ]
+        },
+        "forbidden_ids_selected": [],
+        "forbidden_tokens_in_model_input": [],
+        "selected_ids": [
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+          "chapter:chapter_035845a951f44e07bec990daa980080a",
+          "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+          "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+          "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+          "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+          "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+          "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+          "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+          "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+          "chapter:chapter_3eced94553c54091b3afa042e4271982",
+          "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+          "chapter:chapter_56ff0cc5b3bf4779ab05fb0b9fdda273",
+          "chapter:chapter_57b86c04001e480cacd88dd4b74eece9",
+          "chapter:chapter_5b1632474df542e892e204d0bc9fc9e3",
+          "chapter:chapter_5ed3c1591ebb4dd9abcdb763ba87d3c8",
+          "chapter:chapter_63a52051fb9f4d489af828b05c27d019",
+          "chapter:chapter_68932f4c7a7b4a5e9843701b883dd2e8",
+          "chapter:chapter_69f0e270cdd44f50ab38042e854ac760",
+          "chapter:chapter_6ae28bce730f406fb204b6432c6822c5",
+          "chapter:chapter_6fb70e187fb44a8a9c2c0fd1dd794478",
+          "chapter:chapter_745bfde4b2794c0a9310526441a20e06",
+          "chapter:chapter_7d80602c8b134d329da917f7896feb05",
+          "chapter:chapter_856f42cfb27f4fee88f0d6e842d82aa9",
+          "chapter:chapter_8c6b026e562947ee91fdf647c779e93d",
+          "chapter:chapter_8ee5b5f350e4425cb34f927ad54c6edd",
+          "chapter:chapter_92dc6db20c454d17a17de4a219a68ca9",
+          "chapter:chapter_954f79c9d9f74890b667c41dffe54de3",
+          "chapter:chapter_97b1f86e36d243399ca1244967b98482",
+          "chapter:chapter_98b0c3f534fd45ccb0cbceb474879875",
+          "chapter:chapter_a870218737de4841ae2dc2d8444fc62d",
+          "chapter:chapter_b037e6ffdfb4478b86daca0426e904da",
+          "chapter:chapter_bbccd8f7df0a4d62a3c97761cfcc372f",
+          "chapter:chapter_bf0e04fbf0f54ef1a5e254616cb88329",
+          "chapter:chapter_c2ad1ddaf693420c9b0e2cb8f3e539b7",
+          "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96#scene",
+          "contract:chapter_68a5e1b38b0444879d8516438d5e3b96"
+        ],
+        "selected_priority_order": [
+          [
+            "chapter:chapter_68a5e1b38b0444879d8516438d5e3b96",
+            10
+          ],
+          [
+            "chapter:chapter_035845a951f44e07bec990daa980080a",
+            50
+          ],
+          [
+            "chapter:chapter_03ed6dbcb29d451297346f080cec9b94",
+            50
+          ],
+          [
+            "chapter:chapter_09b71f2fb38944d0bcbdaa2be002f236",
+            50
+          ],
+          [
+            "chapter:chapter_0c4fb27cf737485ba7150ff8d197c16a",
+            50
+          ],
+          [
+            "chapter:chapter_0f698d4a8b0d44b9a8d29cdc91642692",
+            50
+          ],
+          [
+            "chapter:chapter_142539baad1b419b955d280f5df88d2f",
+            50
+          ],
+          [
+            "chapter:chapter_21b3932a44db4f1aabd3ab556404c2f4",
+            50
+          ],
+          [
+            "chapter:chapter_247c7385f8ce4d9cb11ffe8dc9a07aea",
+            50
+          ],
+          [
+            "chapter:chapter_3431ad2cdf38445eb756b8d89f8e64da",
+            50
+          ],
+          [
+            "chapter:chapter_3eced94553c54091b3afa042e4271982",
+            50
+          ],
+          [
+            "chapter:chapter_4c2584b89a4e4f989d2dc95de9950894",
+            50
+          ]
+        ],
+        "fingerprint": "b932574964f4788b"
+      }
+    }
+  },
+  "isolation_failures": []
+}

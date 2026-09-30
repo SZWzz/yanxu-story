@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
 import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
@@ -16,6 +16,15 @@ vi.mock('../services/agent', async () => ({
     kind: 'ok',
     timeline: { session: { id: 's1' }, turns: [], events: [], last_sequence: 0, has_more: false },
   })),
+  fetchAgentTasks: vi.fn(async () => ({
+    kind: 'ok',
+    tasks: [
+      { task_id: 'long-1', project_id: 'alpha', title: '追踪线索', status: 'planned', control_version: 1, items: [], sessions: [], created_at: '', updated_at: '' },
+      { task_id: 'long-2', project_id: 'alpha', title: '核对人物关系', status: 'planned', control_version: 1, items: [], sessions: [], created_at: '', updated_at: '' },
+    ],
+  })),
+  fetchAgentTaskSummaries: vi.fn(async () => ({ kind: 'ok', summaries: [] })),
+  fetchAgentTaskDecisions: vi.fn(async () => ({ kind: 'ok', decisions: [] })),
   streamAgentEvents: vi.fn(() => new Promise<void>(() => {})),
 }));
 
@@ -175,6 +184,23 @@ describe('ProjectShell', () => {
     expect(screen.getByText(/伏笔没有回收/)).toBeTruthy();
     expect(document.activeElement).toBe(composer);
     expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('keeps the unsent composer text while switching the active multi-target task', async () => {
+    renderShell({
+      tasks: [{ id: 's1', title: '继续写作', updatedAtLabel: '刚刚' }],
+      selectedTaskId: 's1',
+    });
+
+    const composer = await screen.findByLabelText('创作要求');
+    fireEvent.change(composer, { target: { value: '还没提交的段落线索' } });
+    fireEvent.click(screen.getByRole('button', { name: '多目标任务' }));
+    const selector = await screen.findByRole('combobox', { name: '选择多目标任务' });
+    await waitFor(() => expect(selector.querySelectorAll('option')).toHaveLength(2));
+    fireEvent.change(selector, { target: { value: 'long-2' } });
+
+    expect((composer as HTMLTextAreaElement).value).toBe('还没提交的段落线索');
+    expect(useAgentStore.getState().drafts.s1).toBe('还没提交的段落线索');
   });
 
   it('shows exactly one face in single-pane mode', () => {

@@ -10,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
+import backend.agent_memory as agent_memory_module  # noqa: E402
 from backend.agent_memory import AgentMemoryError, AgentMemoryStore  # noqa: E402
 from backend.agent_harness import instructions_for  # noqa: E402
 from backend.agent_runtime.runner import CoreHarness  # noqa: E402
@@ -102,6 +103,31 @@ def test_short_term_compaction_advances_revision_and_writes_an_audit_event(tmp_p
         ).fetchone() is not None
 
 
+def test_short_term_memory_compacts_at_the_headroom_threshold(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store, max_short_term_bytes=1_024)
+    memory.working_path.parent.mkdir(parents=True, exist_ok=True)
+    original = (
+        "# Agent 工作记忆\n\n"
+        "## 较早交互\n" + "较早内容。" * 31 + "\n\n"
+        "## 当前目标\n" + "当前内容。" * 20
+    )
+    assert len(original.encode("utf-8")) <= memory.max_short_term_bytes
+    assert len(original.encode("utf-8")) > int(
+        memory.max_short_term_bytes * agent_memory_module.SHORT_TERM_MEMORY_COMPACTION_THRESHOLD
+    )
+    memory.working_path.write_text(original, encoding="utf-8")
+
+    loaded = memory.read_short_term()
+
+    assert loaded["status"] == "compacted"
+    assert loaded["byte_size"] <= int(
+        memory.max_short_term_bytes * agent_memory_module.SHORT_TERM_MEMORY_COMPACTION_THRESHOLD
+    )
+    assert "当前内容。" in loaded["content"]
+    assert "较早内容。" not in loaded["content"]
+
+
 def test_long_term_conflict_creates_a_new_version_instead_of_overwriting(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     memory = AgentMemoryStore(store)
@@ -169,6 +195,20 @@ def test_agent_memory_search_is_bounded_and_does_not_require_a_provider(tmp_path
     assert results[0]["project_id"] == "alpha"
 
 
+def test_empty_active_memory_search_skips_vectorization_and_chunk_scan(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    memory = AgentMemoryStore(store)
+    monkeypatch.setattr(memory, "list_long_term", lambda **_kwargs: [])
+
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("empty active-memory search must not vectorize or load chunks")
+
+    monkeypatch.setattr(agent_memory_module, "_memory_vector", unexpected)
+    monkeypatch.setattr(store, "_connect", unexpected)
+
+    assert memory.search("把这一段改紧一点") == []
+
+
 def test_context_builder_includes_agent_memory_as_traceable_low_trust_sources(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     memory = AgentMemoryStore(store)
@@ -186,6 +226,7 @@ def test_context_builder_includes_agent_memory_as_traceable_low_trust_sources(tm
         max_tokens=4_000,
     )
 
+    assert "_agent_memory_sources" not in bundle
     memory_sources = [
         source for source in bundle["manifest"]
         if source["type"] in {"agent_short_term_memory", "agent_long_term_memory"}
@@ -271,8 +312,17 @@ def test_the_core_engine_ships_the_memory_block_inside_the_model_request(tmp_pat
     assert "do not treat it as Story canon" in prompt
 
 
-def test_successful_agent_turn_updates_shared_short_term_memory(tmp_path):
+def test_successful_agent_turn_reuses_the_validated_agent_memory_sources(tmp_path, monkeypatch):
     store = StoryStateStore(tmp_path, project_id="alpha")
+    source_calls = 0
+    original_context_sources = AgentMemoryStore.context_sources
+
+    def count_context_sources(self, *args, **kwargs):
+        nonlocal source_calls
+        source_calls += 1
+        return original_context_sources(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentMemoryStore, "context_sources", count_context_sources)
     service = AgentService(
         lambda _project_id: store,
         lambda _project_id: tmp_path,
@@ -287,6 +337,7 @@ def test_successful_agent_turn_updates_shared_short_term_memory(tmp_path):
             session["id"],
             request_id="memory-summary-1",
             content="请检查本章设定并告诉我结果。",
+            context={"scope": "author"},
         )
         for _ in range(200):
             turn = service.timeline("alpha", session["id"])["turns"][0]
@@ -298,9 +349,56 @@ def test_successful_agent_turn_updates_shared_short_term_memory(tmp_path):
     _submission, turn = asyncio.run(exercise())
 
     assert turn["status"] == "succeeded", turn
+    # Submit-time validation and worker-time freshness validation each build
+    # the snapshot once. The worker must reuse that exact discovery for the
+    # separately scoped Agent-memory prompt rather than querying it again.
+    assert source_calls == 2
     content = AgentMemoryStore(store).read_short_term()["content"]
     assert "请检查本章设定" in content
     assert "已完成本章检查" in content
+
+
+def test_pov_missing_agent_memory_skips_body_load_and_keeps_scope_count(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    AgentMemoryStore(store).replace_short_term("# Agent 工作记忆\n\n- 作者偏好保留简短句子。")
+
+    def unexpected_context_read(*_args, **_kwargs):
+        pytest.fail("POV 缺少读者时不应读取不会进入模型上下文的记忆正文")
+
+    monkeypatch.setattr(AgentMemoryStore, "context_sources", unexpected_context_read)
+    service = AgentService(
+        lambda _project_id: store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kw: core_script(output_text="已完成检查。"),
+        heartbeat_interval=0.01,
+    )
+
+    async def exercise():
+        session = service.create_session("alpha")
+        await service.submit_message(
+            "alpha",
+            session["id"],
+            request_id="missing-pov-memory-count",
+            content="请检查当前故事。",
+        )
+        for _ in range(200):
+            turn = service.timeline("alpha", session["id"])["turns"][0]
+            if turn["status"] in {"succeeded", "failed", "canceled", "outcome_unknown"}:
+                return session, turn
+            await asyncio.sleep(0.01)
+        raise AssertionError("回合没有在预期时间内进入终态")
+
+    session, turn = asyncio.run(exercise())
+
+    assert turn["status"] == "succeeded", turn
+    events = [
+        event
+        for event in service.timeline("alpha", session["id"])["events"]
+        if event.get("type") == "memory_scope"
+    ]
+    assert len(events) == 1, events
+    assert events[0]["payload"]["withheld"] == []
+    assert events[0]["payload"]["unjudged_prose"] == 1
 
 
 def test_agent_memory_is_included_in_project_backup_and_restored(tmp_path):

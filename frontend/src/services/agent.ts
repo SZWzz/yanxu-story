@@ -7,7 +7,12 @@
  * in the UI and must not collapse into one generic failure.
  */
 
-import type { AgentEventPayload, TimelineBody } from '../domain/agentStream';
+import type {
+  AgentAttemptView,
+  AgentEventPayload,
+  AgentUsageSummary,
+  TimelineBody,
+} from '../domain/agentStream';
 
 export type Unauthorized = { kind: 'unauthorized' };
 export type Failure = { kind: 'failed'; detail: string };
@@ -35,6 +40,8 @@ export interface AgentTurnRow {
   error_code?: string | null;
   error_message?: string | null;
   attempt_count?: number;
+  attempts?: AgentAttemptView[];
+  usage?: AgentUsageSummary | null;
   pending_interaction?: Record<string, unknown> | null;
 }
 
@@ -85,6 +92,107 @@ export type SessionAttention = 'waiting' | 'running' | 'unknown' | 'failed';
  */
 export type AgentWorkflow = '' | 'continue_chapter' | 'rewrite_selection' | 'continuity_check';
 export type ArchiveFilter = 'active' | 'archived' | 'all';
+
+export interface AgentTaskItemRow {
+  item_id: string;
+  target_kind: 'chapter' | 'document';
+  target_id: string;
+  base_version: string;
+  label: string;
+  ordinal: number;
+  status: string;
+  version: number;
+}
+
+export interface AgentTaskSessionLinkRow {
+  link_id: string;
+  task_id: string;
+  item_id: string | null;
+  session_id: string;
+  relation: 'continuation' | 'item_work' | 'review';
+  created_at: string;
+}
+
+export interface AgentTaskRow {
+  task_id: string;
+  project_id: string;
+  title: string;
+  status: string;
+  control_version: number;
+  items: AgentTaskItemRow[];
+  sessions: AgentTaskSessionLinkRow[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTaskBatchItemRow {
+  batch_item_id: string;
+  item_id: string;
+  ordinal: number;
+  status: string;
+  turn_id: string | null;
+  attempt_id: string | null;
+  run_id: string | null;
+  attempts?: AgentAttemptView[];
+  usage?: AgentUsageSummary;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTaskBatchRow {
+  batch_id: string;
+  project_id: string;
+  task_id: string;
+  request_id: string;
+  status: string;
+  control_version: number;
+  items: AgentTaskBatchItemRow[];
+  usage?: AgentUsageSummary;
+  progress: { completed: number; total: number; counts: Record<string, number> };
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentTaskBinding {
+  taskId: string;
+  batchId: string;
+  itemId: string;
+  label: string;
+}
+
+export interface AgentTaskSummaryRow {
+  summary_id: string;
+  task_id: string;
+  item_id: string | null;
+  revision: number;
+  status: 'pending_review' | 'accepted' | 'stale' | 'superseded' | string;
+  content_text: string;
+  source_turn_id: string | null;
+  source_artifact_id: string | null;
+  source_version: string | null;
+  stale_reason: string;
+  version: number;
+}
+
+export interface AgentTaskDecisionRow {
+  decision_id: string;
+  task_id: string;
+  item_id: string | null;
+  revision: number;
+  status: 'proposed' | 'accepted' | 'stale' | 'superseded' | string;
+  content_text: string;
+  source_summary_id: string | null;
+  stale_reason: string;
+  version: number;
+}
+
+type TaskResult<T> =
+  | ({ kind: 'ok' } & T)
+  | { kind: 'not-found' }
+  | { kind: 'conflict'; message: string }
+  | { kind: 'unknown'; detail: string }
+  | Unauthorized
+  | Failure;
 
 export type SessionPageResult =
   | { kind: 'ok'; sessions: AgentSessionRow[]; nextCursor: string | null; hasMore: boolean }
@@ -166,6 +274,37 @@ function isUnauthorized(value: unknown): value is Unauthorized {
   return typeof value === 'object' && value !== null && (value as Unauthorized).kind === 'unauthorized';
 }
 
+type AgentSendResult = Awaited<ReturnType<typeof send>>;
+
+function taskResponse<T extends Record<string, unknown>>(
+  result: AgentSendResult,
+  requiredFields: readonly string[],
+  mutation = false,
+): TaskResult<T> {
+  if (isUnauthorized(result)) return result;
+  if (isFailure(result)) {
+    return mutation && result.detail === 'network'
+      ? { kind: 'unknown', detail: 'network' }
+      : result;
+  }
+  if (!result.response.ok) {
+    const { detail } = codes(result.body);
+    if (result.response.status === 404) return { kind: 'not-found' };
+    if (result.response.status === 409) return { kind: 'conflict', message: detail };
+    if (mutation && result.response.status >= 500) return { kind: 'unknown', detail: `http-${result.response.status}` };
+    return { kind: 'failed', detail };
+  }
+  const body = result.body;
+  if (
+    !body ||
+    typeof body !== 'object' ||
+    requiredFields.some((field) => !Object.hasOwn(body, field))
+  ) {
+    return { kind: 'failed', detail: 'malformed task response' };
+  }
+  return { kind: 'ok', ...(body as T) };
+}
+
 function sessionOf(body: unknown): AgentSessionRow | null {
   if (!body || typeof body !== 'object') return null;
   const row = body as Partial<AgentSessionRow>;
@@ -201,6 +340,246 @@ export async function fetchSessionPage(
     nextCursor: typeof body.next_cursor === 'string' ? body.next_cursor : null,
     hasMore: body.has_more === true,
   };
+}
+
+export async function fetchAgentTasks(
+  projectId: string,
+  limit = 50,
+): Promise<TaskResult<{ tasks: AgentTaskRow[] }>> {
+  const result = await send('GET', `/api/agent/tasks?${query(projectId, { limit })}`);
+  const mapped = taskResponse<{ tasks?: unknown }>(result, ['tasks']);
+  if (mapped.kind !== 'ok') return mapped;
+  return Array.isArray(mapped.tasks)
+    ? { kind: 'ok', tasks: mapped.tasks as AgentTaskRow[] }
+    : { kind: 'failed', detail: 'malformed task list' };
+}
+
+export async function fetchAgentTaskBatches(
+  projectId: string,
+  taskId: string,
+  limit = 50,
+): Promise<TaskResult<{ batches: AgentTaskBatchRow[] }>> {
+  const result = await send(
+    'GET',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/batches?${query(projectId, { limit })}`,
+  );
+  const mapped = taskResponse<{ batches?: unknown }>(result, ['batches']);
+  if (mapped.kind !== 'ok') return mapped;
+  return Array.isArray(mapped.batches)
+    ? { kind: 'ok', batches: mapped.batches as AgentTaskBatchRow[] }
+    : { kind: 'failed', detail: 'malformed task batch list' };
+}
+
+export async function createAgentTaskBatch(
+  projectId: string,
+  taskId: string,
+  args: { requestId: string; itemIds: string[] },
+): Promise<TaskResult<{ batch: AgentTaskBatchRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/batches?${query(projectId)}`,
+    { body: { request_id: args.requestId, item_ids: args.itemIds } },
+  );
+  return taskResponse<{ batch: AgentTaskBatchRow }>(result, ['batch'], true);
+}
+
+export async function pauseAgentTaskBatch(
+  projectId: string,
+  taskId: string,
+  batchId: string,
+  args: { requestId: string; expectedControlVersion: number },
+): Promise<TaskResult<{ batch: AgentTaskBatchRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/batches/${encodeURIComponent(batchId)}/pause?${query(projectId)}`,
+    { body: { request_id: args.requestId, expected_control_version: args.expectedControlVersion } },
+  );
+  return taskResponse<{ batch: AgentTaskBatchRow }>(result, ['batch'], true);
+}
+
+export async function resumeAgentTaskBatch(
+  projectId: string,
+  taskId: string,
+  batchId: string,
+  args: { requestId: string; expectedControlVersion: number },
+): Promise<TaskResult<{ batch: AgentTaskBatchRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/batches/${encodeURIComponent(batchId)}/resume?${query(projectId)}`,
+    { body: { request_id: args.requestId, expected_control_version: args.expectedControlVersion } },
+  );
+  return taskResponse<{ batch: AgentTaskBatchRow }>(result, ['batch'], true);
+}
+
+export async function createAgentTask(
+  projectId: string,
+  args: {
+    requestId: string;
+    title: string;
+    items: Array<{ targetKind: 'chapter' | 'document'; targetId: string; baseVersion: string; label?: string }>;
+  },
+): Promise<TaskResult<{ task: AgentTaskRow }>> {
+  const result = await send('POST', `/api/agent/tasks?${query(projectId)}`, {
+    body: {
+      request_id: args.requestId,
+      title: args.title,
+      items: args.items.map((item) => ({
+        target_kind: item.targetKind,
+        target_id: item.targetId,
+        base_version: item.baseVersion,
+        label: item.label ?? '',
+      })),
+    },
+  });
+  return taskResponse<{ task: AgentTaskRow }>(result, ['task'], true);
+}
+
+export async function linkAgentTaskSession(
+  projectId: string,
+  taskId: string,
+  args: {
+    requestId: string;
+    sessionId: string;
+    itemId?: string | null;
+    relation: AgentTaskSessionLinkRow['relation'];
+  },
+): Promise<TaskResult<{ link: AgentTaskSessionLinkRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/sessions?${query(projectId)}`,
+    {
+      body: {
+        request_id: args.requestId,
+        session_id: args.sessionId,
+        ...(args.itemId ? { item_id: args.itemId } : {}),
+        relation: args.relation,
+      },
+    },
+  );
+  return taskResponse<{ link: AgentTaskSessionLinkRow }>(result, ['link'], true);
+}
+
+export async function fetchAgentTaskSummaries(
+  projectId: string,
+  taskId: string,
+  limit = 50,
+): Promise<TaskResult<{ summaries: AgentTaskSummaryRow[] }>> {
+  const result = await send(
+    'GET',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/summaries?${query(projectId, { limit })}`,
+  );
+  const mapped = taskResponse<{ summaries?: unknown }>(result, ['summaries']);
+  if (mapped.kind !== 'ok') return mapped;
+  return Array.isArray(mapped.summaries)
+    ? { kind: 'ok', summaries: mapped.summaries as AgentTaskSummaryRow[] }
+    : { kind: 'failed', detail: 'malformed task summaries' };
+}
+
+export async function fetchAgentTaskDecisions(
+  projectId: string,
+  taskId: string,
+  limit = 50,
+): Promise<TaskResult<{ decisions: AgentTaskDecisionRow[] }>> {
+  const result = await send(
+    'GET',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/decisions?${query(projectId, { limit })}`,
+  );
+  const mapped = taskResponse<{ decisions?: unknown }>(result, ['decisions']);
+  if (mapped.kind !== 'ok') return mapped;
+  return Array.isArray(mapped.decisions)
+    ? { kind: 'ok', decisions: mapped.decisions as AgentTaskDecisionRow[] }
+    : { kind: 'failed', detail: 'malformed task decisions' };
+}
+
+export async function createAgentTaskSummary(
+  projectId: string,
+  taskId: string,
+  args: { requestId: string; contentText: string; itemId?: string | null },
+): Promise<TaskResult<{ summary: AgentTaskSummaryRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/summaries?${query(projectId)}`,
+    {
+      body: {
+        request_id: args.requestId,
+        content_text: args.contentText,
+        ...(args.itemId ? { item_id: args.itemId } : {}),
+      },
+    },
+  );
+  return taskResponse<{ summary: AgentTaskSummaryRow }>(result, ['summary'], true);
+}
+
+export async function reviseAgentTaskSummary(
+  projectId: string,
+  taskId: string,
+  summaryId: string,
+  args: { requestId: string; expectedVersion: number; contentText: string },
+): Promise<TaskResult<{ summary: AgentTaskSummaryRow }>> {
+  const result = await send(
+    'PATCH',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/summaries/${encodeURIComponent(summaryId)}?${query(projectId)}`,
+    {
+      body: {
+        request_id: args.requestId,
+        expected_version: args.expectedVersion,
+        content_text: args.contentText,
+      },
+    },
+  );
+  return taskResponse<{ summary: AgentTaskSummaryRow }>(result, ['summary'], true);
+}
+
+export async function acceptAgentTaskSummary(
+  projectId: string,
+  taskId: string,
+  summaryId: string,
+  args: { requestId: string; expectedVersion: number },
+): Promise<TaskResult<{ summary: AgentTaskSummaryRow; decision: AgentTaskDecisionRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/summaries/${encodeURIComponent(summaryId)}/accept?${query(projectId)}`,
+    { body: { request_id: args.requestId, expected_version: args.expectedVersion } },
+  );
+  return taskResponse<{ summary: AgentTaskSummaryRow; decision: AgentTaskDecisionRow }>(
+    result,
+    ['summary', 'decision'],
+    true,
+  );
+}
+
+export async function reviseAgentTaskDecision(
+  projectId: string,
+  taskId: string,
+  decisionId: string,
+  args: { requestId: string; expectedVersion: number; contentText: string },
+): Promise<TaskResult<{ decision: AgentTaskDecisionRow }>> {
+  const result = await send(
+    'PATCH',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/decisions/${encodeURIComponent(decisionId)}?${query(projectId)}`,
+    {
+      body: {
+        request_id: args.requestId,
+        expected_version: args.expectedVersion,
+        content_text: args.contentText,
+      },
+    },
+  );
+  return taskResponse<{ decision: AgentTaskDecisionRow }>(result, ['decision'], true);
+}
+
+export async function acceptAgentTaskDecision(
+  projectId: string,
+  taskId: string,
+  decisionId: string,
+  args: { requestId: string; expectedVersion: number },
+): Promise<TaskResult<{ decision: AgentTaskDecisionRow }>> {
+  const result = await send(
+    'POST',
+    `/api/agent/tasks/${encodeURIComponent(taskId)}/decisions/${encodeURIComponent(decisionId)}/accept?${query(projectId)}`,
+    { body: { request_id: args.requestId, expected_version: args.expectedVersion } },
+  );
+  return taskResponse<{ decision: AgentTaskDecisionRow }>(result, ['decision'], true);
 }
 
 export async function createSession(
@@ -271,6 +650,7 @@ export async function sendMessage(
     context?: Record<string, unknown>;
     /** One of the three delivered novel tasks; omitted for a plain answer. */
     workflow?: AgentWorkflow;
+    taskBinding?: AgentTaskBinding | null;
     signal?: AbortSignal;
   },
 ): Promise<SendResult> {
@@ -280,6 +660,11 @@ export async function sendMessage(
   // Only the three real task names go on the wire; the empty choice stays absent so the
   // server's own default is what applies.
   if (args.workflow) body.workflow = args.workflow;
+  if (args.taskBinding) {
+    body.task_id = args.taskBinding.taskId;
+    body.batch_id = args.taskBinding.batchId;
+    body.item_id = args.taskBinding.itemId;
+  }
   const result = await send(
     'POST',
     `/api/agent/sessions/${encodeURIComponent(args.sessionId)}/messages?${query(projectId)}`,
@@ -491,17 +876,52 @@ export async function fetchTimeline(
   after?: number,
   signal?: AbortSignal,
 ): Promise<TimelineResult> {
+  const recoveryMode = after === undefined;
   const result = await send(
     'GET',
-    `/api/agent/sessions/${encodeURIComponent(sessionId)}?${query(projectId, {
-      after: after === undefined ? undefined : after,
-    })}`,
+    recoveryMode
+      ? `/api/agent/sessions/${encodeURIComponent(sessionId)}/events/recovery?${query(projectId)}`
+      : `/api/agent/sessions/${encodeURIComponent(sessionId)}?${query(projectId, { after })}`,
     { signal },
   );
   if (isFailure(result) || isUnauthorized(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
-  const body = result.body as TimelineBody | null;
+  let body = result.body as TimelineBody | null;
+  if (recoveryMode) {
+    const recovery = result.body as {
+      project_id?: unknown;
+      session_id?: unknown;
+      protocol_version?: unknown;
+      epoch?: unknown;
+      watermark?: unknown;
+      earliest_replayable_sequence?: unknown;
+      cursor?: unknown;
+      timeline?: TimelineBody;
+    } | null;
+    if (
+      !recovery ||
+      recovery.project_id !== projectId ||
+      recovery.session_id !== sessionId ||
+      recovery.protocol_version !== 1 ||
+      typeof recovery.epoch !== 'string' ||
+      typeof recovery.cursor !== 'string' ||
+      typeof recovery.watermark !== 'number' ||
+      typeof recovery.earliest_replayable_sequence !== 'number' ||
+      !recovery.timeline ||
+      recovery.timeline.last_sequence !== recovery.watermark
+    ) {
+      return { kind: 'failed', detail: 'malformed event recovery snapshot' };
+    }
+    body = {
+      ...recovery.timeline,
+      event_protocol_version: 1,
+      event_epoch: recovery.epoch,
+      event_cursor: recovery.cursor,
+      event_watermark: recovery.watermark,
+      earliest_replayable_sequence: recovery.earliest_replayable_sequence,
+    };
+  }
   if (!body || typeof body.last_sequence !== 'number') {
     return { kind: 'failed', detail: 'malformed timeline' };
   }
@@ -522,12 +942,36 @@ export interface AgentArtifactRow {
   session_id: string;
   turn_id: string;
   attempt_id: string;
+  task_id?: string | null;
+  item_id?: string | null;
   kind: string;
   title: string;
   artifact_version: number;
   target_document_id: string | null;
   target_chapter_id: string | null;
   base_fingerprint: string | null;
+  parent_artifact_id?: string | null;
+  applied_result?: {
+    operation_id?: string;
+    document_id?: string | null;
+    path?: string;
+    content_fingerprint?: string;
+    chapter_id?: string | null;
+    chapter_revision_id?: string | null;
+    status?: string;
+    replayed?: boolean;
+  };
+  revision_history?: Array<{
+    sequence: number;
+    type: 'artifact_staged' | 'artifact_revised' | 'artifact_applied' | string;
+    artifact_version: number;
+    status?: string | null;
+    content_sha256?: string | null;
+    content_chars?: number;
+    parent_artifact_id?: string | null;
+    created_at: string;
+  }>;
+  revision_history_truncated?: boolean;
   content_ref: string;
   content_sha256: string;
   content_chars: number;
@@ -617,6 +1061,45 @@ export async function fetchArtifact(
   return artifact ? { kind: 'ok', artifact } : { kind: 'failed', detail: 'malformed artifact' };
 }
 
+export async function fetchProjectArtifactPage(
+  projectId: string,
+  page: { limit?: number; cursor?: string | null } = {},
+  signal?: AbortSignal,
+): Promise<ArtifactPageResult> {
+  const result = await send(
+    'GET',
+    `/api/agent/artifacts?${query(projectId, { limit: page.limit, cursor: page.cursor ?? undefined })}`,
+    { signal },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const body = (result.body ?? {}) as { artifacts?: unknown; next_cursor?: unknown; has_more?: unknown };
+  if (!Array.isArray(body.artifacts)) return { kind: 'failed', detail: 'malformed artifact page' };
+  return {
+    kind: 'ok',
+    artifacts: body.artifacts as AgentArtifactRow[],
+    nextCursor: typeof body.next_cursor === 'string' ? body.next_cursor : null,
+    hasMore: body.has_more === true,
+  };
+}
+
+export async function fetchProjectArtifact(
+  projectId: string,
+  artifactId: string,
+  signal?: AbortSignal,
+): Promise<ArtifactResult> {
+  const result = await send(
+    'GET',
+    `/api/agent/artifacts/${encodeURIComponent(artifactId)}?${query(projectId)}`,
+    { signal },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+  const artifact = artifactOf(result.body);
+  return artifact ? { kind: 'ok', artifact } : { kind: 'failed', detail: 'malformed artifact' };
+}
+
 export async function reviseArtifact(
   projectId: string,
   sessionId: string,
@@ -629,6 +1112,7 @@ export async function reviseArtifact(
     targetDocumentId?: string | null;
     targetChapterId?: string | null;
     baseFingerprint?: string | null;
+    parentArtifactId?: string | null;
     status?: 'staged' | 'discarded';
   },
 ): Promise<ArtifactReviseResult> {
@@ -639,6 +1123,7 @@ export async function reviseArtifact(
   if (patch.targetDocumentId !== undefined) body.target_document_id = patch.targetDocumentId;
   if (patch.targetChapterId !== undefined) body.target_chapter_id = patch.targetChapterId;
   if (patch.baseFingerprint !== undefined) body.base_fingerprint = patch.baseFingerprint;
+  if (patch.parentArtifactId !== undefined) body.parent_artifact_id = patch.parentArtifactId;
   if (patch.status !== undefined) body.status = patch.status;
   const result = await send(
     'PATCH',
@@ -820,7 +1305,7 @@ export async function previewArtifactApply(
   return { kind: 'failed', detail: `未认识的 apply 结果：${body.status}` };
 }
 
-export type StreamStatus = 'open' | 'closed' | 'retry' | 'unauthorized' | 'failed';
+export type StreamStatus = 'open' | 'closed' | 'retry' | 'unauthorized' | 'failed' | 'cursor-expired';
 
 /**
  * One pass of the durable event stream.
@@ -835,20 +1320,24 @@ export async function streamAgentEvents(
   sessionId: string,
   handlers: {
     after: number;
+    cursor?: string | null;
     onEvent: (event: AgentEventPayload) => void;
     onStatus: (status: StreamStatus, detail?: string) => void;
     signal?: AbortSignal;
   },
 ): Promise<void> {
   const url = `/api/agent/sessions/${encodeURIComponent(sessionId)}/events/stream?${query(projectId, {
+    // Keep the numeric cursor for older diagnostics/instrumentation. The server
+    // treats the opaque epoch-bound cursor as authoritative whenever it exists.
     after: handlers.after,
+    cursor: handlers.cursor ?? undefined,
   })}`;
   let response: Response;
   try {
     response = await fetch(url, {
       method: 'GET',
       credentials: 'same-origin',
-      headers: { accept: 'text/event-stream' },
+      headers: { accept: 'text/event-stream', 'x-agent-event-protocol': '1' },
       signal: handlers.signal,
     });
   } catch (error) {
@@ -862,6 +1351,14 @@ export async function streamAgentEvents(
   if (response.status === 401 || response.status === 403) {
     handlers.onStatus('unauthorized');
     return;
+  }
+  if (response.status === 409) {
+    const body = await response.json().catch(() => null);
+    const { code, detail } = codes(body);
+    if (code === 'event_cursor_expired') {
+      handlers.onStatus('cursor-expired', detail);
+      return;
+    }
   }
   if (!response.ok || !response.body) {
     handlers.onStatus('failed', `http ${response.status}`);
@@ -900,8 +1397,10 @@ export async function streamAgentEvents(
 
 function emit(frame: string, onEvent: (event: AgentEventPayload) => void) {
   const data: string[] = [];
+  let cursor: string | undefined;
   for (const line of frame.split('\n')) {
     if (line === '' || line.startsWith(':')) continue;
+    if (line.startsWith('id:')) cursor = line.slice(3).replace(/^ /, '');
     if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''));
   }
   if (!data.length) return;
@@ -913,5 +1412,5 @@ function emit(frame: string, onEvent: (event: AgentEventPayload) => void) {
   }
   const event = parsed as AgentEventPayload;
   if (typeof event?.sequence !== 'number' || typeof event?.type !== 'string') return;
-  onEvent(event);
+  onEvent(cursor ? { ...event, cursor } : event);
 }

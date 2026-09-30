@@ -7,8 +7,9 @@ AND lease_token=?` 看过一眼，再 `UPDATE … WHERE id=? AND project_id=?` �
 行上写着 `succeeded`、事件流里最后一条却写着 `canceled`，或者反过来。
 这一族就是 §6 K07 那句"另测取消和迟到重算结果"，也是退出条款"失败有可诊断状态"的反面。
 
-判据不依赖真并发时序：用一个连接代理把"另一头的那次变更"精确插到 SELECT 与 UPDATE 中间，
-插的语句与产品自己的 `cancel`/`claim` 落笔完全一样。
+finish 判据不依赖真并发时序：用一个连接代理把"另一头的那次变更"精确插到 SELECT 与 UPDATE 中间，
+插的语句与产品自己的 `cancel` 落笔完全一样。claim 判据则在 `BEGIN IMMEDIATE` 前插入另一个 owner 的已提交领取，
+验证显式 claim 与共享全局槽的结果。
 """
 
 from __future__ import annotations
@@ -46,8 +47,50 @@ class _InterruptingConnection:
         return self._connection.__exit__(exc_type, exc, tb)
 
     def execute(self, sql, parameters=()):
-        result = self._connection.execute(sql, parameters)
         text = " ".join(str(sql).split()).upper()
+        if not self.fired and self._job_id and text == "BEGIN IMMEDIATE":
+            if self._trigger == "steal":
+                # 另一个 worker 在本次 claim 打开写事务之前先提交了同一条领取。
+                self.fired = True
+                self._holder["fired"] = True
+                with sqlite3.connect(self._db_path) as other:
+                    other.execute(
+                        """
+                        UPDATE story_jobs SET status = 'running', worker_id = 'other-worker',
+                            lease_token = 'other-token',
+                            lease_expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+60 seconds'),
+                            updated_at = datetime('now')
+                        WHERE id = ? AND project_id = ? AND status = 'queued'
+                        """,
+                        (self._job_id, self._project_id),
+                    )
+                    other.commit()
+            elif self._trigger == "steal-scan":
+                # 匿名讨活开始前，另一个 worker 已领取最早的 queued row。
+                self.fired = True
+                self._holder["fired"] = True
+                with sqlite3.connect(self._db_path) as other:
+                    victim = other.execute(
+                        """
+                        SELECT id FROM story_jobs WHERE project_id = ? AND status = 'queued'
+                        ORDER BY created_at, id LIMIT 1
+                        """,
+                        (self._project_id,),
+                    ).fetchone()
+                    if victim is not None:
+                        self._holder["stolen"] = victim[0]
+                        other.execute(
+                            """
+                            UPDATE story_jobs SET status = 'running', worker_id = 'other-worker',
+                                lease_token = 'other-token',
+                                lease_expires_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now', '+60 seconds'),
+                                updated_at = datetime('now')
+                            WHERE id = ? AND project_id = ? AND status = 'queued'
+                            """,
+                            (victim[0], self._project_id),
+                        )
+                        other.commit()
+        result = self._connection.execute(sql, parameters)
         if self.fired or not self._job_id:
             return result
         holder = self._holder
@@ -75,50 +118,6 @@ class _InterruptingConnection:
                     (self._job_id, self._job_id, self._project_id),
                 )
                 other.commit()
-        elif self._trigger == "steal" and text.startswith(
-            "SELECT * FROM STORY_JOBS WHERE PROJECT_ID = ? AND ID = ? AND STATUS = 'QUEUED'"
-        ):
-            # 另一个 worker 在我们和这条 job 之间抢走了它
-            self.fired = True
-            holder["fired"] = True
-            with sqlite3.connect(self._db_path) as other:
-                other.execute(
-                    """
-                    UPDATE story_jobs SET status = 'running', worker_id = 'other-worker',
-                        lease_token = 'other-token', lease_expires_at = datetime('now', '+60 seconds'),
-                        updated_at = datetime('now')
-                    WHERE id = ? AND project_id = ? AND status = 'queued'
-                    """,
-                    (self._job_id, self._project_id),
-                )
-                other.commit()
-        elif self._trigger == "steal-scan" and text.startswith(
-            "SELECT * FROM STORY_JOBS WHERE PROJECT_ID = ? AND STATUS = 'QUEUED' ORDER BY CREATED_AT, ID LIMIT 1"
-        ):
-            # worker 只是来讨活（没点名哪条 job）：扫描挑中的那一条在落笔前被别人拿走。
-            # 用**同一条 ORDER BY**去找回那一行，不假设"最早的那条"是谁 —— created_at 同秒时要按 id 排。
-            self.fired = True
-            holder["fired"] = True
-            with sqlite3.connect(self._db_path) as other:
-                victim = other.execute(
-                    """
-                    SELECT id FROM story_jobs WHERE project_id = ? AND status = 'queued'
-                    ORDER BY created_at, id LIMIT 1
-                    """,
-                    (self._project_id,),
-                ).fetchone()
-                if victim is not None:
-                    holder["stolen"] = victim[0]
-                    other.execute(
-                        """
-                        UPDATE story_jobs SET status = 'running', worker_id = 'other-worker',
-                            lease_token = 'other-token', lease_expires_at = datetime('now', '+60 seconds'),
-                            updated_at = datetime('now')
-                        WHERE id = ? AND project_id = ? AND status = 'queued'
-                        """,
-                        (victim[0], self._project_id),
-                    )
-                    other.commit()
         return result
 
 
@@ -177,15 +176,8 @@ def test_a_stolen_claim_is_refused_instead_of_handing_out_a_dead_lease(tmp_path,
     assert fresh["lease_token"] == "other-token", fresh
 
 
-def test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error(tmp_path, monkeypatch):
-    """讨活的 worker（没点名 job_id）抢输一条 ⇒ 应当拿到下一条，而不是吃一句 `already_claimed`。
-
-    2026-09-27 在负载下实测到的形状（不是推断）：8 条线程 × 4 轮，每轮只有 1~2 条领到活、其余全部
-    `already_claimed`，而 `claim()` 一次只给一条 ⇒ **队列在竞争下排不空**，6 条 job 里总有 1 条停在
-    `queued`（`test_real_threads_contending_for_jobs_never_both_own_the_same_one` 在整套里就是这么红的，
-    空机器上跑得绿是因为抢输的次数少）。
-    点名要某一条 job 的那一支**语义不动**：抢不到就是 `already_claimed`（`test_a_stolen_claim_is_refused…` 钉着）。
-    """
+def test_an_anonymous_claim_respects_the_global_slot_after_another_worker_claims(tmp_path, monkeypatch):
+    """另一个 worker 已持有最早 job 时，匿名讨活不能越过全局单槽领取下一条。"""
     holder: dict = {}
     store, service = _service(tmp_path, monkeypatch, "steal-scan", holder)
     first = service.enqueue(task="audit", input={"chapter": "0001"}, idempotency_key="race-scan-1")
@@ -194,21 +186,15 @@ def test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error(tmp_pa
 
     claimed = service.claim(worker_id="w1")
     assert holder.get("fired"), "拦截没触发：这条判据在空转，什么都没测到"
-    assert claimed is not None, "抢输一条就不给活了 —— 那正是负载下队列排不空的那一步"
-    row, token = claimed
-    assert row["id"] == second["id"], f"该给下一条，却给了 {row['id']}"
-    assert row["worker_id"] == "w1" and row["lease_token"] == token, row
+    assert claimed is None, "全局单槽已被别的 worker 占用，不能再领取第二条 job"
 
     stolen = service.get(first["id"])
     assert stolen["worker_id"] == "other-worker" and stolen["lease_token"] == "other-token", (
         f"被别人拿走的那条被我们改了：{stolen}"
     )
-    # 抢输那一趟不许留下"我也领过它"的痕迹。（拦截器是拿裸 UPDATE 演的"别人抢先落笔"，
-    # 所以这一条的事件流里只有 enqueue 那一笔 `queued` —— 我第一版把它写成期待一笔 other-worker 的
-    # `running`，红在自己身上：那是判据写错，不是产品缺陷。）
+    assert service.get(second["id"])["status"] == "queued", "不能绕过已占用的全局槽"
     kinds = [(event["event_type"], str(event.get("payload_json") or "")) for event in service.events(first["id"])]
-    assert [kind for kind, _ in kinds] == ["queued"], f"抢输的一趟留下了领取痕迹：{kinds}"
-    assert not any("w1" in payload for _, payload in kinds), kinds
+    assert [kind for kind, _ in kinds] == ["queued"], f"拦截器在 claim 开始前已写入，不应留下 w1 事件：{kinds}"
 
 
 def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeypatch):
@@ -258,13 +244,10 @@ def test_an_interrupted_rebuild_leaves_no_half_refreshed_index(tmp_path, monkeyp
 
 
 def test_real_threads_contending_for_jobs_never_both_own_the_same_one(tmp_path):
-    """真并发那一格：起线程、各开自己的连接抢同一批 job，不许两条线程都"领到"同一条。
+    """真并发争用时，8 个 worker 逐条排空队列且全局最多一个活跃 lease。
 
-    上面几条判据用的是受控插桩（把对手那次写提前写进去）—— 那测的是"落笔会不会重复它的检查"，
-    不等于并发真的跑过。这一条不插桩：8 条线程同时开始，各自**反复讨活直到没有**，
-    要求**成功的领取互不重叠**、每一条成功领取的租约**只能结算一次**、并且
-    **抢输不该以异常收场**（这一句是 2026-09-27 负载下复现出来的：见
-    `test_a_worker_that_loses_a_race_gets_the_next_job_instead_of_an_error` 的机制说明）。
+    共享 admission policy 将默认全局运行槽限制为 1。这个判据同时保证同一 job
+    不会被双领、同一 lease 只能结算一次，并且其它 worker 在槽位释放后继续讨活。
     """
 
     import threading
@@ -277,50 +260,60 @@ def test_real_threads_contending_for_jobs_never_both_own_the_same_one(tmp_path):
         for index in range(6)
     ]
 
-    rounds = 4
-    for round_index in range(rounds):
-        start = threading.Barrier(8)
-        won: list[tuple[str, str, str]] = []  # (job_id, worker_id, token)
-        errors: list[str] = []
-        lock = threading.Lock()
+    start = threading.Barrier(8)
+    won: list[tuple[str, str, str]] = []  # (job_id, worker_id, token)
+    errors: list[str] = []
+    maximum_active = 0
+    lock = threading.Lock()
 
-        def compete(worker: int) -> None:
-            # 每条线程自己一个 store：连接不共用，才是真并发下的两个 worker。
-            # 而且每条线程**讨活讨到说没有为止** —— 生产里 worker 就是这个形状
-            # （`story_job_worker.run_once` 被泵循环反复调）。一次 claim 只给一条活是性质，
-            # 但抢输那一条不该把 worker 撵出去：那正是负载下队列排不空的机制。
-            mine = DurableJobService(StoryStateStore(tmp_path, project_id="alpha"))
-            start.wait()
-            for _attempt in range(12):
-                try:
-                    claimed = mine.claim(worker_id=f"w{worker}")
-                except JobError as exc:
-                    with lock:
-                        errors.append(f"w{worker}: {type(exc).__name__}: {exc}")
-                    return
-                if claimed is None:
-                    return
-                row, token = claimed
+    def compete(worker: int) -> None:
+        nonlocal maximum_active
+        mine = DurableJobService(StoryStateStore(tmp_path, project_id="alpha"))
+        start.wait()
+        while True:
+            try:
+                claimed = mine.claim(worker_id=f"w{worker}")
+            except JobError as exc:
                 with lock:
-                    won.append((row["id"], f"w{worker}", token))
+                    errors.append(f"w{worker}: {type(exc).__name__}: {exc}")
+                return
+            if claimed is None:
+                with lock:
+                    if len(won) == len(job_ids):
+                        return
+                time.sleep(0.002)
+                continue
+            row, token = claimed
+            with mine.store._connect() as connection:
+                running_count = int(connection.execute(
+                    "SELECT COUNT(*) FROM story_jobs WHERE status = 'running'"
+                ).fetchone()[0])
+            with lock:
+                maximum_active = max(maximum_active, running_count)
+                won.append((row["id"], f"w{worker}", token))
+            time.sleep(0.002)
+            try:
+                settled = mine.finish(row["id"], token, result={"worker": f"w{worker}"})
+                assert settled["status"] == "succeeded", settled
+                # 同一把租约第二次结算必须被拒：结算不是幂等的"再写一次"
+                with pytest.raises(JobError, match="lease_invalid"):
+                    mine.finish(row["id"], token, result={"worker": "迟到者"})
+            except Exception as exc:
+                with lock:
+                    errors.append(f"w{worker}: {type(exc).__name__}: {exc}")
+                return
 
-        threads = [threading.Thread(target=compete, args=(index,)) for index in range(8)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+    threads = [threading.Thread(target=compete, args=(index,)) for index in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
 
-        assert errors == [], f"第 {round_index + 1} 轮有 worker 吃到异常：{errors}"
-        claimed_ids = [job_id for job_id, _, _ in won]
-        assert len(claimed_ids) == len(set(claimed_ids)), (
-            f"第 {round_index + 1} 轮有 job 被两条线程同时领走：{claimed_ids}"
-        )
-        for job_id, worker, token in won:
-            settled = service.finish(job_id, token, result={"worker": worker})
-            assert settled["status"] == "succeeded", settled
-            # 同一把租约第二次结算必须被拒：结算不是幂等的"再写一次"
-            with pytest.raises(JobError, match="lease_invalid"):
-                service.finish(job_id, token, result={"worker": "迟到者"})
+    assert all(not thread.is_alive() for thread in threads), "worker did not drain the durable queue"
+    assert errors == [], f"workers encountered errors: {errors}"
+    assert maximum_active == 1, f"global execution slot was exceeded: {maximum_active}"
+    claimed_ids = [job_id for job_id, _, _ in won]
+    assert len(claimed_ids) == len(set(claimed_ids)) == len(job_ids), claimed_ids
 
     fresh = {job_id: service.get(job_id) for job_id in job_ids}
     assert all(row["status"] == "succeeded" for row in fresh.values()), {
@@ -490,6 +483,7 @@ def test_retry_refuses_the_statuses_that_are_not_mine_to_retry(tmp_path):
     service.claim(worker_id="w1", job_id=running["id"])
     with pytest.raises(JobError, match="job_not_retryable"):
         service.retry(running["id"], idempotency_key="rt-run-2")
+    service.cancel(running["id"])
 
     unknown = service.enqueue(task="audit", input={"chapter": "r3"}, idempotency_key="rt-unk")
     _, unknown_token = service.claim(worker_id="w1", job_id=unknown["id"])

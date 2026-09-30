@@ -302,12 +302,25 @@ describe('<App>', () => {
     stubRoutes({
       '/api/config': ok(config()),
       '/events/stream': stream.handler,
-      '/api/agent/sessions/s1?': ok({
-        session: sessionRow('s1'),
-        turns: [{ id: 't1', session_id: 's1', status: 'running' }],
-        events: [],
-        last_sequence: 3,
-        has_more: false,
+      '/api/agent/sessions/s1/events/recovery?': ok({
+        project_id: 'alpha',
+        session_id: 's1',
+        protocol_version: 1,
+        epoch: 'epoch-1',
+        cursor: 'cursor-3',
+        watermark: 3,
+        earliest_replayable_sequence: 1,
+        timeline: {
+          session: sessionRow('s1'),
+          turns: [{ id: 't1', session_id: 's1', status: 'running' }],
+          events: [
+            { sequence: 1, type: 'run_queued', turn_id: 't1' },
+            { sequence: 2, type: 'run_started', turn_id: 't1' },
+            { sequence: 3, type: 'model_started', turn_id: 't1' },
+          ],
+          last_sequence: 3,
+          has_more: false,
+        },
       }),
       '/api/agent/sessions?': pageOf([sessionRow('s1', { title: '续写第八章' })]),
     });

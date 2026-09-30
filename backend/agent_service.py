@@ -13,6 +13,8 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from threading import RLock
+from time import monotonic
 from typing import Any, Iterable, Sequence
 
 from .agent_core.cancellation import CancellationToken
@@ -91,6 +93,7 @@ MAX_AGENT_CONTEXT_CHARS = 32_000
 MAX_EVENT_PAYLOAD_CHARS = 12_000
 MAX_ASSISTANT_OUTPUT_CHARS = 80_000
 ASSISTANT_DELTA_BATCH_CHARS = 1_024
+ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS = 0.05
 
 
 # Today the model's deliverable is its answer, so that is the kind it gets. The
@@ -265,6 +268,10 @@ class AgentService:
         self._stores: dict[str, AgentStore] = {}
         self._recovered_projects: set[str] = set()
         self._task_host = AgentTaskHost()
+        self._admission_lock = RLock()
+        self._last_admitted_project: str | None = None
+        self._admission_candidate_cache: tuple[str, str] | None = None
+        self._admission_cache_expires_at = 0.0
         self._turn_order = AgentTurnOrder()
         self._event_fanout = AgentEventFanout()
         self.worker_id = f"agent_worker_{uuid.uuid4().hex}"
@@ -352,6 +359,7 @@ class AgentService:
         max_output_tokens: int | None,
         prompt: str | None = None,
         scope_override: str | None = None,
+        include_agent_memory_sources: bool = False,
     ) -> dict[str, Any]:
         """Build the exact context bundle a turn will use and bind every input to its id."""
 
@@ -395,6 +403,7 @@ class AgentService:
                 story_position_id=story_position_id,
                 reader_position_id=reader_position_id,
                 editor_selection={"text": selection_text} if selection_text else None,
+                include_agent_memory_sources=include_agent_memory_sources,
             )
         binding_payload = {
             "project_id": project_id,
@@ -477,6 +486,7 @@ class AgentService:
         fingerprint: str,
         context_window: int | None,
         max_output_tokens: int | None,
+        include_agent_memory_sources: bool = False,
     ) -> dict[str, Any]:
         """Rebuild and compare an author-visible preparation before accepting or running it."""
 
@@ -493,6 +503,7 @@ class AgentService:
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             prompt=str(context.get("query") or ""),
+            include_agent_memory_sources=include_agent_memory_sources,
         )
         if (
             str(preparation_id or "") != str(bundle.get("agent_preparation_id") or "")
@@ -533,9 +544,155 @@ class AgentService:
             expected_updated_at=str(expected_updated_at or ""),
         )
 
+    def resume_task_batch(
+        self,
+        project_id: str,
+        task_id: str,
+        batch_id: str,
+        *,
+        request_id: str,
+        expected_control_version: int,
+    ) -> dict[str, Any]:
+        """Revalidate a paused batch, record an explicit resume, then wake durable work."""
+
+        store = self._store(project_id)
+        if store.has_task_batch_control_request(batch_id, request_id):
+            replayed, _created = store.request_task_batch_resume(
+                task_id,
+                batch_id,
+                request_id=request_id,
+                expected_control_version=expected_control_version,
+                authorization_modes={},
+            )
+            return replayed
+        batch = store.get_task_batch(task_id, batch_id)
+        if batch is None:
+            raise KeyError("agent task batch not found")
+        if batch["status"] != "paused":
+            raise AgentConflict("task batch must reach a safe paused boundary before resume")
+        if any(item["status"] in {"outcome_unknown", "unknown"} for item in batch["items"]):
+            raise AgentConflict("task batch contains work with an unknown outcome")
+
+        task = store.get_task(task_id)
+        if task is None:
+            raise KeyError("agent task not found")
+        task_items = {str(item["item_id"]): item for item in task["items"]}
+        documents = self._documents(project_id)
+        authorization_modes: dict[str, str] = {}
+        for batch_item in batch["items"]:
+            if batch_item["status"] == "succeeded":
+                continue
+            task_item = task_items.get(str(batch_item["item_id"]))
+            if task_item is None:
+                raise AgentConflict("task batch item no longer has a task target")
+            if task_item["target_kind"] == "chapter":
+                target = store.story_store.get_chapter(str(task_item["target_id"]))
+                current_version = str((target or {}).get("current_revision_id") or "")
+            else:
+                current_version = str(documents.current_fingerprint(str(task_item["target_id"])) or "")
+            if not current_version or current_version != str(task_item["base_version"]):
+                raise AgentConflict("a remaining task target changed or is unavailable; refresh it before resuming")
+
+            turn_id = str(batch_item.get("turn_id") or "")
+            attempt_id = str(batch_item.get("attempt_id") or "")
+            if not turn_id and not attempt_id:
+                continue
+            turn = store.get_turn(turn_id) if turn_id else None
+            attempt = store.get_attempt(attempt_id) if attempt_id else None
+            if turn is None or attempt is None or str(attempt.get("turn_id") or "") != turn_id:
+                raise AgentConflict("task batch attempt binding is incomplete")
+            if str(turn.get("status") or "") in {"running", "outcome_unknown"} or str(
+                attempt.get("status") or ""
+            ) in {"running", "outcome_unknown"}:
+                raise AgentConflict("task batch has work without a resumable safe boundary")
+            if any(
+                str(operation.get("status") or "") in {"planned", "running", "outcome_unknown"}
+                for operation in store.list_operations(turn_id)
+            ):
+                raise AgentConflict("task batch has an operation without a proven outcome")
+            if str(attempt.get("status") or "") == "queued":
+                if any(
+                    attempt.get(key)
+                    for key in ("lease_token", "worker_id", "lease_expires_at")
+                ):
+                    raise AgentConflict("queued task attempt still carries a run lease")
+                session = store.get_session(str(turn.get("session_id") or ""))
+                if session is None:
+                    raise AgentConflict("task batch session is no longer available")
+                mode = normalize_authorization_mode(session.get("authorization_mode"))
+                config = attempt.get("config") if isinstance(attempt.get("config"), Mapping) else {}
+                try:
+                    context_budget_details(
+                        config.get("context_window"),
+                        max_output_tokens=config.get("max_output_tokens"),
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise AgentConflict("queued task attempt has an invalid token budget") from exc
+                authorization_modes[attempt_id] = mode
+
+        resumed, created = store.request_task_batch_resume(
+            task_id,
+            batch_id,
+            request_id=request_id,
+            expected_control_version=expected_control_version,
+            authorization_modes=authorization_modes,
+        )
+        if created:
+            self._schedule_queued_attempts(project_id)
+        return resumed
+
     def timeline(self, project_id: str, session_id: str, *, after: int = 0, limit: int = 200) -> dict[str, Any]:
         self._schedule_queued_attempts(project_id, session_id=session_id)
         return self._store(project_id).get_timeline(session_id, after=after, limit=limit)
+
+    def event_recovery_snapshot(self, project_id: str, session_id: str) -> dict[str, Any]:
+        """Read an atomic event/session projection without waking queued work."""
+
+        return self._store(project_id).get_event_recovery_snapshot(session_id)
+
+    def preview_event_retention(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        through_sequence: int | None = None,
+    ) -> dict[str, Any]:
+        return self._store(project_id).compact_agent_events(
+            session_id, through_sequence=through_sequence, dry_run=True
+        )
+
+    def resolve_event_stream_position(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        after: int = 0,
+        cursor: str | None = None,
+    ) -> int:
+        return self._store(project_id).resolve_event_stream_position(
+            session_id, after=after, cursor=cursor
+        )
+
+    def resolve_event_stream_context(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        after: int = 0,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        return self._store(project_id).resolve_event_stream_context(
+            session_id, after=after, cursor=cursor
+        )
+
+    @staticmethod
+    def encode_event_cursor(
+        project_id: str,
+        session_id: str,
+        epoch: str,
+        sequence: int,
+    ) -> str:
+        return AgentStore._encode_event_cursor(project_id, session_id, epoch, sequence)
 
     def list_operations(self, project_id: str, session_id: str, turn_id: str) -> list[dict[str, Any]]:
         store = self._store(project_id)
@@ -551,6 +708,13 @@ class AgentService:
         if store.get_session(session_id) is None:
             raise KeyError("agent session not found")
         return store
+
+    @staticmethod
+    def _with_artifact_revision_history(store: AgentStore, artifact: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            **dict(artifact),
+            **store.list_artifact_revision_history(str(artifact["artifact_id"])),
+        }
 
     def list_artifacts(
         self,
@@ -570,7 +734,18 @@ class AgentService:
         store = self._require_session(project_id, session_id)
         # One read for "this session has no such artifact" and "no session has it":
         # the caller may not learn that the id exists somewhere else.
-        return store.get_artifact(artifact_id, session_id=session_id)
+        artifact = store.get_artifact(artifact_id, session_id=session_id)
+        return self._with_artifact_revision_history(store, artifact) if artifact is not None else None
+
+    def list_project_artifacts(
+        self, project_id: str, *, limit: int = 100, cursor: str | None = None
+    ) -> dict[str, Any]:
+        return self._store(project_id).list_project_artifacts(limit=limit, cursor=cursor)
+
+    def get_project_artifact(self, project_id: str, artifact_id: str) -> dict[str, Any] | None:
+        store = self._store(project_id)
+        artifact = store.get_artifact(artifact_id)
+        return self._with_artifact_revision_history(store, artifact) if artifact is not None else None
 
     def _documents(self, project_id: str) -> Any:
         if self.document_service_factory is not None:
@@ -805,6 +980,7 @@ class AgentService:
             expected_artifact_version=artifact["artifact_version"],
             result=result,
         )
+        applied = self._with_artifact_revision_history(self._store(project_id), applied)
         for persisted_event in applied.get("events") or []:
             self._publish(project_id, session_id, persisted_event)
         return {
@@ -835,6 +1011,7 @@ class AgentService:
         revised = store.revise_artifact(
             artifact_id, expected_artifact_version=expected_artifact_version, patch=patch
         )
+        revised = self._with_artifact_revision_history(store, revised)
         for persisted_event in revised.get("events") or []:
             # The revision wrote its durable event inside the same transaction; this
             # only wakes the open streams, so a published frame can never precede the row.
@@ -978,6 +1155,76 @@ class AgentService:
                 run_id=str(attempt.get("run_id") or ""),
             )
 
+    def _next_agent_admission_candidate(self) -> tuple[str, str] | None:
+        """Pick the next runnable Agent attempt using a project round robin.
+
+        A paused batch or a turn waiting for an earlier author response is not
+        runnable work and must not hold up another project. Within each project
+        and session, the durable creation order remains authoritative.
+        """
+
+        now = monotonic()
+        if now < self._admission_cache_expires_at:
+            return self._admission_candidate_cache
+
+        first_by_project: dict[str, str] = {}
+        for candidate_project in sorted(self._stores):
+            candidate_store = self._stores[candidate_project]
+            for attempt in candidate_store.list_queued_attempts():
+                attempt_id = str(attempt.get("id") or "")
+                session_id = str(attempt.get("session_id") or "")
+                turn_id = str(attempt.get("turn_id") or "")
+                if not attempt_id or not session_id or not turn_id:
+                    continue
+                if candidate_store.attempt_blocked_by_task_batch_control(attempt_id):
+                    continue
+                turns = candidate_store.list_turns(session_id)
+                current_index = next(
+                    (index for index, turn in enumerate(turns) if str(turn.get("id")) == turn_id),
+                    None,
+                )
+                if current_index is None:
+                    continue
+                if any(
+                    str(turn.get("status") or "") in {"queued", "running", "waiting_user"}
+                    for turn in turns[:current_index]
+                ):
+                    continue
+                first_by_project[candidate_project] = attempt_id
+                break
+
+        if not first_by_project:
+            candidate = None
+        else:
+            projects = sorted(first_by_project)
+            cursor = self._last_admitted_project
+            next_project = next(
+                (project for project in projects if cursor is not None and project > cursor),
+                projects[0],
+            )
+            candidate = (next_project, first_by_project[next_project])
+        self._admission_candidate_cache = candidate
+        self._admission_cache_expires_at = now + 0.05
+        return candidate
+
+    def _claim_agent_attempt_fairly(self, project_id: str, attempt_id: str) -> dict[str, Any] | None:
+        """Claim only the next runnable project turn, then advance the cursor."""
+
+        with self._admission_lock:
+            candidate = self._next_agent_admission_candidate()
+            if candidate != (str(project_id), str(attempt_id)):
+                return None
+            claimed = self._store(str(project_id)).claim_attempt(
+                str(attempt_id), worker_id=self.worker_id
+            )
+            if claimed is not None:
+                self._last_admitted_project = str(project_id)
+                self._invalidate_admission_candidate_cache()
+            return claimed
+
+    def _invalidate_admission_candidate_cache(self) -> None:
+        self._admission_cache_expires_at = 0.0
+
     def _append(
         self,
         project_id: str,
@@ -1019,6 +1266,7 @@ class AgentService:
         attempt_id: str | None = None,
         run_id: str | None = None,
     ) -> None:
+        self._invalidate_admission_candidate_cache()
         self._task_host.schedule_turn(
             project_id,
             session_id,
@@ -1078,6 +1326,9 @@ class AgentService:
         provider: str = "",
         model: str = "",
         reasoning_effort: str = "none",
+        task_id: str | None = None,
+        batch_id: str | None = None,
+        item_id: str | None = None,
     ) -> Submission:
         prompt = str(content or "").strip()
         if not prompt:
@@ -1096,16 +1347,43 @@ class AgentService:
         session = store.get_session(session_id)
         if session is None:
             raise KeyError("agent session not found")
+        raw_binding = (task_id, batch_id, item_id)
+        requested_binding = tuple(str(value or "").strip() for value in raw_binding)
+        if any(value is not None for value in raw_binding) and not all(requested_binding):
+            raise ValueError("task_id, batch_id and item_id must be provided together")
+
+        def validate_existing_binding(existing_turn: Mapping[str, Any]) -> None:
+            existing_binding = store.get_turn_batch_binding(str(existing_turn.get("id") or ""))
+            requested = (
+                {
+                    "task_id": requested_binding[0],
+                    "batch_id": requested_binding[1],
+                    "item_id": requested_binding[2],
+                }
+                if all(requested_binding)
+                else None
+            )
+            if existing_binding != requested:
+                raise AgentConflict("request_id was already used with a different task batch binding")
+
         existing = store.find_turn_by_request(session_id, request_id)
         if existing is not None:
             if str(existing.get("prompt") or "") != prompt:
                 raise AgentConflict("request_id was already used with different content")
+            validate_existing_binding(existing)
             if existing.get("status") == "queued" and existing.get("current_attempt_id"):
                 self._schedule_turn(project_id, session_id, existing, attempt_id=str(existing["current_attempt_id"]))
             return Submission(
                 session=store.public_session(session) or {},
                 turn=store.public_turn(existing) or {},
                 created=False,
+            )
+        if all(requested_binding):
+            store.validate_task_batch_binding(
+                session_id,
+                task_id=requested_binding[0],
+                batch_id=requested_binding[1],
+                item_id=requested_binding[2],
             )
         del provider, model, reasoning_effort
         provider_snapshot = self._provider_snapshot(project_id)
@@ -1166,8 +1444,6 @@ class AgentService:
         else:
             turn_context.pop("context_preparation_id", None)
             turn_context.pop("context_fingerprint", None)
-        if not str(session.get("title") or "").strip():
-            session = store.update_session_title(session_id, prompt[:160])
         try:
             turn = store.create_turn(
                 session_id,
@@ -1179,6 +1455,9 @@ class AgentService:
                 model=str(provider_snapshot["model"]),
                 reasoning_effort=str(provider_snapshot["reasoning_effort"]),
                 config=provider_snapshot,
+                task_id=requested_binding[0] if all(requested_binding) else None,
+                batch_id=requested_binding[1] if all(requested_binding) else None,
+                item_id=requested_binding[2] if all(requested_binding) else None,
             )
         except sqlite3.IntegrityError:
             # Two service processes can pass the read-before-insert check at
@@ -1189,13 +1468,18 @@ class AgentService:
                 raise
             if str(existing.get("prompt") or "") != prompt:
                 raise AgentConflict("request_id was already used with different content")
+            validate_existing_binding(existing)
             if existing.get("status") == "queued" and existing.get("current_attempt_id"):
                 self._schedule_turn(project_id, session_id, existing, attempt_id=str(existing["current_attempt_id"]))
+            if not str(session.get("title") or "").strip():
+                session = store.update_session_title(session_id, prompt[:160])
             return Submission(
                 session=store.public_session(session) or {},
                 turn=store.public_turn(existing) or {},
                 created=False,
             )
+        if not str(session.get("title") or "").strip():
+            session = store.update_session_title(session_id, prompt[:160])
         attempt_id = str(turn.get("current_attempt_id") or "")
         attempt = store.get_attempt(attempt_id) if attempt_id else None
         run_id = str((attempt or {}).get("run_id") or f"agent_run_{uuid.uuid4().hex}")
@@ -1287,7 +1571,6 @@ class AgentService:
         store: AgentStore | None = None,
     ) -> None:
         payload = dict(event.payload)
-        assistant_text_snapshot: str | None = None
         if event.type == "assistant_message_delta":
             delta = str(payload.get("text_delta") or "")
             assistant_text.append(delta)
@@ -1299,29 +1582,39 @@ class AgentService:
                     return
                 delta = "".join(assistant_delta_buffer)
                 assistant_delta_buffer.clear()
-            payload = {"text_delta": delta}
-            assistant_text_snapshot = "".join(assistant_text)
+            self._persist_assistant_delta_batch(
+                project_id,
+                session_id,
+                turn_id,
+                run_id,
+                attempt_id,
+                delta,
+                assistant_text_snapshot="".join(assistant_text),
+                status=event.status,
+                worker_id=worker_id,
+                lease_token=lease_token,
+                store=store,
+            )
+            return
         elif event.type == "assistant_message_completed":
             text = str(payload.get("text") or "")
             if len(text) > MAX_ASSISTANT_OUTPUT_CHARS:
                 raise ValueError("assistant output exceeds the Agent response limit")
             assistant_text[:] = [text]
             if assistant_delta_buffer:
-                store = store or self._store(project_id)
-                with store.story_store.connection_scope():
-                    self._append(
-                        project_id,
-                        session_id,
-                        turn_id=turn_id,
-                        run_id=run_id,
-                        attempt_id=attempt_id,
-                        event_type="assistant_message_delta",
-                        status="running",
-                        payload={"text_delta": "".join(assistant_delta_buffer)},
-                        worker_id=worker_id,
-                        lease_token=lease_token,
-                        store=store,
-                    )
+                self._persist_assistant_delta_batch(
+                    project_id,
+                    session_id,
+                    turn_id,
+                    run_id,
+                    attempt_id,
+                    "".join(assistant_delta_buffer),
+                    assistant_text_snapshot=text,
+                    status="running",
+                    worker_id=worker_id,
+                    lease_token=lease_token,
+                    store=store,
+                )
                 assistant_delta_buffer.clear()
             # The final assistant event is emitted by finalize_success inside
             # the same SQLite transaction as the succeeded turn/history fact.
@@ -1336,14 +1629,6 @@ class AgentService:
         payload = bounded_value(payload, MAX_EVENT_PAYLOAD_CHARS)
         store = store or self._store(project_id)
         with store.story_store.connection_scope():
-            if assistant_text_snapshot is not None:
-                store.update_turn(
-                    turn_id,
-                    assistant_text=assistant_text_snapshot,
-                    attempt_id=attempt_id,
-                    worker_id=worker_id,
-                    lease_token=lease_token,
-                )
             self._append(
                 project_id,
                 session_id,
@@ -1352,6 +1637,46 @@ class AgentService:
                 attempt_id=attempt_id,
                 event_type=event.type,
                 status=event.status,
+                payload=payload,
+                worker_id=worker_id,
+                lease_token=lease_token,
+                store=store,
+            )
+
+    def _persist_assistant_delta_batch(
+        self,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        run_id: str,
+        attempt_id: str,
+        delta: str,
+        *,
+        assistant_text_snapshot: str,
+        status: str,
+        worker_id: str | None,
+        lease_token: str | None,
+        store: AgentStore | None,
+    ) -> None:
+        """Persist one bounded assistant delta and its cumulative turn text together."""
+        store = store or self._store(project_id)
+        payload = bounded_value({"text_delta": delta}, MAX_EVENT_PAYLOAD_CHARS)
+        with store.story_store.connection_scope():
+            store.update_turn(
+                turn_id,
+                assistant_text=assistant_text_snapshot,
+                attempt_id=attempt_id,
+                worker_id=worker_id,
+                lease_token=lease_token,
+            )
+            self._append(
+                project_id,
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="assistant_message_delta",
+                status=status,
                 payload=payload,
                 worker_id=worker_id,
                 lease_token=lease_token,
@@ -1746,6 +2071,7 @@ class AgentService:
             header_builder=lambda _payload: agent_wire_headers(endpoint["provider"], session_id, project_id),
             # Provider→core 直接按宿主的 durable delta 批次出口，避免每个 token 都构造整份快照。
             text_delta_batch_chars=ASSISTANT_DELTA_BATCH_CHARS,
+            text_delta_batch_max_wait_seconds=ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS,
         )
 
     def _pending_with_previews(
@@ -1853,7 +2179,7 @@ class AgentService:
             return
         claimed = None
         while not token.cancelled:
-            claimed = store.claim_attempt(attempt_id, worker_id=self.worker_id)
+            claimed = self._claim_agent_attempt_fairly(project_id, attempt_id)
             if claimed is not None:
                 break
             current_attempt = store.get_attempt(attempt_id)
@@ -1861,6 +2187,10 @@ class AgentService:
                 # Another process may have won the durable claim, or an
                 # author may have canceled the attempt.  Do not spin forever
                 # on a row that this task can no longer own.
+                return
+            if store.attempt_blocked_by_task_batch_control(attempt_id):
+                # A task pause is not a cancellation. Leave the attempt queued
+                # for explicit resume, and release this in-process task slot.
                 return
             await asyncio.sleep(min(0.25, max(0.02, self.heartbeat_interval)))
         if claimed is None:
@@ -1913,6 +2243,7 @@ class AgentService:
                         fingerprint=fingerprint,
                         context_window=context_window,
                         max_output_tokens=max_output_tokens,
+                        include_agent_memory_sources=True,
                     )
                 except AgentContextPreviewConflict as exc:
                     raise AgentEngineBlocked(exc.code, str(exc)) from exc
@@ -1927,6 +2258,7 @@ class AgentService:
                     context_window=context_window,
                     max_output_tokens=max_output_tokens,
                     prompt=str(turn.get("prompt") or ""),
+                    include_agent_memory_sources=True,
                 )
             self._require_core_engine(store, session_id)
             self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
@@ -1978,10 +2310,22 @@ class AgentService:
             memory_snapshot: dict[str, Any]
             try:
                 agent_memory = AgentMemoryStore(store.story_store)
-                memory_sources = sorted(
-                    agent_memory.context_sources(
+                prepared_memory_sources = prepared_context_bundle.pop(
+                    "_agent_memory_sources", None
+                )
+                prepared_memory_source_count = prepared_context_bundle.pop(
+                    "_agent_memory_source_count", None
+                )
+                if not isinstance(prepared_memory_sources, list):
+                    prepared_memory_sources = agent_memory.context_sources(
                         str(turn.get("prompt") or ""),
                         limit=8,
+                    )
+                memory_sources = sorted(
+                    (
+                        dict(source)
+                        for source in prepared_memory_sources
+                        if isinstance(source, Mapping)
                     ),
                     key=lambda source: (int(source.get("priority") or 0), str(source.get("source_id") or "")),
                 )
@@ -1990,7 +2334,13 @@ class AgentService:
                 # 从工作记忆/长期记忆两侧照样进 system 消息）。
                 if turn_scope.get("missing_viewer"):
                     memory_blocked = []
-                    memory_unjudged = len(memory_sources)
+                    memory_unjudged = (
+                        int(prepared_memory_source_count)
+                        if isinstance(prepared_memory_source_count, int)
+                        and not isinstance(prepared_memory_source_count, bool)
+                        and prepared_memory_source_count >= 0
+                        else len(memory_sources)
+                    )
                     memory_sources = []
                 else:
                     memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
@@ -2180,30 +2530,24 @@ class AgentService:
             return session, attempt, history, context, registry, harness
 
         try:
-            self._append(
-                project_id,
+            start_events = store.append_event_batch(
                 session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                event_type="run_started",
-                status="running",
-                payload={"attempt": attempt_count},
+                [
+                    {
+                        "turn_id": turn_id,
+                        "run_id": run_id,
+                        "attempt_id": attempt_id,
+                        "event_type": event_type,
+                        "status": "running",
+                        "payload": {"attempt": attempt_count},
+                    }
+                    for event_type in ("run_started", "model_started")
+                ],
                 worker_id=self.worker_id,
                 lease_token=lease_token,
             )
-            self._append(
-                project_id,
-                session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                event_type="model_started",
-                status="running",
-                payload={"attempt": attempt_count},
-                worker_id=self.worker_id,
-                lease_token=lease_token,
-            )
+            for event in start_events:
+                self._publish(project_id, session_id, event)
             # 这两条已经落库并 `_publish` 了：先把它交出去，再去做那段不撒手的回合前言
             # （引擎绑定、历史、记忆检索、注册表、harness）。放在同一个 try 里，
             # 所以掉 lease 时仍然走原来那条 `AgentConflict → 静默返回` 的路。
@@ -2250,16 +2594,112 @@ class AgentService:
         completion_payload: dict[str, Any] = {}
         deferred_events: list[HarnessEvent] = []
         assistant_delta_buffer: list[str] = []
+        assistant_delta_first_emitted = False
+        assistant_delta_flush_task: asyncio.Task[Any] | None = None
+        assistant_delta_flush_error: Exception | None = None
         heartbeat_task: asyncio.Task[Any] | None = None
 
+        async def flush_assistant_delta_buffer() -> None:
+            nonlocal assistant_delta_flush_task
+            task = assistant_delta_flush_task
+            current = asyncio.current_task()
+            assistant_delta_flush_task = None
+            if task is not None and task is not current and not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if not assistant_delta_buffer:
+                return
+            delta = "".join(assistant_delta_buffer)
+            assistant_delta_buffer.clear()
+            self._persist_assistant_delta_batch(
+                project_id,
+                session_id,
+                turn_id,
+                run_id,
+                attempt_id,
+                delta,
+                assistant_text_snapshot="".join(assistant_text),
+                status="running",
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+                store=store,
+            )
+
+        async def timed_assistant_delta_flush() -> None:
+            nonlocal assistant_delta_flush_task, assistant_delta_flush_error
+            current = asyncio.current_task()
+            try:
+                await asyncio.sleep(ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS)
+                await flush_assistant_delta_buffer()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # Surface asynchronous persistence failures at the next
+                # harness boundary or immediately after the stream returns.
+                assistant_delta_flush_error = exc
+            finally:
+                if assistant_delta_flush_task is current:
+                    assistant_delta_flush_task = None
+
+        def schedule_assistant_delta_flush() -> None:
+            nonlocal assistant_delta_flush_task
+            if not assistant_delta_buffer:
+                return
+            if assistant_delta_flush_task is None or assistant_delta_flush_task.done():
+                assistant_delta_flush_task = asyncio.create_task(timed_assistant_delta_flush())
+
         async def on_event(event: HarnessEvent) -> None:
+            nonlocal assistant_delta_first_emitted
+            if assistant_delta_flush_error is not None:
+                raise assistant_delta_flush_error
             if event.type == "run_usage":
                 usage.update(dict(event.payload))
             if event.type == "assistant_message_completed":
                 completion_payload.update(dict(event.payload))
+            if event.type != "assistant_message_delta":
+                # Keep timeline ordering stable: pending text is durable before
+                # a tool, completion, or terminal event becomes observable.
+                await flush_assistant_delta_buffer()
             if event.type in {"run_failed", "run_canceled"}:
                 # 终态事件归 finalize 那一次事务写。投影器那份在这里落地，作者就会在同一份
                 # 时间线上读到两个结局，而且事件里的代码与 turn 行的代码各说各话。
+                return
+            if event.type == "assistant_message_delta":
+                if not assistant_delta_first_emitted:
+                    assistant_delta_first_emitted = True
+                    await self._record_harness_event(
+                        project_id,
+                        session_id,
+                        turn_id,
+                        run_id,
+                        attempt_id,
+                        event,
+                        assistant_text,
+                        deferred_events,
+                        None,
+                        self.worker_id,
+                        lease_token,
+                        store=store,
+                    )
+                    return
+                await self._record_harness_event(
+                    project_id,
+                    session_id,
+                    turn_id,
+                    run_id,
+                    attempt_id,
+                    event,
+                    assistant_text,
+                    deferred_events,
+                    assistant_delta_buffer,
+                    self.worker_id,
+                    lease_token,
+                    store=store,
+                )
+                if assistant_delta_buffer:
+                    schedule_assistant_delta_flush()
+                else:
+                    await flush_assistant_delta_buffer()
                 return
             await self._record_harness_event(
                 project_id,
@@ -2308,6 +2748,11 @@ class AgentService:
                     settings_snapshot=dict(attempt.get("config") or {}),
                     cancellation_token=token,
                 )
+            if assistant_delta_flush_error is not None:
+                raise assistant_delta_flush_error
+            await flush_assistant_delta_buffer()
+            if isinstance(result.usage, Mapping):
+                usage.update(dict(result.usage))
             if result.status == "canceled":
                 raise CoreRunCanceled()
             if result.status == "failed":
@@ -2331,6 +2776,7 @@ class AgentService:
                         {"type": item.type, "payload": item.payload}
                         for item in deferred_events
                     ],
+                    usage=usage or None,
                     worker_id=self.worker_id,
                     lease_token=lease_token,
                     # core 的暂停没有框架的 checkpoint 可续，恢复靠 P08#2 那份 checkpoint：
@@ -2401,6 +2847,17 @@ class AgentService:
                 # summary instead of racing the filesystem write.
                 self._publish(project_id, session_id, finalized["event"])
         except CoreRunCanceled:
+            await flush_assistant_delta_buffer()
+            try:
+                store.update_turn(
+                    turn_id,
+                    assistant_text="",
+                    attempt_id=attempt_id,
+                    worker_id=self.worker_id,
+                    lease_token=lease_token,
+                )
+            except AgentConflict:
+                pass
             try:
                 finalized = store.finalize_terminal(
                     attempt_id=attempt_id,
@@ -2409,6 +2866,7 @@ class AgentService:
                     error_message="已取消",
                     worker_id=self.worker_id,
                     lease_token=lease_token,
+                    usage=usage or None,
                     run_id=run_id,
                     event_type="run_canceled",
                     payload={"message": "已取消"},
@@ -2417,6 +2875,7 @@ class AgentService:
             except AgentConflict:
                 pass
         except Exception as exc:  # provider and model failures are explicit product states
+            await flush_assistant_delta_buffer()
             code, message = self._safe_failure_with_context(
                 exc,
                 provider=provider,
@@ -2454,6 +2913,20 @@ class AgentService:
                     )
                 except AgentConflict:
                     partial_text = ""
+            elif code not in degraded_codes:
+                # Live deltas may already have been delivered and journalled,
+                # but a non-degraded failure is not a completed answer in the
+                # turn's answer column.
+                try:
+                    store.update_turn(
+                        turn_id,
+                        assistant_text="",
+                        attempt_id=attempt_id,
+                        worker_id=self.worker_id,
+                        lease_token=lease_token,
+                    )
+                except AgentConflict:
+                    pass
             logger.exception(
                 "StoryIDE agent run failed code=%s exception_type=%s",
                 code,
@@ -2467,6 +2940,7 @@ class AgentService:
                     error_message=message,
                     worker_id=self.worker_id,
                     lease_token=lease_token,
+                    usage=usage or None,
                     run_id=run_id,
                     event_type="run_failed",
                     payload={
@@ -2494,9 +2968,20 @@ class AgentService:
             except AgentConflict:
                 pass
         finally:
+            if assistant_delta_flush_task is not None:
+                assistant_delta_flush_task.cancel()
+                await asyncio.gather(assistant_delta_flush_task, return_exceptions=True)
             if heartbeat_task is not None:
                 heartbeat_task.cancel()
                 await asyncio.gather(heartbeat_task, return_exceptions=True)
+            batch_binding = store.get_turn_batch_binding(turn_id)
+            if batch_binding is not None:
+                store.settle_task_batch_pause(batch_binding["batch_id"])
+            # A shared SQLite admission slot may have blocked work in another
+            # project. Wake every project this service already owns when a run
+            # releases its slot, preserving the AgentService as the runner.
+            for queued_project_id in tuple(self._stores):
+                self._schedule_queued_attempts(queued_project_id)
             await self._notify_session(project_id, session_id)
 
     async def _heartbeat_attempt(
@@ -2802,7 +3287,11 @@ class AgentService:
             attempt_id=str(retry_attempt["id"]),
             event_type="run_retry",
             status="queued",
-            payload={"previous_status": turn["status"]},
+            payload={
+                "previous_status": turn["status"],
+                "attempt_no": retry_attempt.get("attempt_no"),
+                "retry_of_attempt_id": retry_attempt.get("retry_of_attempt_id"),
+            },
         )
         self._schedule_turn(
             project_id,
@@ -2832,13 +3321,25 @@ class AgentService:
             await self._notify_session(project_id, session_id)
         return store.public_turn(store.get_turn(turn_id) or turn) or {}
 
-    async def events_stream(self, project_id: str, session_id: str, *, after: int = 0) -> AsyncIterator[dict[str, Any]]:
+    async def events_stream(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        after: int = 0,
+        cursor: str | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
         store = self._store(project_id)
         if store.get_session(session_id) is None:
             raise KeyError("agent session not found")
+        # Recheck when iteration starts as well as before the HTTP response. A
+        # maintenance transaction may have compacted the cursor in that gap.
+        resolved_after = store.resolve_event_stream_position(
+            session_id, after=after, cursor=cursor
+        )
         queue = self._event_fanout.subscribe(project_id, session_id)
         key = (project_id, session_id)
-        last = max(0, int(after))
+        last = resolved_after
         batch = 500
         first_frame = True
         try:

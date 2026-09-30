@@ -10,7 +10,12 @@ import {
   type TargetRead,
 } from '../../state/artifacts';
 import { applyUnavailable, lineDiff, mergeRows } from '../../domain/diff';
-import type { AgentArtifactRow } from '../../services/agent';
+import {
+  fetchProjectArtifact,
+  fetchProjectArtifactPage,
+  type AgentArtifactRow,
+} from '../../services/agent';
+import type { AgentAttemptView } from '../../domain/agentStream';
 import { cn } from '../../lib/utils';
 
 /**
@@ -25,10 +30,12 @@ export function ArtifactList({
   projectId,
   sessionId,
   turnId,
+  attempts = [],
 }: {
   projectId: string;
   sessionId: string;
   turnId: string;
+  attempts?: AgentAttemptView[];
 }) {
   // The selector must return the stored array itself: filtering inside it would hand
   // zustand a new array on every snapshot and React re-renders forever.
@@ -37,8 +44,8 @@ export function ArtifactList({
   if (mine.length === 0) return null;
   return (
     <ul className="flex flex-col gap-1.5" aria-label="本回合的成果">
-      {mine.map((row) => (
-        <ArtifactCard key={row.artifact_id} projectId={projectId} sessionId={sessionId} row={row} />
+        {mine.map((row) => (
+        <ArtifactCard key={row.artifact_id} projectId={projectId} sessionId={sessionId} row={row} attempts={attempts} />
       ))}
     </ul>
   );
@@ -51,14 +58,22 @@ const STATUS_LABEL: Record<AgentArtifactRow['status'], string> = {
   discarded: '已丢弃',
 };
 
+const ATTEMPT_STATUS_LABEL: Record<string, string> = {
+  queued: '排队中', running: '执行中', waiting_user: '等待确认', succeeded: '已完成',
+  failed: '失败', canceled: '已取消', expired: '已过期', outcome_unknown: '结果未知',
+  resolved: '已交接', reconciled: '已核对',
+};
+
 function ArtifactCard({
   projectId,
   sessionId,
   row,
+  attempts,
 }: {
   projectId: string;
   sessionId: string;
   row: AgentArtifactRow;
+  attempts: AgentAttemptView[];
 }) {
   const body = useArtifactsStore((state) => state.bodies[row.artifact_id]);
   const target = useArtifactsStore((state) => state.targets[row.artifact_id]);
@@ -74,6 +89,18 @@ function ArtifactCard({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [comparing, setComparing] = useState(false);
+  const [sourceArtifact, setSourceArtifact] = useState<AgentArtifactRow | null>(null);
+  const [sourceUnavailable, setSourceUnavailable] = useState(false);
+  const [sourceLoading, setSourceLoading] = useState(false);
+  const [sourceBodyOpen, setSourceBodyOpen] = useState(false);
+  const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
+  const [sourceOptions, setSourceOptions] = useState<AgentArtifactRow[]>([]);
+  const [sourceCursor, setSourceCursor] = useState<string | null>(null);
+  const [sourceHasMore, setSourceHasMore] = useState(false);
+  const [sourcePageLoading, setSourcePageLoading] = useState(false);
+  const [selectedParent, setSelectedParent] = useState('');
+  const [sourceNotice, setSourceNotice] = useState<string | null>(null);
+  const originAttempt = attempts.find((attempt) => attempt.id === row.attempt_id);
 
   useEffect(() => {
     if (!editing || body) return;
@@ -85,11 +112,94 @@ function ArtifactCard({
     setComparing(false);
   }, [row.artifact_version]);
 
+  useEffect(() => {
+    const parentId = row.parent_artifact_id;
+    if (!parentId) {
+      setSourceArtifact(null);
+      setSourceUnavailable(false);
+      setSourceLoading(false);
+      setSourceBodyOpen(false);
+      return;
+    }
+    const controller = new AbortController();
+    setSourceArtifact(null);
+    setSourceUnavailable(false);
+    setSourceLoading(true);
+    setSourceBodyOpen(false);
+    void fetchProjectArtifact(projectId, parentId, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.kind === 'ok') setSourceArtifact(result.artifact);
+      else setSourceUnavailable(true);
+      setSourceLoading(false);
+    }).catch(() => {
+      if (controller.signal.aborted) return;
+      setSourceUnavailable(true);
+      setSourceLoading(false);
+    });
+    return () => controller.abort();
+  }, [projectId, row.parent_artifact_id]);
+
+  async function readSourcePage(cursor: string | null = null, replace = false) {
+    setSourcePageLoading(true);
+    setSourceNotice(null);
+    const result = await fetchProjectArtifactPage(projectId, { limit: 100, cursor });
+    setSourcePageLoading(false);
+    if (result.kind !== 'ok') {
+      setSourceNotice(
+        result.kind === 'unauthorized'
+          ? '当前项目不可读取来源成果。'
+          : result.kind === 'failed'
+            ? `读取来源列表失败：${result.detail}`
+            : '来源成果列表暂不可用。',
+      );
+      return;
+    }
+    setSourceOptions((current) => {
+      const combined = replace ? [] : current;
+      const known = new Set(combined.map((item) => item.artifact_id));
+      return [...combined, ...result.artifacts.filter((item) => !known.has(item.artifact_id))];
+    });
+    setSourceCursor(result.nextCursor);
+    setSourceHasMore(result.hasMore);
+  }
+
+  function openSourcePicker() {
+    setSelectedParent(row.parent_artifact_id ?? '');
+    setSourceOptions([]);
+    setSourceCursor(null);
+    setSourceHasMore(false);
+    setSourceNotice(null);
+    setSourcePickerOpen(true);
+    void readSourcePage(null, true);
+  }
+
+  async function saveSourceLink() {
+    const outcome = await revise(projectId, sessionId, row.artifact_id, {
+      expectedArtifactVersion: row.artifact_version,
+      parentArtifactId: selectedParent || null,
+    });
+    if (outcome === 'ok') {
+      setSourcePickerOpen(false);
+      setSourceNotice(null);
+      return;
+    }
+    setSourceNotice(
+      outcome === 'conflict'
+        ? '成果已被其他操作修订，请重新读取后再关联来源。'
+        : outcome === 'not-found'
+          ? '成果或来源已不可读取。'
+          : '来源关系未保存；请检查成果状态后重试。',
+    );
+  }
+
   const targetLine = row.target_document_id
     ? `目标文档 ${target ? target.path : row.target_document_id}`
-    : row.target_chapter_id
-      ? `目标章节 ${row.target_chapter_id}`
-      : '未绑定目标，只能阅读';
+      : row.target_chapter_id
+        ? `目标章节 ${row.target_chapter_id}`
+        : '未绑定目标，只能阅读';
+  const revisionHistory = body?.revision_history ?? row.revision_history ?? [];
+  const revisionHistoryTruncated =
+    body?.revision_history_truncated ?? row.revision_history_truncated ?? false;
 
   return (
     <li
@@ -115,6 +225,11 @@ function ArtifactCard({
       <p className="text-ink-3">
         {targetLine} · {row.content_chars} 字
         {row.base_fingerprint ? ` · 基于 ${row.base_fingerprint.slice(0, 8)}` : ''}
+        {row.task_id ? ` · 任务 ${row.task_id}` : ''}
+        {row.item_id ? ` · 目标项 ${row.item_id}` : ''}
+        {originAttempt
+          ? ` · 来自第 ${originAttempt.attempt_no} 次尝试（${ATTEMPT_STATUS_LABEL[originAttempt.status] ?? originAttempt.status}）`
+          : ` · 执行记录 ${row.attempt_id}`}
       </p>
 
       {row.incomplete ? (
@@ -123,10 +238,100 @@ function ArtifactCard({
         </p>
       ) : null}
 
-      {row.status === 'applied' && row.applied_operation_id ? (
-        <p className="text-ink-3">
-          写入凭据 <code className="break-all">{row.applied_operation_id}</code>
-        </p>
+      {revisionHistory.length > 0 ? (
+        <details className="rounded-control bg-inset px-2 py-1.5 text-ink-2" data-testid="artifact-revision-history">
+          <summary className="cursor-pointer">版本记录（{revisionHistory.length}）</summary>
+          {revisionHistoryTruncated ? (
+            <p className="mt-1 text-ink-3">这里只显示最近的 100 条版本记录。</p>
+          ) : null}
+          <p className="mt-1 text-ink-3">记录包含正文指纹和时间；旧版正文未保存。</p>
+          <ol className="mt-1 flex flex-col gap-1">
+            {revisionHistory.map((entry) => {
+              const label = entry.type === 'artifact_staged'
+                ? '初次生成'
+                : entry.type === 'artifact_revised'
+                  ? '作者修订'
+                  : entry.type === 'artifact_applied'
+                    ? '授权应用'
+                    : entry.type;
+              return (
+                <li key={`${entry.sequence}-${entry.type}`} className="border-l border-line pl-2">
+                  <p>第 {entry.artifact_version} 版 · {label}{entry.status ? ` · ${STATUS_LABEL[entry.status as AgentArtifactRow['status']] ?? entry.status}` : ''}</p>
+                  {entry.content_sha256 ? (
+                    <p className="text-ink-3">正文指纹 <code className="break-all">{entry.content_sha256}</code></p>
+                  ) : null}
+                  <time className="text-ink-3" dateTime={entry.created_at}>{entry.created_at}</time>
+                </li>
+              );
+            })}
+          </ol>
+        </details>
+      ) : null}
+
+      {row.parent_artifact_id ? (
+        <div className="flex flex-col gap-1 rounded-control bg-inset px-2 py-1.5" data-testid="artifact-source">
+          {sourceArtifact ? (
+            <>
+              <p className="text-ink-2">
+                来源成果：{sourceArtifact.title || '未命名成果'} · 第 {sourceArtifact.artifact_version} 版
+                {sourceArtifact.status ? ` · ${STATUS_LABEL[sourceArtifact.status] ?? sourceArtifact.status}` : ''}
+              </p>
+              {sourceArtifact.task_id || sourceArtifact.item_id ? (
+                <p className="text-ink-3">
+                  {sourceArtifact.task_id ? `来源任务 ${sourceArtifact.task_id}` : ''}
+                  {sourceArtifact.task_id && sourceArtifact.item_id ? ' · ' : ''}
+                  {sourceArtifact.item_id ? `目标项 ${sourceArtifact.item_id}` : ''}
+                </p>
+              ) : null}
+              <p className="text-ink-3" title={sourceArtifact.attempt_id}>
+                来源执行记录 <code className="break-all">{sourceArtifact.attempt_id}</code>
+              </p>
+              {sourceBodyOpen && sourceArtifact.content !== undefined ? (
+                <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-control bg-field px-2 py-1.5 font-sans text-[12px]">
+                  {sourceArtifact.content}
+                </pre>
+              ) : (
+                <span>
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    disabled={sourceLoading || sourceArtifact.content === undefined}
+                    onClick={() => setSourceBodyOpen(true)}
+                  >
+                    {sourceLoading ? '读取来源中' : '查看来源正文'}
+                  </Button>
+                </span>
+              )}
+            </>
+          ) : (
+            <p role="status" className="text-ink-3">
+              {sourceLoading
+                ? '正在读取来源成果…'
+                : sourceUnavailable
+                  ? `来源成果当前不可读取，保留原关联 ID：${row.parent_artifact_id}`
+                  : `来源成果 ID：${row.parent_artifact_id}`}
+            </p>
+          )}
+        </div>
+      ) : null}
+
+      {row.status === 'applied' ? (
+        <div className="flex flex-col gap-0.5 text-ink-3" data-testid="artifact-applied-result">
+          <p>
+            写入凭据{' '}
+            <code className="break-all">
+              {row.applied_result?.operation_id ?? row.applied_operation_id ?? '旧记录未保存操作编号'}
+            </code>
+          </p>
+          {row.applied_result?.path ? <p>写入目标 {row.applied_result.path}</p> : null}
+          {row.applied_result?.content_fingerprint ? (
+            <p>写入后指纹 <code className="break-all">{row.applied_result.content_fingerprint}</code></p>
+          ) : null}
+          {row.applied_result?.chapter_revision_id ? (
+            <p>章节修订 <code className="break-all">{row.applied_result.chapter_revision_id}</code></p>
+          ) : null}
+          {row.applied_result?.replayed ? <p>本次确认复用了同一笔已完成写入记录。</p> : null}
+        </div>
       ) : null}
 
       {body ? (
@@ -173,6 +378,11 @@ function ArtifactCard({
             修订
           </Button>
         ) : null}
+        {row.status === 'staged' && !sourcePickerOpen ? (
+          <Button size="xs" variant="quiet" onClick={openSourcePicker}>
+            {row.parent_artifact_id ? '修改来源' : '关联来源'}
+          </Button>
+        ) : null}
         {row.status === 'staged' ? (
           <Button
             size="xs"
@@ -186,6 +396,56 @@ function ArtifactCard({
           </Button>
         ) : null}
       </span>
+
+      {sourcePickerOpen ? (
+        <span className="flex flex-col gap-1 rounded-control border border-line bg-surface px-2 py-1.5">
+          <label className="flex flex-col gap-1 text-ink-2">
+            来源成果
+            <select
+              aria-label="来源成果"
+              value={selectedParent}
+              onChange={(event) => setSelectedParent(event.target.value)}
+              disabled={sourcePageLoading}
+              className="rounded-control bg-field px-2 py-1 text-ink"
+            >
+              <option value="">不关联来源</option>
+              {sourceOptions
+                .filter((option) => option.artifact_id !== row.artifact_id)
+                .map((option) => (
+                  <option key={option.artifact_id} value={option.artifact_id}>
+                    {option.title || '未命名成果'} · 第 {option.artifact_version} 版 · {STATUS_LABEL[option.status] ?? option.status}
+                  </option>
+                ))}
+            </select>
+          </label>
+          {sourceHasMore ? (
+            <Button
+              size="xs"
+              variant="quiet"
+              disabled={sourcePageLoading || !sourceCursor}
+              onClick={() => void readSourcePage(sourceCursor, false)}
+            >
+              {sourcePageLoading ? '读取中' : '加载更多来源'}
+            </Button>
+          ) : null}
+          {sourceNotice ? <p role="status" className="text-orange">{sourceNotice}</p> : null}
+          <span className="flex items-center gap-1">
+            <Button
+              size="xs"
+              variant="accent"
+              disabled={sourcePageLoading}
+              onClick={() => void saveSourceLink()}
+            >
+              保存来源关系
+            </Button>
+            <Button size="xs" variant="quiet" onClick={() => setSourcePickerOpen(false)}>
+              取消
+            </Button>
+          </span>
+        </span>
+      ) : null}
+
+      {sourceNotice && !sourcePickerOpen ? <p role="status" className="text-orange">{sourceNotice}</p> : null}
 
       {comparing ? (
         <ArtifactDiff

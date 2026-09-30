@@ -11,6 +11,8 @@ import {
   setAuthorizationMode,
   fetchArtifact,
   fetchArtifactPage,
+  fetchProjectArtifact,
+  fetchProjectArtifactPage,
   reviseArtifact,
   applyArtifact,
   previewArtifactApply,
@@ -20,6 +22,20 @@ import {
   RECONCILE_DECISIONS,
   streamAgentEvents,
   previewAgentContext,
+  createAgentTask,
+  fetchAgentTasks,
+  fetchAgentTaskBatches,
+  createAgentTaskBatch,
+  pauseAgentTaskBatch,
+  resumeAgentTaskBatch,
+  linkAgentTaskSession,
+  fetchAgentTaskSummaries,
+  fetchAgentTaskDecisions,
+  createAgentTaskSummary,
+  reviseAgentTaskSummary,
+  acceptAgentTaskSummary,
+  reviseAgentTaskDecision,
+  acceptAgentTaskDecision,
 } from './agent';
 import type { AgentEventPayload } from '../domain/agentStream';
 
@@ -65,6 +81,125 @@ const sessionPayload = {
   updated_at: '2026-09-20T10:00:00+00:00',
   archived: false,
 };
+
+describe('multi-target task service', () => {
+  it('creates a version-bound task in the requested project', async () => {
+    const task = { task_id: 'task-1', project_id: 'alpha', title: '复核伏笔', items: [], sessions: [] };
+    respond(201, { task });
+
+    expect(await createAgentTask('alpha', {
+      requestId: 'task-create-1',
+      title: '复核伏笔',
+      items: [{ targetKind: 'document', targetId: 'doc-1', baseVersion: 'fp-1', label: '第一章' }],
+    })).toEqual({ kind: 'ok', task });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/tasks?project_id=alpha',
+      body: {
+        request_id: 'task-create-1',
+        title: '复核伏笔',
+        items: [{ target_kind: 'document', target_id: 'doc-1', base_version: 'fp-1', label: '第一章' }],
+      },
+    });
+  });
+
+  it('loads task summaries and decisions without changing the task session', async () => {
+    respond(200, { tasks: [{ task_id: 'task-1', title: '复核伏笔', items: [], sessions: [] }] });
+    respond(200, { summaries: [{ summary_id: 'sum-1', status: 'pending_review', content_text: '检查后续线索' }] });
+    respond(200, { decisions: [] });
+
+    expect(await fetchAgentTasks('alpha')).toMatchObject({ kind: 'ok', tasks: [{ task_id: 'task-1' }] });
+    expect(await fetchAgentTaskSummaries('alpha', 'task-1')).toMatchObject({
+      kind: 'ok', summaries: [{ summary_id: 'sum-1', status: 'pending_review' }],
+    });
+    expect(await fetchAgentTaskDecisions('alpha', 'task-1')).toEqual({ kind: 'ok', decisions: [] });
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/agent/tasks?project_id=alpha&limit=50',
+      '/api/agent/tasks/task-1/summaries?project_id=alpha&limit=50',
+      '/api/agent/tasks/task-1/decisions?project_id=alpha&limit=50',
+    ]);
+  });
+
+  it('links the current session and keeps the association request id explicit', async () => {
+    respond(201, { link: { task_id: 'task-1', session_id: 's2', item_id: null, relation: 'continuation' } });
+    expect(await linkAgentTaskSession('alpha', 'task-1', {
+      requestId: 'link-1', sessionId: 's2', relation: 'continuation',
+    })).toMatchObject({ kind: 'ok', link: { session_id: 's2' } });
+    expect(calls[0].body).toEqual({
+      request_id: 'link-1', session_id: 's2', relation: 'continuation',
+    });
+  });
+
+  it('loads, creates, pauses and resumes durable task batches with versioned controls', async () => {
+    const batch = {
+      batch_id: 'batch-1', task_id: 'task-1', status: 'paused', control_version: 3,
+      items: [], progress: { completed: 1, total: 2, counts: { pending: 1, succeeded: 1 } },
+    };
+    respond(200, { batches: [batch] });
+    respond(201, { batch });
+    respond(200, { batch });
+    respond(200, { batch: { ...batch, status: 'queued', control_version: 4 } });
+
+    expect(await fetchAgentTaskBatches('alpha', 'task-1')).toEqual({ kind: 'ok', batches: [batch] });
+    expect(await createAgentTaskBatch('alpha', 'task-1', {
+      requestId: 'batch-create-1', itemIds: ['item-1', 'item-2'],
+    })).toMatchObject({ kind: 'ok', batch: { batch_id: 'batch-1' } });
+    expect(await pauseAgentTaskBatch('alpha', 'task-1', 'batch-1', {
+      requestId: 'batch-pause-1', expectedControlVersion: 3,
+    })).toMatchObject({ kind: 'ok', batch: { status: 'paused' } });
+    expect(await resumeAgentTaskBatch('alpha', 'task-1', 'batch-1', {
+      requestId: 'batch-resume-1', expectedControlVersion: 3,
+    })).toMatchObject({ kind: 'ok', batch: { status: 'queued', control_version: 4 } });
+
+    expect(calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual([
+      'GET /api/agent/tasks/task-1/batches',
+      'POST /api/agent/tasks/task-1/batches',
+      'POST /api/agent/tasks/task-1/batches/batch-1/pause',
+      'POST /api/agent/tasks/task-1/batches/batch-1/resume',
+    ]);
+    expect(calls[1].body).toEqual({ request_id: 'batch-create-1', item_ids: ['item-1', 'item-2'] });
+    expect(calls[2].body).toEqual({ request_id: 'batch-pause-1', expected_control_version: 3 });
+    expect(calls[3].body).toEqual({ request_id: 'batch-resume-1', expected_control_version: 3 });
+  });
+
+  it('keeps a lost mutation response distinct from a confirmed failure', async () => {
+    globalThis.fetch = (async () => { throw new TypeError('connection lost'); }) as typeof fetch;
+
+    expect(await createAgentTask('alpha', {
+      requestId: 'retry-same-create',
+      title: '恢复同一请求',
+      items: [{ targetKind: 'document', targetId: 'doc-1', baseVersion: 'fp-1', label: '第一章' }],
+    })).toEqual({ kind: 'unknown', detail: 'network' });
+  });
+
+  it('supports manual summary review and decision revision with version preconditions', async () => {
+    respond(201, { summary: { summary_id: 'sum-1', version: 1, status: 'pending_review' } });
+    respond(200, { summary: { summary_id: 'sum-1', version: 2, status: 'pending_review' } });
+    respond(201, { summary: { summary_id: 'sum-1', version: 3, status: 'accepted' }, decision: { decision_id: 'dec-1' } });
+    respond(200, { decision: { decision_id: 'dec-1', version: 2, status: 'proposed' } });
+    respond(200, { decision: { decision_id: 'dec-1', version: 3, status: 'accepted' } });
+
+    await createAgentTaskSummary('alpha', 'task-1', { requestId: 'sum-create', contentText: '保留第三章的线索' });
+    await reviseAgentTaskSummary('alpha', 'task-1', 'sum-1', {
+      requestId: 'sum-edit', expectedVersion: 1, contentText: '保留第三章的线索，稍后核实。',
+    });
+    await acceptAgentTaskSummary('alpha', 'task-1', 'sum-1', { requestId: 'sum-accept', expectedVersion: 2 });
+    await reviseAgentTaskDecision('alpha', 'task-1', 'dec-1', {
+      requestId: 'decision-edit', expectedVersion: 1, contentText: '第三章线索需要回收。',
+    });
+    await acceptAgentTaskDecision('alpha', 'task-1', 'dec-1', { requestId: 'decision-accept', expectedVersion: 2 });
+
+    expect(calls.map((call) => `${call.method} ${call.url.split('?')[0]}`)).toEqual([
+      'POST /api/agent/tasks/task-1/summaries',
+      'PATCH /api/agent/tasks/task-1/summaries/sum-1',
+      'POST /api/agent/tasks/task-1/summaries/sum-1/accept',
+      'PATCH /api/agent/tasks/task-1/decisions/dec-1',
+      'POST /api/agent/tasks/task-1/decisions/dec-1/accept',
+    ]);
+    expect(calls[1].body).toEqual({ request_id: 'sum-edit', expected_version: 1, content_text: '保留第三章的线索，稍后核实。' });
+    expect(calls[4].body).toEqual({ request_id: 'decision-accept', expected_version: 2 });
+  });
+});
 
 describe('session pages', () => {
   it('sends the cursor, search and archive parameters the backend understands', async () => {
@@ -161,6 +296,18 @@ describe('session mutations', () => {
     expect(calls[2].body).not.toHaveProperty('workflow');
   });
 
+  it('binds a message to the selected task batch item without adding authority fields', async () => {
+    respond(202, { created: true, session: sessionPayload, turn: { id: 't4', status: 'queued' } });
+    await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-batch-1', content: '检查第一章的线索',
+      taskBinding: { taskId: 'task-1', batchId: 'batch-1', itemId: 'item-1', label: '第一章' },
+    });
+    expect(calls[0].body).toEqual({
+      request_id: 'req-batch-1', content: '检查第一章的线索',
+      task_id: 'task-1', batch_id: 'batch-1', item_id: 'item-1',
+    });
+  });
+
   it('previews Agent context through the session with a server preparation binding', async () => {
     respond(200, {
       project_id: 'alpha', session_id: 's1', chapter_id: 'ch_1', scene: 'chapter_generation', scope: 'pov',
@@ -224,16 +371,28 @@ describe('session mutations', () => {
 
   it('reads a timeline with the cursor the reconnect needs', async () => {
     respond(200, {
-      session: sessionPayload,
-      turns: [],
-      events: [],
-      last_sequence: 12,
-      has_more: false,
-      next_cursor: 12,
+      protocol_version: 1,
+      project_id: 'alpha',
+      session_id: 's1',
+      epoch: 'epoch-1',
+      watermark: 12,
+      earliest_replayable_sequence: 1,
+      cursor: 'opaque-cursor',
+      timeline: {
+        session: sessionPayload,
+        turns: [],
+        events: [],
+        last_sequence: 12,
+        has_more: false,
+        next_cursor: 12,
+      },
     });
     const result = await fetchTimeline('alpha', 's1');
-    expect(result).toMatchObject({ kind: 'ok', timeline: { last_sequence: 12, has_more: false } });
-    expect(calls[0].url).toBe('/api/agent/sessions/s1?project_id=alpha');
+    expect(result).toMatchObject({
+      kind: 'ok',
+      timeline: { last_sequence: 12, has_more: false, event_epoch: 'epoch-1', event_cursor: 'opaque-cursor' },
+    });
+    expect(calls[0].url).toBe('/api/agent/sessions/s1/events/recovery?project_id=alpha');
   });
 
   it('maps a vanished session to its own state', async () => {
@@ -261,17 +420,18 @@ describe('event stream', () => {
 
   it('parses frames and reports them in order', async () => {
     streamingFetch([
-      'id: 1\nevent: run_queued\ndata: {"sequence":1,"type":"run_queued","turn_id":"t1","payload":{}}\n\n',
-      'id: 2\nevent: run_finished\ndata: {"sequence":2,"type":"run_finished","turn_id":"t1","payload":{}}\n\n',
+      'id: c1\nevent: run_queued\ndata: {"sequence":1,"type":"run_queued","turn_id":"t1","payload":{}}\n\n',
+      'id: c2\nevent: run_finished\ndata: {"sequence":2,"type":"run_finished","turn_id":"t1","payload":{}}\n\n',
     ]);
-    const seen: number[] = [];
+    const seen: AgentEventPayload[] = [];
     const statuses: string[] = [];
     await streamAgentEvents('alpha', 's1', {
       after: 0,
-      onEvent: (event) => seen.push(event.sequence),
+      onEvent: (event) => seen.push(event),
       onStatus: (status) => statuses.push(status),
     });
-    expect(seen).toEqual([1, 2]);
+    expect(seen.map((event) => event.sequence)).toEqual([1, 2]);
+    expect(seen.map((event) => event.cursor)).toEqual(['c1', 'c2']);
     expect(statuses.at(-1)).toBe('closed');
     expect(calls[0].url).toBe('/api/agent/sessions/s1/events/stream?project_id=alpha&after=0');
   });
@@ -312,6 +472,20 @@ describe('event stream', () => {
       onStatus: (status) => statuses.push(status),
     });
     expect(statuses).toEqual(['unauthorized']);
+  });
+
+  it('reports an expired recovery cursor so the workspace can replace its snapshot', async () => {
+    const statuses: string[] = [];
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      detail: { code: 'event_cursor_expired', message: 'recover from snapshot' },
+    }), { status: 409 })) as typeof fetch;
+    await streamAgentEvents('alpha', 's1', {
+      after: 0,
+      cursor: 'expired',
+      onEvent: () => {},
+      onStatus: (status) => statuses.push(status),
+    });
+    expect(statuses).toEqual(['cursor-expired']);
   });
 
   it('reports a dropped connection as retryable, not as a finished run', async () => {
@@ -394,6 +568,23 @@ describe('artifacts', () => {
     expect(await fetchArtifact('alpha', 's1', 'gone')).toEqual({ kind: 'unauthorized' });
   });
 
+  it('reads a project-scoped artifact source across sessions', async () => {
+    respond(200, { artifacts: [artifactSummary], next_cursor: 'next', has_more: true });
+    expect(await fetchProjectArtifactPage('alpha', { limit: 20, cursor: 'older' })).toMatchObject({
+      kind: 'ok', artifacts: [artifactSummary], nextCursor: 'next', hasMore: true,
+    });
+    expect(calls[0].url).toBe('/api/agent/artifacts?project_id=alpha&limit=20&cursor=older');
+
+    respond(200, { ...artifactSummary, content: '上一版正文' });
+    expect(await fetchProjectArtifact('alpha', 'source/1')).toMatchObject({
+      kind: 'ok', artifact: { artifact_id: artifactSummary.artifact_id, content: '上一版正文' },
+    });
+    expect(calls[1].url).toBe('/api/agent/artifacts/source%2F1?project_id=alpha');
+
+    respond(404, { detail: 'agent artifact not found' });
+    expect(await fetchProjectArtifact('alpha', 'missing')).toEqual({ kind: 'not-found' });
+  });
+
   it('sends only the fields the author changed, with the version it rendered', async () => {
     respond(200, { ...artifactSummary, artifact_version: 2, content: '改过的正文' });
     const revised = await reviseArtifact('alpha', 's1', 'agent_artifact_1', {
@@ -418,6 +609,20 @@ describe('artifacts', () => {
       targetDocumentId: null,
     });
     expect(calls[1].body).toMatchObject({ target_document_id: null });
+  });
+
+  it('sends an artifact source link or an explicit clear under the rendered version', async () => {
+    respond(200, { ...artifactSummary, artifact_version: 2, parent_artifact_id: 'source-1' });
+    await reviseArtifact('alpha', 's1', 'child-1', {
+      expectedArtifactVersion: 1, parentArtifactId: 'source-1',
+    });
+    expect(calls[0].body).toEqual({ expected_artifact_version: 1, parent_artifact_id: 'source-1' });
+
+    respond(200, { ...artifactSummary, artifact_version: 3, parent_artifact_id: null });
+    await reviseArtifact('alpha', 's1', 'child-1', {
+      expectedArtifactVersion: 2, parentArtifactId: null,
+    });
+    expect(calls[1].body).toEqual({ expected_artifact_version: 2, parent_artifact_id: null });
   });
 
   it('answers every documented refusal with its own kind', async () => {
