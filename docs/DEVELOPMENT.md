@@ -5,7 +5,7 @@
 
 ## 当前状态
 
-2026-10-01 M01–M07 产品实施已完成，M07 最终验收已执行并记录环境受限项：作者要求以 GitHub 最新 main 为基线按 TODO-001–013 执行 M01–M07；N01–N10 已由 DEV-20261001-098 验收关闭。当前基准 HEAD 为 9f8cab06a40bd594d0463586503fdca8751d842f，与开工时的 origin/main 一致。M01 盘点/合同见 [M 当前基线](implementation/m-baseline.md) 与 [M 合同](implementation/m-contracts.md)；M 阶段记录见 DEV-20261001-099 至 DEV-20261001-116。M01 仅新增可复现临时夹具脚本与文档；M02-A 将故事资料/交付迁至左侧并保护文稿入口；M02-B/C 完成八类资料卡片、关系/事件卡片及分页；M02-D 修复历史版本说明提前清空和 IME Enter 误提交；M03-A/B 完成材料身份/时点、固定协议与发送前失效复核；M04-A/B/C 完成目标审稿、freshness/证据定位、作者确认快照、durable job 执行与独立修稿候选，不自动应用且无 schema 变化；M05-A/B 完成段落局部接受，以及失败正文的持久恢复候选与受检续写；M05-C 补齐文件回执丢失时的候选恢复与损坏快照的受控待核处理；M06-A 按需复用现有章节目标/人物、Composer 当前参考预览和文档草稿，章节切换新建绑定会话且人工编辑始终可用；M06-B 增加按章节筛选和计划/已发生区分、稿件章节/故事时点双标签、证据版本与引文偏移校验，以及独立项目事件视图；M06-C 让交付预检问题可跳转到对应文稿，并在网络中断、损坏 2xx 回执或可能发生在持久提交后的 5xx/408 时保留原请求快照与 request id 供幂等核对。M04-C 确认回执已收敛为 512 KiB 内的五字段状态投影。M07 已关闭 OPEN-038/039；全量 Python 为 1,937 passed、12 skipped、16 项 Windows 环境或 Git 索引失败，前端与生产 Browser 分别 807/111 项通过。安装门与同条件性能差分等未验证限制见 M 验收。OPEN-018 的稿件顺序与故事发生顺序仍分离且未裁定。原 41 个有效日加约 25% 缓冲是估算，不是日历承诺。
+2026-10-01 M01–M07 产品实施已完成，M07 最终验收已执行并记录环境受限项：作者要求以 GitHub 最新 main 为基线按 TODO-001–013 执行 M01–M07；N01–N10 已由 DEV-20261001-098 验收关闭。实施基线为 9f8cab06a40bd594d0463586503fdca8751d842f。M01 盘点/合同见 [M 当前基线](implementation/m-baseline.md) 与 [M 合同](implementation/m-contracts.md)；M 阶段记录见 DEV-20261001-099 至 DEV-20261001-117。M01 仅新增可复现临时夹具脚本与文档；M02-A 将故事资料/交付迁至左侧并保护文稿入口；M02-B/C 完成八类资料卡片、关系/事件卡片及分页；M02-D 修复历史版本说明提前清空和 IME Enter 误提交；M03-A/B 完成材料身份/时点、固定协议与发送前失效复核；M04-A/B/C 完成目标审稿、freshness/证据定位、作者确认快照、durable job 执行与独立修稿候选，不自动应用且无 schema 变化；M05-A/B 完成段落局部接受，以及失败正文的持久恢复候选与受检续写；M05-C 补齐文件回执丢失时的候选恢复与损坏快照的受控待核处理；M06-A 按需复用现有章节目标/人物、Composer 当前参考预览和文档草稿，章节切换新建绑定会话且人工编辑始终可用；M06-B 增加按章节筛选和计划/已发生区分、稿件章节/故事时点双标签、证据版本与引文偏移校验，以及独立项目事件视图；M06-C 让交付预检问题可跳转到对应文稿，并在网络中断、损坏 2xx 回执或可能发生在持久提交后的 5xx/408 时保留原请求快照与 request id 供幂等核对。M04-C 确认回执已收敛为 512 KiB 内的五字段状态投影。M07 已关闭 OPEN-038/039，并经合并前复核补齐 review commit 回执预算；原始实施提交后的全量 Python 为 1,938 passed、12 skipped、15 项 Windows 环境权限失败，DEV-117 后定向 review/workflow 套件 7 项通过（全量未重跑）；前端与生产 Browser 分别 807/111 项通过。安装门与同条件性能差分等未验证限制见 M 验收。OPEN-018 的稿件顺序与故事发生顺序仍分离且未裁定。原 41 个有效日加约 25% 缓冲是估算，不是日历承诺。
 
 2026-09-30 N07 durable event retention、快照与游标恢复（DEV-20260930-094）：Agent schema 升至 v9，新增 project-scoped epoch/watermark 与快照表；从 v8 迁移时保留已有事件并按最大 sequence 初始化耐久水位，删除事件后也不复用 sequence。Recovery GET 在一个 SQLite 读事务中返回完整 turn/attempt 投影、epoch、水位、最早可回放 sequence 与不透明 session/project/epoch 绑定 cursor；当前恢复投影硬限为 1,000 回合、10 MiB UTF-8，超限显式冲突而不截断。SSE 新协议优先用 opaque cursor；旧数字游标在清理兼容门开启后被拒绝并要求恢复。清理默认 dry-run、自动清理关闭；只可显式清理可靠投影覆盖的 delta/completed/progress 事件，活动回合、审批、unknown 和操作审计均保留，快照、删除与水位推进在同一事务提交。备份/恢复与项目删除覆盖两张新表，不执行 VACUUM。
 
@@ -5822,6 +5822,17 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 退出条件逐项结论：持久可见正文与源版本可恢复；失败回合保持失败；继续建立独立、可审阅任务，双重 freshness 检查且幂等；丢弃幂等；来源 stale/未知副作用均保留查看/复制出口但阻止直接重试；项目隔离、备份/恢复、删除和有界保留有测试。**M05-B 完成，当前进入 M05-C（提交与文件同步故障矩阵）。**
 - 提交或未提交状态：保留 M01–M05-A 及作者已有共享工作树修改；本阶段未暂存、未提交、未推送。
 - 下一步：M05-C 先量提交成功响应丢失、DB/文件不同步、重试期间正文变化、进程重启与快照损坏，再决定是否需要最小修复。
+
+### DEV-20261001-117 — M07 审稿提交 JSON 回执预算
+
+- 日期 / 实施者：2026-10-01 / Codex。依据：[M 计划](superpowers/plans/2026-09-30-todo-implementation-plan.md) §10 M07；合并前复核 M 分支提交 `e3aea583` 后发现 `/story/review/commit` 尚未使用 OPEN-039 的统一 JSON 预算。
+- 改动范围与原因：review commit 会返回完整 Story Commit snapshot，项目增长时可能超过 512 KiB。路由现在先将请求体限制在 480 KiB，超限在 `ReviewService.commit` 前拒绝；提交成功后，对过大或无法序列化的回执返回 `503 outcome_unknown`，尽可能附嵌套 commit id 供作者核对。不截断数据，无 schema、migration、备份格式或版本变化。
+- RED / GREEN：新增大请求预检和大回执用例，旧代码先以 **2 failed** 暴露出仍返回 200 的问题；针对持久旧数据中可能出现的 NaN，又新增不可序列化回执测试，旧代码以 **1 failed** 返回 400。最终 review/workflow API 聚焦套件 **7 passed**，vaultguard clean。
+- 验证命令 / 环境 / 结果 / 证据：`PYTHONPATH=tests; PYTHONIOENCODING=utf-8; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_review_api.py tests/test_http_story_workflows_router.py --tb=short`：**7 passed, 1 existing Starlette/httpx deprecation warning**，vaultguard clean。更新前的提交态全量 Python 为 **1,938 passed、12 skipped、15 failed、1 warning，410.59s**，vaultguard clean；提交后 Docker release-path 索引失败已消失。15 项余下环境权限失败及分类见 [M 验收](implementation/m-acceptance.md)。详细 RED/GREEN 见[阶段证据](implementation/evidence/m07/DEV-117.md)。
+- 未做 / 风险 / 阻塞：完整 Python 全套没有在这个小范围回执修复后再次运行；针对性 review/workflow suite 已覆盖变更。wheel 安装、vendor 对照、M01 条件性能差分和分享/打印独立流程仍未验证；真实 Provider canary 和真实 vault 仍未运行/访问。
+- 迁移 / 恢复影响：没有 schema 或 migration 变化；超限/不可序列化回执的 idempotency key 与现有 commit 核对流程保持不变，作者先按 `outcome_unknown` 核对，不会自动重放成新提交。
+- 提交或未提交状态：补充改动位于 GitHub 分支 `codex/m01-m07-implementation`，与 M01–M07 主提交一起按作者要求合入 `main`。
+- 下一步：完成审查后将已推送的 M 实施分支快进合入 `main`，并核实两端 ref 同步。
 
 ### DEV-20261001-116 — M07 规模预算与整体验收
 

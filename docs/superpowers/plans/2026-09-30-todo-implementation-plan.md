@@ -1,6 +1,6 @@
 # M01–M07：TODO-001～013 详细实施计划
 
-编制：2026-09-30。状态：N10 已于 DEV-20261001-098 验收关闭；作者已要求按 TODO 顺序执行 M01–M07。M01–M07 已实施（DEV-20261001-099 至 DEV-20261001-116）；OPEN-038/039 已由 M07 落实，最终验收边界见 [M 验收](../../implementation/m-acceptance.md)。
+编制：2026-09-30。状态：N10 已于 DEV-20261001-098 验收关闭；作者已要求按 TODO 顺序执行 M01–M07。M01–M07 已实施（DEV-20261001-099 至 DEV-20261001-117）；OPEN-038/039 已由 M07 落实，最终验收边界见 [M 验收](../../implementation/m-acceptance.md)。
 M01 基线、合同与低保真交互稿，M02-A/B/C/D、M03-A/B、M04-A/B/C、M05-A/B/C 与 M06-A/B/C 已于 2026-10-01 完成；M07 代码、回归与交接材料已完成。本文承接原整体打磨剩余项，并明确增加统一资料编辑、上下文及审稿修稿能力；这些新增项不能冒充纯视觉调整。
 
 输入：[后续待办](../../FUTURE_WORK.md)、[N 计划](2026-09-25-backend-capabilities-qwen-plan.md)、[开发档案](../../DEVELOPMENT.md)、[原 M 历史进度](../../implementation/storyide-polish-progress.md)。原 M 详细文件缺失，本文重新建立实施合同，不声称恢复了原文件内容。当前阶段事实和验证见 [开发档案](../../DEVELOPMENT.md)；M01 证据见 [M 基线](../../implementation/m-baseline.md) 与 [M 合同](../../implementation/m-contracts.md)。

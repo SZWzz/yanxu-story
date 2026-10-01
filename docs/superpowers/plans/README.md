@@ -4,7 +4,7 @@
 
 ## 当前唯一开发主线
 
-2026-10-01 阶段更新：N01–N10 已验收关闭（DEV-20261001-098），证据见 [N10 验收](../../implementation/n-acceptance.md) 与 [N→M 交接](../../implementation/n-handoff.md)。作者已要求按 GitHub 最新 main 执行 [M01–M07 详细实施计划](2026-09-30-todo-implementation-plan.md)；M01–M07 已实施（DEV-20261001-099 至 DEV-20261001-116），OPEN-038/039 已关闭。M07 前端与生产 Browser 门通过；环境受限、未验证门及性能比较边界见 [M 验收](../../implementation/m-acceptance.md)与[M 交接](../../implementation/m-handoff.md)。当前事实见 [M 基线](../../implementation/m-baseline.md)、[M 合同](../../implementation/m-contracts.md)与开发档案；[M 计划编制时初始状态快照](../../implementation/m-todo-progress.md)仅作历史。
+2026-10-01 阶段更新：N01–N10 已验收关闭（DEV-20261001-098），证据见 [N10 验收](../../implementation/n-acceptance.md) 与 [N→M 交接](../../implementation/n-handoff.md)。作者已要求按 GitHub 最新 main 执行 [M01–M07 详细实施计划](2026-09-30-todo-implementation-plan.md)；M01–M07 已实施（DEV-20261001-099 至 DEV-20261001-117），OPEN-038/039 已关闭。M07 前端与生产 Browser 门通过；环境受限、未验证门及性能比较边界见 [M 验收](../../implementation/m-acceptance.md)与[M 交接](../../implementation/m-handoff.md)。当前事实见 [M 基线](../../implementation/m-baseline.md)、[M 合同](../../implementation/m-contracts.md)与开发档案；[M 计划编制时初始状态快照](../../implementation/m-todo-progress.md)仅作历史。
 
 2026-10-01 N01–N10 已交付并验收关闭（N04 见 DEV-20260930-091，N05 见 DEV-20260930-092，N06 见 DEV-20260930-093，N07 见 DEV-20260930-094，N08 见 DEV-20260930-095，N10 见 DEV-20261001-098）：[N01–N10 详细方案](2026-09-25-backend-capabilities-qwen-plan.md)的当前合同、B05 去重与隔离基线见 [N 合同](../../implementation/n-contracts.md) 和 [N 基线](../../implementation/n-baseline.md)。最终 P06 A/B 固定门已通过。旧 API、插件及示例、主题、语言包和验收证据继续保留；[RET 专项实施期](2026-09-29-legacy-retirement-plan.md)的删除仍须独立兼容窗口与作者确认。M01–M07 已完成实施，真实 Provider canary 仍依既有 author-gated 约束不运行。
 
