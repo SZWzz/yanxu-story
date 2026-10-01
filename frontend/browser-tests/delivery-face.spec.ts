@@ -89,4 +89,8 @@ test('预检没过时按钮是死的，并列出服务器的原因', async ({ pa
   await expect(page.getByTestId('delivery-issues')).toContainText('有章节还没标成已完成');
   await expect(page.getByRole('button', { name: '生成交付文件' })).toBeDisabled();
   expect(created.status()).toBe(400);
+
+  await page.getByRole('button', { name: '打开对应文稿 未完成的章' }).click();
+  await expect(page.getByRole('button', { name: `关闭 ${path}` })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
 });

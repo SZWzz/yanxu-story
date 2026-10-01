@@ -54,6 +54,8 @@ export interface PromptBarProps {
   disabled?: boolean;
   disabledReason?: string | null;
   submitting?: boolean;
+  /** A transport-lost request is retried with its saved idempotency snapshot. */
+  retryPending?: boolean;
   /** Server-reported failure, shown inline so a failed turn is not silent. */
   error?: string | null;
   placeholder?: string;
@@ -71,10 +73,11 @@ export function PromptBar({
   disabled = false,
   disabledReason = null,
   submitting = false,
+  retryPending = false,
   error = null,
   placeholder = '说明这一章你想要什么',
 }: PromptBarProps) {
-  const canSend = !disabled && !submitting && value.trim().length > 0;
+  const canSend = !disabled && !submitting && (retryPending || value.trim().length > 0);
 
   function submit() {
     if (!canSend) return;
@@ -115,6 +118,7 @@ export function PromptBar({
         value={value}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={onKeyDown}
+        readOnly={submitting || retryPending}
         placeholder={placeholder}
         rows={2}
         aria-label="创作要求"
@@ -128,6 +132,11 @@ export function PromptBar({
           {error}
         </p>
       )}
+      {retryPending ? (
+        <p role="status" className="px-1 text-[12px] text-orange">
+          提交结果尚未核实，原始输入与上下文已保留；重试会核对同一请求，不会新建不同内容的请求。
+        </p>
+      ) : null}
       {disabledReason && (
         <p role="status" className="px-1 text-[12px] text-ink-2">
           {disabledReason}
@@ -167,7 +176,7 @@ export function PromptBar({
           disabled={!canSend}
           aria-busy={submitting}
         >
-          {submitting ? '提交中' : '发送'}
+          {submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
         </Button>
       </div>
     </div>

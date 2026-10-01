@@ -12,6 +12,7 @@ import {
   fetchRelationships,
   fetchThreads,
   patchFact as patchFactRequest,
+  patchRelationship as patchRelationshipRequest,
   patchThread as patchThreadRequest,
   storyDocumentPath,
   updateEntity,
@@ -34,8 +35,9 @@ import {
 
 export type StoryFace = 'entities' | 'relationships' | 'facts' | 'threads' | 'memory' | 'history';
 const ENTITY_PAGE_SIZE = 50;
+const STORY_LIST_PAGE_SIZE = 50;
 
-export type StoryWriteOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed';
+export type StoryWriteOutcome = 'ok' | 'refused' | 'not-found' | 'unauthorized' | 'failed' | 'unknown-outcome';
 export type StoryCommitOutcome = StoryWriteOutcome | 'unknown-outcome';
 
 export interface StoryFilters {
@@ -55,6 +57,9 @@ interface StoryState {
   entitiesHasMore: boolean;
   entityOffset: number;
   loadingMoreEntities: boolean;
+  listHasMore: boolean;
+  listOffset: number;
+  loadingMoreList: boolean;
   relationships: StoryRelationshipRow[];
   facts: StoryFactRow[];
   threads: StoryThreadRow[];
@@ -71,10 +76,19 @@ interface StoryState {
   setFilters: (patch: Partial<StoryFilters>) => void;
   load: (projectId: string) => Promise<void>;
   searchEntities: (projectId: string) => Promise<void>;
-  loadMoreEntities: () => Promise<void>;
+  loadMoreEntities: () => Promise<boolean>;
+  loadMoreList: () => Promise<boolean>;
   addEntity: (args: { kind: string; name: string; summary?: string }) => Promise<StoryWriteOutcome>;
-  patchEntity: (entityId: string, patch: { summary?: string; status?: string }) => Promise<StoryWriteOutcome>;
+  patchEntity: (
+    entityId: string,
+    patch: { name?: string; summary?: string; status?: string },
+    expectedRevisionId?: string,
+  ) => Promise<StoryWriteOutcome>;
   addRelationship: (args: { source_entity_id: string; target_entity_id: string; relation_type: string }) => Promise<StoryWriteOutcome>;
+  patchRelationship: (
+    relationship: StoryRelationshipRow,
+    patch: Partial<Pick<StoryRelationshipRow, 'relation_type' | 'status' | 'confidence' | 'visibility' | 'notes' | 'valid_from' | 'valid_to'>>,
+  ) => Promise<StoryWriteOutcome>;
   addFact: (args: {
     subject_entity_id: string;
     predicate: string;
@@ -111,9 +125,11 @@ export const useStoryStore = create<StoryState>()((set, get) => {
     if (state.face === 'entities') {
       return fetchEntities(projectId, { ...state.filters, limit: ENTITY_PAGE_SIZE, offset: 0 });
     }
-    if (state.face === 'relationships') return fetchRelationships(projectId, {});
-    if (state.face === 'facts') return fetchFacts(projectId, {});
-    return fetchThreads(projectId, {});
+    if (state.face === 'relationships') {
+      return fetchRelationships(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
+    }
+    if (state.face === 'facts') return fetchFacts(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
+    return fetchThreads(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: 0 });
   };
 
   return {
@@ -127,6 +143,9 @@ export const useStoryStore = create<StoryState>()((set, get) => {
     entitiesHasMore: false,
     entityOffset: 0,
     loadingMoreEntities: false,
+    listHasMore: false,
+    listOffset: 0,
+    loadingMoreList: false,
     relationships: [],
     facts: [],
     threads: [],
@@ -151,6 +170,9 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         loading: true,
         detail: '',
         loadingMoreEntities: false,
+        loadingMoreList: false,
+        listHasMore: false,
+        listOffset: 0,
         entitiesHasMore: false,
         entityOffset: 0,
         ...(previousProjectId === projectId ? {} : {
@@ -177,9 +199,21 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         entityOffset: listing.entities.length,
         entitiesHasMore: listing.hasMore ?? listing.entities.length === ENTITY_PAGE_SIZE,
       });
-      if ('relationships' in listing) set({ relationships: listing.relationships });
-      if ('facts' in listing) set({ facts: listing.facts });
-      if ('threads' in listing) set({ threads: listing.threads });
+      if ('relationships' in listing) set({
+        relationships: listing.relationships,
+        listOffset: listing.relationships.length,
+        listHasMore: listing.hasMore ?? false,
+      });
+      if ('facts' in listing) set({
+        facts: listing.facts,
+        listOffset: listing.facts.length,
+        listHasMore: listing.hasMore ?? false,
+      });
+      if ('threads' in listing) set({
+        threads: listing.threads,
+        listOffset: listing.threads.length,
+        listHasMore: listing.hasMore ?? false,
+      });
     },
 
     searchEntities: async (projectId) => {
@@ -216,7 +250,7 @@ export const useStoryStore = create<StoryState>()((set, get) => {
 
     loadMoreEntities: async () => {
       const { projectId, generation, entityOffset, entitiesHasMore, loadingMoreEntities, filters } = get();
-      if (!projectId || !entitiesHasMore || loadingMoreEntities) return;
+      if (!projectId || !entitiesHasMore || loadingMoreEntities) return false;
       const requestGeneration = generation + 1;
       set({ generation: requestGeneration, loadingMoreEntities: true, detail: '' });
       const result = await fetchEntities(projectId, {
@@ -224,11 +258,11 @@ export const useStoryStore = create<StoryState>()((set, get) => {
         limit: ENTITY_PAGE_SIZE,
         offset: entityOffset,
       });
-      if (!mine(projectId, requestGeneration)) return;
+      if (!mine(projectId, requestGeneration)) return false;
       set({ loadingMoreEntities: false });
       if (result.kind !== 'ok') {
         set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
-        return;
+        return false;
       }
       set((state) => {
         const existing = new Set(state.entities.map((row) => row.id));
@@ -240,6 +274,60 @@ export const useStoryStore = create<StoryState>()((set, get) => {
           detail: '',
         };
       });
+      return result.entities.length > 0;
+    },
+
+    loadMoreList: async () => {
+      const { projectId, generation, face, listOffset, listHasMore, loadingMoreList } = get();
+      if (!projectId || !listHasMore || loadingMoreList
+        || !['relationships', 'facts', 'threads'].includes(face)) return false;
+      const requestGeneration = generation + 1;
+      set({ generation: requestGeneration, loadingMoreList: true, detail: '' });
+      const result = face === 'relationships'
+        ? await fetchRelationships(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset })
+        : face === 'facts'
+          ? await fetchFacts(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset })
+          : await fetchThreads(projectId, { limit: STORY_LIST_PAGE_SIZE, offset: listOffset });
+      if (!mine(projectId, requestGeneration)) return false;
+      set({ loadingMoreList: false });
+      if (result.kind !== 'ok') {
+        set({ detail: result.kind === 'failed' ? result.detail : '读取失败' });
+        return false;
+      }
+      const loadedCount = 'relationships' in result ? result.relationships.length
+        : 'facts' in result ? result.facts.length : result.threads.length;
+      if ('relationships' in result) {
+        set((state) => {
+          const existing = new Set(state.relationships.map((row) => row.id));
+          const appended = result.relationships.filter((row) => !existing.has(row.id));
+          return {
+            relationships: [...state.relationships, ...appended],
+            listOffset: listOffset + result.relationships.length,
+            listHasMore: result.hasMore ?? false,
+          };
+        });
+      } else if ('facts' in result) {
+        set((state) => {
+          const existing = new Set(state.facts.map((row) => row.id));
+          const appended = result.facts.filter((row) => !existing.has(row.id));
+          return {
+            facts: [...state.facts, ...appended],
+            listOffset: listOffset + result.facts.length,
+            listHasMore: result.hasMore ?? false,
+          };
+        });
+      } else {
+        set((state) => {
+          const existing = new Set(state.threads.map((row) => row.id));
+          const appended = result.threads.filter((row) => !existing.has(row.id));
+          return {
+            threads: [...state.threads, ...appended],
+            listOffset: listOffset + result.threads.length,
+            listHasMore: result.hasMore ?? false,
+          };
+        });
+      }
+      return loadedCount > 0;
     },
 
     addEntity: async (args) => {
@@ -253,6 +341,8 @@ export const useStoryStore = create<StoryState>()((set, get) => {
           notice:
             result.kind === 'refused'
               ? `这一条没有被收下：${result.message}`
+              : result.kind === 'unknown-outcome'
+                ? '创建结果未知，请先重新读取资料核对，不要重复创建。'
               : result.kind === 'unauthorized'
                 ? '登录状态已失效，这一条没有送达。'
                 : '这一条没有送达。',
@@ -269,21 +359,31 @@ export const useStoryStore = create<StoryState>()((set, get) => {
       return 'ok';
     },
 
-    patchEntity: async (entityId, patch) => {
+    patchEntity: async (entityId, patch, expectedRevisionId) => {
       const { projectId, entities } = get();
       if (!projectId) return 'failed';
       const current = entities.find((row) => row.id === entityId);
       if (!current) return 'failed';
       const generation = get().generation;
-      const result = await updateEntity(projectId, entityId, patch, current.revision_id);
+      const result = await updateEntity(projectId, entityId, patch, expectedRevisionId ?? current.revision_id);
       if (!mine(projectId, generation)) return 'failed';
       if (result.kind !== 'ok') {
-        set({ notice: result.kind === 'refused' ? `这一条没有被收下：${result.message}` : '这一条没有送达。' });
+        set({
+          notice: result.kind === 'refused'
+            ? `这一条没有被收下：${result.message}`
+            : result.kind === 'unknown-outcome'
+              ? `保存结果未知，请先重新读取资料核对后再继续。${result.detail ? ` ${result.detail}` : ''}`
+              : '这一条没有送达。',
+        });
         return result.kind;
       }
       set((state) => ({
         entities: state.entities.map((row) => (row.id === result.row.id ? result.row : row)),
-        notice: null,
+        notice: result.sync?.path
+          ? `已保存，并同步到 ${result.sync.path}。`
+          : result.sync
+            ? '已保存到结构化索引；这条资料没有对应的文档段落。'
+            : '已保存；服务器尚未返回文档同步状态。',
       }));
       return 'ok';
     },
@@ -299,13 +399,54 @@ export const useStoryStore = create<StoryState>()((set, get) => {
           notice:
             result.kind === 'refused'
               ? `这条关系没有被收下：${result.message}`
+              : result.kind === 'unknown-outcome'
+                ? '关系登记结果未知，请重新读取关系核对后再继续，暂不要重复登记。'
               : '这条关系没有送达。',
         });
         return result.kind;
       }
       set((state) => ({
         relationships: [result.row, ...state.relationships.filter((row) => row.id !== result.row.id)],
-        notice: '这条关系已经登记。',
+        notice: result.sync?.path
+          ? `关系已登记，并同步到 ${result.sync.path}。`
+          : result.sync
+            ? '关系已登记到结构化索引；这条关系没有对应的文档段落。'
+            : '关系已登记；服务器尚未返回文档同步状态。',
+      }));
+      return 'ok';
+    },
+
+    patchRelationship: async (relationship, patch) => {
+      const { projectId } = get();
+      if (!projectId) return 'failed';
+      const generation = get().generation;
+      const result = await patchRelationshipRequest(
+        projectId,
+        relationship.id,
+        patch,
+        relationship.revision_id,
+        relationship.updated_at,
+      );
+      if (!mine(projectId, generation)) return 'failed';
+      if (result.kind !== 'ok') {
+        set({
+          notice: result.kind === 'refused'
+            ? `这条关系没有被保存：${result.message}`
+            : result.kind === 'unknown-outcome'
+              ? '关系保存结果未知，请重新读取核对后再继续，不要直接重试。'
+              : result.kind === 'unauthorized'
+                ? '登录状态已失效，这条关系没有送达。'
+                : '这条关系没有送达。',
+        });
+        return result.kind;
+      }
+      set((state) => ({
+        relationships: [result.row, ...state.relationships.filter((row) => row.id !== result.row.id)],
+        notice: result.sync?.path
+          ? `关系已保存，并同步到 ${result.sync.path}。`
+          : result.sync
+            ? '关系已保存到结构化索引；这条关系没有对应的文档段落。'
+            : '关系已保存；服务器尚未返回文档同步状态。',
       }));
       return 'ok';
     },

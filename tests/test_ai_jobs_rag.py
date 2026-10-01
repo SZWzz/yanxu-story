@@ -6,8 +6,12 @@ from backend.ai import (
     ModelRequest,
     ModelResult,
     ProviderUnavailable,
+    StoryTaskContract,
+    assert_story_model_settings_snapshot_current,
     get_model_settings,
+    get_model_settings_snapshot,
     update_model_settings,
+    validate_story_output,
 )
 from backend.story_jobs import DurableJobService, JobError
 from backend.story_job_worker import StoryJobWorker
@@ -54,6 +58,262 @@ def test_provider_contract_validates_json_and_keeps_settings_redacted(tmp_path):
         FakeProvider("不是 JSON").generate(request)
     with pytest.raises(ProviderUnavailable):
         ModelRequest.offline(request).generate()
+
+
+def test_story_output_contract_rejects_fields_outside_the_fixed_task_shape():
+    contract = StoryTaskContract(
+        task="direction",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="请给出一个方向。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match="unsupported fields"):
+        validate_story_output(
+            contract,
+            {"direction": "让灯塔成为冲突中心", "format_override": "freeform"},
+        )
+
+
+def test_story_output_contract_rejects_blank_required_text():
+    contract = StoryTaskContract(
+        task="direction",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="请给出一个方向。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match="non-empty string"):
+        validate_story_output(contract, {"direction": "  \n"})
+
+
+def test_story_output_contract_rejects_non_object_setting_candidates():
+    contract = StoryTaskContract(
+        task="setting",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="提出设定候选。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match="candidate.*object"):
+        validate_story_output(contract, {"candidates": ["not an object"]})
+
+
+def test_story_output_contract_rejects_unknown_fields_inside_setting_payloads():
+    contract = StoryTaskContract(
+        task="setting",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="提出设定候选。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match="unsupported fields"):
+        validate_story_output(
+            contract,
+            {
+                "candidates": [
+                    {
+                        "kind": "entity",
+                        "payload": {
+                            "kind": "character",
+                            "name": "顾宁",
+                            "unrecognized_field": "must not be silently dropped",
+                        },
+                    }
+                ]
+            },
+        )
+
+
+def test_story_output_contract_rejects_malformed_review_findings():
+    contract = StoryTaskContract(
+        task="review",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="给出审稿发现。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match="finding.*object"):
+        validate_story_output(contract, {"findings": ["not an object"], "goal_results": []})
+
+
+def test_review_output_protocol_requires_chapter_goal_results():
+    from backend.ai import story_task_output_protocol
+
+    contract = StoryTaskContract(
+        task="review",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="审阅章节目标。",
+    )
+    protocol = story_task_output_protocol("review")
+
+    assert protocol["version"] == 3
+    assert protocol["required_fields"] == ["findings", "goal_results"]
+    with pytest.raises(InvalidModelOutput, match="goal_results"):
+        validate_story_output(contract, {"findings": []})
+
+
+@pytest.mark.parametrize(
+    ("result", "message"),
+    [
+        (
+            {"goal_id": "g1", "status": "ready", "reason": "ready is not a report state", "evidence": []},
+            "status is unsupported",
+        ),
+        (
+            {"goal_id": "g1", "status": "unknown", "reason": "not enough evidence", "evidence": [], "extra": True},
+            "unsupported fields",
+        ),
+        (
+            {
+                "goal_id": "g1",
+                "status": "completed",
+                "reason": "quoted",
+                "evidence": [{"quote": "line", "start": 0, "end": 4}],
+            },
+            "revision_id",
+        ),
+    ],
+)
+def test_review_output_contract_rejects_malformed_goal_results(result, message):
+    contract = StoryTaskContract(
+        task="review",
+        project_id="alpha",
+        input_fingerprint="input-1",
+        prompt="审阅章节目标。",
+    )
+
+    with pytest.raises(InvalidModelOutput, match=message):
+        validate_story_output(contract, {"findings": [], "goal_results": [result]})
+
+
+def test_model_catalog_metadata_refresh_does_not_advance_settings_epoch(tmp_path, monkeypatch):
+    from backend import ai
+
+    model = "story-catalog-metadata-test"
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    monkeypatch.setattr(ai, "get_provider_profile", lambda _provider: {})
+    monkeypatch.setattr(ai, "set_provider_profile", lambda *_args, **_kwargs: None)
+    update_model_settings(
+        store,
+        provider="openai",
+        base_url="https://api.openai.com/v1",
+        model=model,
+    )
+
+    class CatalogProvider:
+        def __init__(self, **_kwargs):
+            pass
+
+        def list_model_details(self, **_kwargs):
+            return [
+                {
+                    "id": model,
+                    "metadata": {"context_window": 32_000, "max_output_tokens": 4_000},
+                }
+            ]
+
+    monkeypatch.setattr(ai, "OpenAICompatibleProvider", CatalogProvider)
+    before = ai.get_model_settings_epoch(store)
+
+    result = ai.list_provider_models(store, project_id="alpha")
+    after = ai.get_model_settings_epoch(store)
+
+    assert result["status"] == "succeeded"
+    assert after["settings_updated_at"] == before["settings_updated_at"]
+
+
+def test_story_settings_snapshot_credential_epoch_survives_process_cache_reset(tmp_path, monkeypatch):
+    from backend import ai
+    from backend.provider_credentials import set_provider_api_key
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-credential-epoch-test",
+        api_key="first-credential",
+    )
+    snapshot = get_model_settings_snapshot(store)
+    assert snapshot["secret_version"] > 0
+
+    # A server restart discards this volatile cache. The credential registry is
+    # the durable version owner, so the queued snapshot must still match.
+    monkeypatch.setattr(ai, "_SECRET_VERSIONS", {}, raising=False)
+    assert_story_model_settings_snapshot_current(store, snapshot)
+
+    # Direct credential rotation also advances the durable version even when
+    # story_model_settings.updated_at remains unchanged.
+    set_provider_api_key("fake", "rotated-credential")
+    with pytest.raises(ProviderUnavailable, match="credentials changed"):
+        assert_story_model_settings_snapshot_current(store, snapshot)
+
+
+def test_story_snapshot_ignores_context_metadata_source_label_changes(tmp_path):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-context-source-test",
+        context_window_override=16_000,
+    )
+    snapshot = get_model_settings_snapshot(store)
+    assert snapshot["context_limits_persisted"] is True
+
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE story_model_settings SET context_window_source = ? WHERE project_id = ?",
+            ("catalog-label-refresh", "__global__"),
+        )
+
+    assert_story_model_settings_snapshot_current(store, snapshot)
+
+
+def test_story_snapshot_detects_environment_credential_rotation_without_storing_key(tmp_path, monkeypatch):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    monkeypatch.setenv("STORYIDE_FAKE_API_KEY", "first-environment-credential")
+    update_model_settings(store, provider="fake", model="story-env-credential-test")
+    snapshot = get_model_settings_snapshot(store)
+
+    assert snapshot["secret_storage"] == "environment"
+    assert snapshot["secret_fingerprint"]
+    assert "first-environment-credential" not in str(snapshot)
+
+    monkeypatch.setenv("STORYIDE_FAKE_API_KEY", "rotated-environment-credential")
+    with pytest.raises(ProviderUnavailable, match="credentials changed"):
+        assert_story_model_settings_snapshot_current(store, snapshot)
+
+
+def test_story_snapshot_checks_only_limits_that_were_persisted(tmp_path, monkeypatch):
+    from backend import ai
+    from backend.provider_credentials import get_provider_profile, set_provider_profile
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    update_model_settings(store, provider="fake", model="story-partial-context-limits")
+    cache_key = (ai._settings_key(store), "fake", "story-partial-context-limits")
+    monkeypatch.setitem(
+        ai._MODEL_METADATA,
+        cache_key,
+        {
+            "context_window": 16_000,
+            "max_output_tokens": 2_000,
+            "context_window_source": "models.dev",
+            "metadata_source": "models.dev",
+        },
+    )
+    profile = get_provider_profile("fake")
+    profile.update({"context_window": None, "max_output_tokens": 777})
+    set_provider_profile("fake", profile)
+
+    snapshot = get_model_settings_snapshot(store)
+    assert snapshot["context_window"] == 16_000
+    assert snapshot["max_output_tokens"] == 2_000
+    assert snapshot["durable_context_window"] is None
+    assert snapshot["durable_max_output_tokens"] == 777
+
+    monkeypatch.delitem(ai._MODEL_METADATA, cache_key)
+    assert_story_model_settings_snapshot_current(store, snapshot)
 
 
 def test_durable_jobs_are_idempotent_project_scoped_and_replayable(tmp_path):
@@ -132,6 +392,30 @@ def test_cjk_lexical_rag_is_available_without_a_provider(tmp_path):
     assert context["provider_status"] == "offline"
     assert context["project_id"] == "alpha"
     assert context["results"][0]["path"] == "chapters/opening.md"
+
+
+def test_lexical_evidence_keeps_neighboring_paragraphs_and_exact_source_offsets(tmp_path):
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    content = "\n\n".join(
+        [
+            "交接前，值守人一直把潮汐表锁在灯塔柜中。" * 3,
+            "顾宁接过潮汐表，但她没有把它交给陆大有。" * 2,
+            "交接之后，账房立即登记了封存时间。" * 3,
+            "远处的海雾散去，码头恢复平静。" * 3,
+        ]
+    )
+    (notes / "handoff.md").write_text(content, encoding="utf-8")
+
+    result = lexical_search(notes, "顾宁")[0]
+
+    assert "交接前，值守人一直把潮汐表锁在灯塔柜中。" in result["snippet"]
+    assert "但她没有把它交给陆大有。" in result["snippet"]
+    assert "交接之后，账房立即登记了封存时间。" in result["snippet"]
+    assert "\n\n" in result["snippet"], "段落边界不能压成空格"
+    start, end = result["snippet_start"], result["snippet_end"]
+    assert content[start:end] == result["snippet"]
+    assert "远处的海雾散去" not in result["snippet"], "检索窗口只需保留命中段及必要邻段"
 
 
 def test_hybrid_rag_fuses_local_dense_graph_and_backlinks_with_local_reranking(tmp_path):

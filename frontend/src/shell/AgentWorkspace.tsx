@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { Composer } from '../features/agent/Composer';
 import { Timeline } from '../features/agent/Timeline';
@@ -7,8 +7,10 @@ import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
 import { TaskContextPanel } from '../features/agent/TaskContextPanel';
 import { Button } from '../components/ui/Button';
 import { useArtifactsStore } from '../state/artifacts';
+import { useDocumentsStore } from '../state/documents';
 import { useSettingsStore } from '../state/settings';
 import type { AppConfig } from '../services/config';
+import type { WorkspaceSection } from '../domain/workspace';
 
 /**
  * The centre pane. It lays out the transcript and the composer; it never scrolls or
@@ -20,21 +22,27 @@ export function AgentWorkspace({
   projectId,
   sessionId,
   taskTitle,
+  workspaceSection,
   onOpenDocuments,
+  onSelectTask,
   onOpenSettings,
 }: {
   config: AppConfig;
   projectId: string;
   sessionId: string | null;
   taskTitle: string | null;
+  workspaceSection: WorkspaceSection;
   onOpenDocuments: () => void;
+  onSelectTask: (taskId: string) => void;
   onOpenSettings: () => void;
 }) {
   const loadArtifacts = useArtifactsStore((state) => state.load);
-  const [storyOpen, setStoryOpen] = useState(false);
-  const [deliveryOpen, setDeliveryOpen] = useState(false);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
   const [taskContextMounted, setTaskContextMounted] = useState(false);
+  const openChapterDocument = useCallback((path: string) => {
+    useDocumentsStore.getState().requestOpenPath(path);
+    onOpenDocuments();
+  }, [onOpenDocuments]);
   useEffect(() => {
     if (!sessionId) return;
     void loadArtifacts(projectId, sessionId);
@@ -66,30 +74,7 @@ export function AgentWorkspace({
         >
           多目标任务
         </Button>
-        <Button
-          className="ml-auto"
-          variant="secondary"
-          size="sm"
-          aria-pressed={storyOpen}
-          onClick={() => {
-            setStoryOpen((open) => !open);
-            setDeliveryOpen(false);
-          }}
-        >
-          故事资料
-        </Button>
-        <Button
-          variant="secondary"
-          size="sm"
-          aria-pressed={deliveryOpen}
-          onClick={() => {
-            setDeliveryOpen((open) => !open);
-            setStoryOpen(false);
-          }}
-        >
-          交付
-        </Button>
-        <Button variant="secondary" size="sm" onClick={onOpenDocuments}>
+        <Button className="ml-auto" variant="secondary" size="sm" onClick={onOpenDocuments}>
           打开文稿
         </Button>
       </header>
@@ -103,14 +88,20 @@ export function AgentWorkspace({
             <TaskContextPanel projectId={projectId} sessionId={sessionId} />
           </div>
         ) : null}
-        {storyOpen ? (
+        {workspaceSection === 'story' ? (
           <StoryPanel projectId={projectId} />
-        ) : deliveryOpen ? (
-          <DeliveryPanel projectId={projectId} />
+        ) : workspaceSection === 'delivery' ? (
+          <DeliveryPanel projectId={projectId} onOpenDocument={openChapterDocument} />
         ) : (
           <Timeline projectId={projectId} sessionId={sessionId} />
         )}
-        <Composer projectId={projectId} sessionId={sessionId} onOpenSettings={onOpenSettings} />
+        <Composer
+          projectId={projectId}
+          sessionId={sessionId}
+          onOpenSettings={onOpenSettings}
+          onOpenDocument={openChapterDocument}
+          onSessionCreated={onSelectTask}
+        />
       </div>
     </section>
   );

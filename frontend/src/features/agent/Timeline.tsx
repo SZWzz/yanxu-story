@@ -7,6 +7,7 @@ import { renderPreview } from '../../domain/preview';
 import { fetchTurnOperations, reconcileOperation } from '../../services/agent';
 import type { AgentOperationRow, ReconcileDecision } from '../../services/agent';
 import { ArtifactList } from './Artifacts';
+import { ChapterReviewReport } from './ChapterReviewReport';
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
 
@@ -37,6 +38,7 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
 
   const status = streamStatus(stream.projection);
   const turns = stream.projection.order.map((id) => stream.projection.turns[id]);
+  const reviewRefreshKey = turns.map((turn) => `${turn.turnId}:${turn.outcome}`).join('|') || 'empty';
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -89,6 +91,14 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
         ) : (
           turns.map((turn) => <TurnRow key={turn.turnId} projectId={projectId} sessionId={sessionId} turn={turn} />)
         )}
+        {session?.chapter_id ? (
+          <ChapterReviewReport
+            key={`${sessionId}:${session.chapter_id}`}
+            projectId={projectId}
+            chapterId={session.chapter_id}
+            refreshKey={reviewRefreshKey}
+          />
+        ) : null}
       </ol>
     </div>
   );

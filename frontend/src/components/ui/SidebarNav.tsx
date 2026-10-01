@@ -1,7 +1,9 @@
 import { type ReactNode } from 'react';
 import {
   ArrowDown,
+  BookStack,
   Check,
+  Delivery,
   Home,
   Plus,
   Search,
@@ -15,6 +17,7 @@ import { SegmentedControl } from './SegmentedControl';
 import { StatusPill } from './StatusPill';
 import { cn } from '../../lib/utils';
 import type { ArchiveFilter, SessionAttention } from '../../services/agent';
+import type { WorkspaceSection } from '../../domain/workspace';
 
 /** 四种真状态各说各的话：一句"待处理"把"等你点一下"和"服务端没确认"混成了同一格。 */
 const ATTENTION_LABEL: Record<SessionAttention, string> = {
@@ -60,6 +63,8 @@ export interface SidebarNavProps {
   tasks: readonly SidebarTask[];
   selectedTaskId: string | null;
   collapsed: boolean;
+  workspaceSection: WorkspaceSection;
+  onWorkspaceSelect: (section: WorkspaceSection) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onSelectTask: (taskId: string) => void;
   onNewTask: () => void;
@@ -90,6 +95,8 @@ export function SidebarNav({
   tasks,
   selectedTaskId,
   collapsed,
+  workspaceSection,
+  onWorkspaceSelect,
   onCollapsedChange,
   onSelectTask,
   onNewTask,
@@ -111,8 +118,10 @@ export function SidebarNav({
       aria-label="项目与创作任务"
       className="flex h-full flex-col gap-2 bg-page text-ink"
     >
-      <div className="sidebar-row flex items-center gap-1 px-2 pt-2">
-        <span className="sidebar-copy truncate text-[13px] font-semibold">{projectName}</span>
+      <div className="sidebar-row sidebar-project-row flex items-center gap-1 px-2 pt-2">
+        <span className={collapsed ? 'sr-only' : 'sidebar-copy truncate text-[13px] font-semibold'}>
+          {projectName}
+        </span>
         {/* One control, two stacked icons. Two buttons would both be named
             "展开任务侧栏" while collapsed, which reads as a duplicate to a screen
             reader and puts an unreachable control in the tab order. */}
@@ -123,7 +132,7 @@ export function SidebarNav({
           aria-controls="sidebar-task-list"
           aria-label={collapsed ? '展开任务侧栏' : '折叠任务侧栏'}
           title={collapsed ? '展开任务侧栏' : '折叠任务侧栏'}
-          className="sidebar-toggle size-7 shrink-0 rounded-full text-ink-2 hover:bg-hover hover:text-ink"
+          className="sidebar-toggle size-7 shrink-0 rounded-full text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           <SidebarCollapse className="sidebar-collapse-control size-4" aria-hidden />
           <SidebarExpand className="sidebar-expand-control size-4" aria-hidden />
@@ -141,6 +150,23 @@ export function SidebarNav({
           <Plus className="size-4" aria-hidden />
           <span className="sidebar-copy">新建任务</span>
         </Button>
+      </div>
+
+      <div className="sidebar-row sidebar-workspace-actions px-2">
+        <nav aria-label="创作工作区" className="flex flex-col gap-0.5">
+          <WorkspaceAction
+            icon={<BookStack className="size-5 shrink-0" aria-hidden />}
+            label="故事资料"
+            active={workspaceSection === 'story'}
+            onClick={() => onWorkspaceSelect('story')}
+          />
+          <WorkspaceAction
+            icon={<Delivery className="size-5 shrink-0" aria-hidden />}
+            label="交付"
+            active={workspaceSection === 'delivery'}
+            onClick={() => onWorkspaceSelect('delivery')}
+          />
+        </nav>
       </div>
 
       {/* 折叠时这些内容整块隐形（标题 opacity 0），但控件本身还留在 Tab 序列里 ——
@@ -263,11 +289,19 @@ export function SidebarNav({
         )}
       </nav>
 
-      <div className="sidebar-row flex flex-col gap-0.5 border-t border-line px-2 py-2">
-        <FooterAction icon={<Home className="size-4" aria-hidden />} onClick={onOpenDocuments}>
+      <div className="sidebar-row sidebar-footer-actions flex flex-col gap-2 border-t border-line px-2 py-2">
+        <FooterAction
+          icon={<Home className="size-4" aria-hidden />}
+          label="文稿工作区"
+          onClick={onOpenDocuments}
+        >
           文稿工作区
         </FooterAction>
-        <FooterAction icon={<Settings className="size-4" aria-hidden />} onClick={onOpenSettings}>
+        <FooterAction
+          icon={<Settings className="size-4" aria-hidden />}
+          label="设置"
+          onClick={onOpenSettings}
+        >
           设置
         </FooterAction>
       </div>
@@ -277,10 +311,12 @@ export function SidebarNav({
 
 function FooterAction({
   icon,
+  label,
   children,
   onClick,
 }: {
   icon: ReactNode;
+  label: string;
   children: ReactNode;
   onClick: () => void;
 }) {
@@ -288,10 +324,41 @@ function FooterAction({
     <button
       type="button"
       onClick={onClick}
-      className="flex items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-ink-2 hover:bg-hover hover:text-ink"
+      aria-label={label}
+      title={label}
+      className="sidebar-row sidebar-footer-action flex items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
     >
       {icon}
       <span className="sidebar-copy">{children}</span>
+    </button>
+  );
+}
+
+function WorkspaceAction({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      title={label}
+      onClick={onClick}
+      className={cn(
+        'sidebar-row sidebar-workspace-action flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-control px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+      )}
+    >
+      {icon}
+      <span className="sidebar-copy">{label}</span>
     </button>
   );
 }

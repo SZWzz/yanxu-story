@@ -66,6 +66,7 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
 
   const [pending, setPending] = useState<CommitRow | null>(null);
   const [message, setMessage] = useState('');
+  const [creating, setCreating] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
 
@@ -88,6 +89,22 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
 
   const changed = diff?.collections.filter((item) => item.added + item.removed + item.changed > 0) ?? [];
 
+  const saveNewVersion = async () => {
+    const submitted = message.trim();
+    if (!submitted || creating) return;
+    setCreating(true);
+    try {
+      const outcome = await create(submitted);
+      if (outcome === 'ok') {
+        // A refusal or unknown result must leave the author's explanation available.
+        // If they edited it while the request was in flight, keep that newer text too.
+        setMessage((current) => current === submitted ? '' : current);
+      }
+    } finally {
+      setCreating(false);
+    }
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto text-[13px]" data-testid="history-panel">
       <div className="flex items-end gap-2 border-b border-line pb-2">
@@ -98,21 +115,17 @@ export function HistoryPanel({ projectId }: { projectId: string }) {
           value={message}
           onChange={(event) => setMessage(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && message.trim()) {
-              void create(message.trim());
-              setMessage('');
-            }
+            if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            void saveNewVersion();
           }}
         />
         <Button
           size="sm"
-          disabled={!message.trim()}
-          onClick={() => {
-            void create(message.trim());
-            setMessage('');
-          }}
+          disabled={!message.trim() || creating}
+          onClick={() => void saveNewVersion()}
         >
-          存为新版本
+          {creating ? '正在保存版本…' : '存为新版本'}
         </Button>
       </div>
 

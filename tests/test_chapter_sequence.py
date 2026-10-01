@@ -9,6 +9,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from backend.context_builder import build_context
@@ -62,6 +64,32 @@ def test_the_previous_chapters_the_pack_sends_follow_the_manuscript_order(tmp_pa
     chapters = _seed(store, notes, ["0001", "0002", "0003"])
 
     assert _previous_chapter_paths(store, notes, chapters["0002"]) == {"章节/0001.md"}
+
+
+def test_prior_chapter_body_is_optional_evidence_with_explicit_manuscript_order_and_status(tmp_path):
+    store, notes = _project(tmp_path)
+    prior_path = "章节/0001.md"
+    current_path = "章节/0002.md"
+    (notes / prior_path).write_text("草稿章节里，灯塔还没有熄灭。", encoding="utf-8")
+    (notes / current_path).write_text("当前章节的正文。", encoding="utf-8")
+    prior = store.create_chapter(note_path=prior_path, title="草稿章节", status="drafting")
+    current = store.create_chapter(note_path=current_path, title="当前章节", status="drafting")
+
+    bundle = build_context(
+        notes, store, scene="chapter_generation", chapter_id=current["id"], scope="author", max_chars=8_000
+    )
+    source = next(row for row in bundle["manifest"] if row["source_id"] == f"chapter:{prior['id']}")
+
+    assert source["type"] == "chapter_text"
+    assert source["bucket"] == "evidence"
+    assert source["required"] is False
+    assert source["status"] == "drafting"
+    assert source["path"] == prior_path
+    assert source["revision_id"] == prior["current_revision_id"]
+    assert source["content_fingerprint"] == hashlib.sha256(
+        "草稿章节里，灯塔还没有熄灭。".encode("utf-8")
+    ).hexdigest()
+    assert "稿件顺序" in source["reason"]
 
 
 def test_reordering_chapters_moves_what_counts_as_the_previous_one(tmp_path):

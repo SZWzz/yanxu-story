@@ -23,6 +23,7 @@ from typing import Any, Mapping, Sequence
 from .agent_authorization import normalize_authorization_mode
 from .agent_contracts import public_attempt, public_event, public_operation, public_session, public_turn
 from .execution_admission import (
+    AdmissionError,
     ensure_payload_within_limit,
     ensure_queue_capacity,
     has_execution_slot,
@@ -39,6 +40,8 @@ CURSOR_SEPARATOR = "|"
 # text: the UI maps it to a label and a target binding, so a stray kind would render as
 # an unlabeled object nobody can apply.
 _ARTIFACT_KIND_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+MAX_ACTIVE_RECOVERY_WORK = 50
+MAX_RECOVERY_CANDIDATE_ROWS_PER_PROJECT = 100
 _ARTIFACT_SELECT_SQL = """SELECT artifact.rowid AS rowid, artifact.*,
     task_item.task_id AS task_id, task_item.item_id AS item_id
     FROM agent_v2_artifacts AS artifact
@@ -3137,6 +3140,141 @@ class AgentStore:
     def public_turn(turn: Mapping[str, Any] | None) -> dict[str, Any] | None:
         return public_turn(turn)
 
+    def _ensure_recovery_work_capacity_connection(
+        self, connection: sqlite3.Connection, *, additional_turns: int = 0
+    ) -> None:
+        active = connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_turns WHERE project_id = ? "
+            "AND status IN ('queued', 'running', 'waiting_user')",
+            (self.project_id,),
+        ).fetchone()
+        open_candidates = connection.execute(
+            "SELECT COUNT(*) FROM agent_v2_artifacts WHERE project_id = ? AND incomplete = 1 "
+            "AND json_valid(source_manifest_json) "
+            "AND json_type(source_manifest_json, '$.recovery') = 'object' "
+            "AND COALESCE(json_extract(source_manifest_json, '$.recovery.resolution_state'), 'open') = 'open'",
+            (self.project_id,),
+        ).fetchone()
+        count = int(active[0] if active else 0) + int(open_candidates[0] if open_candidates else 0)
+        if count + max(0, int(additional_turns)) > MAX_ACTIVE_RECOVERY_WORK:
+            raise AdmissionError(
+                "capacity_exceeded",
+                f"recovery work capacity is full ({MAX_ACTIVE_RECOVERY_WORK} active turns and open candidates)",
+                status=429,
+            )
+
+    def _continue_recovery_candidate_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        artifact_id: str,
+        session_id: str,
+        request_id: str,
+        turn_id: str,
+        created_at: str,
+    ) -> dict[str, Any]:
+        row = connection.execute(
+            "SELECT * FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ?",
+            (self.project_id, artifact_id),
+        ).fetchone()
+        if row is None or str(row["session_id"]) != session_id:
+            raise KeyError("recovery candidate not found")
+        current = self._artifact_dict(row)
+        if not bool(current.get("incomplete")):
+            raise AgentConflict("artifact is not an incomplete recovery candidate")
+        manifest = current.get("source_manifest")
+        manifest = dict(manifest) if isinstance(manifest, Mapping) else {}
+        recovery = manifest.get("recovery")
+        recovery = dict(recovery) if isinstance(recovery, Mapping) else {}
+        resolution = str(recovery.get("resolution_state") or "open")
+        if resolution != "open":
+            raise AgentConflict("recovery candidate is no longer open")
+        recovery.update(
+            {
+                "resolution_state": "continued",
+                "continued_request_id": request_id,
+                "continued_turn_id": turn_id,
+            }
+        )
+        manifest["recovery"] = recovery
+        cursor = connection.execute(
+            "UPDATE agent_v2_artifacts SET source_manifest_json = ?, artifact_version = artifact_version + 1, "
+            "updated_at = ? WHERE project_id = ? AND artifact_id = ? AND artifact_version = ? AND incomplete = 1",
+            (
+                json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),
+                created_at,
+                self.project_id,
+                artifact_id,
+                int(current["artifact_version"]),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise AgentConflict("recovery candidate changed while it was being continued")
+        event = self._append_event_connection(
+            connection,
+            session_id,
+            turn_id=str(current["turn_id"]),
+            run_id="",
+            attempt_id=str(current["attempt_id"]),
+            event_type="recovery_candidate_continued",
+            status="continued",
+            payload={
+                "artifact_id": artifact_id,
+                "artifact_version": int(current["artifact_version"]) + 1,
+                "continued_turn_id": turn_id,
+                "content_sha256": str(current["content_sha256"]),
+            },
+            created_at=created_at,
+        )
+        return self._event_row(event)
+
+    def _prune_recovery_candidate_history_connection(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        created_at: str,
+    ) -> None:
+        rows = connection.execute(
+            "SELECT artifact_id, session_id, turn_id, attempt_id, created_at "
+            "FROM agent_v2_artifacts WHERE project_id = ? AND incomplete = 1 "
+            "AND json_valid(source_manifest_json) "
+            "AND json_type(source_manifest_json, '$.recovery') = 'object' "
+            "ORDER BY created_at, artifact_id",
+            (self.project_id,),
+        ).fetchall()
+        excess = len(rows) - MAX_RECOVERY_CANDIDATE_ROWS_PER_PROJECT + 1
+        if excess <= 0:
+            return
+        resolved = connection.execute(
+            "SELECT artifact_id, session_id, turn_id, attempt_id FROM agent_v2_artifacts "
+            "WHERE project_id = ? AND incomplete = 1 AND json_valid(source_manifest_json) "
+            "AND json_type(source_manifest_json, '$.recovery') = 'object' "
+            "AND json_extract(source_manifest_json, '$.recovery.resolution_state') IN ('continued', 'discarded') "
+            "ORDER BY created_at, artifact_id LIMIT ?",
+            (self.project_id, excess),
+        ).fetchall()
+        if len(resolved) < excess:
+            raise AgentConflict(
+                "recovery candidate history capacity is exhausted by unresolved candidates"
+            )
+        for candidate in resolved:
+            self._append_event_connection(
+                connection,
+                str(candidate["session_id"]),
+                turn_id=str(candidate["turn_id"]),
+                run_id="",
+                attempt_id=str(candidate["attempt_id"]),
+                event_type="recovery_candidate_pruned",
+                status="pruned",
+                payload={"artifact_id": str(candidate["artifact_id"]), "reason": "resolved_retention_limit"},
+                created_at=created_at,
+            )
+            connection.execute(
+                "DELETE FROM agent_v2_artifacts WHERE project_id = ? AND artifact_id = ? "
+                "AND incomplete = 1",
+                (self.project_id, str(candidate["artifact_id"])),
+            )
+
     @staticmethod
     def _event_row(row: sqlite3.Row) -> dict[str, Any]:
         item = dict(row)
@@ -3463,6 +3601,7 @@ class AgentStore:
         task_id: str | None = None,
         batch_id: str | None = None,
         item_id: str | None = None,
+        recovery_candidate_id: str | None = None,
     ) -> dict[str, Any]:
         session = self.get_session(session_id)
         if session is None:
@@ -3543,6 +3682,17 @@ class AgentStore:
                     now,
                 ),
             )
+            recovery_candidate_event = None
+            if recovery_candidate_id:
+                recovery_candidate_event = self._continue_recovery_candidate_connection(
+                    connection,
+                    artifact_id=str(recovery_candidate_id),
+                    session_id=session_id,
+                    request_id=request_id,
+                    turn_id=turn_id,
+                    created_at=now,
+                )
+            self._ensure_recovery_work_capacity_connection(connection)
             # Insert the turn first so a duplicate request_id still reaches its
             # unique constraint and remains an idempotent replay under the service.
             ensure_queue_capacity(
@@ -3592,7 +3742,10 @@ class AgentStore:
                 "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ?",
                 (turn_id, self.project_id),
             ).fetchone()
-        return self._turn_row(row)  # type: ignore[return-value]
+        result = self._turn_row(row)  # type: ignore[assignment]
+        if result is not None and recovery_candidate_event is not None:
+            result["recovery_candidate_event"] = recovery_candidate_event
+        return result  # type: ignore[return-value]
 
     def find_turn_by_request(self, session_id: str, request_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as connection:
@@ -3625,6 +3778,7 @@ class AgentStore:
         allowed = {
             "status",
             "assistant_text",
+            "context",
             "message_history",
             "pending_interaction",
             "error_code",
@@ -3645,14 +3799,17 @@ class AgentStore:
         column_values: list[tuple[str, Any]] = []
         for key, value in changes.items():
             column = {
+                "context": "context_json",
                 "message_history": "message_history_json",
                 "pending_interaction": "pending_json",
                 "usage": "usage_json",
             }.get(key, key)
-            if key in {"message_history", "pending_interaction", "usage"}:
+            if key in {"context", "message_history", "pending_interaction", "usage"}:
                 value = "" if value is None and key == "pending_interaction" else json.dumps(
                     value if value is not None else [], ensure_ascii=False
                 )
+                if key == "context":
+                    ensure_payload_within_limit({"context": _json(value, {})})
             column_values.append((column, value))
         column_values.append(("updated_at", _now()))
         assignments = ", ".join(f"{column} = ?" for column, _ in column_values)
@@ -5065,6 +5222,10 @@ class AgentStore:
         manifest = spec.get("source_manifest") if isinstance(spec.get("source_manifest"), Mapping) else {}
         if not body.strip():
             raise ValueError("artifact content is empty")
+        if incomplete and isinstance(manifest.get("recovery"), Mapping):
+            self._prune_recovery_candidate_history_connection(
+                connection, created_at=created_at
+            )
         # Only target-bound work supersedes: two plain answers in one session are both
         # things the author asked for, and hiding the older one would lose a real answer.
         if target_document_id or target_chapter_id:
@@ -5384,6 +5545,19 @@ class AgentStore:
             if row is None:
                 raise KeyError("artifact not found")
             current = self._artifact_dict(row)
+            if (
+                current["incomplete"]
+                and current["status"] == "discarded"
+                and dict(patch) == {"status": "discarded"}
+            ):
+                return {**current, "events": []}
+            if current["incomplete"] and dict(patch) == {"status": "discarded"}:
+                manifest = current.get("source_manifest")
+                recovery = manifest.get("recovery") if isinstance(manifest, Mapping) else None
+                if isinstance(recovery, Mapping) and str(recovery.get("resolution_state") or "") == "continued":
+                    raise AgentConflict("recovery candidate has already been continued")
+            if current["incomplete"] and dict(patch) != {"status": "discarded"}:
+                raise AgentConflict("incomplete recovery candidate is read-only; it may only be discarded")
             if current["status"] not in ARTIFACT_EDITABLE_STATUSES:
                 raise AgentConflict("artifact is no longer editable")
             if int(expected_artifact_version) != int(current["artifact_version"]):
@@ -5453,6 +5627,11 @@ class AgentStore:
                 if isinstance(patch.get("source_manifest"), Mapping)
                 else dict(current["source_manifest"])
             )
+            if current["incomplete"] and proposed["status"] == "discarded":
+                recovery = manifest.get("recovery")
+                recovery = dict(recovery) if isinstance(recovery, Mapping) else {}
+                recovery["resolution_state"] = "discarded"
+                manifest["recovery"] = recovery
             connection.execute(
                 "UPDATE agent_v2_artifacts SET title = ?, kind = ?, content_text = ?, "
                 "content_sha256 = ?, content_chars = ?, target_document_id = ?, "
@@ -5520,12 +5699,13 @@ class AgentStore:
         payload: Mapping[str, Any] | None = None,
         usage: Mapping[str, Any] | None = None,
         incomplete_artifact: Mapping[str, Any] | None = None,
+        assistant_text: str | None = None,
     ) -> dict[str, Any]:
         """Commit a terminal state, and optionally the unfinished text it left behind.
 
-        A degraded run keeps whatever the model managed to write. Staging it as an
-        artifact is only honest while it is marked ``incomplete``: it is material to
-        read, and it is not something T16 may apply.
+        Any unsuccessful run may keep the user-visible text it managed to write.
+        Staging it as an artifact is only honest while it is marked ``incomplete``:
+        it is material to read, and it is not something T16 may apply.
         """
         if status not in {"failed", "canceled", "outcome_unknown"}:
             raise ValueError("invalid terminal Agent status")
@@ -5555,8 +5735,8 @@ class AgentStore:
                     ),
                 )
             turn_cursor = connection.execute(
-                "UPDATE agent_v2_turns SET status = ?, error_code = ?, error_message = ?, pending_json = CASE WHEN ? = 'canceled' THEN '' ELSE pending_json END, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND current_attempt_id = ? AND status NOT IN ('succeeded', 'failed', 'canceled', 'outcome_unknown')",
-                (status, error_code, error_message, status, now, attempt["turn_id"], self.project_id, attempt_id),
+                "UPDATE agent_v2_turns SET status = ?, assistant_text = COALESCE(?, assistant_text), error_code = ?, error_message = ?, pending_json = CASE WHEN ? = 'canceled' THEN '' ELSE pending_json END, version = version + 1, updated_at = ? WHERE id = ? AND project_id = ? AND current_attempt_id = ? AND status NOT IN ('succeeded', 'failed', 'canceled', 'outcome_unknown')",
+                (status, assistant_text, error_code, error_message, status, now, attempt["turn_id"], self.project_id, attempt_id),
             )
             if turn_cursor.rowcount != 1:
                 raise AgentConflict("agent turn is no longer writable")
@@ -5818,6 +5998,7 @@ class AgentStore:
                     "base_history": base_history_value,
                 }
             )
+            self._ensure_recovery_work_capacity_connection(connection, additional_turns=1)
             ensure_queue_capacity(
                 connection, project_id=self.project_id, session_id=str(turn["session_id"])
             )
@@ -6211,6 +6392,74 @@ class AgentStore:
             ).fetchall()
         return [self._turn_row(row) for row in reversed(rows) if row is not None]
 
+    @staticmethod
+    def _recovery_candidate_spec(turn: sqlite3.Row, *, failure_code: str) -> dict[str, Any]:
+        context = _json(turn["context_json"], {})
+        context = context if isinstance(context, Mapping) else {}
+        raw_snapshot = context.get("recovery_source_snapshot")
+        raw_snapshot = raw_snapshot if isinstance(raw_snapshot, Mapping) else {}
+        raw_schema_version = raw_snapshot.get("schema_version")
+        source_snapshot: dict[str, Any] = {
+            "schema_version": raw_schema_version
+            if isinstance(raw_schema_version, int) and not isinstance(raw_schema_version, bool)
+            else 1,
+            "availability": str(raw_snapshot.get("availability") or "captured")[:20]
+            if raw_snapshot
+            else "unavailable",
+        }
+        for key, limit in (
+            ("chapter_id", 128),
+            ("chapter_revision_id", 128),
+            ("chapter_content_hash", 128),
+            ("target_chapter_id", 128),
+            ("target_document_id", 128),
+            ("base_fingerprint", 128),
+            ("context_preparation_id", 128),
+            ("context_fingerprint", 128),
+            ("source_versions_fingerprint", 128),
+        ):
+            value = raw_snapshot.get(key)
+            if value is not None and str(value).strip():
+                source_snapshot[key] = str(value).strip()[:limit]
+        count = raw_snapshot.get("source_version_count")
+        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
+            source_snapshot["source_version_count"] = count
+
+        raw_spec = context.get("recovery_artifact_spec") or raw_snapshot.get("artifact_spec")
+        raw_spec = raw_spec if isinstance(raw_spec, Mapping) else {}
+        kind = str(raw_spec.get("kind") or "assistant_answer").strip()
+        if not _ARTIFACT_KIND_RE.fullmatch(kind):
+            kind = "assistant_answer"
+        spec: dict[str, Any] = {"kind": kind}
+        for key in ("target_document_id", "target_chapter_id", "base_fingerprint"):
+            value = raw_spec.get(key)
+            if value is not None and str(value).strip():
+                spec[key] = str(value).strip()[:128]
+        raw_manifest = raw_spec.get("source_manifest")
+        raw_manifest = raw_manifest if isinstance(raw_manifest, Mapping) else {}
+        manifest: dict[str, Any] = {}
+        if raw_manifest.get("source") is not None:
+            manifest["source"] = str(raw_manifest.get("source") or "")[:40]
+        if raw_manifest.get("path") is not None:
+            manifest["path"] = str(raw_manifest.get("path") or "")[:512]
+        for key in ("start", "end"):
+            value = raw_manifest.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                manifest[key] = value
+        if raw_manifest.get("chapter_id") is not None:
+            manifest["chapter_id"] = str(raw_manifest.get("chapter_id") or "")[:128]
+        if not spec.get("target_chapter_id") and turn["chapter_id"]:
+            spec["target_chapter_id"] = str(turn["chapter_id"])[:128]
+        if not manifest:
+            manifest["source"] = "recovery"
+        manifest["recovery"] = {
+            "failure_code": str(failure_code or "service_restarted")[:80],
+            "resolution_state": "open",
+            "source_snapshot": source_snapshot,
+        }
+        spec["source_manifest"] = manifest
+        return spec
+
     def recover_incomplete_turns(self) -> list[dict[str, Any]]:
         """Recover only work whose running lease expired; queued work is retryable."""
 
@@ -6226,6 +6475,25 @@ class AgentStore:
                 (self.project_id, now),
             ).fetchall()
             for attempt in expired_attempts:
+                turn = connection.execute(
+                    "SELECT * FROM agent_v2_turns WHERE id = ? AND project_id = ? "
+                    "AND current_attempt_id = ? AND status = 'running'",
+                    (attempt["turn_id"], self.project_id, attempt["id"]),
+                ).fetchone()
+                if turn is not None:
+                    visible_text = str(turn["assistant_text"] or "")
+                    if visible_text.strip():
+                        self._stage_artifact_connection(
+                            connection,
+                            session_id=str(attempt["session_id"]),
+                            turn_id=str(attempt["turn_id"]),
+                            attempt_id=str(attempt["id"]),
+                            run_id=str(attempt["run_id"]),
+                            content=visible_text,
+                            spec=self._recovery_candidate_spec(turn, failure_code="service_restarted"),
+                            created_at=now,
+                            incomplete=True,
+                        )
                 connection.execute(
                     "UPDATE agent_v2_attempts SET status = 'outcome_unknown', error_code = 'service_restarted', error_message = '服务重启时运行结果未知，请重试。', completed_at = ?, lease_token = NULL, lease_expires_at = NULL, version = version + 1 WHERE id = ? AND status = 'running'",
                     (now, attempt["id"]),
@@ -6242,6 +6510,13 @@ class AgentStore:
                 """
                 UPDATE agent_v2_turns
                 SET status = 'outcome_unknown',
+                    assistant_text = CASE WHEN EXISTS (
+                        SELECT 1 FROM agent_v2_artifacts artifact
+                        WHERE artifact.project_id = agent_v2_turns.project_id
+                          AND artifact.turn_id = agent_v2_turns.id
+                          AND artifact.attempt_id = agent_v2_turns.current_attempt_id
+                          AND artifact.incomplete = 1
+                    ) THEN '' ELSE assistant_text END,
                     error_code = 'service_restarted',
                     error_message = '服务重启时运行结果未知，请重试。',
                     pending_json = '',

@@ -572,6 +572,11 @@ def test_events_and_thread_nodes_are_context_candidates_with_shared_scope_filter
     assert f"thread_node:{parent_hidden_node['id']}" in author_ids
     assert f"thread_node:{hidden_node['id']}" in author_ids
     assert f"发生状态：计划中，尚未发生" in author_bundle["model_input"]
+    planned_row = next(
+        row for row in author_bundle["manifest"] if row["source_id"] == f"event:{planned_event['id']}"
+    )
+    assert planned_row["status"] == "planned"
+    assert planned_row["required"] is False, "计划只能作为标明未发生的可选证据，不能成为本章必须执行的任务"
 
     pov_bundle = build_context(
         str(notes), store, scene="continuity_review", chapter_id=chapter["id"],

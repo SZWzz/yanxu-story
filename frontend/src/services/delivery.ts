@@ -21,11 +21,19 @@ export interface DeliveryIssue {
   message?: string;
 }
 
+export interface DeliveryChapterReference {
+  id: string;
+  title: string;
+  note_path: string;
+  status: string;
+}
+
 export interface DeliveryPreview {
   status: 'ready' | 'blocked';
   format: string;
   chapterCount: number;
   chapterOrder: string[];
+  chapters: DeliveryChapterReference[];
   issues: DeliveryIssue[];
 }
 
@@ -103,6 +111,18 @@ function artifactOf(value: unknown): DeliveryArtifact | null {
   };
 }
 
+function chapterReferenceOf(value: unknown): DeliveryChapterReference | null {
+  if (!value || typeof value !== 'object') return null;
+  const body = value as Record<string, unknown>;
+  if (typeof body.id !== 'string' || typeof body.note_path !== 'string') return null;
+  return {
+    id: body.id,
+    title: typeof body.title === 'string' ? body.title : body.note_path,
+    note_path: body.note_path,
+    status: typeof body.status === 'string' ? body.status : '',
+  };
+}
+
 export async function previewDelivery(projectId: string, format = 'markdown'): Promise<PreviewResult> {
   const result = await send('GET', `${BASE}/preview?${projectParam(projectId, `format=${encodeURIComponent(format)}`)}`);
   if (isTransport(result)) return result;
@@ -120,6 +140,7 @@ export async function previewDelivery(projectId: string, format = 'markdown'): P
       format: typeof body.format === 'string' ? body.format : format,
       chapterCount: typeof body.chapter_count === 'number' ? body.chapter_count : chapters.length,
       chapterOrder: Array.isArray(body.chapter_order) ? (body.chapter_order as string[]) : [],
+      chapters: chapters.map(chapterReferenceOf).filter((row): row is DeliveryChapterReference => row !== null),
       issues: Array.isArray(body.issues) ? (body.issues as DeliveryIssue[]) : [],
     },
   };

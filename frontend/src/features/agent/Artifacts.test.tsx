@@ -5,6 +5,7 @@ import { ArtifactList } from './Artifacts';
 import { useArtifactsStore } from '../../state/artifacts';
 import {
   applyArtifact,
+  continueRecoveryCandidate,
   fetchArtifact,
   fetchProjectArtifact,
   fetchProjectArtifactPage,
@@ -20,6 +21,7 @@ vi.mock('../../services/agent', () => ({
   fetchProjectArtifactPage: vi.fn(async () => ({ kind: 'ok', artifacts: [], nextCursor: null, hasMore: false })),
   fetchProjectArtifact: vi.fn(async () => ({ kind: 'not-found' })),
   reviseArtifact: vi.fn(async () => ({ kind: 'ok', artifact: {} })),
+  continueRecoveryCandidate: vi.fn(async () => ({ kind: 'accepted', created: true, session: {}, turn: { id: 'follow-up', status: 'queued' } })),
   applyArtifact: vi.fn(),
   previewArtifactApply: vi.fn(),
 }));
@@ -143,6 +145,128 @@ describe('artifact card', () => {
     const refused = await screen.findByTestId('artifact-refused');
     expect(refused.textContent).toContain('重新引用选段');
     expect(container.querySelector('[data-testid="artifact-apply"]')).toBeNull();
+    expect(applyArtifact).not.toHaveBeenCalled();
+  });
+
+  it('lets the author read and copy an incomplete recovery candidate without edit or write actions', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    vi.mocked(fetchArtifact).mockResolvedValueOnce({
+      kind: 'ok',
+      artifact: row({
+        incomplete: true,
+        applicable: false,
+        source_manifest: {
+          source: 'chapter',
+          recovery: { failure_code: 'provider_failed' },
+        },
+        content: '保留下来的半句，',
+      }),
+    });
+    useArtifactsStore.setState({
+      rows: [row({
+        incomplete: true,
+        applicable: false,
+        source_manifest: {
+          source: 'chapter',
+          recovery: { failure_code: 'provider_failed' },
+        },
+      })],
+    });
+    const { container } = renderList();
+
+    expect(container.textContent).toContain('模型服务中断');
+    fireEvent.click(screen.getByRole('button', { name: '查看全文' }));
+    expect(await screen.findByText('保留下来的半句，')).toBeTruthy();
+    const copy = await screen.findByRole('button', { name: '复制残稿' });
+    fireEvent.click(copy);
+
+    expect(writeText).toHaveBeenCalledWith('保留下来的半句，');
+    expect(await screen.findByText('已复制')).toBeTruthy();
+    expect(container.querySelector('[data-testid="artifact-compare"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: '修订' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '关联来源' })).toBeNull();
+    expect(container.querySelector('[data-testid="artifact-apply"]')).toBeNull();
+    expect(reviseArtifact).not.toHaveBeenCalled();
+    expect(applyArtifact).not.toHaveBeenCalled();
+  });
+
+  it('shows that an incomplete recovery candidate was discarded', async () => {
+    const discarded = row({
+      status: 'discarded',
+      incomplete: true,
+      applicable: false,
+      source_manifest: {
+        source: 'chapter',
+        recovery: { failure_code: 'provider_failed', resolution_state: 'discarded' },
+      },
+      content: '已丢弃的残稿',
+    });
+    vi.mocked(reviseArtifact).mockResolvedValueOnce({ kind: 'ok', artifact: discarded });
+    useArtifactsStore.setState({
+      rows: [row({
+        incomplete: true,
+        applicable: false,
+        source_manifest: {
+          source: 'chapter',
+          recovery: { failure_code: 'provider_failed', resolution_state: 'open' },
+        },
+      })],
+    });
+    const { container } = renderList();
+
+    fireEvent.click(screen.getByRole('button', { name: '丢弃' }));
+
+    expect(await screen.findByText('恢复候选 · 已丢弃')).toBeTruthy();
+    expect(container.querySelector('[data-status="discarded"]')).not.toBeNull();
+  });
+
+  it('offers candidate-bound continuation only after the author opens the recovery text', async () => {
+    const openCandidate = row({
+      target_document_id: null,
+      target_chapter_id: null,
+      incomplete: true,
+      applicable: false,
+      source_manifest: {
+        source: 'chapter',
+        recovery: { failure_code: 'provider_failed', resolution_state: 'open' },
+      },
+    });
+    vi.mocked(fetchArtifact).mockResolvedValueOnce({
+      kind: 'ok', artifact: { ...openCandidate, content: '保留的结尾，' },
+    });
+    vi.mocked(continueRecoveryCandidate).mockResolvedValueOnce({
+      kind: 'accepted',
+      created: true,
+      session: { id: 's1' } as never,
+      turn: { id: 'follow-up', session_id: 's1', status: 'queued' },
+      artifact: row({
+        artifact_version: 2,
+        incomplete: true,
+        applicable: false,
+        source_manifest: {
+          source: 'chapter',
+          recovery: { failure_code: 'provider_failed', resolution_state: 'continued' },
+        },
+      }),
+    });
+    useArtifactsStore.setState({ rows: [openCandidate] });
+    renderList();
+
+    expect(screen.queryByRole('button', { name: '从残稿继续' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看全文' }));
+    expect(await screen.findByText('保留的结尾，')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '从残稿继续' }));
+
+    expect(continueRecoveryCandidate).toHaveBeenCalledWith('alpha', 's1', 'a1');
+    const recoveryStatus = await screen.findByRole('status');
+    expect(recoveryStatus.textContent).toContain('已创建独立续写任务；原残稿仍待阅读或复制。');
+    expect(await screen.findByText('恢复候选 · 已继续')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '从残稿继续' })).toBeNull();
+    expect(reviseArtifact).not.toHaveBeenCalled();
     expect(applyArtifact).not.toHaveBeenCalled();
   });
 

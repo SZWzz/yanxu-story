@@ -82,6 +82,22 @@ describe('delivery client', () => {
     expect(result.preview.issues.map((issue) => issue.code)).toEqual(['no_chapters']);
   });
 
+  it('keeps chapter references so a blocked issue can open its manuscript', async () => {
+    respond(200, {
+      ...READY,
+      status: 'blocked',
+      chapters: [{ id: 'c1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' }],
+      issues: [{ code: 'chapter_not_completed', chapter_id: 'c1', status: 'drafting' }],
+    });
+
+    const result = await previewDelivery('alpha');
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') return;
+    expect(result.preview.chapters).toEqual([
+      { id: 'c1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' },
+    ]);
+  });
+
   it('keeps an unreadable preflight from looking like "ready with zero chapters"', async () => {
     respond(200, { status: 'ready' });
     await expect(previewDelivery('alpha')).resolves.toMatchObject({

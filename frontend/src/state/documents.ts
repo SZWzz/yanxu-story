@@ -18,6 +18,27 @@ export interface DocumentDescriptor {
   fingerprint: string;
 }
 
+export interface EvidenceSelection {
+  start: number;
+  end: number;
+  quote: string;
+  /** SHA-256 content fingerprint of the chapter revision that owns this evidence. */
+  expectedFingerprint?: string;
+}
+
+export interface OpenPathRequest {
+  path: string;
+  token: number;
+  selection?: EvidenceSelection;
+}
+
+export interface EditorSelectionRequest {
+  documentId: string;
+  start: number;
+  end: number;
+  token: number;
+}
+
 export interface DocumentDraft extends DocumentDescriptor {
   draft: string;
   baseContent: string;
@@ -55,7 +76,9 @@ interface DocumentsState {
   remoteVersions: Record<string, RemoteVersion | null>;
   conflictFor: string | null;
   /** A pending "show me this path" ask from another panel; the token makes a repeat fire again. */
-  openRequest: { path: string; token: number } | null;
+  openRequest: OpenPathRequest | null;
+  openRequestSequence: number;
+  editorSelectionRequest: EditorSelectionRequest | null;
   /**
    * A locally recovered draft the author has not accepted yet. It is never
    * applied on its own: the server version may have moved on while the browser
@@ -70,8 +93,10 @@ interface DocumentsState {
    * "open the document that holds this setting"). Only the dock consumes it — opening a
    * document has one owner, so a request cannot grow a second load/recovery path.
    */
-  requestOpenPath: (path: string) => void;
+  requestOpenPath: (path: string, selection?: EvidenceSelection) => void;
   clearOpenRequest: (token: number) => void;
+  requestEditorSelection: (documentId: string, range: { start: number; end: number }, token: number) => void;
+  clearEditorSelectionRequest: (documentId: string, token: number) => void;
   setActive: (documentId: string) => void;
   updateDraft: (documentId: string, draft: string) => void;
   setSelection: (documentId: string, selection: { start: number; end: number } | null) => void;
@@ -82,6 +107,7 @@ interface DocumentsState {
     documentId: string,
     content: string,
     fingerprint: string,
+    expectedBaseFingerprint?: string | null,
   ) => 'applied' | 'conflict';
   recoverDraft: (documentId: string, draft: string) => void;
   noteRemoteVersion: (
@@ -110,6 +136,8 @@ const base = create<DocumentsState>()((set, get) => ({
   remoteVersions: {},
   conflictFor: null,
   openRequest: null,
+  openRequestSequence: 0,
+  editorSelectionRequest: null,
 
   reset: () =>
     set({
@@ -120,13 +148,31 @@ const base = create<DocumentsState>()((set, get) => ({
       remoteVersions: {},
       conflictFor: null,
       openRequest: null,
+      openRequestSequence: 0,
+      editorSelectionRequest: null,
     }),
 
-  requestOpenPath: (path) =>
-    set((state) => ({ openRequest: { path, token: (state.openRequest?.token ?? 0) + 1 } })),
+  requestOpenPath: (path, selection) =>
+    set((state) => {
+      const token = state.openRequestSequence + 1;
+      return {
+        openRequestSequence: token,
+        openRequest: { path, token, ...(selection ? { selection } : {}) },
+      };
+    }),
 
   clearOpenRequest: (token) => {
     if (get().openRequest?.token === token) set({ openRequest: null });
+  },
+
+  requestEditorSelection: (documentId, range, token) =>
+    set({ editorSelectionRequest: { documentId, ...range, token } }),
+
+  clearEditorSelectionRequest: (documentId, token) => {
+    const request = get().editorSelectionRequest;
+    if (request?.documentId === documentId && request.token === token) {
+      set({ editorSelectionRequest: null });
+    }
   },
 
   openDocument: (descriptor) => {
@@ -220,11 +266,16 @@ const base = create<DocumentsState>()((set, get) => ({
     return 'closed';
   },
 
-  applyServerVersion: (documentId, content, fingerprint) => {
+  applyServerVersion: (documentId, content, fingerprint, expectedBaseFingerprint) => {
     const target = get().openDocuments.find((document) => document.documentId === documentId);
     if (!target) return 'applied';
     // A dirty local draft wins until the author resolves it (§5.1).
     if (target.dirty) return 'conflict';
+    // A read can finish after a save or remote refresh has already advanced this tab.
+    // Do not let the older response roll the clean editor back over that newer base.
+    if (expectedBaseFingerprint !== undefined && target.baseFingerprint !== expectedBaseFingerprint) {
+      return 'conflict';
+    }
     set({
       openDocuments: get().openDocuments.map((document) =>
         document.documentId === documentId

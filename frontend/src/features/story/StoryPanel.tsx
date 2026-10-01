@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
 import { useDocumentsStore } from '../../state/documents';
+import type { EvidenceSelection } from '../../state/documents';
 import { useLayoutStore } from '../../state/layout';
 import {
   FACT_STATUSES,
@@ -16,8 +17,10 @@ import {
 import { useStoryStore, type StoryFace } from '../../state/story';
 import { HistoryPanel } from './HistoryPanel';
 import { MemoryPanel } from './MemoryPanel';
-import { EntityDetailPanel } from './EntityDetailPanel';
+import { EntityCreatePanel, EntityDetailPanel } from './EntityDetailPanel';
+import { StoryEventsPanel } from './StoryEventsPanel';
 import { StoryThreadNodesPanel } from './StoryThreadNodesPanel';
+import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from './StoryResultPagination';
 
 /**
  * Author-facing story materials. Low-level fact rows and workflow records remain
@@ -68,6 +71,8 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const entities = useStoryStore((state) => state.entities);
   const entitiesHasMore = useStoryStore((state) => state.entitiesHasMore);
   const loadingMoreEntities = useStoryStore((state) => state.loadingMoreEntities);
+  const listHasMore = useStoryStore((state) => state.listHasMore);
+  const loadingMoreList = useStoryStore((state) => state.loadingMoreList);
   const relationships = useStoryStore((state) => state.relationships);
   const facts = useStoryStore((state) => state.facts);
   const threads = useStoryStore((state) => state.threads);
@@ -79,10 +84,13 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const load = useStoryStore((state) => state.load);
   const searchEntities = useStoryStore((state) => state.searchEntities);
   const loadMoreEntities = useStoryStore((state) => state.loadMoreEntities);
+  const loadMoreList = useStoryStore((state) => state.loadMoreList);
   const setFace = useStoryStore((state) => state.setFace);
   const setFilters = useStoryStore((state) => state.setFilters);
   const addEntity = useStoryStore((state) => state.addEntity);
+  const patchEntity = useStoryStore((state) => state.patchEntity);
   const addRelationship = useStoryStore((state) => state.addRelationship);
+  const patchRelationship = useStoryStore((state) => state.patchRelationship);
   const addFact = useStoryStore((state) => state.addFact);
   const patchFact = useStoryStore((state) => state.patchFact);
   const addThread = useStoryStore((state) => state.addThread);
@@ -111,6 +119,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [selectedEntityRow, setSelectedEntityRow] = useState<StoryEntityRow | null>(null);
+  const [creatingEntity, setCreatingEntity] = useState(false);
   const [remoteEntityState, setRemoteEntityState] = useState<
     | { kind: 'idle' }
     | { kind: 'loading' }
@@ -120,9 +129,34 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const [collapsedEntityKinds, setCollapsedEntityKinds] = useState<string[]>([]);
   const [activeTreeKey, setActiveTreeKey] = useState('');
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
+  const [entityPageStart, setEntityPageStart] = useState(0);
+  const [listPageStart, setListPageStart] = useState(0);
+  const [activeThreadNodesId, setActiveThreadNodesId] = useState<string | null>(null);
+  const [projectEventsOpen, setProjectEventsOpen] = useState(false);
+  const [projectEventFocusId, setProjectEventFocusId] = useState<string | null>(null);
+  const [eventRefreshToken, setEventRefreshToken] = useState(0);
+  const projectEventsWasOpen = useRef(false);
+  const projectEventsReturnFocusRef = useRef<HTMLElement | null>(null);
+  const projectEventsReturnEventId = useRef<string | null>(null);
+  const projectEventsReturnFocusSource = useRef<string | null>(null);
   const lastEntityButtonRef = useRef<HTMLButtonElement | null>(null);
   const entityTreeRef = useRef<HTMLUListElement | null>(null);
   const previousSelectedEntityId = useRef<string | null>(null);
+
+  const restoreThreadEventFocus = useCallback(() => {
+    const eventId = projectEventsReturnEventId.current;
+    if (!eventId) return false;
+    const candidates = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-story-focus-event]'))
+      .filter((button) => button.dataset.storyFocusEvent === eventId);
+    const source = projectEventsReturnFocusSource.current;
+    const target = candidates.find((button) => button.dataset.storyFocusEventSource === source)
+      ?? candidates[0];
+    if (!target) return false;
+    target.focus();
+    projectEventsReturnEventId.current = null;
+    projectEventsReturnFocusSource.current = null;
+    return true;
+  }, []);
 
   useEffect(() => {
     void load(projectId);
@@ -134,8 +168,32 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     entityOpenRequest.current += 1;
     setSelectedEntityId(null);
     setSelectedEntityRow(null);
+    setCreatingEntity(false);
     setRemoteEntityState({ kind: 'idle' });
+    setProjectEventsOpen(false);
+    setProjectEventFocusId(null);
+    projectEventsReturnFocusRef.current = null;
   }, [projectId]);
+
+  useEffect(() => {
+    setEntityPageStart(0);
+    setListPageStart(0);
+    setActiveThreadNodesId(null);
+  }, [projectId, filters.kind, filters.status, filters.q]);
+
+  useEffect(() => {
+    if (projectEventsWasOpen.current && !projectEventsOpen) {
+      const target = projectEventsReturnFocusRef.current;
+      if (target?.isConnected) target.focus();
+      else if (projectEventsReturnEventId.current) {
+        if (!restoreThreadEventFocus()) {
+          document.querySelector<HTMLButtonElement>('[data-testid="project-events-trigger"]')?.focus();
+        }
+      } else document.querySelector<HTMLButtonElement>('[data-testid="project-events-trigger"]')?.focus();
+      projectEventsReturnFocusRef.current = null;
+    }
+    projectEventsWasOpen.current = projectEventsOpen;
+  }, [projectEventsOpen, restoreThreadEventFocus]);
 
   useEffect(() => {
     if (!editingThreadId) {
@@ -154,24 +212,29 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   }, [projectId, editingThreadId]);
 
   useEffect(() => {
-    if (selectedEntityId === null && previousSelectedEntityId.current !== null) {
+    if (selectedEntityId === null && !creatingEntity && previousSelectedEntityId.current !== null) {
       lastEntityButtonRef.current?.focus();
     }
     previousSelectedEntityId.current = selectedEntityId;
-  }, [selectedEntityId]);
+  }, [selectedEntityId, creatingEntity]);
 
   const namesById = useMemo(() => new Map([
     ...entities.map((row) => [row.id, row.name] as const),
     ...(selectedEntityRow ? [[selectedEntityRow.id, selectedEntityRow.name] as const] : []),
   ]), [entities, selectedEntityRow]);
+  const visibleEntities = entities.slice(entityPageStart, entityPageStart + STORY_RESULT_CARD_LIMIT);
+  const listPageSize = face === 'threads' ? 25 : STORY_RESULT_CARD_LIMIT;
+  const visibleRelationships = relationships.slice(listPageStart, listPageStart + listPageSize);
+  const visibleFacts = facts.slice(listPageStart, listPageStart + listPageSize);
+  const visibleThreads = threads.slice(listPageStart, listPageStart + listPageSize);
   const entityGroups = useMemo(() => {
-    const presentKinds = [...new Set(entities.map((row) => row.kind))];
+    const presentKinds = [...new Set(visibleEntities.map((row) => row.kind))];
     return presentKinds.map((id) => ({
       id,
       label: entityTypes.find((type) => type.id === id)?.label ?? id,
-      rows: entities.filter((row) => row.kind === id),
+      rows: visibleEntities.filter((row) => row.kind === id),
     }));
-  }, [entities, entityTypes]);
+  }, [visibleEntities, entityTypes]);
   const defaultTreeKey = entityGroups[0] ? `kind:${entityGroups[0].id}` : '';
   const activeTreeKeyExists = entityGroups.some((group) =>
     activeTreeKey === `kind:${group.id}` || group.rows.some((row) => activeTreeKey === `entity:${row.id}`));
@@ -182,13 +245,14 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const requestOpenPath = useDocumentsStore((state) => state.requestOpenPath);
   const openDock = useLayoutStore((state) => state.openDock);
 
-  const openSource = (path: string) => {
+  const openSource = (path: string, selection?: EvidenceSelection) => {
     // The dock owns what "open" means; this panel only asks for the path the server named.
     openDock();
-    requestOpenPath(path);
+    requestOpenPath(path, selection);
   };
 
   const openEntity = (entityId: string) => {
+    setCreatingEntity(false);
     const listed = entities.find((row) => row.id === entityId);
     if (listed) {
       entityOpenRequest.current += 1;
@@ -226,24 +290,68 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     entityOpenRequest.current += 1;
     setSelectedEntityId(null);
     setSelectedEntityRow(null);
+    setCreatingEntity(false);
     setRemoteEntityState({ kind: 'idle' });
+  };
+
+  const beginCreateEntity = () => {
+    entityOpenRequest.current += 1;
+    setSelectedEntityId(null);
+    setSelectedEntityRow(null);
+    setRemoteEntityState({ kind: 'idle' });
+    setName('');
+    setSummary('');
+    setKind('character');
+    setCreatingEntity(true);
+  };
+
+  const cancelCreateEntity = () => {
+    setCreatingEntity(false);
+    setName('');
+    setSummary('');
   };
 
   const isAdvancedFace = ADVANCED_FACE_IDS.has(face);
   const currentFace = [...PRIMARY_FACES, ...ADVANCED_FACES].find((item) => item.id === face);
   const changeFace = (next: StoryFace) => {
     setFace(next);
+    setProjectEventsOpen(false);
+    setProjectEventFocusId(null);
     setAdvancedOpen(ADVANCED_FACE_IDS.has(next));
+    setEntityPageStart(0);
+    setListPageStart(0);
+    setActiveThreadNodesId(null);
     void load(projectId);
   };
 
+  const openProjectEvents = (eventId: string | null) => {
+    projectEventsReturnFocusRef.current = document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
+    projectEventsReturnEventId.current = eventId;
+    projectEventsReturnFocusSource.current = projectEventsReturnFocusRef.current?.dataset.storyFocusEventSource ?? null;
+    setProjectEventFocusId(eventId);
+    setProjectEventsOpen(true);
+  };
+
+  const openProjectEvent = (eventId: string) => openProjectEvents(eventId);
+
   const submitEntity = async () => {
     if (!name.trim() || busy) return;
+    const originalIds = new Set(entities.map((row) => row.id));
     setBusy(true);
-    await addEntity({ kind, name: name.trim(), summary });
+    const outcome = await addEntity({ kind, name: name.trim(), summary });
     setBusy(false);
+    if (outcome !== 'ok') return;
+    const createdRow = useStoryStore.getState().entities.find((row) => !originalIds.has(row.id));
     setName('');
     setSummary('');
+    setCreatingEntity(false);
+    if (createdRow) {
+      setSelectedEntityRow(createdRow);
+      setSelectedEntityId(createdRow.id);
+      setRemoteEntityState({ kind: 'idle' });
+    }
   };
 
   const submitRelationship = async () => {
@@ -298,6 +406,27 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       setEditingThreadId(null);
       setThreadEditForm({ title: '', summary: '', status: 'open', message: '', entityIds: [], chapterIds: [] });
     }
+  };
+
+  const patchSelectedEntity = async (
+    entityId: string,
+    patch: { name?: string; summary?: string },
+    expectedRevisionId: string,
+  ) => {
+    const outcome = await patchEntity(entityId, patch, expectedRevisionId);
+    if (outcome === 'ok') {
+      const updated = useStoryStore.getState().entities.find((row) => row.id === entityId);
+      if (updated) setSelectedEntityRow(updated);
+    }
+    return outcome;
+  };
+
+  const acceptEntityReload = (updated: StoryEntityRow) => {
+    if (updated.project_id !== projectId || updated.id !== selectedEntityId) return;
+    useStoryStore.setState((state) => ({
+      entities: state.entities.map((row) => row.id === updated.id ? updated : row),
+    }));
+    setSelectedEntityRow(updated);
   };
 
   const searchThreadEntities = async () => {
@@ -405,7 +534,19 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const searchEntityTree = () => {
     setCollapsedEntityKinds([]);
     setActiveTreeKey('');
+    setEntityPageStart(0);
     void searchEntities(projectId);
+  };
+
+  const loadEntityNextPage = async () => {
+    const nextStart = entities.length;
+    return await loadMoreEntities() ? nextStart : null;
+  };
+
+  const loadListNextPage = async () => {
+    const nextStart = face === 'relationships' ? relationships.length
+      : face === 'facts' ? facts.length : threads.length;
+    return await loadMoreList() ? nextStart : null;
   };
 
   return (
@@ -541,8 +682,8 @@ export function StoryPanel({ projectId }: { projectId: string }) {
               搜索设定
             </Button>
           </div>
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-[minmax(14rem,0.8fr)_minmax(0,1.2fr)]">
-            <div className={`min-h-0 flex-col ${selectedEntity ? 'hidden md:flex' : 'flex'}`} data-testid="story-entity-list-pane">
+          <div className={`grid min-h-0 flex-1 grid-cols-1 gap-3 ${selectedEntityId || creatingEntity ? 'md:grid-cols-1' : 'md:grid-cols-[minmax(14rem,0.8fr)_minmax(0,1.2fr)]'}`}>
+            {!selectedEntityId && !creatingEntity ? <div className="flex min-h-0 flex-col" data-testid="story-entity-list-pane">
               <ul
                 ref={entityTreeRef}
                 role="tree"
@@ -576,7 +717,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                           {group.rows.map((row) => {
                             const source = sourceOf(row);
                             return (
-                              <li key={row.id} role="none" className="flex items-start gap-2 border-b border-line py-1.5" data-testid="story-entity-row">
+                              <li key={row.id} role="none" className="flex items-start gap-2 border-b border-line py-1.5" data-testid="story-entity-row" data-story-result-card>
                                 <button
                                   type="button"
                                   role="treeitem"
@@ -622,57 +763,56 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 {entities.length === 0 ? <li className="py-2 text-ink-3">{emptyText(entities.length)}</li> : null}
               </ul>
               {detail && entities.length > 0 ? <p role="alert" className="py-1 text-[12px] text-red">读取失败：{detail}</p> : null}
-              {entitiesHasMore ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-2">
+                <StoryResultPagination
+                  label="设定"
+                  start={entityPageStart}
+                  count={entities.length}
+                  hasMore={entitiesHasMore}
+                  loading={loadingMoreEntities}
+                  onPageStartChange={setEntityPageStart}
+                  onLoadMore={loadEntityNextPage}
+                />
                 <Button
                   size="sm"
-                  variant="ghost"
-                  className="self-start"
-                  disabled={loadingMoreEntities}
-                  onClick={() => void loadMoreEntities()}
+                  onClick={(event) => {
+                    lastEntityButtonRef.current = event.currentTarget;
+                    beginCreateEntity();
+                  }}
                 >
-                  {loadingMoreEntities ? '正在加载…' : '加载更多设定'}
-                </Button>
-              ) : null}
-              <div className="flex flex-wrap items-end gap-2 border-t border-line pt-2 text-[12px]">
-                <label className="flex items-center gap-1">
-                  类型
-                  <select value={kind} onChange={(event) => setKind(event.target.value)}>
-                    {entityTypes.map((type) => (
-                      <option key={type.id} value={type.id}>
-                        {type.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <input
-                  aria-label="新设定名称"
-                  className="w-32 rounded border border-line bg-inset px-2 py-1"
-                  value={name}
-                  onChange={(event) => setName(event.target.value)}
-                  placeholder="名字"
-                />
-                <input
-                  aria-label="新设定简介"
-                  className="min-w-0 flex-1 rounded border border-line bg-inset px-2 py-1"
-                  value={summary}
-                  onChange={(event) => setSummary(event.target.value)}
-                  placeholder="一句话简介"
-                />
-                <Button size="sm" onClick={() => void submitEntity()} disabled={!name.trim() || busy}>
-                  加入设定
+                  新建资料
                 </Button>
               </div>
-            </div>
-            {selectedEntity ? (
+            </div> : null}
+            {creatingEntity ? (
+              <EntityCreatePanel
+                entityTypes={entityTypes}
+                kind={kind}
+                name={name}
+                summary={summary}
+                busy={busy}
+                onKindChange={setKind}
+                onNameChange={setName}
+                onSummaryChange={setSummary}
+                onCreate={() => void submitEntity()}
+                onBack={cancelCreateEntity}
+              />
+            ) : selectedEntity ? (
               <EntityDetailPanel
                 key={`${projectId}:${selectedEntity.id}`}
                 projectId={projectId}
                 entity={selectedEntity}
                 namesById={namesById}
+                relationTypes={relationTypes}
                 sourcePath={sourceOf(selectedEntity)}
                 refreshToken={detailRefreshToken}
                 onOpenSource={openSource}
                 onOpenEntity={openEntity}
+                onUpdate={patchSelectedEntity}
+                onUpdateRelationship={(row, patch) => patchRelationship(row, patch)}
+                onEntityReloaded={acceptEntityReload}
+                onCreateRelationship={(args) => addRelationship(args)}
+                onRelationshipCreated={() => setDetailRefreshToken((token) => token + 1)}
                 onBack={closeEntity}
               />
             ) : remoteEntityState.kind !== 'idle' ? (
@@ -698,8 +838,8 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       {face === 'relationships' ? (
         <>
           <ul className="min-h-0 flex-1 overflow-auto text-[13px]">
-            {relationships.map((row) => (
-              <li key={row.id} className="flex items-center gap-2 border-b border-line py-1.5">
+            {visibleRelationships.map((row) => (
+              <li key={row.id} className="flex items-center gap-2 border-b border-line py-1.5" data-story-result-card>
                 <span className="font-medium">{namesById.get(row.source_entity_id) ?? row.source_entity_id}</span>
                 <span className="text-ink-2">{row.relation_type}</span>
                 <span className="font-medium">{namesById.get(row.target_entity_id) ?? row.target_entity_id}</span>
@@ -710,6 +850,15 @@ export function StoryPanel({ projectId }: { projectId: string }) {
               <li className="py-2 text-ink-3">{emptyText(relationships.length)}</li>
             ) : null}
           </ul>
+          <StoryResultPagination
+            label="关系"
+            start={listPageStart}
+            count={relationships.length}
+            hasMore={listHasMore}
+            loading={loadingMoreList}
+            onPageStartChange={setListPageStart}
+            onLoadMore={loadListNextPage}
+          />
           {entities.length < 2 ? (
             <p className="border-t border-line pt-2 text-[12px] text-ink-3">
               登记关系需要两条已读取的设定：先切到「设定」读到至少两条，再回来。
@@ -767,11 +916,12 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       {face === 'facts' ? (
         <>
           <ul className="min-h-0 flex-1 overflow-auto text-[13px]" data-testid="story-fact-list">
-            {facts.map((row) => (
+            {visibleFacts.map((row) => (
               <li
                 key={row.id}
                 className="flex items-center gap-2 border-b border-line py-1.5"
                 data-testid="story-fact-row"
+                data-story-result-card
               >
                 <span className="font-medium">{namesById.get(row.subject_entity_id) ?? row.subject_entity_id}</span>
                 <span className="text-ink-2">{row.predicate}</span>
@@ -798,6 +948,15 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             ))}
             {facts.length === 0 ? <li className="py-2 text-ink-3">{emptyText(facts.length)}</li> : null}
           </ul>
+          <StoryResultPagination
+            label="事实"
+            start={listPageStart}
+            count={facts.length}
+            hasMore={listHasMore}
+            loading={loadingMoreList}
+            onPageStartChange={setListPageStart}
+            onLoadMore={loadListNextPage}
+          />
           {entities.length === 0 ? (
             <p className="border-t border-line pt-2 text-[12px] text-ink-3">
               登记事实要先有主体：切到「设定」读到至少一条设定，再回来 —— 主体只能从服务端列出的设定里挑。
@@ -851,12 +1010,29 @@ export function StoryPanel({ projectId }: { projectId: string }) {
 
       {face === 'threads' ? (
         <>
-          <ul className="min-h-0 flex-1 overflow-auto text-[13px]" data-testid="story-thread-list">
-            {threads.map((row) => (
+          {!projectEventsOpen ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="quiet"
+                data-testid="project-events-trigger"
+                onClick={() => openProjectEvents(null)}
+              >
+                项目事件
+              </Button>
+              <span className="text-[11px] text-ink-3">集中维护跨故事线复用的事件。</span>
+            </div>
+          ) : null}
+          {!projectEventsOpen ? <ul
+            className="min-h-0 flex-1 overflow-auto text-[13px]"
+            data-testid="story-thread-list"
+          >
+            {visibleThreads.map((row) => (
               <li
                 key={row.id}
                 className="border-b border-line py-2"
                 data-testid="story-thread-row"
+                data-story-result-card
               >
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 truncate font-medium" title={row.title}>{row.title}</span>
@@ -1081,12 +1257,31 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                   projectId={projectId}
                   threadId={row.id}
                   refreshToken={detailRefreshToken}
+                  eventRefreshToken={eventRefreshToken}
+                  expanded={activeThreadNodesId === row.id}
+                  onExpandedChange={(expanded) => setActiveThreadNodesId(expanded ? row.id : null)}
+                  onEventCardsRendered={restoreThreadEventFocus}
+                  onOpenEvidence={openSource}
+                  onOpenEvent={openProjectEvent}
                 />
               </li>
             ))}
             {threads.length === 0 ? <li className="py-2 text-ink-3">{emptyText(threads.length)}</li> : null}
-          </ul>
-          <div className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
+          </ul> : null}
+          {!projectEventsOpen ? <StoryResultPagination
+            label="故事线"
+            start={listPageStart}
+            count={threads.length}
+            pageSize={listPageSize}
+            hasMore={listHasMore}
+            loading={loadingMoreList}
+            onPageStartChange={(start) => {
+              setListPageStart(start);
+              setActiveThreadNodesId(null);
+            }}
+            onLoadMore={loadListNextPage}
+          /> : null}
+          <div hidden={projectEventsOpen} className="flex items-end gap-2 border-t border-line pt-2 text-[12px]">
             <input
               aria-label="伏笔标题"
               className="w-40 rounded border border-line bg-inset px-2 py-1"
@@ -1109,9 +1304,21 @@ export function StoryPanel({ projectId }: { projectId: string }) {
               登记伏笔
             </Button>
           </div>
-          <p className="text-[12px] text-ink-3">
+          <p hidden={projectEventsOpen} className="text-[12px] text-ink-3">
             修改标题、简介或状态需填写 Story Commit 说明；状态仅提供服务端接受的选项。
           </p>
+          {projectEventsOpen ? (
+            <StoryEventsPanel
+              projectId={projectId}
+              focusEventId={projectEventFocusId}
+              onBack={() => {
+                setProjectEventsOpen(false);
+                setProjectEventFocusId(null);
+              }}
+              onChanged={() => setEventRefreshToken((token) => token + 1)}
+              onOpenEvidence={openSource}
+            />
+          ) : null}
         </>
       ) : null}
     </section>

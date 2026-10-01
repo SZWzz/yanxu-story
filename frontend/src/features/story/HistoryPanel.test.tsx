@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fetchCommitDiff, fetchCommits, restoreCommit } from '../../services/history';
+import { createCommit, fetchCommitDiff, fetchCommits, restoreCommit } from '../../services/history';
 import { useHistoryStore } from '../../state/history';
 import { HistoryPanel } from './HistoryPanel';
 import type { CommitRow } from '../../services/history';
@@ -38,6 +38,51 @@ beforeEach(() => {
 });
 
 describe('history panel', () => {
+  it('keeps the version explanation until the server confirms the new commit', async () => {
+    vi.mocked(fetchCommits).mockResolvedValueOnce({ kind: 'ok', commits: [] });
+    let finishCreate: (value: unknown) => void = () => {};
+    vi.mocked(createCommit).mockImplementationOnce(
+      () => new Promise((resolve) => { finishCreate = resolve; }) as never,
+    );
+    await mount();
+
+    const input = screen.getByRole('textbox', { name: '本版说明' }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '第三章修订稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '存为新版本' }));
+    expect(createCommit).toHaveBeenCalledWith('alpha', '第三章修订稿');
+    expect(input.value).toBe('第三章修订稿');
+
+    finishCreate({ kind: 'ok', row: row({ message: '第三章修订稿' }) });
+    await waitFor(() => expect(input.value).toBe(''));
+  });
+
+  it('keeps the version explanation when creating a commit is refused', async () => {
+    vi.mocked(fetchCommits).mockResolvedValueOnce({ kind: 'ok', commits: [] });
+    vi.mocked(createCommit).mockResolvedValueOnce({
+      kind: 'refused', message: 'revision conflict', code: 'http_409',
+    });
+    await mount();
+
+    const input = screen.getByRole('textbox', { name: '本版说明' }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '第三章修订稿' } });
+    fireEvent.click(screen.getByRole('button', { name: '存为新版本' }));
+
+    await screen.findByRole('status');
+    expect(input.value).toBe('第三章修订稿');
+  });
+
+  it('does not submit the version form while the IME is choosing a candidate', async () => {
+    vi.mocked(fetchCommits).mockResolvedValueOnce({ kind: 'ok', commits: [] });
+    await mount();
+
+    const input = screen.getByRole('textbox', { name: '本版说明' }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '第三章修订稿' } });
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true, keyCode: 229 });
+
+    expect(createCommit).not.toHaveBeenCalled();
+    expect(input.value).toBe('第三章修订稿');
+  });
+
   it('lists the commits the server returned, with the message it stored', async () => {
     vi.mocked(fetchCommits).mockResolvedValueOnce({
       kind: 'ok',

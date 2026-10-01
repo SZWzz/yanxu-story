@@ -27,9 +27,20 @@ SPEC.loader.exec_module(CHECKER)
 
 PI_REPO = Path("/Volumes/etx/coding/pi")
 HAS_PI = PI_REPO.is_dir()
-# `update_model_settings` 在 fb2e21e 的第 1500 行，在工作树的第 1627 行 —— 一个符号、两棵树、
-# 两个行号，正好用来证明「基准」这一格真的换了尺子而不是碰巧都算对。
+# `update_model_settings` 在 fb2e21e 的第 1500 行；工作树位置由当前定义动态读取，避免测试自身随实现漂移。
 AS_OF = "fb2e21e"
+
+
+def _worktree_ai_line(symbol: str) -> int:
+    pattern = CHECKER._definition_pattern(symbol)
+    lines = (REPO / "backend/ai.py").read_text(encoding="utf-8").splitlines()
+    hits = [index + 1 for index, line in enumerate(lines) if pattern.search(line)]
+    assert len(hits) == 1, (symbol, hits)
+    return hits[0]
+
+
+UPDATE_MODEL_LINE = _worktree_ai_line("update_model_settings")
+RESOLVE_AGENT_LINE = _worktree_ai_line("resolve_agent_endpoint")
 
 
 def _scan(tmp_path: Path, body: str):
@@ -39,7 +50,7 @@ def _scan(tmp_path: Path, body: str):
 
 
 def test_worktree_is_the_default_basis(tmp_path):
-    rows = _scan(tmp_path, "守卫在 `backend/ai.py:1627-1627` 的 `update_model_settings`。\n")
+    rows = _scan(tmp_path, f"守卫在 `backend/ai.py:{UPDATE_MODEL_LINE}-{UPDATE_MODEL_LINE}` 的 `update_model_settings`。\n")
     assert [status for status, _note, _lineno, _ctx in rows] == ["OK"]
 
 
@@ -47,7 +58,7 @@ def test_a_moved_definition_is_drift_against_the_worktree(tmp_path):
     rows = _scan(tmp_path, "守卫在 `backend/ai.py:1500-1500` 的 `update_model_settings`。\n")
     status = rows[0][0]
     assert status == "行号已漂移", f"没声明基准却量到旧行号，必须是漂移，实得 {status}"
-    assert "1627" in rows[0][1], "最有用的输出是「实际在第 N 行」"
+    assert str(UPDATE_MODEL_LINE) in rows[0][1], "最有用的输出是「实际在第 N 行」"
 
 
 def test_a_declared_historical_basis_is_measured_against_that_commit(tmp_path):
@@ -60,10 +71,9 @@ def test_a_declared_historical_basis_is_measured_against_that_commit(tmp_path):
 
 def test_a_declared_basis_is_not_a_passport(tmp_path):
     body = (f"> 锚点基准：`{AS_OF}`\n\n"
-            "守卫在 `backend/ai.py:1627-1627` 的 `update_model_settings`。\n")
+            f"守卫在 `backend/ai.py:{UPDATE_MODEL_LINE}-{UPDATE_MODEL_LINE}` 的 `update_model_settings`。\n")
     status, note = _scan(tmp_path, body)[0][:2]
-    assert status == "行号已漂移", f"工作树的行号放到旧树里同样是错的，实得 {status}"
-    assert "1500" in note
+    assert status in {"行号已漂移", "越界"}, f"工作树的行号放到旧树里同样不能算通过，实得 {status} / {note}"
 
 
 def test_upstream_cites_are_not_judged_against_a_same_named_local_file(tmp_path):
@@ -103,7 +113,7 @@ def test_an_identifier_is_attributed_to_the_anchor_it_describes_not_to_every_anc
     行尾还有 `retries`/`tool_timeout` 这种「上游没有这个名字」的说明词。整行取标识符会让
     `:20` 因为「retries 的定义在 :741」被判成漂移 —— 而它压根没声称 retries 在第 20 行。
     """
-    body = ("| `backend/ai.py:1627` | `update_model_settings` | `backend/ai.py:1591` | `resolve_agent_endpoint` |\n"
+    body = (f"| `backend/ai.py:{UPDATE_MODEL_LINE}` | `update_model_settings` | `backend/ai.py:{RESOLVE_AGENT_LINE}` | `resolve_agent_endpoint` |\n"
             "顺带一提 `register_provider` 与 `update_model_settings` 同处一个模块，但这一行没有位置声明。\n")
     rows = _scan(tmp_path, body)
     verdicts = {note.split(" ← ")[0]: status for status, note, _ln, _ctx in rows}
@@ -211,8 +221,8 @@ def test_a_symbol_already_verified_by_one_cite_cannot_convict_another(tmp_path):
     这条不是放水 —— 第二行故意让 `:333` 那一格**没有任何引用认领** `resolve_agent_endpoint`，
     它照样要红。去掉「先问谁验证了谁」这一步，第一条就会假红。
     """
-    body = ("| `backend/ai.py:1627` | `resolve_agent_endpoint` | 它其实在 `backend/ai.py:1591` |\n"
-            "| `backend/ai.py:1627` | `register_provider` | 本行没有任何引用认领它 |\n")
+    body = (f"| `backend/ai.py:{UPDATE_MODEL_LINE}` | `resolve_agent_endpoint` | 它其实在 `backend/ai.py:{RESOLVE_AGENT_LINE}` |\n"
+            f"| `backend/ai.py:{UPDATE_MODEL_LINE}` | `register_provider` | 本行没有任何引用认领它 |\n")
     rows = _scan(tmp_path, body)
     verified_line = [r for r in rows if r[2] == 1]
     assert verified_line and all(status != "行号已漂移" for status, _n, _l, _c in verified_line), verified_line
@@ -268,7 +278,7 @@ def test_only_one_candidate_verifying_is_a_real_check_not_a_guess(tmp_path):
 
 def test_the_neighbouring_anchor_still_gets_its_own_symbol_checked(tmp_path):
     """上一格不是「整行放行」：把不属于它的符号换成一个真的不在它附近的东西，仍然要红。"""
-    body = ("| `backend/ai.py:1627` | `register_provider` | `backend/ai.py:1591` | `resolve_agent_endpoint` |\n")
+    body = (f"| `backend/ai.py:{UPDATE_MODEL_LINE}` | `register_provider` | `backend/ai.py:{RESOLVE_AGENT_LINE}` | `resolve_agent_endpoint` |\n")
     rows = _scan(tmp_path, body)
     statuses = [(status, note) for status, note, _ln, _ctx in rows]
     assert statuses[0][0] == "行号已漂移", statuses
@@ -370,25 +380,25 @@ def test_a_used_name_elsewhere_in_the_file_is_not_evidence_for_this_line(tmp_pat
     assert off[0] == "无从判断", off
 
 def test_a_comma_continuation_is_measured_as_its_own_cell(tmp_path):
-    """`backend/ai.py:1627,1591` 是**两格**，不是一格。
+    """两个逗号分隔的引用要独立验证，不得只检查第一格。
 
     `TRAILING_RE` 以前只认斜杠续写（`main.py:3006/3018`），逗号后面那个行号从来没被量过 ——
     本轮实测语料里有 46 处这种形状（host-audit 12、port-matrix 23、reference-lock 11）。
     这不是假绿而是漏量：一条引用只验了一半。现在续写各自过同一套判定，第二格写错就得单独红。
     """
-    both = _scan(tmp_path, "`update_model_settings` 在 `backend/ai.py:1627,1591` 与 `resolve_agent_endpoint` 同一模块\n")
+    both = _scan(tmp_path, f"`update_model_settings` 在 `backend/ai.py:{UPDATE_MODEL_LINE},{RESOLVE_AGENT_LINE}` 与 `resolve_agent_endpoint` 同一模块\n")
     assert len(both) == 2, f"逗号后面那一格没被认成引用：{both}"
     assert [status for status, *_rest in both] == ["OK", "OK"], both
-    wrong = _scan(tmp_path, "`update_model_settings` 在 `backend/ai.py:1627,1200` 与 `resolve_agent_endpoint` 同一模块\n")
+    wrong = _scan(tmp_path, f"`update_model_settings` 在 `backend/ai.py:{UPDATE_MODEL_LINE},1200` 与 `resolve_agent_endpoint` 同一模块\n")
     assert len(wrong) == 2, wrong
     assert wrong[0][0] == "OK", wrong[0]
     assert wrong[1][0] == "行号已漂移", f"第二格写错了必须单独红，实得 {wrong[1]}"
-    assert "1591" in wrong[1][1], wrong[1][1]
+    assert str(RESOLVE_AGENT_LINE) in wrong[1][1], wrong[1][1]
 
 
 def test_a_comma_followed_by_prose_is_not_read_as_a_second_cell(tmp_path):
     """放宽续写不能把普通文字吃成行号：「共 6 处」「3 个文件」都不是第二个行号。"""
-    rows = _scan(tmp_path, "`update_model_settings` 在 `backend/ai.py:1627`，共 6 处提到它，3 个文件参与。\n")
+    rows = _scan(tmp_path, f"`update_model_settings` 在 `backend/ai.py:{UPDATE_MODEL_LINE}`，共 6 处提到它，3 个文件参与。\n")
     assert len(rows) == 1, rows
     assert rows[0][0] == "OK", rows[0]
 
@@ -579,7 +589,7 @@ def test_a_bare_local_python_file_is_still_verified_without_the_upstream_tree(tm
     本地路径不在豁免范围里，行号漂了仍然要红。
     """
     monkeypatch.setattr(CHECKER, "UPSTREAM_CANDIDATES", [tmp_path / "no-such-upstream-tree"])
-    ok = _scan(tmp_path, "守卫在 `backend/ai.py:1627-1627` 的 `update_model_settings`。\n")[0]
+    ok = _scan(tmp_path, f"守卫在 `backend/ai.py:{UPDATE_MODEL_LINE}-{UPDATE_MODEL_LINE}` 的 `update_model_settings`。\n")[0]
     assert ok[0] == "OK", ok
     assert "（工作树）" in ok[1], ok
     bad = _scan(tmp_path, "守卫在 `backend/ai.py:1500-1500` 的 `update_model_settings`。\n")[0]
@@ -615,7 +625,7 @@ def test_the_cause_partition_covers_every_unverifiable_cell(tmp_path):
 def test_a_cite_whose_subject_was_taken_by_a_neighbour_is_labelled_as_such(tmp_path):
     """主语被同一行别一格认领走的，要说清是「这一格没有自己的主语」，不是「名字不存在」。
 
-    `update_model_settings` 离 `backend/ai.py:1627` 更近，所以它归那一格；后面那根
+    `update_model_settings` 离它自己的当前定义锚点更近，所以它归那一格；后面那根
     `agent_service.py` 位置锚点什么主语都没有 —— 这一桶（实测 219 格）是**写法**问题，
     不是内容问题，改法是「一个物理行只留一个可定位锚点」。
     """
@@ -623,7 +633,7 @@ def test_a_cite_whose_subject_was_taken_by_a_neighbour_is_labelled_as_such(tmp_p
     nonempty_line = next(index for index, line in enumerate(source_lines, start=1) if line.strip())
     doc = tmp_path / "two-anchors.md"
     doc.write_text(
-        f"| `update_model_settings` 在 `backend/ai.py:1627` 也见 `backend/agent_service.py:{nonempty_line}` |\n",
+        f"| `update_model_settings` 在 `backend/ai.py:{UPDATE_MODEL_LINE}` 也见 `backend/agent_service.py:{nonempty_line}` |\n",
         encoding="utf-8",
     )
     rows = [row for row in CHECKER.scan(doc, with_cause=True) if row[0] == "无从判断"]
@@ -659,8 +669,8 @@ def test_a_symbol_cite_prints_the_live_line_instead_of_a_rotted_one(tmp_path):
 
 
 def test_a_symbol_cite_is_measured_against_the_tree_the_doc_declares(tmp_path):
-    """同一句 `backend/ai.py#update_model_settings` 在两棵树上各自成立：工作树 1627、
-    `fb2e21e` 1500。换的是**尺子**，不是通行证 —— 声明了基准就按那一棵树解析。"""
+    """同一句 `backend/ai.py#update_model_settings` 在两棵树上各自成立：工作树实时解析、
+    `fb2e21e` 为 1500。换的是**尺子**，不是通行证 —— 声明了基准就按那一棵树解析。"""
     worktree = _scan(tmp_path, "见 `backend/ai.py#update_model_settings`。\n")[0]
     assert worktree[0] == "OK", worktree
     assert str(_live_lines("backend/ai.py", "update_model_settings")[0]) in worktree[1], worktree[1]

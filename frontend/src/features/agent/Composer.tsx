@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
+import { ChapterTaskPanel } from './ChapterTaskPanel';
 import { selectionContext, useDocumentsStore } from '../../state/documents';
 import { useAgentStore, type AgentContextSelection } from '../../state/agent';
 import { useSettingsStore } from '../../state/settings';
@@ -55,6 +56,9 @@ const MODES: ReadonlyArray<{ id: AuthorizationMode; label: string; hint: string 
 const MENU_CLASS =
   'h-8 max-w-[16ch] rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field';
 
+const NOOP_OPEN_DOCUMENT = (_path: string) => {};
+const NOOP_SESSION_CREATED = (_sessionId: string) => {};
+
 /**
  * The three tasks this version delivers, plus the plain answer they displaces
  * (main plan §「本版交付三类真实任务」). Choosing one is not cosmetics: it decides what
@@ -90,15 +94,20 @@ export function Composer({
   projectId,
   sessionId,
   onOpenSettings,
+  onOpenDocument,
+  onSessionCreated,
 }: {
   projectId: string;
   sessionId: string | null;
   /** 摘要只读；要改模型就得去设置那一格（那里改的是安装级全局，见 G2）。 */
   onOpenSettings: () => void;
+  onOpenDocument?: (path: string) => void;
+  onSessionCreated?: (sessionId: string) => void;
 }) {
   const draft = useAgentStore((state) => (sessionId ? state.drafts[sessionId] ?? '' : ''));
   const settingsStatus = useSettingsStore((state) => state.status);
   const settings = useSettingsStore((state) => state.settings);
+  const chapterModelSummary = useMemo(() => modelSummaryOf(settingsStatus, settings), [settingsStatus, settings]);
   const setDraft = useAgentStore((state) => state.setDraft);
   const taskBinding = useAgentStore((state) => state.taskBinding);
   const setTaskBinding = useAgentStore((state) => state.setTaskBinding);
@@ -106,7 +115,9 @@ export function Composer({
   const setMode = useAgentStore((state) => state.setMode);
   const status = useAgentStore((state) => state.status);
   const detail = useAgentStore((state) => state.detail);
-  const submitting = useAgentStore((state) => (sessionId ? state.pending[sessionId] !== undefined : false));
+  const pendingSubmission = useAgentStore((state) => (sessionId ? state.pending[sessionId] ?? null : null));
+  const submitting = useAgentStore((state) => (sessionId ? state.submitting[sessionId] ?? false : false));
+  const retryPending = pendingSubmission !== null && !submitting;
   const session = useAgentStore((state) => state.sessions.find((row) => row.id === sessionId) ?? null);
 
   const activeDocumentId = useDocumentsStore((state) => state.activeDocumentId);
@@ -142,6 +153,7 @@ export function Composer({
   const [referencePreview, setReferencePreview] = useState<ReferencePreviewState | null>(null);
   const [referenceNotice, setReferenceNotice] = useState<string | null>(null);
   const referenceRequest = useRef(0);
+  const latestReferenceRefresh = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     setFixedSourceIds([]);
     setExcludedSourceIds([]);
@@ -218,6 +230,11 @@ export function Composer({
   const referenceKey = contextKeyFor(fixedSourceIds, excludedSourceIds);
   const currentReference = referencePreview?.key === referenceKey ? referencePreview : null;
   const staleReference = referencePreview !== null && currentReference === null;
+  const chapterReferenceState = staleReference
+    ? 'stale'
+    : currentReference?.status ?? 'idle';
+  const chapterReferencePreview =
+    currentReference?.status === 'ready' ? currentReference.preview ?? null : null;
 
   async function refreshReference(
     fixed = fixedSourceIds,
@@ -251,6 +268,12 @@ export function Composer({
       });
     }
   }
+
+  latestReferenceRefresh.current = refreshReference;
+  const refreshChapterReferences = useCallback(() => {
+    const refresh = latestReferenceRefresh.current;
+    if (refresh) void refresh();
+  }, []);
 
   function toggleReferencePanel() {
     const next = !referenceOpen;
@@ -331,6 +354,12 @@ export function Composer({
 
   async function send() {
     if (!sessionId) return;
+    // A transport failure leaves the immutable request snapshot for idempotent retry.
+    // Do not rebuild its context from the current UI: the first request may have landed.
+    if (useAgentStore.getState().pending[sessionId]) {
+      await submit(projectId, sessionId);
+      return;
+    }
     const key = contextKeyFor(fixedSourceIds, excludedSourceIds);
     const existingPreview =
       referencePreview?.key === key && referencePreview.status === 'ready' ? referencePreview.preview : undefined;
@@ -385,6 +414,17 @@ export function Composer({
 
   return (
     <div className="flex shrink-0 flex-col gap-2">
+      <ChapterTaskPanel
+        projectId={projectId}
+        sessionId={sessionId}
+        chapterId={session?.chapter_id ?? null}
+        referencePreview={chapterReferencePreview}
+        referenceState={chapterReferenceState}
+        onRefreshReferences={refreshChapterReferences}
+        onOpenDocument={onOpenDocument ?? NOOP_OPEN_DOCUMENT}
+        onSessionCreated={onSessionCreated ?? NOOP_SESSION_CREATED}
+        modelSummary={chapterModelSummary}
+      />
       {taskBinding ? (
         <div role="status" aria-label="批次执行目标" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2 text-[12px] text-ink">
           <span>本条消息将登记到批次目标：{taskBinding.label}</span>
@@ -416,6 +456,7 @@ export function Composer({
           type="button"
           aria-expanded={referenceOpen}
           aria-controls="composer-reference-panel"
+          disabled={retryPending}
           onClick={toggleReferencePanel}
           className="self-start rounded-full px-2 py-1 text-[12px] text-ink-2 hover:bg-hover"
         >
@@ -439,7 +480,7 @@ export function Composer({
               <select
                 aria-label="故事时点"
                 value={storyPositionId}
-                disabled={positionsStatus !== 'ready'}
+                disabled={retryPending || positionsStatus !== 'ready'}
                 onChange={(event) => {
                   const positionId = event.target.value;
                   setStoryPositionId(positionId);
@@ -463,7 +504,7 @@ export function Composer({
               <select
                 aria-label="读者披露位置"
                 value={readerPositionId}
-                disabled={positionsStatus !== 'ready'}
+                disabled={retryPending || positionsStatus !== 'ready'}
                 onChange={(event) => {
                   const positionId = event.target.value;
                   setReaderPositionId(positionId);
@@ -490,7 +531,7 @@ export function Composer({
             ) : null}
             <button
               type="button"
-              disabled={sessionId === null || currentReference?.status === 'loading'}
+              disabled={retryPending || sessionId === null || currentReference?.status === 'loading'}
               onClick={() => void refreshReference()}
               className="self-start rounded-full border border-line px-2.5 py-1 text-ink hover:bg-hover disabled:opacity-50"
             >
@@ -543,7 +584,7 @@ export function Composer({
                             <button
                               type="button"
                               aria-label={`${pinned ? '取消固定来源' : '固定来源'} ${label}`}
-                              disabled={currentReference.status === 'loading'}
+                              disabled={retryPending || currentReference.status === 'loading'}
                               onClick={() => toggleFixedSource(row.source_id)}
                               className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
                             >
@@ -552,7 +593,7 @@ export function Composer({
                             <button
                               type="button"
                               aria-label={`${excluded ? '取消排除来源' : '排除来源'} ${label}`}
-                              disabled={currentReference.status === 'loading'}
+                              disabled={retryPending || currentReference.status === 'loading'}
                               onClick={() => toggleExcludedSource(row.source_id)}
                               className="rounded-full border border-line px-2 py-0.5 text-ink-2 hover:bg-hover disabled:opacity-50"
                             >
@@ -591,6 +632,7 @@ export function Composer({
         <select
           aria-label="任务类型"
           value={workflow}
+          disabled={retryPending}
           onChange={(event) => {
             const next = event.target.value as AgentWorkflow;
             // 选不上的那一档不许被选中：真实浏览器不会给出这个值，但 store 可以被任何东西驱动，
@@ -614,7 +656,7 @@ export function Composer({
         <select
           aria-label="授权模式"
           value={session?.authorization_mode ?? 'ask'}
-          disabled={session === null}
+          disabled={retryPending || session === null}
           onChange={(event) => {
             if (sessionId) void setMode(projectId, sessionId, event.target.value as AuthorizationMode);
           }}
@@ -658,6 +700,7 @@ export function Composer({
         disabled={blocked !== null}
         disabledReason={blocked}
         submitting={submitting}
+        retryPending={retryPending}
         error={blocked === null && detail !== '' ? detail : null}
       />
     </div>

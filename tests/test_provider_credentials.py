@@ -1,7 +1,12 @@
 import json
+import os
+from pathlib import Path
+
+from cryptography.fernet import Fernet
 
 from backend.ai import (
     get_model_settings,
+    get_model_settings_snapshot,
     provider_for,
     resolve_provider_api_key,
     update_model_settings,
@@ -42,6 +47,74 @@ def test_provider_credentials_are_persisted_per_provider_and_reloaded(tmp_path, 
         assert settings["provider_credentials"][provider]["secret_storage"] == "provider-file"
         assert settings["provider_credentials"][provider]["reasoning_effort"] == "none"
         assert settings["provider_credentials"][provider]["reasoning_effort_options"]
+
+
+def test_provider_secret_versions_serialize_across_processes(tmp_path, monkeypatch):
+    from child_process import popen_python_child
+
+    credentials_path = tmp_path / "agent" / "providers.json"
+    monkeypatch.setenv("STORYIDE_PROVIDER_CONFIG_FILE", str(credentials_path))
+    monkeypatch.setenv("STORYIDE_PROVIDER_CONFIG_KEY", Fernet.generate_key().decode("ascii"))
+    store = StoryStateStore(tmp_path / "story", project_id="alpha")
+    update_model_settings(store, provider="openai", model="gpt-5-mini")
+
+    gate = tmp_path / "start-writes"
+    script = r"""
+import sys
+import time
+from pathlib import Path
+import backend.provider_credentials as credentials
+
+original = credentials._write_provider_credentials_with_disabled
+def delayed_write(*args, **kwargs):
+    time.sleep(0.2)
+    return original(*args, **kwargs)
+credentials._write_provider_credentials_with_disabled = delayed_write
+gate = Path(sys.argv[2])
+while not gate.exists():
+    time.sleep(0.005)
+credentials.set_provider_api_key("openai", sys.argv[1])
+"""
+    common_env = {
+        "STORYIDE_PROVIDER_CONFIG_FILE": str(credentials_path),
+        "STORYIDE_PROVIDER_CONFIG_KEY": os.environ["STORYIDE_PROVIDER_CONFIG_KEY"],
+    }
+    first = popen_python_child(["-c", script, "credential-one", str(gate)], extra_env=common_env)
+    second = popen_python_child(["-c", script, "credential-two", str(gate)], extra_env=common_env)
+    gate.write_text("go\n", encoding="utf-8")
+    first_out, _ = first.communicate(timeout=15)
+    second_out, _ = second.communicate(timeout=15)
+
+    assert first.returncode == 0, first_out
+    assert second.returncode == 0, second_out
+    assert get_model_settings_snapshot(store)["secret_version"] == 2
+
+
+def test_windows_provider_lock_retries_after_msvcrt_lock_timeout(tmp_path, monkeypatch):
+    import errno
+    import sys
+    import time
+    from types import SimpleNamespace
+
+    from backend import provider_credentials
+
+    attempts = []
+    lock_modes = SimpleNamespace(LK_LOCK=1, LK_UNLCK=2)
+
+    def lock_file(_fd, mode, _length):
+        attempts.append(mode)
+        if mode == lock_modes.LK_LOCK and attempts.count(lock_modes.LK_LOCK) == 1:
+            raise OSError(errno.EDEADLK, "timed out waiting for the file lock")
+
+    lock_modes.locking = lock_file
+    monkeypatch.setattr(provider_credentials.os, "name", "nt")
+    monkeypatch.setitem(sys.modules, "msvcrt", lock_modes)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    with provider_credentials._exclusive_store_lock(tmp_path / "providers.json"):
+        pass
+
+    assert attempts == [lock_modes.LK_LOCK, lock_modes.LK_LOCK, lock_modes.LK_UNLCK]
 
 
 def test_provider_config_file_keeps_each_provider_profile_with_the_credential(tmp_path, monkeypatch):

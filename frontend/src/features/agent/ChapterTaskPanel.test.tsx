@@ -1,0 +1,278 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+import { ChapterTaskPanel } from './ChapterTaskPanel';
+import { useAgentStore } from '../../state/agent';
+import { useDocumentsStore } from '../../state/documents';
+import type { AgentSessionRow, AgentContextPreview } from '../../services/agent';
+import type { StoryChapterRow, StoryEntityRow } from '../../services/story';
+import { createSession, fetchTimeline } from '../../services/agent';
+import { fetchChapters, fetchEntity, fetchStoryChapter } from '../../services/story';
+
+vi.mock('../../services/story', () => ({
+  fetchChapters: vi.fn(),
+  fetchEntity: vi.fn(),
+  fetchStoryChapter: vi.fn(),
+}));
+
+vi.mock('../../services/agent', async () => {
+  const actual = await vi.importActual<typeof import('../../services/agent')>('../../services/agent');
+  return { ...actual, createSession: vi.fn(), fetchTimeline: vi.fn() };
+});
+
+const chapter = (id: string, overrides: Partial<StoryChapterRow> = {}): StoryChapterRow => ({
+  id,
+  project_id: 'alpha',
+  note_path: `章节/${id}.md`,
+  title: `章节 ${id}`,
+  status: 'draft',
+  pov_entity_id: null,
+  participant_entity_ids: [],
+  contract: {},
+  current_revision_id: `rev-${id}`,
+  content_hash: `hash-${id}`,
+  content_available: true,
+  created_at: '',
+  updated_at: '',
+  ...overrides,
+});
+
+const session = (id: string, chapterId: string | null): AgentSessionRow => ({
+  id,
+  project_id: 'alpha',
+  agent_id: 'story',
+  chapter_id: chapterId,
+  title: `任务 ${id}`,
+  context: {},
+  authorization_mode: 'ask',
+  created_at: '2026-10-01T00:00:00Z',
+  updated_at: '2026-10-01T00:00:00Z',
+  archived: false,
+});
+
+const entity = (id: string, name: string): StoryEntityRow => ({
+  id,
+  project_id: 'alpha',
+  kind: 'character',
+  name,
+  summary: '',
+  aliases: [],
+  status: 'active',
+  metadata: {},
+  revision_id: `rev-${id}`,
+  source_stamp: null,
+  created_at: '',
+  updated_at: '',
+});
+
+const preview = (sourceId: string, label: string): AgentContextPreview => ({
+  project_id: 'alpha',
+  session_id: 's1',
+  chapter_id: 'ch-1',
+  scene: 'chapter_generation',
+  scope: 'pov',
+  fingerprint: `fp-${sourceId}`,
+  preparation_id: `prep-${sourceId}`,
+  viewer_filter_applied: true,
+  purpose_applied: 'pov_generation',
+  manifest: [{
+    source_id: sourceId,
+    type: 'event',
+    label,
+    selected: true,
+    omitted_reason: '',
+  }],
+  coverage_gaps: [],
+  budget: { selected_count: 1, used_chars: 10, max_chars: 1000 },
+  pins: { resolved: [], refused: [] },
+});
+
+const baseProps = {
+  projectId: 'alpha',
+  sessionId: null,
+  chapterId: null,
+  referencePreview: null,
+  referenceState: 'idle' as const,
+  onRefreshReferences: vi.fn(),
+  onOpenDocument: vi.fn(),
+  onSessionCreated: vi.fn(),
+  modelSummary: { label: '未配置模型', tone: 'warn' as const },
+};
+
+function detailFor(row: StoryChapterRow, content = '') {
+  return { kind: 'ok' as const, chapter: { ...row, content } };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useAgentStore.getState().reset();
+  useDocumentsStore.getState().reset();
+  vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
+  vi.mocked(fetchEntity).mockImplementation(async (_projectId, entityId) => ({
+    kind: 'ok', entity: entity(entityId, entityId),
+  }));
+  vi.mocked(fetchStoryChapter).mockResolvedValue({ kind: 'not-found' });
+  vi.mocked(fetchTimeline).mockImplementation(async (_projectId, sessionId) => ({
+    kind: 'ok', timeline: { session: session(sessionId, null), turns: [], events: [], last_sequence: 0, has_more: false },
+  }));
+});
+
+describe('ChapterTaskPanel', () => {
+  it('starts collapsed and does not fetch chapter records until opened', () => {
+    render(<ChapterTaskPanel {...baseProps} />);
+
+    expect(screen.getByRole('button', { name: '本章任务' }).getAttribute('aria-expanded')).toBe('false');
+    expect(fetchChapters).not.toHaveBeenCalled();
+    expect(screen.queryByText('章节目标')).toBeNull();
+  });
+
+  it('shows an explicit no-chapter state and loads the project chapter list on demand', async () => {
+    render(<ChapterTaskPanel {...baseProps} sessionId="s1" />);
+    vi.mocked(fetchChapters).mockResolvedValueOnce({ kind: 'ok', chapters: [chapter('ch-1')] });
+
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('当前任务未绑定章节。')).toBeTruthy();
+    expect(fetchChapters).toHaveBeenCalledWith('alpha');
+    expect(screen.getByRole('combobox', { name: '选择章节' })).toBeTruthy();
+  });
+
+  it('keeps a chapter with no goals or body writable and creates a session bound to it', async () => {
+    const first = chapter('ch-1', { title: '无蓝图章节' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, ''));
+    vi.mocked(createSession).mockResolvedValue({ kind: 'ok', session: session('new-task', 'ch-1') });
+    vi.mocked(fetchTimeline).mockResolvedValue({
+      kind: 'ok', timeline: { session: session('new-task', 'ch-1'), turns: [], events: [], last_sequence: 0, has_more: false },
+    });
+    render(<ChapterTaskPanel {...baseProps} />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    await screen.findByRole('option', { name: '无蓝图章节' });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-1' } });
+
+    await screen.findByText(/未设置章节目标/);
+    expect(screen.getByText('尚无正文')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: '为此章新建任务' }));
+
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', {
+      title: '写作：无蓝图章节', chapterId: 'ch-1',
+    }));
+    expect(baseProps.onSessionCreated).toHaveBeenCalledWith('new-task');
+  });
+
+  it('shows persisted goals and people, the local dirty draft, and selected sources from the current preview', async () => {
+    const first = chapter('ch-1', {
+      title: '灯塔初见',
+      note_path: '章节/灯塔.md',
+      pov_entity_id: 'person-1',
+      participant_entity_ids: ['person-2'],
+      contract: { goals: [{ id: 'goal-1', text: '主角发现灯塔并留下信物' }] },
+    });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '保存正文'));
+    vi.mocked(fetchEntity).mockImplementation(async (_projectId, entityId) => ({
+      kind: 'ok', entity: entity(entityId, entityId === 'person-1' ? '林澄' : '守塔人'),
+    }));
+    useDocumentsStore.getState().openDocument({
+      documentId: 'doc-1', path: '章节/灯塔.md', content: '保存正文', fingerprint: 'fp-doc',
+    });
+    useDocumentsStore.getState().updateDraft('doc-1', '作者尚未保存的新段落');
+
+    render(<ChapterTaskPanel
+      {...baseProps}
+      sessionId="s1"
+      chapterId="ch-1"
+      referencePreview={preview('event:evt-1', '守塔人敲门')}
+      referenceState="ready"
+    />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('主角发现灯塔并留下信物')).toBeTruthy();
+    expect(await screen.findByText('视角人物：林澄')).toBeTruthy();
+    expect(await screen.findByText('参与人物：守塔人')).toBeTruthy();
+    expect(screen.getByText('正文有未保存修改')).toBeTruthy();
+    expect(screen.getByText('守塔人敲门')).toBeTruthy();
+    expect(screen.getByText(/模型：未配置模型/)).toBeTruthy();
+    act(() => screen.getByRole('button', { name: '打开章节文稿' }).click());
+    expect(baseProps.onOpenDocument).toHaveBeenCalledWith('章节/灯塔.md');
+    expect(fetchStoryChapter).toHaveBeenCalledWith('alpha', 'ch-1');
+  });
+
+  it('switches chapters by creating a new bound session and preserves the old task draft', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    const second = chapter('ch-2', { title: '第二章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first, second] });
+    vi.mocked(fetchStoryChapter).mockImplementation(async (_projectId, id) => detailFor(id === 'ch-1' ? first : second, '正文'));
+    vi.mocked(createSession).mockResolvedValue({ kind: 'ok', session: session('task-ch-2', 'ch-2') });
+    vi.mocked(fetchTimeline).mockResolvedValue({
+      kind: 'ok', timeline: { session: session('task-ch-2', 'ch-2'), turns: [], events: [], last_sequence: 0, has_more: false },
+    });
+    useAgentStore.setState({ sessions: [session('task-ch-1', 'ch-1')], drafts: { 'task-ch-1': '旧章节未发送草稿' } });
+
+    render(<ChapterTaskPanel {...baseProps} sessionId="task-ch-1" chapterId="ch-1" />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+    await screen.findByRole('heading', { name: '第一章' });
+    fireEvent.change(screen.getByRole('combobox', { name: '选择章节' }), { target: { value: 'ch-2' } });
+    await screen.findByRole('heading', { name: '第二章' });
+    fireEvent.click(screen.getByRole('button', { name: '切换到此章任务' }));
+
+    await waitFor(() => expect(createSession).toHaveBeenCalledWith('alpha', {
+      title: '写作：第二章', chapterId: 'ch-2',
+    }));
+    expect(useAgentStore.getState().drafts['task-ch-1']).toBe('旧章节未发送草稿');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 'task-ch-1')?.chapter_id).toBe('ch-1');
+    expect(baseProps.onSessionCreated).toHaveBeenCalledWith('task-ch-2');
+  });
+
+  it('replaces displayed sources when Composer supplies an updated preview', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '正文'));
+    const { rerender } = render(<ChapterTaskPanel
+      {...baseProps} chapterId="ch-1" referencePreview={preview('event:old', '旧资料')} referenceState="ready"
+    />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+    expect(await screen.findByText('旧资料')).toBeTruthy();
+    rerender(<ChapterTaskPanel
+      {...baseProps} chapterId="ch-1" referencePreview={preview('event:new', '更新后的资料')} referenceState="ready"
+    />);
+    expect(await screen.findByText('更新后的资料')).toBeTruthy();
+    expect(screen.queryByText('旧资料')).toBeNull();
+  });
+
+  it('reports unavailable and stale reference state without disabling manual document access', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '正文'));
+    render(<ChapterTaskPanel
+      {...baseProps}
+      chapterId="ch-1"
+      referenceState="unauthorized"
+      referencePreview={null}
+    />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('需要登录才能读取本次参考资料。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
+    act(() => fireEvent.click(screen.getByRole('button', { name: '打开章节文稿' })));
+    expect(baseProps.onOpenDocument).toHaveBeenCalledWith(first.note_path);
+  });
+
+  it('never displays an old preview as current after the context goes stale', async () => {
+    const first = chapter('ch-1', { title: '第一章' });
+    vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [first] });
+    vi.mocked(fetchStoryChapter).mockResolvedValue(detailFor(first, '正文'));
+    render(<ChapterTaskPanel
+      {...baseProps}
+      chapterId="ch-1"
+      referencePreview={null}
+      referenceState="stale"
+    />);
+    fireEvent.click(screen.getByRole('button', { name: '本章任务' }));
+
+    expect(await screen.findByText('章节或写作上下文已变化；请刷新参考资料后再确认来源。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '打开章节文稿' }).hasAttribute('disabled')).toBe(false);
+  });
+});

@@ -118,7 +118,9 @@ def test_runtime_discovers_project_skill_roots_with_canonical_precedence(tmp_pat
 def test_runtime_views_main_and_reference_files_with_workspace_boundaries(tmp_path):
     directory = _write_skill(tmp_path, "reference-workflow")
     (directory / "references").mkdir()
-    (directory / "references" / "guide.md").write_text("# Reference\n", encoding="utf-8")
+    (directory / "references" / "guide.md").write_text(
+        "# Reference\n", encoding="utf-8", newline=""
+    )
     (tmp_path / "outside.md").write_text("outside", encoding="utf-8")
     runtime = SkillRuntime(tmp_path)
 

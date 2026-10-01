@@ -76,6 +76,16 @@ describe('PromptBar', () => {
     expect(send.hasAttribute('disabled')).toBe(true);
   });
 
+  it('offers an idempotent retry and keeps the uncertain request text read-only', () => {
+    const props = renderBar({ value: '保留的原始输入', retryPending: true });
+    const box = screen.getByLabelText('创作要求') as HTMLTextAreaElement;
+    expect(box.readOnly).toBe(true);
+    expect(box.value).toBe('保留的原始输入');
+    expect(screen.getByText(/重试会核对同一请求/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '核对并重试原请求' }));
+    expect(props.onSubmit).toHaveBeenCalledWith('保留的原始输入');
+  });
+
   it('模型只以只读摘要出现，改它要去设置那一格', () => {
     // 之前这里是一个永远点不动的下拉：`models={[]}` 之下它只可能禁用，作者点了什么也发生不了。
     const props = renderBar({ modelSummary: { label: '未配置模型', tone: 'warn' } });

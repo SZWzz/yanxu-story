@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from ...ai import ProviderError
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import workflow_http_error
+from ...http.story_json_budget import check_story_json_response, require_story_json_write_budget
 from ...project_context import context_for_runtime, notes_dir_for_runtime
 from ...project_backup_service import (
     BackupError,
@@ -46,14 +47,26 @@ def get_story_jobs(project_id: str | None = None) -> DurableJobService:
 
 
 @api_router.post("/story/audits", tags=["Story"])
-async def create_story_audit(data: dict, project_id: str | None = None):
+async def create_story_audit(data: dict, request: Request, project_id: str | None = None):
     try:
-        return get_story_review(project_id).create_audit(
+        await require_story_json_write_budget(request)
+        audit = get_story_review(project_id).create_audit(
             chapter_id=data.get("chapter_id", ""),
             chapter_revision_id=data.get("chapter_revision_id", ""),
             run_rules=bool(data.get("run_rules", True)),
             report=data.get("report"),
         )
+        # The full immutable report remains available through GET. Creation only
+        # returns the bounded receipt needed to open that report later.
+        return {
+            "id": audit["id"],
+            "chapter_id": audit["chapter_id"],
+            "chapter_revision_id": audit["chapter_revision_id"],
+            "status": audit["status"],
+            "created_at": audit["created_at"],
+            "updated_at": audit["updated_at"],
+            "finding_count": len(audit.get("findings", [])),
+        }
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -62,10 +75,20 @@ async def create_story_audit(data: dict, project_id: str | None = None):
 async def list_story_audits(
     chapter_id: str | None = None,
     limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
-        return {"audits": get_story_review(project_id).list_audits(chapter_id=chapter_id, limit=limit)}
+        review = get_story_review(project_id)
+        loaded = review.list_audits(chapter_id=chapter_id, limit=limit, offset=offset)
+        payload = {
+            "audits": loaded,
+            "has_more": len(loaded) == limit and bool(
+                review.list_audits(chapter_id=chapter_id, limit=1, offset=offset + len(loaded))
+            ),
+            "page": {"limit": limit, "offset": offset},
+        }
+        return check_story_json_response(payload)
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -77,7 +100,7 @@ async def get_story_audit(audit_id: str, project_id: str | None = None):
         if audit is None:
             raise HTTPException(status_code=404, detail="audit not found")
         audit["findings"] = get_story_review(project_id).list_findings(audit_id=audit_id)
-        return audit
+        return check_story_json_response(audit)
     except HTTPException:
         raise
     except (StoryStateError, ReviewError, ValueError) as exc:
@@ -85,9 +108,10 @@ async def get_story_audit(audit_id: str, project_id: str | None = None):
 
 
 @api_router.post("/story/audits/{audit_id}/findings", tags=["Story"])
-async def add_story_finding(audit_id: str, data: dict, project_id: str | None = None):
+async def add_story_finding(audit_id: str, data: dict, request: Request, project_id: str | None = None):
     try:
-        return get_story_review(project_id).add_finding(
+        await require_story_json_write_budget(request)
+        finding = get_story_review(project_id).add_finding(
             audit_id=audit_id,
             rule_id=data.get("rule_id", ""),
             rule_version=data.get("rule_version", "deterministic-v1"),
@@ -95,18 +119,21 @@ async def add_story_finding(audit_id: str, data: dict, project_id: str | None = 
             message=data.get("message", ""),
             source=data.get("source", {}),
         )
+        return check_story_json_response(finding)
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
 
 @api_router.post("/story/findings/{finding_id}/waive", tags=["Story"])
-async def waive_story_finding(finding_id: str, data: dict, project_id: str | None = None):
+async def waive_story_finding(finding_id: str, data: dict, request: Request, project_id: str | None = None):
     try:
-        return get_story_review(project_id).waive_finding(
+        await require_story_json_write_budget(request)
+        waiver = get_story_review(project_id).waive_finding(
             finding_id,
             reason=data.get("reason", ""),
             scope=data.get("scope", "chapter"),
         )
+        return check_story_json_response(waiver)
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -189,6 +216,7 @@ async def run_story_job_once(job_id: str, data: dict, project_id: str | None = N
             context.story_store,
             worker_id=data.get("worker_id", "storyide-api-worker"),
             lease_seconds=data.get("lease_seconds", 120),
+            notes_root=get_project_notes_dir(project_id, create=False),
         ).run_once(job_id)
         return result or jobs.get(job_id)
     except HTTPException:

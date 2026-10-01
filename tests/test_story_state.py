@@ -322,6 +322,27 @@ def test_story_commit_restore_creates_a_new_history_node(tmp_path):
     }
 
 
+@pytest.mark.parametrize("corrupt_snapshot", ["{broken", "[]"])
+def test_corrupt_story_commit_snapshot_is_rejected_before_restore_mutates_state(
+    tmp_path, corrupt_snapshot
+):
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    hero = store.create_entity(kind="character", name="Luna", summary="Current")
+    checkpoint = store.create_commit(message="Saved state")
+    with store._connect() as connection:
+        connection.execute(
+            "UPDATE story_commits SET snapshot_json = ? WHERE id = ? AND project_id = ?",
+            (corrupt_snapshot, checkpoint["id"], "alpha"),
+        )
+
+    before_commits = {row["id"] for row in store.list_commits()}
+    with pytest.raises(StoryStateError, match="commit snapshot is corrupt"):
+        store.restore_commit(checkpoint["id"])
+
+    assert store.get_entity(hero["id"])["summary"] == "Current"
+    assert {row["id"] for row in store.list_commits()} == before_commits
+
+
 def test_entity_update_is_revision_bound(tmp_path):
     store = StoryStateStore(tmp_path, project_id="alpha")
     entity = store.create_entity(kind="character", name="Luna", summary="Before")

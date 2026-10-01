@@ -10,6 +10,7 @@ provider 失败各自落成什么代码。引擎内部（core 循环、适配器
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 import time
@@ -288,6 +289,7 @@ def test_service_pauses_for_agent_generated_direction_and_resumes_with_author_an
         content_hash="chapter-hash",
         content_length=1,
     )
+    (tmp_path / chapter["note_path"]).write_text("章", encoding="utf-8")
     options = ["让林默追查灯塔", "让顾遥先说出真相"]
     asking = core_script(
         call_tools=["get_current_context", "ask_story_direction"],
@@ -958,6 +960,7 @@ def test_agent_http_contract_accepts_messages_and_rejects_direct_tool_routing(mo
     chapter = stores["alpha"].create_chapter(
         note_path="chapter-alpha.md", title="第一章", status="drafting"
     )
+    (tmp_path / chapter["note_path"]).write_text("第一章正文。", encoding="utf-8")
     service = AgentService(
         lambda project_id: stores[project_id],
         lambda _project_id: tmp_path,
@@ -1426,6 +1429,7 @@ def test_workspace_write_is_atomic_and_patch_checks_expected_hash(tmp_path):
         store=StoryStateStore(tmp_path, project_id="alpha"),
         notes_root=tmp_path,
         workspace_root=root,
+        context_snapshot={"scope": "author"},
     )
     registry = build_story_tool_registry()
 
@@ -1449,9 +1453,28 @@ def test_workspace_write_is_atomic_and_patch_checks_expected_hash(tmp_path):
         _run(exercise())
     assert target.read_text(encoding="utf-8") == "第一版。\n"
 
-    import hashlib
+    async def read_current():
+        return await call("read_file", {"path": "draft.md"})
 
-    before_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+    current = _run(read_current())
+    assert current["content"] == "第一版。\n"
+    before_hash = hashlib.sha256(current["content"].encode("utf-8")).hexdigest()
+
+    async def approved_write():
+        return await call(
+            "write_file",
+            {
+                "path": "draft.md",
+                "content": "第一版。\n第二版。\n",
+                "expected_hash": before_hash,
+            },
+        )
+
+    write_result = _run(approved_write())
+    assert write_result["before_hash"] == before_hash
+    assert target.read_bytes() == "第一版。\n第二版。\n".encode("utf-8")
+    current = _run(read_current())
+    before_hash = hashlib.sha256(current["content"].encode("utf-8")).hexdigest()
 
     async def apply_patch():
         definition = registry.get("apply_patch")
@@ -1459,8 +1482,8 @@ def test_workspace_write_is_atomic_and_patch_checks_expected_hash(tmp_path):
             {
                 "path": "draft.md",
                 "expected_hash": before_hash,
-                "find": "第一版。",
-                "replace": "第一版（修订）。",
+                "find": "第二版。",
+                "replace": "第二版（修订）。",
             }
         )
         return await definition.handler(context, args)
@@ -1468,7 +1491,7 @@ def test_workspace_write_is_atomic_and_patch_checks_expected_hash(tmp_path):
     result = _run(apply_patch())
     assert result["before_hash"] == before_hash
     assert result["after_hash"] != before_hash
-    assert target.read_text(encoding="utf-8") == "第一版（修订）。\n"
+    assert target.read_bytes() == "第一版。\n第二版（修订）。\n".encode("utf-8")
 
 
 def test_bash_cancellation_terminates_the_child_process(tmp_path):

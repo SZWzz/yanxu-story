@@ -89,6 +89,7 @@ async def get_current_context(
         "project_id": ctx.project_id,
         "chapter_id": chapter_id,
         "fingerprint": bundle["fingerprint"],
+        "model_input_fingerprint": bundle.get("model_input_fingerprint", ""),
         "preparation_id": str(bundle.get("agent_preparation_id") or bundle.get("preparation_id") or ""),
         "scope": active["scope"],
         "scope_applied": active["purpose_applied"],
@@ -154,7 +155,12 @@ def _arg_list_or_turn(args: Any, snapshot: Mapping[str, Any], field: str) -> lis
 
 
 
-def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs) -> dict[str, Any]:
+def _context_bundle(
+    ctx: AgentToolContext,
+    args: PreviewStoryContextArgs | CreateCardSetArgs | CreateNarrativeRunArgs | CreateSettingRunArgs,
+    *,
+    include_context_options: bool = False,
+) -> dict[str, Any]:
 
     # 参数没给的那些格回到**这一趟**的范围（`#_tool_scope` 读的就是这份快照）：
 
@@ -214,9 +220,11 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
 
     )
 
-    return {
+    result = {
 
         "fingerprint": bundle["fingerprint"],
+
+        "model_input_fingerprint": bundle.get("model_input_fingerprint", ""),
 
         "manifest": bounded_value(bundle["manifest"], 12_000),
 
@@ -239,6 +247,11 @@ def _context_bundle(ctx: AgentToolContext, args: PreviewStoryContextArgs | Creat
         "coverage_gaps": bundle.get("coverage_gaps", []),
 
     }
+
+    if include_context_options:
+        result["context_options"] = bundle.get("context_options", {})
+
+    return result
 
 
 

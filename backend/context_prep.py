@@ -81,6 +81,7 @@ CONTINUATION_TAIL_CHARS = 1200
 REWRITE_WINDOW_CHARS = 1600
 AUTHORITY = {
     "chapter": 4,
+    "chapter_text": 3,
     # 作者在编辑器里点选的那一段：它由作者指着说话，权威性跟着正文走，
     # 而且它是一条**要登记、要占预算**的来源（见 `#_editor_selection_candidate`）。
     "editor_selection": 4,
@@ -147,6 +148,8 @@ def _candidate(
     priority: int | None = None,
     status: str = "",
     project_id: str = "",
+    atomic: bool = False,
+    document_span_text: str = "",
 ) -> dict[str, Any]:
     body = str(text or "")
     return {
@@ -176,6 +179,8 @@ def _candidate(
         "priority": priority,
         "status": status,
         "project_id": project_id,
+        "atomic": bool(atomic),
+        "document_span_text": str(document_span_text or ""),
     }
 
 
@@ -213,6 +218,7 @@ SCENE_BY_TASK = {
 }
 BUCKET_BY_TYPE = {
     "chapter": "constraints",  # 发现通道给的是章节契约，不是正文
+    "chapter_text": "evidence",
     "chapter_summary": "recent_summary",
 }
 # 类型集合也只有一个主人：这里留一个别名，避免两处各写一份名字表
@@ -241,11 +247,11 @@ def _from_discovered(
     priority = int(row.get("priority") or 50)
     text = str(row.get("text") or "")
     kind, _, identifier = source_id.partition(":")
-    record = (
-        (kind, identifier)
-        if kind in {"entity", "fact", "relationship", "event", "thread", "thread_node"} and identifier
-        else None
-    )
+    record = None
+    if kind in {"entity", "fact", "relationship", "event", "thread", "thread_node"} and identifier:
+        record = (kind, identifier)
+    elif kind == "chapter" and type_ == "chapter_text" and identifier:
+        record = ("chapter", identifier)
     if record is None and kind == "note" and note_index:
         # 笔记块读的就是那一章的正文：不补上"这是哪一章"，范围判定认不出它，
         # 同一份稿子 `read_chapter` 挡住了、进包却照样在（DEV-20260926-027 实测）。
@@ -282,6 +288,8 @@ def _from_discovered(
         priority=priority,
         status=str(row.get("status") or ""),
         project_id=str(row.get("project_id") or ""),
+        atomic=bool(row.get("context_window_atomic", False)),
+        document_span_text=str(row.get("document_span_text") or ""),
     )
 
 
@@ -472,7 +480,8 @@ def _numeric_document_span(row: Mapping[str, Any]) -> tuple[int, int] | None:
     if not separator or not left.isdigit() or not right.isdigit():
         return None
     start, end = int(left), int(right)
-    if start < 0 or end <= start or end - start != len(str(row.get("text") or "")):
+    source_text = str(row.get("document_span_text") or row.get("text") or "")
+    if start < 0 or end <= start or end - start != len(source_text):
         return None
     return start, end
 
@@ -887,6 +896,9 @@ def _omitted(row: Mapping[str, Any], reason: str) -> dict[str, Any]:
         "priority": row.get("priority"),
         "status": str(row.get("status") or ""),
         "project_id": str(row.get("project_id") or ""),
+        "required": bool(row.get("required")),
+        "requested_as": row.get("requested_as"),
+        "atomic": bool(row.get("atomic")),
         "path": row.get("path", ""),
         "locator": row.get("locator", ""),
         "content_fingerprint": row.get("content_fingerprint", ""),
@@ -1019,8 +1031,11 @@ def _pack(
             "merged_source_ids": sorted(set(str(item) for item in row.get("merged_source_ids") or [] if item)),
             # 适配层重建旧 manifest 要用的溯源（不参与本次选择）
             "priority": row.get("priority"),
-            "status": str(row.get("status") or ""),
-            "project_id": str(row.get("project_id") or ""),
+        "status": str(row.get("status") or ""),
+        "project_id": str(row.get("project_id") or ""),
+        "required": bool(row.get("required", False)),
+        "requested_as": row.get("requested_as"),
+        "atomic": bool(row.get("atomic")),
             "selected": True,
             "omitted_reason": "",
         }
@@ -1048,6 +1063,8 @@ def _pack(
         # 借调那一遍借的就是别的桶的空位，所以不再受本桶额度管（与字符那一维同一套规则）
         bucket_tokens = None if borrowed else (None if left_tokens is None else left_tokens[row["bucket"]] - sep_tokens)
         if len(block) > available:
+            if row.get("atomic"):
+                return "budget"
             if not row["required"] and not borrowed:
                 return "budget"
             block = block[:available]
@@ -1057,6 +1074,8 @@ def _pack(
                 bucket_tokens is not None and block_tokens > bucket_tokens
             )
             if over:
+                if row.get("atomic"):
+                    return "token_budget"
                 if not row["required"]:
                     return "token_budget"
                 allowed = block_tokens if global_tokens is None else min(block_tokens, global_tokens)
@@ -1095,6 +1114,14 @@ def _pack(
         block = _render(row)
         if not block:
             omitted.append(_omitted(row, "empty"))
+            if row["required"]:
+                gaps.append(
+                    {
+                        "kind": "required_empty",
+                        "source_id": row["source_id"],
+                        "detail": f"必需项没有可发送的内容（{row['bucket']}）",
+                    }
+                )
             continue
         room = min(packable - used_chars, left.get(row["bucket"], 0))
         token_room = (
@@ -1350,9 +1377,7 @@ def prepare_task_context(
     # full-note channel, and ranged snippets cannot spend budget on the same bytes.
     for row in rows:
         source_id = str(row.get("source_id") or "")
-        is_body = source_id.endswith("#scene") or row.get("type") == "note" or (
-            row.get("type") == "chapter" and str(row.get("reason") or "").startswith("当前章节之前的正文")
-        )
+        is_body = source_id.endswith("#scene") or row.get("type") in {"note", "chapter_text"}
         path = _text(row.get("path")).replace("\\", "/").strip("/")
         if not is_body or not path:
             continue
@@ -1361,7 +1386,7 @@ def prepare_task_context(
             chapter_record_id = str(chapter.get("id") or "")
         elif row.get("type") == "note" and note_index:
             chapter_record_id = str(note_index.get(path) or "")
-        elif str(row.get("reason") or "").startswith("当前章节之前的正文"):
+        elif row.get("type") == "chapter_text":
             chapter_record_id = source_id.partition(":")[2].split("#", 1)[0]
         related = chapter if chapter and str(chapter.get("id") or "") == chapter_record_id else None
         if chapter_record_id and related is None:

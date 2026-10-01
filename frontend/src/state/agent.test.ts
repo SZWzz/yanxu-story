@@ -250,11 +250,71 @@ describe('composer and turn actions', () => {
     expect(projection.lastSequence).toBe(0);
   });
 
-  it('keeps the text when the send fails, so nothing is lost to a 500', async () => {
-    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
+  it('keeps the text when the server returns a known send failure', async () => {
+    vi.mocked(sendMessage).mockResolvedValueOnce({ kind: 'failed', detail: 'internal_server_error' });
     useAgentStore.getState().setDraft('s1', '不能丢的一段');
     expect(await useAgentStore.getState().submit('alpha', 's1')).toBe('failed');
     expect(useAgentStore.getState().drafts.s1).toBe('不能丢的一段');
+  });
+
+  it('keeps a network-uncertain request and reuses its exact payload on retry', async () => {
+    vi.mocked(sendMessage)
+      .mockResolvedValueOnce({ kind: 'failed', detail: 'network' })
+      .mockResolvedValueOnce({
+        kind: 'accepted', created: false, session: session('s1'), turn: { id: 'turn_recovered' },
+      } as never);
+    useAgentStore.getState().setDraft('s1', '第一次连接失败也不能丢掉原文');
+    useAgentStore.getState().setWorkflow('continue_chapter');
+    const initialContext = {
+      scene: 'chapter_generation' as const,
+      sourceIds: ['event:evt_1'],
+      excludedSourceIds: ['entity:secret'],
+      contextPreparationId: 'preparation_1',
+      contextFingerprint: 'fingerprint_1',
+    };
+
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, initialContext)).toBe('outcome-unknown');
+    const originalRequest = vi.mocked(sendMessage).mock.calls[0][1];
+    expect(useAgentStore.getState().drafts.s1).toBe('第一次连接失败也不能丢掉原文');
+    expect(useAgentStore.getState().pending.s1?.requestId).toBe(originalRequest.requestId);
+    expect(useAgentStore.getState().submitting.s1).toBe(false);
+
+    useAgentStore.getState().setWorkflow('continuity_check');
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, {
+      scene: 'continuity_review', sourceIds: [], excludedSourceIds: [],
+    })).toBe('accepted');
+    expect(vi.mocked(sendMessage).mock.calls[1][1]).toEqual(originalRequest);
+    expect(useAgentStore.getState().drafts.s1).toBe('');
+    expect(useAgentStore.getState().pending.s1).toBeUndefined();
+    expect(useAgentStore.getState().submitting.s1).toBe(false);
+  });
+
+  it('keeps the request id when an accepted response cannot be validated', async () => {
+    vi.mocked(sendMessage)
+      .mockResolvedValueOnce({ kind: 'unknown', detail: 'malformed submission payload' })
+      .mockResolvedValueOnce({
+        kind: 'accepted', created: false, session: session('s1'), turn: { id: 'turn_recovered' },
+      } as never);
+    useAgentStore.getState().setDraft('s1', '回执不可读时也不能重复创建任务');
+    const originalContext = {
+      scene: 'chapter_generation' as const,
+      sourceIds: ['event:evt_1'],
+      excludedSourceIds: [],
+      contextPreparationId: 'preparation_1',
+      contextFingerprint: 'fingerprint_1',
+    };
+
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, originalContext)).toBe('outcome-unknown');
+    const originalRequest = vi.mocked(sendMessage).mock.calls[0][1];
+    expect(useAgentStore.getState().pending.s1?.requestId).toBe(originalRequest.requestId);
+    expect(useAgentStore.getState().drafts.s1).toBe('回执不可读时也不能重复创建任务');
+
+    expect(await useAgentStore.getState().submit('alpha', 's1', null, {
+      scene: 'continuity_review', sourceIds: [], excludedSourceIds: [],
+    })).toBe('accepted');
+    expect(vi.mocked(sendMessage).mock.calls[1][1]).toEqual(originalRequest);
+    expect(useAgentStore.getState().pending.s1).toBeUndefined();
+    expect(useAgentStore.getState().drafts.s1).toBe('');
   });
 
   it('tells the author a request id was reused with different content', async () => {
@@ -404,6 +464,26 @@ describe('archive and rename', () => {
     expect(id).toBe('new-1');
     expect(useAgentStore.getState().activeSessionId).toBe('new-1');
     expect(fetchTimeline).toHaveBeenCalled();
+  });
+
+  it('creates a chapter-bound session without changing the existing session binding', async () => {
+    vi.mocked(fetchSessionPage).mockResolvedValue(page([session('existing', { chapter_id: 'chapter_2' })]));
+    await useAgentStore.getState().loadSessions('alpha');
+    vi.mocked(createSession).mockResolvedValueOnce({
+      kind: 'ok',
+      session: session('chapter-task', { chapter_id: 'chapter_1' }),
+    });
+
+    const id = await useAgentStore.getState().createAndOpen('alpha', '写作：第一章', 'chapter_1');
+
+    expect(createSession).toHaveBeenCalledWith('alpha', {
+      title: '写作：第一章',
+      chapterId: 'chapter_1',
+    });
+    expect(id).toBe('chapter-task');
+    expect(useAgentStore.getState().activeSessionId).toBe('chapter-task');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 'chapter-task')?.chapter_id).toBe('chapter_1');
+    expect(useAgentStore.getState().sessions.find((row) => row.id === 'existing')?.chapter_id).toBe('chapter_2');
   });
 
   it('drops everything when the project changes so no row can cross over', async () => {

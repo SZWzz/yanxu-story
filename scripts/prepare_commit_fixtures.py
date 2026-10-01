@@ -77,6 +77,9 @@ def _pathify(text: str) -> tuple[str, int]:
     for pattern in (r"/private/var/folders/\S+", r"/var/folders/\S+", r"/tmp/\S+"):
         text, n = re.subn(pattern, "<TMPDIR>", text)
         hits += n
+    if hits:
+        # 清理版把路径作为可移植 provenance 保存；Windows 的机器路径分隔符也统一成 POSIX。
+        text = text.replace("\\", "/")
     return text, hits
 
 

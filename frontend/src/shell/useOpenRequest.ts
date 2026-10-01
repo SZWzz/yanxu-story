@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 
-import { useDocumentsStore } from '../state/documents';
+import { useDocumentsStore, type OpenPathRequest } from '../state/documents';
 import { useTreeStore } from '../state/tree';
 
 /**
@@ -21,7 +21,7 @@ export function useOpenPathRequest({
 }: {
   projectId: string;
   resolve: (path: string) => { documentId: string; path: string } | null;
-  onOpen: (entry: { documentId: string; path: string }) => void | Promise<void>;
+  onOpen: (entry: { documentId: string; path: string }, request: OpenPathRequest) => void | Promise<void>;
   onMissing: (path: string) => void;
 }) {
   const latest = useRef({ resolve, onOpen, onMissing });
@@ -29,15 +29,15 @@ export function useOpenPathRequest({
   const inFlight = useRef(false);
   const request = useDocumentsStore((state) => state.openRequest);
 
-  const run = useCallback(async (path: string) => {
+  const run = useCallback(async (request: OpenPathRequest) => {
     const { resolve: find, onOpen: open, onMissing: missing } = latest.current;
-    let entry = find(path);
+    let entry = find(request.path);
     if (!entry) {
       await useTreeStore.getState().load(projectId);
-      entry = find(path);
+      entry = find(request.path);
     }
-    if (entry) await open(entry);
-    else missing(path);
+    if (entry) await open(entry, request);
+    else missing(request.path);
   }, [projectId]);
 
   useEffect(() => {
@@ -47,7 +47,7 @@ export function useOpenPathRequest({
     // must not turn into a refresh loop.
     useDocumentsStore.getState().clearOpenRequest(token);
     inFlight.current = true;
-    void run(request.path).finally(() => {
+    void run(request).finally(() => {
       inFlight.current = false;
     });
   }, [request, run]);

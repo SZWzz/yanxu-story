@@ -210,7 +210,8 @@ export type SessionResult =
 export type TurnResult = { kind: 'ok'; turn: AgentTurnRow } | { kind: 'not-found' } | Unauthorized | Failure;
 
 export type SendResult =
-  | { kind: 'accepted'; created: boolean; session: AgentSessionRow; turn: AgentTurnRow }
+  | { kind: 'accepted'; created: boolean; session: AgentSessionRow; turn: AgentTurnRow; artifact?: AgentArtifactRow }
+  | { kind: 'unknown'; detail: string }
   | { kind: 'request-conflict'; message: string }
   | { kind: 'context-stale'; message: string }
   | { kind: 'not-found' }
@@ -675,7 +676,7 @@ export async function sendMessage(
     const payload = (result.body ?? {}) as { created?: unknown; session?: unknown; turn?: unknown };
     const session = sessionOf(payload.session);
     const turn = payload.turn as AgentTurnRow | undefined;
-    if (!session || !turn?.id) return { kind: 'failed', detail: 'malformed submission payload' };
+    if (!session || !turn?.id) return { kind: 'unknown', detail: 'malformed submission payload' };
     return { kind: 'accepted', created: payload.created === true, session, turn };
   }
   const { detail } = codes(result.body);
@@ -683,6 +684,44 @@ export async function sendMessage(
   if (result.response.status === 409) {
     const code = codes(result.body).code;
     return code === 'context_preview_stale' || code === 'context_preview_required'
+      ? { kind: 'context-stale', message: detail }
+      : { kind: 'request-conflict', message: detail };
+  }
+  // Turn creation commits before event publication and worker scheduling. A 5xx (or
+  // explicit request timeout) can therefore arrive after the durable request exists;
+  // keep the caller's idempotency key so retry reconciles that same submission.
+  if (result.response.status >= 500 || result.response.status === 408) {
+    return { kind: 'unknown', detail: `http-${result.response.status}` };
+  }
+  return { kind: 'failed', detail };
+}
+
+/** Continue one open recovery candidate through its server-bound idempotency key. */
+export async function continueRecoveryCandidate(
+  projectId: string,
+  sessionId: string,
+  artifactId: string,
+): Promise<SendResult> {
+  const result = await send(
+    'POST',
+    `/api/agent/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/continue?${query(projectId)}`,
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.ok || result.response.status === 202) {
+    const payload = (result.body ?? {}) as { created?: unknown; session?: unknown; turn?: unknown; artifact?: unknown };
+    const session = sessionOf(payload.session);
+    const turn = payload.turn as AgentTurnRow | undefined;
+    if (!session || !turn?.id) return { kind: 'failed', detail: 'malformed submission payload' };
+    const artifact = artifactOf(payload.artifact);
+    return {
+      kind: 'accepted', created: payload.created === true, session, turn,
+      ...(artifact ? { artifact } : {}),
+    };
+  }
+  const { code, detail } = codes(result.body);
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.status === 409) {
+    return code === 'recovery_source_stale' || code === 'recovery_source_unavailable'
       ? { kind: 'context-stale', message: detail }
       : { kind: 'request-conflict', message: detail };
   }

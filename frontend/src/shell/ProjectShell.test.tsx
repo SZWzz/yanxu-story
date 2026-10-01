@@ -1,10 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
+import { undo } from '@codemirror/commands';
 import { ProjectShell } from './ProjectShell';
 import { useLayoutStore } from '../state/layout';
 import { useDocumentsStore } from '../state/documents';
 import { useAgentStore } from '../state/agent';
+import { useTreeStore } from '../state/tree';
+import { readDocument } from '../services/documents';
 import type { AppConfig } from '../services/config';
 
 // The shell owns the Agent connection (T14). Without this the layout cases below
@@ -26,6 +29,25 @@ vi.mock('../services/agent', async () => ({
   fetchAgentTaskSummaries: vi.fn(async () => ({ kind: 'ok', summaries: [] })),
   fetchAgentTaskDecisions: vi.fn(async () => ({ kind: 'ok', decisions: [] })),
   streamAgentEvents: vi.fn(() => new Promise<void>(() => {})),
+}));
+
+vi.mock('../services/documents', async () => ({
+  ...(await vi.importActual<typeof import('../services/documents')>('../services/documents')),
+  fetchDocumentTree: vi.fn(async () => ({
+    kind: 'ok',
+    notes: { notes: [{ name: '第一章.md', path: '章节/第一章.md', folder: '章节', modified: '', size: 0, type: 'text/markdown' }], folders: ['章节'] },
+    documents: [{ document_id: 'review-d1', path: '章节/第一章.md', needs_reassociation: false, trashed_at: null }],
+  })),
+  fetchTrash: vi.fn(async () => ({ kind: 'ok', entries: [] })),
+  readDocument: vi.fn(async () => ({ kind: 'failed', detail: 'not mocked' })),
+}));
+
+vi.mock('../features/story/StoryPanel', () => ({
+  StoryPanel: () => <section aria-label="故事资料" data-testid="story-workspace-content" />,
+}));
+
+vi.mock('../features/delivery/DeliveryPanel', () => ({
+  DeliveryPanel: () => <section aria-label="交付工作区" data-testid="delivery-workspace-content" />,
 }));
 
 const config: AppConfig = {
@@ -50,6 +72,26 @@ function mountedEditor() {
   return view;
 }
 
+function stubRangeMeasurements() {
+  const rangePrototype = Range.prototype as unknown as {
+    getClientRects?: unknown;
+    getBoundingClientRect?: unknown;
+  };
+  const rectsDescriptor = Object.getOwnPropertyDescriptor(rangePrototype, 'getClientRects');
+  const rectDescriptor = Object.getOwnPropertyDescriptor(rangePrototype, 'getBoundingClientRect');
+  Object.defineProperty(rangePrototype, 'getClientRects', { configurable: true, value: () => [] });
+  Object.defineProperty(rangePrototype, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => new DOMRect(0, 0, 0, 0),
+  });
+  return () => {
+    if (rectsDescriptor) Object.defineProperty(rangePrototype, 'getClientRects', rectsDescriptor);
+    else delete rangePrototype.getClientRects;
+    if (rectDescriptor) Object.defineProperty(rangePrototype, 'getBoundingClientRect', rectDescriptor);
+    else delete rangePrototype.getBoundingClientRect;
+  };
+}
+
 function renderShell(overrides: Partial<Parameters<typeof ProjectShell>[0]> = {}) {
   render(
     <ProjectShell
@@ -67,15 +109,129 @@ function renderShell(overrides: Partial<Parameters<typeof ProjectShell>[0]> = {}
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   localStorage.clear();
   useLayoutStore.getState().reset();
   useDocumentsStore.getState().reset();
   useAgentStore.getState().reset();
+  useTreeStore.setState({ projectId: null, tree: null, status: 'idle', selectedPath: null });
   useLayoutStore.getState().setProject('alpha');
   useLayoutStore.getState().setViewport(1600, 1000);
 });
 
 describe('ProjectShell', () => {
+  it('refreshes a clean open document before locating fresh review evidence', async () => {
+    const restoreRangeMeasurements = stubRangeMeasurements();
+    const path = '章节/第一章.md';
+    const currentBody = '开篇，密信内容在这里。';
+    vi.mocked(readDocument).mockResolvedValue({
+      kind: 'ok', path, content: currentBody, fingerprint: 'body-v2', truncated: false,
+    });
+    useDocumentsStore.getState().openDocument({
+      documentId: 'review-d1', path, content: '旧章节内容', fingerprint: 'body-v1',
+    });
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    await act(async () => {
+      await useTreeStore.getState().load('alpha');
+    });
+    try {
+      await act(async () => {
+        useDocumentsStore.getState().requestOpenPath(path, {
+          start: 3, end: 7, quote: '密信内容', expectedFingerprint: 'body-v2',
+        });
+      });
+
+      await waitFor(() => {
+        expect(useDocumentsStore.getDraft('review-d1')).toMatchObject({
+          draft: currentBody, baseContent: currentBody, baseFingerprint: 'body-v2', dirty: false,
+        });
+      expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 7 });
+      });
+      expect(mountedEditor().state.doc.toString()).toBe(currentBody);
+    } finally {
+      restoreRangeMeasurements();
+    }
+  });
+
+  it('preserves a dirty open draft and refuses to locate fresh evidence in it', async () => {
+    const path = '章节/第一章.md';
+    vi.mocked(readDocument).mockResolvedValue({
+      kind: 'ok', path, content: '开篇，密信内容在这里。', fingerprint: 'body-v2', truncated: false,
+    });
+    useDocumentsStore.getState().openDocument({
+      documentId: 'review-d1', path, content: '旧章节内容', fingerprint: 'body-v1',
+    });
+    useDocumentsStore.getState().updateDraft('review-d1', '作者未保存的修改');
+    useLayoutStore.getState().openDock();
+    renderShell();
+
+    await act(async () => {
+      await useTreeStore.getState().load('alpha');
+    });
+    await act(async () => {
+      useDocumentsStore.getState().requestOpenPath(path, {
+        start: 3, end: 7, quote: '密信内容', expectedFingerprint: 'body-v2',
+      });
+    });
+
+    await waitFor(() => {
+      expect(useDocumentsStore.getDraft('review-d1')).toMatchObject({
+        draft: '作者未保存的修改', baseContent: '旧章节内容', baseFingerprint: 'body-v1', dirty: true,
+      });
+      expect(screen.getByText('审稿证据对应的章节版本已变化，已打开当前文稿但未定位。')).toBeTruthy();
+    });
+    expect(useDocumentsStore.getState().editorSelectionRequest).toBeNull();
+  });
+
+  it('does not roll a clean document back when an older read returns after a save', async () => {
+    const restoreRangeMeasurements = stubRangeMeasurements();
+    try {
+      const path = '章节/第一章.md';
+      let resolveRead: (value: Awaited<ReturnType<typeof readDocument>>) => void = () => undefined;
+      vi.mocked(readDocument).mockReturnValue(new Promise((resolve) => { resolveRead = resolve; }));
+      useDocumentsStore.getState().openDocument({
+        documentId: 'review-d1', path, content: '旧章节内容', fingerprint: 'body-v1',
+      });
+      useLayoutStore.getState().openDock();
+      renderShell();
+
+      await act(async () => {
+        await useTreeStore.getState().load('alpha');
+      });
+      await act(async () => {
+        useDocumentsStore.getState().requestOpenPath(path, {
+          start: 0, end: 5, quote: '旧章节内容', expectedFingerprint: 'body-v1',
+        });
+      });
+      await waitFor(() => expect(readDocument).toHaveBeenCalledTimes(1));
+
+      act(() => {
+        useDocumentsStore.getState().updateDraft('review-d1', '作者保存的新章节内容');
+        useDocumentsStore.getState().markSaved('review-d1', 'body-v2');
+      });
+      await act(async () => {
+        resolveRead({
+          kind: 'ok', path, content: '旧章节内容', fingerprint: 'body-v1', truncated: false,
+        });
+      });
+
+      await waitFor(() => {
+        expect(useDocumentsStore.getDraft('review-d1')).toMatchObject({
+          draft: '作者保存的新章节内容',
+          baseContent: '作者保存的新章节内容',
+          baseFingerprint: 'body-v2',
+          dirty: false,
+        });
+      });
+      expect(useDocumentsStore.getState().editorSelectionRequest).toBeNull();
+      expect(mountedEditor().state.doc.toString()).toBe('作者保存的新章节内容');
+    } finally {
+      restoreRangeMeasurements();
+    }
+  });
+
   it('starts with the document dock collapsed', () => {
     renderShell();
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
@@ -86,6 +242,91 @@ describe('ProjectShell', () => {
     renderShell();
     fireEvent.click(screen.getByRole('button', { name: '打开文稿' }));
     expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+  });
+
+  it('moves story and delivery into the left navigation while preserving both document entries', () => {
+    renderShell({
+      tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }],
+      selectedTaskId: 's1',
+    });
+
+    const workspaceNav = screen.getByRole('navigation', { name: '创作工作区' });
+    const sidebar = screen.getByRole('complementary', { name: '项目与创作任务' });
+    const conversation = screen.getByRole('region', { name: '当前任务对话' });
+    const storyButton = within(workspaceNav).getByRole('button', { name: '故事资料' });
+    const deliveryButton = within(workspaceNav).getByRole('button', { name: '交付' });
+
+    expect(within(conversation).queryByRole('button', { name: '故事资料' })).toBeNull();
+    expect(within(conversation).queryByRole('button', { name: '交付' })).toBeNull();
+    expect(within(conversation).getByRole('button', { name: '打开文稿' })).toBeTruthy();
+    expect(within(sidebar).getByRole('button', { name: '文稿工作区' })).toBeTruthy();
+
+    fireEvent.click(storyButton);
+    expect(storyButton.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+
+    fireEvent.click(deliveryButton);
+    expect(deliveryButton.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('delivery-workspace-content')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /续写第八章/ }));
+    expect(storyButton.getAttribute('aria-pressed')).toBe('false');
+    expect(deliveryButton.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByTestId('delivery-workspace-content')).toBeNull();
+
+    fireEvent.click(within(sidebar).getByRole('button', { name: '文稿工作区' }));
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+  });
+
+  it('closes the narrow drawer after choosing story or delivery and shows the chosen workspace', () => {
+    act(() => {
+      useLayoutStore.getState().hydrate();
+      useLayoutStore.getState().setViewport(390, 844);
+      useLayoutStore.getState().setSidebarCollapsed(true);
+    });
+    renderShell({
+      tasks: [{ id: 's1', title: '续写第八章', updatedAtLabel: '刚刚' }],
+      selectedTaskId: 's1',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '展开任务侧栏' }));
+    expect(useLayoutStore.getState().sidebarIsDrawer).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
+
+    expect(useLayoutStore.getState().sidebarCollapsed).toBe(true);
+    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+  });
+
+  it('returns from a maximized document to the chosen workspace without losing the editor state', () => {
+    useDocumentsStore.getState().openDocument({
+      documentId: 'd1',
+      path: '章节/第一章.md',
+      content: '原文内容',
+      fingerprint: 'f1',
+    });
+    useLayoutStore.getState().openDock();
+    useLayoutStore.getState().setDockWidth(700);
+    useLayoutStore.getState().toggleDockMaximized();
+    renderShell();
+
+    const view = mountedEditor();
+    view.dispatch({
+      changes: { from: 0, to: view.state.doc.length, insert: '未保存正文' },
+      selection: { anchor: 3, head: 5 },
+    });
+    view.scrollDOM.scrollTop = 180;
+    fireEvent.scroll(view.scrollDOM);
+    fireEvent.click(screen.getByRole('button', { name: '故事资料' }));
+
+    expect(useLayoutStore.getState().mode).toBe('split');
+    expect(screen.getByTestId('story-workspace-content')).toBeTruthy();
+    expect(screen.getByRole('region', { name: '文稿工作区' })).toBeTruthy();
+    expect(mountedEditor().state.doc.toString()).toBe('未保存正文');
+    expect(mountedEditor().state.selection.main).toMatchObject({ anchor: 3, head: 5 });
+    expect(mountedEditor().scrollDOM.scrollTop).toBe(180);
+    expect(useDocumentsStore.getDraft('d1')?.dirty).toBe(true);
+    expect(undo(mountedEditor())).toBe(true);
+    expect(mountedEditor().state.doc.toString()).toBe('原文内容');
   });
 
   it('keeps the draft when the dock collapses and reopens (collapse is not close)', () => {

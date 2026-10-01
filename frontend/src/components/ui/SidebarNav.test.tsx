@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { SidebarNav, type SidebarTask } from './SidebarNav';
 
 const tasks: SidebarTask[] = [
@@ -13,6 +13,8 @@ function renderShell(overrides: Partial<Parameters<typeof SidebarNav>[0]> = {}) 
     tasks,
     selectedTaskId: 's1',
     collapsed: false,
+    workspaceSection: 'task' as const,
+    onWorkspaceSelect: vi.fn(),
     onCollapsedChange: vi.fn(),
     onSelectTask: vi.fn(),
     onNewTask: vi.fn(),
@@ -75,6 +77,14 @@ describe('SidebarNav', () => {
     expect(document.getElementById('sidebar-search')?.closest('[inert]')).toBeNull();
   });
 
+  it('keeps story and delivery navigation reachable on the collapsed rail', () => {
+    renderShell({ collapsed: true });
+    const workspaces = screen.getByRole('navigation', { name: '创作工作区' });
+    expect(workspaces.closest('[inert]')).toBeNull();
+    expect(within(workspaces).getByRole('button', { name: '故事资料' })).toBeTruthy();
+    expect(within(workspaces).getByRole('button', { name: '交付' })).toBeTruthy();
+  });
+
   it('offers exactly one sidebar toggle in either state', () => {
     const { unmount } = render(
       <SidebarNav
@@ -82,6 +92,8 @@ describe('SidebarNav', () => {
         tasks={tasks}
         selectedTaskId="s1"
         collapsed
+        workspaceSection="task"
+        onWorkspaceSelect={vi.fn()}
         onCollapsedChange={vi.fn()}
         onSelectTask={vi.fn()}
         onNewTask={vi.fn()}

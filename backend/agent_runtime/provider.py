@@ -722,6 +722,12 @@ class OpenAICompatStreamFn:
                 return
             try:
                 raw = response.readline()
+            except (TimeoutError, socket.timeout) as exc:
+                stream._fail(
+                    f"模型服务超时，请稍后重试。（provider stream timed out: {exc}）",
+                    code="provider_timeout",
+                )
+                return
             except Exception as exc:  # socket 层任何异常都要变成终态，不能抛给循环
                 stream._fail(f"模型服务连接失败，请检查模型配置。（provider stream interrupted: "
                                          f"{type(exc).__name__}: {exc}）", code="provider_unavailable")

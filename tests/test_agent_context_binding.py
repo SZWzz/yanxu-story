@@ -8,6 +8,7 @@ import pytest
 
 from backend.agent_service import AgentService
 from backend.agent_store import AgentConflict
+from backend.ai import update_model_settings
 from backend.story_state import StoryStateStore
 
 
@@ -91,3 +92,30 @@ def test_runtime_preflight_rejects_drift_after_the_send_was_accepted(tmp_path):
             context_window=None,
             max_output_tokens=None,
         )
+
+
+def test_send_is_blocked_when_required_context_would_be_truncated(tmp_path):
+    story, service, session, chapter, fact = _fixture(tmp_path)
+    (tmp_path / "notes" / "scene.md").write_text("潮汐表仍在柜中。\n" * 2_000, encoding="utf-8")
+    update_model_settings(story, context_window_override=2_048)
+    context = _context(story, chapter, fact)
+    preview = service.preview_context("alpha", session["id"], context=context)
+    assert any(
+        str(gap.get("kind") or "").startswith("required_")
+        for gap in preview["coverage_gaps"]
+    ), preview["coverage_gaps"]
+    service._schedule_turn = lambda *_args, **_kwargs: None
+
+    with pytest.raises(AgentConflict, match="required context") as refused:
+        asyncio.run(
+            service.submit_message(
+                "alpha",
+                session["id"],
+                request_id="required-context-over-budget",
+                content=context["query"],
+                context=context,
+            )
+        )
+
+    assert getattr(refused.value, "code", "") == "context_required_budget"
+    assert service.timeline("alpha", session["id"])["turns"] == []

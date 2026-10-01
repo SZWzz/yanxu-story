@@ -65,7 +65,10 @@ def read_utf8_file(path: Path) -> str:
         data = path.read_bytes()
         if b"\x00" in data[:4096]:
             raise StoryStateError("binary files are not supported by the Agent file tool")
-        return data.decode("utf-8")
+        text = data.decode("utf-8")
+        # Match DocumentService's universal-newline reads so an Agent preview's
+        # expected hash is in the same text domain as the write CAS fingerprint.
+        return text.replace("\r\n", "\n").replace("\r", "\n")
     except UnicodeDecodeError as exc:
         raise StoryStateError("file is not valid UTF-8 text") from exc
     except OSError as exc:

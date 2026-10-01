@@ -13,6 +13,7 @@ import uuid
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from threading import RLock
 from time import monotonic
 from typing import Any, Iterable, Sequence
@@ -176,6 +177,27 @@ def _artifact_spec(
     return spec
 
 
+def _incomplete_artifact_spec(
+    artifact_spec: Mapping[str, Any],
+    *,
+    content: str,
+    failure_code: str,
+    source_snapshot: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Bind a read-only recovery candidate to the sources captured for its attempt."""
+    result = dict(artifact_spec)
+    manifest = result.get("source_manifest")
+    manifest = dict(manifest) if isinstance(manifest, Mapping) else {}
+    manifest["recovery"] = {
+        "failure_code": str(failure_code or "agent_failed")[:80],
+        "resolution_state": "open",
+        "source_snapshot": dict(source_snapshot),
+    }
+    result["source_manifest"] = manifest
+    result["content"] = content
+    return result
+
+
 def _write_placement(manifest: Any) -> tuple[str, int | None, int | None]:
     """Where an artifact's text belongs in its target, read off its own provenance.
 
@@ -218,6 +240,14 @@ class AgentContextPreviewConflict(AgentConflict):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+def _required_context_budget_gaps(bundle: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    return [
+        gap
+        for gap in bundle.get("coverage_gaps", [])
+        if isinstance(gap, Mapping) and str(gap.get("kind") or "").startswith("required_")
+    ]
 
 
 class CoreRunCanceled(RuntimeError):
@@ -330,6 +360,8 @@ class AgentService:
         authorization_mode: str = "ask",
     ) -> dict[str, Any]:
         normalized_context = self._validate_context(context)
+        normalized_context.pop("recovery_source_snapshot", None)
+        normalized_context.pop("recovery_artifact_spec", None)
         session = self._store(project_id).create_session(
             chapter_id=chapter_id,
             context=normalized_context,
@@ -922,6 +954,268 @@ class AgentService:
         binding["base_fingerprint"] = documents.current_fingerprint(str(resolved.get("document_id") or ""))
         return binding
 
+    def _recovery_source_snapshot(
+        self,
+        store: AgentStore,
+        turn: Mapping[str, Any],
+        context: AgentToolContext,
+        artifact_spec: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Persist compact version bindings, never the prepared prose or model input."""
+        turn_context = turn.get("context")
+        turn_context = turn_context if isinstance(turn_context, Mapping) else {}
+        chapter_id = str(turn.get("chapter_id") or turn_context.get("chapter_id") or "").strip()
+        chapter = store.story_store.get_chapter(chapter_id) if chapter_id else None
+        prepared = context.context_snapshot.get("prepared_context_bundle")
+        prepared = prepared if isinstance(prepared, Mapping) else {}
+        dependency_rows = prepared.get("dependency_fingerprints")
+        if not isinstance(dependency_rows, list):
+            dependency_rows = prepared.get("included")
+        versions: list[dict[str, str]] = []
+        for item in dependency_rows if isinstance(dependency_rows, list) else []:
+            if not isinstance(item, Mapping):
+                continue
+            versions.append(
+                {
+                    "source_id": str(item.get("source_id") or "")[:256],
+                    "revision_id": str(item.get("revision_id") or "")[:256],
+                    "content_fingerprint": str(item.get("content_fingerprint") or "")[:256],
+                    "belief_projection": str(item.get("belief_projection") or "")[:80],
+                }
+            )
+        versions.sort(key=lambda item: (item["source_id"], item["revision_id"], item["content_fingerprint"]))
+        versions_json = json.dumps(versions, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        preparation_id = str(
+            turn_context.get("context_preparation_id")
+            or prepared.get("agent_preparation_id")
+            or prepared.get("preparation_id")
+            or ""
+        )
+        preparation_fingerprint = str(
+            turn_context.get("context_fingerprint") or prepared.get("fingerprint") or ""
+        )
+        return {
+            "schema_version": 1,
+            "availability": "captured",
+            "chapter_id": chapter_id or None,
+            "chapter_revision_id": str((chapter or {}).get("current_revision_id") or "") or None,
+            "chapter_content_hash": str((chapter or {}).get("content_hash") or "") or None,
+            "target_chapter_id": str(artifact_spec.get("target_chapter_id") or "") or None,
+            "target_document_id": str(artifact_spec.get("target_document_id") or "") or None,
+            "base_fingerprint": str(artifact_spec.get("base_fingerprint") or "") or None,
+            "context_preparation_id": preparation_id or None,
+            "context_fingerprint": preparation_fingerprint or None,
+            "source_version_count": len(versions),
+            "source_versions_fingerprint": hashlib.sha256(versions_json.encode("utf-8")).hexdigest(),
+        }
+
+    def _current_recovery_source_snapshot(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        source_turn: Mapping[str, Any],
+        source_prompt: str,
+        source_context: Mapping[str, Any],
+        config: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        store = self._store(project_id)
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+        turn = dict(source_turn)
+        turn["prompt"] = source_prompt
+        turn["context"] = dict(source_context)
+        context_window = int(config.get("context_window") or 0) or None
+        max_output_tokens = int(config.get("max_output_tokens") or 0) or None
+        bundle = self._context_bundle_for(
+            project_id,
+            self.notes_root_provider(project_id),
+            store.story_store,
+            session,
+            source_context,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            prompt=source_prompt,
+            include_agent_memory_sources=True,
+        )
+        spec = _artifact_spec(turn, target=self._chapter_target(project_id, turn))
+        return self._recovery_source_snapshot(
+            store,
+            turn,
+            SimpleNamespace(context_snapshot={"prepared_context_bundle": bundle}),
+            spec,
+        )
+
+    def _require_recovery_sources_unchanged(
+        self,
+        project_id: str,
+        session_id: str,
+        *,
+        source_turn: Mapping[str, Any],
+        source_prompt: str,
+        source_context: Mapping[str, Any],
+        config: Mapping[str, Any],
+        expected: Mapping[str, Any],
+    ) -> None:
+        if str(expected.get("availability") or "") != "captured":
+            raise AgentContextPreviewConflict(
+                "recovery_source_unavailable",
+                "the original source versions were not captured; read or copy the recovery text instead",
+            )
+        try:
+            current = self._current_recovery_source_snapshot(
+                project_id,
+                session_id,
+                source_turn=source_turn,
+                source_prompt=source_prompt,
+                source_context=source_context,
+                config=config,
+            )
+        except Exception as exc:
+            raise AgentContextPreviewConflict(
+                "recovery_source_stale",
+                "the original sources can no longer be verified; read or copy the recovery text instead",
+            ) from exc
+        if current != dict(expected):
+            raise AgentContextPreviewConflict(
+                "recovery_source_stale",
+                "the source chapter or context changed; read or copy the recovery text instead",
+            )
+
+    @staticmethod
+    def _recovery_continuation_request_id(project_id: str, session_id: str, artifact_id: str) -> str:
+        identity = f"{project_id}:{session_id}:{artifact_id}".encode("utf-8")
+        return "recovery-" + hashlib.sha256(identity).hexdigest()
+
+    async def continue_recovery_candidate(
+        self, project_id: str, session_id: str, artifact_id: str
+    ) -> Submission:
+        """Create one source-checked follow-up turn from an open recovery candidate."""
+
+        store = self._require_session(project_id, session_id)
+        candidate = store.get_artifact(artifact_id, session_id=session_id)
+        if candidate is None:
+            raise KeyError("recovery candidate not found")
+        if not bool(candidate.get("incomplete")):
+            raise AgentConflict("artifact is not an incomplete recovery candidate")
+        manifest = candidate.get("source_manifest")
+        manifest = manifest if isinstance(manifest, Mapping) else {}
+        recovery = manifest.get("recovery")
+        recovery = recovery if isinstance(recovery, Mapping) else {}
+        request_id = self._recovery_continuation_request_id(project_id, session_id, artifact_id)
+        resolution = str(recovery.get("resolution_state") or "open")
+        existing = store.find_turn_by_request(session_id, request_id)
+        if resolution == "continued":
+            if existing is None:
+                raise AgentConflict("continued recovery candidate has no durable follow-up turn")
+            existing_context = existing.get("context")
+            existing_binding = (
+                existing_context.get("recovery_continuation")
+                if isinstance(existing_context, Mapping)
+                else None
+            )
+            if (
+                str(recovery.get("continued_request_id") or "") != request_id
+                or str(recovery.get("continued_turn_id") or "") != str(existing.get("id") or "")
+                or not isinstance(existing_binding, Mapping)
+                or str(existing_binding.get("artifact_id") or "") != artifact_id
+            ):
+                raise AgentConflict("recovery continuation request id is already bound to another turn")
+            if existing.get("status") == "queued" and existing.get("current_attempt_id"):
+                self._schedule_turn(
+                    project_id,
+                    session_id,
+                    existing,
+                    attempt_id=str(existing["current_attempt_id"]),
+                )
+            return Submission(
+                session=store.public_session(store.get_session(session_id)) or {},
+                turn=store.public_turn(existing) or {},
+                created=False,
+            )
+        if resolution != "open":
+            raise AgentConflict("recovery candidate is no longer open")
+        if existing is not None:
+            raise AgentConflict("recovery continuation request id is already bound to another turn")
+
+        content = str(candidate.get("content") or "")
+        if not content.strip() or hashlib.sha256(content.encode("utf-8")).hexdigest() != str(
+            candidate.get("content_sha256") or ""
+        ):
+            raise AgentConflict("recovery candidate content failed its integrity check")
+        parent_turn = store.get_turn(str(candidate.get("turn_id") or ""))
+        if parent_turn is None or parent_turn.get("session_id") != session_id:
+            raise KeyError("recovery candidate not found")
+        if str(parent_turn.get("status") or "") not in {"failed", "canceled", "expired", "outcome_unknown"}:
+            raise AgentConflict("recovery candidate source turn is not terminal")
+        if store.has_reconciled_applied_operation(str(parent_turn["id"])):
+            raise AgentConflict("a mutating operation was proven applied; start a new request instead of continuing")
+        if store.has_unknown_mutating_operation(str(parent_turn["id"])):
+            raise AgentConflict("mutating Agent operation outcome is unknown; reconcile before continuing")
+
+        source_attempt = store.get_attempt(str(candidate.get("attempt_id") or ""))
+        if source_attempt is None:
+            raise AgentContextPreviewConflict(
+                "recovery_source_unavailable",
+                "the original attempt is unavailable; read or copy the recovery text instead",
+            )
+        source_context = dict(parent_turn.get("context") or {})
+        for private_key in (
+            "recovery_source_snapshot", "recovery_artifact_spec", "recovery_continuation",
+        ):
+            source_context.pop(private_key, None)
+        source_prompt = str(parent_turn.get("prompt") or "")
+        source_snapshot = recovery.get("source_snapshot")
+        source_snapshot = source_snapshot if isinstance(source_snapshot, Mapping) else {}
+        source_config = source_attempt.get("config") or {}
+        self._require_recovery_sources_unchanged(
+            project_id,
+            session_id,
+            source_turn=parent_turn,
+            source_prompt=source_prompt,
+            source_context=source_context,
+            config=source_config,
+            expected=source_snapshot,
+        )
+
+        prompt = (
+            f"原任务：{source_prompt}\n\n"
+            "上次运行失败，下面是已经展示给作者的残稿。请把它视为现有结尾，从最后一句之后继续；"
+            "不要重写、复述或自动写入原文。只生成仍待作者审阅的后续正文。\n"
+            "-----已显示正文开始-----\n"
+            f"{content}\n"
+            "-----已显示正文结束-----\n"
+        )
+        if len(prompt) > MAX_AGENT_PROMPT_CHARS:
+            raise ValueError(
+                "recovery candidate is too large for a checked continuation; read or copy it into a new task"
+            )
+        turn_context = dict(source_context)
+        turn_context.pop("context_preparation_id", None)
+        turn_context.pop("context_fingerprint", None)
+        submission = await self.submit_message(
+            project_id,
+            session_id,
+            request_id=request_id,
+            content=prompt,
+            chapter_id=str(parent_turn.get("chapter_id") or "") or None,
+            context=turn_context,
+            _recovery_continuation={
+                "artifact_id": artifact_id,
+                "source_snapshot": dict(source_snapshot),
+                "source_prompt": source_prompt,
+                "source_context": source_context,
+                "source_config": {
+                    key: source_config[key]
+                    for key in ("context_window", "max_output_tokens")
+                    if key in source_config
+                },
+            },
+        )
+        await self._notify_session(project_id, session_id)
+        return submission
+
     def apply_artifact(
         self,
         project_id: str,
@@ -939,6 +1233,17 @@ class AgentService:
         review. Everything the answer can be — applied, refused, or unverifiable — is
         reported as one of the controlled statuses, and only `applied` moves the row.
         """
+        recovered = self._recover_artifact_apply_after_document_commit(
+            project_id,
+            session_id,
+            artifact_id,
+            artifact_version=artifact_version,
+            request_id=request_id,
+            target_version=target_version,
+        )
+        if recovered is not None:
+            return recovered
+
         plan = self._plan_artifact_write(
             project_id,
             session_id,
@@ -963,6 +1268,16 @@ class AgentService:
                 # The chapter chain is the write service's to keep; the author of the
                 # revision is the one piece of provenance only the caller knows.
                 author="agent",
+                operation_result_extra={
+                    "_agent_artifact_apply": {
+                        "artifact_id": artifact["artifact_id"],
+                        "artifact_version": int(artifact["artifact_version"]),
+                        "content_sha256": str(artifact["content_sha256"]),
+                        "target_document_id": str(artifact["target_document_id"]),
+                        "expected_fingerprint": expected,
+                        "placement": str(plan["placement"]),
+                    }
+                },
             )
         except StoryStateError as exc:
             message = str(exc)
@@ -987,6 +1302,106 @@ class AgentService:
             "status": "applied",
             "placement": plan["placement"],
             "replayed": bool(result.get("replayed")),
+            "operation_id": request_id,
+            "path": result.get("path"),
+            "document_id": result.get("document_id"),
+            "content_fingerprint": result.get("content_fingerprint"),
+            "chapter_revision_id": result.get("chapter_revision_id"),
+            "artifact": {key: value for key, value in applied.items() if key != "events"},
+        }
+
+    def _recover_artifact_apply_after_document_commit(
+        self,
+        project_id: str,
+        session_id: str,
+        artifact_id: str,
+        *,
+        artifact_version: int,
+        request_id: str,
+        target_version: str | None,
+    ) -> dict[str, Any] | None:
+        """Finish the artifact acknowledgement when its document write already committed.
+
+        The document journal stores the binding in the same SQLite transaction as its
+        `applied` result. This lets a restarted process distinguish that narrow crash
+        window from a new append/splice, which must never be recomputed from changed
+        file contents.
+        """
+        store = self._require_session(project_id, session_id)
+        artifact = store.get_artifact(artifact_id, session_id=session_id)
+        if artifact is None or artifact.get("status") != "staged":
+            return None
+        if (
+            int(artifact_version) != int(artifact.get("artifact_version") or 0)
+            or artifact.get("incomplete")
+            or not artifact.get("target_document_id")
+        ):
+            return None
+        body = str(artifact.get("content") or "")
+        body_sha256 = hashlib.sha256(body.encode("utf-8")).hexdigest()
+        if body_sha256 != str(artifact.get("content_sha256") or ""):
+            # Let the normal planner return its established integrity refusal.
+            return None
+
+        documents = self._documents(project_id)
+        journal = documents.operation_status(request_id)
+        if journal is None or journal.get("kind") != "save":
+            return None
+        target_document_id = str(artifact["target_document_id"])
+        if str(journal.get("document_id") or "") != target_document_id:
+            # A reused request ID for another target remains a normal identity conflict.
+            return None
+        if journal.get("status") in {"running", "outcome_unknown"}:
+            return {
+                "status": "outcome_unknown",
+                "artifact": artifact,
+                "detail": "目标文档操作尚未得到可确认的终态，请先核对文档操作记录",
+            }
+        if journal.get("status") != "applied":
+            return None
+
+        recorded_result = documents.operation_result(request_id)
+        result = recorded_result if isinstance(recorded_result, Mapping) else {}
+        binding = result.get("_agent_artifact_apply")
+        expected = target_version or str(artifact.get("base_fingerprint") or "")
+        target = documents.get(target_document_id) or {}
+        try:
+            recorded_artifact_version = int(binding.get("artifact_version") or 0) if isinstance(binding, Mapping) else 0
+        except (TypeError, ValueError):
+            recorded_artifact_version = 0
+        binding_matches = (
+            isinstance(binding, Mapping)
+            and str(binding.get("artifact_id") or "") == artifact_id
+            and recorded_artifact_version == int(artifact_version)
+            and str(binding.get("content_sha256") or "") == body_sha256
+            and str(binding.get("target_document_id") or "") == target_document_id
+            and str(binding.get("expected_fingerprint") or "") == expected
+            and str(binding.get("placement") or "") in {"splice", "append", "replace"}
+            and str(journal.get("path") or "") == str(target.get("path") or "")
+            and str(result.get("document_id") or "") == target_document_id
+            and str(result.get("path") or "") == str(journal.get("path") or "")
+            and bool(result.get("content_fingerprint"))
+        )
+        if not binding_matches:
+            return {
+                "status": "outcome_unknown",
+                "artifact": artifact,
+                "detail": "文档操作已完成，但记录无法证明它对应当前成果版本；请先核对写入结果",
+            }
+
+        applied = store.mark_artifact_applied(
+            artifact_id,
+            operation_id=request_id,
+            expected_artifact_version=int(artifact["artifact_version"]),
+            result={**result, "replayed": True},
+        )
+        applied = self._with_artifact_revision_history(store, applied)
+        for persisted_event in applied.get("events") or []:
+            self._publish(project_id, session_id, persisted_event)
+        return {
+            "status": "applied",
+            "placement": str(binding["placement"]),
+            "replayed": True,
             "operation_id": request_id,
             "path": result.get("path"),
             "document_id": result.get("document_id"),
@@ -1312,6 +1727,7 @@ class AgentService:
             "secret_source": str(settings.get("secret_storage") or "none"),
             "settings_updated_at": str(settings.get("settings_updated_at") or ""),
             "secret_version": int(settings.get("secret_version") or 0),
+            "secret_fingerprint": str(settings.get("secret_fingerprint") or ""),
         }
 
     async def submit_message(
@@ -1329,6 +1745,7 @@ class AgentService:
         task_id: str | None = None,
         batch_id: str | None = None,
         item_id: str | None = None,
+        _recovery_continuation: Mapping[str, Any] | None = None,
     ) -> Submission:
         prompt = str(content or "").strip()
         if not prompt:
@@ -1390,6 +1807,26 @@ class AgentService:
         authorization_mode = normalize_authorization_mode(session.get("authorization_mode"))
         provider_snapshot["authorization_mode"] = authorization_mode
         turn_context = self._validate_context(context)
+        # These fields are written only by the active server-side attempt. A caller
+        # cannot pre-seed a recovery binding through turn context.
+        turn_context.pop("recovery_source_snapshot", None)
+        turn_context.pop("recovery_artifact_spec", None)
+        turn_context.pop("recovery_continuation", None)
+        recovery_candidate_id = ""
+        if isinstance(_recovery_continuation, Mapping):
+            recovery_candidate_id = str(_recovery_continuation.get("artifact_id") or "").strip()
+            recovery_source_context = _recovery_continuation.get("source_context")
+            turn_context["recovery_continuation"] = {
+                "artifact_id": recovery_candidate_id,
+                "source_snapshot": dict(_recovery_continuation.get("source_snapshot") or {}),
+                "source_prompt": str(_recovery_continuation.get("source_prompt") or ""),
+                "source_context": dict(recovery_source_context)
+                if isinstance(recovery_source_context, Mapping)
+                else {},
+                "source_config": dict(_recovery_continuation.get("source_config") or {}),
+            }
+            if not recovery_candidate_id:
+                raise ValueError("recovery candidate binding is required")
         bound_chapter_id = str(
             chapter_id or turn_context.get("chapter_id") or session.get("chapter_id") or ""
         ).strip() or None
@@ -1425,6 +1862,11 @@ class AgentService:
                 "context_preview_stale",
                 "context preview is stale; refresh the preview before sending",
             )
+        if _required_context_budget_gaps(context_bundle):
+            raise AgentContextPreviewConflict(
+                "context_required_budget",
+                "required context does not fit the current budget; narrow the required source or increase the available context",
+            )
         turn_context.update(
             {
                 "scope": context_bundle["scope"],
@@ -1458,6 +1900,7 @@ class AgentService:
                 task_id=requested_binding[0] if all(requested_binding) else None,
                 batch_id=requested_binding[1] if all(requested_binding) else None,
                 item_id=requested_binding[2] if all(requested_binding) else None,
+                recovery_candidate_id=recovery_candidate_id or None,
             )
         except sqlite3.IntegrityError:
             # Two service processes can pass the read-before-insert check at
@@ -1493,6 +1936,9 @@ class AgentService:
             status="queued",
             payload={"request_id": request_id},
         )
+        recovery_candidate_event = turn.get("recovery_candidate_event")
+        if isinstance(recovery_candidate_event, Mapping):
+            self._publish(project_id, session_id, dict(recovery_candidate_event))
         self._schedule_turn(project_id, session_id, turn, attempt_id=attempt_id, run_id=run_id)
         return Submission(
             session=store.public_session(session) or {},
@@ -2177,6 +2623,8 @@ class AgentService:
         turn = store.get_turn(turn_id)
         if turn is None:
             return
+        frozen_artifact_spec: dict[str, Any] = {}
+        recovery_source_snapshot: dict[str, Any] = {}
         claimed = None
         while not token.cancelled:
             claimed = self._claim_agent_attempt_fairly(project_id, attempt_id)
@@ -2226,6 +2674,29 @@ class AgentService:
                 max_output_tokens=max_output_tokens,
             )
             turn_context = dict(turn.get("context") or {})
+            recovery_binding = turn_context.get("recovery_continuation")
+            if isinstance(recovery_binding, Mapping):
+                source_context = recovery_binding.get("source_context")
+                source_context = source_context if isinstance(source_context, Mapping) else {}
+                source_snapshot = recovery_binding.get("source_snapshot")
+                source_snapshot = source_snapshot if isinstance(source_snapshot, Mapping) else {}
+                source_turn = dict(turn)
+                source_turn["prompt"] = str(recovery_binding.get("source_prompt") or "")
+                source_turn["context"] = dict(source_context)
+                try:
+                    self._require_recovery_sources_unchanged(
+                        project_id,
+                        session_id,
+                        source_turn=source_turn,
+                        source_prompt=str(recovery_binding.get("source_prompt") or ""),
+                        source_context=source_context,
+                        config=recovery_binding.get("source_config")
+                        if isinstance(recovery_binding.get("source_config"), Mapping)
+                        else {},
+                        expected=source_snapshot,
+                    )
+                except AgentContextPreviewConflict as exc:
+                    raise AgentEngineBlocked(exc.code, str(exc)) from exc
             preparation_id = str(turn_context.get("context_preparation_id") or "")
             fingerprint = str(turn_context.get("context_fingerprint") or "")
             if bool(preparation_id) != bool(fingerprint):
@@ -2259,6 +2730,11 @@ class AgentService:
                     max_output_tokens=max_output_tokens,
                     prompt=str(turn.get("prompt") or ""),
                     include_agent_memory_sources=True,
+                )
+            if _required_context_budget_gaps(prepared_context_bundle):
+                raise AgentEngineBlocked(
+                    "context_required_budget",
+                    "required context does not fit the current budget; refresh the context or narrow the required source",
                 )
             self._require_core_engine(store, session_id)
             self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
@@ -2554,6 +3030,21 @@ class AgentService:
             await self._hand_over()
             with store.story_store.connection_scope():
                 session, attempt, history, context, registry, harness = prepare_claimed_run()
+            frozen_target = self._chapter_target(project_id, turn)
+            frozen_artifact_spec = _artifact_spec(turn, target=frozen_target)
+            recovery_source_snapshot = self._recovery_source_snapshot(
+                store, turn, context, frozen_artifact_spec
+            )
+            durable_context = dict(turn.get("context") or {})
+            durable_context["recovery_source_snapshot"] = recovery_source_snapshot
+            durable_context["recovery_artifact_spec"] = frozen_artifact_spec
+            turn = store.update_turn(
+                turn_id,
+                context=durable_context,
+                attempt_id=attempt_id,
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+            )
         except AgentConflict:
             return
         except Exception as exc:
@@ -2822,7 +3313,7 @@ class AgentService:
                     assistant_event_payload={"text": final_text},
                     # The answer the author reads is the same bytes T16 may apply, so it
                     # is staged in this transaction rather than derived later.
-                    artifact=_artifact_spec(turn, target=self._chapter_target(project_id, turn)),
+                    artifact=frozen_artifact_spec,
                 )
                 for staged in (finalized.get("assistant_event"), finalized.get("artifact_event")):
                     if staged:
@@ -2848,30 +3339,34 @@ class AgentService:
                 self._publish(project_id, session_id, finalized["event"])
         except CoreRunCanceled:
             await flush_assistant_delta_buffer()
-            try:
-                store.update_turn(
-                    turn_id,
-                    assistant_text="",
-                    attempt_id=attempt_id,
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                )
-            except AgentConflict:
-                pass
+            partial_text = "".join(assistant_text)
             try:
                 finalized = store.finalize_terminal(
                     attempt_id=attempt_id,
                     status="canceled",
                     error_code="canceled",
                     error_message="已取消",
+                    assistant_text="",
                     worker_id=self.worker_id,
                     lease_token=lease_token,
                     usage=usage or None,
                     run_id=run_id,
                     event_type="run_canceled",
                     payload={"message": "已取消"},
+                    incomplete_artifact=(
+                        _incomplete_artifact_spec(
+                            frozen_artifact_spec,
+                            content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
+                            failure_code="canceled",
+                            source_snapshot=recovery_source_snapshot,
+                        )
+                        if partial_text.strip()
+                        else None
+                    ),
                 )
                 self._publish(project_id, session_id, finalized["event"])
+                if finalized.get("artifact_event"):
+                    self._publish(project_id, session_id, finalized["artifact_event"])
             except AgentConflict:
                 pass
         except Exception as exc:  # provider and model failures are explicit product states
@@ -2894,39 +3389,16 @@ class AgentService:
                     failed_tool_events = []
                 if failed_tool_events:
                     code, message = self._safe_failure_with_tool_event(exc, failed_tool_events[-1])
-            partial_text = "".join(assistant_text).strip()
+            partial_text = "".join(assistant_text)
+            has_partial_text = bool(partial_text.strip())
             degraded_codes = {
                 "usage_limit_exceeded",
                 "agent_loop_circuit_open",
                 "agent_plan_budget_exhausted",
                 "agent_plan_phase_violation",
             }
-            if code in degraded_codes and partial_text:
-                message = f"{message} 已保留当前已生成内容，可从当前进度继续。"
-                try:
-                    store.update_turn(
-                        turn_id,
-                        assistant_text=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
-                        attempt_id=attempt_id,
-                        worker_id=self.worker_id,
-                        lease_token=lease_token,
-                    )
-                except AgentConflict:
-                    partial_text = ""
-            elif code not in degraded_codes:
-                # Live deltas may already have been delivered and journalled,
-                # but a non-degraded failure is not a completed answer in the
-                # turn's answer column.
-                try:
-                    store.update_turn(
-                        turn_id,
-                        assistant_text="",
-                        attempt_id=attempt_id,
-                        worker_id=self.worker_id,
-                        lease_token=lease_token,
-                    )
-                except AgentConflict:
-                    pass
+            if code in degraded_codes and has_partial_text:
+                message = f"{message} 已将已显示正文保存为只读恢复候选，可查看或复制。"
             logger.exception(
                 "StoryIDE agent run failed code=%s exception_type=%s",
                 code,
@@ -2942,23 +3414,25 @@ class AgentService:
                     lease_token=lease_token,
                     usage=usage or None,
                     run_id=run_id,
+                    assistant_text="",
                     event_type="run_failed",
                     payload={
                         "code": code,
                         "message": message,
                         "retryable": code not in {"invalid_model_output"},
-                        "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if partial_text else None,
+                        "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
                         "degraded": code in degraded_codes,
                     },
-                    # Only a degraded run that actually kept text stages anything, and it
-                    # is marked incomplete: unfinished prose is material to read, not to
-                    # write into the author's chapter.
+                    # Persist only author-visible text. Every unsuccessful partial run
+                    # stays separate from the completed-answer column and is read-only.
                     incomplete_artifact=(
-                        {
-                            **_artifact_spec(turn, target=self._chapter_target(project_id, turn)),
-                            "content": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
-                        }
-                        if partial_text and code in degraded_codes
+                        _incomplete_artifact_spec(
+                            frozen_artifact_spec,
+                            content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
+                            failure_code=code,
+                            source_snapshot=recovery_source_snapshot,
+                        )
+                        if has_partial_text
                         else None
                     ),
                 )
@@ -3262,9 +3736,9 @@ class AgentService:
             raise KeyError("agent turn not found")
         if turn["status"] not in {"failed", "canceled", "expired", "outcome_unknown"}:
             raise ValueError("only failed, canceled, expired, or unknown turns can be retried")
-        if turn["status"] == "outcome_unknown" and store.has_unknown_mutating_operation(turn_id):
-            if store.has_reconciled_applied_operation(turn_id):
-                raise AgentConflict("a mutating operation was proven applied; start a new request instead of replaying it")
+        if store.has_reconciled_applied_operation(turn_id):
+            raise AgentConflict("a mutating operation was proven applied; start a new request instead of replaying it")
+        if store.has_unknown_mutating_operation(turn_id):
             raise AgentConflict("mutating Agent operation outcome is unknown; reconcile before retry")
         previous_task = self._tasks.get(turn_id)
         if previous_task is not None and not previous_task.done() and previous_task is not asyncio.current_task():

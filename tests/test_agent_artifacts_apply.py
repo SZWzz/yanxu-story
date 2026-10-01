@@ -135,6 +135,103 @@ def test_the_same_request_id_twice_lands_exactly_one_version_on_disk(tmp_path):
     assert ctx["store"].get_artifact(ctx["artifact_id"])["applied_operation_id"] == "op-apply-2"
 
 
+def test_retry_after_document_commit_but_before_artifact_ack_does_not_append_twice(tmp_path, monkeypatch):
+    ctx = _staged(tmp_path, source_manifest={"source": "chapter"})
+    expected_text = "旧正文\n\n" + ctx["body"]
+
+    def lose_ack(*_args, **_kwargs):
+        raise RuntimeError("simulated process loss after document transaction")
+
+    monkeypatch.setattr(ctx["store"], "mark_artifact_applied", lose_ack)
+    with pytest.raises(RuntimeError, match="after document transaction"):
+        ctx["service"].apply_artifact(
+            "alpha",
+            ctx["session_id"],
+            ctx["artifact_id"],
+            artifact_version=ctx["version"],
+            request_id="op-lost-append-ack",
+            target_version=ctx["fingerprint"],
+        )
+
+    assert _read(ctx["documents"], ctx["path"]) == expected_text
+    journal = ctx["documents"].operation_status("op-lost-append-ack")
+    assert journal["status"] == "applied"
+    recorded = ctx["documents"].operation_result("op-lost-append-ack")
+    assert recorded["_agent_artifact_apply"] == {
+        "artifact_id": ctx["artifact_id"],
+        "artifact_version": ctx["version"],
+        "content_sha256": ctx["store"].get_artifact(ctx["artifact_id"])["content_sha256"],
+        "target_document_id": ctx["target"],
+        "expected_fingerprint": ctx["fingerprint"],
+        "placement": "append",
+    }
+    assert "_agent_artifact_apply" not in journal
+    assert ctx["store"].get_artifact(ctx["artifact_id"])["status"] == "staged"
+
+    restarted = AgentService(
+        lambda project_id: StoryStateStore(tmp_path, project_id=project_id),
+        lambda _project_id: tmp_path,
+    )
+    replay = restarted.apply_artifact(
+        "alpha",
+        ctx["session_id"],
+        ctx["artifact_id"],
+        artifact_version=ctx["version"],
+        request_id="op-lost-append-ack",
+        target_version=ctx["fingerprint"],
+    )
+
+    assert replay["status"] == "applied"
+    assert replay["replayed"] is True
+    assert replay["artifact"]["status"] == "applied"
+    assert replay["artifact"]["applied_operation_id"] == "op-lost-append-ack"
+    assert _read(ctx["documents"], ctx["path"]) == expected_text
+
+
+def test_corrupt_document_apply_receipt_requires_reconciliation_without_rewriting(tmp_path, monkeypatch):
+    ctx = _staged(tmp_path, source_manifest={"source": "chapter"})
+    expected_text = "旧正文\n\n" + ctx["body"]
+
+    def lose_ack(*_args, **_kwargs):
+        raise RuntimeError("simulated process loss after document transaction")
+
+    monkeypatch.setattr(ctx["store"], "mark_artifact_applied", lose_ack)
+    with pytest.raises(RuntimeError, match="after document transaction"):
+        ctx["service"].apply_artifact(
+            "alpha",
+            ctx["session_id"],
+            ctx["artifact_id"],
+            artifact_version=ctx["version"],
+            request_id="op-corrupt-apply-receipt",
+            target_version=ctx["fingerprint"],
+        )
+    monkeypatch.undo()
+
+    with ctx["documents"].store._connect() as connection:
+        connection.execute(
+            "UPDATE document_operations SET result_json = ? WHERE operation_id = ?",
+            ("{corrupt", "op-corrupt-apply-receipt"),
+        )
+
+    restarted = AgentService(
+        lambda project_id: StoryStateStore(tmp_path, project_id=project_id),
+        lambda _project_id: tmp_path,
+    )
+    retry = restarted.apply_artifact(
+        "alpha",
+        ctx["session_id"],
+        ctx["artifact_id"],
+        artifact_version=ctx["version"],
+        request_id="op-corrupt-apply-receipt",
+        target_version=ctx["fingerprint"],
+    )
+
+    assert retry["status"] == "outcome_unknown"
+    assert ctx["store"].get_artifact(ctx["artifact_id"])["status"] == "staged"
+    assert ctx["documents"].operation_status("op-corrupt-apply-receipt")["status"] == "applied"
+    assert _read(ctx["documents"], ctx["path"]) == expected_text
+
+
 def test_a_new_request_id_cannot_write_the_same_target_twice(tmp_path):
     """Idempotency must not be the only thing standing between two applies.
 

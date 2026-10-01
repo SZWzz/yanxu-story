@@ -21,6 +21,14 @@ SPEC.loader.exec_module(SYM)
 CHECKER = SYM._checker()
 
 
+def _update_model_settings_line() -> int:
+    pattern = CHECKER._definition_pattern("update_model_settings")
+    lines = (REPO / "backend/ai.py").read_text(encoding="utf-8").splitlines()
+    hits = [index + 1 for index, line in enumerate(lines) if pattern.search(line)]
+    assert len(hits) == 1, hits
+    return hits[0]
+
+
 def _plan(tmp_path: Path, body: str):
     doc = tmp_path / "a-doc.md"
     doc.write_text(body, encoding="utf-8")
@@ -28,16 +36,17 @@ def _plan(tmp_path: Path, body: str):
 
 
 def test_an_exact_match_between_cited_line_and_definition_is_convertible(tmp_path):
-    """`update_model_settings` 定义在工作树第 1627 行，文档也写 1627 —— 这就是「同一句话」。"""
-    would, skips = _plan(tmp_path, "守卫在 `backend/ai.py:1627 update_model_settings`。\n")
-    assert [w[1] for w in would] == ["`backend/ai.py:1627 update_model_settings`"], (would, skips)
+    """当前定义行和文档引用一致时可转换成符号引用。"""
+    line = _update_model_settings_line()
+    would, skips = _plan(tmp_path, f"守卫在 `backend/ai.py:{line} update_model_settings`。\n")
+    assert [w[1] for w in would] == [f"`backend/ai.py:{line} update_model_settings`"], (would, skips)
     assert not skips, skips
     assert "#update_model_settings" in would[0][2]
 
 
 def test_a_one_line_difference_is_left_for_a_human(tmp_path):
     """5985 vs 定义在 5986：差一行说明写的人指的可能是装饰器而不是定义，机器不许替他决定。"""
-    would, skips = _plan(tmp_path, "见 `backend/ai.py:1626 update_model_settings`。\n")
+    would, skips = _plan(tmp_path, f"见 `backend/ai.py:{_update_model_settings_line() - 1} update_model_settings`。\n")
     assert not would, would
     assert any("行号不符" in s[2] for s in skips), skips
 
@@ -59,7 +68,8 @@ def test_a_name_that_is_only_used_there_is_not_a_definition(tmp_path):
 def test_the_applied_result_is_verifiable_and_the_count_matches(tmp_path):
     """`--apply` 之后那一格必须落在符号位；不匹配就报读回不一致，而不是安静少改。"""
     doc = tmp_path / "b-doc.md"
-    doc.write_text("守卫在 `backend/ai.py:1627 update_model_settings`。\n", encoding="utf-8")
+    line = _update_model_settings_line()
+    doc.write_text(f"守卫在 `backend/ai.py:{line} update_model_settings`。\n", encoding="utf-8")
     assert SYM.apply_doc(doc, CHECKER) == 1
     assert "`backend/ai.py#update_model_settings`" in doc.read_text(encoding="utf-8")
     rows = CHECKER.scan(doc)

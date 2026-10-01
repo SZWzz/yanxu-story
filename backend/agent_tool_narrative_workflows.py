@@ -66,6 +66,36 @@ def _narrative_draft_text(run: Mapping[str, Any]) -> str:
     return ""
 
 
+def _agent_visible_job(job: Any) -> Any:
+    if not isinstance(job, Mapping):
+        return job
+    return {
+        key: job[key]
+        for key in (
+            "id", "task", "status", "attempt", "input_fingerprint",
+            "created_at", "updated_at", "error", "result",
+        )
+        if key in job
+    }
+
+
+def _agent_visible_run(run: Any) -> Any:
+    if not isinstance(run, Mapping):
+        return run
+    safe_run = {
+        key: run[key]
+        for key in (
+            "id", "project_id", "chapter_id", "kind", "job_id", "status",
+            "context_fingerprint", "input_fingerprint", "created_at", "updated_at",
+            "result", "error",
+        )
+        if key in run
+    }
+    if isinstance(run.get("job"), Mapping):
+        safe_run["job"] = _agent_visible_job(run["job"])
+    return safe_run
+
+
 async def _create_story_card_set(ctx: AgentToolContext, args: CreateCardSetArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
     context = _context_bundle(ctx, args)
@@ -111,7 +141,7 @@ async def _discard_story_card_set(ctx: AgentToolContext, args: DiscardCardSetArg
 
 async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrativeRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(ctx, args)
+    context = _context_bundle(ctx, args, include_context_options=True)
     run = narrative.create_run(
         chapter_id=args.chapter_id,
         kind=args.kind,
@@ -122,7 +152,11 @@ async def _create_story_narrative_run(ctx: AgentToolContext, args: CreateNarrati
         idempotency_key=_agent_idempotency_key(ctx, "narrative-run"),
         max_tokens=args.max_tokens,
     )
-    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+    return {
+        "project_id": ctx.project_id,
+        "provider_execution": "queued_for_author_or_worker",
+        "run": _bounded(_agent_visible_run(run), 24_000),
+    }
 
 
 async def _run_story_narrative(
@@ -146,17 +180,19 @@ async def _run_story_narrative(
     job_status = str(job.get("status") or "queued")
     if job_status != "queued":
         synced = narrative.sync_run(args.run_id, job=job)
+        visible_run = _agent_visible_run(synced)
         return {
             "project_id": ctx.project_id,
             "provider_execution": "not_needed",
             "reason": f"job is already {job_status}",
-            "run": _bounded(synced, 24_000),
-            "job": _bounded(job, 16_000),
+            "run": _bounded(visible_run, 24_000),
+            "job": _bounded(_agent_visible_job(job), 16_000),
         }
     worker = worker_factory(
         ctx.store,
         worker_id=f"agent-{ctx.session_id}-{ctx.turn_id}"[:120],
         lease_seconds=120,
+        notes_root=ctx.notes_root,
     )
     result = worker.run_once(
         str(job["id"]),
@@ -164,25 +200,26 @@ async def _run_story_narrative(
         parent_lease_token=ctx.lease_token,
     )
     synced = narrative.sync_run(args.run_id)
+    visible_run = _agent_visible_run(synced)
     if result is None:
         return {
             "project_id": ctx.project_id,
             "provider_execution": "not_started",
             "reason": "queued job could not be claimed; another worker may own the lease",
-            "run": _bounded(synced, 24_000),
-            "job": _bounded(synced.get("job") if isinstance(synced, Mapping) else job, 16_000),
+            "run": _bounded(visible_run, 24_000),
+            "job": _bounded(visible_run.get("job") if isinstance(visible_run, Mapping) else job, 16_000),
         }
     return {
         "project_id": ctx.project_id,
         "provider_execution": "executed",
-        "run": _bounded(synced, 24_000),
-        "job": _bounded(result or synced.get("job"), 16_000),
+        "run": _bounded(visible_run, 24_000),
+        "job": _bounded(_agent_visible_job(result or visible_run.get("job")), 16_000),
     }
 
 
 async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRunArgs) -> dict[str, Any]:
     narrative = NarrativeStore(ctx.store, notes_root=ctx.notes_root)
-    context = _context_bundle(ctx, args)
+    context = _context_bundle(ctx, args, include_context_options=True)
     run = narrative.create_run(
         chapter_id=None,
         kind="setting",
@@ -191,7 +228,11 @@ async def _create_story_setting_run(ctx: AgentToolContext, args: CreateSettingRu
         idempotency_key=_agent_idempotency_key(ctx, "setting-run"),
         max_tokens=args.max_tokens,
     )
-    return {"project_id": ctx.project_id, "provider_execution": "queued_for_author_or_worker", "run": _bounded(run, 24_000)}
+    return {
+        "project_id": ctx.project_id,
+        "provider_execution": "queued_for_author_or_worker",
+        "run": _bounded(_agent_visible_run(run), 24_000),
+    }
 
 
 async def _stage_story_draft_candidate(ctx: AgentToolContext, args: StageDraftCandidateArgs) -> dict[str, Any]:

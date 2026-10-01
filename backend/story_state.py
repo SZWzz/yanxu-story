@@ -57,6 +57,9 @@ ENTITY_KINDS = {
     "fact",
 }
 ENTITY_STATUSES = {"active", "archived", "stale"}
+STORY_ENTITY_NAME_MAX_CHARS = 160
+STORY_ENTITY_SUMMARY_MAX_CHARS = 20_000
+STORY_QUERY_MAX_CHARS = 500
 # ``accepted`` means the author reviewed the proposal and staged it for the
 # explicit Story Control commit. ``committed`` is the terminal state after the
 # canonical mutation has actually been applied. Keeping those states separate
@@ -228,6 +231,19 @@ def _json_value(value: Any, default: Any) -> Any:
     if value is None:
         return default
     return json.loads(value)
+
+
+def _pagination_window(limit: int | None, offset: int) -> tuple[str, tuple[int, ...]]:
+    """Validate the bounded story-list window and return its SQL suffix/values."""
+    if limit is not None and (not isinstance(limit, int) or not 1 <= limit <= 200):
+        raise StoryStateError("limit must be between 1 and 200")
+    if not isinstance(offset, int) or offset < 0:
+        raise StoryStateError("offset must be a non-negative integer")
+    if limit is not None:
+        return " LIMIT ? OFFSET ?", (limit, offset)
+    if offset:
+        return " LIMIT -1 OFFSET ?", (offset,)
+    return "", ()
 
 
 def _schema_shape(db_path: Path) -> dict[str, Any]:
@@ -1612,6 +1628,7 @@ class StoryStateStore:
             "agent_v2_interactions",
             "agent_v2_operations",
             "agent_v2_checkpoints",
+            "agent_v2_artifacts",
             "agent_v2_attempts",
             "agent_v2_turns",
             "agent_v2_sessions",
@@ -2289,6 +2306,8 @@ class StoryStateStore:
         entity_id: str | None = None,
         predicate: str | None = None,
         status: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
@@ -2303,10 +2322,11 @@ class StoryStateStore:
                 raise StoryStateError(f"unsupported fact status: {status}")
             clauses.append("status = ?")
             params.append(status)
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM facts WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
-                params,
+                f"SELECT * FROM facts WHERE {' AND '.join(clauses)} ORDER BY created_at, id{window}",
+                (*params, *window_params),
             ).fetchall()
         return [self._fact(row) for row in rows]
 
@@ -2547,7 +2567,9 @@ class StoryStateStore:
             ).fetchone()
         return self._thread(row) if row else None
 
-    def list_threads(self, *, status: str | None = None) -> list[dict[str, Any]]:
+    def list_threads(
+        self, *, status: str | None = None, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
         if status:
@@ -2555,10 +2577,11 @@ class StoryStateStore:
                 raise StoryStateError(f"unsupported thread status: {status}")
             clauses.append("status = ?")
             params.append(status)
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM threads WHERE {' AND '.join(clauses)} ORDER BY updated_at, id",
-                params,
+                f"SELECT * FROM threads WHERE {' AND '.join(clauses)} ORDER BY updated_at, id{window}",
+                (*params, *window_params),
             ).fetchall()
         return [self._thread(row) for row in rows]
 
@@ -2827,10 +2850,12 @@ class StoryStateStore:
         with self._connect() as connection:
             return self._catalog(connection, catalog_id)
 
-    def list_catalogs(self) -> list[dict[str, Any]]:
+    def list_catalogs(self, *, limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM story_catalogs WHERE project_id = ? ORDER BY position, id", (self.project_id,)
+                "SELECT * FROM story_catalogs WHERE project_id = ? ORDER BY position, id" + window,
+                (self.project_id, *window_params),
             ).fetchall()
         return [self._catalog_row(row) for row in rows]
 
@@ -2966,11 +2991,14 @@ class StoryStateStore:
             ).fetchone()
         return self._member_row(row)  # type: ignore[arg-type]
 
-    def list_catalog_members(self, catalog_id: str) -> list[dict[str, Any]]:
+    def list_catalog_members(
+        self, catalog_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM story_catalog_members WHERE project_id = ? AND catalog_id = ? ORDER BY position, id",
-                (self.project_id, catalog_id),
+                "SELECT * FROM story_catalog_members WHERE project_id = ? AND catalog_id = ? ORDER BY position, id" + window,
+                (self.project_id, catalog_id, *window_params),
             ).fetchall()
         return [self._member_row(row) for row in rows]
 
@@ -3657,6 +3685,13 @@ class StoryStateStore:
         if kind not in ENTITY_KINDS:
             raise StoryStateError(f"unsupported entity kind: {kind}")
         name = self._required_text(name, "name")
+        if len(name) > STORY_ENTITY_NAME_MAX_CHARS:
+            raise StoryStateError(f"entity name must be at most {STORY_ENTITY_NAME_MAX_CHARS} characters")
+        normalized_summary = str(summary or "").strip()
+        if len(normalized_summary) > STORY_ENTITY_SUMMARY_MAX_CHARS:
+            raise StoryStateError(
+                f"entity summary must be at most {STORY_ENTITY_SUMMARY_MAX_CHARS} characters"
+            )
         if status not in ENTITY_STATUSES:
             raise StoryStateError(f"unsupported entity status: {status}")
         normalized_aliases = [str(alias).strip() for alias in (aliases or []) if str(alias).strip()]
@@ -3676,7 +3711,7 @@ class StoryStateStore:
                         self.project_id,
                         kind,
                         name,
-                        str(summary).strip(),
+                        normalized_summary,
                         json.dumps(normalized_aliases, ensure_ascii=False),
                         status,
                         json.dumps(dict(metadata or {}), ensure_ascii=False),
@@ -3726,6 +3761,8 @@ class StoryStateStore:
             clauses.append("status = ?")
             params.append(status)
         if query and query.strip():
+            if len(query) > STORY_QUERY_MAX_CHARS:
+                raise StoryStateError(f"query must be at most {STORY_QUERY_MAX_CHARS} characters")
             clauses.append("(name LIKE ? OR summary LIKE ? OR aliases_json LIKE ?)")
             pattern = f"%{query.strip()}%"
             params.extend([pattern, pattern, pattern])
@@ -3821,11 +3858,19 @@ class StoryStateStore:
                     raise StoryStateError(f"unsupported entity kind: {value}")
                 values[field] = value
             elif field == "name":
-                values[field] = self._required_text(value, field)
+                name = self._required_text(value, field)
+                if len(name) > STORY_ENTITY_NAME_MAX_CHARS:
+                    raise StoryStateError(f"entity name must be at most {STORY_ENTITY_NAME_MAX_CHARS} characters")
+                values[field] = name
             elif field in {"summary", "status"}:
                 if field == "status" and value not in ENTITY_STATUSES:
                     raise StoryStateError(f"unsupported entity status: {value}")
-                values[field] = str(value or "").strip()
+                normalized = str(value or "").strip()
+                if field == "summary" and len(normalized) > STORY_ENTITY_SUMMARY_MAX_CHARS:
+                    raise StoryStateError(
+                        f"entity summary must be at most {STORY_ENTITY_SUMMARY_MAX_CHARS} characters"
+                    )
+                values[field] = normalized
             elif field == "aliases":
                 values["aliases_json"] = json.dumps(
                     [str(alias).strip() for alias in (value or []) if str(alias).strip()],
@@ -4261,6 +4306,8 @@ class StoryStateStore:
         target_entity_id: str | None = None,
         relation_type: str | None = None,
         status: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
@@ -4281,10 +4328,11 @@ class StoryStateStore:
                 raise StoryStateError(f"unsupported relationship status: {status}")
             clauses.append("status = ?")
             params.append(status)
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM relationships WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
-                params,
+                f"SELECT * FROM relationships WHERE {' AND '.join(clauses)} ORDER BY created_at, id{window}",
+                (*params, *window_params),
             ).fetchall()
         return [self._relationship(row) for row in rows]
 
@@ -4339,11 +4387,19 @@ class StoryStateStore:
         ).fetchone()
         return self._episode_row(row) if row is not None else None
 
-    def _episode_rows(self, connection: sqlite3.Connection, relationship_id: str) -> list[dict[str, Any]]:
+    def _episode_rows(
+        self,
+        connection: sqlite3.Connection,
+        relationship_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         rows = connection.execute(
             "SELECT * FROM relationship_episodes WHERE project_id = ? AND relationship_id = ?"
-            " ORDER BY created_at, id",
-            (self.project_id, relationship_id),
+            " ORDER BY created_at, id" + window,
+            (self.project_id, relationship_id, *window_params),
         ).fetchall()
         return [self._episode_row(row) for row in rows]
 
@@ -4449,12 +4505,13 @@ class StoryStateStore:
         with self._connect() as connection:
             return self._position(connection, position_id)
 
-    def list_positions(self) -> list[dict[str, Any]]:
+    def list_positions(self, *, limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
                 "SELECT * FROM story_positions WHERE project_id = ?"
-                " ORDER BY (ordinal IS NULL), ordinal, id",
-                (self.project_id,),
+                " ORDER BY (ordinal IS NULL), ordinal, id" + window,
+                (self.project_id, *window_params),
             ).fetchall()
         return [self._position_row(row) for row in rows]
 
@@ -4703,10 +4760,15 @@ class StoryStateStore:
         with self._connect() as connection:
             return self._episode(connection, episode_id)
 
-    def list_relationship_episodes(self, relationship_id: str) -> list[dict[str, Any]]:
+    def list_relationship_episodes(
+        self, relationship_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         with self._connect() as connection:
             return self._episode_rows(
-                connection, self._required_text(relationship_id, "relationship_id")
+                connection,
+                self._required_text(relationship_id, "relationship_id"),
+                limit=limit,
+                offset=offset,
             )
 
     def remove_relationship_episode(self, episode_id: str) -> dict[str, Any]:
@@ -5088,10 +5150,18 @@ class StoryStateStore:
         ).fetchone()
         return self._event_row(row) if row is not None else None
 
-    def _node_rows(self, connection: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
+    def _node_rows(
+        self,
+        connection: sqlite3.Connection,
+        thread_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         rows = connection.execute(
-            "SELECT * FROM story_thread_nodes WHERE project_id = ? AND thread_id = ? ORDER BY created_at, id",
-            (self.project_id, thread_id),
+            "SELECT * FROM story_thread_nodes WHERE project_id = ? AND thread_id = ? ORDER BY created_at, id" + window,
+            (self.project_id, thread_id, *window_params),
         ).fetchall()
         return [self._node_row(row) for row in rows]
 
@@ -5303,11 +5373,12 @@ class StoryStateStore:
         with self._connect() as connection:
             return self._event(connection, event_id)
 
-    def list_events(self) -> list[dict[str, Any]]:
+    def list_events(self, *, limit: int | None = None, offset: int = 0) -> list[dict[str, Any]]:
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM story_events WHERE project_id = ? ORDER BY created_at, id",
-                (self.project_id,),
+                "SELECT * FROM story_events WHERE project_id = ? ORDER BY created_at, id" + window,
+                (self.project_id, *window_params),
             ).fetchall()
         return [self._event_row(row) for row in rows]
 
@@ -5393,9 +5464,16 @@ class StoryStateStore:
             ).fetchone()
         return self._node_row(row) if row is not None else None
 
-    def list_thread_nodes(self, thread_id: str) -> list[dict[str, Any]]:
+    def list_thread_nodes(
+        self, thread_id: str, *, limit: int | None = None, offset: int = 0
+    ) -> list[dict[str, Any]]:
         with self._connect() as connection:
-            return self._node_rows(connection, self._required_text(thread_id, "thread_id"))
+            return self._node_rows(
+                connection,
+                self._required_text(thread_id, "thread_id"),
+                limit=limit,
+                offset=offset,
+            )
 
     def update_thread_node(
         self,
@@ -5822,14 +5900,37 @@ class StoryStateStore:
         knower_entity_id: str | None = None,
         record_type: str | None = None,
         record_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
+        if limit is not None and (not isinstance(limit, int) or not 1 <= limit <= 200):
+            raise StoryStateError("limit must be between 1 and 200")
+        if not isinstance(offset, int) or offset < 0:
+            raise StoryStateError("offset must be a non-negative integer")
         with self._connect() as connection:
-            return [
+            cognitions = [
                 self._cognition_row(row)
                 for row in self._cognition_rows(
-                    connection, knower_entity_id=knower_entity_id, record_type=record_type, record_id=record_id
+                    connection,
+                    knower_entity_id=knower_entity_id,
+                    record_type=record_type,
+                    record_id=record_id,
+                    limit=limit,
+                    offset=offset,
                 )
             ]
+            if not cognitions:
+                return cognitions
+            knower_ids = sorted({row["knower_entity_id"] for row in cognitions})
+            placeholders = ", ".join("?" for _ in knower_ids)
+            names = connection.execute(
+                f"SELECT id, name FROM entities WHERE project_id = ? AND id IN ({placeholders})",
+                [self.project_id, *knower_ids],
+            ).fetchall()
+            names_by_id = {row["id"]: row["name"] for row in names}
+            for cognition in cognitions:
+                cognition["knower_name"] = names_by_id.get(cognition["knower_entity_id"], "")
+            return cognitions
 
     def _cognition_rows(
         self,
@@ -5838,6 +5939,8 @@ class StoryStateStore:
         knower_entity_id: str | None = None,
         record_type: str | None = None,
         record_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[sqlite3.Row]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
@@ -5850,10 +5953,14 @@ class StoryStateStore:
         if record_id:
             clauses.append("record_id = ?")
             params.append(record_id)
-        return connection.execute(
-            f"SELECT * FROM story_cognitions WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
-            params,
-        ).fetchall()
+        statement = f"SELECT * FROM story_cognitions WHERE {' AND '.join(clauses)} ORDER BY created_at, id"
+        if limit is not None:
+            statement += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        elif offset:
+            statement += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+        return connection.execute(statement, params).fetchall()
 
     def remove_cognition(self, cognition_id: str) -> dict[str, Any]:
         clean = self._required_text(cognition_id, "cognition_id")
@@ -5929,7 +6036,13 @@ class StoryStateStore:
         return self._disclosure_row(row) if row is not None else None
 
     def list_disclosures(
-        self, *, record_type: str | None = None, record_id: str | None = None, audience: str | None = None
+        self,
+        *,
+        record_type: str | None = None,
+        record_id: str | None = None,
+        audience: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         clauses = ["project_id = ?"]
         params: list[Any] = [self.project_id]
@@ -5942,10 +6055,11 @@ class StoryStateStore:
         if audience:
             clauses.append("audience = ?")
             params.append(audience)
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
-                f"SELECT * FROM story_disclosures WHERE {' AND '.join(clauses)} ORDER BY created_at, id",
-                params,
+                f"SELECT * FROM story_disclosures WHERE {' AND '.join(clauses)} ORDER BY created_at, id{window}",
+                (*params, *window_params),
             ).fetchall()
         return [self._disclosure_row(row) for row in rows]
 
@@ -6274,18 +6388,24 @@ class StoryStateStore:
         return self._visibility_grant_row(row)
 
     def list_visibility_grants(
-        self, *, record_type: str | None = None, record_id: str | None = None
+        self,
+        *,
+        record_type: str | None = None,
+        record_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         clean_type = str(record_type or "").strip() or None
         clean_id = str(record_id or "").strip() or None
+        window, window_params = _pagination_window(limit, offset)
         with self._connect() as connection:
             rows = connection.execute(
                 """
                 SELECT * FROM story_visibility_grants WHERE project_id = ?
                   AND (? IS NULL OR record_type = ?) AND (? IS NULL OR record_id = ?)
                 ORDER BY created_at, id
-                """,
-                (self.project_id, clean_type, clean_type, clean_id, clean_id),
+                """ + window,
+                (self.project_id, clean_type, clean_type, clean_id, clean_id, *window_params),
             ).fetchall()
         return [self._visibility_grant_row(row) for row in rows]
 
@@ -6770,7 +6890,13 @@ class StoryStateStore:
         item = dict(row)
         snapshot_json = item.pop("snapshot_json", None)
         if include_snapshot and snapshot_json is not None:
-            item["snapshot"] = json.loads(snapshot_json)
+            try:
+                snapshot = json.loads(snapshot_json)
+            except (json.JSONDecodeError, TypeError, RecursionError) as exc:
+                raise StoryStateError("commit snapshot is corrupt") from exc
+            if not isinstance(snapshot, dict):
+                raise StoryStateError("commit snapshot is corrupt")
+            item["snapshot"] = snapshot
         return item
 
     @staticmethod

@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { EditorState, type Extension } from '@codemirror/state';
+import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -32,6 +32,8 @@ export interface MarkdownEditorProps {
   onSelect: (selection: { start: number; end: number }) => void;
   onScrollTop: (scrollTop: number) => void;
   onSave: () => void;
+  selectionRequest?: { start: number; end: number; token: number } | null;
+  onSelectionRequestHandled?: (token: number) => void;
 }
 
 const editorStates = new Map<string, EditorState>();
@@ -162,6 +164,24 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
       userEvent: 'external',
     });
   }, [value]);
+
+  const { selectionRequest } = props;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !selectionRequest) return;
+    const { start, end, token } = selectionRequest;
+    if (start < 0 || end <= start || end > view.state.doc.length) {
+      handlers.current.onSelectionRequestHandled?.(token);
+      return;
+    }
+    const selection = EditorSelection.range(start, end);
+    view.dispatch({
+      selection,
+      effects: EditorView.scrollIntoView(selection, { y: 'center' }),
+    });
+    view.focus();
+    handlers.current.onSelectionRequestHandled?.(token);
+  }, [documentId, selectionRequest?.token]);
 
   return <div ref={hostRef} id="document-editor" className="min-h-0 flex-1 overflow-hidden" />;
 }
