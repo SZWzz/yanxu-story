@@ -1,6 +1,6 @@
 # M01–M07 交接
 
-更新：2026-10-01。M01–M07 产品实施完成，M07 的完整证据和环境边界见 [M 验收](m-acceptance.md) 与 [DEV-116](evidence/m07/DEV-116.md)。本次工作基于 GitHub `origin/main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，工作树修改保留未暂存、未提交、未推送。
+更新：2026-10-01。M01–M07 产品实施完成，M07 的完整证据和环境边界见 [M 验收](m-acceptance.md)、[DEV-116](evidence/m07/DEV-116.md) 与 [DEV-117](evidence/m07/DEV-117.md)。本次工作基于 GitHub `origin/main` HEAD `9f8cab06a40bd594d0463586503fdca8751d842f`，已推送到 `codex/m01-m07-implementation`，按作者要求继续合入 `main`。
 
 ## 已交付
 
@@ -8,7 +8,7 @@
 - OPEN-038：故事资料结果使用共享分页/折叠策略，每个结果视图同时最多挂载 50 张结果卡，保留后续页和返回列表的路径。
 - OPEN-039：故事 JSON 响应 ≤512 KiB；通用故事结构写请求在副作用前限于 480 KiB；超限不截断，可能已提交的超大写回执按 `outcome_unknown` 处理。
 - M04-C 使用已批准的方案：确认快照在 `narrative_runs.input_json`，复用 durable job 和 `draft_candidates`，没有 schema 变更；候选仍需作者审核和显式应用。
-- README 已补写当前使用方式。M07 没有抬版本，也没有执行 Git 暂存、提交或推送。
+- README 已补写当前使用方式。M07 没有抬版本；GitHub 分支提交不改变产品版本。
 
 ## 数据和发布边界
 
@@ -21,7 +21,7 @@
 
 以下是环境或基线缺口，不是默认为通过的 TODO：
 
-1. 全量 Python 当前有 16 个环境/索引失败；准确测试名与 `WinError 1314`、POSIX 命令 PATH、ACL 和未暂存索引条件见 [M 验收](m-acceptance.md)。可提供相应 Windows 能力/干净交付快照后重跑，不要通过跳过或改用真实 vault 消掉它们。
+1. 原始实施提交后、DEV-117 回执预算补丁前的全量 Python 有 15 个环境权限失败；补丁后的 review/workflow 定向套件 7 项通过，但未重跑全量。准确测试名与受限 PATH、`WinError 1314` 和 ACL 条件见 [M 验收](m-acceptance.md)。可提供相应 Windows 能力后重跑，不要通过跳过或改用真实 vault 消掉它们。
 2. `.venv` 缺少 pip/setuptools/build/wheel，仓库外 wheel 安装与中文路径启动未验证。恢复项目支持的打包工具链后运行 `scripts/p10_install_start_proof.py`，并在临时中文路径下补测启动。
 3. `scripts/p01_vendor_reference.py --verify` 需要上游树 `/Volumes/etx/coding/pi`，该目录在当前 Windows 机器不存在。提供固定上游 commit 的只读 checkout 后再核对；本地 7 个 vendor 文件可用不替代 byte-for-byte upstream 对照。
 4. 已运行生产 Browser 性能门，满足该套件的文稿打开/键入与 1,000 条历史预算；M01 没有留下同类性能原始读数。若仍需跨阶段性能差分，先确定可复现的旧代码 baseline、fixture 和条件，再对启动、资料筛选/搜索、段落对比、context 与 history recovery 采样。

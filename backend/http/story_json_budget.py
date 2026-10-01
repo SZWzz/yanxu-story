@@ -1,4 +1,4 @@
-"""Bound JSON payloads for author-facing story record APIs."""
+"""Bound JSON payloads for author-facing story APIs."""
 
 from __future__ import annotations
 
@@ -106,6 +106,56 @@ def check_story_json_response(payload: Any) -> Any:
                     "This story response exceeds 512 KiB. Narrow filters or load a smaller page; "
                     "the stored report or candidate was not truncated."
                 ),
+                "response_bytes": size,
+                "limit_bytes": MAX_STORY_JSON_RESPONSE_BYTES,
+            },
+        )
+    return payload
+
+
+def _payload_resource_id(payload: Any) -> str | None:
+    if not isinstance(payload, dict):
+        return None
+    value = payload.get("id")
+    if isinstance(value, str) and value:
+        return value
+    for key in ("commit", "record", "candidate", "audit", "resource"):
+        nested = payload.get(key)
+        if isinstance(nested, dict):
+            value = nested.get("id")
+            if isinstance(value, str) and value:
+                return value
+    return None
+
+
+def check_story_json_write_response(payload: Any) -> Any:
+    """Return a bounded write receipt or report an unknown post-write outcome."""
+    resource_id = _payload_resource_id(payload)
+    try:
+        size = len(story_json_bytes(payload))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "outcome_unknown",
+                "message": (
+                    "The story write may have completed, but its receipt could not be serialized. "
+                    "Refresh the affected record before retrying."
+                ),
+                "resource_id": resource_id,
+                "limit_bytes": MAX_STORY_JSON_RESPONSE_BYTES,
+            },
+        ) from exc
+    if size > MAX_STORY_JSON_RESPONSE_BYTES:
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "outcome_unknown",
+                "message": (
+                    "The story write may have completed, but its receipt exceeds the 512 KiB response limit. "
+                    "Refresh the affected record before retrying."
+                ),
+                "resource_id": resource_id,
                 "response_bytes": size,
                 "limit_bytes": MAX_STORY_JSON_RESPONSE_BYTES,
             },

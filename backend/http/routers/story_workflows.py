@@ -7,7 +7,11 @@ from fastapi import APIRouter, HTTPException, Request
 from ...ai import ProviderError
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import workflow_http_error
-from ...http.story_json_budget import check_story_json_response, require_story_json_write_budget
+from ...http.story_json_budget import (
+    check_story_json_response,
+    check_story_json_write_response,
+    require_story_json_write_budget,
+)
 from ...project_context import context_for_runtime, notes_dir_for_runtime
 from ...project_backup_service import (
     BackupError,
@@ -139,15 +143,21 @@ async def waive_story_finding(finding_id: str, data: dict, request: Request, pro
 
 
 @api_router.post("/story/review/commit", tags=["Story Control"])
-async def create_reviewed_story_commit(data: dict, project_id: str | None = None):
+async def create_reviewed_story_commit(
+    data: dict,
+    request: Request,
+    project_id: str | None = None,
+):
+    await require_story_json_write_budget(request)
     try:
-        return get_story_review(project_id).commit(
+        result = get_story_review(project_id).commit(
             audit_id=data.get("audit_id", ""),
             message=data.get("message", ""),
             idempotency_key=data.get("idempotency_key", ""),
             selected_proposal_ids=data.get("selected_proposal_ids", []),
             author=data.get("author", "author"),
         )
+        return check_story_json_write_response(result)
     except (StoryStateError, ReviewError, ValueError) as exc:
         raise workflow_http_error(exc) from exc
 
