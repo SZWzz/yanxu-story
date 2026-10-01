@@ -86,6 +86,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const loadMoreEntities = useStoryStore((state) => state.loadMoreEntities);
   const loadMoreList = useStoryStore((state) => state.loadMoreList);
   const setFace = useStoryStore((state) => state.setFace);
+  // 别的面（如图谱）提出“打开这条资料”；选中与读取仍走下面那条既有路径。
+  const requestedEntityOpen = useStoryStore((state) => state.entityOpenRequest);
+  const clearEntityOpenRequest = useStoryStore((state) => state.clearEntityOpenRequest);
   const setFilters = useStoryStore((state) => state.setFilters);
   const addEntity = useStoryStore((state) => state.addEntity);
   const patchEntity = useStoryStore((state) => state.patchEntity);
@@ -293,6 +296,16 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     setCreatingEntity(false);
     setRemoteEntityState({ kind: 'idle' });
   };
+
+  // 先消费再打开：作者连点两次是一次打开，也不让同一个请求变成重复读取。
+  useEffect(() => {
+    if (!requestedEntityOpen) return;
+    clearEntityOpenRequest(requestedEntityOpen.token);
+    setFace('entities');
+    openEntity(requestedEntityOpen.entityId);
+    // openEntity 每渲染都会重建；这里只跟请求走，依赖它会让一个请求反复开。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedEntityOpen, clearEntityOpenRequest, setFace]);
 
   const beginCreateEntity = () => {
     entityOpenRequest.current += 1;
@@ -623,7 +636,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       </div>
 
       {notice ? (
-        <p role="status" className="text-[12px] text-ink-2">
+        // 这一条是**这一面自己的回执**（“已写入 人物.md”）。面板里还有别的 role=status
+        // （各个分段自己的读取中），所以给它一个稳定的名字，量具才不用去猜第几个。
+        <p role="status" data-testid="story-notice" className="text-[12px] text-ink-2">
           {notice}
         </p>
       ) : null}

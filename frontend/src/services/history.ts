@@ -80,6 +80,8 @@ export const DIFF_COLLECTIONS = [
   'disclosures',
   // DEC-007：作者点过的 POV 名单也是服务端会答的一族
   'visibility_grants',
+  // V08：形象图的挂靠也是正典，恢复与差分都要看得见它。
+  'assets',
   'card_sets',
   'story_cards',
   'narrative_runs',

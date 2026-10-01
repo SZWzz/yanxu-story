@@ -42,7 +42,7 @@ test('opening a task asks the server what it produced, and renders nothing it do
 
   const asked = page.waitForRequest((req) => new URL(req.url()).pathname.endsWith('/artifacts'));
   await openWorkspace(page);
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   await page.locator('#sidebar-task-list li').filter({ hasText: title }).getByRole('button').click();
 
   const sent = await asked;
@@ -67,7 +67,7 @@ test('reading and refusing to act on the Agent answer writes no file into the va
   const session = await created.json();
 
   await openWorkspace(page);
-  await page.getByLabel('搜索任务').fill(stamp);
+  await page.getByLabel('搜索对话').fill(stamp);
   await page.locator('#sidebar-task-list li').filter({ hasText: stamp }).getByRole('button').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
@@ -172,7 +172,7 @@ test.describe('一次成功的回答之后的那张成果卡', () => {
     await page.keyboard.down('Shift');
     await page.keyboard.press('End');
     await page.keyboard.up('Shift');
-    await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
+    await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
     await page.getByLabel('任务类型').selectOption('rewrite_selection');
     await page.getByLabel('创作要求').fill('把这一句改得更有声音。');
     const sent = page.waitForRequest(

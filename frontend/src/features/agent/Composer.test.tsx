@@ -83,8 +83,13 @@ describe('composer task type', () => {
   it('keeps the chapter task summary collapsed until the author opens it', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    expect(screen.getByRole('button', { name: '本章任务' }).getAttribute('aria-expanded')).toBe('false');
+    // 入口在控制行的「＋」菜单里（Figma 101：输入卡片只留一行控件）。
     expect(screen.queryByRole('region', { name: '本章任务详情' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
+    const item = screen.getByRole('menuitem', { name: '本章任务' });
+    expect(item.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(item);
+    expect(screen.getByRole('region', { name: '本章任务详情' })).toBeTruthy();
   });
 
   it('keeps the selected batch target visible beside the input until the author clears it', () => {
@@ -162,13 +167,16 @@ describe('本次参考资料预览', () => {
     useAgentStore.getState().setDraft('s1', '检查门外的人');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /本次参考资料/ }));
+    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /本次参考资料/ }));
     expect(await screen.findByText('门外人现身')).toBeTruthy();
     await waitFor(() =>
       expect((screen.getByRole('combobox', { name: '故事时点' }) as HTMLSelectElement).value).toBe('pos_1'),
     );
-    fireEvent.click(screen.getByText(/范围与覆盖缺口/));
-    expect(screen.getByTestId('context-reference-panel').textContent).toContain('存在未标认知资料');
+    // 三段式（Figma 217）：会进入的 / 被排除的 / 预算。缺口数在预算里，明细直接列出来。
+    expect(screen.getByTestId('reference-included').textContent).toContain('门外人现身');
+    expect(screen.getByTestId('reference-budget').textContent).toContain('存在未标认知资料');
+    expect(screen.getByTestId('reference-excluded')).toBeTruthy();
     expect(vi.mocked(previewAgentContext)).toHaveBeenLastCalledWith('alpha', 's1', expect.objectContaining({
       query: '检查门外的人', scope: 'pov', story_position_id: 'pos_1',
     }));
@@ -208,7 +216,8 @@ describe('本次参考资料预览', () => {
     });
     useAgentStore.getState().setDraft('s1', '继续写');
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: /本次参考资料/ }));
+    fireEvent.click(screen.getByRole('button', { name: '添加参考或章节任务' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /本次参考资料/ }));
     expect(await screen.findByText('门外人现身')).toBeTruthy();
     await waitFor(() => expect(vi.mocked(previewAgentContext).mock.calls.length).toBeGreaterThan(0));
 

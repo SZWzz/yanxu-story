@@ -17,17 +17,56 @@ from .utils import _scan_cache_invalidate
 _PROJECT_DELETION_JOURNAL_VERSION = 1
 
 
+def _table_exists(connection: Any, table: str) -> bool:
+    """这两张表都是懒建的：没跑过 Agent/文稿那一块的新 vault 里它们还不存在。"""
+
+    return (
+        connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _project_tallies(connection: Any, project_id: str) -> dict[str, int]:
+    """目录里那两个数字：对话数（全部，不分归档）与文稿数（不含回收区）。
+
+    项目切换器与左栏的「对话 N」「文稿 N」都要这两个数，而且必须是**服务端**算的：
+    前端只知道当前分页里那几条，拿它当总数就是把“这一页有 3 条”说成“一共有 3 个对话”。
+    """
+
+    conversations = 0
+    if _table_exists(connection, "agent_v2_sessions"):
+        conversations = int(
+            connection.execute(
+                "SELECT COUNT(*) AS total FROM agent_v2_sessions WHERE project_id = ?", (project_id,)
+            ).fetchone()["total"]
+        )
+    documents = 0
+    if _table_exists(connection, "documents"):
+        documents = int(
+            connection.execute(
+                "SELECT COUNT(*) AS total FROM documents WHERE project_id = ? AND trashed_at IS NULL",
+                (project_id,),
+            ).fetchone()["total"]
+        )
+    return {"conversations": conversations, "documents": documents}
+
+
 def list_projects(runtime: Any) -> dict[str, Any]:
     catalog = story_store_for_runtime(runtime)
     projects = catalog.list_projects(ensure_default=False)
     visible = []
     unclaimed = []
-    for project in projects:
-        if bool(project.get("is_implicit")):
-            if catalog.project_has_story_data(project["id"]):
-                unclaimed.append({"id": project["id"], "has_story_data": True})
-            continue
-        visible.append(project)
+    with catalog._connect() as connection:  # noqa: SLF001 - 目录与两张计数表在同一个库，一次连接逐项数
+        for project in projects:
+            if bool(project.get("is_implicit")):
+                if catalog.project_has_story_data(project["id"]):
+                    unclaimed.append(
+                        {"id": project["id"], "has_story_data": True, **_project_tallies(connection, project["id"])}
+                    )
+                continue
+            visible.append({**project, **_project_tallies(connection, project["id"])})
     return {"projects": visible, "unclaimed_projects": unclaimed}
 
 

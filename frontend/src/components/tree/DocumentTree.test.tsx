@@ -14,6 +14,7 @@ const service = vi.hoisted(() => ({
   movePath: vi.fn(),
   moveFolder: vi.fn(),
   createFolder: vi.fn(),
+  createNote: vi.fn(),
   importBatch: vi.fn(),
   exportBatch: vi.fn(),
   downloadText: vi.fn(),
@@ -389,12 +390,16 @@ describe('DocumentTree', () => {
     };
     service.fetchDocumentTree.mockResolvedValue(withFolder);
 
-    const button = screen.getByRole('button', { name: '新建目录' });
-    fireEvent.click(button);
+    // 「新建目录」在工具栏的「＋」菜单里（Figma 016）；菜单每点一次就收起，所以要点两次入口。
+    const openMenu = () => fireEvent.click(screen.getByRole('button', { name: '新建文稿或目录' }));
+    const clickItem = (name: string) => fireEvent.click(screen.getByRole('menuitem', { name }));
+    openMenu();
+    clickItem('新建目录');
     // Wait for the tree to show the folder, not merely for the call to start: the name
     // generator reads the rows the reload produced.
     await waitFor(() => expect(screen.getAllByRole('treeitem').length).toBe(2));
-    fireEvent.click(button);
+    openMenu();
+    clickItem('新建目录');
     await waitFor(() => expect(service.createFolder).toHaveBeenCalledTimes(2));
 
     expect(service.createFolder).toHaveBeenNthCalledWith(1, 'alpha', '新文件夹');
@@ -548,5 +553,25 @@ describe('tree refresh', () => {
     await waitFor(() => expect(service.fetchDocumentTree).toHaveBeenCalledTimes(2));
     expect(screen.getByRole('treeitem', { name: /甲/ })).toBeTruthy();
     expect(screen.getByText(/文件列表读取失败：network/)).toBeTruthy();
+  });
+
+  it('creates a new document and puts the caret in its name right away', async () => {
+    // Figma 016：新建后立刻进入重命名态，而不是落一个「未命名文稿.md」让作者自己去找。
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['资料.md']));
+    service.createNote.mockResolvedValue({ kind: 'ok' });
+    render(<DocumentTree projectId="alpha" onOpenDocument={vi.fn()} />);
+    await waitFor(() => expect(screen.getAllByRole('treeitem').length).toBe(1));
+
+    // 建完重新读树时，服务端会多出这一条 —— 模拟它，重命名输入框才有落点。
+    service.fetchDocumentTree.mockResolvedValue(treeResult(['资料.md', '未命名文稿.md']));
+    fireEvent.click(screen.getByRole('button', { name: '新建文稿或目录' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '新建文稿' }));
+
+    await waitFor(() => expect(service.createNote).toHaveBeenCalledWith(
+      'alpha', '未命名文稿.md', expect.stringContaining('# 未命名文稿'), expect.any(String),
+    ));
+    // 重命名输入框已经开在那份新文稿上。
+    const input = await screen.findByRole('textbox', { name: '新的名称' });
+    expect((input as HTMLInputElement).value).toBe('未命名文稿');
   });
 });

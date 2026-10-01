@@ -12,7 +12,7 @@
 export type Failure = { kind: 'failed'; detail: string };
 export type Unauthorized = { kind: 'unauthorized' };
 /** The server understood us and said no: the author must see the reason, not a spinner. */
-export type Refused = { kind: 'refused'; message: string };
+export type Refused = { kind: 'refused'; message: string; /** 服务端拒收时给的机器码（有就带上）。 */ code?: string };
 export type NotFound = { kind: 'not-found' };
 /** A write may have landed, but its response was lost or unusable; reconcile before retrying. */
 export type UnknownOutcome = { kind: 'unknown-outcome'; detail: string };
@@ -108,6 +108,167 @@ export interface StoryPositionRow {
   metadata: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+}
+
+export interface StoryAssetRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** 槽：portrait / scene / illustration / emblem —— 比例由它决定。 */
+  role: string;
+  /** `POST /upload-media` 回来的相对路径；像素文件不在库里。 */
+  media_path: string;
+  label: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type StoryAssetsResult =
+  | { kind: 'ok'; assets: StoryAssetRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryAssetWriteResult =
+  | { kind: 'ok'; asset: StoryAssetRow }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export async function fetchStoryAssets(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryAssetsResult> {
+  const result = await send('GET', `${ENDPOINT}/assets?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryAssetRow>(result.payload, 'assets');
+  if (page === null) return { kind: 'failed', detail: 'assets 响应缺少列表或 has_more' };
+  return { kind: 'ok', assets: page.rows, hasMore: page.hasMore };
+}
+
+function assetWriteResult(
+  result: { response: Response; payload: unknown } | Failure | Unauthorized,
+): StoryAssetWriteResult {
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const asset = result.payload as Partial<StoryAssetRow> | null;
+  if (typeof asset?.id !== 'string') return { kind: 'failed', detail: 'asset 响应缺少 id' };
+  return { kind: 'ok', asset: asset as StoryAssetRow };
+}
+
+/** 把已上传的图片挂到某个槽；同一个槽再挂一次是换图。 */
+export async function attachStoryAsset(
+  projectId: string,
+  args: { recordType: string; recordId: string; role: string; mediaPath: string; label?: string },
+): Promise<StoryAssetWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/assets?${query(projectId, {})}`, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    role: args.role,
+    media_path: args.mediaPath,
+    label: args.label ?? '',
+  });
+  return assetWriteResult(result);
+}
+
+export async function removeStoryAsset(projectId: string, assetId: string): Promise<StoryAssetWriteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/assets/${encodeURIComponent(assetId)}?${query(projectId, {})}`,
+  );
+  return assetWriteResult(result);
+}
+
+/**
+ * 上传一张图片拿回相对路径。挂靠是另一件事（`attachStoryAsset`）：
+ * 上传成功而挂靠失败时，文件在，槽还空着 —— 这两步不能塌成一个动作。
+ */
+export async function uploadStoryMedia(
+  projectId: string,
+  file: File,
+): Promise<{ kind: 'ok'; path: string; mediaType: string } | Refused | Unauthorized | Failure> {
+  const form = new FormData();
+  form.append('file', file);
+  let response: Response;
+  try {
+    response = await fetch(`/api/upload-media?project_id=${encodeURIComponent(projectId)}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      body: form,
+    });
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError') throw error;
+    return { kind: 'failed', detail: 'network' };
+  }
+  if (response.status === 401 || response.status === 403) return { kind: 'unauthorized' };
+  const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+  if (response.status >= 400) {
+    return { kind: 'refused', message: detailOf(payload), code: `http_${response.status}` };
+  }
+  const path = typeof payload?.path === 'string' ? payload.path : '';
+  if (path === '') return { kind: 'failed', detail: 'upload-media 响应缺少 path' };
+  return { kind: 'ok', path, mediaType: typeof payload?.type === 'string' ? payload.type : '' };
+}
+
+export interface StoryVisibilityGrantRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** 作者点名的那个视角人物；名单是作者侧数据，名字不进模型输入。 */
+  entity_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/** 一条披露：谁（读者或某人物）在第几幕被告知。与「事情发生在第几幕」分开存。 */
+export interface StoryDisclosureRow {
+  id: string;
+  project_id: string;
+  record_type: string;
+  record_id: string;
+  /** `reader` 或某个 entity_id。 */
+  audience: string;
+  position_id: string | null;
+  evidence: unknown[];
+  metadata: Record<string, unknown>;
+  revision_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+/**
+ * 一处范围判定的答复（`GET /story/scope`）。
+ *
+ * `visibility` 只有关系那一类记录才有这一列，别的类型服务端回空串——空串的意思是
+ * “这一类资料没有逐条可见性，按两轴判”，不是“公开”。
+ */
+export interface StoryRecordScope {
+  record_type: string;
+  record_id: string;
+  viewer_entity_id: string | null;
+  purpose: string;
+  visibility: string;
+  /** 名单上有几个人。模型只拿这个数，拿不到名字。 */
+  pov_grant_count: number;
+  occurred_at_position_id: string | null;
+  disclosed_at_position_id: string | null;
+  evidence_state: string;
+  degraded: boolean;
+  allowed?: boolean;
+  reasons?: string[];
+  reason?: string;
 }
 
 export interface ChapterGoalEvidence {
@@ -298,26 +459,40 @@ export interface StoryGraphEdge {
   phase?: { status: string; occurrence: string | null; reason: string };
   scope?: Record<string, unknown>;
 }
+/** POV 读法里被判出范围的记录：只有类型/id/理由，没有名字也没有正文。 */
+export interface StoryGraphWithheld {
+  record_type: string;
+  record_id: string;
+  reason?: string;
+  graph_kind?: 'node' | 'edge';
+}
+export interface StoryGraphPage {
+  depth: number;
+  node_limit: number | null;
+  edge_limit: number | null;
+  truncated: boolean;
+  can_continue: boolean;
+  continuation: string | null;
+}
 export interface StoryGraphProjection {
-  project_id: string;
+  project_id: string | null;
   nodes: StoryGraphNode[];
   edges: StoryGraphEdge[];
   scope: {
-    purpose: string;
+    purpose?: string;
     viewer_entity_id: string | null;
     at_position_id: string | null;
     reader_position_id: string | null;
     filtered: boolean;
     limited: boolean;
   };
-  page: {
-    depth: number;
-    node_limit: number;
-    edge_limit: number;
-    truncated: boolean;
-    can_continue: boolean;
-    continuation: string | null;
-  };
+  /**
+   * 只有焦点邻域有 page。全量图与 POV 图后端不分页，这里就是 null ——
+   * null 说的是“这一读法没有分页”，不是“上限是 100/200”。
+   */
+  page: StoryGraphPage | null;
+  /** POV 读法的不透明排除清单；为空不代表“已核过”，只能说明这一次没有排除项。 */
+  withheld: StoryGraphWithheld[];
 }
 
 export interface StoryEventRow {
@@ -1108,23 +1283,101 @@ export async function fetchStoryPositions(
   return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
 }
 
+export type StoryVisibilityGrantsResult =
+  | { kind: 'ok'; grants: StoryVisibilityGrantRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryDisclosuresResult =
+  | { kind: 'ok'; disclosures: StoryDisclosureRow[]; hasMore: boolean }
+  | Unauthorized
+  | Failure;
+export type StoryRecordScopeResult = { kind: 'ok'; scope: StoryRecordScope } | NotFound | Unauthorized | Failure;
+
+export async function fetchStoryVisibilityGrants(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryVisibilityGrantsResult> {
+  const result = await send('GET', `${ENDPOINT}/visibility-grants?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryVisibilityGrantRow>(result.payload, 'grants');
+  if (page === null) return { kind: 'failed', detail: 'visibility-grants 响应缺少列表或 has_more' };
+  return { kind: 'ok', grants: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryDisclosures(
+  projectId: string,
+  args: { recordType: string; recordId: string; limit?: number; offset?: number },
+): Promise<StoryDisclosuresResult> {
+  const result = await send('GET', `${ENDPOINT}/disclosures?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
+  if (isTransport(result)) return result;
+  const page = pageRowsOf<StoryDisclosureRow>(result.payload, 'disclosures');
+  if (page === null) return { kind: 'failed', detail: 'disclosures 响应缺少列表或 has_more' };
+  return { kind: 'ok', disclosures: page.rows, hasMore: page.hasMore };
+}
+
+/** 一处范围判定；详情卡只读它，不在前端另写一套可见性判断。 */
+export async function fetchStoryRecordScope(
+  projectId: string,
+  args: { recordType: string; recordId: string },
+): Promise<StoryRecordScopeResult> {
+  const result = await send('GET', `${ENDPOINT}/scope?${query(projectId, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+  })}`);
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryRecordScope> | null;
+  if (typeof payload?.record_id !== 'string') return { kind: 'failed', detail: 'scope 响应缺少 record_id' };
+  return {
+    kind: 'ok',
+    scope: {
+      ...(payload as StoryRecordScope),
+      visibility: typeof payload.visibility === 'string' ? payload.visibility : '',
+      pov_grant_count: typeof payload.pov_grant_count === 'number' ? payload.pov_grant_count : 0,
+      evidence_state: typeof payload.evidence_state === 'string' ? payload.evidence_state : '',
+      degraded: payload.degraded === true,
+    },
+  };
+}
+
+/**
+ * 图谱有三种读法，参数形状不是同一种东西：
+ * - `full`：全项目，无参。后端对全量图不分页，也不接受 depth/limit 的非默认值。
+ * - `pov`：按视角人物（`story_graph_for_scope`），`scope.limited` 表示节点在图上但名字不下发。
+ * - `focus`：从某条资料看邻域，只有这一种才吃 depth / node_limit / edge_limit。
+ * 省略 `mode` 时按历史调用形状推断：有 focusId 就是邻域，否则有 viewerEntityId 就是 POV。
+ */
+export type StoryGraphArgs = {
+  mode?: 'full' | 'pov' | 'focus';
+  focusType?: StoryGraphNode['type'];
+  focusId?: string;
+  relationshipType?: string;
+  atPositionId?: string;
+  readerPositionId?: string;
+  viewerEntityId?: string;
+  depth?: number;
+  nodeLimit?: number;
+  edgeLimit?: number;
+};
+
 export async function fetchStoryGraph(
   projectId: string,
-  args: {
-    focusType: StoryGraphNode['type'];
-    focusId: string;
-    relationshipType?: string;
-    atPositionId?: string;
-    readerPositionId?: string;
-    viewerEntityId?: string;
-    depth?: number;
-    nodeLimit?: number;
-    edgeLimit?: number;
-  },
+  args: StoryGraphArgs,
 ): Promise<StoryGraphResult> {
-  const result = await send(
-    'GET',
-    `${ENDPOINT}/graph?${query(projectId, {
+  const focus = args.mode === 'focus' || (args.mode === undefined && args.focusId !== undefined);
+  const url = focus
+    ? `${ENDPOINT}/graph?${query(projectId, {
       focus_type: args.focusType,
       focus_id: args.focusId,
       relationship_type: args.relationshipType,
@@ -1134,20 +1387,82 @@ export async function fetchStoryGraph(
       depth: args.depth ?? 1,
       node_limit: args.nodeLimit ?? 100,
       edge_limit: args.edgeLimit ?? 200,
-    })}`,
-  );
+    })}`
+    : args.mode === 'pov' || args.viewerEntityId !== undefined
+      ? `${ENDPOINT}/graph?${query(projectId, {
+        viewer_entity_id: args.viewerEntityId,
+        at_position_id: args.atPositionId,
+        reader_position_id: args.readerPositionId,
+      })}`
+      : `${ENDPOINT}/graph?${query(projectId, {})}`;
+  const result = await send('GET', url);
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   const refusal = refused(result, [400]);
   if (refusal) return refusal;
   if (result.response.status >= 500) return { kind: 'failed', detail: `http_${result.response.status}` };
   const payload = result.payload as Partial<StoryGraphProjection> | null;
-  if (!Array.isArray(payload?.nodes) || !Array.isArray(payload?.edges)
-    || typeof payload.page !== 'object' || payload.page === null
-    || typeof payload.scope !== 'object' || payload.scope === null) {
-    return { kind: 'failed', detail: 'story graph 响应缺少 nodes、edges、scope 或 page' };
+  if (!Array.isArray(payload?.nodes) || !Array.isArray(payload?.edges)) {
+    return { kind: 'failed', detail: 'story graph 响应缺少 nodes 或 edges' };
   }
-  return { kind: 'ok', graph: payload as StoryGraphProjection };
+  const scope = (payload.scope ?? null) as Partial<StoryGraphProjection['scope']> | null;
+  const page = (payload.page ?? null) as Partial<StoryGraphPage> | null;
+  // 焦点图必须带 page/scope：那是后端已经承诺的形状，缺了要说读不到，不能默认成“不分页”。
+  if (focus && (scope === null || page === null)) {
+    return { kind: 'failed', detail: 'story graph 焦点响应缺少 scope 或 page' };
+  }
+  const withheld = Array.isArray(payload.withheld)
+    ? (payload.withheld as StoryGraphWithheld[]).filter((row) => typeof row?.record_id === 'string')
+    : [];
+  // 服务端的边只带 `source` / `target`（实测），端点类型要从节点表推。
+  // 之前这里照抄 `edge.source_type` —— 于是"undefined:ent_x"永远不在可见键集合里，
+  // **全量图的每一条边都被筛掉了**（画面只剩孤立的点），而用 mock 写的单测看不出这件事。
+  const typeById = new Map((payload.nodes as StoryGraphNode[]).map((node) => [node.id, node.type]));
+  const edges = (payload.edges as Partial<StoryGraphEdge>[]).map((edge) => ({
+    id: String(edge.id ?? ''),
+    source: String(edge.source ?? ''),
+    target: String(edge.target ?? ''),
+    source_type: (edge.source_type ?? typeById.get(String(edge.source))) as StoryGraphEdge['source_type'],
+    target_type: (edge.target_type ?? typeById.get(String(edge.target))) as StoryGraphEdge['target_type'],
+    family: edge.family ?? 'relationship',
+    type: String(edge.type ?? ''),
+    label: String(edge.label ?? ''),
+    status: String(edge.status ?? 'active'),
+    level: typeof edge.level === 'number' ? edge.level : 0,
+    ...(edge.phase ? { phase: edge.phase } : {}),
+    ...(edge.scope ? { scope: edge.scope } : {}),
+  }));
+  const viewer = typeof scope?.viewer_entity_id === 'string' && scope.viewer_entity_id !== ''
+    ? scope.viewer_entity_id
+    : null;
+  return {
+    kind: 'ok',
+    graph: {
+      project_id: typeof payload.project_id === 'string' ? payload.project_id : null,
+      nodes: payload.nodes as StoryGraphNode[],
+      edges,
+      scope: {
+        purpose: typeof scope?.purpose === 'string' ? scope.purpose : undefined,
+        viewer_entity_id: viewer,
+        at_position_id: typeof scope?.at_position_id === 'string' ? scope.at_position_id : null,
+        reader_position_id: typeof scope?.reader_position_id === 'string' ? scope.reader_position_id : null,
+        // POV 响应不带 filtered/limited：filtered 按视角在场推，limited 只能从排除清单推。
+        filtered: typeof scope?.filtered === 'boolean' ? scope.filtered : viewer !== null,
+        limited: typeof scope?.limited === 'boolean' ? scope.limited : withheld.length > 0,
+      },
+      page: page === null
+        ? null
+        : {
+          depth: typeof page.depth === 'number' ? page.depth : 1,
+          node_limit: typeof page.node_limit === 'number' ? page.node_limit : null,
+          edge_limit: typeof page.edge_limit === 'number' ? page.edge_limit : null,
+          truncated: page.truncated === true,
+          can_continue: page.can_continue === true,
+          continuation: typeof page.continuation === 'string' ? page.continuation : null,
+        },
+      withheld,
+    },
+  };
 }
 
 export async function fetchStoryEvents(

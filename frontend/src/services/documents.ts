@@ -326,6 +326,32 @@ export async function createFolder(projectId: string, path: string): Promise<{ k
   return { kind: 'ok' };
 }
 
+/**
+ * 建一份新文稿（Figma 附录 B · 016）。
+ *
+ * 走的是既有的一处写入端点（`POST /api/notes/{path}`，带 `if_absent`）——
+ * 建一份空文稿与"保存一份文稿"在同一条路上，不需要第二个入口。
+ */
+export async function createNote(
+  projectId: string,
+  path: string,
+  content: string,
+  operationId: string,
+): Promise<{ kind: 'ok' } | { kind: 'target-exists' } | Unauthorized | Failure> {
+  const result = await send(
+    'POST',
+    `/api/notes/${path.split('/').map(encodeURIComponent).join('/')}?${query(projectId)}`,
+    { body: { content, if_absent: true, operation_id: operationId } },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (!result.response.ok) {
+    const { code, detail } = codes(result.body);
+    if (code === 'already_exists') return { kind: 'target-exists' };
+    return { kind: 'failed', detail };
+  }
+  return { kind: 'ok' };
+}
+
 export async function importBatch(
   projectId: string,
   batchId: string,

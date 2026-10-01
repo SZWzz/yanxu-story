@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { SidebarNav, type SidebarTask } from '../components/ui/SidebarNav';
 import { DocumentDock } from './DocumentDock';
 import { AgentWorkspace } from './AgentWorkspace';
-import { SettingsPanel } from '../features/settings/SettingsPanel';
+import { SettingsPage } from '../features/settings/SettingsPage';
+import { SegmentedControl } from '../components/ui/SegmentedControl';
+import { ProjectSwitcher } from '../features/projects/ProjectSwitcher';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
-import { LAYOUT, conversationWidth, mainWidth } from '../domain/layout';
+import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/layout';
 import type { WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
@@ -32,9 +34,16 @@ export function ProjectShell({
   onLoadMoreTasks,
   onSelectTask,
   onNewTask,
+  onSwitchProject,
+  onProjectsChanged,
+  conversationCount,
+  documentCount,
+  projectName,
 }: {
   config: AppConfig;
   projectId: string;
+  /** 轨道顶部显示的项目名（来自项目目录，不是应用名）。 */
+  projectName?: string;
   tasks: readonly SidebarTask[];
   selectedTaskId: string | null;
   searchValue: string;
@@ -48,13 +57,23 @@ export function ProjectShell({
   onLoadMoreTasks?: () => void;
   onSelectTask: (taskId: string) => void;
   onNewTask: () => void;
+  /** 切到另一个项目：所有前端请求都显式带 project_id，所以由 App 持有活动项目。 */
+  onSwitchProject?: (projectId: string) => void;
+  onProjectsChanged?: () => void;
+  /** 左栏「对话 N」的 N（服务端目录数的，不是当前分页条数）。 */
+  conversationCount?: number;
+  /** 左栏「文稿 N」的 N。 */
+  documentCount?: number;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
   const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
   const dockWidthPx = useLayoutStore((state) => state.dockWidthPx);
+  const dockSide = useLayoutStore((state) => state.dockSide);
+  const toggleDockSide = useLayoutStore((state) => state.toggleDockSide);
   const mode = useLayoutStore((state) => state.mode);
   const pane = useLayoutStore((state) => state.pane);
   const viewportWidth = useLayoutStore((state) => state.viewportWidth);
@@ -136,33 +155,6 @@ export function ProjectShell({
     return () => observer.disconnect();
   }, [setViewport]);
 
-  const startDrag = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
-      if (event.button !== 0) return;
-      const node = event.currentTarget;
-      node.setPointerCapture(event.pointerId);
-      setDragging(true);
-
-      const move = (moveEvent: PointerEvent) => {
-        const bounds = regionRef.current?.getBoundingClientRect();
-        if (!bounds) return;
-        // The dock is right-anchored, so dragging left widens it.
-        setDockWidth(bounds.right - moveEvent.clientX);
-      };
-      const stop = () => {
-        node.removeEventListener('pointermove', move);
-        node.removeEventListener('pointerup', stop);
-        node.removeEventListener('pointercancel', stop);
-        if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId);
-        setDragging(false);
-      };
-      node.addEventListener('pointermove', move);
-      node.addEventListener('pointerup', stop);
-      node.addEventListener('pointercancel', stop);
-    },
-    [setDockWidth],
-  );
-
   // One decision table, so the render below cannot drift out of sync with the mode.
   // A single-pane layout must show exactly one face: rendering both let the dock's
   // fixed width push the conversation off screen.
@@ -184,6 +176,90 @@ export function ProjectShell({
   // floats as a drawer takes nothing at all.
   const roomPx = mainWidth(viewportWidth, sidebarCollapsed || sidebarIsDrawer);
   const maxDock = Math.max(LAYOUT.dockMinPx, roomPx - LAYOUT.conversationMinPx);
+  // 只显示一栏的时候“写作区在哪一边”没有意义：按钮灰着并说出原因，不随宽度忽隐忽现。
+  const dockSideLockedReason =
+    mode === 'maximized'
+      ? '这一屏只显示文稿（放大态），停靠方向等返回任务后再改。'
+      : mode === 'single-pane'
+        ? '这一屏只显示一栏（窗口太窄），停靠方向等窗口放宽后再改。'
+        : null;
+
+  // 分隔条按写作区在哪一边量宽：“右边那根”与“左边那根”拉的方向是反的，
+  // 数值本身是同一个（从正文那一侧量到屏边）。
+  const startDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const node = event.currentTarget;
+    node.setPointerCapture(event.pointerId);
+    setDragging(true);
+
+    const move = (moveEvent: PointerEvent) => {
+      const bounds = regionRef.current?.getBoundingClientRect();
+      if (!bounds) return;
+      setDockWidth(
+        dockSide === 'left' ? moveEvent.clientX - bounds.left : bounds.right - moveEvent.clientX,
+      );
+    };
+    const stop = () => {
+      node.removeEventListener('pointermove', move);
+      node.removeEventListener('pointerup', stop);
+      node.removeEventListener('pointercancel', stop);
+      if (node.hasPointerCapture(event.pointerId)) node.releasePointerCapture(event.pointerId);
+      setDragging(false);
+    };
+    node.addEventListener('pointermove', move);
+    node.addEventListener('pointerup', stop);
+    node.addEventListener('pointercancel', stop);
+  };
+
+  const separatorNode = showSeparator ? (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="调整文稿工作区宽度"
+      aria-valuenow={dockWidthPx}
+      aria-valuemin={LAYOUT.dockMinPx}
+      aria-valuemax={maxDock}
+      tabIndex={0}
+      onPointerDown={startDrag}
+      onKeyDown={(event) => {
+        // 方向键跟着分隔条的几何走：靠右时向左拉是变宽，靠左时正好相反。
+        // Home / End 不跟几何走，它们量的是「最窄 / 最宽」。
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault();
+          resizeDockBy(dockSide === 'left' ? -LAYOUT.resizeStepPx : LAYOUT.resizeStepPx);
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          resizeDockBy(dockSide === 'left' ? LAYOUT.resizeStepPx : -LAYOUT.resizeStepPx);
+        } else if (event.key === 'Home') {
+          event.preventDefault();
+          setDockWidth(LAYOUT.dockMinPx);
+        } else if (event.key === 'End') {
+          event.preventDefault();
+          setDockWidth(maxDock);
+        }
+      }}
+      className="w-2 shrink-0 cursor-col-resize touch-none rounded-full bg-line hover:bg-line-strong"
+    />
+  ) : null;
+
+  const dockNode = showDock ? (
+    <div
+      className="min-w-0 shrink-0"
+      style={{ width: mode === 'maximized' ? '100%' : dockWidthPx }}
+    >
+      <DocumentDock
+        projectId={projectId}
+        autosaveDelayMs={config.autosaveDelayMs}
+        maximized={mode === 'maximized'}
+        onToggleMaximize={toggleDockMaximized}
+        onClose={closeDock}
+        treeWidthPx={dockTreeWidth(dockWidthPx || 0)}
+        dockSide={dockSide}
+        onToggleDockSide={toggleDockSide}
+        dockSideLockedReason={dockSideLockedReason}
+      />
+    </div>
+  ) : null;
 
   return (
     <div
@@ -210,7 +286,7 @@ export function ProjectShell({
         }
       >
         <SidebarNav
-          projectName={config.name}
+          projectName={projectName ?? config.name}
           tasks={tasks}
           selectedTaskId={selectedTaskId}
           collapsed={sidebarCollapsed}
@@ -221,7 +297,11 @@ export function ProjectShell({
           onNewTask={createTask}
           onOpenDocuments={openDock}
           onOpenSettings={openSettings}
-          searchValue={searchValue}
+          settingsOpen={settingsOpen}
+          documentsOpen={dockOpen}
+          onOpenProjectSwitcher={() => setSwitcherOpen(true)}
+          taskCount={conversationCount}
+          documentCount={documentCount}          searchValue={searchValue}
           onSearchChange={onSearchChange}
           archive={archive}
           onArchiveChange={onArchiveChange}
@@ -233,8 +313,23 @@ export function ProjectShell({
         />
       </div>
 
-      <div className="flex min-w-0 flex-1 gap-2">
-        {showTask && (
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1 gap-2">
+        {dockSide === 'left' ? dockNode : null}
+        {dockSide === 'left' ? separatorNode : null}
+
+        {// 设置是一整块工作面，不是压在对话上的弹层：它占的是中栏那块地方，所以作者
+          // 能边看文稿边改设置，也不会改了半截顺手把整层关掉。
+          settingsOpen ? (
+          <div className="min-w-0 flex-1">
+            <SettingsPage
+              projectId={projectId}
+              projectName={config.name}
+              onClose={closeSettings}
+              ref={settingsRef}
+            />
+          </div>
+        ) : showTask ? (
           <div
             className="min-w-0 flex-1"
             style={
@@ -250,91 +345,53 @@ export function ProjectShell({
               onOpenDocuments={openDock}
               onSelectTask={onSelectTask}
               onOpenSettings={openSettings}
+              onWorkspaceSelect={activateWorkspace}
+              onNewTask={createTask}
             />
           </div>
-        )}
+        ) : null}
 
-        {showSeparator && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label="调整文稿工作区宽度"
-            aria-valuenow={dockWidthPx}
-            aria-valuemin={LAYOUT.dockMinPx}
-            aria-valuemax={maxDock}
-            tabIndex={0}
-            onPointerDown={startDrag}
-            onKeyDown={(event) => {
-              // Arrow keys follow the dock's geometry: left grows, right shrinks.
-              if (event.key === 'ArrowLeft') {
-                event.preventDefault();
-                resizeDockBy(LAYOUT.resizeStepPx);
-              } else if (event.key === 'ArrowRight') {
-                event.preventDefault();
-                resizeDockBy(-LAYOUT.resizeStepPx);
-              } else if (event.key === 'Home') {
-                event.preventDefault();
-                setDockWidth(LAYOUT.dockMinPx);
-              } else if (event.key === 'End') {
-                event.preventDefault();
-                setDockWidth(maxDock);
-              }
-            }}
-            className="w-2 shrink-0 cursor-col-resize touch-none rounded-full bg-line hover:bg-line-strong"
-          />
-        )}
-
-        {showDock && (
-          <div
-            className="min-w-0 shrink-0"
-            style={{ width: mode === 'maximized' ? '100%' : dockWidthPx }}
-          >
-            <DocumentDock
-              projectId={projectId}
-              autosaveDelayMs={config.autosaveDelayMs}
-              maximized={mode === 'maximized'}
-              onToggleMaximize={toggleDockMaximized}
-              onClose={closeDock}
-            />
-          </div>
-        )}
-
-        {mode === 'single-pane' && dockOpen && (
-          <nav aria-label="工作面切换" className="absolute bottom-4 left-1/2 flex -translate-x-1/2 gap-2">
-            <button
-              type="button"
-              onClick={showTaskPane}
-              aria-pressed={pane === 'task'}
-              className="rounded-full bg-surface px-3 py-1 text-[12px] shadow-card"
-            >
-              任务
-            </button>
-            <button
-              type="button"
-              onClick={showDocumentPane}
-              aria-pressed={pane === 'document'}
-              className="rounded-full bg-surface px-3 py-1 text-[12px] shadow-card"
-            >
-              文稿
-            </button>
-          </nav>
-        )}
+        {dockSide === 'right' ? separatorNode : null}
+        {dockSide === 'right' ? dockNode : null}
       </div>
 
-      {settingsOpen ? (
+      {/* 单栏时的切换条是**占位底栏**（Figma 203：346×44，居中一个 对话/文稿 分段），
+          不再是浮在正文上的小药丸 —— F 线实测它压住输入区控制行（y958–984 vs y948–976）。 */}
+      {mode === 'single-pane' && dockOpen ? (
+        <nav
+          aria-label="工作面切换"
+          className="flex h-11 shrink-0 items-center justify-center border-t border-line"
+        >
+          <SegmentedControl
+            ariaLabel="工作面"
+            options={['task', 'document'] as const}
+            labels={{ task: '对话', document: '文稿' }}
+            value={pane}
+            onChange={(next) => (next === 'task' ? showTaskPane() : showDocumentPane())}
+          />
+        </nav>
+      ) : null}
+      </div>
+
+      {/* 项目切换器也是一个浮层（007）：换项目是换整个工作区，不是往正文里加一页。 */}
+      {switcherOpen && onSwitchProject ? (
         <div
           role="presentation"
-          data-testid="settings-backdrop"
-          // 只有点在遮罩自己身上才关：面板是这格的子节点，点在面板里会冒泡上来，
-          // 少了这层 target 判断就是"改到一半顺手把整个弹层关掉"。
+          data-testid="project-switcher-backdrop"
           onClick={(event) => {
-            if (event.target === event.currentTarget) closeSettings();
+            if (event.target === event.currentTarget) setSwitcherOpen(false);
           }}
-          className="fixed inset-0 z-40 flex items-center justify-center bg-canvas/80 p-6"
+          className="fixed inset-0 z-40 flex items-start justify-center bg-canvas/70 p-8"
         >
-          <div className="h-[min(680px,90dvh)] w-full max-w-[720px]">
-            <SettingsPanel projectId={projectId} onClose={closeSettings} ref={settingsRef} />
-          </div>
+          <ProjectSwitcher
+            currentProjectId={projectId}
+            onClose={() => setSwitcherOpen(false)}
+            onSwitched={(next) => {
+              setSwitcherOpen(false);
+              onSwitchProject(next);
+            }}
+            onChanged={() => onProjectsChanged?.()}
+          />
         </div>
       ) : null}
     </div>

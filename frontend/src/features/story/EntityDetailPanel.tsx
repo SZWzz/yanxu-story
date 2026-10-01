@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { EntityScopeSections } from './EntityScopeSections';
+import { EntityAssetSlot } from './EntityAssetSlot';
 import { Button } from '../../components/ui/Button';
 import { StoryGraphPanel } from './StoryGraphPanel';
 import { EntityEditorFields } from './EntityEditorFields';
@@ -8,6 +10,7 @@ import {
   fetchCognitions,
   fetchEntities,
   fetchEntity,
+  fetchStoryGraph,
   fetchRelationship,
   fetchFacts,
   fetchRelationshipEpisodes,
@@ -491,6 +494,11 @@ export function EntityDetailPanel({
   const [counterpartLoadingMore, setCounterpartLoadingMore] = useState(false);
   const [relationshipSaving, setRelationshipSaving] = useState(false);
   const [relationshipMessage, setRelationshipMessage] = useState<string | null>(null);
+  /**
+   * 「关联章节 / 故事线」这两格的数据（Figma 204 的四行式）。
+   * 图上一次读回这个资料的邻域就够了 —— 不为了两个数字再开第二条接口。
+   */
+  const [neighbours, setNeighbours] = useState<{ chapters: string[]; threads: string[] } | null>(null);
 
   const beginEdit = () => {
     setDraft({ name: entity.name, summary: entity.summary });
@@ -785,6 +793,22 @@ export function EntityDetailPanel({
     ? facts.rows.slice(factPageStart, factPageStart + ENTITY_DETAIL_RESULT_PAGE_SIZE)
     : [];
 
+  useEffect(() => {
+    let live = true;
+    setNeighbours(null);
+    void fetchStoryGraph(projectId, { mode: 'focus', focusType: 'entity', focusId: entity.id, depth: 1 }).then(
+      (result) => {
+        if (!live || result.kind !== 'ok') return;
+        const chapters = result.graph.nodes.filter((node) => node.type === 'chapter').map((node) => node.label);
+        const threads = result.graph.nodes.filter((node) => node.type === 'thread').map((node) => node.label);
+        setNeighbours({ chapters, threads });
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, entity.id, refreshToken]);
+
   return (
     <aside
       aria-label={`${entity.name}详情`}
@@ -795,6 +819,14 @@ export function EntityDetailPanel({
         <Button size="sm" variant="ghost" className="shrink-0" onClick={onBack}>
           返回人物与地点
         </Button>
+        {/* V08：形象图槽位就在头一行 —— 空着也不能让卡片因此变形（空态固定 72×96）。 */}
+        <EntityAssetSlot
+          projectId={projectId}
+          recordType="entity"
+          recordId={entity.id}
+          entityKind={entity.kind}
+          refreshToken={refreshToken}
+        />
         <div className="min-w-0 flex-1">
           {editing ? (
             <EntityEditorFields
@@ -872,6 +904,57 @@ export function EntityDetailPanel({
             />
           </div>
         ) : null}
+        {/* 关联四行式（Figma 204）：关系 / 关联章节 / 事实 / 故事线。
+            下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
+        <section aria-label="关联" data-testid="entity-relations-summary">
+          <h3 className="font-medium">关联</h3>
+          <dl className="mt-1 space-y-0.5 text-[12px]">
+            <div className="flex gap-2">
+              <dt className="w-20 shrink-0 text-ink-3">关系</dt>
+              <dd className="min-w-0 flex-1">
+                {relationships.kind === 'ok' ? relationships.rows.length : '—'} 条
+                {relationships.kind === 'ok' && relationships.rows.length > 0 ? (
+                  <span className="text-ink-2">
+                    {' · '}
+                    {[...new Set(relationships.rows.map((row) => otherEntityName(row)))].slice(0, 4).join('、')}
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="w-20 shrink-0 text-ink-3">关联章节</dt>
+              <dd className="min-w-0 flex-1">
+                {neighbours === null ? '读取中…' : `${neighbours.chapters.length} 处`}
+                {neighbours && neighbours.chapters.length > 0 ? (
+                  <span className="text-ink-2"> · {neighbours.chapters.slice(0, 3).join('、')}</span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="w-20 shrink-0 text-ink-3">事实</dt>
+              <dd className="min-w-0 flex-1">
+                {facts.kind === 'ok' ? `${facts.rows.length} 条` : '—'}
+                {facts.kind === 'ok' && facts.rows.length > 0 ? (
+                  <span className="text-ink-2">
+                    {' · '}
+                    {facts.rows.filter((row) => row.status === 'active').length} 条已确认、
+                    {facts.rows.filter((row) => row.status !== 'active').length} 条待核实
+                  </span>
+                ) : null}
+              </dd>
+            </div>
+            <div className="flex gap-2">
+              <dt className="w-20 shrink-0 text-ink-3">故事线</dt>
+              <dd className="min-w-0 flex-1">
+                {neighbours === null ? '读取中…' : `${neighbours.threads.length} 条`}
+                {neighbours && neighbours.threads.length > 0 ? (
+                  <span className="text-ink-2"> · {neighbours.threads.slice(0, 3).join('、')}</span>
+                ) : null}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
         <section aria-label="关联人物与地点">
           <h3 className="font-medium">关联人物与地点</h3>
           {relationships.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">读取关系中…</p> : null}
@@ -1085,6 +1168,17 @@ export function EntityDetailPanel({
             }}
           /> : null}
         </section> : null}
+
+        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
+        {activeRelationshipPhaseId === null ? (
+          <EntityScopeSections
+            projectId={projectId}
+            recordType="entity"
+            recordId={entity.id}
+            namesById={namesById}
+            refreshToken={refreshToken}
+          />
+        ) : null}
       </div>
     </aside>
   );

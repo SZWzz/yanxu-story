@@ -59,16 +59,20 @@ describe('SidebarNav', () => {
     expect(props.onCollapsedChange).toHaveBeenCalledWith(true);
   });
 
-  it('takes the hidden rail content out of the tab order when collapsed', () => {
+  it('renders a dedicated collapsed rail instead of hiding text in place', () => {
     // F01 在真浏览器里量到的：折叠成 36px 之后，搜索框与三条任务行仍然 tabIndex>=0，
-    // 键盘用户会 Tab 进一条看不见任何文字的窄栏（标题 opacity 0，只有「待处理」药丸还亮着）。
+    // 键盘作者会 Tab 进一条看不见任何文字的窄栏。Figma 201 的答案是**换一套摆法**：
+    // 折叠轨道里就只有标记/展开/新建/四个目的地/设置 —— 搜索与列表根本不在 DOM 里。
     renderShell({ collapsed: true });
-    expect(document.getElementById('sidebar-task-list')?.hasAttribute('inert')).toBe(true);
-    expect(document.getElementById('sidebar-search')?.closest('[inert]')).not.toBeNull();
+    expect(screen.queryByLabelText('搜索对话')).toBeNull();
+    expect(document.getElementById('sidebar-task-list')).toBeNull();
+    expect(screen.queryByRole('list')).toBeNull();
 
-    // 折叠时唯一必须可达的就是那个展开入口，否则这一栏是一条死路。
     const toggle = screen.getByRole('button', { name: '展开任务侧栏' });
     expect(toggle.closest('[inert]')).toBeNull();
+    for (const label of ['切换项目', '新建对话', '文稿', '故事资料', '图谱', '交付', '设置']) {
+      expect(screen.getByRole('button', { name: label })).toBeTruthy();
+    }
   });
 
   it('keeps a wide rail fully reachable', () => {
@@ -77,12 +81,30 @@ describe('SidebarNav', () => {
     expect(document.getElementById('sidebar-search')?.closest('[inert]')).toBeNull();
   });
 
-  it('keeps story and delivery navigation reachable on the collapsed rail', () => {
+  it('keeps every destination reachable on the collapsed rail', () => {
     renderShell({ collapsed: true });
-    const workspaces = screen.getByRole('navigation', { name: '创作工作区' });
+    const workspaces = screen.getByRole('navigation', { name: '项目内容' });
     expect(workspaces.closest('[inert]')).toBeNull();
-    expect(within(workspaces).getByRole('button', { name: '故事资料' })).toBeTruthy();
-    expect(within(workspaces).getByRole('button', { name: '交付' })).toBeTruthy();
+    for (const label of ['文稿', '故事资料', '图谱', '交付']) {
+      expect(within(workspaces).getByRole('button', { name: label })).toBeTruthy();
+    }
+  });
+
+  it('offers 图谱 as a destination and marks the active one', () => {
+    const props = renderShell({ workspaceSection: 'graph' });
+    const workspaces = screen.getByRole('navigation', { name: '项目内容' });
+    const graph = within(workspaces).getByRole('button', { name: '图谱' });
+    // 目的地既要能选，也要说得出当前选中的是哪一个。
+    expect(graph.getAttribute('aria-pressed')).toBe('true');
+    expect(within(workspaces).getByRole('button', { name: '故事资料' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(within(workspaces).getByRole('button', { name: '故事资料' }));
+    expect(props.onWorkspaceSelect).toHaveBeenCalledWith('story');
+  });
+
+  it('marks 设置 as active while the settings surface is open', () => {
+    // 设置是弹层，不是第四栏；但它同样要有“现在在哪”的真话，否则它看起来就是没被打开。
+    renderShell({ settingsOpen: true });
+    expect(screen.getByRole('button', { name: '设置' }).getAttribute('aria-pressed')).toBe('true');
   });
 
   it('offers exactly one sidebar toggle in either state', () => {
@@ -115,7 +137,7 @@ describe('SidebarNav', () => {
 
   it('shows an empty state instead of invented recent items', () => {
     renderShell({ tasks: [] });
-    expect(screen.getByText('还没有创作任务')).toBeTruthy();
+    expect(screen.getByText('还没有对话')).toBeTruthy();
     expect(screen.queryByText(/第一章|第二章|第三章/)).toBeNull();
   });
 
@@ -155,16 +177,17 @@ describe('SidebarNav', () => {
   it('switches the archive filter on the server', () => {
     const onArchiveChange = vi.fn();
     renderShell({ archive: 'active', onArchiveChange });
-    const group = screen.getByRole('tablist', { name: '任务归档筛选' });
-    expect(group.querySelector('[aria-selected="true"]')?.textContent).toBe('进行中');
+    // 首屏 101 把这一格收成 62px 的下拉（搜索 150 + 筛选 62 = 216），不再是三个并排档位。
+    const control = screen.getByRole('combobox', { name: '任务归档筛选' }) as HTMLSelectElement;
+    expect(control.value).toBe('active');
 
-    fireEvent.click(screen.getByRole('tab', { name: '已归档' }));
+    fireEvent.change(control, { target: { value: 'archived' } });
     expect(onArchiveChange).toHaveBeenCalledWith('archived');
   });
 
   it('shows no filter control when the caller cannot answer one', () => {
     renderShell();
-    expect(screen.queryByRole('tablist', { name: '任务归档筛选' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: '任务归档筛选' })).toBeNull();
   });
 
   it('says which rows are archived instead of hiding that they are out of scope', () => {

@@ -426,6 +426,62 @@ describe('story services', () => {
     expect(result).toMatchObject({ kind: 'ok', graph: { scope: { filtered: true }, page: { depth: 2 } } });
   });
 
+  it('derives each edge’s endpoint types from the node list, because the server does not send them', async () => {
+    // 实测形状：服务端的边只有 id / source / target / type / status。
+    // 之前这里照抄 edge.source_type（undefined），可见键集合里永远是 "undefined:ent_x"，
+    // 于是全量图的每一条边都被筛掉，画面上只剩孤立的点 —— 这条判据钉住那个形状差。
+    respond(200, {
+      project_id: 'alpha',
+      nodes: [
+        { id: 'ent_1', type: 'entity', label: '示例人物', status: 'active', level: 0 },
+        { id: 'chap_1', type: 'chapter', label: '第一章', status: 'draft', level: 1 },
+      ],
+      edges: [
+        { id: 'rel_1', source: 'ent_1', target: 'chap_1', type: 'appears_in', status: 'active' },
+      ],
+    });
+    const result = await fetchStoryGraph('alpha', { mode: 'full' });
+    if (result.kind !== 'ok') throw new Error('expected ok');
+    const [edge] = result.graph.edges;
+    expect(edge.source_type).toBe('entity');
+    expect(edge.target_type).toBe('chapter');
+    expect(edge.family).toBe('relationship');
+    expect(edge.label).toBe('');
+    expect(edge.level).toBe(0);
+  });
+
+  it('reads the whole project graph unbounded, the POV graph by viewer only, and keeps the legacy focus shape', async () => {
+    // 三种读法后端确实给三种形状：全量只有 nodes/edges（无 scope/page），
+    // POV 带 scope+withheld（不变 page），只有焦点图带 page。客户端必须把它们归一成一种投影。
+    respond(200, { nodes: [], edges: [] });
+    const full = await fetchStoryGraph('alpha', { mode: 'full' });
+    respond(200, {
+      project_id: 'alpha', nodes: [], edges: [],
+      scope: { purpose: 'pov_generation', viewer_entity_id: 'ent_1', at_position_id: null, reader_position_id: 'pos_2' },
+      withheld: [{ record_type: 'entity', record_id: 'ent_9', reason: 'not_disclosed_in_scope', graph_kind: 'node' }],
+    });
+    const pov = await fetchStoryGraph('alpha', { mode: 'pov', viewerEntityId: 'ent_1', readerPositionId: 'pos_2' });
+    respond(200, {
+      project_id: 'alpha', nodes: [{ id: 'ent_1', type: 'entity', label: '林九', status: 'active', level: 0 }],
+      edges: [],
+      scope: { purpose: 'author_view', viewer_entity_id: 'ent_1', at_position_id: null, reader_position_id: null, filtered: false, limited: false },
+      page: { depth: 1, node_limit: 100, edge_limit: 200, truncated: false, can_continue: false, continuation: null },
+    });
+    const legacy = await fetchStoryGraph('alpha', { focusType: 'entity', focusId: 'ent_1', viewerEntityId: 'ent_1' });
+
+    // 上限只在焦点图生效：全量/POV 两种不带 limit 的请求，后端会拒绝 depth/limit 的非默认值。
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/story/graph?project_id=alpha',
+      '/api/story/graph?project_id=alpha&viewer_entity_id=ent_1&reader_position_id=pos_2',
+      '/api/story/graph?project_id=alpha&focus_type=entity&focus_id=ent_1&viewer_entity_id=ent_1&depth=1&node_limit=100&edge_limit=200',
+    ]);
+    expect(full).toMatchObject({ kind: 'ok', graph: { page: null, withheld: [], scope: { filtered: false, limited: false } } });
+    // 没有 page 不是“没有上限”，是不分页；limited 只能由 withheld 推出来。
+    expect(pov).toMatchObject({ kind: 'ok', graph: { page: null, scope: { filtered: true, limited: true } } });
+    expect(pov).toMatchObject({ kind: 'ok', graph: { withheld: [{ record_type: 'entity', record_id: 'ent_9' }] } });
+    expect(legacy).toMatchObject({ kind: 'ok', graph: { page: { depth: 1 } } });
+  });
+
   it('loads events and storyline nodes and creates a node with scoped stable references', async () => {
     respond(200, { events: [{
       id: 'evt_1', project_id: 'alpha', title: '门外的人现身', summary: '揭晓身份',

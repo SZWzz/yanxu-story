@@ -172,4 +172,36 @@ describe('layout store', () => {
     useLayoutStore.getState().setProject('alpha');
     expect(useLayoutStore.getState().dockOpen).toBe(false);
   });
+
+  it('starts with the writing side on the right and remembers a swap per project', () => {
+    useLayoutStore.getState().setProject('alpha');
+    expect(useLayoutStore.getState().dockSide).toBe('right');
+
+    useLayoutStore.getState().toggleDockSide();
+    expect(useLayoutStore.getState().dockSide).toBe('left');
+    expect(localStorage.getItem(KEY)).toContain('left');
+
+    // 跟别的布局偏好一样按项目分开：换项目不该把写作区扔到另一边。
+    useLayoutStore.getState().setProject('beta');
+    expect(useLayoutStore.getState().dockSide).toBe('right');
+    useLayoutStore.getState().setProject('alpha');
+    expect(useLayoutStore.getState().dockSide).toBe('left');
+
+    useLayoutStore.getState().reset();
+    useLayoutStore.getState().hydrate();
+    useLayoutStore.getState().setProject('alpha');
+    expect(useLayoutStore.getState().dockSide).toBe('left');
+  });
+
+  it('keeps a layout stored before dockSide existed instead of dropping the whole preference', () => {
+    // 旧版本写下的那份布局没有 dockSide 这一格；整条丢掉会把作者拖过的宽度也一并抹掉。
+    localStorage.setItem(KEY, JSON.stringify({
+      alpha: { dockOpen: true, dockWidthPx: 700, dockMaximized: false, sidebarCollapsed: false },
+    }));
+    useLayoutStore.getState().hydrate();
+    useLayoutStore.getState().setProject('alpha');
+    expect(useLayoutStore.getState().dockWidthPx).toBe(700);
+    expect(useLayoutStore.getState().dockOpen).toBe(true);
+    expect(useLayoutStore.getState().dockSide).toBe('right');
+  });
 });
