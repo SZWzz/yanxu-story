@@ -210,6 +210,29 @@
   width: 36px;
 }
 
+[data-sidebar-collapsed='true'] .sidebar-project-row {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+[data-sidebar-collapsed='true'] .sidebar-footer-actions {
+  padding-inline: 0;
+}
+
+[data-sidebar-collapsed='true'] .sidebar-footer-action {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+[data-sidebar-collapsed='true'] .sidebar-workspace-actions {
+  padding-inline: 0;
+}
+
+[data-sidebar-collapsed='true'] .sidebar-workspace-action {
+  justify-content: center;
+  padding-inline: 0;
+}
+
 [data-sidebar-collapsed='true'] .sidebar-copy {
   pointer-events: none;
   opacity: 0;

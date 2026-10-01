@@ -373,8 +373,10 @@ def test_a_credential_rotation_refuses_the_queued_snapshot_even_with_identical_f
 
     # 命名差（DTO 的 secret_storage vs 快照的 secret_source）不算变更
     same = dict(queued)
-    same["settings_updated_at"] = str(ai_module.get_model_settings_epoch(store).get("settings_updated_at") or "")
-    same["secret_version"] = int(ai_module.get_model_settings_epoch(store).get("secret_version") or 0)
+    current_epoch = ai_module.get_model_settings_epoch(store)
+    same["settings_updated_at"] = str(current_epoch.get("settings_updated_at") or "")
+    same["secret_version"] = int(current_epoch.get("secret_version") or 0)
+    same["secret_fingerprint"] = str(current_epoch.get("secret_fingerprint") or "")
     # DTO 的 `secret_storage` 与快照的 `secret_source` 是同一个语义值，命名差不许被当成变更
     same["secret_source"] = str(ai_module.get_model_settings(store).get("secret_storage") or "none")
     resolved = ai_module.resolve_agent_endpoint(store, same)
@@ -489,13 +491,14 @@ def test_service_reconcile_proves_applied_write_chapter_and_records_one_commit(t
     assert len(story_store.list_commits()) == 1
 
 
-def test_reconciled_applied_operation_cannot_be_retried_as_if_not_executed(tmp_path):
+@pytest.mark.parametrize("turn_status", ["outcome_unknown", "failed"])
+def test_reconciled_applied_operation_cannot_be_retried_as_if_not_executed(tmp_path, turn_status):
     story_store = StoryStateStore(tmp_path, project_id="alpha")
     service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
     session = service.create_session("alpha")
     store = service._store("alpha")
     turn = store.create_turn(session["id"], request_id="reconcile-applied", prompt="不要重放")
-    store.update_turn(turn["id"], status="outcome_unknown")
+    store.update_turn(turn["id"], status=turn_status)
     operation = store.create_operation(
         operation_id="reconcile-applied-operation",
         turn_id=turn["id"],

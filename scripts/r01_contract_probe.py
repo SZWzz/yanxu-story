@@ -288,7 +288,10 @@ def _normalize_temp_paths(value: Any, temp_root: Path) -> Any:
     if isinstance(value, list):
         return [_normalize_temp_paths(item, temp_root) for item in value]
     if isinstance(value, str):
-        return value.replace(str(temp_root), "<temporary-root>")
+        normalized = value.replace(str(temp_root), "<temporary-root>")
+        if str(temp_root) in value:
+            normalized = normalized.replace("\\", "/")
+        return normalized
     return value
 
 

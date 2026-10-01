@@ -203,6 +203,32 @@ class DurableJobService:
                 attempt=attempt,
             )
 
+    def enqueue_in_transaction(
+        self,
+        connection: Any,
+        *,
+        task: str,
+        input: Mapping[str, Any],
+        idempotency_key: str,
+        input_fingerprint: str = "",
+        chapter_id: str | None = None,
+        chapter_revision_id: str | None = None,
+        story_commit_id: str | None = None,
+        attempt: int = 1,
+    ) -> dict[str, Any]:
+        """Enqueue inside a caller-owned transaction that also commits its owner row."""
+        return self._enqueue_connection(
+            connection,
+            task=task,
+            input=input,
+            idempotency_key=idempotency_key,
+            input_fingerprint=input_fingerprint,
+            chapter_id=chapter_id,
+            chapter_revision_id=chapter_revision_id,
+            story_commit_id=story_commit_id,
+            attempt=attempt,
+        )
+
     def get(self, job_id: str) -> dict[str, Any] | None:
         with self.store._connect() as connection:
             row = connection.execute(

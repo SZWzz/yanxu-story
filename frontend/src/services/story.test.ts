@@ -21,12 +21,24 @@ import {
   fetchEntities,
   fetchEntityTypes,
   fetchFacts,
+  fetchCognitions,
   fetchChapters,
   fetchRelationships,
+  fetchRelationship,
   fetchRelationshipEpisodes,
   fetchStoryEvents,
+  fetchStoryEvent,
   fetchStoryGraph,
   fetchStoryPositions,
+  fetchLatestNarrativeReviewReport,
+  confirmChapterReviewRevision,
+  runNarrativeRun,
+  fetchChapterReviewRevisionState,
+  fetchDraftCandidate,
+  fetchStoryChapter,
+  stageNarrativeDraftCandidate,
+  saveDraftCandidate,
+  applyDraftCandidate,
   createStoryEvent,
   fetchThreadNodes,
   fetchThreads,
@@ -35,6 +47,7 @@ import {
   deleteThreadNode,
   patchFact,
   patchThread,
+  patchRelationship,
   patchStoryEvent,
   deleteStoryEvent,
   previewStoryContext,
@@ -156,19 +169,19 @@ describe('story services', () => {
     await fetchEntityTypes('alpha');
     respond(200, { entities: [ENTITY], options: [] });
     await fetchEntities('alpha', { kind: 'character', q: '林', status: 'active', limit: 50 });
-    respond(200, { relationships: [] });
+    respond(200, { relationships: [], has_more: false, page: { limit: 50, offset: 0 } });
     await fetchRelationships('alpha', { entityId: 'ent_1' });
-    respond(200, { facts: [] });
+    respond(200, { facts: [], has_more: false, page: { limit: 50, offset: 0 } });
     await fetchFacts('alpha', {});
-    respond(200, { threads: [] });
+    respond(200, { threads: [], has_more: false, page: { limit: 50, offset: 0 } });
     await fetchThreads('alpha', { status: 'open' });
 
     expect(calls.map((call) => call.url)).toEqual([
       '/api/story/entity-types?project_id=alpha',
       '/api/story/entities?project_id=alpha&kind=character&q=%E6%9E%97&status=active&limit=50',
-      '/api/story/relationships?project_id=alpha&entity_id=ent_1',
-      '/api/story/facts?project_id=alpha',
-      '/api/story/threads?project_id=alpha&status=open',
+      '/api/story/relationships?project_id=alpha&entity_id=ent_1&limit=50&offset=0',
+      '/api/story/facts?project_id=alpha&limit=50&offset=0',
+      '/api/story/threads?project_id=alpha&status=open&limit=50&offset=0',
     ]);
     for (const call of calls) {
       expect(call.method).toBe('GET');
@@ -187,6 +200,188 @@ describe('story services', () => {
     expect(result).toMatchObject({ kind: 'ok', hasMore: true });
   });
 
+  it('reads one project- and chapter-scoped review report projection', async () => {
+    const projection = {
+      run: { id: 'narrative_1', status: 'succeeded', created_at: '2026-10-01T00:00:00Z', error_code: null },
+      chapter: { id: 'chapter_1', title: '第一章' },
+      source_path: 'chapters/01.md',
+      goal_report: {
+        protocol_version: 1,
+        state: 'valid',
+        goal_state: 'configured',
+        verification: 'pending_author_review',
+        chapter_id: 'chapter_1',
+        chapter_revision_id: 'rev-1',
+        body_hash: 'body-hash',
+        goals_fingerprint: 'goals-hash',
+        goals: [{ id: 'goal-1', text: '找到渡口。' }],
+        results: [{
+          goal_id: 'goal-1', status: 'unmet', reason: '正文没有写到渡口。',
+          evidence: [{ quote: '她看见河水。', start: 0, end: 6, revision_id: 'rev-1' }],
+        }],
+        freshness: { state: 'fresh', reason: '' },
+      },
+      findings: [],
+      report_fingerprint: 'a'.repeat(64),
+    };
+    respond(200, projection);
+
+    const result = await fetchLatestNarrativeReviewReport('alpha', 'chapter_1');
+
+    expect(calls[0].url).toBe('/api/story/narrative-runs/latest-review?project_id=alpha&chapter_id=chapter_1');
+    expect(result).toEqual({ kind: 'ok', projection });
+  });
+
+  it('confirms an author-selected review revision with its report fingerprint and idempotency key', async () => {
+    respond(200, {
+      id: 'draft_run_1', status: 'queued', created_at: 't1', updated_at: 't1', error_code: null,
+    });
+
+    const result = await confirmChapterReviewRevision('alpha', 'review_run_1', {
+      report_fingerprint: 'a'.repeat(64),
+      selections: [{ key: 'goal:g1', note: '补充动机。' }],
+      author_instruction: '保留第一人称。',
+      idempotency_key: 'chapter-review:review_run_1:one',
+    });
+
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/story/narrative-runs/review_run_1/revise?project_id=alpha',
+      body: {
+        report_fingerprint: 'a'.repeat(64),
+        selections: [{ key: 'goal:g1', note: '补充动机。' }],
+        author_instruction: '保留第一人称。',
+        idempotency_key: 'chapter-review:review_run_1:one',
+      },
+    });
+    expect(result).toEqual({
+      kind: 'ok',
+      run: { id: 'draft_run_1', status: 'queued', created_at: 't1', updated_at: 't1', error_code: null },
+    });
+  });
+
+  it('starts a confirmed narrative job through the project-scoped run endpoint', async () => {
+    respond(200, {
+      id: 'draft_run_1', kind: 'draft', status: 'succeeded', job_id: 'job_1', created_at: 't1', updated_at: 't2',
+    });
+
+    const result = await runNarrativeRun('alpha', 'draft_run_1');
+
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/story/narrative-runs/draft_run_1/run?project_id=alpha',
+      body: {},
+    });
+    expect(result).toMatchObject({ kind: 'ok', run: { id: 'draft_run_1', status: 'succeeded' } });
+  });
+
+  it('restores revision state and stages or opens a project-scoped draft candidate', async () => {
+    const state = {
+      report_run_id: 'review_run_1',
+      revision_run: {
+        id: 'draft_run_1', status: 'succeeded', created_at: 't1', updated_at: 't2', error_code: null,
+      },
+      candidate: null,
+    };
+    respond(200, state);
+    const restored = await fetchChapterReviewRevisionState('alpha', 'review_run_1');
+    expect(calls[0]).toEqual({
+      method: 'GET', url: '/api/story/narrative-runs/review_run_1/revision?project_id=alpha', body: undefined,
+    });
+    expect(restored).toEqual({ kind: 'ok', state });
+
+    respond(200, { id: 'candidate_1', narrative_run_id: 'draft_run_1', status: 'staged' });
+    const staged = await stageNarrativeDraftCandidate('alpha', 'draft_run_1');
+    expect(calls[1]).toEqual({
+      method: 'POST', url: '/api/story/narrative-runs/draft_run_1/stage-draft?project_id=alpha', body: {},
+    });
+    expect(staged).toMatchObject({ kind: 'ok', candidate: { id: 'candidate_1' } });
+
+    respond(200, { id: 'candidate_1', content: '模型候选正文。', status: 'staged' });
+    const candidate = await fetchDraftCandidate('alpha', 'candidate_1');
+    expect(calls[2].url).toBe('/api/story/draft-candidates/candidate_1?project_id=alpha');
+    expect(candidate).toMatchObject({ kind: 'ok', candidate: { id: 'candidate_1', content: '模型候选正文。' } });
+  });
+
+  it('loads the chapter version and saves or applies a candidate with explicit hash and revision receipts', async () => {
+    respond(200, {
+      id: 'chapter_1', project_id: 'alpha', note_path: '01.md', title: '第一章', status: 'drafting',
+      pov_entity_id: null, participant_entity_ids: [], contract: {}, current_revision_id: 'rev_1',
+      content_hash: 'body_hash', content: '原稿正文。', content_available: true, created_at: 't1', updated_at: 't2',
+    });
+    const chapter = await fetchStoryChapter('alpha', 'chapter_1');
+    expect(calls[0].url).toBe('/api/story/chapters/chapter_1?project_id=alpha');
+    expect(chapter).toMatchObject({ kind: 'ok', chapter: { current_revision_id: 'rev_1', content: '原稿正文。' } });
+
+    respond(200, {
+      id: 'candidate_1', status: 'staged', content_hash: 'mixed_hash', base_revision_id: 'rev_1',
+      updated_at: 't3', has_working_copy: true, freshness: { state: 'fresh', reason: '' },
+    });
+    const saved = await saveDraftCandidate('alpha', 'candidate_1', {
+      content: '混合正文。', expected_content_hash: 'old_hash', expected_revision_id: 'rev_1',
+    });
+    expect(calls[1]).toEqual({
+      method: 'PATCH',
+      url: '/api/story/draft-candidates/candidate_1?project_id=alpha',
+      body: { content: '混合正文。', expected_content_hash: 'old_hash', expected_revision_id: 'rev_1' },
+    });
+    expect(saved).toMatchObject({ kind: 'ok', receipt: { content_hash: 'mixed_hash', has_working_copy: true } });
+
+    respond(200, {
+      draft: { id: 'candidate_1', status: 'applied', applied_revision_id: 'rev_2', content_hash: 'mixed_hash' },
+      chapter: { id: 'chapter_1', current_revision_id: 'rev_2', content_hash: 'written_hash', updated_at: 't4' },
+    });
+    const applied = await applyDraftCandidate('alpha', 'candidate_1', {
+      expected_revision_id: 'rev_1', expected_candidate_hash: 'mixed_hash',
+    });
+    expect(calls[2]).toEqual({
+      method: 'POST',
+      url: '/api/story/draft-candidates/candidate_1/apply?project_id=alpha',
+      body: { expected_revision_id: 'rev_1', expected_candidate_hash: 'mixed_hash' },
+    });
+    expect(applied).toMatchObject({ kind: 'ok', receipt: { draft: { status: 'applied' }, chapter: { current_revision_id: 'rev_2' } } });
+  });
+
+  it('requests and returns a bounded relationship page using limit, offset, and has_more', async () => {
+    respond(200, { relationships: [], has_more: true, page: { limit: 2, offset: 4 } });
+
+    const result = await fetchRelationships('alpha', { entityId: 'ent_1', limit: 2, offset: 4 });
+
+    expect(calls[0].url).toBe(
+      '/api/story/relationships?project_id=alpha&entity_id=ent_1&limit=2&offset=4',
+    );
+    expect(result).toMatchObject({ kind: 'ok', relationships: [], hasMore: true });
+  });
+
+  it('reads a single project-scoped relationship row for conflict reconciliation', async () => {
+    respond(200, {
+      id: 'rel_1', project_id: 'alpha', source_entity_id: 'ent_1', target_entity_id: 'ent_2',
+      relation_type: 'friend', direction: 'symmetric', status: 'ended', confidence: 'confirmed',
+      source: 'author', visibility: 'public', revision_id: 'rev_2', source_stamp: null,
+      evidence: [], notes: 'latest', valid_from: null, valid_to: null, metadata: {}, created_at: '', updated_at: 't2',
+    });
+
+    const result = await fetchRelationship('alpha', 'rel_1');
+
+    expect(calls[0].url).toBe('/api/story/relationships/rel_1?project_id=alpha');
+    expect(result).toMatchObject({ kind: 'ok', relationship: { id: 'rel_1', status: 'ended', revision_id: 'rev_2' } });
+  });
+
+  it('requests project-scoped cognition slices with their independent filters and page', async () => {
+    respond(200, { cognitions: [], has_more: true, page: { limit: 50, offset: 50 } });
+
+    const result = await fetchCognitions('alpha', {
+      recordType: 'entity', recordId: 'ent_place', limit: 50, offset: 50,
+    });
+
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/story/cognitions?project_id=alpha&record_type=entity&record_id=ent_place&limit=50&offset=50',
+      body: undefined,
+    });
+    expect(result).toMatchObject({ kind: 'ok', cognitions: [], hasMore: true });
+  });
+
   it('loads relationship phases and story positions with project-bound typed responses', async () => {
     respond(200, {
       episodes: [{
@@ -194,18 +389,18 @@ describe('story services', () => {
         start_position_id: 'pos_1', end_position_id: null, status: 'active',
         occurrence: 'occurred', origin: 'authored', overlap_accepted: false,
         notes: '仍互相信任', evidence: [], metadata: {}, revision_id: '1', created_at: '', updated_at: '',
-      }],
+      }], has_more: false, page: { limit: 50, offset: 0 },
     });
     const episodes = await fetchRelationshipEpisodes('alpha', 'rel_1');
     respond(200, { positions: [{
       id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: null,
       ordinal: 1, calendar_label: '', revision_id: '1', metadata: {}, created_at: '', updated_at: '',
-    }] });
+    }], has_more: false, page: { limit: 50, offset: 0 } });
     const positions = await fetchStoryPositions('alpha');
 
     expect(calls.map((call) => call.url)).toEqual([
-      '/api/story/relationships/rel_1/episodes?project_id=alpha',
-      '/api/story/positions?project_id=alpha',
+      '/api/story/relationships/rel_1/episodes?project_id=alpha&limit=50&offset=0',
+      '/api/story/positions?project_id=alpha&limit=50&offset=0',
     ]);
     expect(episodes).toMatchObject({ kind: 'ok', episodes: [{ id: 'episode_1', start_position_id: 'pos_1' }] });
     expect(positions).toMatchObject({ kind: 'ok', positions: [{ id: 'pos_1', label: '灯塔初见', ordinal: 1 }] });
@@ -236,13 +431,13 @@ describe('story services', () => {
       id: 'evt_1', project_id: 'alpha', title: '门外的人现身', summary: '揭晓身份',
       position_id: 'pos_1', occurrence: 'occurred', evidence: [], metadata: {}, revision_id: 'rev_evt_1',
       created_at: '', updated_at: '',
-    }] });
+    }], has_more: false, page: { limit: 50, offset: 0 } });
     const events = await fetchStoryEvents('alpha');
     respond(200, { nodes: [{
       id: 'node_1', project_id: 'alpha', thread_id: 'thread_1', stage: 'payoff', event_id: 'evt_1',
       position_id: 'pos_1', occurrence: 'occurred', note: '门外人身份揭晓', evidence: [], metadata: {},
       revision_id: 'rev_node_1', created_at: '', updated_at: '',
-    }] });
+    }], has_more: false, page: { limit: 50, offset: 0 } });
     const nodes = await fetchThreadNodes('alpha', 'thread_1');
     respond(200, {
       id: 'node_2', project_id: 'alpha', thread_id: 'thread_1', stage: 'payoff', event_id: 'evt_1',
@@ -258,8 +453,8 @@ describe('story services', () => {
     });
 
     expect(calls.map((call) => call.url)).toEqual([
-      '/api/story/events?project_id=alpha',
-      '/api/story/threads/thread_1/nodes?project_id=alpha',
+      '/api/story/events?project_id=alpha&limit=50&offset=0',
+      '/api/story/threads/thread_1/nodes?project_id=alpha&limit=50&offset=0',
       '/api/story/threads/thread_1/nodes?project_id=alpha',
     ]);
     expect(calls[2]).toEqual({
@@ -462,6 +657,34 @@ describe('story services', () => {
     expect(created.sync?.operationId).toBe('story-sync-1');
   });
 
+  it('fetches one project-scoped event by stable ID for a linked storyline card', async () => {
+    respond(200, {
+      id: 'evt_51', project_id: 'alpha', title: '久远事件', summary: '不在首屏事件页',
+      position_id: null, occurrence: 'occurred', evidence: [], metadata: {},
+      revision_id: 'rev_evt_51', created_at: '', updated_at: '',
+    });
+
+    const event = await fetchStoryEvent('alpha', 'evt_51');
+
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/story/events/evt_51?project_id=alpha',
+    });
+    expect(event).toMatchObject({ kind: 'ok', event: { id: 'evt_51', title: '久远事件' } });
+  });
+
+  it('treats an entity or relationship create with a lost response as unknown until the author reconciles', async () => {
+    respond(502, { detail: 'write result could not be read' });
+    await expect(createEntity('alpha', { kind: 'character', name: '林九' })).resolves.toEqual({
+      kind: 'unknown-outcome', detail: 'http_502',
+    });
+
+    respond(200, {});
+    await expect(createRelationship('alpha', {
+      source_entity_id: 'ent_1', target_entity_id: 'ent_2', relation_type: 'friend',
+    })).resolves.toEqual({ kind: 'unknown-outcome', detail: 'malformed_success_response' });
+  });
+
   it('sends the entity row version as the PATCH compare-and-swap token', async () => {
     respond(200, { ...ENTITY, summary: '新版定义', revision_id: 'rev_ent_2' });
     await updateEntity('alpha', 'ent_1', { summary: '新版定义' }, 'rev_ent_1');
@@ -469,6 +692,33 @@ describe('story services', () => {
       method: 'PATCH',
       url: '/api/story/entities/ent_1?project_id=alpha',
       body: { summary: '新版定义', expected_revision_id: 'rev_ent_1' },
+    });
+  });
+
+  it('sends relationship changes with both CAS tokens and parses its document receipt', async () => {
+    respond(200, {
+      id: 'rel_1', project_id: 'alpha', source_entity_id: 'ent_1', target_entity_id: 'ent_2',
+      relation_type: 'friend', direction: 'symmetric', status: 'ended', confidence: 'confirmed',
+      source: 'author', visibility: 'public', evidence: [], notes: '已分道扬镳', valid_from: null,
+      valid_to: null, metadata: {}, revision_id: 'rev_rel_2', created_at: '', updated_at: 'later',
+      document_sync: { path: '关系.md', changed: true, operation_id: 'story-sync-rel-1', chapter_revision_id: 'chapter-rev-3' },
+    });
+
+    const result = await patchRelationship(
+      'alpha', 'rel_1', { status: 'ended', notes: '已分道扬镳' }, 'rev_rel_1', 'before',
+    );
+
+    expect(calls[0]).toEqual({
+      method: 'PATCH',
+      url: '/api/story/relationships/rel_1?project_id=alpha',
+      body: {
+        status: 'ended', notes: '已分道扬镳',
+        expected_revision_id: 'rev_rel_1', expected_updated_at: 'before',
+      },
+    });
+    expect(result).toMatchObject({
+      kind: 'ok', row: { id: 'rel_1', status: 'ended' },
+      sync: { path: '关系.md', changed: true, operationId: 'story-sync-rel-1' },
     });
   });
 
@@ -591,7 +841,7 @@ describe('story services', () => {
           created_at: '',
           updated_at: '',
         },
-      ],
+      ], has_more: false, page: { limit: 50, offset: 0 },
     });
     const result = await fetchRelationships('alpha', {});
     expect(result.kind).toBe('ok');
@@ -656,6 +906,13 @@ describe('事实与伏笔的写入口', () => {
     expect(created.row.id).toBe('fact_1');
     // 「来源可定位」是这一面的验收条件：路径由服务端答，界面不猜。
     expect(created.sync?.path).toBe('事实.md');
+  });
+
+  it('写入回执因预算超限变成服务端未知结果时要求作者核对', async () => {
+    respond(503, { detail: { code: 'outcome_unknown', message: 'refresh before retrying' } });
+    await expect(
+      createFact('alpha', { subject_entity_id: 'ent_1', predicate: '守着', object_value: '灯塔' }),
+    ).resolves.toEqual({ kind: 'unknown-outcome', detail: 'http_503' });
   });
 
   it('作者留空的字段不发出去，显式选择的对象才发', async () => {

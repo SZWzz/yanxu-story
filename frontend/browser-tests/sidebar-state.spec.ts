@@ -190,3 +190,94 @@ test('折叠侧栏之后，Tab 走不进那些看不见的任务行与搜索框'
   expect(stops.filter((stop) => stop.inTaskList), '折叠后 Tab 还进得去任务行').toHaveLength(0);
   expect(stops.filter((stop) => stop.inSearchRow), '折叠后 Tab 还进得去搜索框').toHaveLength(0);
 });
+
+test('M02-A 左侧故事/交付入口在折叠轨道和窄屏抽屉中可达且点击区域不裁切', async ({ page }) => {
+  await page.goto(`${backend.origin}/`);
+  await page.waitForSelector('aside[aria-label="项目与创作任务"]');
+
+  const workspaceNav = page.getByRole('navigation', { name: '创作工作区' });
+  const story = workspaceNav.getByRole('button', { name: '故事资料' });
+  const delivery = workspaceNav.getByRole('button', { name: '交付' });
+  const rail = page.locator('[data-rail-mode="inline"]');
+  const wideRail = await rail.boundingBox();
+  const storyTarget = await story.boundingBox();
+  expect(wideRail).not.toBeNull();
+  expect(storyTarget).not.toBeNull();
+  expect(storyTarget!.width).toBeGreaterThanOrEqual(24);
+  expect(storyTarget!.height).toBeGreaterThanOrEqual(24);
+
+  await page.getByRole('button', { name: '折叠任务侧栏' }).click();
+  await page.waitForTimeout(250);
+  const collapsedRail = await rail.boundingBox();
+  const collapsedStory = await story.boundingBox();
+  expect(collapsedRail).not.toBeNull();
+  expect(collapsedStory).not.toBeNull();
+  expect(collapsedStory!.width).toBeGreaterThanOrEqual(24);
+  expect(collapsedStory!.height).toBeGreaterThanOrEqual(24);
+  expect(collapsedRail!.width).toBe(36);
+  expect(collapsedStory!.width).toBe(36);
+  expect(collapsedStory!.height).toBe(36);
+  expect(collapsedStory!.x).toBeGreaterThanOrEqual(collapsedRail!.x);
+  expect(collapsedStory!.x + collapsedStory!.width).toBeLessThanOrEqual(
+    collapsedRail!.x + collapsedRail!.width,
+  );
+
+  const collapsedActions = [
+    page.getByRole('button', { name: '展开任务侧栏' }),
+    page.getByRole('button', { name: '新建创作任务' }),
+    story,
+    delivery,
+    page.getByRole('button', { name: '文稿工作区' }),
+    page.getByRole('button', { name: '设置', exact: true }),
+  ];
+  const collapsedActionProblems: string[] = [];
+  for (const action of collapsedActions) {
+    await expect(action).toBeVisible();
+    const box = await action.boundingBox();
+    expect(box).not.toBeNull();
+    const label = (await action.getAttribute('aria-label')) ?? (await action.innerText()).trim();
+    if (
+      box!.width < 24 ||
+      box!.height < 24 ||
+      box!.x < collapsedRail!.x ||
+      box!.x + box!.width > collapsedRail!.x + collapsedRail!.width
+    ) {
+      collapsedActionProblems.push(`${label}: ${JSON.stringify(box)}`);
+    }
+  }
+  expect(collapsedActionProblems, `折叠轨道有目标尺寸不足或超出边界的动作`).toEqual([]);
+
+  await page.keyboard.press('Tab'); // 新建任务
+  await page.keyboard.press('Tab'); // 第一个固定工作区入口
+  await expect(story).toBeFocused();
+  expect(await story.evaluate((node) => getComputedStyle(node).boxShadow)).not.toBe('none');
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('region', { name: '故事资料' })).toBeVisible();
+
+  await page.setViewportSize({ width: 1024, height: 768 });
+  const tabletRail = page.locator('[data-rail-mode="inline"]');
+  const tabletBox = await tabletRail.boundingBox();
+  const tabletStory = await story.boundingBox();
+  expect(tabletBox).not.toBeNull();
+  expect(tabletStory).not.toBeNull();
+  expect(tabletStory!.width).toBeGreaterThanOrEqual(24);
+  expect(tabletStory!.height).toBeGreaterThanOrEqual(24);
+  expect(tabletStory!.x + tabletStory!.width).toBeLessThanOrEqual(tabletBox!.x + tabletBox!.width);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const expand = page.getByRole('button', { name: '展开任务侧栏' });
+  if (await expand.isVisible()) await expand.click();
+  const drawer = page.locator('[data-rail-mode="drawer"]');
+  await expect(drawer).toBeVisible();
+  const drawerBox = await drawer.boundingBox();
+  const drawerDelivery = await delivery.boundingBox();
+  expect(drawerBox).not.toBeNull();
+  expect(drawerDelivery).not.toBeNull();
+  expect(drawerDelivery!.width).toBeGreaterThanOrEqual(24);
+  expect(drawerDelivery!.height).toBeGreaterThanOrEqual(24);
+  expect(drawerDelivery!.x + drawerDelivery!.width).toBeLessThanOrEqual(390);
+
+  await delivery.click();
+  await expect(page.getByRole('region', { name: '已生成的交付文件' })).toBeVisible();
+  await expect(page.locator('[data-rail-mode="drawer"]')).toHaveCount(0);
+});

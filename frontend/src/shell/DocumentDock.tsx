@@ -17,6 +17,8 @@ import { useAutosave } from './useAutosave';
 import { useDraftRecovery, useRecoveryCleanup } from './useDraftRecovery';
 import { useRemoteWatch } from './useRemoteWatch';
 import { cn } from '../lib/utils';
+import { evidenceMatchesSourceRevision, locateEvidenceRange } from '../domain/evidenceRange';
+import type { EvidenceSelection } from '../state/documents';
 
 type Feedback = { tone: 'ok' | 'warn' | 'error'; text: string };
 
@@ -56,6 +58,9 @@ export function DocumentDock({
   const proposeRecovery = useDocumentsStore((state) => state.proposeRecovery);
   const recoveryPrompt = useDocumentsStore((state) => state.recoveryPrompt);
   const markSaved = useDocumentsStore((state) => state.markSaved);
+  const editorSelectionRequest = useDocumentsStore((state) =>
+    state.editorSelectionRequest?.documentId === activeDocumentId ? state.editorSelectionRequest : null,
+  );
 
   const saveState = useDocumentsStore((state) =>
     activeDocumentId ? state.saveStates[activeDocumentId] : undefined,
@@ -73,7 +78,14 @@ export function DocumentDock({
 
   // Opening a document also looks for a recovery record written by this browser.
   const openFromTree = useCallback(
-    async (entry: { documentId: string; path: string }) => {
+    async (
+      entry: { documentId: string; path: string },
+      evidence?: EvidenceSelection,
+      requestToken?: number,
+    ) => {
+      const documentAtReadStart = useDocumentsStore.getState().openDocuments.find(
+        (document) => document.documentId === entry.documentId,
+      );
       const result = await readDocument(projectId, entry.documentId);
       if (result.kind === 'ok') {
         // The path the backend answers with wins over the one the tree row carried: a
@@ -84,6 +96,18 @@ export function DocumentDock({
           content: result.content,
           fingerprint: result.fingerprint,
         });
+        if (documentAtReadStart && !documentAtReadStart.dirty) {
+          // Reopening the same tab normally just focuses it. A server read is also an
+          // explicit version check: absorb it only if that tab remains on the base
+          // captured before the GET. A concurrent save/remote refresh must win over a
+          // delayed old response; applyServerVersion also leaves dirty author text untouched.
+          useDocumentsStore.getState().applyServerVersion(
+            entry.documentId,
+            result.content,
+            result.fingerprint,
+            documentAtReadStart.baseFingerprint,
+          );
+        }
         const local = await recoveryStore.load(projectId, entry.documentId).catch(() => null);
         const decision = draftRecoveryDecision(local, {
           content: result.content,
@@ -95,6 +119,19 @@ export function DocumentDock({
           proposeRecovery(entry.documentId, local.draft, local.savedAt);
         } else if (decision.kind === 'discard' && local) {
           await recoveryStore.remove(projectId, entry.documentId).catch(() => {});
+        }
+        if (evidence && requestToken !== undefined) {
+          const draft = useDocumentsStore.getDraft(entry.documentId);
+          if (!evidenceMatchesSourceRevision(evidence, result.fingerprint, draft)) {
+            setFeedback({ tone: 'warn', text: '审稿证据对应的章节版本已变化，已打开当前文稿但未定位。' });
+          } else {
+            const range = draft ? locateEvidenceRange(draft.draft, evidence) : null;
+            if (range) {
+              useDocumentsStore.getState().requestEditorSelection(entry.documentId, range, requestToken);
+            } else {
+              setFeedback({ tone: 'warn', text: '当前文稿与审稿引文不一致，未定位；未保存内容保持不变。' });
+            }
+          }
         }
         return;
       }
@@ -117,7 +154,10 @@ export function DocumentDock({
         ? { documentId: entry.documentId, path: entry.path }
         : null;
     },
-    onOpen: (entry) => openFromTree(entry),
+    onOpen: (entry, request) => {
+      if (request.selection) setPreview(false);
+      return openFromTree(entry, request.selection, request.token);
+    },
     onMissing: (path) => setFeedback({ tone: 'warn', text: `项目里找不到 ${path}` }),
   });
 
@@ -264,6 +304,14 @@ export function DocumentDock({
                 onSelect={(selection) => setSelection(active.documentId, selection)}
                 onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
                 onSave={() => void saveNow()}
+                selectionRequest={editorSelectionRequest && {
+                  start: editorSelectionRequest.start,
+                  end: editorSelectionRequest.end,
+                  token: editorSelectionRequest.token,
+                }}
+                onSelectionRequestHandled={(token) =>
+                  useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
+                }
               />
             )}
             <p className="flex items-center gap-2 text-[11px] text-ink-3" role="status">

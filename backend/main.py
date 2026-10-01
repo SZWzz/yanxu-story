@@ -239,6 +239,8 @@ from .http.errors import (
     story_http_error,
     workflow_http_error,
 )
+from .http.story_json_budget import check_story_json_response
+from .http.story_json_budget import require_story_json_write_budget
 from .http.routers.system import (
     UI_NOT_BUILT,
     api_router as system_api_router,
@@ -840,11 +842,13 @@ def build_story_narrative_context(project_id: str | None, data: dict, chapter_id
     )
     return {
         "fingerprint": context["fingerprint"],
+        "model_input_fingerprint": context.get("model_input_fingerprint", ""),
         "manifest": context["manifest"],
         "budget": context["budget"],
         "model_input": context["model_input"],
         "scene": context["scene"],
         "scope": context["scope"],
+        "coverage_gaps": context.get("coverage_gaps", []),
         "context_options": context["context_options"],
     }
 
@@ -997,6 +1001,7 @@ async def create_story_narrative_run(data: dict, project_id: str | None = None):
                 context.story_store,
                 worker_id=data.get("worker_id", "storyide-api-worker"),
                 lease_seconds=data.get("lease_seconds", 120),
+                notes_root=get_project_notes_dir(project_id, create=False),
             ).run_once(run["job"]["id"])
             run = narrative.sync_run(run["id"])
         return run
@@ -1028,6 +1033,7 @@ async def create_story_setting_run(data: dict, project_id: str | None = None):
                 app_context.story_store,
                 worker_id=data.get("worker_id", "storyide-api-worker"),
                 lease_seconds=data.get("lease_seconds", 120),
+                notes_root=get_project_notes_dir(project_id, create=False),
             ).run_once(run["job"]["id"])
             run = narrative.sync_run(run["id"])
         run["candidates"] = (
@@ -1117,6 +1123,46 @@ async def list_story_narrative_runs(
         raise workflow_http_error(exc) from exc
 
 
+@api_router.get("/story/narrative-runs/latest-review", tags=["Story"])
+async def get_latest_story_narrative_review_report(
+    chapter_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_narrative(project_id).latest_review_report(chapter_id)
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.post("/story/narrative-runs/{review_run_id}/revise", tags=["Story"])
+async def confirm_story_review_revision(
+    review_run_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_narrative(project_id).confirm_chapter_review_revision(
+            review_run_id,
+            report_fingerprint=data.get("report_fingerprint", ""),
+            selections=data.get("selections", []),
+            author_instruction=data.get("author_instruction", ""),
+            idempotency_key=data.get("idempotency_key", ""),
+        )
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.get("/story/narrative-runs/{review_run_id}/revision", tags=["Story"])
+async def get_story_review_revision_state(
+    review_run_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return get_story_narrative(project_id).review_revision_state(review_run_id)
+    except (NarrativeError, StoryStateError, JobError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
 @api_router.get("/story/narrative-runs/{run_id}", tags=["Story Control"])
 async def get_story_narrative_run(run_id: str, project_id: str | None = None):
     try:
@@ -1136,6 +1182,7 @@ async def run_story_narrative(run_id: str, data: dict | None = None, project_id:
                 context.story_store,
                 worker_id=(data or {}).get("worker_id", "storyide-api-worker"),
                 lease_seconds=(data or {}).get("lease_seconds", 120),
+                notes_root=get_project_notes_dir(project_id, create=False),
             ).run_once(run["job"]["id"])
         return narrative.sync_run(run_id)
     except (NarrativeError, StoryStateError, JobError, ProviderError, ValueError, TypeError) as exc:
@@ -1159,8 +1206,9 @@ async def retry_story_narrative(run_id: str, data: dict, project_id: str | None 
 
 
 @api_router.post("/story/narrative-runs/{run_id}/stage-draft", tags=["Story Control"])
-async def stage_story_draft(run_id: str, data: dict, project_id: str | None = None):
+async def stage_story_draft(run_id: str, data: dict, request: Request, project_id: str | None = None):
     try:
+        await require_story_json_write_budget(request)
         narrative = get_story_narrative(project_id)
         run = narrative.get_run(run_id)
         content = data.get("content") or _narrative_draft_text(run)
@@ -1181,7 +1229,9 @@ async def list_story_draft_candidates(
     project_id: str | None = None,
 ):
     try:
-        return {"candidates": get_story_narrative(project_id).list_candidates(chapter_id=chapter_id, status=status)}
+        return check_story_json_response({
+            "candidates": get_story_narrative(project_id).list_candidates(chapter_id=chapter_id, status=status)
+        })
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -1189,7 +1239,32 @@ async def list_story_draft_candidates(
 @api_router.get("/story/draft-candidates/{candidate_id}", tags=["Story Control"])
 async def get_story_draft_candidate(candidate_id: str, project_id: str | None = None):
     try:
-        return get_story_narrative(project_id).get_candidate(candidate_id)
+        return check_story_json_response(get_story_narrative(project_id).get_candidate(candidate_id))
+    except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
+        raise workflow_http_error(exc) from exc
+
+
+@api_router.patch("/story/draft-candidates/{candidate_id}", tags=["Story Control"])
+async def update_story_draft_candidate(candidate_id: str, data: dict, project_id: str | None = None):
+    try:
+        if len(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 512 * 1024:
+            raise NarrativeError("draft candidate update exceeds the 512 KiB request limit", code="request_too_large")
+        candidate = get_story_narrative(project_id).update_candidate_content(
+            candidate_id,
+            content=data.get("content"),
+            expected_content_hash=data.get("expected_content_hash"),
+            expected_revision_id=data.get("expected_revision_id"),
+        )
+        # Keep the write receipt small even when an author saves a near-limit chapter.
+        return {
+            "id": candidate["id"],
+            "status": candidate["status"],
+            "content_hash": candidate["content_hash"],
+            "base_revision_id": candidate["base_revision_id"],
+            "updated_at": candidate["updated_at"],
+            "has_working_copy": candidate["has_working_copy"],
+            "freshness": candidate["freshness"],
+        }
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 
@@ -1197,13 +1272,37 @@ async def get_story_draft_candidate(candidate_id: str, project_id: str | None = 
 @api_router.post("/story/draft-candidates/{candidate_id}/apply", tags=["Story Control"])
 async def apply_story_draft_candidate(candidate_id: str, data: dict | None = None, project_id: str | None = None):
     try:
-        return get_story_narrative(project_id).apply_draft(
+        payload = data or {}
+        if len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 512 * 1024:
+            raise NarrativeError("draft candidate apply exceeds the 512 KiB request limit", code="request_too_large")
+        if not str(payload.get("expected_revision_id") or "").strip():
+            raise NarrativeError("expected chapter revision is required", code="candidate_precondition_required")
+        if not str(payload.get("expected_candidate_hash") or "").strip():
+            raise NarrativeError("expected candidate content hash is required", code="candidate_precondition_required")
+        applied = get_story_narrative(project_id).apply_draft(
             candidate_id,
             adapter=get_chapter_adapter(project_id),
-            author=(data or {}).get("author", "author"),
-            expected_revision_id=(data or {}).get("expected_revision_id"),
-            author_message=(data or {}).get("author_message", ""),
+            author=payload.get("author", "author"),
+            expected_revision_id=payload.get("expected_revision_id"),
+            expected_candidate_hash=payload.get("expected_candidate_hash"),
+            author_message=payload.get("author_message", ""),
         )
+        draft = applied["draft"]
+        chapter = applied["chapter"]
+        return {
+            "draft": {
+                "id": draft["id"],
+                "status": draft["status"],
+                "applied_revision_id": draft.get("applied_revision_id"),
+                "content_hash": draft.get("content_hash"),
+            },
+            "chapter": {
+                "id": chapter["id"],
+                "current_revision_id": chapter["current_revision_id"],
+                "content_hash": chapter.get("content_hash"),
+                "updated_at": chapter["updated_at"],
+            },
+        }
     except (NarrativeError, StoryStateError, ValueError, TypeError) as exc:
         raise workflow_http_error(exc) from exc
 

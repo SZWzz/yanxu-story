@@ -9,7 +9,7 @@ def test_agent_routes_live_in_a_main_independent_router():
     from backend.http.routers.agent import api_router
 
     routes = api_router.routes
-    assert len(routes) == 46
+    assert len(routes) == 47
     paths = {route.path for route in routes}
     assert "/agent/memory" in paths
     assert "/agent/tasks" in paths

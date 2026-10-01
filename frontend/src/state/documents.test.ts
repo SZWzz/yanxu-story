@@ -92,6 +92,22 @@ describe('document state owner', () => {
     expect(draft.scrollTop).toBe(240);
   });
 
+  it('carries a quoted evidence range through the single open-path request', () => {
+    const evidence = { start: 3, end: 8, quote: '密信内容' };
+    useDocumentsStore.getState().requestOpenPath('章节/第一章.md', evidence);
+
+    expect(useDocumentsStore.getState().openRequest).toEqual({
+      path: '章节/第一章.md',
+      token: 1,
+      selection: evidence,
+    });
+    useDocumentsStore.getState().requestOpenPath('章节/第一章.md', evidence);
+    expect(useDocumentsStore.getState().openRequest?.token).toBe(2);
+    useDocumentsStore.getState().clearOpenRequest(2);
+    useDocumentsStore.getState().requestOpenPath('章节/第一章.md', evidence);
+    expect(useDocumentsStore.getState().openRequest?.token).toBe(3);
+  });
+
   it('adopts a newer server version only when the draft is clean', () => {
     const store = useDocumentsStore.getState();
     store.openDocument({ documentId: 'd1', path: 'a.md', content: 'A', fingerprint: 'f1' });

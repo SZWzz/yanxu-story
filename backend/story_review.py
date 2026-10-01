@@ -23,6 +23,10 @@ from .utils import get_note_content
 
 RULE_VERSION = "deterministic-v1"
 FINDING_SEVERITIES = {"error", "warning", "info"}
+CHAPTER_GOAL_LIMIT = 32
+CHAPTER_GOAL_TEXT_LIMIT = 20_000
+CHAPTER_GOAL_REPORT_BYTES = 512 * 1024
+CHAPTER_GOAL_STATUSES = {"completed", "unmet", "unknown"}
 
 
 class ReviewError(RuntimeError):
@@ -89,6 +93,238 @@ class ReviewService:
             context["canon_head"] = self._latest_commit_id(connection, self.store.project_id)
         context["fingerprint"] = hashlib.sha256(_json(context).encode("utf-8")).hexdigest()
         return context
+
+    def freeze_chapter_goal_snapshot(self, chapter_id: str) -> dict[str, Any]:
+        """Freeze explicit chapter goals and the exact current Markdown source."""
+        chapter = self.store.get_chapter(str(chapter_id or ""))
+        if chapter is None:
+            raise ReviewError("chapter_not_found")
+        contract = chapter.get("contract") or {}
+        if not isinstance(contract, Mapping):
+            raise ReviewError("chapter contract must be an object")
+
+        raw_goals = contract.get("goals", [])
+        if not isinstance(raw_goals, list):
+            raise ReviewError("chapter contract goals must be an array")
+        if len(raw_goals) > CHAPTER_GOAL_LIMIT:
+            raise ReviewError(f"chapter goals exceed the {CHAPTER_GOAL_LIMIT}-item limit")
+
+        goals: list[dict[str, str]] = []
+        seen_ids: set[str] = set()
+        for index, raw_goal in enumerate(raw_goals):
+            label = f"chapter goal[{index}]"
+            if not isinstance(raw_goal, Mapping):
+                raise ReviewError(f"{label} must be an object")
+            if set(raw_goal) != {"id", "text"}:
+                raise ReviewError(f"{label} must contain exactly id and text")
+            goal_id = raw_goal.get("id")
+            goal_text = raw_goal.get("text")
+            if (
+                not isinstance(goal_id, str)
+                or not goal_id.strip()
+                or goal_id != goal_id.strip()
+                or len(goal_id) > 160
+            ):
+                raise ReviewError(f"{label}.id must be stable non-empty text of at most 160 characters")
+            if goal_id in seen_ids:
+                raise ReviewError(f"duplicate chapter goal id: {goal_id}")
+            seen_ids.add(goal_id)
+            if (
+                not isinstance(goal_text, str)
+                or not goal_text.strip()
+                or len(goal_text) > CHAPTER_GOAL_TEXT_LIMIT
+            ):
+                raise ReviewError(
+                    f"{label}.text must be non-empty text of at most {CHAPTER_GOAL_TEXT_LIMIT} characters"
+                )
+            goals.append({"id": goal_id, "text": goal_text})
+
+        note_path = str(chapter.get("note_path") or "")
+        try:
+            content = get_note_content(str(self.notes_root or self.store.vault_root), note_path)
+        except (OSError, UnicodeError) as exc:
+            raise ReviewError("chapter body is unavailable") from exc
+        if content is None:
+            raise ReviewError("chapter body is unavailable")
+        body_hash = content_fingerprint(content)
+        if not chapter.get("content_hash") or body_hash != str(chapter.get("content_hash")):
+            raise ReviewError("chapter body does not match its current content hash")
+
+        snapshot = {
+            "state": "configured" if goals else "unconfigured",
+            "chapter_id": str(chapter["id"]),
+            "chapter_revision_id": str(chapter["current_revision_id"]),
+            "body_hash": body_hash,
+            "goals_fingerprint": hashlib.sha256(_json(goals).encode("utf-8")).hexdigest(),
+            "goals": goals,
+        }
+        if len(_json(snapshot).encode("utf-8")) > CHAPTER_GOAL_REPORT_BYTES:
+            raise ReviewError("chapter goal snapshot exceeds the 512 KiB request limit")
+        return snapshot
+
+    def current_chapter_goal_body(self, snapshot: Mapping[str, Any]) -> str:
+        """Return the body only while the frozen goal and chapter sources remain current."""
+        if not isinstance(snapshot, Mapping):
+            raise ReviewError("chapter goal snapshot is missing")
+        chapter_id = str(snapshot.get("chapter_id") or "")
+        current = self.freeze_chapter_goal_snapshot(chapter_id)
+        if _json(current) != _json(dict(snapshot)):
+            raise ReviewError("chapter goals or source changed after review was queued")
+        chapter = self.store.get_chapter(chapter_id)
+        try:
+            content = (
+                get_note_content(
+                    str(self.notes_root or self.store.vault_root),
+                    str(chapter.get("note_path") or ""),
+                )
+                if chapter
+                else None
+            )
+        except (OSError, UnicodeError) as exc:
+            raise ReviewError("chapter body is unavailable") from exc
+        if content is None or content_fingerprint(content) != str(snapshot.get("body_hash") or ""):
+            raise ReviewError("chapter body changed after review was queued")
+        return content
+
+    def chapter_goal_report_freshness(self, report: Mapping[str, Any]) -> dict[str, str]:
+        chapter_id = str(report.get("chapter_id") or "")
+        try:
+            current = self.freeze_chapter_goal_snapshot(chapter_id)
+        except (ReviewError, OSError, UnicodeError, ValueError, TypeError, KeyError):
+            return {"state": "stale", "reason": "chapter_goal_source_unavailable"}
+        for field in (
+            "chapter_id", "chapter_revision_id", "body_hash", "goals_fingerprint"
+        ):
+            if str(current.get(field) or "") != str(report.get(field) or ""):
+                return {"state": "stale", "reason": "chapter_goal_source_changed"}
+        if str(current.get("state") or "") != str(report.get("goal_state") or ""):
+            return {"state": "stale", "reason": "chapter_goal_source_changed"}
+        return {"state": "fresh", "reason": ""}
+
+    def validate_chapter_goal_results(
+        self,
+        snapshot: Mapping[str, Any],
+        goal_results: Any,
+        *,
+        body: str,
+    ) -> dict[str, Any]:
+        """Validate report coverage and byte-exact, revision-bound evidence locations."""
+        if not isinstance(snapshot, Mapping) or not isinstance(body, str):
+            raise ReviewError("chapter goal source cannot be verified")
+        if content_fingerprint(body) != str(snapshot.get("body_hash") or ""):
+            raise ReviewError("chapter body does not match the frozen review hash")
+        goals = snapshot.get("goals")
+        if not isinstance(goals, list):
+            raise ReviewError("frozen chapter goals are malformed")
+        if not isinstance(goal_results, list):
+            raise ReviewError("goal_results must be an array")
+        if len(_json(goal_results).encode("utf-8")) > CHAPTER_GOAL_REPORT_BYTES:
+            raise ReviewError("chapter goal report exceeds the 512 KiB response limit")
+
+        if not goals:
+            if goal_results:
+                raise ReviewError("model cannot invent goals when the chapter has none configured")
+            return {
+                "protocol_version": 1,
+                "state": "unconfigured",
+                "goal_state": "unconfigured",
+                "verification": "pending_author_review",
+                "chapter_id": str(snapshot.get("chapter_id") or ""),
+                "chapter_revision_id": str(snapshot.get("chapter_revision_id") or ""),
+                "body_hash": str(snapshot.get("body_hash") or ""),
+                "goals_fingerprint": str(snapshot.get("goals_fingerprint") or ""),
+                "goals": [],
+                "results": [],
+            }
+
+        goals_by_id: dict[str, Mapping[str, Any]] = {}
+        for goal in goals:
+            if (
+                not isinstance(goal, Mapping)
+                or not isinstance(goal.get("id"), str)
+                or not goal["id"].strip()
+                or not isinstance(goal.get("text"), str)
+                or not goal["text"].strip()
+            ):
+                raise ReviewError("frozen chapter goals contain malformed entries")
+            if goal["id"] in goals_by_id:
+                raise ReviewError("frozen chapter goals contain duplicate ids")
+            goals_by_id[goal["id"]] = goal
+        results_by_id: dict[str, dict[str, Any]] = {}
+        for index, raw_result in enumerate(goal_results):
+            label = f"goal result[{index}]"
+            if not isinstance(raw_result, Mapping):
+                raise ReviewError(f"{label} must be an object")
+            if set(raw_result) != {"goal_id", "status", "reason", "evidence"}:
+                raise ReviewError(f"{label} must contain exactly goal_id, status, reason, and evidence")
+            goal_id = raw_result.get("goal_id")
+            if not isinstance(goal_id, str) or goal_id not in goals_by_id:
+                raise ReviewError(f"{label} references an unknown chapter goal id")
+            if goal_id in results_by_id:
+                raise ReviewError(f"duplicate chapter goal result id: {goal_id}")
+            status = raw_result.get("status")
+            if not isinstance(status, str) or status not in CHAPTER_GOAL_STATUSES:
+                raise ReviewError(f"{label}.status is unsupported")
+            reason = raw_result.get("reason")
+            if not isinstance(reason, str) or not reason.strip():
+                raise ReviewError(f"{label}.reason must be non-empty text")
+            evidence = raw_result.get("evidence")
+            if not isinstance(evidence, list):
+                raise ReviewError(f"{label}.evidence must be an array")
+            if status in {"completed", "unmet"} and not evidence:
+                raise ReviewError(f"{label} needs verbatim evidence for {status}")
+
+            validated_evidence: list[dict[str, Any]] = []
+            for evidence_index, raw_evidence in enumerate(evidence):
+                evidence_label = f"{label}.evidence[{evidence_index}]"
+                if not isinstance(raw_evidence, Mapping):
+                    raise ReviewError(f"{evidence_label} must be an object")
+                if set(raw_evidence) != {"quote", "start", "end", "revision_id"}:
+                    raise ReviewError(f"{evidence_label} must contain exactly quote, start, end, and revision_id")
+                quote = raw_evidence.get("quote")
+                start = raw_evidence.get("start")
+                end = raw_evidence.get("end")
+                revision_id = raw_evidence.get("revision_id")
+                if not isinstance(quote, str) or not quote:
+                    raise ReviewError(f"{evidence_label}.quote must be non-empty text")
+                if (
+                    isinstance(start, bool)
+                    or not isinstance(start, int)
+                    or isinstance(end, bool)
+                    or not isinstance(end, int)
+                    or start < 0
+                    or end <= start
+                    or end > len(body)
+                    or body[start:end] != quote
+                ):
+                    raise ReviewError(f"{evidence_label} does not exactly locate its quote in the current body")
+                if revision_id != snapshot.get("chapter_revision_id"):
+                    raise ReviewError(f"{evidence_label} references the wrong chapter revision")
+                validated_evidence.append(
+                    {"quote": quote, "start": start, "end": end, "revision_id": revision_id}
+                )
+            results_by_id[goal_id] = {
+                "goal_id": goal_id,
+                "status": status,
+                "reason": reason,
+                "evidence": validated_evidence,
+            }
+
+        missing = [goal["id"] for goal in goals if goal["id"] not in results_by_id]
+        if missing:
+            raise ReviewError("goal report is missing targets: " + ", ".join(missing))
+        return {
+            "protocol_version": 1,
+            "state": "valid",
+            "goal_state": "configured",
+            "verification": "pending_author_review",
+            "chapter_id": str(snapshot.get("chapter_id") or ""),
+            "chapter_revision_id": str(snapshot.get("chapter_revision_id") or ""),
+            "body_hash": str(snapshot.get("body_hash") or ""),
+            "goals_fingerprint": str(snapshot.get("goals_fingerprint") or ""),
+            "goals": list(goals),
+            "results": [results_by_id[goal["id"]] for goal in goals],
+        }
 
     def _finding(self, row: Any) -> dict[str, Any]:
         item = dict(row)

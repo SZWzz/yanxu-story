@@ -13,6 +13,7 @@ import {
   fetchArtifactPage,
   fetchProjectArtifact,
   fetchProjectArtifactPage,
+  continueRecoveryCandidate,
   reviseArtifact,
   applyArtifact,
   previewArtifactApply,
@@ -341,6 +342,26 @@ describe('session mutations', () => {
     ).toMatchObject({ kind: 'accepted', created: false });
   });
 
+  it('treats an unreadable accepted response as an unknown submission outcome', async () => {
+    globalThis.fetch = (async () => ({
+      ok: true,
+      status: 202,
+      json: async () => { throw new SyntaxError('truncated response body'); },
+    }) as unknown as Response) as typeof fetch;
+
+    expect(await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-uncertain', content: '首条连接中断后仍可能已入队',
+    })).toEqual({ kind: 'unknown', detail: 'malformed submission payload' });
+  });
+
+  it('treats a server error as unknown because the turn may already be durable', async () => {
+    respond(500, { detail: 'event persistence failed after turn creation' });
+
+    expect(await sendMessage('alpha', {
+      sessionId: 's1', requestId: 'req-server-error', content: '服务端可能已经创建了回合',
+    })).toEqual({ kind: 'unknown', detail: 'http-500' });
+  });
+
   it('surfaces the reused-request-id conflict as its own outcome', async () => {
     respond(409, { detail: 'request_id was already used with different content' });
     expect(
@@ -527,6 +548,37 @@ const artifactSummary = {
 };
 
 describe('artifacts', () => {
+  it('continues a recovery candidate with an empty POST and preserves stale-source feedback', async () => {
+    const continuedArtifact = {
+      ...artifactSummary,
+      incomplete: true,
+      source_manifest: { source: 'chapter', recovery: { resolution_state: 'continued' } },
+    };
+    respond(202, {
+      created: true,
+      session: sessionPayload,
+      turn: { id: 'recovery-turn', status: 'queued' },
+      artifact: continuedArtifact,
+    });
+    const continued = await continueRecoveryCandidate('alpha', 's1', 'artifact/1');
+    expect(continued).toMatchObject({
+      kind: 'accepted', created: true, turn: { id: 'recovery-turn', status: 'queued' },
+      artifact: continuedArtifact,
+    });
+    expect(calls[0]).toEqual({
+      method: 'POST',
+      url: '/api/agent/sessions/s1/artifacts/artifact%2F1/continue?project_id=alpha',
+      body: undefined,
+    });
+
+    respond(409, {
+      detail: { code: 'recovery_source_stale', message: '来源已变化，请查看或复制残稿。' },
+    });
+    expect(await continueRecoveryCandidate('alpha', 's1', 'artifact/1')).toEqual({
+      kind: 'context-stale', message: '来源已变化，请查看或复制残稿。',
+    });
+  });
+
   it('asks for a page with the parameters the backend understands', async () => {
     respond(200, {
       project_id: 'alpha',

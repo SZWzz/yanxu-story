@@ -220,7 +220,11 @@ def test_a_wider_read_lands_in_history_and_the_next_pov_turn_does_not_carry_it(t
         update_model_settings(
             store, provider="openai", base_url=stub.base_url, model="stub-writer", api_key="sk-stub-test"
         )
-        service = AgentService(lambda _pid: store, lambda _pid: root)
+        service = AgentService(
+            lambda _pid: store,
+            lambda _pid: _notes,
+            workspace_root_provider=lambda _pid: root,
+        )
 
         async def exercise():
             session = service.create_session("alpha")

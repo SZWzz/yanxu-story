@@ -20,7 +20,13 @@ const ISSUE_TEXT: Record<string, string> = {
   chapter_content_missing: '有章节的正文文件读不到',
 };
 
-export function DeliveryPanel({ projectId }: { projectId: string }) {
+export function DeliveryPanel({
+  projectId,
+  onOpenDocument,
+}: {
+  projectId: string;
+  onOpenDocument?: (path: string) => void;
+}) {
   const preview = useDeliveryStore((state) => state.preview);
   const artifacts = useDeliveryStore((state) => state.artifacts);
   const format = useDeliveryStore((state) => state.format);
@@ -90,12 +96,30 @@ export function DeliveryPanel({ projectId }: { projectId: string }) {
 
       {preview && preview.status !== 'ready' ? (
         <ul className="rounded border border-line bg-inset p-2 text-[12px]" data-testid="delivery-issues">
-          {preview.issues.map((issue, index) => (
-            <li key={`${issue.code}-${issue.chapter_id ?? index}`}>
-              {ISSUE_TEXT[issue.code] ?? issue.code}
-              {issue.note_path ? `（${issue.note_path}）` : ''}
-            </li>
-          ))}
+          {preview.issues.map((issue, index) => {
+            const chapter = issue.chapter_id
+              ? preview.chapters?.find((row) => row.id === issue.chapter_id)
+              : undefined;
+            const notePath = issue.note_path ?? chapter?.note_path;
+            return (
+              <li key={`${issue.code}-${issue.chapter_id ?? index}`} className="flex flex-wrap items-center justify-between gap-2 py-1">
+                <span>
+                  {ISSUE_TEXT[issue.code] ?? issue.code}
+                  {chapter ? `（${chapter.title} · ${chapter.note_path}）` : issue.note_path ? `（${issue.note_path}）` : ''}
+                </span>
+                {notePath && onOpenDocument ? (
+                  <Button
+                    size="xs"
+                    variant="quiet"
+                    aria-label={`打开对应文稿 ${chapter?.title ?? notePath}`}
+                    onClick={() => onOpenDocument(notePath)}
+                  >
+                    打开对应文稿
+                  </Button>
+                ) : null}
+              </li>
+            );
+          })}
         </ul>
       ) : null}
 

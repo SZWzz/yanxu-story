@@ -80,6 +80,13 @@ const optionTexts = (select: HTMLElement) =>
   Array.from(select.querySelectorAll('option')).map((node) => node.textContent?.trim() ?? '');
 
 describe('composer task type', () => {
+  it('keeps the chapter task summary collapsed until the author opens it', () => {
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    expect(screen.getByRole('button', { name: '本章任务' }).getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('region', { name: '本章任务详情' })).toBeNull();
+  });
+
   it('keeps the selected batch target visible beside the input until the author clears it', () => {
     render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
     act(() => useAgentStore.getState().setTaskBinding({
@@ -362,15 +369,47 @@ describe('composer 提交与草稿（F03 验收）', () => {
     mock.mockClear();
     // 故意让它悬着：`fireEvent` 会把微任务冲干净，若 mock 立刻 resolve，
     // 第二击时那一笔早已落地 —— 那样测的就不是"待定期间"（第一版就是这么误判过一次）。
-    mock.mockImplementation(() => new Promise(() => {}) as ReturnType<typeof sendMessage>);
+    let resolveFirst!: (result: Awaited<ReturnType<typeof sendMessage>>) => void;
+    mock.mockImplementation(() => new Promise((resolve) => { resolveFirst = resolve; }));
     useAgentStore.getState().setDraft('s1', '写一段');
     const store = useAgentStore.getState();
     const first = store.submit('alpha', 's1');
     const second = store.submit('alpha', 's1');
     expect(await second).toBe('in-flight');
     expect(mock).toHaveBeenCalledTimes(1);
-    void first;
+    resolveFirst({ kind: 'failed', detail: 'stubbed' });
+    await first;
     mock.mockImplementation(previous ?? (async () => ({ kind: 'failed', detail: 'stubbed' })));
+  });
+
+  it('首连失败保留原文并以同一请求和上下文显式重试', async () => {
+    const agentService = await import('../../services/agent');
+    const send = vi.mocked(agentService.sendMessage);
+    const preview = vi.mocked(agentService.previewAgentContext);
+    send.mockClear();
+    preview.mockClear();
+    send
+      .mockResolvedValueOnce({ kind: 'failed', detail: 'network' })
+      .mockResolvedValueOnce({
+        kind: 'accepted', created: false, session: {} as never, turn: { id: 'turn_recovered' } as never,
+      });
+    useAgentStore.getState().setDraft('s1', '断线也要保留这句写作要求');
+    render(<Composer projectId="alpha" sessionId="s1" onOpenSettings={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect((await screen.findByRole('alert')).textContent).toContain('提交结果未知');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).value)
+      .toBe('断线也要保留这句写作要求');
+    expect((screen.getByRole('textbox', { name: '创作要求' }) as HTMLTextAreaElement).readOnly).toBe(true);
+    expect(screen.getByRole('button', { name: '核对并重试原请求' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '核对并重试原请求' }));
+    await waitFor(() => expect(useAgentStore.getState().pending.s1).toBeUndefined());
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][1]).toEqual(send.mock.calls[0][1]);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(useAgentStore.getState().drafts.s1).toBe('');
   });
 
   it('切走再切回，草稿一字不丢', () => {

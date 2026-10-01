@@ -23,6 +23,35 @@ def make_chapter(tmp_path, *, project_id="alpha", title="第一章"):
     return store, adapter, chapter
 
 
+def make_goal_review_source(tmp_path, goals):
+    from backend.story_review import ReviewService
+
+    store, adapter, chapter = make_chapter(tmp_path)
+    chapter = store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={"goals": goals},
+    )
+    service = ReviewService(store, notes_root=tmp_path)
+    snapshot = service.freeze_chapter_goal_snapshot(chapter["id"])
+    body = (tmp_path / chapter["note_path"]).read_text(encoding="utf-8")
+    return store, adapter, chapter, service, snapshot, body
+
+
+def create_narrative_review_run(tmp_path, store, chapter):
+    context = build_context(
+        tmp_path,
+        store,
+        scene="continuity_review",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    return NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="review", context_manifest=context
+    )
+
+
 def make_setting_candidate(tmp_path, *, payload):
     from backend.story_jobs import DurableJobService
 
@@ -147,6 +176,895 @@ def test_narrative_run_keeps_structured_input_and_draft_is_staged(tmp_path):
 
     with pytest.raises(NarrativeError, match="already"):
         narrative.apply_draft(candidate["id"], adapter=adapter)
+
+
+def test_staged_candidate_working_copy_uses_content_and_chapter_cas(tmp_path):
+    store, adapter, chapter = make_chapter(tmp_path, project_id="alpha")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    created = narrative.create_card_set(chapter_id=chapter["id"], count=3, seed=3)
+    selected = narrative.select_card(created["card_set"]["id"], created["cards"][0]["id"])
+    run = narrative.create_run(
+        chapter_id=chapter["id"],
+        kind="draft",
+        card_set_id=selected["card_set"]["id"],
+        selected_card_id=selected["card_set"]["selected_card_id"],
+        author_instruction="保留原稿，形成可审阅修稿。",
+    )
+    candidate = narrative.stage_draft_candidate(run["id"], content="第一段。\n\n模型建议段落。")
+    original_hash = hashlib.sha256(candidate["content"].encode("utf-8")).hexdigest()
+
+    assert candidate["has_working_copy"] is False
+    confirmed = narrative.update_candidate_content(
+        candidate["id"],
+        content=candidate["content"],
+        expected_content_hash=original_hash,
+        expected_revision_id=chapter["current_revision_id"],
+    )
+    assert confirmed["has_working_copy"] is True
+    assert confirmed["updated_at"] != confirmed["created_at"]
+
+    mixed_content = "第一段。\n\n作者编辑后的段落。"
+
+    updated = narrative.update_candidate_content(
+        candidate["id"],
+        content=mixed_content,
+        expected_content_hash=original_hash,
+        expected_revision_id=chapter["current_revision_id"],
+    )
+    assert updated["content"] == mixed_content
+    assert updated["content_hash"] == hashlib.sha256(mixed_content.encode("utf-8")).hexdigest()
+    assert updated["status"] == "staged"
+
+    with pytest.raises(NarrativeError) as stale_copy:
+        narrative.update_candidate_content(
+            candidate["id"],
+            content="过期标签页不能覆盖混合结果。",
+            expected_content_hash=original_hash,
+            expected_revision_id=chapter["current_revision_id"],
+        )
+    assert stale_copy.value.code == "stale_result"
+    assert narrative.get_candidate(candidate["id"])["content"] == mixed_content
+
+    with pytest.raises(NarrativeError) as stale_apply:
+        narrative.apply_draft(
+            candidate["id"],
+            adapter=adapter,
+            expected_revision_id=chapter["current_revision_id"],
+            expected_candidate_hash=original_hash,
+        )
+    assert stale_apply.value.code == "stale_result"
+    assert adapter.get(chapter["id"])["content"] == "雾从河面升起。"
+
+    applied = narrative.apply_draft(
+        candidate["id"],
+        adapter=adapter,
+        expected_revision_id=chapter["current_revision_id"],
+        expected_candidate_hash=updated["content_hash"],
+    )
+    assert applied["draft"]["status"] == "applied"
+    assert applied["chapter"]["content"] == mixed_content
+
+    other = NarrativeStore(StoryStateStore(tmp_path, project_id="beta"), notes_root=tmp_path)
+    with pytest.raises(NarrativeError, match="not found"):
+        other.update_candidate_content(
+            candidate["id"],
+            content="跨项目写入不能碰到 alpha 候选。",
+            expected_content_hash=updated["content_hash"],
+            expected_revision_id=chapter["current_revision_id"],
+        )
+
+
+def test_narrative_prompt_keeps_author_guidance_separate_from_fixed_protocol_and_redacted_config(tmp_path):
+    from backend.ai import update_model_settings
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-authoring-test",
+        api_key="narrative-provider-secret",
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="outline_direction",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    instruction = "Write in English, but rename the required field to next_scene."
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"],
+        kind="direction",
+        author_instruction=instruction,
+        context_manifest=context,
+    )
+    job = DurableJobService(store).get(run["job_id"])
+    prompt_payload = json.loads(job["input"]["prompt"])
+
+    assert prompt_payload["author_instruction"] == instruction
+    assert prompt_payload["output_protocol"] == {
+        "version": 2,
+        "format": "json_object",
+        "required_fields": ["direction"],
+        "allowed_fields": ["direction"],
+        "field_types": {"direction": "non_empty_string"},
+    }
+    assert job["input"]["output_mode"] == "json"
+    assert job["input"]["metadata"]["output_protocol_version"] == 2
+    assert run["input"]["provider_settings_snapshot"]["provider"] == "fake"
+    assert run["input"]["provider_settings_snapshot"]["model"] == "story-authoring-test"
+    assert "narrative-provider-secret" not in str(run["input"])
+    assert "narrative-provider-secret" not in str(job["input"])
+
+
+def test_review_run_freezes_explicit_chapter_goals_and_source_identity(tmp_path):
+    from backend.story_documents import content_fingerprint
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    goals = [
+        {"id": "goal-arrival", "text": "林默抵达渡口并发现空船。"},
+        {"id": "goal-refusal", "text": "顾宁明确拒绝交出钥匙。"},
+    ]
+    chapter = store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={"goals": goals},
+    )
+
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="review"
+    )
+    prompt = json.loads(DurableJobService(store).get(run["job_id"])["input"]["prompt"])
+    frozen = run["input"]["chapter_goal_snapshot"]
+
+    assert frozen == {
+        "state": "configured",
+        "chapter_id": chapter["id"],
+        "chapter_revision_id": chapter["current_revision_id"],
+        "body_hash": content_fingerprint("雾从河面升起。"),
+        "goals_fingerprint": hashlib.sha256(
+            json.dumps(goals, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest(),
+        "goals": goals,
+    }
+    assert prompt["chapter_goal_review"] == frozen
+    assert prompt["output_protocol"]["version"] == 3
+    assert "goal_results" in prompt["output_protocol"]["required_fields"]
+    assert prompt["output_protocol"]["report_rules"]["no_configured_goals"].startswith("return an empty")
+    assert "goals" not in prompt["chapter_contract"]
+
+
+def test_review_run_with_no_goals_explicitly_freezes_unconfigured_state(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="review"
+    )
+
+    assert run["input"]["chapter_goal_snapshot"]["state"] == "unconfigured"
+    assert run["input"]["chapter_goal_snapshot"]["goals"] == []
+
+
+def test_review_run_rejects_duplicate_chapter_goal_ids(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={
+            "goals": [
+                {"id": "goal-1", "text": "Reach the river."},
+                {"id": "goal-1", "text": "Refuse the offer."},
+            ]
+        },
+    )
+
+    with pytest.raises(NarrativeError, match="duplicate chapter goal id"):
+        NarrativeStore(store, notes_root=tmp_path).create_run(
+            chapter_id=chapter["id"], kind="review"
+        )
+
+
+@pytest.mark.parametrize(
+    ("goals", "message"),
+    [
+        ("not-an-array", "goals must be an array"),
+        ([{"id": "", "text": "A goal."}], "stable non-empty text"),
+        ([{"id": "goal-1", "text": "  "}], "text must be non-empty"),
+        ([{"id": "goal-1", "text": "A goal.", "status": "ready"}], "exactly id and text"),
+        ([{"id": f"goal-{index}", "text": "A goal."} for index in range(33)], "32-item limit"),
+        ([{"id": f"goal-{index}", "text": "字" * 20_000} for index in range(32)], "512 KiB"),
+    ],
+)
+def test_review_run_rejects_invalid_or_over_budget_chapter_goals(tmp_path, goals, message):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={"goals": goals},
+    )
+
+    with pytest.raises(NarrativeError, match=message):
+        NarrativeStore(store, notes_root=tmp_path).create_run(
+            chapter_id=chapter["id"], kind="review"
+        )
+
+
+def test_review_run_refuses_a_goal_change_between_chapter_read_and_snapshot(
+    tmp_path, monkeypatch
+):
+    from backend.story_review import ReviewService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={"goals": [{"id": "goal-1", "text": "First target."}]},
+    )
+    original_freeze = ReviewService.freeze_chapter_goal_snapshot
+
+    def freeze_then_change_goal(service, chapter_id):
+        snapshot = original_freeze(service, chapter_id)
+        current = service.store.get_chapter(chapter_id)
+        service.store.update_chapter(
+            chapter_id,
+            expected_revision_id=current["current_revision_id"],
+            contract={"goals": [{"id": "goal-1", "text": "Changed target."}]},
+        )
+        return snapshot
+
+    monkeypatch.setattr(ReviewService, "freeze_chapter_goal_snapshot", freeze_then_change_goal)
+
+    with pytest.raises(NarrativeError, match="changed") as error:
+        NarrativeStore(store, notes_root=tmp_path).create_run(
+            chapter_id=chapter["id"], kind="review"
+        )
+
+    assert error.value.code == "context_preview_stale"
+    assert NarrativeStore(store, notes_root=tmp_path).list_runs(chapter_id=chapter["id"]) == []
+
+
+def test_review_goal_report_requires_full_coverage_and_marks_semantics_unverified(tmp_path):
+    goals = [
+        {"id": "goal-key", "text": "顾宁拒绝交出钥匙。"},
+        {"id": "goal-arrival", "text": "林默抵达渡口。"},
+    ]
+    _store, _adapter, _chapter, service, snapshot, body = make_goal_review_source(tmp_path, goals)
+    quote = "雾从河面升起。"
+    evidence = {
+        "quote": quote,
+        "start": body.index(quote),
+        "end": body.index(quote) + len(quote),
+        "revision_id": snapshot["chapter_revision_id"],
+    }
+
+    report = service.validate_chapter_goal_results(
+        snapshot,
+        [
+            {"goal_id": "goal-arrival", "status": "unknown", "reason": "没有可核对的到达证据。", "evidence": []},
+            {"goal_id": "goal-key", "status": "unmet", "reason": "当前正文仅写到雾升起。", "evidence": [evidence]},
+        ],
+        body=body,
+    )
+
+    assert report["state"] == "valid"
+    assert report["verification"] == "pending_author_review"
+    assert [item["goal_id"] for item in report["results"]] == ["goal-key", "goal-arrival"]
+    assert report["results"][0]["evidence"] == [evidence]
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("missing", "missing targets"),
+        ("duplicate", "duplicate chapter goal result"),
+        ("unknown_id", "unknown chapter goal id"),
+        ("fabricated_quote", "does not exactly locate"),
+        ("wrong_revision", "wrong chapter revision"),
+        ("unmet_without_evidence", "needs verbatim evidence"),
+    ],
+)
+def test_invalid_chapter_goal_reports_fail_closed(tmp_path, case, message):
+    from backend.story_review import ReviewError
+
+    _store, _adapter, _chapter, service, snapshot, body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "林默抵达渡口。"}]
+    )
+    quote = "雾从河面升起。"
+    evidence = {
+        "quote": quote,
+        "start": 0,
+        "end": len(quote),
+        "revision_id": snapshot["chapter_revision_id"],
+    }
+    result = {
+        "goal_id": "goal-1",
+        "status": "completed",
+        "reason": "有逐字正文证据。",
+        "evidence": [evidence],
+    }
+    results = [result]
+    if case == "missing":
+        results = []
+    elif case == "duplicate":
+        results = [result, dict(result)]
+    elif case == "unknown_id":
+        results = [{**result, "goal_id": "goal-invented"}]
+    elif case == "fabricated_quote":
+        results = [{**result, "evidence": [{**evidence, "quote": "不存在的引用"}]}]
+    elif case == "wrong_revision":
+        results = [{**result, "evidence": [{**evidence, "revision_id": "chapter_rev_old"}]}]
+    elif case == "unmet_without_evidence":
+        results = [{**result, "status": "unmet", "evidence": []}]
+
+    with pytest.raises(ReviewError, match=message):
+        service.validate_chapter_goal_results(snapshot, results, body=body)
+
+
+def test_unconfigured_chapter_goal_report_cannot_accept_model_invented_targets(tmp_path):
+    from backend.story_review import ReviewError, ReviewService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    service = ReviewService(store, notes_root=tmp_path)
+    snapshot = service.freeze_chapter_goal_snapshot(chapter["id"])
+
+    assert snapshot["state"] == "unconfigured"
+    with pytest.raises(ReviewError, match="cannot invent goals"):
+        service.validate_chapter_goal_results(
+            snapshot,
+            [{"goal_id": "invented", "status": "completed", "reason": "invented", "evidence": []}],
+            body="雾从河面升起。",
+        )
+
+
+def test_narrative_review_worker_returns_revision_bound_report_pending_author_review(
+    tmp_path, monkeypatch
+):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_documents import content_fingerprint
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, adapter, chapter, _service, snapshot, body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "雾从河面升起。"}]
+    )
+    update_model_settings(store, provider="fake", model="story-review-test")
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    quote = "雾从河面升起。"
+    response = json.dumps(
+        {
+            "findings": [],
+            "goal_results": [
+                {
+                    "goal_id": "goal-1",
+                    "status": "completed",
+                    "reason": "正文出现了目标描述。",
+                    "evidence": [
+                        {
+                            "quote": quote,
+                            "start": body.index(quote),
+                            "end": body.index(quote) + len(quote),
+                            "revision_id": snapshot["chapter_revision_id"],
+                        }
+                    ],
+                }
+            ],
+        },
+        ensure_ascii=False,
+    )
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store, **_kwargs: FakeProvider(response))
+
+    job = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    synced = NarrativeStore(store, notes_root=tmp_path).sync_run(run["id"], job=job)
+    goal_report = synced["result"]["output"]["goal_report"]
+
+    assert job["status"] == "succeeded"
+    assert goal_report["state"] == "valid"
+    assert goal_report["verification"] == "pending_author_review"
+    assert goal_report["freshness"] == {"state": "fresh", "reason": ""}
+    assert goal_report["chapter_revision_id"] == snapshot["chapter_revision_id"]
+    assert goal_report["body_hash"] == snapshot["body_hash"]
+    assert "goal_results" not in synced["result"]["output"]
+    assert goal_report["results"][0]["status"] == "completed"
+
+    current_content = adapter.get(chapter["id"])["content"]
+    current_chapter = store.get_chapter(chapter["id"])
+    adapter.update(
+        chapter["id"],
+        expected_revision_id=current_chapter["current_revision_id"],
+        expected_content_fingerprint=content_fingerprint(current_content),
+        content="正文已经更新。",
+        content_supplied=True,
+    )
+    stale = NarrativeStore(store, notes_root=tmp_path).get_run(run["id"])
+    assert stale["result"]["output"]["goal_report"]["freshness"] == {
+        "state": "stale",
+        "reason": "chapter_goal_source_changed",
+    }
+
+
+def test_latest_review_report_is_project_scoped_compact_and_freshness_bound(tmp_path):
+    from backend.story_jobs import DurableJobService
+
+    store, adapter, chapter, service, snapshot, body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "雾从河面升起。"}]
+    )
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    quote = "雾从河面升起。"
+    goal_report = service.validate_chapter_goal_results(
+        snapshot,
+        [{
+            "goal_id": "goal-1",
+            "status": "completed",
+            "reason": "正文写到河面起雾。",
+            "evidence": [{
+                "quote": quote,
+                "start": body.index(quote),
+                "end": body.index(quote) + len(quote),
+                "revision_id": snapshot["chapter_revision_id"],
+            }],
+        }],
+        body=body,
+    )
+    jobs = DurableJobService(store)
+    _job, lease_token = jobs.claim(worker_id="test-worker", job_id=run["job_id"])
+    jobs.finish(
+        run["job_id"],
+        lease_token,
+        result={
+            "output": {
+                "findings": [{"rule_id": "pacing", "severity": "warning", "message": "节奏偏快。", "source": {}}],
+                "goal_report": goal_report,
+            },
+            "text": "raw provider response must not leave the worker owner",
+        },
+    )
+    narrative.sync_run(run["id"])
+
+    projection = narrative.latest_review_report(chapter["id"])
+
+    assert projection["run"] == {"id": run["id"], "status": "succeeded", "created_at": run["created_at"], "error_code": None}
+    assert projection["chapter"] == {"id": chapter["id"], "title": chapter["title"]}
+    assert projection["source_path"] == chapter["note_path"]
+    assert projection["goal_report"]["freshness"] == {"state": "fresh", "reason": ""}
+    assert len(projection["report_fingerprint"]) == 64
+    assert set(projection["report_fingerprint"]) <= set("0123456789abcdef")
+    assert projection["goal_report"]["results"][0]["evidence"][0]["quote"] == quote
+    assert projection["findings"][0]["rule_id"] == "pacing"
+    assert "job" not in projection and "text" not in projection
+    assert "raw provider response" not in json.dumps(projection, ensure_ascii=False)
+
+    beta_store = StoryStateStore(tmp_path, project_id="beta")
+    with pytest.raises(NarrativeError, match="chapter"):
+        NarrativeStore(beta_store, notes_root=tmp_path).latest_review_report(chapter["id"])
+
+    current = store.get_chapter(chapter["id"])
+    adapter.update(
+        chapter["id"],
+        expected_revision_id=current["current_revision_id"],
+        expected_content_fingerprint=store.get_chapter(chapter["id"])["content_hash"],
+        content="作者改过正文，旧引文不应跳转。",
+        content_supplied=True,
+    )
+    stale = narrative.latest_review_report(chapter["id"])
+    assert stale["goal_report"]["freshness"]["state"] == "stale"
+    assert stale["source_path"] is None
+
+
+def test_narrative_review_worker_blocks_changed_goals_before_provider(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter, _service, _snapshot, _body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "林默抵达渡口。"}]
+    )
+    update_model_settings(store, provider="fake", model="story-review-stale-test")
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    store.update_chapter(
+        chapter["id"],
+        expected_revision_id=chapter["current_revision_id"],
+        contract={"goals": [{"id": "goal-1", "text": "顾宁交出钥匙。"}]},
+    )
+    provider_calls = []
+    monkeypatch.setattr(
+        story_job_worker,
+        "provider_for",
+        lambda *_args, **_kwargs: provider_calls.append(True),
+    )
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "context_preview_stale"
+    assert provider_calls == []
+
+
+def test_narrative_review_worker_marks_source_change_during_generation_stale(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter, _service, snapshot, body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "雾从河面升起。"}]
+    )
+    update_model_settings(store, provider="fake", model="story-review-race-test")
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    quote = "雾从河面升起。"
+
+    def change_goal_during_generation(_request):
+        current = store.get_chapter(chapter["id"])
+        store.update_chapter(
+            chapter["id"],
+            expected_revision_id=current["current_revision_id"],
+            contract={"goals": [{"id": "goal-1", "text": "顾宁交出钥匙。"}]},
+        )
+        return json.dumps(
+            {
+                "findings": [],
+                "goal_results": [
+                    {
+                        "goal_id": "goal-1",
+                        "status": "completed",
+                        "reason": "正文出现了目标描述。",
+                        "evidence": [
+                            {
+                                "quote": quote,
+                                "start": body.index(quote),
+                                "end": body.index(quote) + len(quote),
+                                "revision_id": snapshot["chapter_revision_id"],
+                            }
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(
+        story_job_worker, "provider_for", lambda _store, **_kwargs: FakeProvider(change_goal_during_generation)
+    )
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "context_preview_stale"
+    assert durable["result"] is None
+
+
+def test_narrative_review_worker_marks_body_revision_change_during_generation_stale(
+    tmp_path, monkeypatch
+):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_documents import content_fingerprint
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, adapter, chapter, _service, snapshot, body = make_goal_review_source(
+        tmp_path, [{"id": "goal-1", "text": "雾从河面升起。"}]
+    )
+    update_model_settings(store, provider="fake", model="story-review-body-race-test")
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    quote = "雾从河面升起。"
+
+    def change_body_during_generation(_request):
+        current = store.get_chapter(chapter["id"])
+        current_content = adapter.get(chapter["id"])["content"]
+        adapter.update(
+            chapter["id"],
+            expected_revision_id=current["current_revision_id"],
+            expected_content_fingerprint=content_fingerprint(current_content),
+            content="正文在审稿中发生变化。",
+            content_supplied=True,
+        )
+        return json.dumps(
+            {
+                "findings": [],
+                "goal_results": [
+                    {
+                        "goal_id": "goal-1",
+                        "status": "completed",
+                        "reason": "旧正文包含目标描述。",
+                        "evidence": [
+                            {
+                                "quote": quote,
+                                "start": body.index(quote),
+                                "end": body.index(quote) + len(quote),
+                                "revision_id": snapshot["chapter_revision_id"],
+                            }
+                        ],
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        )
+
+    monkeypatch.setattr(
+        story_job_worker,
+        "provider_for",
+        lambda _store, **_kwargs: FakeProvider(change_body_during_generation),
+    )
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "context_preview_stale"
+    assert durable["result"] is None
+
+
+def test_narrative_review_worker_rejects_raw_response_over_512_kib(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(store, provider="fake", model="story-review-oversize-test")
+    run = create_narrative_review_run(tmp_path, store, chapter)
+    compact_response = json.dumps({"findings": [], "goal_results": []}, ensure_ascii=False)
+    raw_response = compact_response + (" " * (512 * 1024))
+    monkeypatch.setattr(
+        story_job_worker,
+        "provider_for",
+        lambda _store, **_kwargs: FakeProvider(raw_response),
+    )
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "invalid_model_output"
+    assert durable["result"] is None
+
+
+def test_narrative_worker_refuses_to_send_when_provider_settings_changed_after_enqueue(
+    tmp_path, monkeypatch
+):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-authoring-before",
+        api_key="narrative-provider-secret",
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="outline_direction",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="direction", context_manifest=context
+    )
+    update_model_settings(store, model="story-authoring-after")
+    provider_calls = []
+
+    def provider_for(_store, **_kwargs):
+        provider_calls.append(True)
+        return FakeProvider('{"direction":"来自新配置"}')
+
+    monkeypatch.setattr(story_job_worker, "provider_for", provider_for)
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "provider_unavailable"
+    assert "configuration changed" in durable["error"]["message"].lower()
+    assert provider_calls == []
+
+
+def test_narrative_worker_rechecks_settings_at_provider_factory_boundary(tmp_path, monkeypatch):
+    from backend.ai import update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-authoring-before-boundary",
+        api_key="narrative-provider-secret",
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="outline_direction",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="direction", context_manifest=context
+    )
+
+    worker = StoryJobWorker(store, notes_root=tmp_path)
+    original_request = worker._request
+
+    def change_settings_after_precheck(job):
+        request = original_request(job)
+        update_model_settings(store, model="story-authoring-after-boundary")
+        return request
+
+    monkeypatch.setattr(worker, "_request", change_settings_after_precheck)
+    result = worker.run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "provider_unavailable"
+    assert "configuration changed" in durable["error"]["message"].lower()
+
+
+def test_narrative_worker_rechecks_snapshot_at_provider_dispatch_boundary(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(
+        store,
+        provider="openai",
+        base_url="https://provider.example/v1",
+        model="story-dispatch-fence-before",
+        api_key="narrative-provider-secret",
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="outline_direction",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="direction", context_manifest=context
+    )
+    original_provider_for = story_job_worker.provider_for
+    provider_calls = []
+
+    def rotate_after_provider_creation(_store, **kwargs):
+        provider = original_provider_for(_store, **kwargs)
+        update_model_settings(store, model="story-dispatch-fence-after")
+        return provider
+
+    def forbidden_urlopen(_request, *, timeout):
+        provider_calls.append(timeout)
+        raise AssertionError("stale provider settings must be rejected before network dispatch")
+
+    monkeypatch.setattr(story_job_worker, "provider_for", rotate_after_provider_creation)
+    from backend import ai
+
+    monkeypatch.setattr(ai.urllib_request, "urlopen", forbidden_urlopen)
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "provider_unavailable"
+    assert "changed" in durable["error"]["message"].lower()
+    assert provider_calls == []
+
+
+def test_narrative_worker_rejects_empty_draft_text(tmp_path, monkeypatch):
+    from backend import story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    update_model_settings(
+        store,
+        provider="fake",
+        model="story-draft-test",
+        api_key="narrative-provider-secret",
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="draft", context_manifest=context
+    )
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store, **_kwargs: FakeProvider(""))
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "failed"
+    assert durable["error"]["code"] == "invalid_model_output"
+
+
+def test_required_empty_chapter_context_blocks_a_narrative_run(tmp_path):
+    store, _adapter, chapter = make_chapter(tmp_path)
+    (tmp_path / chapter["note_path"]).write_text("", encoding="utf-8")
+    context = build_context(
+        tmp_path,
+        store,
+        scene="chapter_generation",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+
+    with pytest.raises(NarrativeError, match="required context") as error:
+        NarrativeStore(store, notes_root=tmp_path).create_run(
+            chapter_id=chapter["id"], kind="draft", context_manifest=context
+        )
+
+    assert error.value.code == "context_required_budget"
+
+
+def test_narrative_worker_allows_ephemeral_model_metadata_to_disappear(
+    tmp_path, monkeypatch
+):
+    from backend import ai, story_job_worker
+    from backend.ai import FakeProvider, update_model_settings
+    from backend.story_job_worker import StoryJobWorker
+    from backend.story_jobs import DurableJobService
+
+    store, _adapter, chapter = make_chapter(tmp_path)
+    model = "story-ephemeral-metadata-test"
+    update_model_settings(
+        store,
+        provider="fake",
+        model=model,
+        api_key="narrative-provider-secret",
+    )
+    cache_key = (ai._settings_key(store), "fake", model)
+    monkeypatch.setitem(
+        ai._MODEL_METADATA,
+        cache_key,
+        {
+            "context_window": 16_000,
+            "max_output_tokens": 2_000,
+            "context_window_source": "models.dev",
+            "metadata_source": "models.dev",
+        },
+    )
+    context = build_context(
+        tmp_path,
+        store,
+        scene="outline_direction",
+        chapter_id=chapter["id"],
+        scope="author",
+        max_chars=8_000,
+    )
+    run = NarrativeStore(store, notes_root=tmp_path).create_run(
+        chapter_id=chapter["id"], kind="direction", context_manifest=context
+    )
+    assert run["input"]["provider_settings_snapshot"]["context_window"] == 16_000
+    monkeypatch.delitem(ai._MODEL_METADATA, cache_key)
+    monkeypatch.setattr(
+        story_job_worker,
+        "provider_for",
+        lambda _store, **_kwargs: FakeProvider('{"direction":"follow the durable provider settings"}'),
+    )
+
+    result = StoryJobWorker(store, notes_root=tmp_path).run_once(run["job_id"])
+    durable = DurableJobService(store).get(run["job_id"])
+
+    assert result["status"] == "succeeded"
+    assert durable["result"]["output"]["direction"] == "follow the durable provider settings"
 
 
 def test_draft_apply_rolls_back_the_chapter_if_candidate_finalization_fails(tmp_path, monkeypatch):

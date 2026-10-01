@@ -443,11 +443,14 @@ def _note_sources(
             sources.append(
                 _source(
                     f"chapter:{previous['id']}",
-                    "chapter",
+                    "chapter_text",
                     previous.get("title", Path(note_path).stem),
                     content,
                     priority=50,
-                    reason="当前章节之前的正文",
+                    reason=(
+                        "稿件顺序在目标章之前的章节正文"
+                        f"（章节状态：{_text(previous.get('status')) or 'unknown'}）"
+                    ),
                     project_id=store.project_id,
                     path=note_path,
                     status=previous.get("status", ""),
@@ -490,20 +493,30 @@ def _note_sources(
                     if isinstance(item, Mapping)
                 ),
             ]
+            snippet = str(result.get("snippet", ""))
+            start = result.get("snippet_start")
+            end = result.get("snippet_end")
+            locator = (
+                f"{start}-{end}"
+                if isinstance(start, int) and isinstance(end, int) and 0 <= start < end
+                else "search-snippet"
+            )
             source = _source(
                 f"note:{path}",
                 "note",
                 result.get("title", Path(path).stem),
-                "\n".join(item for item in (result.get("snippet", ""), *evidence_lines) if item),
+                "\n".join(item for item in (snippet, *evidence_lines) if item),
                 priority=70,
                 reason=f"混合 RAG 命中：{channel_label}",
                 project_id=store.project_id,
                 path=path,
-                locator="search-snippet",
+                locator=locator,
             )
             source.update(
                 {
                     "channels": channels,
+                    "context_window_atomic": bool(result.get("context_window_atomic", True)),
+                    "document_span_text": snippet,
                     "retrieval_score": result.get("score", 0),
                     "content_fingerprint": str(
                         result.get("content_fingerprint") or source.get("content_fingerprint") or ""
@@ -974,6 +987,8 @@ def build_context(
             ),
             "included_chars": int(row.get("included_chars") or 0),
             "included_tokens": int(row.get("included_tokens") or 0),
+            "required": bool(row.get("required", False)),
+            "requested_as": row.get("requested_as"),
             # 新层才有的信息，旧键之上叠加（旧消费者读不到也不影响）
             "bucket": row.get("bucket", ""),
             "relevance": int(row.get("relevance") or 0),
@@ -982,6 +997,7 @@ def build_context(
             "borrowed": bool(row.get("borrowed", False)),
             "partial": bool(row.get("partial", False)),
             "missing_range": row.get("missing_range"),
+            "atomic": bool(row.get("atomic", False)),
             # 这一行里嵌着的、被同一判定裁掉的别条记录数：不发出去的那几块也要能从清单上看见
             "embedded_withheld": int(row.get("embedded_withheld") or 0),
             "merged_source_ids": list(row.get("merged_source_ids") or []),

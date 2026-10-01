@@ -7,9 +7,12 @@ import hashlib
 import json
 import sqlite3
 import sys
+import threading
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
@@ -17,9 +20,17 @@ from pydantic import BaseModel
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
 from backend.agent_runtime.history import bounded_core_history  # noqa: E402
-from backend.agent_service import AgentService  # noqa: E402
+from backend.agent_core.types import AssistantMessage, StopReason, TextContent  # noqa: E402
+from backend.agent_service import (  # noqa: E402
+    AgentService,
+    AgentContextPreviewConflict,
+    _artifact_spec,
+    _incomplete_artifact_spec,
+)
 from backend.agent_store import AgentConflict, AgentExpired, AgentStore  # noqa: E402
+from backend.execution_admission import AdmissionError  # noqa: E402
 from backend.agent_tool_outcomes import ToolRejected  # noqa: E402
+from backend.document_service import DocumentService  # noqa: E402
 from backend.agent_tools import (  # noqa: E402
     AgentToolContext,
     AgentToolRegistry,
@@ -28,7 +39,7 @@ from backend.agent_tools import (  # noqa: E402
     build_story_tool_registry,
 )
 from backend.ai import ProviderUnavailable, update_model_settings  # noqa: E402
-from backend.story_backup import create_story_backup  # noqa: E402
+from backend.story_backup import create_story_backup, restore_story_backup  # noqa: E402
 from backend.story_state import StoryStateStore  # noqa: E402
 from core_script import core_script  # noqa: E402
 
@@ -909,6 +920,539 @@ def test_late_attempt_cannot_overwrite_outcome_unknown(tmp_path):
     assert store.get_turn(turn["id"])["status"] == "outcome_unknown"
 
 
+def test_restart_stages_persisted_visible_text_as_one_project_scoped_candidate(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    store = AgentStore(story_store)
+    session = store.create_session()
+    turn = store.create_turn(
+        session["id"], request_id="restart-partial", prompt="续写", chapter_id="chapter-1",
+        context={"workflow": "continue_chapter"},
+    )
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    visible_text = "作者已经看到的半句，必须原样留下。  "
+    store.update_turn(
+        turn["id"], assistant_text=visible_text, attempt_id=claimed["id"],
+        worker_id="worker", lease_token=claimed["lease_token"],
+    )
+    source_snapshot = {
+        "chapter_id": "chapter-1",
+        "chapter_revision_id": "chapter-rev-at-start",
+        "target_document_id": "document-1",
+        "base_fingerprint": "sha256-at-start",
+        "source_versions_fingerprint": "blueprint-and-draft-versions-hash",
+        "artifact_spec": {
+            "kind": "chapter_continuation",
+            "target_chapter_id": "chapter-1",
+            "target_document_id": "document-1",
+            "base_fingerprint": "sha256-at-start",
+            "source_manifest": {"source": "chapter"},
+        },
+    }
+    with story_store._connect() as connection:
+        connection.execute(
+            "UPDATE agent_v2_turns SET context_json = ? WHERE id = ? AND project_id = ?",
+            (json.dumps({"workflow": "continue_chapter", "recovery_source_snapshot": source_snapshot}),
+             turn["id"], "alpha"),
+        )
+        connection.execute(
+            "UPDATE agent_v2_attempts SET lease_expires_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+            (claimed["id"],),
+        )
+
+    recovered = store.recover_incomplete_turns()
+    assert recovered[0]["status"] == "outcome_unknown"
+    public_turn = store.public_turn(store.get_turn(turn["id"]))
+    assert public_turn is not None
+    assert "recovery_source_snapshot" not in public_turn["context"]
+    assert "recovery_artifact_spec" not in public_turn["context"]
+    artifacts = store.list_artifacts(session["id"])["artifacts"]
+    assert len(artifacts) == 1, "恢复事务应只为这次已过期 attempt 建立一个候选"
+    summary = artifacts[0]
+    assert summary["project_id"] == "alpha"
+    assert summary["turn_id"] == turn["id"]
+    assert summary["attempt_id"] == claimed["id"]
+    assert summary["incomplete"] is True
+    assert summary["target_chapter_id"] == "chapter-1"
+    assert summary["target_document_id"] == "document-1"
+    assert summary["base_fingerprint"] == "sha256-at-start"
+    candidate = store.get_artifact(summary["artifact_id"], session_id=session["id"])
+    assert candidate is not None
+    assert candidate["content"] == visible_text, "持久化的可见正文不能 strip 或混入隐藏推理"
+    assert candidate["content_sha256"] == hashlib.sha256(visible_text.encode("utf-8")).hexdigest()
+    assert candidate["source_manifest"]["recovery"]["failure_code"] == "service_restarted"
+    assert candidate["source_manifest"]["recovery"]["source_snapshot"]["chapter_revision_id"] == "chapter-rev-at-start"
+    assert visible_text not in json.dumps(candidate["source_manifest"], ensure_ascii=False)
+
+    assert store.recover_incomplete_turns() == []
+    assert len(store.list_artifacts(session["id"])["artifacts"]) == 1
+    with pytest.raises(AgentConflict):
+        store.finalize_success(
+            attempt_id=claimed["id"], assistant_text="迟到回答", result_history=[],
+            worker_id="worker", lease_token=claimed["lease_token"],
+        )
+    assert AgentStore(StoryStateStore(tmp_path, project_id="beta")).get_artifact(summary["artifact_id"]) is None
+
+
+def _stage_recovery_candidate(
+    service: AgentService,
+    story_store: StoryStateStore,
+    notes_root: Path,
+    session: dict,
+    *,
+    request_id: str,
+    prompt: str,
+    partial: str,
+    chapter_id: str | None = None,
+) -> tuple[dict, dict]:
+    store = service._store("alpha")
+    turn = store.create_turn(
+        session["id"],
+        request_id=request_id,
+        prompt=prompt,
+        chapter_id=chapter_id,
+        context={
+            "chapter_id": chapter_id,
+            "workflow": "continue_chapter" if chapter_id else "",
+        },
+    )
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="recovery-test")
+    assert claimed is not None
+    bundle = service._context_bundle_for(
+        "alpha",
+        notes_root,
+        story_store,
+        session,
+        turn["context"],
+        context_window=None,
+        max_output_tokens=None,
+        prompt=prompt,
+        include_agent_memory_sources=True,
+    )
+    target = service._chapter_target("alpha", turn)
+    spec = _artifact_spec(turn, target=target)
+    snapshot = service._recovery_source_snapshot(
+        store,
+        turn,
+        SimpleNamespace(context_snapshot={"prepared_context_bundle": bundle}),
+        spec,
+    )
+    durable_context = dict(turn["context"])
+    durable_context["recovery_source_snapshot"] = snapshot
+    durable_context["recovery_artifact_spec"] = spec
+    store.update_turn(
+        turn["id"],
+        assistant_text=partial,
+        context=durable_context,
+        attempt_id=claimed["id"],
+        worker_id="recovery-test",
+        lease_token=claimed["lease_token"],
+    )
+    finalized = store.finalize_terminal(
+        attempt_id=claimed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="模型服务中断",
+        worker_id="recovery-test",
+        lease_token=claimed["lease_token"],
+        incomplete_artifact=_incomplete_artifact_spec(
+            spec,
+            content=partial,
+            failure_code="provider_failed",
+            source_snapshot=snapshot,
+        ),
+        assistant_text="",
+    )
+    return turn, finalized["artifact"]
+
+
+def test_recovery_candidate_continuation_is_candidate_bound_and_idempotent(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha")
+    original, candidate = _stage_recovery_candidate(
+        service, story_store, tmp_path, session,
+        request_id="recovery-parent", prompt="继续写这一章", partial="她推开门，\n",
+    )
+
+    continued = _run(service.continue_recovery_candidate(
+        "alpha", session["id"], candidate["artifact_id"]
+    ))
+    replayed = _run(service.continue_recovery_candidate(
+        "alpha", session["id"], candidate["artifact_id"]
+    ))
+
+    assert continued.created is True
+    assert replayed.created is False
+    assert continued.turn["id"] == replayed.turn["id"]
+    durable = service._store("alpha").get_turn(continued.turn["id"])
+    assert durable["status"] == "queued"
+    assert "她推开门，\n" in durable["prompt"]
+    assert durable["context"]["recovery_continuation"]["artifact_id"] == candidate["artifact_id"]
+    assert "recovery_continuation" not in continued.turn["context"]
+    assert service._store("alpha").get_turn(original["id"])["status"] == "failed"
+    assert service._store("alpha").get_artifact(candidate["artifact_id"])["content"] == "她推开门，\n"
+    resolution = service._store("alpha").get_artifact(candidate["artifact_id"])["source_manifest"]["recovery"]
+    assert resolution["resolution_state"] == "continued"
+    assert resolution["continued_turn_id"] == continued.turn["id"]
+
+
+def test_concurrent_recovery_continuations_create_one_bound_follow_up(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+
+    async def no_notify(*_args, **_kwargs):
+        return None
+
+    service._notify_session = no_notify
+    session = service.create_session("alpha")
+    _original, candidate = _stage_recovery_candidate(
+        service, story_store, tmp_path, session,
+        request_id="recovery-concurrent-parent", prompt="续写", partial="同一份可见残稿",
+    )
+    original_check = service._require_recovery_sources_unchanged
+    barrier = threading.Barrier(2)
+
+    def simultaneous_source_check(*args, **kwargs):
+        original_check(*args, **kwargs)
+        barrier.wait(timeout=5)
+
+    service._require_recovery_sources_unchanged = simultaneous_source_check
+
+    def continue_once():
+        return _run(service.continue_recovery_candidate(
+            "alpha", session["id"], candidate["artifact_id"]
+        ))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(lambda _index: continue_once(), range(2)))
+
+    assert sorted(outcome.created for outcome in outcomes) == [False, True]
+    assert len({outcome.turn["id"] for outcome in outcomes}) == 1
+    assert len(service._store("alpha").list_turns(session["id"])) == 2
+    assert sum(
+        event["type"] == "recovery_candidate_continued"
+        for event in service._store("alpha").list_events(session["id"])
+    ) == 1
+
+
+def test_recovery_continuation_rejects_an_unbound_turn_using_its_reserved_request_id(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha")
+    _original, candidate = _stage_recovery_candidate(
+        service, story_store, tmp_path, session,
+        request_id="recovery-key-parent", prompt="原任务", partial="已展示的尾句",
+    )
+    request_id = service._recovery_continuation_request_id(
+        "alpha", session["id"], candidate["artifact_id"]
+    )
+    request_prompt = (
+        "原任务：原任务\n\n"
+        "上次运行失败，下面是已经展示给作者的残稿。请把它视为现有结尾，从最后一句之后继续；"
+        "不要重写、复述或自动写入原文。只生成仍待作者审阅的后续正文。\n"
+        "-----已显示正文开始-----\n"
+        "已展示的尾句\n"
+        "-----已显示正文结束-----\n"
+    )
+    service._store("alpha").create_turn(
+        session["id"], request_id=request_id, prompt=request_prompt
+    )
+
+    with pytest.raises(AgentConflict, match="already bound to another turn"):
+        _run(service.continue_recovery_candidate(
+            "alpha", session["id"], candidate["artifact_id"]
+        ))
+
+    assert service._store("alpha").get_artifact(candidate["artifact_id"])["source_manifest"]["recovery"]["resolution_state"] == "open"
+
+
+def test_recovery_candidate_continue_rejects_changed_chapter_sources(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    notes_root = tmp_path / "notes"
+    notes_root.mkdir()
+    documents = DocumentService(store=story_store, notes_root=notes_root)
+    initial = documents.save_path(
+        "chapter.md", "# 第一章\n旧来源\n", expected_fingerprint=None,
+        if_absent=True, operation_id="seed-recovery-stale",
+    )
+    chapter = story_store.create_chapter(
+        note_path="chapter.md", title="第一章", status="drafting",
+        content_hash=initial["content_fingerprint"], content_length=11,
+    )
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: notes_root)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha", chapter_id=chapter["id"])
+    _original, candidate = _stage_recovery_candidate(
+        service, story_store, notes_root, session,
+        request_id="recovery-stale-parent", prompt="续写", partial="可见残稿",
+        chapter_id=chapter["id"],
+    )
+    documents.save_path(
+        "chapter.md", "# 第一章\n作者已经修改来源\n",
+        expected_fingerprint=initial["content_fingerprint"],
+        operation_id="edit-recovery-source",
+    )
+
+    with pytest.raises(AgentContextPreviewConflict) as caught:
+        _run(service.continue_recovery_candidate(
+            "alpha", session["id"], candidate["artifact_id"]
+        ))
+
+    assert caught.value.code == "recovery_source_stale"
+    assert len(service._store("alpha").list_turns(session["id"])) == 1
+    assert service._store("alpha").get_artifact(candidate["artifact_id"])["source_manifest"]["recovery"]["resolution_state"] == "open"
+
+
+def test_recovery_continuation_rechecks_sources_before_provider_start(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    notes_root = tmp_path / "notes"
+    notes_root.mkdir()
+    documents = DocumentService(store=story_store, notes_root=notes_root)
+    initial = documents.save_path(
+        "chapter.md", "# 第一章\n开始时的正文\n", expected_fingerprint=None,
+        if_absent=True, operation_id="seed-recovery-worker-guard",
+    )
+    chapter = story_store.create_chapter(
+        note_path="chapter.md", title="第一章", status="drafting",
+        content_hash=initial["content_fingerprint"], content_length=15,
+    )
+    provider_calls = []
+
+    def stream_factory(**_kwargs):
+        provider_calls.append(True)
+        return core_script(output_text="不应到达模型")
+
+    service = AgentService(
+        lambda _project_id: story_store,
+        lambda _project_id: notes_root,
+        stream_fn_factory=stream_factory,
+        registry_factory=lambda: AgentToolRegistry(),
+    )
+    schedule_turn = service._schedule_turn
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha", chapter_id=chapter["id"])
+    _original, candidate = _stage_recovery_candidate(
+        service, story_store, notes_root, session,
+        request_id="recovery-worker-parent", prompt="续写", partial="中断前的尾句。",
+        chapter_id=chapter["id"],
+    )
+
+    async def exercise():
+        submission = await service.continue_recovery_candidate(
+            "alpha", session["id"], candidate["artifact_id"]
+        )
+        documents.save_path(
+            "chapter.md", "# 第一章\n点击后更新的正文\n",
+            expected_fingerprint=initial["content_fingerprint"],
+            operation_id="edit-recovery-after-click",
+        )
+        current = service._store("alpha").get_turn(submission.turn["id"])
+        schedule_turn(
+            "alpha", session["id"], current,
+            attempt_id=str(current["current_attempt_id"]),
+        )
+        await asyncio.wait_for(service._tasks[submission.turn["id"]], timeout=5)
+        return service._store("alpha").get_turn(submission.turn["id"])
+
+    follow_up = _run(exercise())
+
+    assert follow_up["status"] == "failed"
+    assert follow_up["error_code"] == "recovery_source_stale"
+    assert provider_calls == []
+
+
+def test_checked_recovery_continuation_completes_as_a_separate_staged_artifact(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(
+        lambda _project_id: story_store,
+        lambda _project_id: tmp_path,
+        stream_fn_factory=lambda **_kwargs: core_script(output_text="从残稿结尾接上的新正文。"),
+        registry_factory=lambda: AgentToolRegistry(),
+    )
+    session = service.create_session("alpha")
+    original, candidate = _stage_recovery_candidate(
+        service, story_store, tmp_path, session,
+        request_id="recovery-success-parent", prompt="续写故事", partial="她向门内望去。",
+    )
+
+    async def exercise():
+        submission = await service.continue_recovery_candidate(
+            "alpha", session["id"], candidate["artifact_id"]
+        )
+        await asyncio.wait_for(service._tasks[submission.turn["id"]], timeout=5)
+        return submission.turn["id"]
+
+    follow_up_id = _run(exercise())
+
+    assert service._store("alpha").get_turn(original["id"])["status"] == "failed"
+    assert service._store("alpha").get_turn(follow_up_id)["status"] == "succeeded"
+    assert service._store("alpha").get_artifact(candidate["artifact_id"])["incomplete"] is True
+    artifacts = service.list_artifacts("alpha", session["id"])["artifacts"]
+    assert len(artifacts) == 2
+    completed = next(row for row in artifacts if row["turn_id"] == follow_up_id)
+    assert service.get_artifact("alpha", session["id"], completed["artifact_id"])["content"] == "从残稿结尾接上的新正文。"
+    assert completed["applicable"] is False
+
+
+def test_open_recovery_reservation_blocks_new_turns_but_can_be_consumed_by_continuation(tmp_path, monkeypatch):
+    import backend.agent_store as agent_store_module
+
+    monkeypatch.setattr(agent_store_module, "MAX_ACTIVE_RECOVERY_WORK", 1, raising=False)
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    service = AgentService(lambda _project_id: story_store, lambda _project_id: tmp_path)
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    retry_turn = store.create_turn(
+        session["id"], request_id="retry-cap-parent", prompt="等待稍后重试"
+    )
+    retry_attempt = store.claim_attempt(retry_turn["current_attempt_id"], worker_id="worker")
+    assert retry_attempt is not None
+    store.finalize_terminal(
+        attempt_id=retry_attempt["id"], status="failed", error_code="provider_failed",
+        error_message="中断", worker_id="worker", lease_token=retry_attempt["lease_token"],
+    )
+    recovery_turn, candidate = _stage_recovery_candidate(
+        service, story_store, tmp_path, session,
+        request_id="recovery-cap-parent", prompt="续写", partial="已显示残稿",
+    )
+
+    with pytest.raises(AdmissionError, match="recovery work capacity"):
+        store.create_retry_attempt(recovery_turn["id"])
+    with pytest.raises(AdmissionError, match="recovery work capacity"):
+        _run(service.submit_message(
+            "alpha", session["id"], request_id="ordinary-at-cap", content="新任务"
+        ))
+
+    continued = _run(service.continue_recovery_candidate(
+        "alpha", session["id"], candidate["artifact_id"]
+    ))
+    assert continued.created is True
+    with pytest.raises(AdmissionError, match="recovery work capacity"):
+        service._store("alpha").create_turn(
+            session["id"], request_id="extra-at-cap", prompt="多一个任务"
+        )
+
+def test_cancelled_partial_run_keeps_exact_candidate_bound_to_starting_source(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    root = tmp_path / "alpha"
+    root.mkdir()
+    documents = DocumentService(store=story_store, notes_root=root)
+    original = documents.save_path(
+        "chapter.md", "# 第一章\n原文版本一。\n", expected_fingerprint=None,
+        if_absent=True, operation_id="seed-cancel-source",
+    )
+    chapter = story_store.create_chapter(
+        note_path="chapter.md", title="第一章", status="drafting",
+        content_hash=original["content_fingerprint"], content_length=20,
+    )
+    partial = "她听见门外的脚步声，"
+
+    class PartialThenAbort:
+        def __init__(self, signal):
+            self.signal = signal
+            self.index = 0
+            self.final = None
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.index == 0:
+                self.index += 1
+                return {
+                    "type": "start",
+                    "partial": AssistantMessage(content=[], stop_reason=StopReason.PENDING),
+                }
+            if self.index == 1:
+                self.index += 1
+                return {
+                    "type": "text_delta",
+                    "text_delta": partial,
+                    "partial": AssistantMessage(
+                        content=[TextContent(text=partial)], stop_reason=StopReason.PENDING,
+                    ),
+                }
+            if self.index == 2:
+                self.index += 1
+                await self.signal.wait_cancelled()
+                self.final = AssistantMessage(
+                    content=[TextContent(text=partial)], stop_reason=StopReason.ABORTED,
+                    error_message="作者已停止",
+                )
+                return {"type": "done", "partial": self.final}
+            raise StopAsyncIteration
+
+        async def result(self):
+            if self.final is None:
+                raise RuntimeError("stream did not finish")
+            return self.final
+
+    async def stream_fn(_model, _context, options=None):
+        return PartialThenAbort(options["signal"])
+
+    service = AgentService(
+        lambda _project_id: story_store,
+        lambda _project_id: root,
+        stream_fn_factory=lambda **_kwargs: stream_fn,
+        registry_factory=lambda: AgentToolRegistry(),
+        heartbeat_interval=0.02,
+    )
+
+    async def exercise():
+        session = service.create_session("alpha", chapter_id=chapter["id"])
+        submission = await service.submit_message(
+            "alpha", session["id"], request_id="cancel-partial", content="续写这一章",
+            context={"chapter_id": chapter["id"], "workflow": "continue_chapter"},
+        )
+        for _ in range(500):
+            current = service._store("alpha").get_turn(submission.turn["id"])
+            if current and current["assistant_text"] == partial:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("可见增量没有先持久化")
+
+        changed = documents.save_path(
+            "chapter.md", "# 第一章\n作者已经改过来源。\n",
+            expected_fingerprint=original["content_fingerprint"],
+            operation_id="edit-source-during-run",
+        )
+        assert changed["content_fingerprint"] != original["content_fingerprint"]
+        await service.cancel("alpha", session["id"], submission.turn["id"])
+        task = service._tasks[submission.turn["id"]]
+        await asyncio.wait_for(task, timeout=5)
+        return session["id"], service.timeline("alpha", session["id"])["turns"][0]
+
+    session_id, ended = _run(exercise())
+    assert ended["status"] == "canceled"
+    assert ended["error_code"] == "canceled"
+    assert not ended["assistant_text"], "失败回合正文列不能冒充完成答复"
+    summaries = service.list_artifacts("alpha", session_id)["artifacts"]
+    assert len(summaries) == 1
+    candidate = service.get_artifact("alpha", session_id, summaries[0]["artifact_id"])
+    assert candidate is not None
+    assert candidate["content"] == partial
+    assert candidate["incomplete"] is True
+    assert candidate["applicable"] is False
+    assert candidate["base_fingerprint"] == original["content_fingerprint"]
+    recovery = candidate["source_manifest"]["recovery"]
+    assert recovery["failure_code"] == "canceled"
+    assert recovery["source_snapshot"]["chapter_id"] == chapter["id"]
+    assert recovery["source_snapshot"]["chapter_revision_id"] == chapter["current_revision_id"]
+    assert recovery["source_snapshot"]["base_fingerprint"] == original["content_fingerprint"]
+    assert documents.current_fingerprint(original["document_id"]) != candidate["base_fingerprint"]
+    preview = service.preview_artifact_apply(
+        "alpha", session_id, candidate["artifact_id"], artifact_version=candidate["artifact_version"],
+        target_version=documents.current_fingerprint(original["document_id"]),
+    )
+    assert preview["status"] == "incomplete", "来源变化后的恢复候选没有直接继续/应用入口"
+
+
 def test_unknown_mutating_operation_is_not_automatically_retried(tmp_path):
     stores = {"alpha": StoryStateStore(tmp_path, project_id="alpha")}
     service = AgentService(lambda project_id: stores[project_id], lambda _project_id: tmp_path)
@@ -927,6 +1471,76 @@ def test_unknown_mutating_operation_is_not_automatically_retried(tmp_path):
     )
     with pytest.raises(AgentConflict):
         _run(service.retry("alpha", session["id"], turn["id"]))
+
+
+def test_failed_turn_with_unknown_mutating_operation_is_not_retried(tmp_path):
+    stores = {"alpha": StoryStateStore(tmp_path, project_id="alpha")}
+    service = AgentService(lambda project_id: stores[project_id], lambda _project_id: tmp_path)
+    session = service.create_session("alpha")
+    store = service._store("alpha")
+    turn = store.create_turn(session["id"], request_id="failed-unknown-op", prompt="未知副作用")
+    store.update_turn(turn["id"], status="failed")
+    store.create_operation(
+        operation_id="op-failed-unknown",
+        turn_id=turn["id"],
+        attempt_id=turn["current_attempt_id"],
+        tool_call_id="call-failed-unknown",
+        tool_name="write_file",
+        args_hash="hash",
+        status="outcome_unknown",
+    )
+    with pytest.raises(AgentConflict, match="reconcile before retry"):
+        _run(service.retry("alpha", session["id"], turn["id"]))
+    assert store.get_turn(turn["id"])["current_attempt_id"] == turn["current_attempt_id"]
+
+
+def test_concurrent_duplicate_failure_finalizers_stage_only_one_recovery_candidate(tmp_path):
+    story_store = StoryStateStore(tmp_path, project_id="alpha")
+    first = AgentStore(story_store)
+    second = AgentStore(StoryStateStore(tmp_path, project_id="alpha"))
+    session = first.create_session()
+    turn = first.create_turn(session["id"], request_id="duplicate-finalize", prompt="并发失败回调")
+    claimed = first.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    visible_text = "只应保存一份的可见残稿。"
+    first.update_turn(
+        turn["id"], assistant_text=visible_text, attempt_id=claimed["id"],
+        worker_id="worker", lease_token=claimed["lease_token"],
+    )
+    spec = {
+        "kind": "draft",
+        "content": visible_text,
+        "source_manifest": {
+            "source": "recovery",
+            "recovery": {"failure_code": "provider_failed", "resolution_state": "open"},
+        },
+    }
+    barrier = threading.Barrier(2)
+
+    def finalize(store):
+        barrier.wait(timeout=5)
+        try:
+            return store.finalize_terminal(
+                attempt_id=claimed["id"], status="failed", error_code="provider_failed",
+                incomplete_artifact=spec, assistant_text="", worker_id="worker",
+                lease_token=claimed["lease_token"],
+            )
+        except AgentConflict:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(finalize, store) for store in (first, second)]
+        outcomes = [future.result(timeout=10) for future in futures]
+
+    winners = [outcome for outcome in outcomes if outcome is not None]
+    assert len(winners) == 1
+    assert first.get_turn(turn["id"])["status"] == "failed"
+    assert first.get_turn(turn["id"])["assistant_text"] == ""
+    artifacts = first.list_artifacts(session["id"])["artifacts"]
+    assert len(artifacts) == 1
+    stored = first.get_artifact(artifacts[0]["artifact_id"], session_id=session["id"])
+    assert stored["content"] == visible_text
+    assert sum(event["type"] == "run_failed" for event in first.list_events(session["id"])) == 1
 
 
 def test_recovery_marks_inflight_operation_unknown_before_retry(tmp_path):
@@ -1149,7 +1763,7 @@ def test_bash_cannot_escape_workspace_or_spawn_child_interpreters(tmp_path):
     definition = build_story_tool_registry().get("run_bash")
 
     for command in (
-        f"cat {outside}",
+        f"cat {outside.as_posix()}",
         "printf escaped > ../outside.txt",
         "python3 -c 'print(1)'",
         "printf safe\ncat ../outside.txt",
@@ -1356,7 +1970,30 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
     project_store = StoryStateStore(tmp_path, project_id="alpha")
     agent_store = AgentStore(project_store)
     session = agent_store.create_session()
-    agent_store.create_turn(session["id"], request_id="backup-agent", prompt="保留会话")
+    turn = agent_store.create_turn(session["id"], request_id="backup-agent", prompt="保留会话")
+    claimed = agent_store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    failed = agent_store.finalize_terminal(
+        attempt_id=claimed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="模型服务中断",
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+        incomplete_artifact={
+            "kind": "assistant_answer",
+            "content": "备份应保留的可见残稿。",
+            "source_manifest": {
+                "source": "recovery",
+                "recovery": {
+                    "failure_code": "provider_failed",
+                    "resolution_state": "open",
+                    "source_snapshot": {"availability": "captured", "base_fingerprint": "source-at-start"},
+                },
+            },
+        },
+    )
+    artifact_id = failed["artifact"]["artifact_id"]
     agent_store.bind_session_engine(session["id"], engine="storyide-agent-core")
     agent_store.save_history_envelope(
         session_id=session["id"],
@@ -1373,16 +2010,28 @@ def test_agent_v2_rows_are_backed_up_and_removed_with_the_project(tmp_path):
         manifest = json.loads(archive.read("manifest.json"))
     assert manifest["counts"]["agent_v2_sessions"] == 1
     assert manifest["counts"]["agent_v2_turns"] == 1
+    assert manifest["counts"]["agent_v2_artifacts"] == 1
     # 备份清单必须**数得出**这张表：少一行 envelope，恢复后的会话会静默换引擎。
     assert manifest["counts"]["agent_v2_history_envelopes"] == 1
 
+    restored_root = tmp_path / "restored-alpha"
+    restore_story_backup(artifact, restored_root, project_id="alpha")
+    restored_store = AgentStore(StoryStateStore(restored_root, project_id="alpha"))
+    restored_candidate = restored_store.get_artifact(artifact_id)
+    assert restored_candidate is not None
+    assert restored_candidate["content"] == "备份应保留的可见残稿。"
+    assert restored_candidate["incomplete"] is True
+    assert restored_candidate["applicable"] is False
+    assert restored_candidate["source_manifest"]["recovery"]["source_snapshot"]["base_fingerprint"] == "source-at-start"
+
     deleted = catalog.delete_project("alpha")
     assert deleted["deleted_rows"]["agent_v2_sessions"] == 1
+    assert deleted["deleted_rows"]["agent_v2_artifacts"] == 1
     # 会话在删除清单里、envelope 不在，所以扫到 envelope 之前它已被外键级联带走：
     # 这一格数到 0 证的是「级联真发生了」。至于「不留残数据」则有第二层防线
     # （清扫按 project_id 兜底），单摘任一层都还删得掉 —— 那条不作变异断言。
     assert deleted["deleted_rows"]["agent_v2_history_envelopes"] == 0
     with sqlite3.connect(project_store.db_path) as connection:
-        for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts", "agent_v2_history_envelopes"):
+        for table in ("agent_v2_sessions", "agent_v2_turns", "agent_v2_attempts", "agent_v2_artifacts", "agent_v2_history_envelopes"):
             assert connection.execute(f"SELECT COUNT(*) FROM {table} WHERE project_id = 'alpha'").fetchone()[0] == 0
         assert connection.execute("SELECT COUNT(*) FROM agent_v2_history_envelopes").fetchone()[0] == 0

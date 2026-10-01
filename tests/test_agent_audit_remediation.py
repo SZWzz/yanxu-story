@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 
 import pytest
 
 import backend.agent_tools as agent_tools
 import backend.story_review as story_review
 from backend.agent_tools import AgentToolContext, _commit_approved_story_proposal, build_story_tool_registry
+from backend.agent_runtime.tools import run_gateway_tool
 from backend.story_narrative import NarrativeStore
 from backend.story_jobs import DurableJobService
 from backend.story_job_worker import StoryJobWorker
@@ -286,6 +288,73 @@ def test_agent_can_execute_a_queued_narrative_run_through_worker_boundary(tmp_pa
     )]
     assert result["provider_execution"] == "executed"
     assert result["run"]["status"] == "succeeded"
+
+
+def test_agent_narrative_context_is_scope_safe_and_worker_revalidates_its_private_options(tmp_path, monkeypatch):
+    from backend import story_job_worker
+
+    store, context, pov, participant, chapter = _context(tmp_path)
+    secret = store.create_fact(
+        subject_entity_id=participant["id"],
+        predicate="hid",
+        object_value="作者未向林默披露的暗号",
+        status="active",
+    )
+    context.context_snapshot.update(
+        {
+            "scope": "pov",
+            "viewer_entity_id": pov["id"],
+            "source_ids": [f"fact:{secret['id']}"],
+        }
+    )
+    registry = build_story_tool_registry()
+    response = _run(
+        run_gateway_tool(
+            registry,
+            context,
+            name="create_story_narrative_run",
+            tool_call_id="call-narrative-create",
+            args={"chapter_id": chapter["id"], "kind": "direction"},
+        )
+    )
+    created = json.loads("".join(str(getattr(block, "text", "") or "") for block in response["content"]))
+    assert "run" in created, created
+
+    run_id = created["run"]["id"]
+    assert secret["id"] not in json.dumps(created, ensure_ascii=False)
+    stored = NarrativeStore(store, notes_root=tmp_path).get_run(run_id, sync_job=False)
+    options = stored["context_manifest"].get("context_options")
+    assert isinstance(options, dict), "queued agent runs must keep replayable options on the server"
+    assert f"fact:{secret['id']}" in options["source_ids"]
+    prompt = json.loads(stored["job"]["input"]["prompt"])
+    assert "context_options" not in prompt["context_manifest"]
+    leaking_prompt_fields = [
+        ("prompt", key) for key, value in prompt.items()
+        if secret["id"] in json.dumps(value, ensure_ascii=False)
+    ]
+    leaking_prompt_fields.extend(
+        ("context_manifest", key)
+        for key, value in prompt["context_manifest"].items()
+        if secret["id"] in json.dumps(value, ensure_ascii=False)
+    )
+    assert not leaking_prompt_fields, leaking_prompt_fields
+
+    (tmp_path / "chapter.md").write_text("排队后修改的正文，必须在 provider 前拦截。\n", encoding="utf-8")
+    provider_calls = []
+
+    class ProviderMustNotRun:
+        def generate(self, request):
+            provider_calls.append(request)
+            raise AssertionError("stale agent context must be rejected before provider send")
+
+    monkeypatch.setattr(story_job_worker, "provider_for", lambda _store: ProviderMustNotRun())
+    result = StoryJobWorker(store, worker_id="audit-worker", notes_root=tmp_path).run_once(
+        stored["job"]["id"]
+    )
+
+    assert result["status"] == "failed"
+    assert result["error"]["code"] == "context_preview_stale"
+    assert provider_calls == []
 
 
 def test_agent_reports_when_a_queued_narrative_run_cannot_be_claimed(tmp_path, monkeypatch):

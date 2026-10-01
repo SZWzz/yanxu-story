@@ -8,6 +8,7 @@ scope.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -26,8 +27,11 @@ from .provider_credentials import (
     clear_provider_api_key,
     get_provider_profile,
     get_provider_api_key,
+    get_provider_secret_version,
     is_provider_disabled,
     normalize_provider_name,
+    provider_credential_fingerprint,
+    provider_credentials_guard,
     set_provider_profile,
     set_provider_api_key,
 )
@@ -101,13 +105,121 @@ _REASONING_EFFORT_LADDER = ("none", "minimal", "low", "medium", "high", "xhigh",
 _OPENCODE_DEEPSEEK_EFFORTS = ("low", "medium", "high", "max")
 _OPENCODE_KIMI_EFFORTS = ("low", "medium", "high")
 _OPENCODE_GLM_EFFORTS = ("high", "max")
-STORY_TASK_CONTRACTS: dict[str, tuple[str, ...]] = {
-    "setting": ("candidates",),
-    "direction": ("direction",),
-    "outline": ("outline",),
-    "draft": ("draft",),
-    "review": ("findings",),
+STORY_TASK_OUTPUT_PROTOCOL_VERSION = 2
+STORY_TASK_OUTPUT_SHAPES: dict[str, dict[str, str]] = {
+    "setting": {"candidates": "non_empty_array"},
+    "direction": {"direction": "non_empty_string"},
+    "outline": {"outline": "non_empty_string"},
+    "draft": {"draft": "non_empty_string"},
+    "review": {"findings": "array", "goal_results": "array"},
 }
+STORY_SETTING_CANDIDATE_FIELDS = ("kind", "type", "payload", "risks")
+STORY_SETTING_PAYLOAD_FIELDS = {
+    "entity": ("kind", "entity_kind", "name", "summary", "aliases", "status", "metadata"),
+    "relationship": (
+        "source_entity_id", "source_name", "target_entity_id", "target_name",
+        "relation_type", "type", "direction", "evidence", "status", "valid_from",
+        "valid_to", "visibility", "confidence", "notes", "metadata",
+    ),
+    "fact": (
+        "subject_entity_id", "subject_name", "predicate", "object_entity_id",
+        "object_value", "status", "evidence", "valid_from", "valid_to",
+        "confidence", "notes", "metadata",
+    ),
+    "thread": ("title", "name", "summary", "status", "entity_ids", "chapter_ids", "metadata"),
+}
+STORY_SETTING_PAYLOAD_REQUIRED_ANY = {
+    "entity": (("kind", "entity_kind"), ("name",)),
+    "relationship": (
+        ("source_entity_id", "source_name"),
+        ("target_entity_id", "target_name"),
+        ("relation_type", "type"),
+    ),
+    "fact": (
+        ("subject_entity_id", "subject_name"),
+        ("predicate",),
+        ("object_entity_id", "object_value"),
+    ),
+    "thread": (("title", "name"),),
+}
+STORY_SETTING_RISK_FIELDS = ("code", "severity", "message")
+STORY_REVIEW_FINDING_FIELDS = ("rule_id", "severity", "message", "source")
+STORY_REVIEW_SEVERITIES = ("error", "warning", "info")
+STORY_REVIEW_GOAL_RESULT_FIELDS = ("goal_id", "status", "reason", "evidence")
+STORY_REVIEW_GOAL_STATUSES = ("completed", "unmet", "unknown")
+STORY_REVIEW_GOAL_EVIDENCE_FIELDS = ("quote", "start", "end", "revision_id")
+STORY_TASK_CONTRACTS: dict[str, tuple[str, ...]] = {
+    task: tuple(fields) for task, fields in STORY_TASK_OUTPUT_SHAPES.items()
+}
+
+
+def story_task_output_protocol(task: str) -> dict[str, Any]:
+    normalized = str(task or "").strip()
+    if normalized not in STORY_TASK_OUTPUT_SHAPES:
+        raise ValueError(f"unsupported story task: {normalized}")
+    fields = STORY_TASK_OUTPUT_SHAPES[normalized]
+    is_text = normalized == "draft"
+    protocol: dict[str, Any] = {
+        "version": 3 if normalized == "review" else STORY_TASK_OUTPUT_PROTOCOL_VERSION,
+        "format": "markdown_text" if is_text else "json_object",
+        "required_fields": [] if is_text else list(fields),
+        "allowed_fields": [] if is_text else list(fields),
+        "field_types": {} if is_text else dict(fields),
+    }
+    if normalized == "setting":
+        protocol["nested_schemas"] = {
+            "candidates": {
+                "items": {
+                    "required_any": [["kind", "type"], ["payload"]],
+                    "allowed_fields": list(STORY_SETTING_CANDIDATE_FIELDS),
+                    "payload_by_kind": {
+                        kind: {
+                            "required_any": [list(group) for group in groups],
+                            "allowed_fields": list(allowed),
+                        }
+                        for kind, allowed in STORY_SETTING_PAYLOAD_FIELDS.items()
+                        for groups in (STORY_SETTING_PAYLOAD_REQUIRED_ANY[kind],)
+                    },
+                    "risks": {
+                        "item_required_fields": ["code"],
+                        "item_allowed_fields": list(STORY_SETTING_RISK_FIELDS),
+                    },
+                }
+            }
+        }
+    elif normalized == "review":
+        protocol["nested_schemas"] = {
+            "findings": {
+                "items": {
+                    "required_fields": ["rule_id", "severity", "message"],
+                    "allowed_fields": list(STORY_REVIEW_FINDING_FIELDS),
+                    "severity_values": list(STORY_REVIEW_SEVERITIES),
+                    "source_type": "object",
+                }
+            },
+            "goal_results": {
+                "items": {
+                    "required_fields": list(STORY_REVIEW_GOAL_RESULT_FIELDS),
+                    "allowed_fields": list(STORY_REVIEW_GOAL_RESULT_FIELDS),
+                    "status_values": list(STORY_REVIEW_GOAL_STATUSES),
+                    "evidence": {
+                        "item_required_fields": list(STORY_REVIEW_GOAL_EVIDENCE_FIELDS),
+                        "item_allowed_fields": list(STORY_REVIEW_GOAL_EVIDENCE_FIELDS),
+                        "locator": "zero-based Python string offsets into the frozen chapter revision",
+                    },
+                }
+            },
+        }
+        protocol["report_rules"] = {
+            "goal_ids": "use only the frozen ids in chapter_goal_review; cover each configured goal exactly once",
+            "no_configured_goals": "return an empty goal_results array; never invent targets",
+            "statuses": list(STORY_REVIEW_GOAL_STATUSES),
+            "evidence": "completed and unmet require verbatim current-body evidence; unknown may have no evidence",
+            "assessment": "model status is a proposal for author review, not a verified semantic fact",
+        }
+    elif normalized == "draft":
+        protocol["response_constraints"] = {"non_empty": True}
+    return protocol
 
 
 def _clamp_reasoning_effort(
@@ -697,6 +809,7 @@ class OpenAICompatibleProvider:
         context_window: int | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str = "none",
+        dispatch_guard: Callable[[], Any] | None = None,
     ) -> None:
         self.base_url = _validate_base_url(base_url)
         self.model = str(model).strip()
@@ -708,8 +821,18 @@ class OpenAICompatibleProvider:
         self.context_window = _positive_int(context_window)
         self.max_output_tokens = _positive_int(max_output_tokens)
         self.reasoning_effort = str(reasoning_effort or "none").strip().lower()
+        self.dispatch_guard = dispatch_guard
         if not self.base_url or not self.model:
             raise ProviderUnavailable("model provider is not configured")
+
+    def _open_request(self, request: Any) -> Any:
+        if self.dispatch_guard is None:
+            return urllib_request.urlopen(request, timeout=self.timeout_seconds)
+        with self.dispatch_guard():
+            # Keep the settings/credential lease until urllib has sent the
+            # request and received response headers. The potentially long body
+            # read happens after releasing it.
+            return urllib_request.urlopen(request, timeout=self.timeout_seconds)
 
     def generate(self, request: ModelRequest) -> ModelResult:
         endpoint = self.base_url if self.base_url.endswith(self.endpoint_path) else f"{self.base_url}{self.endpoint_path}"
@@ -782,7 +905,7 @@ class OpenAICompatibleProvider:
                 method="POST",
             )
             try:
-                with urllib_request.urlopen(http_request, timeout=self.timeout_seconds) as response:
+                with self._open_request(http_request) as response:
                     raw = response.read()
                 break
             except urllib_error.HTTPError as exc:
@@ -838,7 +961,7 @@ class OpenAICompatibleProvider:
                 method="POST",
             )
             try:
-                with urllib_request.urlopen(retry_request, timeout=self.timeout_seconds) as response:
+                with self._open_request(retry_request) as response:
                     retry_raw = response.read()
             except urllib_error.HTTPError as exc:
                 raise ModelServiceError(f"provider returned HTTP {exc.code}") from exc
@@ -1100,8 +1223,7 @@ def list_provider_models(
                     SET context_window = ?,
                         max_output_tokens = ?,
                         context_window_source = ?,
-                        context_window_updated_at = datetime('now'),
-                        updated_at = datetime('now')
+                        context_window_updated_at = datetime('now')
                     WHERE project_id = ?
                     """,
                     (
@@ -1145,7 +1267,6 @@ def list_provider_models(
 
 
 _SETTINGS_LOCK = RLock()
-_SECRET_VERSIONS: dict[tuple[str, str], int] = {}
 _MODEL_METADATA: dict[tuple[tuple[str, str], str, str], dict[str, Any]] = {}
 _GLOBAL_SCOPE_ID = "__global__"
 
@@ -1493,7 +1614,7 @@ def _public_settings(
 
 
 def get_model_settings(store: Any) -> dict[str, Any]:
-    with _SETTINGS_LOCK:
+    with _SETTINGS_LOCK, provider_credentials_guard():
         values = _merge_cached_model_metadata(store, _settings_values(store))
         key = _settings_key(store)
         values["_db_path"] = key[0]
@@ -1509,21 +1630,24 @@ def get_model_settings(store: Any) -> dict[str, Any]:
 def get_model_settings_epoch(store: Any) -> dict[str, Any]:
     """Return non-secret settings identity used to fence queued Agent runs."""
 
-    with _SETTINGS_LOCK:
+    with _SETTINGS_LOCK, provider_credentials_guard():
         values = _settings_values(store)
-        key = _settings_key(store)
+        provider = normalize_provider_name(values.get("provider") or "offline")
+        api_key = _resolved_api_key(store, provider)
+        secret_source = _secret_storage_label(store, provider, api_key)
         return {
             "settings_updated_at": str(values.get("updated_at") or ""),
-            "secret_version": int(_SECRET_VERSIONS.get(key, 0)),
+            "secret_version": get_provider_secret_version(provider),
+            "secret_fingerprint": provider_credential_fingerprint(provider, secret_source, api_key),
         }
 
 
 def get_model_settings_snapshot(store: Any) -> dict[str, Any]:
     """Read public provider settings and their non-secret epoch atomically."""
 
-    with _SETTINGS_LOCK:
-        values = _merge_cached_model_metadata(store, _settings_values(store))
-        key = _settings_key(store)
+    with _SETTINGS_LOCK, provider_credentials_guard():
+        stored_values = _settings_values(store)
+        values = _merge_cached_model_metadata(store, stored_values)
         provider = normalize_provider_name(values.get("provider") or "offline")
         resolved_key = _resolved_api_key(store, provider)
         snapshot = _public_settings(
@@ -1533,7 +1657,18 @@ def get_model_settings_snapshot(store: Any) -> dict[str, Any]:
         )
         snapshot.update(
             settings_updated_at=str(values.get("updated_at") or ""),
-            secret_version=int(_SECRET_VERSIONS.get(key, 0)),
+            secret_version=get_provider_secret_version(provider),
+            secret_fingerprint=provider_credential_fingerprint(
+                provider,
+                str(snapshot.get("secret_storage") or "none"),
+                resolved_key,
+            ),
+            durable_context_window=_positive_int(stored_values.get("context_window")),
+            durable_max_output_tokens=_positive_int(stored_values.get("max_output_tokens")),
+            context_limits_persisted=bool(
+                _positive_int(stored_values.get("context_window"))
+                or _positive_int(stored_values.get("max_output_tokens"))
+            ),
         )
         return snapshot
 
@@ -1571,6 +1706,10 @@ def _refuse_if_provider_config_drifted(store: Any, snapshot: Mapping[str, Any]) 
         "secret_source",
     ):
         expected = snapshot.get(key)
+        if key == "secret_source" and expected is None:
+            # Public snapshots use `secret_storage`; durable Agent snapshots use
+            # `secret_source`. Both carry only the credential-store label.
+            expected = snapshot.get("secret_storage")
         actual = live.get("secret_storage") if key == "secret_source" else live.get(key)
         if key == "timeout_seconds":
             try:
@@ -1582,10 +1721,55 @@ def _refuse_if_provider_config_drifted(store: Any, snapshot: Mapping[str, Any]) 
         elif expected is not None and str(expected) != str(actual):
             raise ProviderUnavailable("Agent provider configuration changed; please retry")
     epoch = get_model_settings_epoch(store)
-    for key in ("settings_updated_at", "secret_version"):
+    for key in ("settings_updated_at", "secret_version", "secret_fingerprint"):
         expected = snapshot.get(key)
         if expected is not None and str(expected) != str(epoch.get(key)):
             raise ProviderUnavailable("Agent provider credentials changed; please retry")
+
+
+def assert_model_settings_snapshot_current(store: Any, snapshot: Mapping[str, Any]) -> None:
+    """Reject queued work when its non-secret model settings snapshot has drifted."""
+
+    _refuse_if_provider_config_drifted(store, snapshot)
+
+
+def assert_story_model_settings_snapshot_current(store: Any, snapshot: Mapping[str, Any]) -> None:
+    """Bind narrative jobs to durable config, ignoring transient model-catalog cache data."""
+
+    stable_snapshot = {
+        key: snapshot[key]
+        for key in (
+            "provider", "base_url", "model", "timeout_seconds", "secret_source",
+            "secret_storage", "settings_updated_at", "secret_version",
+            "secret_fingerprint",
+        )
+        if key in snapshot
+    }
+    _refuse_if_provider_config_drifted(store, stable_snapshot)
+    live = get_model_settings(store)
+    for key in ("reasoning_effort",):
+        expected = snapshot.get(key)
+        if expected is not None and str(expected) != str(live.get(key)):
+            raise ProviderUnavailable("Story provider configuration changed; create a new run")
+    stored_values = _settings_values(store)
+    for key, durable_key in (
+        ("context_window", "durable_context_window"),
+        ("max_output_tokens", "durable_max_output_tokens"),
+    ):
+        if durable_key in snapshot:
+            expected = _positive_int(snapshot.get(durable_key))
+            actual = _positive_int(stored_values.get(key))
+            if expected != actual:
+                raise ProviderUnavailable("Story provider context limits changed; create a new run")
+
+
+@contextmanager
+def story_model_settings_snapshot_guard(store: Any, snapshot: Mapping[str, Any]):
+    """Fence settings and credentials from snapshot validation through provider dispatch."""
+
+    with _SETTINGS_LOCK, provider_credentials_guard():
+        assert_story_model_settings_snapshot_current(store, snapshot)
+        yield
 
 
 def resolve_agent_endpoint(store: Any, settings: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1743,10 +1927,8 @@ def update_model_settings(
                 )
         if clear_api_key:
             clear_provider_api_key(next_provider)
-            _SECRET_VERSIONS[key] = int(_SECRET_VERSIONS.get(key, 0)) + 1
         elif api_key:
             set_provider_api_key(next_provider, str(api_key))
-            _SECRET_VERSIONS[key] = int(_SECRET_VERSIONS.get(key, 0)) + 1
         set_provider_profile(
             next_provider,
             {
@@ -1816,36 +1998,48 @@ def provider_for(
     *,
     fake_response: str | None = None,
     model_override: str | None = None,
+    settings_snapshot: Mapping[str, Any] | None = None,
 ) -> Provider:
-    values = _settings_values(store)
-    provider = normalize_provider_name(values.get("provider") or "offline")
-    api_key = _resolved_api_key(store, provider)
-    if provider == "offline":
-        return OfflineProvider()
-    if provider == "fake":
-        return FakeProvider(fake_response or '{"status":"preview"}')
-    if provider not in PROVIDERS:
-        raise ProviderUnavailable(f"unsupported model provider: {provider}")
-    definition = PROVIDER_DEFAULTS[provider]
-    selected_model = str(model_override or values.get("model") or definition["model"]).strip()
-    values = _merge_cached_model_metadata(store, values)
-    manual_context_window = (
-        _positive_int(values.get("context_window"))
-        if str(values.get("context_window_source") or "").strip().lower() == "manual"
-        else None
-    )
-    model_metadata = {} if manual_context_window else _cached_model_metadata(store, provider, selected_model)
-    return OpenAICompatibleProvider(
-        base_url=str(values.get("base_url") or definition["base_url"]),
-        model=selected_model,
-        api_key=api_key,
-        timeout_seconds=float(values.get("timeout_seconds") or 30),
-        provider_name=provider,
-        header_builder=_opencode_go_headers if provider == "opencode-go" else None,
-        context_window=manual_context_window or model_metadata.get("context_window") or _positive_int(values.get("context_window")),
-        max_output_tokens=model_metadata.get("max_output_tokens") or _positive_int(values.get("max_output_tokens")),
-        reasoning_effort=str(values.get("reasoning_effort") or "none"),
-    )
+    # Validate and construct from one locked view. In particular, the narrative
+    # worker must not validate a queued snapshot and then build an adapter from
+    # settings that changed in between those two operations.
+    with _SETTINGS_LOCK, provider_credentials_guard():
+        if settings_snapshot is not None:
+            assert_story_model_settings_snapshot_current(store, settings_snapshot)
+        values = _settings_values(store)
+        provider = normalize_provider_name(values.get("provider") or "offline")
+        api_key = _resolved_api_key(store, provider)
+        if provider == "offline":
+            return OfflineProvider()
+        if provider == "fake":
+            return FakeProvider(fake_response or '{"status":"preview"}')
+        if provider not in PROVIDERS:
+            raise ProviderUnavailable(f"unsupported model provider: {provider}")
+        definition = PROVIDER_DEFAULTS[provider]
+        selected_model = str(model_override or values.get("model") or definition["model"]).strip()
+        values = _merge_cached_model_metadata(store, values)
+        manual_context_window = (
+            _positive_int(values.get("context_window"))
+            if str(values.get("context_window_source") or "").strip().lower() == "manual"
+            else None
+        )
+        model_metadata = {} if manual_context_window else _cached_model_metadata(store, provider, selected_model)
+        return OpenAICompatibleProvider(
+            base_url=str(values.get("base_url") or definition["base_url"]),
+            model=selected_model,
+            api_key=api_key,
+            timeout_seconds=float(values.get("timeout_seconds") or 30),
+            provider_name=provider,
+            header_builder=_opencode_go_headers if provider == "opencode-go" else None,
+            context_window=manual_context_window or model_metadata.get("context_window") or _positive_int(values.get("context_window")),
+            max_output_tokens=model_metadata.get("max_output_tokens") or _positive_int(values.get("max_output_tokens")),
+            reasoning_effort=str(values.get("reasoning_effort") or "none"),
+            dispatch_guard=(
+                (lambda: story_model_settings_snapshot_guard(store, settings_snapshot))
+                if settings_snapshot is not None
+                else None
+            ),
+        )
 
 
 def test_provider(store: Any, request: ModelRequest, *, fake_response: str | None = None) -> dict[str, Any]:
@@ -1901,12 +2095,192 @@ class StoryTaskContract:
         )
 
 
+def _reject_unknown_fields(value: Mapping[str, Any], allowed: tuple[str, ...], label: str) -> None:
+    unknown = sorted(set(value) - set(allowed))
+    if unknown:
+        raise InvalidModelOutput(
+            f"story task {label} has unsupported fields: " + ", ".join(str(item) for item in unknown)
+        )
+
+
+def _require_any_non_empty_text(
+    value: Mapping[str, Any], groups: tuple[tuple[str, ...], ...], label: str
+) -> None:
+    for group in groups:
+        if not any(isinstance(value.get(field), str) and value[field].strip() for field in group):
+            raise InvalidModelOutput(
+                f"story task {label} requires one non-empty field from: " + ", ".join(group)
+            )
+
+
+def _validate_evidence_items(value: Any, label: str) -> None:
+    if not isinstance(value, list):
+        raise InvalidModelOutput(f"story task {label} must be an array")
+    allowed = ("source", "locator", "quote", "revision_id", "start", "end")
+    for index, item in enumerate(value):
+        item_label = f"{label}[{index}]"
+        if not isinstance(item, Mapping):
+            raise InvalidModelOutput(f"story task {item_label} must be an object")
+        _reject_unknown_fields(item, allowed, item_label)
+        if not isinstance(item.get("source"), str) or not item["source"].strip():
+            raise InvalidModelOutput(f"story task {item_label}.source must be non-empty text")
+        for field in allowed[1:]:
+            member = item.get(field)
+            if member is not None and not isinstance(member, (str, int)):
+                raise InvalidModelOutput(f"story task {item_label}.{field} must be text or an integer")
+
+
+def _validate_setting_candidate(candidate: Any, index: int) -> None:
+    label = f"setting candidate[{index}]"
+    if not isinstance(candidate, Mapping):
+        raise InvalidModelOutput(f"story task {label} must be an object")
+    _reject_unknown_fields(candidate, STORY_SETTING_CANDIDATE_FIELDS, label)
+    if "kind" in candidate and "type" in candidate and candidate["kind"] != candidate["type"]:
+        raise InvalidModelOutput(f"story task {label}.kind and type cannot disagree")
+    kind = candidate.get("kind", candidate.get("type"))
+    if not isinstance(kind, str) or kind not in STORY_SETTING_PAYLOAD_FIELDS:
+        raise InvalidModelOutput(f"story task {label}.kind is unsupported")
+    payload = candidate.get("payload")
+    if not isinstance(payload, Mapping):
+        raise InvalidModelOutput(f"story task {label}.payload must be an object")
+    _reject_unknown_fields(payload, STORY_SETTING_PAYLOAD_FIELDS[kind], f"{label}.payload")
+    _require_any_non_empty_text(
+        payload, STORY_SETTING_PAYLOAD_REQUIRED_ANY[kind], f"{label}.payload"
+    )
+    for left, right in (
+        ("kind", "entity_kind"),
+        ("relation_type", "type"),
+        ("source_entity_id", "source_name"),
+        ("target_entity_id", "target_name"),
+        ("subject_entity_id", "subject_name"),
+        ("title", "name"),
+    ):
+        if left in payload and right in payload:
+            raise InvalidModelOutput(
+                f"story task {label}.payload cannot include both {left} and {right}"
+            )
+    text_fields = {
+        "entity": ("kind", "entity_kind", "name", "summary", "status"),
+        "relationship": (
+            "source_entity_id", "source_name", "target_entity_id", "target_name",
+            "relation_type", "type", "direction", "status", "valid_from", "valid_to",
+            "visibility", "confidence", "notes",
+        ),
+        "fact": (
+            "subject_entity_id", "subject_name", "predicate", "object_entity_id",
+            "object_value", "status", "valid_from", "valid_to", "confidence", "notes",
+        ),
+        "thread": ("title", "name", "summary", "status"),
+    }[kind]
+    for field in text_fields:
+        member = payload.get(field)
+        if member is not None and not isinstance(member, str):
+            raise InvalidModelOutput(f"story task {label}.payload.{field} must be text")
+    for field in ("metadata",):
+        if field in payload and not isinstance(payload[field], Mapping):
+            raise InvalidModelOutput(f"story task {label}.payload.{field} must be an object")
+    list_fields = {
+        "entity": ("aliases",),
+        "relationship": (),
+        "fact": (),
+        "thread": ("entity_ids", "chapter_ids"),
+    }[kind]
+    for field in list_fields:
+        if field in payload and (
+            not isinstance(payload[field], list)
+            or any(not isinstance(item, str) or not item.strip() for item in payload[field])
+        ):
+            raise InvalidModelOutput(f"story task {label}.payload.{field} must be an array of non-empty strings")
+    if "evidence" in payload:
+        _validate_evidence_items(payload["evidence"], f"{label}.payload.evidence")
+    risks = candidate.get("risks", [])
+    if not isinstance(risks, list):
+        raise InvalidModelOutput(f"story task {label}.risks must be an array")
+    for risk_index, risk in enumerate(risks):
+        risk_label = f"{label}.risks[{risk_index}]"
+        if not isinstance(risk, Mapping):
+            raise InvalidModelOutput(f"story task {risk_label} must be an object")
+        _reject_unknown_fields(risk, STORY_SETTING_RISK_FIELDS, risk_label)
+        if not isinstance(risk.get("code"), str) or not risk["code"].strip():
+            raise InvalidModelOutput(f"story task {risk_label}.code must be non-empty text")
+        for field in ("severity", "message"):
+            if field in risk and not isinstance(risk[field], str):
+                raise InvalidModelOutput(f"story task {risk_label}.{field} must be text")
+
+
+def _validate_review_findings(findings: list[Any]) -> None:
+    for index, finding in enumerate(findings):
+        label = f"review finding[{index}]"
+        if not isinstance(finding, Mapping):
+            raise InvalidModelOutput(f"story task {label} must be an object")
+        _reject_unknown_fields(finding, STORY_REVIEW_FINDING_FIELDS, label)
+        for field in ("rule_id", "severity", "message"):
+            if not isinstance(finding.get(field), str) or not finding[field].strip():
+                raise InvalidModelOutput(f"story task {label}.{field} must be non-empty text")
+        if finding["severity"] not in STORY_REVIEW_SEVERITIES:
+            raise InvalidModelOutput(f"story task {label}.severity is unsupported")
+        if "source" in finding and not isinstance(finding["source"], Mapping):
+            raise InvalidModelOutput(f"story task {label}.source must be an object")
+
+
+def _validate_review_goal_results(goal_results: list[Any]) -> None:
+    for index, result in enumerate(goal_results):
+        label = f"review goal result[{index}]"
+        if not isinstance(result, Mapping):
+            raise InvalidModelOutput(f"story task {label} must be an object")
+        _reject_unknown_fields(result, STORY_REVIEW_GOAL_RESULT_FIELDS, label)
+        for field in ("goal_id", "status", "reason"):
+            if not isinstance(result.get(field), str) or not result[field].strip():
+                raise InvalidModelOutput(f"story task {label}.{field} must be non-empty text")
+        if result["status"] not in STORY_REVIEW_GOAL_STATUSES:
+            raise InvalidModelOutput(f"story task {label}.status is unsupported")
+        evidence = result.get("evidence")
+        if not isinstance(evidence, list):
+            raise InvalidModelOutput(f"story task {label}.evidence must be an array")
+        for evidence_index, item in enumerate(evidence):
+            evidence_label = f"{label}.evidence[{evidence_index}]"
+            if not isinstance(item, Mapping):
+                raise InvalidModelOutput(f"story task {evidence_label} must be an object")
+            _reject_unknown_fields(item, STORY_REVIEW_GOAL_EVIDENCE_FIELDS, evidence_label)
+            if not isinstance(item.get("quote"), str) or not item["quote"]:
+                raise InvalidModelOutput(f"story task {evidence_label}.quote must be non-empty text")
+            if (
+                isinstance(item.get("start"), bool)
+                or not isinstance(item.get("start"), int)
+                or isinstance(item.get("end"), bool)
+                or not isinstance(item.get("end"), int)
+            ):
+                raise InvalidModelOutput(f"story task {evidence_label} start and end must be integers")
+            if not isinstance(item.get("revision_id"), str) or not item["revision_id"].strip():
+                raise InvalidModelOutput(f"story task {evidence_label}.revision_id must be non-empty text")
+
+
 def validate_story_output(contract: StoryTaskContract, output: Any) -> dict[str, Any]:
     if not isinstance(output, dict):
         raise InvalidModelOutput("story task output must be an object")
-    missing = [field for field in STORY_TASK_CONTRACTS[contract.task] if field not in output]
+    fields = STORY_TASK_OUTPUT_SHAPES.get(contract.task)
+    if fields is None:
+        raise InvalidModelOutput(f"unsupported story task: {contract.task}")
+    missing = [field for field in fields if field not in output]
     if missing:
         raise InvalidModelOutput("story task output is missing: " + ", ".join(missing))
+    unknown = sorted(set(output) - set(fields))
+    if unknown:
+        raise InvalidModelOutput("story task output has unsupported fields: " + ", ".join(unknown))
+    for field, shape in fields.items():
+        value = output[field]
+        if shape == "non_empty_string" and (not isinstance(value, str) or not value.strip()):
+            raise InvalidModelOutput(f"story task output field {field} must be a non-empty string")
+        if shape == "array" and not isinstance(value, list):
+            raise InvalidModelOutput(f"story task output field {field} must be an array")
+        if shape == "non_empty_array" and (not isinstance(value, list) or not value):
+            raise InvalidModelOutput(f"story task output field {field} must be a non-empty array")
+    if contract.task == "setting":
+        for index, candidate in enumerate(output["candidates"]):
+            _validate_setting_candidate(candidate, index)
+    elif contract.task == "review":
+        _validate_review_findings(output["findings"])
+        _validate_review_goal_results(output["goal_results"])
     return dict(output)
 
 

@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { useDocumentsStore } from '../state/documents';
 import { useTreeStore } from '../state/tree';
 import { useOpenPathRequest } from './useOpenRequest';
+import type { OpenPathRequest } from '../state/documents';
 
 /**
  * T18 第 2 步下半：别的栏位（故事面）说"打开这一份文档"时，打开动作仍然只有一个所有者。
@@ -18,7 +19,7 @@ function Harness({
   onMissing,
 }: {
   resolve: (path: string) => { documentId: string; path: string } | null;
-  onOpen: (entry: { documentId: string; path: string }) => void;
+  onOpen: (entry: { documentId: string; path: string }, request: OpenPathRequest) => void;
   onMissing: (path: string) => void;
 }) {
   useOpenPathRequest({ projectId: 'alpha', resolve, onOpen, onMissing });
@@ -48,8 +49,32 @@ describe('open-path request', () => {
     });
 
     expect(onOpen).toHaveBeenCalledTimes(1);
-    expect(onOpen).toHaveBeenCalledWith({ documentId: 'doc-1', path: '人物.md' });
+    expect(onOpen).toHaveBeenCalledWith(
+      { documentId: 'doc-1', path: '人物.md' },
+      { path: '人物.md', token: 1 },
+    );
     expect(useDocumentsStore.getState().openRequest).toBeNull();
+  });
+
+  it('forwards the quote and request token to the existing document owner', async () => {
+    const onOpen = vi.fn();
+    render(
+      <Harness
+        resolve={(path) => ({ documentId: 'doc-1', path })}
+        onOpen={onOpen}
+        onMissing={vi.fn()}
+      />,
+    );
+    const selection = { start: 3, end: 8, quote: '密信内容' };
+
+    await act(async () => {
+      useDocumentsStore.getState().requestOpenPath('章节/第一章.md', selection);
+    });
+
+    expect(onOpen).toHaveBeenCalledWith(
+      { documentId: 'doc-1', path: '章节/第一章.md' },
+      { path: '章节/第一章.md', token: 1, selection },
+    );
   });
 
   it('refreshes a stale listing once and retries before giving up', async () => {
@@ -73,7 +98,10 @@ describe('open-path request', () => {
     });
 
     expect(load).toHaveBeenCalledTimes(1);
-    expect(onOpen).toHaveBeenCalledWith({ documentId: 'doc-9', path: '人物.md' });
+    expect(onOpen).toHaveBeenCalledWith(
+      { documentId: 'doc-9', path: '人物.md' },
+      { path: '人物.md', token: 1 },
+    );
     expect(onMissing).not.toHaveBeenCalled();
   });
 

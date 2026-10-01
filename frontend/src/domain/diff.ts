@@ -137,3 +137,301 @@ export function mergeRows(rows: readonly DiffRow[]): MergedRow[] {
 export function applyUnavailable(diff: DiffResult): string | null {
   return diff.coarse ? '这份成果与目标差异过大，只显示摘要。' : null;
 }
+
+export type ParagraphChangeKind = 'replace' | 'split' | 'merge' | 'insert' | 'delete' | 'move';
+
+export interface ParagraphReviewChange {
+  id: string;
+  kind: ParagraphChangeKind;
+  originalText: string;
+  draftText: string;
+  originalCount: number;
+  draftCount: number;
+}
+
+export interface ParagraphReviewSegment {
+  kind: 'same' | 'change';
+  originalText: string;
+  draftText: string;
+  changeId?: string;
+}
+
+export interface ParagraphReviewDiff {
+  originalText: string;
+  draftText: string;
+  segments: ParagraphReviewSegment[];
+  changes: ParagraphReviewChange[];
+  coarse: boolean;
+}
+
+interface ParagraphToken {
+  raw: string;
+  identity: string;
+}
+
+type ParagraphEdit =
+  | { kind: 'same'; original: ParagraphToken; draft: ParagraphToken }
+  | { kind: 'delete'; original: ParagraphToken }
+  | { kind: 'insert'; draft: ParagraphToken };
+
+interface MutableParagraphChange extends ParagraphReviewChange {
+  originalIdentities: string[];
+  draftIdentities: string[];
+  segmentIndexes: number[];
+}
+
+const MAX_PARAGRAPH_CELLS = 4_000_000;
+const MAX_PARAGRAPH_REVIEW_JSON_BYTES = 512 * 1024;
+
+/**
+ * Compare Markdown paragraph blocks while carrying every source slice verbatim.
+ * Blank-line separators belong to the following block, so taking or retaining a
+ * paragraph never reconstructs line endings, indentation, or trailing spaces.
+ */
+export function paragraphDiff(originalText: string, draftText: string): ParagraphReviewDiff {
+  const coarse = (): ParagraphReviewDiff => ({
+    originalText,
+    draftText,
+    segments: [],
+    changes: [],
+    coarse: true,
+  });
+
+  const requestBytes = new TextEncoder().encode(JSON.stringify({ originalText, draftText })).byteLength;
+  if (requestBytes > MAX_PARAGRAPH_REVIEW_JSON_BYTES) return coarse();
+
+  const original = splitMarkdownParagraphs(originalText);
+  const draft = splitMarkdownParagraphs(draftText);
+  const columns = draft.length + 1;
+  const cells = (original.length + 1) * columns;
+  if (cells > MAX_PARAGRAPH_CELLS) return coarse();
+
+  const edits = paragraphLcsEdits(original, draft, columns, new Uint32Array(cells));
+  const segments: ParagraphReviewSegment[] = [];
+  const changes: MutableParagraphChange[] = [];
+  let pendingOriginal: ParagraphToken[] = [];
+  let pendingDraft: ParagraphToken[] = [];
+
+  const addChange = (before: ParagraphToken[], after: ParagraphToken[]) => {
+    if (!before.length && !after.length) return;
+    const pairs = before.length === after.length && before.length > 1
+      ? before.map((token, index) => ({ before: [token], after: [after[index]] }))
+      : [{ before, after }];
+    for (const pair of pairs) {
+      const kind: ParagraphChangeKind = pair.before.length === 0
+        ? 'insert'
+        : pair.after.length === 0
+          ? 'delete'
+          : pair.before.length === 1 && pair.after.length > 1
+            ? 'split'
+            : pair.before.length > 1 && pair.after.length === 1
+              ? 'merge'
+              : 'replace';
+      const id = `paragraph-change-${changes.length + 1}`;
+      const segmentIndexes = [segments.length];
+      segments.push({
+        kind: 'change',
+        originalText: pair.before.map((token) => token.raw).join(''),
+        draftText: pair.after.map((token) => token.raw).join(''),
+        changeId: id,
+      });
+      changes.push({
+        id,
+        kind,
+        originalText: pair.before.map((token) => token.raw).join(''),
+        draftText: pair.after.map((token) => token.raw).join(''),
+        originalCount: pair.before.length,
+        draftCount: pair.after.length,
+        originalIdentities: pair.before.map((token) => token.identity),
+        draftIdentities: pair.after.map((token) => token.identity),
+        segmentIndexes,
+      });
+    }
+  };
+
+  const flush = () => {
+    addChange(pendingOriginal, pendingDraft);
+    pendingOriginal = [];
+    pendingDraft = [];
+  };
+
+  for (const edit of edits) {
+    if (edit.kind === 'same') {
+      flush();
+      if (edit.original.raw === edit.draft.raw) {
+        segments.push({ kind: 'same', originalText: edit.original.raw, draftText: edit.draft.raw });
+      } else {
+        addChange([edit.original], [edit.draft]);
+      }
+    } else if (edit.kind === 'delete') {
+      pendingOriginal.push(edit.original);
+    } else {
+      pendingDraft.push(edit.draft);
+    }
+  }
+  flush();
+
+  pairUniqueParagraphMoves(original, draft, changes, segments);
+  return {
+    originalText,
+    draftText,
+    segments,
+    changes: changes.map(({ originalIdentities: _original, draftIdentities: _draft, segmentIndexes: _indexes, ...change }) => change),
+    coarse: false,
+  };
+}
+
+/** Unaccepted changes retain the source paragraphs; accepted ids use exact draft slices. */
+export function composeParagraphSelection(
+  diff: ParagraphReviewDiff,
+  acceptedChangeIds: ReadonlySet<string>,
+): string {
+  if (diff.coarse) return diff.originalText;
+  return diff.segments.map((segment) => (
+    segment.kind === 'same' || !acceptedChangeIds.has(segment.changeId ?? '')
+      ? segment.originalText
+      : segment.draftText
+  )).join('');
+}
+
+function paragraphLcsEdits(
+  original: ParagraphToken[],
+  draft: ParagraphToken[],
+  columns: number,
+  lcs: Uint32Array,
+): ParagraphEdit[] {
+  const width = columns;
+  for (let row = original.length - 1; row >= 0; row -= 1) {
+    for (let column = draft.length - 1; column >= 0; column -= 1) {
+      const current = row * width + column;
+      lcs[current] = original[row].identity === draft[column].identity
+        ? 1 + lcs[(row + 1) * width + column + 1]
+        : Math.max(lcs[(row + 1) * width + column], lcs[row * width + column + 1]);
+    }
+  }
+
+  const edits: ParagraphEdit[] = [];
+  let row = 0;
+  let column = 0;
+  while (row < original.length && column < draft.length) {
+    if (original[row].identity === draft[column].identity) {
+      edits.push({ kind: 'same', original: original[row], draft: draft[column] });
+      row += 1;
+      column += 1;
+    } else if (lcs[(row + 1) * width + column] >= lcs[row * width + column + 1]) {
+      edits.push({ kind: 'delete', original: original[row++] });
+    } else {
+      edits.push({ kind: 'insert', draft: draft[column++] });
+    }
+  }
+  while (row < original.length) edits.push({ kind: 'delete', original: original[row++] });
+  while (column < draft.length) edits.push({ kind: 'insert', draft: draft[column++] });
+  return edits;
+}
+
+function splitMarkdownParagraphs(text: string): ParagraphToken[] {
+  if (!text) return [];
+  const lines: Array<{ start: number; end: number; content: string }> = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    const newline = text.indexOf('\n', cursor);
+    const end = newline < 0 ? text.length : newline + 1;
+    const contentEnd = newline < 0 ? end : newline > cursor && text[newline - 1] === '\r' ? newline - 1 : newline;
+    lines.push({ start: cursor, end, content: text.slice(cursor, contentEnd) });
+    cursor = end;
+  }
+
+  const inFence: boolean[] = [];
+  let fence: { character: string; length: number } | null = null;
+  for (const line of lines) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line.content)?.[1];
+    if (fence) {
+      inFence.push(true);
+      const closingMarker = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line.content)?.[1];
+      if (closingMarker?.[0] === fence.character && closingMarker.length >= fence.length) fence = null;
+    } else {
+      inFence.push(false);
+      if (marker) fence = { character: marker[0], length: marker.length };
+    }
+  }
+
+  const tokens: ParagraphToken[] = [];
+  let tokenStart = 0;
+  let hasContent = false;
+  let index = 0;
+  while (index < lines.length) {
+    const blankOutsideFence = !inFence[index] && lines[index].content.trim() === '' && lines[index].end > lines[index].start;
+    if (!blankOutsideFence) {
+      hasContent = true;
+      index += 1;
+      continue;
+    }
+    let afterBlanks = index + 1;
+    while (
+      afterBlanks < lines.length
+      && !inFence[afterBlanks]
+      && lines[afterBlanks].content.trim() === ''
+      && lines[afterBlanks].end > lines[afterBlanks].start
+    ) afterBlanks += 1;
+    if (hasContent && afterBlanks < lines.length) {
+      const previousLine = lines[index - 1];
+      const previousEndingLength = text.slice(previousLine.start, previousLine.end).endsWith('\r\n') ? 2 : 1;
+      const separatorStart = previousLine.end - previousEndingLength;
+      tokens.push(makeParagraphToken(text.slice(tokenStart, separatorStart)));
+      tokenStart = separatorStart;
+      hasContent = false;
+    }
+    index = afterBlanks;
+  }
+  tokens.push(makeParagraphToken(text.slice(tokenStart)));
+  return tokens;
+}
+
+function makeParagraphToken(raw: string): ParagraphToken {
+  const identity = raw.replace(/^(?:[ \t]*\r?\n)+/u, '').replace(/\r?\n$/u, '');
+  return { raw, identity };
+}
+
+function pairUniqueParagraphMoves(
+  original: ParagraphToken[],
+  draft: ParagraphToken[],
+  changes: MutableParagraphChange[],
+  segments: ParagraphReviewSegment[],
+): void {
+  const count = (tokens: ParagraphToken[]) => {
+    const counts = new Map<string, number>();
+    for (const token of tokens) counts.set(token.identity, (counts.get(token.identity) ?? 0) + 1);
+    return counts;
+  };
+  const originalCounts = count(original);
+  const draftCounts = count(draft);
+  const removals = changes.filter((change) => change.kind === 'delete' && change.originalCount === 1);
+  const additions = changes.filter((change) => change.kind === 'insert' && change.draftCount === 1);
+  const paired = new Set<MutableParagraphChange>();
+
+  for (const removal of removals) {
+    const identity = removal.originalIdentities[0];
+    if (originalCounts.get(identity) !== 1 || draftCounts.get(identity) !== 1) continue;
+    const addition = additions.find((item) => !paired.has(item) && item.draftIdentities[0] === identity);
+    if (!addition) continue;
+    const move: MutableParagraphChange = {
+      ...removal,
+      kind: 'move',
+      draftText: addition.draftText,
+      draftCount: 1,
+      draftIdentities: addition.draftIdentities,
+      segmentIndexes: [...removal.segmentIndexes, ...addition.segmentIndexes],
+    };
+    for (const index of addition.segmentIndexes) segments[index].changeId = move.id;
+    const position = changes.indexOf(removal);
+    changes[position] = move;
+    paired.add(removal);
+    paired.add(addition);
+  }
+
+  if (paired.size) {
+    for (let index = changes.length - 1; index >= 0; index -= 1) {
+      if (paired.has(changes[index]) && changes[index].kind === 'insert') changes.splice(index, 1);
+    }
+  }
+}

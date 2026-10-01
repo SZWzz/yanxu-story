@@ -50,11 +50,14 @@ def narrative_http_error(error: Exception) -> HTTPException:
 
     code = getattr(error, "code", None) or "invalid_payload"
     message = str(error)
-    status_code = 409 if code in {
+    status_code = 404 if code == "narrative_run_not_found" else 413 if code == "request_too_large" else 409 if code in {
         "card_stale",
         "stale_result",
         "revision_conflict",
+        "narrative_idempotency_conflict",
         "outcome_unknown",
+        "context_preview_stale",
+        "context_required_budget",
     } else 400
     return HTTPException(status_code=status_code, detail={"code": code, "message": message})
 

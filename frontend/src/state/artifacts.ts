@@ -110,6 +110,7 @@ export interface ArtifactsState {
   load: (projectId: string, sessionId: string) => Promise<void>;
   loadMore: () => Promise<void>;
   openBody: (projectId: string, sessionId: string, artifactId: string) => Promise<void>;
+  recordRecoveryContinuation: (artifact: AgentArtifactRow) => void;
   readTarget: (projectId: string, sessionId: string, artifactId: string) => Promise<TargetOutcome>;
   compare: (projectId: string, sessionId: string, artifactId: string) => Promise<CompareOutcome>;
   revise: (
@@ -254,6 +255,18 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
       if (result.kind === 'ok') set((state) => ({ bodies: { ...state.bodies, [artifactId]: result.artifact } }));
       else set({ detail: result.kind === 'failed' ? result.detail : result.kind });
     },
+
+    recordRecoveryContinuation: (artifact) => set((state) => {
+      const currentBody = state.bodies[artifact.artifact_id];
+      return {
+        rows: state.rows.some((row) => row.artifact_id === artifact.artifact_id)
+          ? state.rows.map((row) => row.artifact_id === artifact.artifact_id ? artifact : row)
+          : [...state.rows, artifact],
+        ...(currentBody
+          ? { bodies: { ...state.bodies, [artifact.artifact_id]: { ...currentBody, ...artifact, content: currentBody.content } } }
+          : {}),
+      };
+    }),
 
     readTarget: async (projectId, sessionId, artifactId) => {
       const known = get().targets[artifactId];
@@ -461,7 +474,7 @@ export const useArtifactsStore = create<ArtifactsState>()((set, get) => {
     noteArtifactEvent: (sessionId, type) => {
       const state = get();
       if (state.sessionId !== sessionId) return;
-      if (type !== 'artifact_staged' && type !== 'artifact_revised') return;
+      if (type !== 'artifact_staged' && type !== 'artifact_revised' && type !== 'recovery_candidate_continued') return;
       void get().load(state.projectId as string, sessionId);
     },
   };

@@ -118,6 +118,20 @@ describe('MarkdownEditor surface', () => {
     expect(spies.onSelect).toHaveBeenCalledWith({ start: 1, end: 4 });
   });
 
+  it('opens on an explicitly requested evidence range and selects the quoted text', () => {
+    const handled = vi.fn();
+    const { view } = mountEditor({
+      value: '她拆开密信内容，然后离开。',
+      selectionRequest: { start: 3, end: 7, token: 1 },
+      onSelectionRequestHandled: handled,
+    });
+
+    expect(view.state.selection.main.from).toBe(3);
+    expect(view.state.selection.main.to).toBe(7);
+    expect(handled).toHaveBeenCalledOnce();
+    expect(handled).toHaveBeenCalledWith(1);
+  });
+
   it('writes back a value that changed outside the editor', () => {
     const { view, rerender } = mountEditor({ value: '本地正文' });
     rerender(<MarkdownEditor documentId="d1" value="Agent 写入的正文" scrollTop={0} onChange={vi.fn()} onSelect={vi.fn()} onScrollTop={vi.fn()} onSave={vi.fn()} />);

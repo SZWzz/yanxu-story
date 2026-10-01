@@ -240,6 +240,13 @@ def public_turn(value: Mapping[str, Any] | None) -> dict[str, Any] | None:
         "attempt_count", "created_at", "updated_at", "version",
     )
     projected = {key: value[key] for key in allowed if key in value}
+    context = projected.get("context")
+    if isinstance(context, Mapping):
+        public_context = dict(context)
+        public_context.pop("recovery_source_snapshot", None)
+        public_context.pop("recovery_artifact_spec", None)
+        public_context.pop("recovery_continuation", None)
+        projected["context"] = public_context
     if "pending_interaction" in projected:
         projected["pending_interaction"] = public_pending(projected["pending_interaction"])
     return bounded_value(projected, 64_000)

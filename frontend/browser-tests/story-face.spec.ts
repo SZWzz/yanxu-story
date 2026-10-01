@@ -29,6 +29,12 @@ async function openStoryFace(page: Page) {
   await openStoryPanel(page);
 }
 
+async function openNewEntityCard(page: Page) {
+  const backToList = page.getByRole('button', { name: '返回人物与地点' });
+  if (await backToList.isVisible().catch(() => false)) await backToList.click();
+  await page.getByRole('button', { name: '新建资料' }).click();
+}
+
 async function serverNote(request: import('@playwright/test').APIRequestContext, path: string) {
   const read = await request.get(`/api/notes/${encodeURIComponent(path)}?project_id=${project}`);
   expect(read.status()).toBe(200);
@@ -62,12 +68,18 @@ test('服务端登记的设定在界面上能看到，并能跳到承载它的�
 test('从界面新登记一条设定：结构化索引与承载文档都要长出来', async ({ page, request }) => {
   const name = `沈二-${stamp}`;
   await openStoryFace(page);
+  await openNewEntityCard(page);
 
-  await page.getByLabel('新设定名称').fill(name);
-  await page.getByLabel('新设定简介').fill('船夫');
-  await page.getByRole('button', { name: '加入设定' }).click();
+  await page.getByLabel('资料名称').fill(name);
+  await page.getByLabel('资料简介').fill('船夫');
+  await page.getByRole('button', { name: '创建资料' }).click();
 
   await expect(page.getByTestId('story-panel').getByRole('status')).toContainText('人物.md');
+  const detail = page.getByTestId('story-entity-detail');
+  await expect(detail).toContainText(name);
+  await detail.getByRole('button', { name: '返回人物与地点' }).click();
+  await page.getByLabel('搜索设定').fill(name);
+  await page.getByRole('button', { name: '搜索设定' }).click();
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: name })).toBeVisible();
 
   // 服务端事实：结构化索引里有它，文档里也有它的块。
@@ -78,6 +90,205 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   const note = await serverNote(request, '人物.md');
   expect(note).toContain(name);
   expect(note).toContain('<!-- storyide:entity:');
+});
+
+test('资料卡可以编辑名称和简介，取消不写入，保存更新结构化记录与 marker 文档', async ({ page, request }) => {
+  const name = `可编辑人物-${stamp}`;
+  const created = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name, summary: '旧简介' },
+  });
+  expect(created.status()).toBe(200);
+  const original = (await created.json()) as { id: string; revision_id: string };
+
+  await openStoryFace(page);
+  await page.getByRole('treeitem', { name }).click();
+  const detail = page.getByTestId('story-entity-detail');
+  await expect(detail).toContainText('旧简介');
+
+  let patchCount = 0;
+  page.on('request', (requestEvent) => {
+    if (requestEvent.method() === 'PATCH' && requestEvent.url().includes(`/entities/${original.id}`)) {
+      patchCount += 1;
+    }
+  });
+  await detail.getByRole('button', { name: '编辑资料' }).click();
+  await detail.getByRole('textbox', { name: '资料简介' }).fill('临时草稿');
+  await detail.getByRole('button', { name: '取消编辑' }).click();
+  expect(patchCount).toBe(0);
+  await expect(detail).toContainText('旧简介');
+
+  await detail.getByRole('button', { name: '编辑资料' }).click();
+  await detail.getByRole('textbox', { name: '资料名称' }).fill(`${name}-修订`);
+  await detail.getByRole('textbox', { name: '资料简介' }).fill('更新后的简介');
+  await detail.getByRole('button', { name: '保存资料' }).click();
+  await expect(detail).toContainText('更新后的简介');
+  await expect(
+    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+  ).toContainText('人物.md');
+  expect(patchCount).toBe(1);
+
+  await detail.getByRole('button', { name: '返回人物与地点' }).click();
+  await page.getByLabel('搜索设定').fill(`${name}-修订`);
+  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByRole('treeitem', { name: `${name}-修订` }).click();
+  await expect(page.getByTestId('story-entity-detail')).toContainText('更新后的简介');
+
+  const saved = (await (await request.get(`/api/story/entities/${original.id}?project_id=${project}`)).json()) as {
+    name: string;
+    summary: string;
+    revision_id: string;
+  };
+  expect(saved.name).toBe(`${name}-修订`);
+  expect(saved.summary).toBe('更新后的简介');
+  expect(saved.revision_id).not.toBe(original.revision_id);
+  const note = await serverNote(request, '人物.md');
+  expect(note).toContain(`${name}-修订`);
+  expect(note).toContain('更新后的简介');
+  expect(note).not.toContain('旧简介');
+});
+
+test('资料版本冲突会重读当前版本并保留草稿，未编辑字段跟随服务器新值', async ({ page, request }) => {
+  const name = `冲突资料-${stamp}`;
+  const created = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name, summary: '原简介' },
+  });
+  expect(created.status()).toBe(200);
+  const original = (await created.json()) as { id: string; revision_id: string };
+
+  await openStoryFace(page);
+  await page.getByRole('treeitem', { name }).click();
+  const detail = page.getByTestId('story-entity-detail');
+  await detail.getByRole('button', { name: '编辑资料' }).click();
+  await detail.getByRole('textbox', { name: '资料简介' }).fill('作者保留的摘要草稿');
+
+  const concurrent = await request.patch(`/api/story/entities/${original.id}?project_id=${project}`, {
+    data: { name: `${name}-并发更新`, summary: '服务器最新摘要', expected_revision_id: original.revision_id },
+  });
+  expect(concurrent.status()).toBe(200);
+
+  await detail.getByRole('button', { name: '保存资料' }).click();
+  await detail.getByRole('button', { name: '读取服务器最新版' }).click();
+  await expect(detail).toContainText('服务器最新版：服务器最新摘要');
+  await detail.getByRole('button', { name: '保留草稿并基于最新版继续' }).click();
+  await expect(detail.getByRole('textbox', { name: '资料名称' })).toHaveValue(`${name}-并发更新`);
+  await detail.getByRole('button', { name: '保存资料' }).click();
+
+  await expect(detail).toContainText('作者保留的摘要草稿');
+  const saved = (await (await request.get(`/api/story/entities/${original.id}?project_id=${project}`)).json()) as {
+    name: string;
+    summary: string;
+  };
+  expect(saved.name).toBe(`${name}-并发更新`);
+  expect(saved.summary).toBe('作者保留的摘要草稿');
+  const note = await serverNote(request, '人物.md');
+  expect(note).toContain(`${name}-并发更新`);
+  expect(note).toContain('作者保留的摘要草稿');
+});
+
+test('组织、世界规则、物件与术语共用资料卡完成创建和就地编辑', async ({ page, request }) => {
+  const examples = [
+    {
+      kind: 'organization', label: '组织宗旨、成员与结构', name: `组织-${stamp}`,
+      summary: '组织宗旨：互通航道。', updated: '组织宗旨：保护夜航者。',
+    },
+    {
+      kind: 'world_rule', label: '规则范围、限制与例外', name: `规则-${stamp}`,
+      summary: '适用范围：旧港。限制：退潮时。例外：灯塔熄灭。',
+      updated: '适用范围：整座海湾。限制：日出前。例外：作者明确豁免。',
+    },
+    {
+      kind: 'object', label: '用途、特性与归属位置', name: `物件-${stamp}`,
+      summary: '用途：雾夜引航。归属：港务会。', updated: '用途：雾夜引航。归属：守塔人。',
+    },
+    {
+      kind: 'term', label: '含义与适用范围', name: `术语-${stamp}`,
+      summary: '含义：航线通行费。适用范围：内湾。', updated: '含义：以记忆缴纳的通行费。适用范围：旧航道。',
+    },
+  ];
+
+  await openStoryFace(page);
+  for (const item of examples) {
+    await openNewEntityCard(page);
+    const form = page.getByRole('form', { name: '新建资料表单' });
+    await form.getByLabel('资料类型').selectOption(item.kind);
+    await expect(form).toContainText(item.label);
+    await form.getByLabel('资料名称').fill(item.name);
+    await form.getByLabel('资料简介').fill(item.summary);
+    await form.getByRole('button', { name: '创建资料' }).click();
+
+    const detail = page.getByTestId('story-entity-detail');
+    await expect(detail).toContainText(item.name);
+    await expect(detail).toContainText(item.summary);
+    await detail.getByRole('button', { name: '编辑资料' }).click();
+    await detail.getByLabel('资料简介').fill(item.updated);
+    await detail.getByRole('button', { name: '保存资料' }).click();
+    await expect(detail).toContainText(item.updated);
+
+    const listing = (await (await request.get(
+      `/api/story/entities?project_id=${project}&q=${encodeURIComponent(item.name)}`,
+    )).json()) as { entities: { kind: string; name: string; summary: string; metadata: Record<string, unknown> }[] };
+    const saved = listing.entities.find((entity) => entity.name === item.name);
+    expect(saved).toMatchObject({ kind: item.kind, summary: item.updated });
+    expect(saved?.metadata).not.toHaveProperty('summary');
+  }
+});
+
+test('地点卡显示相关人物认知，并能独立搜索另一端登记有方向的关系', async ({ page, request }) => {
+  const placeName = `认知地点-${stamp}`;
+  const personName = `认知人物-${stamp}`;
+  const counterpartName = `关系另一端-${stamp}`;
+  const placeResponse = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'place', name: placeName, summary: '有旧隧道的港口' },
+  });
+  const personResponse = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name: personName, summary: '夜班守望者' },
+  });
+  const counterpartResponse = await request.post(`/api/story/entities?project_id=${project}`, {
+    data: { kind: 'character', name: counterpartName, summary: '港口引水人' },
+  });
+  expect(placeResponse.status()).toBe(200);
+  expect(personResponse.status()).toBe(200);
+  expect(counterpartResponse.status()).toBe(200);
+  const place = (await placeResponse.json()) as { id: string };
+  const person = (await personResponse.json()) as { id: string };
+  const counterpart = (await counterpartResponse.json()) as { id: string };
+  const cognition = await request.post(`/api/story/cognitions?project_id=${project}`, {
+    data: {
+      knower_entity_id: person.id,
+      record_type: 'entity',
+      record_id: place.id,
+      stance: 'unaware',
+      content: `${personName}不知道旧隧道入口。`,
+    },
+  });
+  expect(cognition.status()).toBe(200);
+
+  await openStoryFace(page);
+  await page.getByRole('textbox', { name: '搜索设定' }).fill(placeName);
+  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByRole('treeitem', { name: placeName }).click();
+  const detail = page.getByTestId('story-entity-detail');
+  await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText('明确不知情');
+  await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText(`${personName}不知道旧隧道入口。`);
+
+  await detail.getByRole('button', { name: '登记一条关系' }).click();
+  await detail.getByRole('textbox', { name: '搜索另一端资料' }).fill(counterpartName);
+  await detail.getByRole('button', { name: '搜索另一端' }).click();
+  await detail.getByRole('combobox', { name: '关系另一端' }).selectOption(counterpart.id);
+  await detail.getByRole('combobox', { name: '关系类型' }).selectOption('located_in');
+  await detail.getByRole('combobox', { name: '当前资料在关系中的位置' }).selectOption('target');
+  await detail.getByRole('button', { name: '确认登记关系' }).click();
+  await expect(page.getByTestId('story-panel').getByText(/关系已登记/)).toBeVisible();
+
+  const saved = (await (await request.get(
+    `/api/story/relationships?project_id=${project}&entity_id=${place.id}`,
+  )).json()) as { relationships: { source_entity_id: string; target_entity_id: string; relation_type: string }[] };
+  expect(saved.relationships).toContainEqual(expect.objectContaining({
+    source_entity_id: counterpart.id,
+    target_entity_id: place.id,
+    relation_type: 'located_in',
+  }));
+  await expect(detail).toContainText(counterpartName);
 });
 
 test('读不到的那一面说"读不到"，不说"没有"', async ({ page }) => {
@@ -170,9 +381,12 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
 
   await openStoryFace(page);
   // ① 先有一条设定是"那一版里有"的：也从界面登记，不用 API 造现场。
-  await page.getByLabel('新设定名称').fill(kept);
-  await page.getByRole('button', { name: '加入设定' }).click();
-  await expect(page.getByTestId('story-panel').getByRole('status')).toContainText('人物.md');
+  await openNewEntityCard(page);
+  await page.getByLabel('资料名称').fill(kept);
+  await page.getByRole('button', { name: '创建资料' }).click();
+  await expect(
+    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+  ).toContainText('人物.md');
 
   // ② 存为一版：列表里那一行必须是服务端答回来的，不是界面自己添的。
   await selectStoryFace(page, '历史');
@@ -187,8 +401,14 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
 
   // ③ 再登记一条：这一条应当被回退掉 —— 但它落进正文的那一段不该跟着回去。
   await selectStoryFace(page, '人物与地点');
-  await page.getByLabel('新设定名称').fill(added);
-  await page.getByRole('button', { name: '加入设定' }).click();
+  await openNewEntityCard(page);
+  await page.getByLabel('资料名称').fill(added);
+  await page.getByRole('button', { name: '创建资料' }).click();
+  const addedDetail = page.getByTestId('story-entity-detail');
+  await expect(addedDetail).toContainText(added);
+  await addedDetail.getByRole('button', { name: '返回人物与地点' }).click();
+  await page.getByLabel('搜索设定').fill(added);
+  await page.getByRole('button', { name: '搜索设定' }).click();
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: added })).toBeVisible();
   expect(await serverNote(request, '人物.md')).toContain(added);
 
@@ -243,9 +463,12 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   const predicate = `守着-${stamp}`;
 
   await openStoryFace(page);
-  await page.getByLabel('新设定名称').fill(subject);
-  await page.getByRole('button', { name: '加入设定' }).click();
-  await expect(page.getByTestId('story-panel').getByRole('status')).toContainText('人物.md');
+  await openNewEntityCard(page);
+  await page.getByLabel('资料名称').fill(subject);
+  await page.getByRole('button', { name: '创建资料' }).click();
+  await expect(
+    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+  ).toContainText('人物.md');
 
   await selectStoryFace(page, '事实');
   // 主体候选是服务端读回来的那一条设定，不是让作者填 id。
@@ -281,8 +504,9 @@ test('服务端不收的登记不进列表，原因写在屏幕上', async ({ pa
   const predicate = `没有对象-${stamp}`;
 
   await openStoryFace(page);
-  await page.getByLabel('新设定名称').fill(subject);
-  await page.getByRole('button', { name: '加入设定' }).click();
+  await openNewEntityCard(page);
+  await page.getByLabel('资料名称').fill(subject);
+  await page.getByRole('button', { name: '创建资料' }).click();
   await selectStoryFace(page, '事实');
   await page.getByLabel('事实主体').selectOption({ label: subject });
   await page.getByLabel('事实谓语').fill(predicate);
@@ -338,16 +562,18 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   await openStoryFace(page);
   await selectStoryFace(page, '故事线');
   const firstLine = page.locator('[data-testid="story-thread-row"]', { hasText: firstTitle });
-  await firstLine.getByRole('button', { name: '查看节点' }).click();
-  await expect(firstLine.getByText('这条故事线还没有节点。')).toBeVisible();
-  await firstLine.getByRole('button', { name: '新增独立事件' }).click();
-  await firstLine.getByLabel('事件标题').fill(eventTitle);
-  await firstLine.getByLabel('事件简介').fill('她把账簿放在门槛上');
-  await firstLine.getByLabel('事件发生状态').selectOption('planned');
-  await firstLine.getByLabel('事件故事位置').selectOption(positionId);
-  await firstLine.getByLabel('事件提交说明').fill(commitMessage);
-  await firstLine.getByRole('button', { name: '登记事件' }).click();
-  await expect(firstLine.getByRole('status')).toContainText('Story Commit');
+  await firstLine.getByRole('button', { name: '查看章节进展' }).click();
+  await expect(firstLine.getByText('这条故事线还没有进展记录。')).toBeVisible();
+  await page.getByRole('button', { name: '项目事件' }).click();
+  const projectEvents = page.getByRole('region', { name: '项目事件' });
+  await projectEvents.getByRole('button', { name: '新增项目事件' }).click();
+  await projectEvents.getByLabel('事件标题').fill(eventTitle);
+  await projectEvents.getByLabel('事件简介').fill('她把账簿放在门槛上');
+  await projectEvents.getByLabel('事件发生状态').selectOption('planned');
+  await projectEvents.getByLabel('事件故事位置').selectOption(positionId);
+  await projectEvents.getByLabel('事件提交说明').fill(commitMessage);
+  await projectEvents.getByRole('button', { name: '登记事件' }).click();
+  await expect(projectEvents.getByRole('status')).toContainText('Story Commit');
 
   const events = (await (await request.get(`/api/story/events?project_id=${project}`)).json()).events;
   const created = events.find((event: { title: string }) => event.title === eventTitle);
@@ -364,8 +590,9 @@ test('作者登记的事件带 Story Commit，可供多条故事线复用且不�
   const snapshot = await request.get(`/api/story/commits/${commit.id}?project_id=${project}`);
   expect((await snapshot.json()).snapshot.events.map((event: { id: string }) => event.id)).toContain(created.id);
 
+  await projectEvents.getByRole('button', { name: '返回故事线' }).click();
   const secondLine = page.locator('[data-testid="story-thread-row"]', { hasText: secondTitle });
-  await secondLine.getByRole('button', { name: '查看节点' }).click();
+  await secondLine.getByRole('button', { name: '查看章节进展' }).click();
   await secondLine.getByLabel('关联事件').selectOption(created.id);
   await expect(secondLine.getByLabel('关联事件')).toHaveValue(created.id);
   expect(await request.get(`/api/story/threads/${secondId}/nodes?project_id=${project}`).then(async (r) => (await r.json()).nodes)).toEqual([]);
@@ -406,16 +633,17 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   await openStoryFace(page);
   await selectStoryFace(page, '故事线');
   const line = page.locator('[data-testid="story-thread-row"]', { hasText: threadTitle });
-  await line.getByRole('button', { name: '查看节点' }).click();
-  await expect(line.getByRole('button', { name: `编辑事件 ${eventTitle}` })).toBeVisible();
-
-  await line.getByRole('button', { name: `编辑事件 ${eventTitle}` }).click();
-  await line.getByLabel('事件标题').fill(updatedTitle);
-  await line.getByLabel('事件简介').fill('她递来盖着盐渍的信封');
-  await line.getByLabel('事件发生状态').selectOption('occurred');
-  await line.getByLabel('事件提交说明').fill(editMessage);
-  await line.getByRole('button', { name: '保存事件' }).click();
-  await expect(line.getByRole('status')).toContainText('事件已更新；Story Commit');
+  await line.getByRole('button', { name: '查看章节进展' }).click();
+  const lineEvents = line.getByRole('region', { name: '本线事件卡片' });
+  await lineEvents.getByRole('button', { name: `在项目事件中查看 ${eventTitle}` }).click();
+  const projectEvents = page.getByRole('region', { name: '项目事件' });
+  await projectEvents.getByRole('button', { name: `编辑事件 ${eventTitle}` }).click();
+  await projectEvents.getByLabel('事件标题').fill(updatedTitle);
+  await projectEvents.getByLabel('事件简介').fill('她递来盖着盐渍的信封');
+  await projectEvents.getByLabel('事件发生状态').selectOption('occurred');
+  await projectEvents.getByLabel('事件提交说明').fill(editMessage);
+  await projectEvents.getByRole('button', { name: '保存事件' }).click();
+  await expect(projectEvents.getByRole('status')).toContainText('事件已更新；Story Commit');
 
   const updated = (await (await request.get(`/api/story/events?project_id=${project}`)).json())
     .events.find((item: { id: string }) => item.id === event.id);
@@ -430,10 +658,10 @@ test('作者可编辑与移除共享事件；节点同步，Story Commit 可恢�
   const editCommit = commitsAfterEdit.find((item: { message: string }) => item.message === editMessage);
   expect(editCommit, '事件编辑没有创建可恢复的 Story Commit').toBeTruthy();
 
-  await line.getByRole('button', { name: `移除事件 ${updatedTitle}` }).click();
-  await line.getByLabel('事件移除提交说明').fill(deleteMessage);
-  await line.getByRole('button', { name: `确认移除事件 ${updatedTitle}` }).click();
-  await expect(line.getByRole('status')).toContainText('事件已移除；Story Commit');
+  await projectEvents.getByRole('button', { name: `移除事件 ${updatedTitle}` }).click();
+  await projectEvents.getByLabel('事件移除提交说明').fill(deleteMessage);
+  await projectEvents.getByRole('button', { name: `确认移除事件 ${updatedTitle}` }).click();
+  await expect(projectEvents.getByRole('status')).toContainText('事件已移除；Story Commit');
   const afterDeleteEvents = (await (await request.get(`/api/story/events?project_id=${project}`)).json()).events;
   expect(afterDeleteEvents.some((item: { id: string }) => item.id === event.id)).toBe(false);
   const afterDeleteNodes = (await (await request.get(
@@ -478,12 +706,12 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   await openStoryFace(page);
   await selectStoryFace(page, '故事线');
   const line = page.locator('[data-testid="story-thread-row"]', { hasText: threadTitle });
-  await line.getByRole('button', { name: '查看节点' }).click();
+  await line.getByRole('button', { name: '查看章节进展' }).click();
   await expect(line.getByLabel('关联事件').locator('option', { hasText: eventTitle })).toHaveCount(1);
   await line.getByLabel('关联事件').selectOption(event.id);
-  await line.getByLabel('节点说明').fill(initialNote);
-  await line.getByLabel('节点提交说明').fill(createMessage);
-  await line.getByRole('button', { name: '登记节点' }).click();
+  await line.getByLabel('进展说明').fill(initialNote);
+  await line.getByLabel('进展提交说明').fill(createMessage);
+  await line.getByRole('button', { name: '登记进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
 
   const createdNodes = (await (await request.get(
@@ -495,11 +723,11 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   const createCommits = (await (await request.get(`/api/story/commits?project_id=${project}`)).json()).commits;
   expect(createCommits.some((item: { message: string }) => item.message === createMessage)).toBe(true);
 
-  await line.getByRole('button', { name: `编辑节点 ${node.id}` }).click();
-  await line.getByLabel('节点阶段').selectOption('progress');
-  await line.getByLabel('节点说明').fill(updatedNote);
-  await line.getByLabel('节点提交说明').fill(editMessage);
-  await line.getByRole('button', { name: '保存节点' }).click();
+  await line.getByRole('button', { name: `编辑进展项 ${node.id}` }).click();
+  await line.getByLabel('进展阶段').selectOption('progress');
+  await line.getByLabel('进展说明').fill(updatedNote);
+  await line.getByLabel('进展提交说明').fill(editMessage);
+  await line.getByRole('button', { name: '保存进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
   const updatedNodes = (await (await request.get(
     `/api/story/threads/${threadId}/nodes?project_id=${project}`,
@@ -510,9 +738,9 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   const editCommit = commitsAfterEdit.find((item: { message: string }) => item.message === editMessage);
   expect(editCommit).toBeTruthy();
 
-  await line.getByRole('button', { name: `移除节点 ${node.id}` }).click();
-  await line.getByLabel('节点移除提交说明').fill(deleteMessage);
-  await line.getByRole('button', { name: '确认移除节点' }).click();
+  await line.getByRole('button', { name: `移除进展项 ${node.id}` }).click();
+  await line.getByLabel('进展移除提交说明').fill(deleteMessage);
+  await line.getByRole('button', { name: '确认移除进展' }).click();
   await expect(line.getByRole('status')).toContainText('Story Commit');
   expect((await (await request.get(
     `/api/story/threads/${threadId}/nodes?project_id=${project}`,
@@ -528,4 +756,166 @@ test('作者可提交、编辑和恢复故事线节点，计划事件状态始�
   )).json()).nodes;
   expect(restoredNodes).toHaveLength(1);
   expect(restoredNodes[0]).toMatchObject({ stage: 'progress', event_id: event.id, occurrence: 'planned', note: updatedNote });
+});
+
+test('故事线按章节分开展示已发生与计划中的进展，并能定位当前章节版本的事件证据', async ({ page, request }) => {
+  const chapterTitle = `第八章-${stamp}`;
+  const laterChapterTitle = `第九章-${stamp}`;
+  const chapterContent = '信封上没有署名。守塔人把它放回桌上。';
+  const threadTitle = `旧港线索-${stamp}`;
+  const eventTitle = `无名信封-${stamp}`;
+  const createdChapter = await request.post(`/api/story/chapters?project_id=${project}`, {
+    data: {
+      note_path: `故事线验收/${stamp}-八.md`, title: chapterTitle, content: chapterContent, status: 'drafting',
+    },
+  });
+  const laterChapter = await request.post(`/api/story/chapters?project_id=${project}`, {
+    data: {
+      note_path: `故事线验收/${stamp}-九.md`, title: laterChapterTitle, content: '# 第九章\n后续发生。', status: 'drafting',
+    },
+  });
+  expect(createdChapter.status()).toBe(200);
+  expect(laterChapter.status()).toBe(200);
+  const chapter = await createdChapter.json() as {
+    id: string; note_path: string; current_revision_id: string;
+  };
+  const later = await laterChapter.json() as { id: string };
+  const firstPosition = await request.post(`/api/story/positions?project_id=${project}`, {
+    data: { label: `故事时点一-${stamp}`, chapter_id: chapter.id, ordinal: 1 },
+  });
+  const laterPosition = await request.post(`/api/story/positions?project_id=${project}`, {
+    data: { label: `故事时点二-${stamp}`, chapter_id: later.id, ordinal: 2 },
+  });
+  expect(firstPosition.status()).toBe(200);
+  expect(laterPosition.status()).toBe(200);
+  const firstPositionId = (await firstPosition.json()).id as string;
+  const laterPositionId = (await laterPosition.json()).id as string;
+  const thread = await request.post(`/api/story/threads?project_id=${project}`, {
+    data: { title: threadTitle, summary: '从旧信封追查港口的来客' },
+  });
+  expect(thread.status()).toBe(200);
+  const threadId = (await thread.json()).id as string;
+  for (let index = 0; index < 51; index += 1) {
+    const filler = await request.post(`/api/story/events?project_id=${project}`, {
+      data: {
+        title: `早期分页事件-${stamp}-${index}`,
+        occurrence: 'planned', confirm: true, message: `登记分页事件-${stamp}-${index}`,
+      },
+    });
+    expect(filler.status()).toBe(200);
+  }
+  const event = await request.post(`/api/story/events?project_id=${project}`, {
+    data: {
+      title: eventTitle,
+      summary: '封口没有留下寄件人姓名。',
+      position_id: firstPositionId,
+      occurrence: 'occurred',
+      evidence: [{
+        source: chapter.note_path,
+        locator: '段落 1',
+        quote: '信封上没有署名',
+        revision_id: chapter.current_revision_id,
+        start: 0,
+        end: 7,
+      }],
+      confirm: true,
+      message: `登记无名信封-${stamp}`,
+    },
+  });
+  expect(event.status()).toBe(200);
+  const eventId = (await event.json()).id as string;
+  const eventFirstPage = (await (await request.get(
+    `/api/story/events?project_id=${project}&limit=50&offset=0`,
+  )).json()).events as { id: string }[];
+  expect(eventFirstPage.map((row) => row.id)).not.toContain(eventId);
+  const occurredNode = await request.post(`/api/story/threads/${threadId}/nodes?project_id=${project}`, {
+    data: { stage: 'plant', event_id: eventId, note: `第八章埋下的线索-${stamp}` },
+  });
+  const plannedNode = await request.post(`/api/story/threads/${threadId}/nodes?project_id=${project}`, {
+    data: {
+      stage: 'payoff', position_id: laterPositionId, occurrence: 'planned', note: `第九章计划回收-${stamp}`,
+    },
+  });
+  expect(occurredNode.status()).toBe(200);
+  expect(plannedNode.status()).toBe(200);
+
+  await openStoryFace(page);
+  await selectStoryFace(page, '故事线');
+  const line = page.locator('[data-testid="story-thread-row"]', { hasText: threadTitle });
+  await line.getByRole('button', { name: '查看章节进展' }).click();
+  const occurred = line.getByRole('region', { name: '已发生进展' });
+  const planned = line.getByRole('region', { name: '计划中进展' });
+  await expect(occurred).toContainText(`第八章埋下的线索-${stamp}`);
+  await expect(occurred).toContainText(`章节：${chapterTitle}`);
+  await expect(planned).toContainText(`第九章计划回收-${stamp}`);
+  await expect(planned).toContainText(`章节：${laterChapterTitle}`);
+
+  await line.getByLabel('按章节筛选进展').selectOption(chapter.id);
+  await expect(occurred).toContainText(`第八章埋下的线索-${stamp}`);
+  await expect(planned).toContainText('本章暂无计划中进展。');
+  await expect(planned).not.toContainText(`第九章计划回收-${stamp}`);
+
+  const linkedEvents = line.getByRole('region', { name: '本线事件卡片' });
+  await expect(linkedEvents).toContainText(`章节：${chapterTitle}`);
+  await expect(linkedEvents).toContainText(`故事时点（故事内顺序）：故事时点一-${stamp}`);
+  const eventLink = linkedEvents.getByRole('button', { name: `在项目事件中查看 ${eventTitle}` });
+  await eventLink.click();
+  const projectEvents = page.getByRole('region', { name: '项目事件' });
+  const focusedEvent = projectEvents.getByRole('button', { name: `查看事件 ${eventTitle}` });
+  await expect(focusedEvent).toBeFocused();
+  const focusedEventVisibleWithinPanel = await focusedEvent.evaluate((element) => {
+    const panel = element.closest('[aria-label="项目事件"]');
+    if (!panel) return false;
+    const eventRect = element.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    const visibleTop = panelRect.top + panel.clientTop;
+    const visibleBottom = visibleTop + panel.clientHeight;
+    return eventRect.top >= visibleTop && eventRect.bottom <= visibleBottom;
+  });
+  expect(focusedEventVisibleWithinPanel).toBe(true);
+  await projectEvents.getByText('原文证据（1）').click();
+  await projectEvents.getByRole('button', { name: '核对并打开原文' }).click();
+  await expect(page.getByRole('button', { name: `关闭 ${chapter.note_path}` })).toBeVisible();
+  await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
+  await projectEvents.getByRole('button', { name: '返回故事线' }).click();
+  await expect(eventLink).toBeFocused();
+});
+
+test('项目事件分页每页最多挂载五十张结果卡，并能访问后续页和返回', async ({ page, request }) => {
+  for (let index = 0; index < 51; index += 1) {
+    const created = await request.post(`/api/story/events?project_id=${project}`, {
+      data: {
+        title: `DOM预算事件-${stamp}-${index}`,
+        occurrence: 'planned', confirm: true, message: `登记DOM预算事件-${stamp}-${index}`,
+      },
+    });
+    expect(created.status()).toBe(200);
+  }
+
+  const firstPage = (await (await request.get(
+    `/api/story/events?project_id=${project}&limit=50&offset=0`,
+  )).json()).events as { id: string; title: string }[];
+  const nextPage = (await (await request.get(
+    `/api/story/events?project_id=${project}&limit=50&offset=50`,
+  )).json()).events as { id: string; title: string }[];
+  expect(firstPage).toHaveLength(50);
+  expect(nextPage.length).toBeGreaterThan(0);
+
+  await openStoryFace(page);
+  await selectStoryFace(page, '故事线');
+  await page.getByRole('button', { name: '项目事件' }).click();
+  const projectEvents = page.getByRole('region', { name: '项目事件' });
+  const cards = projectEvents.locator('[data-story-result-card]');
+  await expect(cards).toHaveCount(50);
+  await expect(projectEvents.getByRole('button', { name: `查看事件 ${firstPage[0].title}` })).toBeVisible();
+
+  await projectEvents.getByRole('button', { name: '加载更多事件' }).click();
+  await expect.poll(() => cards.count()).toBeLessThanOrEqual(50);
+  await expect(cards).not.toHaveCount(0);
+  await expect(projectEvents.getByRole('button', { name: `查看事件 ${nextPage[0].title}` })).toBeVisible();
+  await expect(projectEvents.getByRole('button', { name: `查看事件 ${firstPage[0].title}` })).toHaveCount(0);
+
+  await projectEvents.getByRole('button', { name: '上一页事件' }).click();
+  await expect(cards).toHaveCount(50);
+  await expect(projectEvents.getByRole('button', { name: `查看事件 ${firstPage[0].title}` })).toBeVisible();
 });

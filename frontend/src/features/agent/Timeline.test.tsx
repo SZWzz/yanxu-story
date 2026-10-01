@@ -7,6 +7,7 @@ import { useArtifactsStore, type ArtifactsState } from '../../state/artifacts';
 import type { AgentArtifactRow, AgentOperationRow, ReconcileResult } from '../../services/agent';
 import { fetchTurnOperations, reconcileOperation, resolveInteraction, retryTurn } from '../../services/agent';
 import { emptyProjection, type AgentEventPayload } from '../../domain/agentStream';
+import { fetchLatestNarrativeReviewReport } from '../../services/story';
 
 vi.mock('../../services/agent', () => ({
   fetchSessionPage: vi.fn(async () => ({ kind: 'ok', sessions: [], nextCursor: null, hasMore: false })),
@@ -24,6 +25,16 @@ vi.mock('../../services/agent', () => ({
   fetchTurnOperations: vi.fn(async () => ({ kind: 'ok', operations: [] })),
   reconcileOperation: vi.fn(async () => ({ kind: 'ok', operation: {}, turn: { id: 't1' } })),
   streamAgentEvents: vi.fn(),
+}));
+
+vi.mock('../../services/story', () => ({
+  confirmChapterReviewRevision: vi.fn(),
+  fetchChapterReviewRevisionState: vi.fn(async (_projectId: string, reportRunId: string) => ({
+    kind: 'ok', state: { report_run_id: reportRunId, revision_run: null, candidate: null },
+  })),
+  fetchDraftCandidate: vi.fn(),
+  fetchLatestNarrativeReviewReport: vi.fn(async () => ({ kind: 'not-found' })),
+  stageNarrativeDraftCandidate: vi.fn(),
 }));
 
 function seed(events: AgentEventPayload[]) {
@@ -97,6 +108,29 @@ describe('Timeline', () => {
     seed([]);
     render(<Timeline projectId="alpha" sessionId="s1" />);
     expect(screen.getByText(/这个任务还没有回合/)).toBeTruthy();
+  });
+
+  it('loads the chapter review projection into the existing task timeline', async () => {
+    vi.mocked(fetchLatestNarrativeReviewReport).mockResolvedValueOnce({
+      kind: 'ok',
+      projection: {
+        run: { id: 'run_1', status: 'succeeded', created_at: '2026-10-01T01:00:00Z', error_code: null },
+        chapter: { id: 'chapter_1', title: '第一章' },
+        source_path: null,
+        goal_report: null,
+        findings: [],
+        report_fingerprint: 'a'.repeat(64),
+      },
+    });
+    seed([]);
+    useAgentStore.setState((state) => ({
+      sessions: state.sessions.map((session) => ({ ...session, chapter_id: 'chapter_1' })),
+    }));
+
+    render(<Timeline projectId="alpha" sessionId="s1" />);
+
+    expect(await screen.findByText('本章最近审稿')).toBeTruthy();
+    expect(fetchLatestNarrativeReviewReport).toHaveBeenCalledWith('alpha', 'chapter_1');
   });
 
   it('shows a provider failure with the server code and a way to retry', () => {

@@ -823,6 +823,36 @@ async def revise_agent_artifact(
     return public_artifact(revised, include_content=True)
 
 
+@api_router.post(
+    "/agent/sessions/{session_id}/artifacts/{artifact_id}/continue",
+    tags=["Agent"],
+)
+async def continue_agent_recovery_candidate(
+    session_id: str, artifact_id: str, project_id: str | None = None
+):
+    """Queue one idempotent, source-checked follow-up from a read-only recovery candidate."""
+    try:
+        service = get_story_agent_service()
+        resolved_project_id = _agent_project_id(project_id)
+        submission = await service.continue_recovery_candidate(
+            resolved_project_id, session_id, artifact_id
+        )
+        candidate = service.get_artifact(resolved_project_id, session_id, artifact_id)
+    except Exception as exc:
+        raise _agent_http_error(exc) from exc
+    return JSONResponse(
+        status_code=202 if submission.created else 200,
+        content={
+            "created": submission.created,
+            "session": submission.session,
+            "turn": submission.turn,
+            "artifact": public_artifact(candidate, include_content=False)
+            if candidate is not None
+            else None,
+        },
+    )
+
+
 @api_router.post("/agent/sessions/{session_id}/artifacts/{artifact_id}/apply", tags=["Agent"])
 async def apply_agent_artifact(session_id: str, artifact_id: str, data: dict, project_id: str | None = None):
     """Write a reviewed artifact to its own bound target (C-AR-11).

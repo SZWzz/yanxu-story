@@ -71,9 +71,48 @@ class _Handler(BaseHTTPRequestHandler):
 
         tool_calls = self.server.next_tool_calls(body)
         if tool_calls is not None:
-            self._complete(tool_calls=tool_calls)
+            if body.get("stream", False):
+                self._complete(tool_calls=tool_calls)
+            else:
+                self._complete_json(tool_calls=tool_calls)
             return
-        self._complete(text=self.server.reply_for(body))
+        reply = self.server.reply_for(body)
+        if body.get("stream", False):
+            self._complete(text=reply)
+        else:
+            self._complete_json(text=reply)
+
+    def _complete_json(
+        self,
+        text: str | None = None,
+        tool_calls: list[dict[str, Any]] | None = None,
+    ) -> None:
+        message: dict[str, Any] = {"role": "assistant", "content": text if tool_calls is None else None}
+        if tool_calls is not None:
+            message["tool_calls"] = [
+                {
+                    "id": call["id"],
+                    "type": "function",
+                    "function": {
+                        "name": call["function"]["name"],
+                        "arguments": json.dumps(call["function"]["arguments"], ensure_ascii=False),
+                    },
+                }
+                for call in tool_calls
+            ]
+        payload = {
+            "id": "chatcmpl-stub",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": self.server.model_id,
+            "choices": [{
+                "index": 0,
+                "message": message,
+                "finish_reason": "tool_calls" if tool_calls is not None else "stop",
+            }],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 8, "total_tokens": 20},
+        }
+        self._json(payload)
 
     def _complete(self, text: str | None = None, tool_calls: list[dict[str, Any]] | None = None) -> None:
         model = self.server.model_id

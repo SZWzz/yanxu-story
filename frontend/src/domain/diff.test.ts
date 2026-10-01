@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { applyUnavailable, lineDiff, mergeRows } from './diff';
+import { applyUnavailable, composeParagraphSelection, lineDiff, mergeRows, paragraphDiff } from './diff';
 
 describe('line diff', () => {
   it('marks the untouched lines and the two changed ones', () => {
@@ -57,5 +57,90 @@ describe('line diff', () => {
       { kind: 'same', texts: ['a', 'b'] },
       { kind: 'add', texts: ['c'] },
     ]);
+  });
+});
+
+describe('paragraph review diff', () => {
+  it('keeps untouched Markdown bytes and composes one accepted paragraph change exactly', () => {
+    const before = '# 章节  \n\n原段落。\n\n末尾  \n';
+    const draft = '# 章节  \n\n修订段落。\n\n末尾  \n';
+    const diff = paragraphDiff(before, draft);
+
+    expect(diff.coarse).toBe(false);
+    expect(diff.changes).toHaveLength(1);
+    expect(composeParagraphSelection(diff, new Set())).toBe(before);
+    expect(composeParagraphSelection(diff, new Set([diff.changes[0].id]))).toBe(draft);
+  });
+
+  it('treats a paragraph split or merge as one atomic author choice', () => {
+    const split = paragraphDiff('前言\n\n完整的一段。\n\n结尾', '前言\n\n第一段。\n\n第二段。\n\n结尾');
+    const merge = paragraphDiff('前言\n\n第一段。\n\n第二段。\n\n结尾', '前言\n\n合并后的段落。\n\n结尾');
+
+    expect(split.changes).toHaveLength(1);
+    expect(split.changes[0].kind).toBe('split');
+    expect(merge.changes).toHaveLength(1);
+    expect(merge.changes[0].kind).toBe('merge');
+    expect(composeParagraphSelection(split, new Set([split.changes[0].id]))).toBe('前言\n\n第一段。\n\n第二段。\n\n结尾');
+    expect(composeParagraphSelection(merge, new Set())).toBe('前言\n\n第一段。\n\n第二段。\n\n结尾');
+  });
+
+  it('pairs only a unique moved paragraph and leaves repeated text as ordinary changes', () => {
+    const moved = paragraphDiff('甲\n\n乙\n\n丙\n\n丁', '甲\n\n丙\n\n丁\n\n乙');
+    const repeated = paragraphDiff('甲\n\n重复\n\n重复\n\n尾', '甲\n\n重复\n\n尾\n\n重复');
+    const move = moved.changes.find((change) => change.kind === 'move');
+
+    expect(move).toBeDefined();
+    expect(composeParagraphSelection(moved, new Set([move!.id]))).toBe('甲\n\n丙\n\n丁\n\n乙');
+    expect(composeParagraphSelection(moved, new Set())).toBe('甲\n\n乙\n\n丙\n\n丁');
+    expect(repeated.changes.some((change) => change.kind === 'move')).toBe(false);
+  });
+
+  it('lets the author accept adjacent paragraph changes independently and keeps empty and CJK bodies exact', () => {
+    const before = '甲\n\n旧乙\n\n旧丙\n\n尾';
+    const draft = '甲\n\n新乙\n\n新丙\n\n尾';
+    const diff = paragraphDiff(before, draft);
+    const empty = paragraphDiff('', '新写的一段。');
+    const longBefore = '旧'.repeat(40_000);
+    const longDraft = '新'.repeat(40_000);
+    const long = paragraphDiff(longBefore, longDraft);
+
+    expect(diff.changes).toHaveLength(2);
+    expect(composeParagraphSelection(diff, new Set([diff.changes[0].id])))
+      .toBe('甲\n\n新乙\n\n旧丙\n\n尾');
+    expect(empty.changes[0].kind).toBe('insert');
+    expect(composeParagraphSelection(empty, new Set())).toBe('');
+    expect(composeParagraphSelection(empty, new Set([empty.changes[0].id]))).toBe('新写的一段。');
+    expect(long.coarse).toBe(false);
+    expect(composeParagraphSelection(long, new Set([long.changes[0].id]))).toBe(longDraft);
+  });
+
+  it('keeps blank lines inside fenced Markdown code as part of one block', () => {
+    const before = '前言\n\n```md\n第一行\n\n第二行\n```\n\n结尾';
+    const draft = '前言\n\n```md\n第一行\n\n改过的第二行\n```\n\n结尾';
+    const diff = paragraphDiff(before, draft);
+
+    expect(diff.changes).toHaveLength(1);
+    expect(diff.changes[0].originalText).toContain('第一行\n\n第二行');
+    expect(composeParagraphSelection(diff, new Set([diff.changes[0].id]))).toBe(draft);
+  });
+
+  it('does not treat a fence marker with a suffix as a closing fence', () => {
+    const before = '前言\n\n```md\n第一行\n```not-close\n\n第二行\n```\n\n结尾';
+    const draft = '前言\n\n```md\n第一行\n```not-close\n\n改过的第二行\n```\n\n结尾';
+    const diff = paragraphDiff(before, draft);
+
+    expect(diff.changes).toHaveLength(1);
+    expect(diff.changes[0].originalText).toContain('```not-close\n\n第二行');
+    expect(composeParagraphSelection(diff, new Set([diff.changes[0].id]))).toBe(draft);
+  });
+
+  it('reports an explicit coarse result beyond the comparison work cap', () => {
+    const before = Array.from({ length: 2_100 }, (_, index) => `原段 ${index}`).join('\n\n');
+    const draft = [...before.split('\n\n')].reverse().join('\n\n');
+    const diff = paragraphDiff(before, draft);
+
+    expect(diff.coarse).toBe(true);
+    expect(diff.changes).toEqual([]);
+    expect(composeParagraphSelection(diff, new Set())).toBe(before);
   });
 });

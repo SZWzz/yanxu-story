@@ -2665,6 +2665,140 @@ def story_record_document_path(record_type: str, record: Mapping[str, Any]) -> s
     return str(definition["path"])
 
 
+def _story_entity_document_block(record: Mapping[str, Any]) -> tuple[str, str, str, str]:
+    """Build the canonical marker block for an entity from the current record."""
+
+    entity_kind = _single_line_rule_value(record.get("kind"))
+    module = _story_entity_module(entity_kind)
+    record_id = _single_line_rule_value(record.get("id"))
+    marker = f"<!-- storyide:entity:{record_id} -->"
+    name = _single_line_rule_value(record.get("name"))
+    summary = _single_line_rule_value(record.get("summary"))
+    if module == "entities":
+        aliases = "、".join(
+            _single_line_rule_value(alias)
+            for alias in (record.get("aliases") or [])
+            if _single_line_rule_value(alias)
+        )
+        block = _story_rule_block(
+            marker,
+            name,
+            (
+                ("类型", entity_kind),
+                ("别名", aliases),
+                ("简介", summary),
+                ("状态", record.get("status")),
+            ),
+            status_allowed=ENTITY_STATUSES,
+        )
+        return module, "人物", marker, block
+    if module == "threads":
+        block = _story_rule_block(
+            marker,
+            name,
+            (("摘要", summary), ("状态", record.get("status"))),
+            status_allowed=THREAD_STATUSES,
+        )
+        return module, "故事线", marker, block
+    if module == "relations":
+        block = _story_rule_block(
+            marker,
+            name,
+            (("主体", name), ("关系", entity_kind), ("对象", summary or name), ("状态", record.get("status"))),
+            status_allowed=RELATION_STATUSES,
+        )
+        return module, "关系", marker, block
+    display_kind = _rule_display_entity_kind(entity_kind)
+    world_value = summary or f"类型：{display_kind}"
+    if summary:
+        world_value = f"{summary}（类型：{display_kind}）"
+    block = f"{marker}\n- {name}：{_single_line_rule_value(world_value)}"
+    return module, "规则", marker, block
+
+
+def _story_relationship_document_block(
+    record: Mapping[str, Any], store: StoryStateStore
+) -> tuple[str, str]:
+    """Build the marker block for a relationship from project-owned endpoint names."""
+
+    record_id = _single_line_rule_value(record.get("id"))
+    source = store.get_entity(str(record.get("source_entity_id") or ""))
+    target = store.get_entity(str(record.get("target_entity_id") or ""))
+    if not record_id:
+        raise StoryStateError("story relationship id is required for document sync")
+    if source is None or target is None:
+        raise StoryStateError("relationship endpoints must belong to this project")
+    relation_type = _single_line_rule_value(record.get("relation_type"))
+    display_relation_type = _rule_display_relation_type(relation_type)
+    marker = f"<!-- storyide:relationship:{record_id} -->"
+    block = _story_rule_block(
+        marker,
+        f"{source['name']}与{target['name']}：{display_relation_type}",
+        (
+            ("主体", source["name"]),
+            ("关系", relation_type),
+            ("对象", target["name"]),
+            ("状态", record.get("status")),
+            ("说明", record.get("notes")),
+        ),
+        status_allowed=RELATION_STATUSES,
+    )
+    return marker, block
+
+
+def _replace_story_entity_block(content: str, module: str, marker: str, block: str) -> str:
+    """Replace exactly one generated entity block while retaining document surroundings."""
+
+    marker_lines = _top_level_story_marker_indices(content)
+    if len(marker_lines.get(marker, [])) != 1:
+        raise StoryRevisionError(
+            "story_document_source_conflict",
+            "the linked entity marker is missing or duplicated",
+            status=409,
+        )
+
+    lines = content.splitlines(keepends=True)
+    start = marker_lines[marker][0]
+    end = start + 1
+    if module == "world":
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        if end < len(lines) and lines[end].strip().startswith(("-", "*")):
+            end += 1
+    else:
+        while end < len(lines) and not lines[end].strip():
+            end += 1
+        heading = HEADING_RE.match(lines[end].rstrip("\r\n")) if end < len(lines) else None
+        if heading and len(heading.group("marks")) in {2, 3}:
+            heading_level = len(heading.group("marks"))
+            end += 1
+            while end < len(lines):
+                candidate = lines[end].rstrip("\r\n")
+                next_heading = HEADING_RE.match(candidate)
+                if _story_marker(candidate) or (next_heading and len(next_heading.group("marks")) <= heading_level):
+                    break
+                if candidate.strip() and not (
+                    RULE_FIELD_RE.match(candidate) or candidate.strip().startswith(("-", "*"))
+                ):
+                    break
+                end += 1
+        else:
+            while end < len(lines):
+                candidate = lines[end].rstrip("\r\n")
+                next_heading = HEADING_RE.match(candidate)
+                if _story_marker(candidate) or (next_heading and len(next_heading.group("marks")) <= 3):
+                    break
+                end += 1
+    while end < len(lines) and not lines[end].strip():
+        end += 1
+
+    newline = "\r\n" if "\r\n" in content else "\n"
+    replacement = block.replace("\n", newline).rstrip("\r\n") + newline
+    if end < len(lines):
+        replacement += newline
+    return "".join(lines[:start]) + replacement + "".join(lines[end:])
+
+
 def sync_story_record(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -2696,79 +2830,13 @@ def sync_story_record(
         record.update(persisted_record)
 
     if kind == "entity":
-        entity_kind = _single_line_rule_value(record.get("kind"))
-        module = _story_entity_module(entity_kind)
-        marker = f"<!-- storyide:entity:{record_id} -->"
-        name = _single_line_rule_value(record.get("name"))
-        summary = _single_line_rule_value(record.get("summary"))
-        if module == "entities":
-            aliases = "、".join(
-                _single_line_rule_value(alias)
-                for alias in (record.get("aliases") or [])
-                if _single_line_rule_value(alias)
-            )
-            block = _story_rule_block(
-                marker,
-                name,
-                (
-                    ("类型", entity_kind),
-                    ("别名", aliases),
-                    ("简介", summary),
-                    ("状态", record.get("status")),
-                ),
-                status_allowed=ENTITY_STATUSES,
-            )
-            return _append_story_rule_block(
-                notes_root, module, "人物", marker, block, store=store, before_finalize=before_finalize
-            )
-        if module == "threads":
-            block = _story_rule_block(
-                marker,
-                name,
-                (("摘要", summary), ("状态", record.get("status"))),
-                status_allowed=THREAD_STATUSES,
-            )
-            return _append_story_rule_block(
-                notes_root, module, "故事线", marker, block, store=store, before_finalize=before_finalize
-            )
-        if module == "relations":
-            block = _story_rule_block(
-                marker,
-                name,
-                (("主体", name), ("关系", entity_kind), ("对象", summary or name), ("状态", record.get("status"))),
-                status_allowed=RELATION_STATUSES,
-            )
-            return _append_story_rule_block(
-                notes_root, module, "关系", marker, block, store=store, before_finalize=before_finalize
-            )
-        display_kind = _rule_display_entity_kind(entity_kind)
-        world_value = summary or f"类型：{display_kind}"
-        if summary:
-            world_value = f"{summary}（类型：{display_kind}）"
-        block = f"{marker}\n- {name}：{_single_line_rule_value(world_value)}"
+        module, section_title, marker, block = _story_entity_document_block(record)
         return _append_story_rule_block(
-            notes_root, module, "规则", marker, block, store=store, before_finalize=before_finalize
+            notes_root, module, section_title, marker, block, store=store, before_finalize=before_finalize
         )
 
     if kind == "relationship":
-        source = store.get_entity(str(record.get("source_entity_id") or ""))
-        target = store.get_entity(str(record.get("target_entity_id") or ""))
-        if source is None or target is None:
-            raise StoryStateError("relationship endpoints must belong to this project")
-        relation_type = _single_line_rule_value(record.get("relation_type"))
-        display_relation_type = _rule_display_relation_type(relation_type)
-        marker = f"<!-- storyide:relationship:{record_id} -->"
-        block = _story_rule_block(
-            marker,
-            f"{source['name']}与{target['name']}：{display_relation_type}",
-            (
-                ("主体", source["name"]),
-                ("关系", relation_type),
-                ("对象", target["name"]),
-                ("状态", record.get("status")),
-            ),
-            status_allowed=RELATION_STATUSES,
-        )
+        marker, block = _story_relationship_document_block(record, store)
         return _append_story_rule_block(
             notes_root, "relations", "关系", marker, block, store=store, before_finalize=before_finalize
         )
@@ -2822,6 +2890,255 @@ def sync_story_record(
         )
 
     raise StoryStateError(f"unsupported story record type: {record_type}")
+
+
+def update_story_entity_record(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    entity_id: str,
+    *,
+    expected_revision_id: str | None,
+    expected_updated_at: str | None = None,
+    **changes: Any,
+) -> dict[str, Any]:
+    """Update an entity with CAS and synchronize its linked generated Markdown block."""
+
+    current = store.get_entity(entity_id)
+    if current is None:
+        raise StoryStateError("entity not found")
+    if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+        raise StoryRevisionError("expected_revision_required", "expected_revision_id is required")
+    if expected_revision_id != current.get("revision_id"):
+        raise StoryRevisionError("revision_conflict", "revision conflict: the entity version is stale", status=409)
+    if expected_updated_at is not None and expected_updated_at != current.get("updated_at"):
+        raise StoryRevisionError("revision_conflict", "revision conflict: entity changed before it was saved", status=409)
+
+    source = (current.get("metadata") or {}).get("story_rule_source")
+    if not isinstance(source, Mapping) or not source:
+        updated = store.update_entity(
+            entity_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **changes,
+        )
+        updated["document_sync"] = {
+            "path": None,
+            "changed": False,
+            "operation_id": None,
+            "chapter_revision_id": None,
+        }
+        return updated
+
+    source_module = str(source.get("module") or "").strip()
+    source_path = str(source.get("document_path") or "").strip()
+    definition = STORY_ENTRY_DEFINITIONS.get(source_module)
+    if definition is None or source_path != definition["path"]:
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the linked entity document identity is invalid", status=409
+        )
+    if str(source.get("entry_key") or "") != f"entity:{entity_id}":
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the entity does not own a generated marker block", status=409
+        )
+
+    updated_record = {**current, **changes}
+    module, _section_title, marker, block = _story_entity_document_block(updated_record)
+    if module != source_module:
+        raise StoryRevisionError(
+            "story_document_source_conflict", "changing this entity type would move its linked document", status=409
+        )
+
+    root = Path(notes_root).expanduser().resolve()
+    target = (root / source_path).resolve()
+    if not validate_path_security(str(root), target):
+        raise StoryStateError("invalid story rule document path")
+    if not target.is_file():
+        raise StoryRevisionError(
+            "story_document_source_conflict", "the linked entity document is missing", status=409
+        )
+    try:
+        content = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise StoryStateError("failed to read story rule document") from exc
+    new_content = _replace_story_entity_block(content, module, marker, block)
+
+    if new_content == content:
+        updated = store.update_entity(
+            entity_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **changes,
+        )
+        updated["document_sync"] = {
+            "path": source_path,
+            "changed": False,
+            "operation_id": None,
+            "chapter_revision_id": None,
+        }
+        return updated
+
+    updated_entity: dict[str, Any] = {}
+
+    def finalize_entity(_document_result: dict[str, Any]) -> None:
+        updated_entity.update(
+            store.update_entity(
+                entity_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+                **changes,
+            )
+        )
+
+    operation = _write_story_document(
+        store,
+        root,
+        source_path,
+        new_content,
+        expected_fingerprint=content_fingerprint(content),
+        before_finalize=finalize_entity,
+    )
+    updated_entity["document_sync"] = {
+        "path": source_path,
+        "changed": True,
+        "operation_id": operation.get("operation_id"),
+        "chapter_revision_id": operation.get("chapter_revision_id"),
+    }
+    return updated_entity
+
+
+def update_story_relationship_record(
+    notes_root: str | Path,
+    store: StoryStateStore,
+    relationship_id: str,
+    *,
+    expected_revision_id: str | None,
+    expected_updated_at: str | None = None,
+    **changes: Any,
+) -> dict[str, Any]:
+    """Update a relationship with CAS and synchronize its linked Markdown block."""
+
+    current = store.get_relationship(relationship_id)
+    if current is None:
+        raise StoryStateError("relationship not found")
+    if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+        raise StoryRevisionError("expected_revision_required", "expected_revision_id is required")
+    if expected_revision_id != current.get("revision_id"):
+        raise StoryRevisionError("revision_conflict", "revision conflict: relationship version is stale", status=409)
+    if expected_updated_at is not None and expected_updated_at != current.get("updated_at"):
+        raise StoryRevisionError("revision_conflict", "revision conflict: relationship changed before it was saved", status=409)
+
+    source = (current.get("metadata") or {}).get("story_rule_source")
+    if not isinstance(source, Mapping) or not source:
+        updated = store.update_relationship(
+            relationship_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **changes,
+        )
+        updated["document_sync"] = {
+            "path": None,
+            "changed": False,
+            "operation_id": None,
+            "chapter_revision_id": None,
+        }
+        return updated
+
+    source_path = str(source.get("document_path") or "").strip()
+    definition = STORY_ENTRY_DEFINITIONS.get("relations")
+    if (
+        source.get("module") != "relations"
+        or definition is None
+        or source_path != definition["path"]
+        or str(source.get("entry_key") or "") != f"relationship:{relationship_id}"
+    ):
+        raise StoryRevisionError(
+            "story_document_source_conflict",
+            "the linked relationship document identity is invalid",
+            status=409,
+        )
+
+    validation_values = {
+        key: current[key]
+        for key in (
+            "source_entity_id",
+            "target_entity_id",
+            "relation_type",
+            "direction",
+            "evidence",
+            "status",
+            "valid_from",
+            "valid_to",
+            "visibility",
+            "source",
+            "confidence",
+            "revision_id",
+            "source_stamp",
+            "notes",
+            "metadata",
+        )
+    }
+    validation_values.update(changes)
+    store.validate_relationship_input(**validation_values)
+    updated_record = {**current, **changes}
+    marker, block = _story_relationship_document_block(updated_record, store)
+    root = Path(notes_root).expanduser().resolve()
+    target = (root / source_path).resolve()
+    if not validate_path_security(str(root), target):
+        raise StoryStateError("invalid story rule document path")
+    if not target.is_file():
+        raise StoryRevisionError(
+            "story_document_source_conflict",
+            "the linked relationship document is missing",
+            status=409,
+        )
+    try:
+        content = target.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise StoryStateError("failed to read story rule document") from exc
+    new_content = _replace_story_entity_block(content, "relations", marker, block)
+
+    if new_content == content:
+        updated = store.update_relationship(
+            relationship_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **changes,
+        )
+        updated["document_sync"] = {
+            "path": source_path,
+            "changed": False,
+            "operation_id": None,
+            "chapter_revision_id": None,
+        }
+        return updated
+
+    updated_relationship: dict[str, Any] = {}
+
+    def finalize_relationship(_document_result: dict[str, Any]) -> None:
+        updated_relationship.update(
+            store.update_relationship(
+                relationship_id,
+                expected_revision_id=expected_revision_id,
+                expected_updated_at=expected_updated_at,
+                **changes,
+            )
+        )
+
+    operation = _write_story_document(
+        store,
+        root,
+        source_path,
+        new_content,
+        expected_fingerprint=content_fingerprint(content),
+        before_finalize=finalize_relationship,
+    )
+    updated_relationship["document_sync"] = {
+        "path": source_path,
+        "changed": True,
+        "operation_id": operation.get("operation_id"),
+        "chapter_revision_id": operation.get("chapter_revision_id"),
+    }
+    return updated_relationship
 
 
 def normalize_tag(value: Any) -> str:

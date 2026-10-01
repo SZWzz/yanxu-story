@@ -19,6 +19,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import backend.main as main
+from backend.agent_service import _artifact_spec, _incomplete_artifact_spec
 from backend.agent_store import MAX_ARTIFACT_CONTENT_CHARS, AgentConflict, AgentStore
 from backend.story_state import StoryStateStore
 
@@ -443,6 +444,124 @@ def test_an_unterminated_stream_is_staged_as_incomplete_and_not_applicable(tmp_p
     assert one["status"] == "staged"
 
 
+def test_incomplete_recovery_candidate_is_read_only_and_discard_is_idempotent(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="req-recovery-readonly", prompt="恢复")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    assert claimed is not None
+    finalized = store.finalize_terminal(
+        attempt_id=claimed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="模型服务断流",
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+        incomplete_artifact={
+            "kind": "assistant_answer",
+            "content": "只读残稿",
+            "source_manifest": {
+                "source": "recovery",
+                "recovery": {"failure_code": "provider_failed"},
+            },
+        },
+    )
+    artifact_id = finalized["artifact"]["artifact_id"]
+
+    with pytest.raises(AgentConflict, match="read-only"):
+        store.revise_artifact(
+            artifact_id, expected_artifact_version=1, patch={"content": "替换残稿"}
+        )
+    discarded = store.revise_artifact(
+        artifact_id, expected_artifact_version=1, patch={"status": "discarded"}
+    )
+    replayed = store.revise_artifact(
+        artifact_id, expected_artifact_version=1, patch={"status": "discarded"}
+    )
+
+    assert discarded["status"] == replayed["status"] == "discarded"
+    assert discarded["artifact_version"] == replayed["artifact_version"] == 2
+    assert store.get_artifact(artifact_id)["content"] == "只读残稿"
+    assert replayed["source_manifest"]["recovery"]["resolution_state"] == "discarded"
+
+
+def test_recovery_candidate_retention_prunes_only_resolved_rows_with_an_audit_event(tmp_path, monkeypatch):
+    import backend.agent_store as agent_store_module
+
+    monkeypatch.setattr(
+        agent_store_module, "MAX_RECOVERY_CANDIDATE_ROWS_PER_PROJECT", 1, raising=False
+    )
+    store = _store(tmp_path)
+    session = store.create_session()
+
+    def stage(request_id, text):
+        turn = store.create_turn(session["id"], request_id=request_id, prompt="恢复")
+        claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+        return store.finalize_terminal(
+            attempt_id=claimed["id"],
+            status="failed",
+            error_code="provider_failed",
+            error_message="中断",
+            worker_id="worker",
+            lease_token=claimed["lease_token"],
+            incomplete_artifact={
+                "kind": "assistant_answer",
+                "content": text,
+                "source_manifest": {
+                    "source": "recovery",
+                    "recovery": {"failure_code": "provider_failed", "resolution_state": "open"},
+                },
+            },
+        )["artifact"]
+
+    first = stage("retention-1", "第一份残稿")
+    store.revise_artifact(
+        first["artifact_id"], expected_artifact_version=1, patch={"status": "discarded"}
+    )
+    second = stage("retention-2", "第二份残稿")
+
+    assert store.get_artifact(first["artifact_id"]) is None
+    assert store.get_artifact(second["artifact_id"])["content"] == "第二份残稿"
+    pruned = [event for event in store.list_events(session["id"]) if event["type"] == "recovery_candidate_pruned"]
+    assert len(pruned) == 1
+    assert pruned[0]["payload"]["artifact_id"] == first["artifact_id"]
+
+
+def test_a_continued_recovery_candidate_cannot_be_discarded_afterward(tmp_path):
+    store = _store(tmp_path)
+    session = store.create_session()
+    turn = store.create_turn(session["id"], request_id="continued-parent", prompt="续写")
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    failed = store.finalize_terminal(
+        attempt_id=claimed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="中断",
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+        incomplete_artifact={
+            "kind": "assistant_answer",
+            "content": "未完成正文",
+            "source_manifest": {
+                "source": "recovery",
+                "recovery": {"failure_code": "provider_failed", "resolution_state": "open"},
+            },
+        },
+    )
+    artifact_id = failed["artifact"]["artifact_id"]
+    store.create_turn(
+        session["id"],
+        request_id="continue-parent-candidate",
+        prompt="从残稿继续",
+        recovery_candidate_id=artifact_id,
+    )
+
+    with pytest.raises(AgentConflict, match="already been continued"):
+        store.revise_artifact(
+            artifact_id, expected_artifact_version=2, patch={"status": "discarded"}
+        )
+
+
 def test_a_failed_run_without_any_partial_text_stages_nothing(tmp_path):
     store = _store(tmp_path)
     session = store.create_session()
@@ -597,6 +716,70 @@ def test_the_three_routes_answer_with_the_documented_shape(client):
     assert revised["artifact_version"] == 2
     assert revised["content"] == "作者改过"
     assert revised["target_document_id"] == "doc-9"
+
+
+def test_recovery_candidate_continue_route_is_idempotent_and_hides_server_binding(client):
+    service = main.get_story_agent_service()
+    service._schedule_turn = lambda *_args, **_kwargs: None
+    project_id = main._story_project_id
+    store = service._store(project_id)
+    session = store.create_session()
+    turn = store.create_turn(
+        session["id"], request_id="http-recovery-parent", prompt="续写", context={"query": "续写"}
+    )
+    claimed = store.claim_attempt(turn["current_attempt_id"], worker_id="worker")
+    source_context = dict(turn["context"])
+    snapshot = service._current_recovery_source_snapshot(
+        project_id,
+        session["id"],
+        source_turn=turn,
+        source_prompt=turn["prompt"],
+        source_context=source_context,
+        config=claimed["config"],
+    )
+    spec = _artifact_spec(turn, target=service._chapter_target(project_id, turn))
+    store.update_turn(
+        turn["id"],
+        assistant_text="中断前的可见正文",
+        context={
+            **source_context,
+            "recovery_source_snapshot": snapshot,
+            "recovery_artifact_spec": spec,
+        },
+        attempt_id=claimed["id"],
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+    )
+    finalized = store.finalize_terminal(
+        attempt_id=claimed["id"],
+        status="failed",
+        error_code="provider_failed",
+        error_message="中断",
+        worker_id="worker",
+        lease_token=claimed["lease_token"],
+        incomplete_artifact=_incomplete_artifact_spec(
+            spec,
+            content="中断前的可见正文",
+            failure_code="provider_failed",
+            source_snapshot=snapshot,
+        ),
+        assistant_text="",
+    )
+    artifact_id = finalized["artifact"]["artifact_id"]
+    url = (
+        f"/api/agent/sessions/{session['id']}/artifacts/{artifact_id}/continue"
+        f"?project_id={project_id}"
+    )
+
+    created = client.post(url)
+    replayed = client.post(url)
+
+    assert created.status_code == 202, created.text
+    assert replayed.status_code == 200, replayed.text
+    assert replayed.json()["turn"]["id"] == created.json()["turn"]["id"]
+    assert created.json()["artifact"]["source_manifest"]["recovery"]["resolution_state"] == "continued"
+    assert "recovery_continuation" not in created.json()["turn"]["context"]
+    assert store.get_artifact(artifact_id)["source_manifest"]["recovery"]["resolution_state"] == "continued"
 
 
 def test_artifact_parent_link_is_public_and_explicit_null_clears_it(client):

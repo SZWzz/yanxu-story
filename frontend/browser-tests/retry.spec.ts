@@ -112,3 +112,161 @@ test('Provider 不可达说清楚是哪一格，改回配置后点重试真的�
   expect(turn.turns.at(-1)?.status).toBe('succeeded');
   expect(turn.turns.at(-1)?.error_code, '成功收尾之后失败码还挂在回合上').toBeFalsy();
 });
+
+test('首条消息连接中断后保留输入，并用同一请求快照核对重试', async ({ page }) => {
+  test.setTimeout(240_000);
+  const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
+    data: { title: '首连恢复这一格' },
+  });
+  expect(created.status()).toBe(200);
+  const session = (await created.json()) as { id: string };
+
+  await page.goto(`${backend.origin}/`);
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByLabel('搜索任务').fill('首连恢复这一格');
+  const row = page.locator('#sidebar-task-list li').filter({ hasText: '首连恢复这一格' });
+  await expect(row).toHaveCount(1);
+  await row.getByRole('button').click();
+  await expect(page.getByTestId('stream-status')).toContainText('已连接');
+
+  const requestBodies: Record<string, unknown>[] = [];
+  await page.route(/\/api\/agent\/sessions\/[^/]+\/messages\?/, async (route) => {
+    requestBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (requestBodies.length === 1) await route.abort('connectionreset');
+    else await route.continue();
+  });
+  const originalText = '第一次发送时连接断开，请完整保留这句。';
+  await page.getByLabel('创作要求').fill(originalText);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
+  await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
+  await expect(page.getByRole('button', { name: '核对并重试原请求' })).toBeVisible();
+
+  await pointAt(STUB_PORT);
+  const acceptedResponse = page.waitForResponse((response) =>
+    /\/api\/agent\/sessions\/[^/]+\/messages\?/.test(response.url()),
+  );
+  await page.getByRole('button', { name: '核对并重试原请求' }).click();
+  expect((await acceptedResponse).status()).toBe(202);
+  expect(requestBodies).toHaveLength(2);
+  expect(requestBodies[1]).toEqual(requestBodies[0]);
+
+  const succeeded = page.locator('[data-outcome="succeeded"]').first();
+  await expect(succeeded).toContainText(ANSWER, { timeout: 60_000 });
+  await expect(page.getByLabel('创作要求')).toHaveValue('');
+  const events = (await (await backend.api.get(`/api/agent/sessions/${session.id}/events?after=0`)).json()) as {
+    events: Array<{ type: string; turn_id?: string }>;
+  };
+  expect(events.events.filter((event) => event.type === 'run_queued')).toHaveLength(1);
+});
+
+test('服务端已接受但回执损坏时仍保留 request id 并幂等重试', async ({ page }) => {
+  test.setTimeout(240_000);
+  await pointAt(STUB_PORT);
+  const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
+    data: { title: '回执损坏恢复这一格' },
+  });
+  expect(created.status()).toBe(200);
+  const session = (await created.json()) as { id: string };
+
+  await page.goto(`${backend.origin}/`);
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByLabel('搜索任务').fill('回执损坏恢复这一格');
+  const row = page.locator('#sidebar-task-list li').filter({ hasText: '回执损坏恢复这一格' });
+  await expect(row).toHaveCount(1);
+  await row.getByRole('button').click();
+  await expect(page.getByTestId('stream-status')).toContainText('已连接');
+
+  const requestBodies: Record<string, unknown>[] = [];
+  await page.route(/\/api\/agent\/sessions\/[^/]+\/messages\?/, async (route) => {
+    requestBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (requestBodies.length === 1) {
+      const accepted = await route.fetch();
+      expect(accepted.status()).toBe(202);
+      await route.fulfill({ response: accepted, body: '{' });
+      return;
+    }
+    await route.continue();
+  });
+  const originalText = '服务端已入队，但浏览器无法读取回执。';
+  await page.getByLabel('创作要求').fill(originalText);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
+  await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
+  const retry = page.getByRole('button', { name: '核对并重试原请求' });
+  await expect(retry).toBeVisible();
+
+  const replayedResponse = page.waitForResponse((response) =>
+    /\/api\/agent\/sessions\/[^/]+\/messages\?/.test(response.url()),
+  );
+  await retry.click();
+  expect((await replayedResponse).status()).toBeLessThan(400);
+  expect(requestBodies).toHaveLength(2);
+  expect(requestBodies[1]).toEqual(requestBodies[0]);
+
+  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
+  await expect(page.getByLabel('创作要求')).toHaveValue('');
+  const events = (await (await backend.api.get(`/api/agent/sessions/${session.id}/events?after=0`)).json()) as {
+    events: Array<{ type: string; turn_id?: string }>;
+  };
+  expect(events.events.filter((event) => event.type === 'run_queued')).toHaveLength(1);
+});
+
+test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', async ({ page }) => {
+  test.setTimeout(240_000);
+  await pointAt(STUB_PORT);
+  const created = await backend.api.post(`/api/agent/sessions?project_id=${scoped}`, {
+    data: { title: '提交后 5xx 恢复这一格' },
+  });
+  expect(created.status()).toBe(200);
+  const session = (await created.json()) as { id: string };
+
+  await page.goto(`${backend.origin}/`);
+  await expect(page.getByTestId('workspace-status')).toBeVisible();
+  await page.getByLabel('搜索任务').fill('提交后 5xx 恢复这一格');
+  const row = page.locator('#sidebar-task-list li').filter({ hasText: '提交后 5xx 恢复这一格' });
+  await expect(row).toHaveCount(1);
+  await row.getByRole('button').click();
+  await expect(page.getByTestId('stream-status')).toContainText('已连接');
+
+  const requestBodies: Record<string, unknown>[] = [];
+  await page.route(/\/api\/agent\/sessions\/[^/]+\/messages\?/, async (route) => {
+    requestBodies.push(route.request().postDataJSON() as Record<string, unknown>);
+    if (requestBodies.length === 1) {
+      // 让真正的后端先持久化并排队，再模拟提交之后的事件发布/调度错误返回 500。
+      const accepted = await route.fetch();
+      expect(accepted.status()).toBe(202);
+      await route.fulfill({ response: accepted, status: 500, body: JSON.stringify({ detail: 'post-commit error' }) });
+      return;
+    }
+    await route.continue();
+  });
+  const originalText = '后端已经提交这一回合，但后续步骤返回 500。';
+  await page.getByLabel('创作要求').fill(originalText);
+  await page.getByRole('button', { name: '发送', exact: true }).click();
+
+  await expect(page.locator('#composer-error')).toContainText('提交结果未知');
+  await expect(page.getByLabel('创作要求')).toHaveValue(originalText);
+  await expect(page.getByLabel('创作要求')).toHaveAttribute('readonly', '');
+  const retry = page.getByRole('button', { name: '核对并重试原请求' });
+  await expect(retry).toBeVisible();
+
+  const replayedResponse = page.waitForResponse((response) =>
+    /\/api\/agent\/sessions\/[^/]+\/messages\?/.test(response.url()),
+  );
+  await retry.click();
+  expect((await replayedResponse).status()).toBeLessThan(400);
+  expect(requestBodies).toHaveLength(2);
+  expect(requestBodies[1]).toEqual(requestBodies[0]);
+
+  await expect(page.locator('[data-outcome="succeeded"]').first()).toContainText(ANSWER, { timeout: 60_000 });
+  await expect(page.getByLabel('创作要求')).toHaveValue('');
+  const events = (await (await backend.api.get(`/api/agent/sessions/${session.id}/events?after=0`)).json()) as {
+    events: Array<{ type: string; turn_id?: string }>;
+  };
+  expect(events.events.filter((event) => event.type === 'run_queued')).toHaveLength(1);
+});

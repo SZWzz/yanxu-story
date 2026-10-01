@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 from .ai import (
     ModelRequest,
     InvalidModelOutput,
     ProviderError,
+    assert_story_model_settings_snapshot_current,
     StoryTaskContract,
     provider_for,
+    story_task_output_protocol,
     validate_story_output,
 )
 from .story_jobs import DurableJobService, JobError
+from .story_review import CHAPTER_GOAL_REPORT_BYTES, ReviewError, ReviewService
 
 
 class StoryJobWorker:
@@ -24,13 +29,160 @@ class StoryJobWorker:
     before it can change a chapter or the canon.
     """
 
-    def __init__(self, store: Any, *, worker_id: str = "storyide-worker", lease_seconds: int = 120) -> None:
+    def __init__(
+        self,
+        store: Any,
+        *,
+        worker_id: str = "storyide-worker",
+        lease_seconds: int = 120,
+        notes_root: str | Path | None = None,
+    ) -> None:
         self.store = store
+        self.notes_root = Path(notes_root or store.vault_root)
         self.jobs = DurableJobService(store)
         self.worker_id = str(worker_id or "storyide-worker").strip()
         self.lease_seconds = max(1, int(lease_seconds))
         if not self.worker_id:
             raise JobError("worker_id is required")
+
+    def _narrative_context_error(self, job: dict[str, Any]) -> dict[str, str] | None:
+        input_data = job.get("input") or {}
+        metadata = input_data.get("metadata") if isinstance(input_data, Mapping) else None
+        if not isinstance(metadata, Mapping) or metadata.get("narrative_run") is not True:
+            return None
+
+        def stale(message: str) -> dict[str, str]:
+            return {"code": "context_preview_stale", "message": message}
+
+        prompt = input_data.get("prompt")
+        try:
+            payload = json.loads(str(prompt or ""))
+        except (TypeError, ValueError):
+            return stale("narrative context cannot be verified; rebuild the context before sending")
+        if not isinstance(payload, Mapping):
+            return stale("narrative context cannot be verified; rebuild the context before sending")
+
+        # Replay data stays in the project-scoped narrative row. It is not copied
+        # into the provider prompt, where private author source filters could leak.
+        try:
+            with self.store._connect() as connection:
+                row = connection.execute(
+                "SELECT context_manifest_json FROM narrative_runs WHERE project_id = ? AND job_id = ?",
+                    (self.store.project_id, str(job.get("id") or "")),
+                ).fetchone()
+            manifest = json.loads(str(row["context_manifest_json"] or "{}")) if row else None
+        except Exception:
+            return stale("narrative context record could not be loaded; rebuild it before sending")
+        if not isinstance(manifest, Mapping):
+            return stale("narrative context record is missing; rebuild it before sending")
+        prompt_manifest = payload.get("context_manifest")
+        if not isinstance(prompt_manifest, Mapping):
+            return stale("narrative provider context cannot be verified; rebuild it before sending")
+        for key in ("fingerprint", "model_input_fingerprint"):
+            if str(prompt_manifest.get(key) or "") != str(manifest.get(key) or ""):
+                return stale("narrative provider context differs from its stored source bundle")
+        if str(payload.get("context_input") or "") != str(manifest.get("model_input") or ""):
+            return stale("narrative provider input differs from its stored source bundle")
+        options = manifest.get("context_options")
+        if not isinstance(options, Mapping):
+            return stale("narrative context has no replayable source selection; rebuild it before sending")
+
+        try:
+            from .context_builder import build_context
+
+            current = build_context(str(self.notes_root), self.store, **dict(options))
+        except Exception:
+            return stale("narrative context could not be revalidated; rebuild it before sending")
+        if (
+            str(current.get("fingerprint") or "") != str(manifest.get("fingerprint") or "")
+            or str(current.get("model_input_fingerprint") or "")
+            != str(manifest.get("model_input_fingerprint") or "")
+            or str(current.get("model_input") or "") != str(manifest.get("model_input") or "")
+        ):
+            return stale("narrative context changed after it was queued; rebuild it before sending")
+        if any(
+            isinstance(gap, Mapping) and str(gap.get("kind") or "").startswith("required_")
+            for gap in current.get("coverage_gaps", [])
+        ):
+            return {
+                "code": "context_required_budget",
+                "message": "required context exceeds the current budget; adjust it before sending",
+            }
+        if self._task_name(job.get("task")) == "review":
+            try:
+                self._narrative_review_source(job)
+            except (ReviewError, OSError, UnicodeError, ValueError, TypeError, KeyError):
+                return stale("chapter goals or body changed after review was queued; rebuild the review")
+        if metadata.get("chapter_review_revision") is True:
+            revision_error = self._narrative_review_revision_error(job)
+            if revision_error:
+                return revision_error
+        return None
+
+    def _narrative_review_source(self, job: dict[str, Any]) -> tuple[ReviewService, dict[str, Any], str]:
+        with self.store._connect() as connection:
+            row = connection.execute(
+                "SELECT input_json FROM narrative_runs WHERE project_id = ? AND job_id = ?",
+                (self.store.project_id, str(job.get("id") or "")),
+            ).fetchone()
+        try:
+            run_input = json.loads(str(row["input_json"] or "{}")) if row else None
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ReviewError("narrative review snapshot is malformed") from exc
+        snapshot = run_input.get("chapter_goal_snapshot") if isinstance(run_input, Mapping) else None
+        if not isinstance(snapshot, Mapping):
+            raise ReviewError("narrative review goal snapshot is missing")
+        service = ReviewService(self.store, notes_root=self.notes_root)
+        body = service.current_chapter_goal_body(snapshot)
+        return service, dict(snapshot), body
+
+    def _narrative_review_revision_error(self, job: dict[str, Any]) -> dict[str, str] | None:
+        """Verify the job prompt still matches its confirmed report/source snapshot."""
+        try:
+            from .story_narrative import NarrativeStore
+
+            with self.store._connect() as connection:
+                row = connection.execute(
+                    "SELECT id, input_json, input_fingerprint FROM narrative_runs WHERE project_id = ? AND job_id = ?",
+                    (self.store.project_id, str(job.get("id") or "")),
+                ).fetchone()
+            if row is None:
+                raise ReviewError("confirmed revision run is missing")
+            run_input = json.loads(str(row["input_json"] or "{}"))
+            snapshot = run_input.get("chapter_review_snapshot") if isinstance(run_input, Mapping) else None
+            if not isinstance(snapshot, Mapping):
+                raise ReviewError("confirmed revision snapshot is missing")
+            job_input = job.get("input") if isinstance(job.get("input"), Mapping) else {}
+            metadata = job_input.get("metadata") if isinstance(job_input.get("metadata"), Mapping) else {}
+            if (
+                metadata.get("chapter_review_revision") is not True
+                or str(metadata.get("input_fingerprint") or "") != str(row["input_fingerprint"] or "")
+            ):
+                raise ReviewError("confirmed revision job binding changed")
+            payload = json.loads(str(job_input.get("prompt") or ""))
+            prompt_snapshot = payload.get("chapter_review_revision") if isinstance(payload, Mapping) else None
+            prompt_fields = (
+                "version", "report_run_id", "report_fingerprint", "chapter_id", "chapter_revision_id",
+                "body_hash", "goals_fingerprint", "source_body", "selected_items", "author_instruction",
+            )
+            expected_prompt_snapshot = {key: snapshot.get(key) for key in prompt_fields}
+            if json.dumps(prompt_snapshot, ensure_ascii=False, sort_keys=True) != json.dumps(
+                expected_prompt_snapshot, ensure_ascii=False, sort_keys=True
+            ):
+                raise ReviewError("provider prompt does not match the confirmed revision snapshot")
+            chapter_payload = payload.get("chapter") if isinstance(payload, Mapping) else None
+            if not isinstance(chapter_payload, Mapping) or (
+                str(chapter_payload.get("id") or "") != str(snapshot.get("chapter_id") or "")
+                or str(chapter_payload.get("revision_id") or "") != str(snapshot.get("chapter_revision_id") or "")
+            ):
+                raise ReviewError("provider prompt chapter binding changed")
+            NarrativeStore(self.store, notes_root=self.notes_root).assert_chapter_review_revision_current(snapshot)
+            return None
+        except Exception:
+            return {
+                "code": "context_preview_stale",
+                "message": "confirmed review report or chapter source changed; create a new review revision",
+            }
 
     @staticmethod
     def _task_name(task: str) -> str:
@@ -44,6 +196,23 @@ class StoryJobWorker:
         task = self._task_name(job.get("task", ""))
         output_mode = str(input_data.get("output_mode") or ("text" if task == "draft" else "json"))
         prompt = str(input_data.get("prompt") or json.dumps(input_data, ensure_ascii=False, sort_keys=True))
+        metadata = input_data.get("metadata")
+        if isinstance(metadata, Mapping) and metadata.get("narrative_run") is True:
+            protocol = story_task_output_protocol(task)
+            expected_output_mode = "text" if protocol["format"] == "markdown_text" else "json"
+            try:
+                payload = json.loads(prompt)
+            except (TypeError, ValueError) as exc:
+                raise JobError("narrative prompt is not valid JSON") from exc
+            if (
+                metadata.get("kind") != task
+                or metadata.get("output_protocol_version") != protocol["version"]
+                or output_mode != expected_output_mode
+                or not isinstance(payload, Mapping)
+                or payload.get("task") != task
+                or payload.get("output_protocol") != protocol
+            ):
+                raise JobError("narrative output protocol changed; create a new run")
         request = ModelRequest(
             task=task,
             prompt=prompt,
@@ -58,6 +227,40 @@ class StoryJobWorker:
             metadata=input_data.get("metadata") or {},
         )
         return request, task, output_mode
+
+    def _narrative_provider_settings_error(self, job: dict[str, Any]) -> dict[str, str] | None:
+        input_data = job.get("input") or {}
+        metadata = input_data.get("metadata") if isinstance(input_data, Mapping) else None
+        if not isinstance(metadata, Mapping) or metadata.get("narrative_run") is not True:
+            return None
+        snapshot = metadata.get("provider_settings_snapshot")
+        if not isinstance(snapshot, Mapping):
+            return {
+                "code": "provider_config_snapshot_missing",
+                "message": "narrative job has no saved provider configuration snapshot",
+            }
+        try:
+            assert_story_model_settings_snapshot_current(self.store, snapshot)
+        except (TypeError, ValueError, AttributeError):
+            return {
+                "code": "provider_config_snapshot_invalid",
+                "message": "narrative provider configuration snapshot could not be verified",
+            }
+        except ProviderError as exc:
+            return {"code": exc.code, "message": str(exc)}
+        return None
+
+    def _finish_claimed_job(self, job_id: str, lease_token: str, **result: Any) -> dict[str, Any]:
+        """Keep a late worker result from overwriting or crashing on a newer job state."""
+        try:
+            return self.jobs.finish(job_id, lease_token, **result)
+        except JobError as exc:
+            if str(exc) != "lease_invalid":
+                raise
+            current = self.jobs.get(job_id)
+            if current is not None:
+                return current
+            raise
 
     def run_once(
         self,
@@ -77,8 +280,42 @@ class StoryJobWorker:
             return None
         job, lease_token = claimed
         try:
+            context_error = self._narrative_context_error(job)
+            if context_error:
+                return self._finish_claimed_job(
+                    job["id"], lease_token, error=context_error
+                )
+            settings_error = self._narrative_provider_settings_error(job)
+            if settings_error:
+                return self._finish_claimed_job(
+                    job["id"], lease_token, error=settings_error
+                )
             request, task, output_mode = self._request(job)
-            model_result = provider_for(self.store).generate(request)
+            input_data = job.get("input") or {}
+            metadata = input_data.get("metadata") if isinstance(input_data, Mapping) else None
+            settings_snapshot = (
+                metadata.get("provider_settings_snapshot")
+                if isinstance(metadata, Mapping) and metadata.get("narrative_run") is True
+                else None
+            )
+            provider = (
+                provider_for(self.store, settings_snapshot=settings_snapshot)
+                if isinstance(settings_snapshot, Mapping)
+                else provider_for(self.store)
+            )
+            model_result = provider.generate(request)
+            if (
+                task == "review"
+                and isinstance(metadata, Mapping)
+                and metadata.get("narrative_run") is True
+                and isinstance(model_result.text, str)
+            ):
+                try:
+                    raw_response_bytes = model_result.text.encode("utf-8")
+                except UnicodeEncodeError as exc:
+                    raise InvalidModelOutput("review response is not valid UTF-8 text") from exc
+                if len(raw_response_bytes) > CHAPTER_GOAL_REPORT_BYTES:
+                    raise InvalidModelOutput("review response exceeds the 512 KiB response limit")
             output = model_result.output
             if task in {"setting", "direction", "outline", "review"}:
                 output = validate_story_output(
@@ -93,14 +330,49 @@ class StoryJobWorker:
                     ),
                     output,
                 )
+                if (
+                    task == "review"
+                    and isinstance(metadata, Mapping)
+                    and metadata.get("narrative_run") is True
+                ):
+                    try:
+                        review_service, goal_snapshot, review_body = self._narrative_review_source(job)
+                    except (ReviewError, OSError, UnicodeError, ValueError, TypeError, KeyError):
+                        return self._finish_claimed_job(
+                            job["id"],
+                            lease_token,
+                            error={
+                                "code": "context_preview_stale",
+                                "message": "chapter goals or body changed while the review was running",
+                            },
+                        )
+                    try:
+                        output["goal_report"] = review_service.validate_chapter_goal_results(
+                            goal_snapshot,
+                            output.pop("goal_results", None),
+                            body=review_body,
+                        )
+                    except ReviewError as exc:
+                        raise InvalidModelOutput(str(exc)) from exc
+                    if len(
+                        json.dumps(output, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+                    ) > CHAPTER_GOAL_REPORT_BYTES:
+                        raise InvalidModelOutput("complete review report exceeds the 512 KiB response limit")
                 if task == "setting" and (
                     not isinstance(output.get("candidates"), list)
                     or not output["candidates"]
                 ):
                     raise InvalidModelOutput("setting output candidates must be a non-empty array")
             elif task == "draft" and output_mode == "text":
+                if not isinstance(model_result.text, str) or not model_result.text.strip():
+                    raise InvalidModelOutput("draft output must be non-empty text")
                 output = model_result.text
-            finished = self.jobs.finish(
+            metadata = input_data.get("metadata") if isinstance(input_data, Mapping) else None
+            if task == "draft" and isinstance(metadata, Mapping) and metadata.get("chapter_review_revision") is True:
+                revision_error = self._narrative_review_revision_error(job)
+                if revision_error:
+                    return self._finish_claimed_job(job["id"], lease_token, error=revision_error)
+            finished = self._finish_claimed_job(
                 job["id"],
                 lease_token,
                 result={
@@ -114,13 +386,13 @@ class StoryJobWorker:
                 },
             )
         except ProviderError as exc:
-            finished = self.jobs.finish(
+            finished = self._finish_claimed_job(
                 job["id"],
                 lease_token,
                 error={"code": exc.code, "message": str(exc)},
             )
         except (JobError, ValueError, TypeError) as exc:
-            finished = self.jobs.finish(
+            finished = self._finish_claimed_job(
                 job["id"],
                 lease_token,
                 error={"code": "invalid_job", "message": str(exc)},
@@ -131,7 +403,7 @@ class StoryJobWorker:
             # the durable queue cannot present a permanently running job or
             # silently retry an operation whose external side effect is
             # uncertain.
-            finished = self.jobs.finish(
+            finished = self._finish_claimed_job(
                 job["id"],
                 lease_token,
                 status="outcome_unknown",

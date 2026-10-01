@@ -49,6 +49,7 @@ export type SubmitOutcome =
   | 'not-found'
   | 'request-conflict'
   | 'context-stale'
+  | 'outcome-unknown'
   | 'no-draft'
   /** 上一笔还在飞：这一次点击是空操作（F03 验收「请求待定不能重复提交」）。 */
   | 'in-flight';
@@ -62,6 +63,14 @@ export interface AgentContextSelection {
   readerPositionId?: string;
   contextPreparationId?: string;
   contextFingerprint?: string;
+}
+
+interface PendingSubmission {
+  requestId: string;
+  content: string;
+  taskBinding: AgentTaskBinding | null;
+  workflow?: AgentWorkflow;
+  context: Record<string, unknown>;
 }
 
 const PAGE_SIZE = 20;
@@ -88,8 +97,10 @@ interface AgentState {
   activeSessionId: string | null;
   streams: Record<string, StreamState>;
   drafts: Record<string, string>;
-  /** The submission the author is waiting on, so a retry reuses its request id. */
-  pending: Record<string, { requestId: string; content: string; taskBinding: AgentTaskBinding | null }>;
+  /** Immutable request snapshot retained after a transport loss until idempotent retry resolves it. */
+  pending: Record<string, PendingSubmission>;
+  /** Network activity is separate from a retained idempotency snapshot. */
+  submitting: Record<string, boolean>;
   taskBinding: AgentTaskBinding | null;
   setTaskBinding: (binding: AgentTaskBinding | null) => void;
 
@@ -133,7 +144,7 @@ interface AgentState {
     decision: 'approve' | 'reject',
   ) => Promise<ActionOutcome>;
 
-  createAndOpen: (projectId: string, title: string) => Promise<string | null>;
+  createAndOpen: (projectId: string, title: string, chapterId?: string | null) => Promise<string | null>;
   renameSession: (projectId: string, sessionId: string, title: string) => Promise<'ok' | 'conflict' | 'failed'>;
   setArchived: (projectId: string, sessionId: string, archived: boolean) => Promise<'ok' | 'running' | 'conflict' | 'failed'>;
 }
@@ -193,6 +204,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
     streams: {},
     drafts: {},
     pending: {},
+    submitting: {},
     taskBinding: null,
     workflow: '' as AgentWorkflow,
 
@@ -212,6 +224,7 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         streams: {},
         drafts: {},
         pending: {},
+        submitting: {},
         taskBinding: null,
         workflow: '' as AgentWorkflow,
       })),
@@ -349,22 +362,59 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
 
     submit: async (projectId, sessionId, selection = null, contextSelection) => {
       const content = (get().drafts[sessionId] ?? '').trim();
-      if (!content) return 'no-draft';
+      const existing = get().pending[sessionId];
+      if (!content && !existing) return 'no-draft';
       const flight = `${projectId} ${sessionId}`;
       if (submitsInFlight.has(flight)) return 'in-flight';
       const workflow = get().workflow;
-      const existing = get().pending[sessionId];
-      const request = existing ?? {
-        requestId: newRequestId(),
-        content,
-        taskBinding: get().taskBinding,
-      };
       const scene =
         contextSelection?.scene ??
         (workflow === 'continuity_check' ? 'continuity_review' : 'chapter_generation');
+      const context: Record<string, unknown> = {
+        scene,
+        query: content,
+        source_ids: contextSelection?.sourceIds ?? [],
+        excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
+        ...(contextSelection?.storyPositionId
+          ? { story_position_id: contextSelection.storyPositionId }
+          : {}),
+        ...(contextSelection?.readerPositionId
+          ? { reader_position_id: contextSelection.readerPositionId }
+          : {}),
+        ...(contextSelection?.contextPreparationId
+          ? { context_preparation_id: contextSelection.contextPreparationId }
+          : {}),
+        ...(contextSelection?.contextFingerprint
+          ? { context_fingerprint: contextSelection.contextFingerprint }
+          : {}),
+        ...(selection
+          ? {
+              selection: {
+                document_id: selection.documentId,
+                path: selection.path,
+                fingerprint: selection.fingerprint,
+                dirty: selection.dirty,
+                start: selection.start,
+                end: selection.end,
+                text: selection.text,
+              },
+            }
+          : {}),
+      };
+      const request: PendingSubmission = existing ?? {
+        requestId: newRequestId(),
+        content,
+        taskBinding: get().taskBinding,
+        ...(workflow ? { workflow } : {}),
+        context,
+      };
       // A retry of the same text reuses the id, which is what makes a lost response
       // idempotent: the server answers `created: false` with the same turn.
-      set({ pending: { ...get().pending, [sessionId]: request } });
+      set({
+        pending: { ...get().pending, [sessionId]: request },
+        submitting: { ...get().submitting, [sessionId]: true },
+        detail: '',
+      });
       submitsInFlight.add(flight);
 
       let result;
@@ -372,52 +422,28 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
         result = await sendMessage(projectId, {
           sessionId,
           requestId: request.requestId,
-          content,
+          content: request.content,
           taskBinding: request.taskBinding,
-          // The task type the author chose is what shapes the artifact the run produces;
-          // a plain answer sends the field absent rather than an empty string.
-          ...(workflow ? { workflow } : {}),
-          context: {
-            scene,
-            query: content,
-            source_ids: contextSelection?.sourceIds ?? [],
-            excluded_source_ids: contextSelection?.excludedSourceIds ?? [],
-            ...(contextSelection?.storyPositionId
-              ? { story_position_id: contextSelection.storyPositionId }
-              : {}),
-            ...(contextSelection?.readerPositionId
-              ? { reader_position_id: contextSelection.readerPositionId }
-              : {}),
-            ...(contextSelection?.contextPreparationId
-              ? { context_preparation_id: contextSelection.contextPreparationId }
-              : {}),
-            ...(contextSelection?.contextFingerprint
-              ? { context_fingerprint: contextSelection.contextFingerprint }
-              : {}),
-            ...(selection
-              ? {
-                  selection: {
-                    document_id: selection.documentId,
-                    path: selection.path,
-                    fingerprint: selection.fingerprint,
-                    dirty: selection.dirty,
-                    start: selection.start,
-                    end: selection.end,
-                    text: selection.text,
-                  },
-                }
-              : {}),
-          },
+          // The task type and context are part of the immutable idempotency snapshot.
+          ...(request.workflow ? { workflow: request.workflow } : {}),
+          context: request.context,
         });
       } finally {
         // 抛出时也要放行：否则一次网络意外就把这个会话永久锁死。
         // 注意这里**不清** `pending` —— 丢了响应的那一笔正是要留着幂等键的那一格。
         submitsInFlight.delete(flight);
+        if (get().pending[sessionId]?.requestId === request.requestId) {
+          set({ submitting: { ...get().submitting, [sessionId]: false } });
+        }
+      }
+      if (result.kind === 'unknown' || (result.kind === 'failed' && result.detail === 'network')) {
+        set({ detail: '提交结果未知。输入已保留；点击“核对并重试原请求”将复用原请求。' });
+        return 'outcome-unknown';
       }
       if (get().pending[sessionId]?.requestId === request.requestId) {
         const pending = { ...get().pending };
         delete pending[sessionId];
-        set({ pending });
+        set({ pending, submitting: { ...get().submitting, [sessionId]: false } });
       }
       if (result.kind === 'accepted') {
         set({ drafts: { ...get().drafts, [sessionId]: '' } });
@@ -497,8 +523,8 @@ const base = create<AgentState>()((set, get) => {  // Every async result carries
       return 'ok';
     },
 
-    createAndOpen: async (projectId, title) => {
-      const result = await createSession(projectId, { title });
+    createAndOpen: async (projectId, title, chapterId) => {
+      const result = await createSession(projectId, { title, ...(chapterId ? { chapterId } : {}) });
       if (result.kind !== 'ok') {
         set({ detail: result.kind === 'failed' ? result.detail : result.kind });
         return null;

@@ -1,0 +1,149 @@
+"""Bound JSON payloads for author-facing story record APIs."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from fastapi.routing import APIRoute
+
+MAX_STORY_JSON_RESPONSE_BYTES = 512 * 1024
+# Record write responses echo their normalized source data and add server-owned IDs,
+# revisions and timestamps. Reserve 32 KiB for that server-owned envelope.
+MAX_STORY_JSON_WRITE_REQUEST_BYTES = MAX_STORY_JSON_RESPONSE_BYTES - 32 * 1024
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def story_json_bytes(payload: Any) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _budget_error(status_code: int, code: str, message: str, **metadata: Any) -> JSONResponse:
+    detail: dict[str, Any] = {"code": code, "message": message}
+    detail.update({key: value for key, value in metadata.items() if value is not None})
+    return JSONResponse(status_code=status_code, content={"detail": detail})
+
+
+def _resource_id(response: Response) -> str | None:
+    body = getattr(response, "body", None)
+    if not isinstance(body, bytes):
+        return None
+    try:
+        payload = json.loads(body)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        return None
+    value = payload.get("id") if isinstance(payload, dict) else None
+    return value if isinstance(value, str) and value else None
+
+
+class StoryRecordBudgetRoute(APIRoute):
+    """Reject large record writes before side effects and bound JSON responses."""
+
+    def get_route_handler(self):
+        route_handler = super().get_route_handler()
+
+        async def bounded_route_handler(request: Request) -> Response:
+            if request.method in _WRITE_METHODS:
+                content_length = request.headers.get("content-length")
+                if content_length is not None:
+                    try:
+                        declared_length = int(content_length)
+                    except ValueError:
+                        declared_length = None
+                    if declared_length is not None and declared_length > MAX_STORY_JSON_WRITE_REQUEST_BYTES:
+                        return _budget_error(
+                            413,
+                            "request_too_large",
+                            f"Story record writes are limited to {MAX_STORY_JSON_WRITE_REQUEST_BYTES} UTF-8 JSON bytes; narrow the change and retry.",
+                            limit_bytes=MAX_STORY_JSON_WRITE_REQUEST_BYTES,
+                        )
+                request_body = await request.body()
+                if len(request_body) > MAX_STORY_JSON_WRITE_REQUEST_BYTES:
+                    return _budget_error(
+                        413,
+                        "request_too_large",
+                        f"Story record writes are limited to {MAX_STORY_JSON_WRITE_REQUEST_BYTES} UTF-8 JSON bytes; narrow the change and retry.",
+                        actual_bytes=len(request_body),
+                        limit_bytes=MAX_STORY_JSON_WRITE_REQUEST_BYTES,
+                    )
+
+            response = await route_handler(request)
+            content_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+            body = getattr(response, "body", None)
+            if content_type.endswith("json") and isinstance(body, bytes) and len(body) > MAX_STORY_JSON_RESPONSE_BYTES:
+                if request.method in _WRITE_METHODS and 200 <= response.status_code < 300:
+                    return _budget_error(
+                        503,
+                        "outcome_unknown",
+                        "The story write may have completed, but its receipt exceeds the 512 KiB response limit. Refresh the affected record before retrying.",
+                        resource_id=_resource_id(response),
+                        response_bytes=len(body),
+                        limit_bytes=MAX_STORY_JSON_RESPONSE_BYTES,
+                    )
+                return _budget_error(
+                    413,
+                    "response_too_large",
+                    "This story response exceeds 512 KiB. Narrow the filters or request a smaller page; stored evidence was not truncated.",
+                    response_bytes=len(body),
+                    limit_bytes=MAX_STORY_JSON_RESPONSE_BYTES,
+                )
+            return response
+
+        return bounded_route_handler
+
+
+def check_story_json_response(payload: Any) -> Any:
+    """Keep non-router JSON owners within the shared story response budget."""
+    size = len(story_json_bytes(payload))
+    if size > MAX_STORY_JSON_RESPONSE_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "response_too_large",
+                "message": (
+                    "This story response exceeds 512 KiB. Narrow filters or load a smaller page; "
+                    "the stored report or candidate was not truncated."
+                ),
+                "response_bytes": size,
+                "limit_bytes": MAX_STORY_JSON_RESPONSE_BYTES,
+            },
+        )
+    return payload
+
+
+async def require_story_json_write_budget(request: Request) -> None:
+    """Preflight a non-router story write before its owner performs side effects."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            declared_length = int(content_length)
+        except ValueError:
+            declared_length = None
+        if declared_length is not None and declared_length > MAX_STORY_JSON_WRITE_REQUEST_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail={
+                    "code": "request_too_large",
+                    "message": (
+                        f"Story record writes are limited to {MAX_STORY_JSON_WRITE_REQUEST_BYTES} "
+                        "UTF-8 JSON bytes; narrow the change and retry."
+                    ),
+                    "limit_bytes": MAX_STORY_JSON_WRITE_REQUEST_BYTES,
+                },
+            )
+    body = await request.body()
+    if len(body) > MAX_STORY_JSON_WRITE_REQUEST_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail={
+                "code": "request_too_large",
+                "message": (
+                    f"Story record writes are limited to {MAX_STORY_JSON_WRITE_REQUEST_BYTES} "
+                    "UTF-8 JSON bytes; narrow the change and retry."
+                ),
+                "actual_bytes": len(body),
+                "limit_bytes": MAX_STORY_JSON_WRITE_REQUEST_BYTES,
+            },
+        )

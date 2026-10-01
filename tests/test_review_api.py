@@ -48,3 +48,42 @@ def test_review_and_backup_routes_use_the_same_story_project_boundary(monkeypatc
     assert restored.json()["project_id"] == "alpha"
 
     assert client.get("/api/story/audits/unknown?project_id=default").status_code == 404
+
+
+def test_story_audit_write_budget_is_preflighted_and_oversized_read_is_not_truncated(monkeypatch, tmp_path):
+    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
+    client = TestClient(main.app)
+    chapter = client.post(
+        "/api/story/chapters",
+        json={"note_path": "预算.md", "content": "正文"},
+    ).json()
+
+    too_large_write = client.post(
+        "/api/story/audits",
+        json={
+            "chapter_id": chapter["id"],
+            "chapter_revision_id": chapter["current_revision_id"],
+            "run_rules": False,
+            "report": {"large": "审查证据" * 100_000},
+        },
+    )
+    assert too_large_write.status_code == 413
+    assert too_large_write.json()["detail"]["code"] == "request_too_large"
+    assert client.get("/api/story/audits", params={"chapter_id": chapter["id"]}).json()["audits"] == []
+
+    store = main.get_story_store(None)
+    from backend.story_review import ReviewService
+
+    audit = ReviewService(store, notes_root=str(tmp_path)).create_audit(
+        chapter_id=chapter["id"],
+        chapter_revision_id=chapter["current_revision_id"],
+        run_rules=False,
+        report={"large": "长审阅快照" * 100_000},
+    )
+    response = client.get(f"/api/story/audits/{audit['id']}")
+
+    assert response.status_code == 413
+    assert response.json()["detail"]["code"] == "response_too_large"
+    assert "长审阅快照".encode("utf-8") not in response.content
+    stored = ReviewService(store, notes_root=str(tmp_path)).get_audit(audit["id"])
+    assert stored["report"]["manual_report"]["large"] == "长审阅快照" * 100_000

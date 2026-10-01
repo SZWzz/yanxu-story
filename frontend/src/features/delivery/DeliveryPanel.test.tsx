@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createDelivery, previewDelivery } from '../../services/delivery';
@@ -95,5 +95,20 @@ describe('delivery panel', () => {
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('读不到交付面：network');
     expect(screen.getByText('还没有生成过交付文件。')).toBeTruthy();
+  });
+
+  it('opens the manuscript behind a chapter-specific delivery issue', async () => {
+    const onOpenDocument = vi.fn();
+    vi.mocked(previewDelivery).mockResolvedValueOnce(preview({
+      status: 'blocked',
+      chapterCount: 1,
+      chapters: [{ id: 'chapter_1', title: '第一章', note_path: '章节/第一章.md', status: 'drafting' }],
+      issues: [{ code: 'chapter_not_completed', chapter_id: 'chapter_1', status: 'drafting' }],
+    }) as never);
+    render(<DeliveryPanel projectId="alpha" onOpenDocument={onOpenDocument} />);
+    const issue = await screen.findByTestId('delivery-issues');
+    expect(issue.textContent).toContain('有章节还没标成已完成');
+    fireEvent.click(within(issue).getByRole('button', { name: '打开对应文稿 第一章' }));
+    expect(onOpenDocument).toHaveBeenCalledWith('章节/第一章.md');
   });
 });

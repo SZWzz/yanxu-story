@@ -32,6 +32,24 @@ export interface StoryEntityRow {
   updated_at: string;
 }
 
+export interface StoryCognitionRow {
+  id: string;
+  project_id: string;
+  knower_entity_id: string;
+  knower_name?: string;
+  record_type: string;
+  record_id: string;
+  stance: string;
+  content: string;
+  from_position_id: string | null;
+  until_position_id: string | null;
+  evidence: unknown[];
+  metadata: Record<string, unknown>;
+  revision_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface StoryEntityOption {
   id: string;
   kind: string;
@@ -91,6 +109,171 @@ export interface StoryPositionRow {
   created_at: string;
   updated_at: string;
 }
+
+export interface ChapterGoalEvidence {
+  quote: string;
+  start: number;
+  end: number;
+  revision_id: string;
+}
+
+export interface ChapterGoalResult {
+  goal_id: string;
+  status: 'completed' | 'unmet' | 'unknown';
+  reason: string;
+  evidence: ChapterGoalEvidence[];
+}
+
+export interface ChapterGoalReport {
+  protocol_version: number;
+  state: 'valid' | 'unconfigured';
+  goal_state: 'configured' | 'unconfigured';
+  verification: 'pending_author_review';
+  chapter_id: string;
+  chapter_revision_id: string;
+  body_hash: string;
+  goals_fingerprint: string;
+  goals: Array<{ id: string; text: string }>;
+  results: ChapterGoalResult[];
+  freshness: { state: 'fresh' | 'stale'; reason: string };
+}
+
+export interface StoryReviewFinding {
+  rule_id: string;
+  severity: string;
+  message: string;
+  source?: Record<string, unknown>;
+}
+
+export interface LatestNarrativeReviewProjection {
+  run: { id: string; status: string; created_at: string; error_code: string | null } | null;
+  chapter: { id: string; title: string };
+  /** A locator is only returned while the bound chapter revision and goals are current. */
+  source_path: string | null;
+  goal_report: ChapterGoalReport | null;
+  findings: StoryReviewFinding[];
+  report_fingerprint: string | null;
+}
+
+export type LatestNarrativeReviewResult =
+  | { kind: 'ok'; projection: LatestNarrativeReviewProjection }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure;
+
+export interface ChapterReviewRevisionRun {
+  id: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  error_code: string | null;
+}
+
+export interface ChapterReviewRevisionCandidateSummary {
+  id: string;
+  title: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+  source_review: {
+    run_id: string;
+    report_fingerprint: string;
+    chapter_revision_id: string;
+    body_hash: string;
+  };
+}
+
+export interface ChapterReviewRevisionState {
+  report_run_id: string;
+  revision_run: ChapterReviewRevisionRun | null;
+  candidate: ChapterReviewRevisionCandidateSummary | null;
+}
+
+export interface ChapterReviewRevisionRequest {
+  report_fingerprint: string;
+  selections: Array<{ key: string; note: string }>;
+  author_instruction: string;
+  idempotency_key: string;
+}
+
+export interface DraftCandidateView {
+  id: string;
+  title?: string;
+  content: string;
+  status?: string;
+  narrative_run_id?: string;
+  chapter_id?: string;
+  base_revision_id?: string;
+  content_hash?: string;
+  original_content_hash?: string;
+  has_working_copy?: boolean;
+  freshness?: { state?: string; reason?: string };
+  source_review?: { chapter_revision_id?: string; body_hash?: string };
+  [key: string]: unknown;
+}
+
+export interface DraftCandidateWriteReceipt {
+  id: string;
+  status: string;
+  content_hash: string;
+  base_revision_id: string;
+  updated_at: string;
+  has_working_copy: boolean;
+  freshness: { state: string; reason: string };
+}
+
+export interface DraftCandidateApplyReceipt {
+  draft: { id: string; status: string; applied_revision_id: string | null; content_hash: string | null };
+  chapter: { id: string; current_revision_id: string; content_hash: string | null; updated_at: string };
+}
+
+export type DraftCandidateWriteResult =
+  | { kind: 'ok'; receipt: DraftCandidateWriteReceipt }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type DraftCandidateApplyResult =
+  | { kind: 'ok'; receipt: DraftCandidateApplyReceipt }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type ChapterReviewRevisionStateResult =
+  | { kind: 'ok'; state: ChapterReviewRevisionState }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure;
+
+export type ChapterReviewRevisionWriteResult =
+  | { kind: 'ok'; run: ChapterReviewRevisionRun }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type NarrativeRunExecutionResult =
+  | { kind: 'ok'; run: ChapterReviewRevisionRun & { kind: 'draft'; job_id: string } }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type DraftCandidateResult =
+  | { kind: 'ok'; candidate: DraftCandidateView }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 
 export interface StoryGraphNode {
   id: string;
@@ -178,6 +361,8 @@ export interface StoryChapterRow {
   contract: Record<string, unknown>;
   current_revision_id: string;
   content_hash: string;
+  content?: string;
+  content_available?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -244,11 +429,14 @@ export type EntitiesResult =
   | Unauthorized
   | Failure;
 export type EntityResult = { kind: 'ok'; entity: StoryEntityRow } | NotFound | Unauthorized | Failure;
-export type RelationshipsResult = { kind: 'ok'; relationships: StoryRelationshipRow[] } | Unauthorized | Failure;
-export type RelationshipEpisodesResult = { kind: 'ok'; episodes: StoryRelationshipEpisodeRow[] } | NotFound | Unauthorized | Failure;
-export type StoryPositionsResult = { kind: 'ok'; positions: StoryPositionRow[] } | Unauthorized | Failure;
+export type RelationshipResult = { kind: 'ok'; relationship: StoryRelationshipRow } | NotFound | Unauthorized | Failure;
+export type RelationshipsResult = { kind: 'ok'; relationships: StoryRelationshipRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type CognitionsResult = { kind: 'ok'; cognitions: StoryCognitionRow[]; hasMore: boolean } | Unauthorized | Failure;
+export type RelationshipEpisodesResult = { kind: 'ok'; episodes: StoryRelationshipEpisodeRow[]; hasMore?: boolean } | NotFound | Unauthorized | Failure;
+export type StoryPositionsResult = { kind: 'ok'; positions: StoryPositionRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type StoryGraphResult = { kind: 'ok'; graph: StoryGraphProjection } | Refused | NotFound | Unauthorized | Failure;
-export type StoryEventsResult = { kind: 'ok'; events: StoryEventRow[] } | Unauthorized | Failure;
+export type StoryEventsResult = { kind: 'ok'; events: StoryEventRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type StoryEventResult = { kind: 'ok'; event: StoryEventRow } | NotFound | Unauthorized | Failure;
 export interface StoryContextManifestRow {
   source_id: string;
   type: string;
@@ -288,7 +476,7 @@ export type StoryEventWriteResult =
   | Unauthorized
   | Failure
   | UnknownOutcome;
-export type ThreadNodesResult = { kind: 'ok'; nodes: StoryThreadNodeRow[] } | NotFound | Unauthorized | Failure;
+export type ThreadNodesResult = { kind: 'ok'; nodes: StoryThreadNodeRow[]; hasMore?: boolean } | NotFound | Unauthorized | Failure;
 export type ThreadNodeWriteResult =
   | { kind: 'ok'; row: StoryThreadNodeRow; storyCommit: StoryCommitSummary }
   | Refused
@@ -297,9 +485,11 @@ export type ThreadNodeWriteResult =
   | Failure
   | UnknownOutcome;
 export type ChaptersResult = { kind: 'ok'; chapters: StoryChapterRow[] } | Unauthorized | Failure;
-export type FactsResult = { kind: 'ok'; facts: StoryFactRow[] } | Unauthorized | Failure;
-export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[] } | Unauthorized | Failure;
-export type WriteResult<T> = { kind: 'ok'; row: T; sync: StoryDocumentSync | null } | Refused | NotFound | Unauthorized | Failure;
+export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type WriteResult<T> = { kind: 'ok'; row: T; sync: StoryDocumentSync | null } | Refused | NotFound | Unauthorized | Failure | UnknownOutcome;
+export type EntityWriteResult = WriteResult<StoryEntityRow> | UnknownOutcome;
+export type RelationshipWriteResult = WriteResult<StoryRelationshipRow> | UnknownOutcome;
 export type ThreadPatchResult =
   | { kind: 'ok'; row: StoryThreadRow; storyCommit: StoryCommitSummary }
   | Refused
@@ -382,6 +572,319 @@ function rowsOf<T>(payload: unknown, field: string): T[] | null {
   return Array.isArray(value) ? (value as T[]) : null;
 }
 
+function pageRowsOf<T>(payload: unknown, field: string): { rows: T[]; hasMore: boolean } | null {
+  const rows = rowsOf<T>(payload, field);
+  const hasMore = (payload as { has_more?: unknown } | null)?.has_more;
+  return rows === null || typeof hasMore !== 'boolean' ? null : { rows, hasMore };
+}
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isChapterGoalReport(value: unknown): value is ChapterGoalReport {
+  if (!isObjectRecord(value)) return false;
+  if (
+    !['valid', 'unconfigured'].includes(String(value.state)) ||
+    !['configured', 'unconfigured'].includes(String(value.goal_state)) ||
+    value.verification !== 'pending_author_review' ||
+    !['fresh', 'stale'].includes(String((value.freshness as Record<string, unknown> | null)?.state)) ||
+    typeof (value.freshness as Record<string, unknown> | null)?.reason !== 'string' ||
+    typeof value.chapter_id !== 'string' ||
+    typeof value.chapter_revision_id !== 'string' ||
+    typeof value.body_hash !== 'string' ||
+    typeof value.goals_fingerprint !== 'string' ||
+    !Array.isArray(value.goals) ||
+    !Array.isArray(value.results)
+  ) return false;
+  const goalsValid = value.goals.every((goal) =>
+    isObjectRecord(goal) && typeof goal.id === 'string' && typeof goal.text === 'string');
+  const resultsValid = value.results.every((result) => {
+    if (
+      !isObjectRecord(result) ||
+      typeof result.goal_id !== 'string' ||
+      !['completed', 'unmet', 'unknown'].includes(String(result.status)) ||
+      typeof result.reason !== 'string' ||
+      !Array.isArray(result.evidence)
+    ) return false;
+    return result.evidence.every((evidence) =>
+      isObjectRecord(evidence) &&
+      typeof evidence.quote === 'string' &&
+      Number.isInteger(evidence.start) &&
+      Number.isInteger(evidence.end) &&
+      Number(evidence.start) >= 0 &&
+      Number(evidence.end) > Number(evidence.start) &&
+      typeof evidence.revision_id === 'string');
+  });
+  return goalsValid && resultsValid;
+}
+
+function isLatestNarrativeReviewProjection(value: unknown): value is LatestNarrativeReviewProjection {
+  if (!isObjectRecord(value) || !isObjectRecord(value.chapter)) return false;
+  if (typeof value.chapter.id !== 'string' || typeof value.chapter.title !== 'string') return false;
+  if (value.run !== null && (
+    !isObjectRecord(value.run) ||
+    typeof value.run.id !== 'string' ||
+    typeof value.run.status !== 'string' ||
+    typeof value.run.created_at !== 'string' ||
+    !(value.run.error_code === null || typeof value.run.error_code === 'string')
+  )) return false;
+  if (!(value.source_path === null || typeof value.source_path === 'string')) return false;
+  if (!(value.goal_report === null || isChapterGoalReport(value.goal_report))) return false;
+  if (!Array.isArray(value.findings) || !value.findings.every((finding) =>
+    isObjectRecord(finding) &&
+    typeof finding.rule_id === 'string' &&
+    typeof finding.severity === 'string' &&
+    typeof finding.message === 'string' &&
+    (finding.source === undefined || isObjectRecord(finding.source)))) return false;
+  if (!(value.report_fingerprint === null || typeof value.report_fingerprint === 'string')) return false;
+  if (value.goal_report && value.goal_report.chapter_id !== value.chapter.id) return false;
+  if (value.goal_report?.freshness.state !== 'fresh' && value.source_path !== null) return false;
+  return true;
+}
+
+/** Read the bounded author-facing projection; raw job results remain server-owned. */
+export async function fetchLatestNarrativeReviewReport(
+  projectId: string,
+  chapterId: string,
+): Promise<LatestNarrativeReviewResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/narrative-runs/latest-review?${query(projectId, { chapter_id: chapterId })}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  if (!isLatestNarrativeReviewProjection(result.payload)) {
+    return { kind: 'failed', detail: 'latest narrative review report response is malformed' };
+  }
+  return { kind: 'ok', projection: result.payload };
+}
+
+function isChapterReviewRevisionState(value: unknown): value is ChapterReviewRevisionState {
+  if (!isObjectRecord(value) || typeof value.report_run_id !== 'string') return false;
+  if (value.revision_run !== null && (
+    !isObjectRecord(value.revision_run) ||
+    typeof value.revision_run.id !== 'string' ||
+    typeof value.revision_run.status !== 'string' ||
+    typeof value.revision_run.created_at !== 'string' ||
+    typeof value.revision_run.updated_at !== 'string' ||
+    !(value.revision_run.error_code === null || typeof value.revision_run.error_code === 'string')
+  )) return false;
+  if (value.candidate !== null && (
+    !isObjectRecord(value.candidate) ||
+    typeof value.candidate.id !== 'string' ||
+    typeof value.candidate.title !== 'string' ||
+    typeof value.candidate.status !== 'string' ||
+    typeof value.candidate.created_at !== 'string' ||
+    typeof value.candidate.updated_at !== 'string' ||
+    !isObjectRecord(value.candidate.source_review) ||
+    typeof value.candidate.source_review.run_id !== 'string' ||
+    typeof value.candidate.source_review.report_fingerprint !== 'string' ||
+    typeof value.candidate.source_review.chapter_revision_id !== 'string' ||
+    typeof value.candidate.source_review.body_hash !== 'string'
+  )) return false;
+  return true;
+}
+
+/** Recover a confirmed revision and candidate without exposing generated body text. */
+export async function fetchChapterReviewRevisionState(
+  projectId: string,
+  reviewRunId: string,
+): Promise<ChapterReviewRevisionStateResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(reviewRunId)}/revision?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  if (!isChapterReviewRevisionState(result.payload) || result.payload.report_run_id !== reviewRunId) {
+    return { kind: 'failed', detail: 'review revision state response is malformed' };
+  }
+  return { kind: 'ok', state: result.payload };
+}
+
+/** Author-confirm the exact review selection; transport/5xx outcomes keep the key for reconciliation. */
+export async function confirmChapterReviewRevision(
+  projectId: string,
+  reviewRunId: string,
+  request: ChapterReviewRevisionRequest,
+): Promise<ChapterReviewRevisionWriteResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(reviewRunId)}/revise?${query(projectId, {})}`,
+    request,
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Record<string, unknown> | null;
+  if (
+    !payload || typeof payload.id !== 'string' ||
+    typeof payload.status !== 'string' ||
+    typeof payload.created_at !== 'string' || typeof payload.updated_at !== 'string' ||
+    !(payload.error_code === null || typeof payload.error_code === 'string')
+  ) return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return {
+    kind: 'ok',
+    run: {
+      id: payload.id,
+      status: payload.status,
+      created_at: payload.created_at,
+      updated_at: payload.updated_at,
+      error_code: payload.error_code,
+    },
+  };
+}
+
+/** Run a confirmed durable narrative job through the server's worker boundary. */
+export async function runNarrativeRun(
+  projectId: string,
+  runId: string,
+): Promise<NarrativeRunExecutionResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(runId)}/run?${query(projectId, {})}`,
+    {},
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Record<string, unknown> | null;
+  if (
+    !payload || typeof payload.id !== 'string' || payload.kind !== 'draft' ||
+    typeof payload.status !== 'string' || typeof payload.job_id !== 'string' ||
+    typeof payload.created_at !== 'string' || typeof payload.updated_at !== 'string'
+  ) return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  const error = payload.error;
+  const errorCode = isObjectRecord(error) && typeof error.code === 'string' ? error.code : null;
+  return {
+    kind: 'ok',
+    run: {
+      id: payload.id,
+      kind: 'draft',
+      status: payload.status,
+      job_id: payload.job_id,
+      created_at: payload.created_at,
+      updated_at: payload.updated_at,
+      error_code: errorCode,
+    },
+  };
+}
+
+/** Stage only the server-generated run output as an author-reviewable draft candidate. */
+export async function stageNarrativeDraftCandidate(
+  projectId: string,
+  runId: string,
+): Promise<DraftCandidateResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/narrative-runs/${encodeURIComponent(runId)}/stage-draft?${query(projectId, {})}`,
+    {},
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as DraftCandidateView | null;
+  if (!payload || typeof payload.id !== 'string') return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return { kind: 'ok', candidate: payload };
+}
+
+/** Read the full author-visible candidate only when the author opens it. */
+export async function fetchDraftCandidate(
+  projectId: string,
+  candidateId: string,
+): Promise<DraftCandidateResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/draft-candidates/${encodeURIComponent(candidateId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as DraftCandidateView | null;
+  if (!payload || typeof payload.id !== 'string' || typeof payload.content !== 'string') {
+    return { kind: 'failed', detail: 'draft candidate response is malformed' };
+  }
+  return { kind: 'ok', candidate: payload };
+}
+
+export async function saveDraftCandidate(
+  projectId: string,
+  candidateId: string,
+  args: { content: string; expected_content_hash: string; expected_revision_id: string },
+): Promise<DraftCandidateWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/draft-candidates/${encodeURIComponent(candidateId)}?${query(projectId, {})}`,
+    args,
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const receipt = result.payload as DraftCandidateWriteReceipt | null;
+  if (
+    !receipt
+    || typeof receipt.id !== 'string'
+    || typeof receipt.content_hash !== 'string'
+    || typeof receipt.base_revision_id !== 'string'
+    || typeof receipt.updated_at !== 'string'
+    || typeof receipt.has_working_copy !== 'boolean'
+  ) return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return { kind: 'ok', receipt };
+}
+
+export async function applyDraftCandidate(
+  projectId: string,
+  candidateId: string,
+  args: { expected_revision_id: string; expected_candidate_hash: string },
+): Promise<DraftCandidateApplyResult> {
+  const result = await send(
+    'POST',
+    `${ENDPOINT}/draft-candidates/${encodeURIComponent(candidateId)}/apply?${query(projectId, {})}`,
+    args,
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const receipt = result.payload as DraftCandidateApplyReceipt | null;
+  if (
+    !receipt
+    || typeof receipt.draft?.id !== 'string'
+    || typeof receipt.draft.status !== 'string'
+    || typeof receipt.chapter?.id !== 'string'
+    || typeof receipt.chapter.current_revision_id !== 'string'
+  ) return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return { kind: 'ok', receipt };
+}
+
 function syncOf(payload: unknown): StoryDocumentSync | null {
   const sync = (payload as Record<string, unknown> | null)?.document_sync;
   if (typeof sync !== 'object' || sync === null) return null;
@@ -456,6 +959,30 @@ export async function fetchChapters(projectId: string, status?: string): Promise
   return { kind: 'ok', chapters };
 }
 
+export async function fetchStoryChapter(
+  projectId: string,
+  chapterId: string,
+): Promise<{ kind: 'ok'; chapter: StoryChapterRow & { content: string } } | NotFound | Refused | Unauthorized | Failure> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/chapters/${encodeURIComponent(chapterId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 413]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const chapter = result.payload as (StoryChapterRow & { content?: unknown; content_available?: unknown }) | null;
+  if (
+    !chapter
+    || typeof chapter.id !== 'string'
+    || typeof chapter.current_revision_id !== 'string'
+    || typeof chapter.content !== 'string'
+    || chapter.content_available === false
+  ) return { kind: 'failed', detail: 'chapter content response is malformed or unavailable' };
+  return { kind: 'ok', chapter: chapter as StoryChapterRow & { content: string } };
+}
+
 export async function fetchEntity(projectId: string, entityId: string): Promise<EntityResult> {
   const result = await send('GET', `${ENDPOINT}/entities/${encodeURIComponent(entityId)}?${query(projectId, {})}`);
   if (isTransport(result)) return result;
@@ -468,7 +995,7 @@ export async function fetchEntity(projectId: string, entityId: string): Promise<
 export async function createEntity(
   projectId: string,
   args: { kind: string; name: string; summary?: string; aliases?: string[]; status?: string },
-): Promise<WriteResult<StoryEntityRow>> {
+): Promise<EntityWriteResult> {
   const result = await send('POST', `${ENDPOINT}/entities?${query(projectId, {})}`, {
     kind: args.kind,
     name: args.name,
@@ -476,26 +1003,31 @@ export async function createEntity(
     aliases: args.aliases ?? [],
     ...(args.status === undefined ? {} : { status: args.status }),
   });
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
-  const refusal = refused(result, [400]);
+  const refusal = refused(result, [400, 409]);
   if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const payload = result.payload as Partial<StoryEntityRow> | null;
-  if (typeof payload?.id !== 'string') return { kind: 'failed', detail: 'entity 响应缺少 id' };
+  if (typeof payload?.id !== 'string') return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
   return { kind: 'ok', row: payload as StoryEntityRow, sync: syncOf(payload) };
 }
 
 export async function updateEntity(
   projectId: string,
   entityId: string,
-  patch: { summary?: string; status?: string; aliases?: string[] },
+  patch: { name?: string; summary?: string; status?: string; aliases?: string[] },
   expectedRevisionId: string,
-): Promise<WriteResult<StoryEntityRow>> {
+): Promise<EntityWriteResult> {
   const result = await send(
     'PATCH',
     `${ENDPOINT}/entities/${encodeURIComponent(entityId)}?${query(projectId, {})}`,
     { ...patch, expected_revision_id: expectedRevisionId },
   );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   const refusal = refused(result, [400, 409]);
@@ -507,7 +1039,7 @@ export async function updateEntity(
 
 export async function fetchRelationships(
   projectId: string,
-  args: { entityId?: string; relationType?: string; status?: string },
+  args: { entityId?: string; relationType?: string; status?: string; limit?: number; offset?: number },
 ): Promise<RelationshipsResult> {
   const result = await send(
     'GET',
@@ -515,35 +1047,65 @@ export async function fetchRelationships(
       entity_id: args.entityId,
       relation_type: args.relationType,
       status: args.status,
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
     })}`,
   );
   if (isTransport(result)) return result;
-  const relationships = rowsOf<StoryRelationshipRow>(result.payload, 'relationships');
-  if (relationships === null) return { kind: 'failed', detail: 'relationships 不是一行列表' };
-  return { kind: 'ok', relationships };
+  const page = pageRowsOf<StoryRelationshipRow>(result.payload, 'relationships');
+  if (page === null) return { kind: 'failed', detail: 'relationships 响应缺少列表或 has_more' };
+  return { kind: 'ok', relationships: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchRelationship(
+  projectId: string,
+  relationshipId: string,
+): Promise<RelationshipResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/relationships/${encodeURIComponent(relationshipId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const relationship = result.payload as Partial<StoryRelationshipRow> | null;
+  if (typeof relationship?.id !== 'string' || relationship.project_id !== projectId) {
+    return { kind: 'failed', detail: 'relationship 响应缺少 id 或项目范围错误' };
+  }
+  return { kind: 'ok', relationship: relationship as StoryRelationshipRow };
 }
 
 export async function fetchRelationshipEpisodes(
   projectId: string,
   relationshipId: string,
+  args: { limit?: number; offset?: number } = {},
 ): Promise<RelationshipEpisodesResult> {
   const result = await send(
     'GET',
-    `${ENDPOINT}/relationships/${encodeURIComponent(relationshipId)}/episodes?${query(projectId, {})}`,
+    `${ENDPOINT}/relationships/${encodeURIComponent(relationshipId)}/episodes?${query(projectId, {
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
+    })}`,
   );
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
-  const episodes = rowsOf<StoryRelationshipEpisodeRow>(result.payload, 'episodes');
-  if (episodes === null) return { kind: 'failed', detail: 'episodes 不是一行列表' };
-  return { kind: 'ok', episodes };
+  const page = pageRowsOf<StoryRelationshipEpisodeRow>(result.payload, 'episodes');
+  if (page === null) return { kind: 'failed', detail: 'episodes 响应缺少列表或 has_more' };
+  return { kind: 'ok', episodes: page.rows, hasMore: page.hasMore };
 }
 
-export async function fetchStoryPositions(projectId: string): Promise<StoryPositionsResult> {
-  const result = await send('GET', `${ENDPOINT}/positions?${query(projectId, {})}`);
+export async function fetchStoryPositions(
+  projectId: string,
+  args: { limit?: number; offset?: number } = {},
+): Promise<StoryPositionsResult> {
+  const result = await send('GET', `${ENDPOINT}/positions?${query(projectId, {
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
   if (isTransport(result)) return result;
-  const positions = rowsOf<StoryPositionRow>(result.payload, 'positions');
-  if (positions === null) return { kind: 'failed', detail: 'positions 不是一行列表' };
-  return { kind: 'ok', positions };
+  const page = pageRowsOf<StoryPositionRow>(result.payload, 'positions');
+  if (page === null) return { kind: 'failed', detail: 'positions 响应缺少列表或 has_more' };
+  return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
 }
 
 export async function fetchStoryGraph(
@@ -588,12 +1150,37 @@ export async function fetchStoryGraph(
   return { kind: 'ok', graph: payload as StoryGraphProjection };
 }
 
-export async function fetchStoryEvents(projectId: string): Promise<StoryEventsResult> {
-  const result = await send('GET', `${ENDPOINT}/events?${query(projectId, {})}`);
+export async function fetchStoryEvents(
+  projectId: string,
+  args: { limit?: number; offset?: number } = {},
+): Promise<StoryEventsResult> {
+  const result = await send('GET', `${ENDPOINT}/events?${query(projectId, {
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
   if (isTransport(result)) return result;
-  const events = rowsOf<StoryEventRow>(result.payload, 'events');
-  if (events === null) return { kind: 'failed', detail: 'events 不是一行列表' };
-  return { kind: 'ok', events };
+  const page = pageRowsOf<StoryEventRow>(result.payload, 'events');
+  if (page === null) return { kind: 'failed', detail: 'events 响应缺少列表或 has_more' };
+  return { kind: 'ok', events: page.rows, hasMore: page.hasMore };
+}
+
+/** Read one referenced event without scanning unrelated project event pages. */
+export async function fetchStoryEvent(projectId: string, eventId: string): Promise<StoryEventResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/events/${encodeURIComponent(eventId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryEventRow> | null;
+  if (
+    typeof payload?.id !== 'string' || payload.id !== eventId ||
+    payload.project_id !== projectId
+  ) {
+    return { kind: 'failed', detail: 'event 响应缺少匹配的 id 或 project_id' };
+  }
+  return { kind: 'ok', event: payload as StoryEventRow };
 }
 
 export async function previewStoryContext(
@@ -736,16 +1323,23 @@ export async function deleteStoryEvent(
   return committedEventResult(result);
 }
 
-export async function fetchThreadNodes(projectId: string, threadId: string): Promise<ThreadNodesResult> {
+export async function fetchThreadNodes(
+  projectId: string,
+  threadId: string,
+  args: { limit?: number; offset?: number } = {},
+): Promise<ThreadNodesResult> {
   const result = await send(
     'GET',
-    `${ENDPOINT}/threads/${encodeURIComponent(threadId)}/nodes?${query(projectId, {})}`,
+    `${ENDPOINT}/threads/${encodeURIComponent(threadId)}/nodes?${query(projectId, {
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
+    })}`,
   );
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
-  const nodes = rowsOf<StoryThreadNodeRow>(result.payload, 'nodes');
-  if (nodes === null) return { kind: 'failed', detail: 'nodes 不是一行列表' };
-  return { kind: 'ok', nodes };
+  const page = pageRowsOf<StoryThreadNodeRow>(result.payload, 'nodes');
+  if (page === null) return { kind: 'failed', detail: 'nodes 响应缺少列表或 has_more' };
+  return { kind: 'ok', nodes: page.rows, hasMore: page.hasMore };
 }
 
 export async function createThreadNode(
@@ -853,7 +1447,7 @@ export async function deleteThreadNode(
 export async function createRelationship(
   projectId: string,
   args: { source_entity_id: string; target_entity_id: string; relation_type: string; confidence?: string },
-): Promise<WriteResult<StoryRelationshipRow>> {
+): Promise<RelationshipWriteResult> {
   const body: Record<string, unknown> = {
     source_entity_id: args.source_entity_id,
     target_entity_id: args.target_entity_id,
@@ -861,27 +1455,94 @@ export async function createRelationship(
   };
   if (args.confidence !== undefined) body.confidence = args.confidence;
   const result = await send('POST', `${ENDPOINT}/relationships?${query(projectId, {})}`, body);
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   const refusal = refused(result, [400, 409]);
   if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
   const payload = result.payload as Partial<StoryRelationshipRow> | null;
-  if (typeof payload?.id !== 'string') return { kind: 'failed', detail: 'relationship 响应缺少 id' };
+  if (typeof payload?.id !== 'string') return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  return { kind: 'ok', row: payload as StoryRelationshipRow, sync: syncOf(payload) };
+}
+
+/** Update a relationship with its current CAS and return the Markdown operation receipt. */
+export async function patchRelationship(
+  projectId: string,
+  relationshipId: string,
+  patch: Partial<Pick<StoryRelationshipRow,
+    | 'source_entity_id' | 'target_entity_id' | 'relation_type' | 'direction' | 'status'
+    | 'confidence' | 'source' | 'visibility' | 'evidence' | 'notes' | 'valid_from' | 'valid_to'
+  >>,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<RelationshipWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/relationships/${encodeURIComponent(relationshipId)}?${query(projectId, {})}`,
+    { ...patch, expected_revision_id: expectedRevisionId, expected_updated_at: expectedUpdatedAt },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryRelationshipRow> | null;
+  if (typeof payload?.id !== 'string') return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
   return { kind: 'ok', row: payload as StoryRelationshipRow, sync: syncOf(payload) };
 }
 
 export async function fetchFacts(
   projectId: string,
-  args: { entityId?: string; status?: string },
+  args: { entityId?: string; status?: string; predicate?: string; limit?: number; offset?: number },
 ): Promise<FactsResult> {
   const result = await send(
     'GET',
-    `${ENDPOINT}/facts?${query(projectId, { entity_id: args.entityId, status: args.status })}`,
+    `${ENDPOINT}/facts?${query(projectId, {
+      entity_id: args.entityId,
+      predicate: args.predicate,
+      status: args.status,
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
+    })}`,
   );
   if (isTransport(result)) return result;
-  const facts = rowsOf<StoryFactRow>(result.payload, 'facts');
-  if (facts === null) return { kind: 'failed', detail: 'facts 不是一行列表' };
-  return { kind: 'ok', facts };
+  const page = pageRowsOf<StoryFactRow>(result.payload, 'facts');
+  if (page === null) return { kind: 'failed', detail: 'facts 响应缺少列表或 has_more' };
+  return { kind: 'ok', facts: page.rows, hasMore: page.hasMore };
+}
+
+/** Read a bounded project-scoped cognition slice for a character or referenced record. */
+export async function fetchCognitions(
+  projectId: string,
+  args: {
+    knowerEntityId?: string;
+    recordType?: string;
+    recordId?: string;
+    limit?: number;
+    offset?: number;
+  },
+): Promise<CognitionsResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/cognitions?${query(projectId, {
+      knower_entity_id: args.knowerEntityId,
+      record_type: args.recordType,
+      record_id: args.recordId,
+      limit: args.limit ?? 50,
+      offset: args.offset ?? 0,
+    })}`,
+  );
+  if (isTransport(result)) return result;
+  const cognitions = rowsOf<StoryCognitionRow>(result.payload, 'cognitions');
+  const payload = result.payload as { has_more?: unknown } | null;
+  if (cognitions === null || typeof payload?.has_more !== 'boolean') {
+    return { kind: 'failed', detail: 'cognitions 响应缺少列表或 has_more' };
+  }
+  return { kind: 'ok', cognitions, hasMore: payload.has_more };
 }
 
 /** Register a fact. Empty fields are not sent: the server decides its own defaults. */
@@ -997,6 +1658,8 @@ function rowResult<T>(
   result: { response: Response; payload: unknown } | Failure | Unauthorized,
   field: string,
 ): WriteResult<T> {
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
   if (isTransport(result)) return result;
   if (result.response.status === 404) return { kind: 'not-found' };
   const refusal = refused(result, [400, 409]);
@@ -1010,11 +1673,15 @@ function rowResult<T>(
 
 export async function fetchThreads(
   projectId: string,
-  args: { status?: string },
+  args: { status?: string; limit?: number; offset?: number },
 ): Promise<ThreadsResult> {
-  const result = await send('GET', `${ENDPOINT}/threads?${query(projectId, { status: args.status })}`);
+  const result = await send('GET', `${ENDPOINT}/threads?${query(projectId, {
+    status: args.status,
+    limit: args.limit ?? 50,
+    offset: args.offset ?? 0,
+  })}`);
   if (isTransport(result)) return result;
-  const threads = rowsOf<StoryThreadRow>(result.payload, 'threads');
-  if (threads === null) return { kind: 'failed', detail: 'threads 不是一行列表' };
-  return { kind: 'ok', threads };
+  const page = pageRowsOf<StoryThreadRow>(result.payload, 'threads');
+  if (page === null) return { kind: 'failed', detail: 'threads 响应缺少列表或 has_more' };
+  return { kind: 'ok', threads: page.rows, hasMore: page.hasMore };
 }

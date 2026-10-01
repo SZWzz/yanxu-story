@@ -407,7 +407,9 @@ def test_the_author_names_the_pov_list_over_http_and_the_refusal_stays_visible(c
     empty = scope()
     assert empty["allowed"] is False and empty["pov_grant_count"] == 0, empty
     assert "grant list" in empty["reason"] and "author" in empty["reason"], empty["reason"]
-    assert client.get("/api/story/visibility-grants", params={"record_id": relation["id"]}).json() == {"grants": []}
+    assert client.get("/api/story/visibility-grants", params={"record_id": relation["id"]}).json() == {
+        "grants": [], "has_more": False, "page": {"limit": 50, "offset": 0},
+    }
 
     grant = client.post(
         "/api/story/visibility-grants",
@@ -433,7 +435,9 @@ def test_the_author_names_the_pov_list_over_http_and_the_refusal_stays_visible(c
     assert named["visibility"] == "pov-limited"
 
     assert client.delete(f"/api/story/visibility-grants/{row['id']}").status_code == 200
-    assert client.get("/api/story/visibility-grants", params={"record_id": relation["id"]}).json() == {"grants": []}
+    assert client.get("/api/story/visibility-grants", params={"record_id": relation["id"]}).json() == {
+        "grants": [], "has_more": False, "page": {"limit": 50, "offset": 0},
+    }
     assert scope()["pov_grant_count"] == 0
 
     # 4xx，不是 500：人物不在本项目、记录不存在、点名给载体（章节）都不该把服务问炸

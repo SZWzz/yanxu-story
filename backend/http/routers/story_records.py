@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Callable, Mapping
 
 from fastapi import APIRouter, HTTPException
 
 from ...bootstrap.runtime import current_runtime
 from ...http.errors import story_http_error, workflow_http_error
+from ...http.story_json_budget import StoryRecordBudgetRoute
 from ...project_context import (
     context_for_runtime,
     notes_dir_for_runtime,
     story_store_for_runtime,
 )
-from ...story_knowledge import delete_story_record, sync_story_record
+from ...story_knowledge import (
+    delete_story_record,
+    sync_story_record,
+    update_story_entity_record,
+    update_story_relationship_record,
+)
 from ...story_review import ReviewError, ReviewService
 from ...story_state import (
     ENTITY_KINDS,
@@ -23,7 +29,7 @@ from ...story_state import (
     StoryStateError,
 )
 
-api_router = APIRouter()
+api_router = APIRouter(route_class=StoryRecordBudgetRoute)
 
 
 def get_story_store(project_id: str | None = None):
@@ -46,6 +52,27 @@ def get_project_notes_dir(project_id: str | None = None, *, create: bool = False
 
 def _runtime_project_id() -> str:
     return current_runtime().project_id
+
+
+def _page_rows(
+    load_rows: Callable[..., list[dict]],
+    *args: object,
+    limit: int,
+    offset: int,
+    **filters: object,
+) -> tuple[list[dict], dict[str, object]]:
+    if not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise StoryStateError("limit must be between 1 and 200")
+    if not isinstance(offset, int) or offset < 0:
+        raise StoryStateError("offset must be a non-negative integer")
+    rows = load_rows(*args, **filters, limit=limit, offset=offset)
+    has_more = len(rows) == limit and bool(
+        load_rows(*args, **filters, limit=1, offset=offset + len(rows))
+    )
+    return rows, {
+        "has_more": has_more,
+        "page": {"limit": limit, "offset": offset},
+    }
 
 
 def _reject_caller_revision(data: dict) -> None:
@@ -84,14 +111,21 @@ async def list_story_entities(
 ):
     try:
         store = get_story_store(project_id)
-        entities = store.list_entities(kind=kind, query=q, status=status, limit=limit, offset=offset)
-        has_more = len(entities) == limit and bool(
-            store.list_entities(kind=kind, query=q, status=status, limit=1, offset=offset + len(entities))
+        effective_status = None if status == "all" else status
+        entities, page = _page_rows(
+            store.list_entities,
+            kind=kind,
+            query=q,
+            status=effective_status,
+            limit=limit,
+            offset=offset,
         )
         return {
             "entities": entities,
-            "options": store.list_entity_options(kind=kind, query=q, status=status, limit=limit, offset=offset),
-            "has_more": has_more,
+            "options": store.list_entity_options(
+                kind=kind, query=q, status=effective_status, limit=limit, offset=offset
+            ),
+            **page,
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -150,8 +184,24 @@ async def create_story_entity(data: dict, project_id: str | None = None):
 @api_router.patch("/story/entities/{entity_id}", tags=["Story"])
 async def update_story_entity(entity_id: str, data: dict, project_id: str | None = None):
     try:
-        return get_story_store(project_id).update_entity(entity_id, **data)
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        expected_updated_at = payload.pop("expected_updated_at", None)
+        return update_story_entity_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **payload,
+        )
     except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
         raise story_http_error(exc) from exc
 
 
@@ -196,18 +246,37 @@ async def list_story_relationships(
     target_entity_id: str | None = None,
     relation_type: str | None = None,
     status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
+        store = get_story_store(project_id)
+        relationships, page = _page_rows(
+            store.list_relationships,
+            entity_id=entity_id,
+            source_entity_id=source_entity_id,
+            target_entity_id=target_entity_id,
+            relation_type=relation_type,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
         return {
-            "relationships": get_story_store(project_id).list_relationships(
-                entity_id=entity_id,
-                source_entity_id=source_entity_id,
-                target_entity_id=target_entity_id,
-                relation_type=relation_type,
-                status=status,
-            )
+            "relationships": relationships,
+            **page,
         }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/relationships/{relationship_id}", tags=["Story"])
+async def get_story_relationship(relationship_id: str, project_id: str | None = None):
+    try:
+        relationship = get_story_store(project_id).get_relationship(relationship_id)
+        if relationship is None:
+            raise HTTPException(status_code=404, detail="relationship not found")
+        return relationship
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -249,14 +318,25 @@ async def update_story_relationship(
     data: dict,
     project_id: str | None = None,
 ):
-    expected_revision_id = data.pop("expected_revision_id", None)
     try:
-        return get_story_store(project_id).update_relationship(
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        expected_updated_at = payload.pop("expected_updated_at", None)
+        return update_story_relationship_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
             relationship_id,
             expected_revision_id=expected_revision_id,
-            **data,
+            expected_updated_at=expected_updated_at,
+            **payload,
         )
     except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
         raise story_http_error(exc) from exc
 
 
@@ -299,15 +379,23 @@ async def list_story_facts(
     entity_id: str | None = None,
     predicate: str | None = None,
     status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
+        store = get_story_store(project_id)
+        facts, page = _page_rows(
+            store.list_facts,
+            entity_id=entity_id,
+            predicate=predicate,
+            status=status,
+            limit=limit,
+            offset=offset,
+        )
         return {
-            "facts": get_story_store(project_id).list_facts(
-                entity_id=entity_id,
-                predicate=predicate,
-                status=status,
-            )
+            "facts": facts,
+            **page,
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -375,10 +463,14 @@ async def update_story_fact(
 @api_router.get("/story/threads", tags=["Story"])
 async def list_story_threads(
     status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
-        return {"threads": get_story_store(project_id).list_threads(status=status)}
+        store = get_story_store(project_id)
+        threads, page = _page_rows(store.list_threads, status=status, limit=limit, offset=offset)
+        return {"threads": threads, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -461,11 +553,14 @@ async def update_story_thread(thread_id: str, data: dict, project_id: str | None
 
 
 @api_router.get("/story/catalogs", tags=["Story"])
-async def list_story_catalogs(project_id: str | None = None):
+async def list_story_catalogs(
+    limit: int = 50, offset: int = 0, project_id: str | None = None
+):
     """K02 §4.1 的导航投影读取面：目录树与成员引用都是投影，不是第二套正典。"""
     try:
         store = get_story_store(project_id)
-        return {"catalogs": store.list_catalogs()}
+        catalogs, page = _page_rows(store.list_catalogs, limit=limit, offset=offset)
+        return {"catalogs": catalogs, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -509,9 +604,15 @@ async def delete_story_catalog(catalog_id: str, project_id: str | None = None):
 
 
 @api_router.get("/story/catalogs/{catalog_id}/members", tags=["Story"])
-async def list_story_catalog_members(catalog_id: str, project_id: str | None = None):
+async def list_story_catalog_members(
+    catalog_id: str, limit: int = 50, offset: int = 0, project_id: str | None = None
+):
     try:
-        return {"members": get_story_store(project_id).list_catalog_members(catalog_id)}
+        store = get_story_store(project_id)
+        members, page = _page_rows(
+            store.list_catalog_members, catalog_id, limit=limit, offset=offset
+        )
+        return {"members": members, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -540,10 +641,14 @@ async def remove_story_catalog_member(member_id: str, project_id: str | None = N
 
 
 @api_router.get("/story/positions", tags=["Story"])
-async def list_story_positions(project_id: str | None = None):
+async def list_story_positions(
+    limit: int = 50, offset: int = 0, project_id: str | None = None
+):
     """K03 §4.2 的故事位置：显式顺序 + 可选虚构日历标签，序号允许为空。"""
     try:
-        return {"positions": get_story_store(project_id).list_positions()}
+        store = get_story_store(project_id)
+        positions, page = _page_rows(store.list_positions, limit=limit, offset=offset)
+        return {"positions": positions, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -597,10 +702,22 @@ async def get_story_position_order(position_id: str, project_id: str | None = No
 
 
 @api_router.get("/story/relationships/{relationship_id}/episodes", tags=["Story"])
-async def list_story_relationship_episodes(relationship_id: str, project_id: str | None = None):
+async def list_story_relationship_episodes(
+    relationship_id: str,
+    limit: int = 50,
+    offset: int = 0,
+    project_id: str | None = None,
+):
     """一条关系的全部故事阶段：当前投影与历史阶段是两件事，这里只给历史。"""
     try:
-        return {"episodes": get_story_store(project_id).list_relationship_episodes(relationship_id)}
+        store = get_story_store(project_id)
+        episodes, page = _page_rows(
+            store.list_relationship_episodes,
+            relationship_id,
+            limit=limit,
+            offset=offset,
+        )
+        return {"episodes": episodes, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -650,9 +767,25 @@ async def remove_story_relationship_episode(episode_id: str, project_id: str | N
 
 
 @api_router.get("/story/events", tags=["Story"])
-async def list_story_events(project_id: str | None = None):
+async def list_story_events(
+    limit: int = 50, offset: int = 0, project_id: str | None = None
+):
     try:
-        return {"events": get_story_store(project_id).list_events()}
+        store = get_story_store(project_id)
+        events, page = _page_rows(store.list_events, limit=limit, offset=offset)
+        return {"events": events, **page}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/events/{event_id}", tags=["Story"])
+async def get_story_event(event_id: str, project_id: str | None = None):
+    """Read one event in the selected project for stable linked-record reconciliation."""
+    try:
+        event = get_story_store(project_id).get_event(event_id)
+        if event is None:
+            raise HTTPException(status_code=404, detail="event not found")
+        return event
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -751,9 +884,15 @@ async def delete_story_event(event_id: str, data: dict | None = None, project_id
 
 
 @api_router.get("/story/threads/{thread_id}/nodes", tags=["Story"])
-async def list_story_thread_nodes(thread_id: str, project_id: str | None = None):
+async def list_story_thread_nodes(
+    thread_id: str, limit: int = 50, offset: int = 0, project_id: str | None = None
+):
     try:
-        return {"nodes": get_story_store(project_id).list_thread_nodes(thread_id)}
+        store = get_story_store(project_id)
+        nodes, page = _page_rows(
+            store.list_thread_nodes, thread_id, limit=limit, offset=offset
+        )
+        return {"nodes": nodes, **page}
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
 
@@ -881,13 +1020,30 @@ async def list_story_cognitions(
     knower_entity_id: str | None = None,
     record_type: str | None = None,
     record_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
+        store = get_story_store(project_id)
+        cognitions = store.list_cognitions(
+            knower_entity_id=knower_entity_id,
+            record_type=record_type,
+            record_id=record_id,
+            limit=limit,
+            offset=offset,
+        )
+        has_more = bool(store.list_cognitions(
+            knower_entity_id=knower_entity_id,
+            record_type=record_type,
+            record_id=record_id,
+            limit=1,
+            offset=offset + len(cognitions),
+        ))
         return {
-            "cognitions": get_story_store(project_id).list_cognitions(
-                knower_entity_id=knower_entity_id, record_type=record_type, record_id=record_id
-            )
+            "cognitions": cognitions,
+            "has_more": has_more,
+            "page": {"limit": limit, "offset": offset},
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -925,13 +1081,23 @@ async def list_story_disclosures(
     record_type: str | None = None,
     record_id: str | None = None,
     audience: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     try:
+        store = get_story_store(project_id)
+        disclosures, page = _page_rows(
+            store.list_disclosures,
+            record_type=record_type,
+            record_id=record_id,
+            audience=audience,
+            limit=limit,
+            offset=offset,
+        )
         return {
-            "disclosures": get_story_store(project_id).list_disclosures(
-                record_type=record_type, record_id=record_id, audience=audience
-            )
+            "disclosures": disclosures,
+            **page,
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -965,6 +1131,8 @@ async def remove_story_disclosure(disclosure_id: str, project_id: str | None = N
 async def list_story_visibility_grants(
     record_type: str | None = None,
     record_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     project_id: str | None = None,
 ):
     """DEC-007：作者本地界面读得到"这条 `pov-limited` 点名给了谁"。
@@ -974,10 +1142,17 @@ async def list_story_visibility_grants(
     """
 
     try:
+        store = get_story_store(project_id)
+        grants, page = _page_rows(
+            store.list_visibility_grants,
+            record_type=record_type,
+            record_id=record_id,
+            limit=limit,
+            offset=offset,
+        )
         return {
-            "grants": get_story_store(project_id).list_visibility_grants(
-                record_type=record_type, record_id=record_id
-            )
+            "grants": grants,
+            **page,
         }
     except StoryStateError as exc:
         raise story_http_error(exc) from exc

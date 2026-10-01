@@ -9,7 +9,7 @@ an explicitly staged candidate.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape as html_escape
 import hashlib
 import json
@@ -19,10 +19,12 @@ import re
 import uuid
 from typing import Any, Iterable, Mapping
 
+from .ai import get_model_settings_snapshot, story_task_output_protocol
 from .document_service import DocumentService
 from .story_jobs import DurableJobService, JobError
 from .story_documents import content_fingerprint
 from .story_knowledge import story_record_document_path, sync_story_record
+from .story_review import CHAPTER_GOAL_REPORT_BYTES, ReviewError, ReviewService
 from .story_state import StoryStateError
 
 
@@ -79,6 +81,7 @@ NARRATIVE_KINDS = {"setting", "direction", "outline", "draft", "review"}
 NARRATIVE_STATUSES = {"queued", "running", "succeeded", "failed", "canceled", "outcome_unknown", "stale"}
 DRAFT_STATUSES = {"staged", "applied", "rejected", "stale"}
 DELIVERY_FORMATS = {"markdown", "html"}
+MAX_DRAFT_CANDIDATE_REVIEW_BYTES = 512 * 1024
 
 
 def _now() -> str:
@@ -100,6 +103,24 @@ def _parse(value: str | None, default: Any) -> Any:
 
 def _fingerprint(value: Any) -> str:
     return hashlib.sha256(_json(value).encode("utf-8")).hexdigest()
+
+
+def _review_report_fingerprint(run: Mapping[str, Any], output: Mapping[str, Any]) -> str:
+    raw_goal_report = output.get("goal_report")
+    goal_report = (
+        {key: value for key, value in raw_goal_report.items() if key != "freshness"}
+        if isinstance(raw_goal_report, Mapping)
+        else None
+    )
+    findings = output.get("findings") if isinstance(output.get("findings"), list) else []
+    return _fingerprint(
+        {
+            "run_id": str(run.get("id") or ""),
+            "input_fingerprint": str(run.get("input_fingerprint") or ""),
+            "goal_report": goal_report,
+            "findings": findings,
+        }
+    )
 
 
 class NarrativeError(StoryStateError):
@@ -653,6 +674,25 @@ class NarrativeStore:
         kind = str(kind or "").strip().lower().removeprefix("story.")
         if kind not in NARRATIVE_KINDS:
             raise NarrativeError(f"unsupported narrative kind: {kind}")
+        output_protocol = story_task_output_protocol(kind)
+        model_settings = get_model_settings_snapshot(self.store)
+        provider_settings_snapshot = {
+            "provider": str(model_settings.get("provider") or "offline"),
+            "base_url": str(model_settings.get("base_url") or ""),
+            "model": str(model_settings.get("model") or ""),
+            "reasoning_effort": str(model_settings.get("reasoning_effort") or "none"),
+            "timeout_seconds": float(model_settings.get("timeout_seconds") or 30.0),
+            "context_window": model_settings.get("context_window"),
+            "max_output_tokens": model_settings.get("max_output_tokens"),
+            "context_window_source": str(model_settings.get("context_window_source") or ""),
+            "context_limits_persisted": bool(model_settings.get("context_limits_persisted")),
+            "settings_updated_at": str(model_settings.get("settings_updated_at") or ""),
+            "secret_source": str(model_settings.get("secret_storage") or "none"),
+            "secret_version": int(model_settings.get("secret_version") or 0),
+            "secret_fingerprint": str(model_settings.get("secret_fingerprint") or ""),
+            "durable_context_window": model_settings.get("durable_context_window"),
+            "durable_max_output_tokens": model_settings.get("durable_max_output_tokens"),
+        }
         normalized_chapter_id = str(chapter_id or "")
         chapter = self._chapter(normalized_chapter_id) if normalized_chapter_id else None
         if kind != "setting" and chapter is None:
@@ -660,7 +700,65 @@ class NarrativeStore:
         card_set, card = self._card_for_run(card_set_id, selected_card_id)
         if kind == "setting" and (card_set_id or selected_card_id):
             raise NarrativeError("setting generation does not accept chapter cards")
+        chapter_goal_snapshot = None
+        if kind == "review":
+            review_service = ReviewService(self.store, notes_root=self.notes_root)
+            try:
+                chapter_goal_snapshot = review_service.freeze_chapter_goal_snapshot(
+                    normalized_chapter_id
+                )
+                review_service.current_chapter_goal_body(chapter_goal_snapshot)
+                current_contract = chapter.get("contract") or {}
+                if (
+                    chapter_goal_snapshot["chapter_revision_id"]
+                    != chapter["current_revision_id"]
+                    or chapter_goal_snapshot["body_hash"] != str(chapter.get("content_hash") or "")
+                    or chapter_goal_snapshot["goals"] != current_contract.get("goals", [])
+                ):
+                    raise ReviewError("chapter goals or source changed after the chapter was loaded")
+            except ReviewError as exc:
+                message = str(exc)
+                code = (
+                    "context_preview_stale"
+                    if "chapter body" in message or "chapter_not_found" in message or "changed" in message
+                    else "invalid_chapter_goals"
+                )
+                raise NarrativeError(message, code=code) from exc
         manifest = dict(context_manifest or {})
+        context_options = manifest.get("context_options")
+        if isinstance(context_options, Mapping):
+            from .context_builder import build_context
+
+            try:
+                current_manifest = build_context(
+                    str(self.notes_root), self.store, **dict(context_options)
+                )
+            except (StoryStateError, OSError, UnicodeError, ValueError, TypeError, KeyError) as exc:
+                raise NarrativeError(
+                    "context preview could not be revalidated; refresh the context before sending",
+                    code="context_preview_stale",
+                ) from exc
+            if (
+                str(current_manifest.get("fingerprint") or "") != str(manifest.get("fingerprint") or "")
+                or str(current_manifest.get("model_input_fingerprint") or "")
+                != str(manifest.get("model_input_fingerprint") or "")
+                or str(current_manifest.get("model_input") or "") != str(manifest.get("model_input") or "")
+            ):
+                raise NarrativeError(
+                    "context preview is stale; refresh the context before sending",
+                    code="context_preview_stale",
+                )
+            manifest = current_manifest
+        required_gaps = [
+            gap
+            for gap in manifest.get("coverage_gaps", [])
+            if isinstance(gap, Mapping) and str(gap.get("kind") or "").startswith("required_")
+        ]
+        if required_gaps:
+            raise NarrativeError(
+                "required context exceeds the current budget; narrow the required source or increase the available context",
+                code="context_required_budget",
+            )
         previous_run: dict[str, Any] | None = None
         previous_kind = {"outline": "direction", "draft": "outline", "review": "draft"}.get(kind)
         if chapter is not None and previous_kind:
@@ -689,7 +787,11 @@ class NarrativeStore:
             "previous_run_id": previous_run["id"] if previous_run else None,
             "previous_kind": previous_kind,
             "previous_result": previous_run.get("result") if previous_run else None,
+            "output_protocol": output_protocol,
+            "provider_settings_snapshot": provider_settings_snapshot,
         }
+        if chapter_goal_snapshot is not None:
+            input_data["chapter_goal_snapshot"] = chapter_goal_snapshot
         input_fp = _fingerprint(input_data)
         context_fp = str(manifest.get("fingerprint") or _fingerprint(manifest))
         stable_idempotency = str(idempotency_key or f"narrative:{kind}:{input_fp}").strip()
@@ -704,32 +806,62 @@ class NarrativeStore:
                 result["job"] = DurableJobService(self.store).get(result["job_id"])
             return result
 
-        prompt = json.dumps(
-            {
-                "task": kind,
-                "chapter": {
-                    "id": normalized_chapter_id,
-                    "title": chapter["title"] if chapter else "项目设定",
-                    "revision_id": chapter["current_revision_id"] if chapter else "",
-                },
-                "selected_card": card,
-                "chapter_contract": (chapter.get("contract") or {}) if chapter else {},
-                "author_instruction": input_data["author_instruction"],
-                "previous_step": {
-                    "kind": previous_kind,
-                    "run_id": previous_run["id"] if previous_run else None,
-                    "result": previous_run.get("result") if previous_run else None,
-                },
-                "context_manifest": manifest,
-                "context_input": manifest.get("model_input", ""),
+        provider_manifest = {
+            key: manifest[key]
+            for key in (
+                "project_id", "scene", "chapter_id", "scope", "builder_version",
+                "fingerprint", "model_input_fingerprint", "manifest", "budget",
+                "coverage_gaps",
+            )
+            if key in manifest
+        }
+        # The source picker may contain ids the current POV cannot inspect; run
+        # the same canonical provider projection used at the Agent tool boundary.
+        from .agent_tool_scope_filters import withheld_for_model
+
+        provider_manifest, _scope_audit = withheld_for_model(provider_manifest)
+        prompt_chapter_contract = (chapter.get("contract") or {}) if chapter else {}
+        if kind == "review" and isinstance(prompt_chapter_contract, Mapping):
+            prompt_chapter_contract = {
+                key: value for key, value in prompt_chapter_contract.items() if key != "goals"
+            }
+        prompt_payload = {
+            "task": kind,
+            "chapter": {
+                "id": normalized_chapter_id,
+                "title": chapter["title"] if chapter else "项目设定",
+                "revision_id": chapter["current_revision_id"] if chapter else "",
             },
-            ensure_ascii=False,
-            sort_keys=True,
-        )
+            "selected_card": card,
+            "chapter_contract": prompt_chapter_contract,
+            "author_instruction": input_data["author_instruction"],
+            "output_protocol": output_protocol,
+            "previous_step": {
+                "kind": previous_kind,
+                "run_id": previous_run["id"] if previous_run else None,
+                "result": previous_run.get("result") if previous_run else None,
+            },
+            "context_manifest": provider_manifest,
+            "context_input": manifest.get("model_input", ""),
+        }
+        if chapter_goal_snapshot is not None:
+            prompt_payload["chapter_goal_review"] = chapter_goal_snapshot
+        prompt = json.dumps(prompt_payload, ensure_ascii=False, sort_keys=True)
+        if kind == "review" and len(prompt.encode("utf-8")) > CHAPTER_GOAL_REPORT_BYTES:
+            raise NarrativeError(
+                "review request exceeds the 512 KiB limit; narrow the context or goals",
+                code="review_request_too_large",
+            )
         job_input = {
             "prompt": prompt,
-            "output_mode": "text" if kind == "draft" else "json",
-            "metadata": {"narrative_run": True, "kind": kind, "input_fingerprint": input_fp},
+            "output_mode": "text" if output_protocol["format"] == "markdown_text" else "json",
+            "metadata": {
+                "narrative_run": True,
+                "kind": kind,
+                "input_fingerprint": input_fp,
+                "output_protocol_version": output_protocol["version"],
+                "provider_settings_snapshot": provider_settings_snapshot,
+            },
         }
         if max_tokens is not None:
             job_input["max_tokens"] = max_tokens
@@ -797,6 +929,16 @@ class NarrativeStore:
         if sync_job and job is not None and job["status"] != result["status"]:
             self.sync_run(run_id, job=job)
             return self.get_run(run_id, sync_job=False)
+        if result.get("kind") == "review" and isinstance(result.get("result"), Mapping):
+            review_output = result["result"].get("output")
+            goal_report = review_output.get("goal_report") if isinstance(review_output, Mapping) else None
+            if isinstance(goal_report, Mapping):
+                review_output["goal_report"] = {
+                    **dict(goal_report),
+                    "freshness": ReviewService(
+                        self.store, notes_root=self.notes_root
+                    ).chapter_goal_report_freshness(goal_report),
+                }
         result["job"] = job
         return result
 
@@ -812,12 +954,529 @@ class NarrativeStore:
             rows = connection.execute(query, params).fetchall()
         return [self.get_run(row["id"]) for row in rows]
 
+    def latest_review_report(self, chapter_id: str) -> dict[str, Any]:
+        """Return one bounded author-facing report projection for a project chapter."""
+        chapter_id = str(chapter_id or "").strip()
+        chapter = self.store.get_chapter(chapter_id) if chapter_id else None
+        if chapter is None:
+            raise NarrativeError("chapter not found")
+
+        with self.store._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT id FROM narrative_runs
+                WHERE project_id = ? AND chapter_id = ? AND kind = 'review'
+                ORDER BY created_at DESC, id DESC LIMIT 1
+                """,
+                (self.store.project_id, chapter_id),
+            ).fetchone()
+        if row is None:
+            return {
+                "run": None,
+                "chapter": {"id": chapter_id, "title": str(chapter.get("title") or "")},
+                "source_path": None,
+                "goal_report": None,
+                "findings": [],
+                "report_fingerprint": None,
+            }
+
+        run = self.get_run(str(row["id"]))
+        run_result = run.get("result") if isinstance(run.get("result"), Mapping) else {}
+        output = run_result.get("output") if isinstance(run_result, Mapping) else {}
+        output = output if isinstance(output, Mapping) else {}
+        raw_report = output.get("goal_report")
+        goal_report = dict(raw_report) if isinstance(raw_report, Mapping) else None
+        succeeded = str(run.get("status") or "") == "succeeded"
+        if not succeeded:
+            goal_report = None
+        freshness = goal_report.get("freshness") if isinstance(goal_report, Mapping) else None
+        fresh = isinstance(freshness, Mapping) and freshness.get("state") == "fresh"
+        source_path = str(chapter.get("note_path") or "") if fresh else None
+        input_data = run.get("input") if isinstance(run.get("input"), Mapping) else {}
+        chapter_title = str(input_data.get("chapter_title") or chapter.get("title") or "")
+        findings = output.get("findings") if succeeded and isinstance(output.get("findings"), list) else []
+        error = run.get("error") if isinstance(run.get("error"), Mapping) else {}
+        report_fingerprint = _review_report_fingerprint(run, output)
+        projection = {
+            "run": {
+                "id": str(run.get("id") or ""),
+                "status": str(run.get("status") or "unknown"),
+                "created_at": str(run.get("created_at") or ""),
+                "error_code": str(error.get("code") or "") or None,
+            },
+            "chapter": {"id": chapter_id, "title": chapter_title},
+            "source_path": source_path,
+            "goal_report": goal_report,
+            "findings": findings,
+            "report_fingerprint": report_fingerprint,
+        }
+        try:
+            serialized_size = len(_json(projection).encode("utf-8"))
+        except (UnicodeError, TypeError, ValueError) as exc:
+            raise NarrativeError(
+                "review report projection is not valid UTF-8 JSON",
+                code="review_report_invalid",
+            ) from exc
+        if serialized_size > CHAPTER_GOAL_REPORT_BYTES:
+            raise NarrativeError(
+                "review report projection exceeds the 512 KiB response limit",
+                code="review_report_too_large",
+            )
+        return projection
+
+    def review_revision_state(self, review_run_id: str) -> dict[str, Any]:
+        """Return the newest confirmed revision and bounded candidate summary for a report."""
+        review_run_id = str(review_run_id or "").strip()
+        with self.store._connect() as connection:
+            report = connection.execute(
+                "SELECT id, chapter_id FROM narrative_runs"
+                " WHERE id = ? AND project_id = ? AND kind = 'review'",
+                (review_run_id, self.store.project_id),
+            ).fetchone()
+            if report is None:
+                raise NarrativeError("review report not found in this project", code="narrative_run_not_found")
+
+            rows = connection.execute(
+                "SELECT id, input_json FROM narrative_runs"
+                " WHERE project_id = ? AND chapter_id = ? AND kind = 'draft'"
+                " ORDER BY created_at DESC, id DESC",
+                (self.store.project_id, str(report["chapter_id"] or "")),
+            ).fetchall()
+
+        revision_run_id = None
+        revision_snapshot: Mapping[str, Any] | None = None
+        for row in rows:
+            input_data = _parse(row["input_json"], {})
+            snapshot = input_data.get("chapter_review_snapshot") if isinstance(input_data, Mapping) else None
+            if isinstance(snapshot, Mapping) and str(snapshot.get("report_run_id") or "") == review_run_id:
+                revision_run_id = str(row["id"])
+                revision_snapshot = snapshot
+                break
+
+        revision_run = self.get_run(revision_run_id) if revision_run_id else None
+        if revision_run is None:
+            return {"report_run_id": review_run_id, "revision_run": None, "candidate": None}
+
+        run_projection = self._chapter_review_revision_run_projection(revision_run)
+
+        with self.store._connect() as connection:
+            candidate_row = connection.execute(
+                "SELECT id, title, status, created_at, updated_at FROM draft_candidates"
+                " WHERE project_id = ? AND narrative_run_id = ? ORDER BY created_at, id LIMIT 1",
+                (self.store.project_id, str(revision_run["id"])),
+            ).fetchone()
+        candidate = None
+        if candidate_row is not None and revision_snapshot is not None:
+            candidate = {
+                "id": str(candidate_row["id"]),
+                "title": str(candidate_row["title"] or ""),
+                "status": str(candidate_row["status"] or ""),
+                "created_at": str(candidate_row["created_at"] or ""),
+                "updated_at": str(candidate_row["updated_at"] or ""),
+                "source_review": {
+                    "run_id": str(revision_snapshot.get("report_run_id") or ""),
+                    "report_fingerprint": str(revision_snapshot.get("report_fingerprint") or ""),
+                    "chapter_revision_id": str(revision_snapshot.get("chapter_revision_id") or ""),
+                    "body_hash": str(revision_snapshot.get("body_hash") or ""),
+                },
+            }
+        return {
+            "report_run_id": review_run_id,
+            "revision_run": run_projection,
+            "candidate": candidate,
+        }
+
+    @staticmethod
+    def _chapter_review_revision_run_projection(run: Mapping[str, Any]) -> dict[str, Any]:
+        error = run.get("error") if isinstance(run.get("error"), Mapping) else {}
+        return {
+            "id": str(run.get("id") or ""),
+            "status": str(run.get("status") or "unknown"),
+            "created_at": str(run.get("created_at") or ""),
+            "updated_at": str(run.get("updated_at") or ""),
+            "error_code": str(error.get("code") or "") or None,
+        }
+
+    def confirm_chapter_review_revision(
+        self,
+        review_run_id: str,
+        *,
+        report_fingerprint: str,
+        selections: Iterable[Mapping[str, Any]],
+        author_instruction: str,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        """Freeze an author-confirmed review revision and its durable draft job."""
+        review_run_id = str(review_run_id or "").strip()
+        report_fingerprint = str(report_fingerprint or "").strip()
+        idempotency_key = str(idempotency_key or "").strip()
+        if not review_run_id or not re.fullmatch(r"[0-9a-f]{64}", report_fingerprint):
+            raise NarrativeError("review report identity is invalid", code="invalid_payload")
+        if not idempotency_key or len(idempotency_key) > 200:
+            raise NarrativeError("idempotency_key is required and must be at most 200 characters")
+        if not isinstance(author_instruction, str) or len(author_instruction) > 20_000:
+            raise NarrativeError("author_instruction must be text of at most 20,000 characters")
+        if not isinstance(selections, (list, tuple)):
+            raise NarrativeError("selections must be an array")
+
+        normalized_selections: list[dict[str, str]] = []
+        seen_keys: set[str] = set()
+        for raw in selections:
+            if not isinstance(raw, Mapping) or set(raw) - {"key", "note"}:
+                raise NarrativeError("each review selection must contain only key and note")
+            key = raw.get("key")
+            note = raw.get("note", "")
+            if not isinstance(key, str) or not key or key != key.strip():
+                raise NarrativeError("review selection key is required")
+            if key in seen_keys:
+                raise NarrativeError("review selection keys must be unique")
+            if not isinstance(note, str) or len(note) > 20_000:
+                raise NarrativeError("review selection note must be text of at most 20,000 characters")
+            seen_keys.add(key)
+            normalized_selections.append({"key": key, "note": note})
+        if not normalized_selections:
+            raise NarrativeError("select at least one review item before generating a revision", code="review_selection_required")
+        if len(normalized_selections) > 32:
+            raise NarrativeError("a review revision can include at most 32 selected items", code="payload_too_large")
+
+        request_fingerprint = _fingerprint(
+            {
+                "review_run_id": review_run_id,
+                "report_fingerprint": report_fingerprint,
+                "selections": normalized_selections,
+                "author_instruction": author_instruction,
+            }
+        )
+        stable_idempotency = f"chapter-review-revision:{idempotency_key}"
+        run_id: str | None = None
+        now = _now()
+
+        with self.store._connect() as connection:
+            previous = connection.execute(
+                "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
+                (self.store.project_id, stable_idempotency),
+            ).fetchone()
+        if previous is not None:
+            previous_input = _parse(previous["input_json"], {})
+            previous_snapshot = previous_input.get("chapter_review_snapshot") if isinstance(previous_input, Mapping) else None
+            if not isinstance(previous_snapshot, Mapping) or str(previous_snapshot.get("request_fingerprint") or "") != request_fingerprint:
+                raise NarrativeError(
+                    "idempotency key was already used with different review choices",
+                    code="narrative_idempotency_conflict",
+                )
+            return self.get_run(str(previous["id"]))
+
+        # Bring a completed durable review job into the narrative projection before
+        # validation. The write transaction below repeats all mutable checks.
+        self.get_run(review_run_id)
+
+        with self.store.transaction(immediate=True) as connection:
+            previous = connection.execute(
+                "SELECT id, input_json FROM narrative_runs WHERE project_id = ? AND idempotency_key = ?",
+                (self.store.project_id, stable_idempotency),
+            ).fetchone()
+            if previous is not None:
+                previous_input = _parse(previous["input_json"], {})
+                previous_snapshot = previous_input.get("chapter_review_snapshot") if isinstance(previous_input, Mapping) else None
+                if not isinstance(previous_snapshot, Mapping) or str(previous_snapshot.get("request_fingerprint") or "") != request_fingerprint:
+                    raise NarrativeError(
+                        "idempotency key was already used with different review choices",
+                        code="narrative_idempotency_conflict",
+                    )
+                run_id = str(previous["id"])
+            else:
+                report_row = connection.execute(
+                    "SELECT * FROM narrative_runs WHERE id = ? AND project_id = ? AND kind = 'review'",
+                    (review_run_id, self.store.project_id),
+                ).fetchone()
+                if report_row is None:
+                    raise NarrativeError("review report not found in this project", code="context_preview_stale")
+                latest = connection.execute(
+                    """
+                    SELECT id FROM narrative_runs
+                    WHERE project_id = ? AND chapter_id = ? AND kind = 'review'
+                    ORDER BY created_at DESC, id DESC LIMIT 1
+                    """,
+                    (self.store.project_id, str(report_row["chapter_id"] or "")),
+                ).fetchone()
+                if latest is None or str(latest["id"]) != review_run_id:
+                    raise NarrativeError("latest review report changed; refresh it before confirming", code="context_preview_stale")
+                review_run = self._decode_run(report_row)
+                if str(review_run.get("status") or "") != "succeeded":
+                    raise NarrativeError("only a successful review report can be confirmed", code="context_preview_stale")
+                review_input = review_run.get("input") if isinstance(review_run.get("input"), Mapping) else {}
+                goal_snapshot = review_input.get("chapter_goal_snapshot")
+                result = review_run.get("result") if isinstance(review_run.get("result"), Mapping) else {}
+                output = result.get("output") if isinstance(result.get("output"), Mapping) else {}
+                goal_report = output.get("goal_report") if isinstance(output.get("goal_report"), Mapping) else None
+                findings = output.get("findings") if isinstance(output.get("findings"), list) else []
+                if not isinstance(goal_snapshot, Mapping) or not isinstance(goal_report, Mapping):
+                    raise NarrativeError("review report does not contain a verifiable goal snapshot", code="context_preview_stale")
+                current_report_fingerprint = _review_report_fingerprint(review_run, output)
+                if current_report_fingerprint != report_fingerprint:
+                    raise NarrativeError("review report changed; refresh it before confirming", code="context_preview_stale")
+                freshness = ReviewService(self.store, notes_root=self.notes_root).chapter_goal_report_freshness(
+                    {**dict(goal_report), "chapter_id": str(review_run.get("chapter_id") or "")}
+                )
+                if freshness.get("state") != "fresh":
+                    raise NarrativeError("chapter or review sources changed; refresh the review before confirming", code="context_preview_stale")
+                try:
+                    source_body = ReviewService(self.store, notes_root=self.notes_root).current_chapter_goal_body(goal_snapshot)
+                except ReviewError as exc:
+                    raise NarrativeError("chapter or review sources changed; refresh the review before confirming", code="context_preview_stale") from exc
+
+                selected_items = self._selected_review_items(
+                    goal_report=goal_report,
+                    findings=findings,
+                    selections=normalized_selections,
+                )
+                chapter = self._chapter(str(review_run.get("chapter_id") or ""))
+                report_context = review_run.get("context_manifest")
+                manifest = dict(report_context) if isinstance(report_context, Mapping) else {}
+                chapter_contract = review_input.get("chapter_contract")
+                chapter_contract = dict(chapter_contract) if isinstance(chapter_contract, Mapping) else {}
+                model_settings = get_model_settings_snapshot(self.store)
+                provider_settings_snapshot = {
+                    "provider": str(model_settings.get("provider") or "offline"),
+                    "base_url": str(model_settings.get("base_url") or ""),
+                    "model": str(model_settings.get("model") or ""),
+                    "reasoning_effort": str(model_settings.get("reasoning_effort") or "none"),
+                    "timeout_seconds": float(model_settings.get("timeout_seconds") or 30.0),
+                    "context_window": model_settings.get("context_window"),
+                    "max_output_tokens": model_settings.get("max_output_tokens"),
+                    "context_window_source": str(model_settings.get("context_window_source") or ""),
+                    "context_limits_persisted": bool(model_settings.get("context_limits_persisted")),
+                    "settings_updated_at": str(model_settings.get("settings_updated_at") or ""),
+                    "secret_source": str(model_settings.get("secret_storage") or "none"),
+                    "secret_version": int(model_settings.get("secret_version") or 0),
+                    "secret_fingerprint": str(model_settings.get("secret_fingerprint") or ""),
+                    "durable_context_window": model_settings.get("durable_context_window"),
+                    "durable_max_output_tokens": model_settings.get("durable_max_output_tokens"),
+                }
+                snapshot = {
+                    "version": 1,
+                    "report_run_id": review_run_id,
+                    "report_fingerprint": report_fingerprint,
+                    "chapter_id": str(chapter["id"]),
+                    "chapter_revision_id": str(goal_snapshot.get("chapter_revision_id") or ""),
+                    "body_hash": str(goal_snapshot.get("body_hash") or ""),
+                    "goals_fingerprint": str(goal_snapshot.get("goals_fingerprint") or ""),
+                    "source_goal_snapshot": dict(goal_snapshot),
+                    "source_body": source_body,
+                    "selected_items": selected_items,
+                    "author_instruction": author_instruction,
+                    "request_fingerprint": request_fingerprint,
+                    "idempotency_key": idempotency_key,
+                    "confirmed_at": now,
+                }
+                input_data = {
+                    "chapter_id": str(chapter["id"]),
+                    "chapter_revision_id": str(goal_snapshot.get("chapter_revision_id") or ""),
+                    "chapter_title": str(review_input.get("chapter_title") or chapter.get("title") or ""),
+                    "chapter_contract": chapter_contract,
+                    "card_set_id": None,
+                    "card_id": None,
+                    "card": None,
+                    "author_instruction": author_instruction,
+                    "context_manifest": manifest,
+                    "story_commit_id": None,
+                    "max_tokens": None,
+                    "previous_run_id": None,
+                    "previous_kind": None,
+                    "previous_result": None,
+                    "output_protocol": story_task_output_protocol("draft"),
+                    "provider_settings_snapshot": provider_settings_snapshot,
+                    "chapter_review_snapshot": snapshot,
+                }
+                prompt_snapshot = {
+                    key: snapshot[key]
+                    for key in (
+                        "version", "report_run_id", "report_fingerprint", "chapter_id",
+                        "chapter_revision_id", "body_hash", "goals_fingerprint", "source_body",
+                        "selected_items", "author_instruction",
+                    )
+                }
+                provider_manifest = {
+                    key: manifest[key]
+                    for key in (
+                        "project_id", "scene", "chapter_id", "scope", "builder_version",
+                        "fingerprint", "model_input_fingerprint", "manifest", "budget", "coverage_gaps",
+                    )
+                    if key in manifest
+                }
+                from .agent_tool_scope_filters import withheld_for_model
+
+                provider_manifest, _scope_audit = withheld_for_model(provider_manifest)
+                prompt = json.dumps(
+                    {
+                        "task": "draft",
+                        "chapter": {
+                            "id": str(chapter["id"]),
+                            "title": input_data["chapter_title"],
+                            "revision_id": input_data["chapter_revision_id"],
+                        },
+                        "author_instruction": author_instruction,
+                        "chapter_review_revision": prompt_snapshot,
+                        "output_protocol": input_data["output_protocol"],
+                        "context_manifest": provider_manifest,
+                        "context_input": manifest.get("model_input", ""),
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                input_bytes = len(_json(input_data).encode("utf-8"))
+                prompt_bytes = len(prompt.encode("utf-8"))
+                if input_bytes > CHAPTER_GOAL_REPORT_BYTES or prompt_bytes > CHAPTER_GOAL_REPORT_BYTES:
+                    raise NarrativeError("confirmed review revision exceeds the 512 KiB limit", code="payload_too_large")
+
+                input_fingerprint = _fingerprint(input_data)
+                context_fingerprint = str(manifest.get("fingerprint") or _fingerprint(manifest))
+                job_input = {
+                    "prompt": prompt,
+                    "output_mode": "text",
+                    "metadata": {
+                        "narrative_run": True,
+                        "kind": "draft",
+                        "chapter_review_revision": True,
+                        "input_fingerprint": input_fingerprint,
+                        "output_protocol_version": input_data["output_protocol"]["version"],
+                        "provider_settings_snapshot": provider_settings_snapshot,
+                    },
+                }
+                run_id = f"narrative_{uuid.uuid4().hex}"
+                connection.execute(
+                    """
+                    INSERT INTO narrative_runs
+                    (id, project_id, chapter_id, card_set_id, selected_card_id, kind, job_id,
+                     idempotency_key, input_json, context_manifest_json, result_json, error_json,
+                     input_fingerprint, context_fingerprint, status, created_at, updated_at)
+                    VALUES (?, ?, ?, NULL, NULL, 'draft', NULL, ?, ?, ?, NULL, NULL, ?, ?, 'queued', ?, ?)
+                    """,
+                    (
+                        run_id, self.store.project_id, str(chapter["id"]), stable_idempotency,
+                        _json(input_data), _json(manifest), input_fingerprint, context_fingerprint, now, now,
+                    ),
+                )
+                job = DurableJobService(self.store).enqueue_in_transaction(
+                    connection,
+                    task="story.draft",
+                    input=job_input,
+                    idempotency_key=f"{stable_idempotency}:job",
+                    input_fingerprint=input_fingerprint,
+                    chapter_id=str(chapter["id"]),
+                    chapter_revision_id=str(goal_snapshot.get("chapter_revision_id") or ""),
+                )
+                connection.execute(
+                    "UPDATE narrative_runs SET job_id = ?, updated_at = ? WHERE id = ? AND project_id = ?",
+                    (job["id"], _now(), run_id, self.store.project_id),
+                )
+
+        if run_id is None:
+            raise NarrativeError("confirmed review revision could not be stored", code="invalid_payload")
+        return self._chapter_review_revision_run_projection(self.get_run(run_id))
+
+    @staticmethod
+    def _selected_review_items(
+        *,
+        goal_report: Mapping[str, Any],
+        findings: list[Any],
+        selections: list[Mapping[str, str]],
+    ) -> list[dict[str, Any]]:
+        goals = goal_report.get("goals") if isinstance(goal_report.get("goals"), list) else []
+        results = goal_report.get("results") if isinstance(goal_report.get("results"), list) else []
+        results_by_id = {
+            str(item.get("goal_id") or ""): item
+            for item in results
+            if isinstance(item, Mapping)
+        }
+        selected_items: list[dict[str, Any]] = []
+        for selection in selections:
+            key = selection["key"]
+            note = selection["note"]
+            selected = None
+            if key.startswith("goal:"):
+                goal_id = key[len("goal:"):]
+                for goal in goals:
+                    if isinstance(goal, Mapping) and str(goal.get("id") or "") == goal_id:
+                        result = results_by_id.get(goal_id)
+                        if result is not None:
+                            selected = {
+                                "key": key,
+                                "type": "goal",
+                                "goal": dict(goal),
+                                "result": dict(result),
+                                "note": note,
+                            }
+                        break
+            elif key.startswith("finding:"):
+                _, raw_index, rule_id = key.split(":", 2) if key.count(":") >= 2 else ("finding", "", "")
+                if raw_index.isdigit() and int(raw_index) < len(findings):
+                    finding = findings[int(raw_index)]
+                    if isinstance(finding, Mapping) and str(finding.get("rule_id") or "") == rule_id:
+                        selected = {"key": key, "type": "finding", "finding": dict(finding), "note": note}
+            if selected is None:
+                raise NarrativeError("a selected review item is not in the confirmed report", code="context_preview_stale")
+            selected_items.append(selected)
+        return selected_items
+
+    def assert_chapter_review_revision_current(self, snapshot: Mapping[str, Any]) -> dict[str, Any]:
+        """Refuse a confirmed revision when its report or chapter source cannot be reproduced."""
+        if not isinstance(snapshot, Mapping):
+            raise NarrativeError("confirmed review snapshot is missing", code="context_preview_stale")
+        source_goals = snapshot.get("source_goal_snapshot")
+        if not isinstance(source_goals, Mapping):
+            raise NarrativeError("confirmed chapter goal snapshot is missing", code="context_preview_stale")
+        chapter_id = str(snapshot.get("chapter_id") or "")
+        if (
+            chapter_id != str(source_goals.get("chapter_id") or "")
+            or str(snapshot.get("chapter_revision_id") or "") != str(source_goals.get("chapter_revision_id") or "")
+            or str(snapshot.get("body_hash") or "") != str(source_goals.get("body_hash") or "")
+            or str(snapshot.get("goals_fingerprint") or "") != str(source_goals.get("goals_fingerprint") or "")
+        ):
+            raise NarrativeError("confirmed review snapshot source fields do not match", code="context_preview_stale")
+        try:
+            current_body = ReviewService(self.store, notes_root=self.notes_root).current_chapter_goal_body(source_goals)
+        except ReviewError as exc:
+            raise NarrativeError("chapter or goal sources changed after confirmation", code="context_preview_stale") from exc
+        if current_body != str(snapshot.get("source_body") or ""):
+            raise NarrativeError("chapter body changed after confirmation", code="context_preview_stale")
+        chapter = self._chapter(chapter_id)
+        if (
+            str(chapter.get("current_revision_id") or "") != str(snapshot.get("chapter_revision_id") or "")
+            or str(chapter.get("content_hash") or "") != str(snapshot.get("body_hash") or "")
+        ):
+            raise NarrativeError("chapter revision changed after confirmation", code="context_preview_stale")
+        report_id = str(snapshot.get("report_run_id") or "")
+        with self.store._connect() as connection:
+            report_row = connection.execute(
+                "SELECT * FROM narrative_runs WHERE id = ? AND project_id = ? AND kind = 'review'",
+                (report_id, self.store.project_id),
+            ).fetchone()
+        if report_row is None:
+            raise NarrativeError("confirmed review report is no longer available", code="context_preview_stale")
+        report_run = self.get_run(report_id)
+        report_input = report_run.get("input") if isinstance(report_run.get("input"), Mapping) else {}
+        report_goal_snapshot = report_input.get("chapter_goal_snapshot")
+        result = report_run.get("result") if isinstance(report_run.get("result"), Mapping) else {}
+        output = result.get("output") if isinstance(result.get("output"), Mapping) else {}
+        if (
+            str(report_run.get("status") or "") != "succeeded"
+            or not isinstance(report_goal_snapshot, Mapping)
+            or _json(report_goal_snapshot) != _json(dict(source_goals))
+            or _review_report_fingerprint(report_run, output) != str(snapshot.get("report_fingerprint") or "")
+        ):
+            raise NarrativeError("confirmed review report changed after confirmation", code="context_preview_stale")
+        return chapter
+
     def sync_run(self, run_id: str, *, job: Mapping[str, Any] | None = None) -> dict[str, Any]:
         current = self.get_run(run_id, sync_job=False)
         job = dict(job or DurableJobService(self.store).get(current["job_id"])) if current.get("job_id") else None
         if job is None:
             raise NarrativeError("narrative run job not found")
         status = str(job.get("status") or "queued")
+        error = job.get("error") if isinstance(job.get("error"), Mapping) else {}
+        if status == "failed" and str(error.get("code") or "") == "context_preview_stale":
+            status = "stale"
         if status not in NARRATIVE_STATUSES:
             status = "failed"
         with self.store._connect() as connection:
@@ -1242,29 +1901,63 @@ class NarrativeStore:
         chapter = self._chapter(run["chapter_id"])
         if chapter["current_revision_id"] != run["input"]["chapter_revision_id"]:
             raise NarrativeError("draft run is stale for the current chapter revision")
-        candidate_id = f"draft_{uuid.uuid4().hex}"
+        review_snapshot = run["input"].get("chapter_review_snapshot")
+        if isinstance(review_snapshot, Mapping):
+            if run["status"] != "succeeded":
+                raise NarrativeError("review revision must succeed before staging a candidate")
+            result = run.get("result") if isinstance(run.get("result"), Mapping) else {}
+            output = result.get("output") if isinstance(result, Mapping) else None
+            generated_content = output if isinstance(output, str) else ""
+            if not generated_content and isinstance(result.get("text"), str):
+                generated_content = str(result["text"])
+            if not generated_content.strip() or content != generated_content:
+                raise NarrativeError(
+                    "review revision candidate must use the generated run output",
+                    code="review_revision_output_mismatch",
+                )
+            self.assert_chapter_review_revision_current(review_snapshot)
         now = _now()
-        with self.store._connect() as connection:
-            connection.execute(
+        candidate_title = str(title or chapter["title"]).strip()
+        candidate_risks = list(risks or [])
+        with self.store.transaction(immediate=True) as connection:
+            previous = connection.execute(
                 """
-                INSERT INTO draft_candidates
-                (id, project_id, chapter_id, narrative_run_id, base_revision_id, title,
-                 content, risks_json, status, applied_revision_id, author_message, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, '', ?, ?)
+                SELECT id, title, content, risks_json FROM draft_candidates
+                WHERE project_id = ? AND narrative_run_id = ?
+                ORDER BY created_at, id LIMIT 1
                 """,
-                (
-                    candidate_id,
-                    self.store.project_id,
-                    run["chapter_id"],
-                    run_id,
-                    run["input"]["chapter_revision_id"],
-                    str(title or chapter["title"]).strip(),
-                    content,
-                    _json(list(risks or [])),
-                    now,
-                    now,
-                ),
-            )
+                (self.store.project_id, run_id),
+            ).fetchone()
+            if previous is not None:
+                if (
+                    str(previous["title"] or "") != candidate_title
+                    or str(previous["content"] or "") != content
+                    or str(previous["risks_json"] or "[]") != _json(candidate_risks)
+                ):
+                    raise NarrativeError("draft candidate already exists with different content", code="stale_result")
+                candidate_id = str(previous["id"])
+            else:
+                candidate_id = f"draft_{uuid.uuid4().hex}"
+                connection.execute(
+                    """
+                    INSERT INTO draft_candidates
+                    (id, project_id, chapter_id, narrative_run_id, base_revision_id, title,
+                     content, risks_json, status, applied_revision_id, author_message, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'staged', NULL, '', ?, ?)
+                    """,
+                    (
+                        candidate_id,
+                        self.store.project_id,
+                        run["chapter_id"],
+                        run_id,
+                        run["input"]["chapter_revision_id"],
+                        candidate_title,
+                        content,
+                        _json(candidate_risks),
+                        now,
+                        now,
+                    ),
+                )
         return self.get_candidate(candidate_id)
 
     def get_candidate(self, candidate_id: str) -> dict[str, Any]:
@@ -1276,7 +1969,27 @@ class NarrativeStore:
         if row is None:
             raise NarrativeError("draft candidate not found")
         candidate = self._decode_candidate(row)
+        candidate["content_hash"] = content_fingerprint(str(candidate.get("content") or ""))
+        candidate["has_working_copy"] = (
+            candidate.get("status") == "staged"
+            and str(candidate.get("updated_at") or "") != str(candidate.get("created_at") or "")
+        )
         candidate["freshness"] = self._candidate_freshness(candidate)
+        run = self.get_run(str(candidate.get("narrative_run_id") or ""))
+        result = run.get("result") if isinstance(run.get("result"), Mapping) else {}
+        generated = result.get("output") if isinstance(result, Mapping) else None
+        if not isinstance(generated, str) and isinstance(result, Mapping):
+            generated = result.get("text")
+        if isinstance(generated, str) and generated:
+            candidate["original_content_hash"] = content_fingerprint(generated)
+        snapshot = (run.get("input") or {}).get("chapter_review_snapshot") if isinstance(run.get("input"), Mapping) else None
+        if isinstance(snapshot, Mapping):
+            candidate["source_review"] = {
+                "run_id": str(snapshot.get("report_run_id") or ""),
+                "report_fingerprint": str(snapshot.get("report_fingerprint") or ""),
+                "chapter_revision_id": str(snapshot.get("chapter_revision_id") or ""),
+                "body_hash": str(snapshot.get("body_hash") or ""),
+            }
         return candidate
 
     def list_candidates(self, *, chapter_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
@@ -1310,6 +2023,91 @@ class NarrativeStore:
             )
         return self.get_candidate(candidate_id)
 
+    def update_candidate_content(
+        self,
+        candidate_id: str,
+        *,
+        content: str,
+        expected_content_hash: str,
+        expected_revision_id: str,
+    ) -> dict[str, Any]:
+        if not isinstance(content, str):
+            raise NarrativeError("draft candidate content must be a string")
+        if not isinstance(expected_content_hash, str) or not expected_content_hash.strip():
+            raise NarrativeError("expected candidate content hash is required")
+        if not isinstance(expected_revision_id, str) or not expected_revision_id.strip():
+            raise NarrativeError("expected chapter revision is required")
+        payload = {
+            "content": content,
+            "expected_content_hash": expected_content_hash,
+            "expected_revision_id": expected_revision_id,
+        }
+        if len(_json(payload).encode("utf-8")) > MAX_DRAFT_CANDIDATE_REVIEW_BYTES:
+            raise NarrativeError(
+                "draft candidate update exceeds the 512 KiB request limit",
+                code="request_too_large",
+            )
+
+        with self.store.transaction(immediate=True) as connection:
+            row = connection.execute(
+                "SELECT * FROM draft_candidates WHERE id = ? AND project_id = ?",
+                (candidate_id, self.store.project_id),
+            ).fetchone()
+            if row is None:
+                raise NarrativeError("draft candidate not found")
+            candidate = dict(row)
+            if candidate["status"] != "staged":
+                raise NarrativeError("only staged candidates can be edited")
+            current_hash = content_fingerprint(str(candidate.get("content") or ""))
+            if expected_content_hash != current_hash:
+                raise NarrativeError(
+                    "draft candidate changed since it was opened",
+                    code="stale_result",
+                )
+            if expected_revision_id != str(candidate.get("base_revision_id") or ""):
+                raise NarrativeError(
+                    "draft candidate revision does not match the expected revision",
+                    code="stale_result",
+                )
+            chapter = self.store.get_chapter(str(candidate.get("chapter_id") or ""))
+            if chapter is None or str(chapter.get("current_revision_id") or "") != expected_revision_id:
+                raise NarrativeError("draft candidate is stale for the current chapter revision", code="stale_result")
+            freshness = self._candidate_freshness(candidate)
+            if freshness.get("state") != "fresh":
+                raise NarrativeError(
+                    f"draft candidate is stale or cannot be verified: {freshness.get('reason', 'unknown')}",
+                    code="stale_result",
+                )
+            updated = connection.execute(
+                "UPDATE draft_candidates SET content = ?, updated_at = ?"
+                " WHERE id = ? AND project_id = ? AND status = 'staged' AND base_revision_id = ? AND content = ?",
+                (
+                    content,
+                    self._candidate_working_copy_timestamp(candidate),
+                    candidate_id,
+                    self.store.project_id,
+                    expected_revision_id,
+                    str(candidate.get("content") or ""),
+                ),
+            )
+            if int(updated.rowcount or 0) != 1:
+                raise NarrativeError("draft candidate changed while it was being edited", code="stale_result")
+        return self.get_candidate(candidate_id)
+
+    @staticmethod
+    def _candidate_working_copy_timestamp(candidate: Mapping[str, Any]) -> str:
+        created_at = str(candidate.get("created_at") or "")
+        now = datetime.now(timezone.utc)
+        try:
+            created = datetime.fromisoformat(created_at)
+        except ValueError:
+            return now.isoformat(timespec="microseconds")
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if now <= created:
+            now = created + timedelta(microseconds=1)
+        return now.isoformat(timespec="microseconds")
+
     def apply_draft(
         self,
         candidate_id: str,
@@ -1317,6 +2115,7 @@ class NarrativeStore:
         adapter: Any,
         author: str = "author",
         expected_revision_id: str | None = None,
+        expected_candidate_hash: str | None = None,
         author_message: str = "",
     ) -> dict[str, Any]:
         candidate = self.get_candidate(candidate_id)
@@ -1332,6 +2131,9 @@ class NarrativeStore:
                 code="stale_result",
             )
         chapter = self._chapter(candidate["chapter_id"])
+        candidate_content_hash = str(candidate.get("content_hash") or content_fingerprint(candidate["content"]))
+        if expected_candidate_hash is not None and str(expected_candidate_hash) != candidate_content_hash:
+            raise NarrativeError("draft candidate changed since preview", code="stale_result")
         if expected_revision_id is not None and str(expected_revision_id) != candidate["base_revision_id"]:
             raise NarrativeError("draft candidate revision does not match the expected revision", code="stale_result")
         if chapter["current_revision_id"] != candidate["base_revision_id"]:
@@ -1343,6 +2145,8 @@ class NarrativeStore:
             latest = self.get_candidate(candidate_id)
             if latest["status"] != "staged":
                 raise NarrativeError("draft candidate is already resolved")
+            if str(latest.get("content_hash") or "") != candidate_content_hash:
+                raise NarrativeError("draft candidate changed before writing", code="stale_result")
             latest_freshness = latest.get("freshness") or {
                 "state": "unverifiable",
                 "reason": "missing_freshness",
@@ -1366,6 +2170,7 @@ class NarrativeStore:
                     candidate_id,
                     str(updated_chapter["current_revision_id"]),
                     str(author_message or "").strip(),
+                    str(candidate.get("content") or ""),
                 )
 
         try:
@@ -1411,12 +2216,17 @@ class NarrativeStore:
             raise NarrativeError("draft candidate is already resolved")
 
     def _mark_candidate_applied(
-        self, connection: Any, candidate_id: str, applied_revision_id: str, author_message: str
+        self,
+        connection: Any,
+        candidate_id: str,
+        applied_revision_id: str,
+        author_message: str,
+        expected_content: str,
     ) -> None:
         applied = connection.execute(
             "UPDATE draft_candidates SET status = 'applied', applied_revision_id = ?, author_message = ?,"
-            " updated_at = ? WHERE id = ? AND project_id = ? AND status = 'staged'",
-            (applied_revision_id, author_message, _now(), candidate_id, self.store.project_id),
+            " updated_at = ? WHERE id = ? AND project_id = ? AND status = 'staged' AND content = ?",
+            (applied_revision_id, author_message, _now(), candidate_id, self.store.project_id, expected_content),
         )
         if int(applied.rowcount or 0) == 0:
             raise NarrativeError("draft candidate is already resolved")

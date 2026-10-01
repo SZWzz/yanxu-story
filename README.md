@@ -14,6 +14,16 @@ python -m venv .venv
 
 Open <http://127.0.0.1:8765/>.
 
+## Write and organize a project
+
+- Use the left navigation to open Story resources and Deliveries. The document tree and **Open document** action stay available as before.
+- Story resources use the same find, create, view, edit, save, and cancel flow for people, places, organizations, world rules, objects, terms, relationships, and events. Related facts, character knowledge, history, and story-line evidence remain in their own sections.
+- Long result lists are split into pages. Each page keeps at most 50 result cards mounted; use the page controls to continue browsing. A missing item may be on another page or excluded by the current search/filter.
+- Chapter tasks show the current chapter goal, people, references, and draft state when opened. You can still edit and save the manuscript yourself when no model is configured or reachable.
+- Chapter review reports show evidence and freshness. Select the issues you want revised, confirm the request, and review the resulting candidate. A candidate stays separate from the manuscript until you explicitly apply it through the author-controlled write flow.
+- Story-line evidence identifies manuscript chapter and story time separately. Open evidence only when its source revision is current; stale evidence is not used to jump to changed text.
+- If a save or AI request loses its connection, keep the displayed recovery state and reconcile it before retrying. A possible successful write is not reported as a definite failure.
+
 ## Vault maintenance
 
 The installed `storyide` command can inspect or simulate a vault upgrade without changing it. Stop StoryIDE before making a migrated copy so its Markdown files and database come from the same point in time:

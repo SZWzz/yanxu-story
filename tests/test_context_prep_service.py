@@ -13,7 +13,10 @@ import json
 
 import pytest
 
-from backend.context_prep import ContextRequestError, _candidate, _dedupe, check_preview, prepare_task_context
+from backend.context_prep import ContextRequestError, TASK_BUDGETS, _candidate, _dedupe, _pack, check_preview, prepare_task_context
+from backend.story_jobs import DurableJobService
+from backend.story_narrative import NarrativeStore
+from backend.story_rag import update_rag_settings
 from backend.story_state import StoryStateStore
 
 LONG_BODY = "海雾压在旧港的栈桥上。" * 400  # 约 4000 字，用来把预算挤满
@@ -38,6 +41,85 @@ def test_overlapping_document_snippets_only_spend_context_budget_once():
     assert emitted.count(source[8:12]) == 1
     assert any(row.get("deduped_overlap") for row in deduped)
     assert counts["scene#0-12"] == counts["scene#8-20"] == 1
+
+
+def test_atomic_rag_evidence_is_omitted_as_a_whole_when_budget_cannot_fit_it():
+    row = _candidate(
+        source_id="note:handoff.md",
+        type_="note",
+        label="交接记录",
+        text=("交接前的保管说明。" * 20)
+        + "\n\n顾宁没有把潮汐表交给陆大有。\n\n"
+        + ("交接后的登记说明。" * 20),
+        bucket="evidence",
+        reason="混合 RAG 命中",
+        locator="20-80",
+    )
+    row["atomic"] = True
+
+    included, omitted, _gaps, model_input, _accounting = _pack(
+        [row], max_chars=128, max_tokens=None, profile=TASK_BUDGETS["continue"]
+    )
+
+    assert included == [], "预算不足时不能把带上下文的证据段截成残句"
+    assert omitted and omitted[0]["reason"] == "budget"
+    assert model_input == ""
+
+
+def test_rag_manifest_points_to_exact_neighboring_source_text_and_detects_drift(vault):
+    store, notes = vault
+    person = store.create_entity(kind="character", name="顾宁")
+    chapter = _chapter(store, notes, 88, pov=person["id"], body="顾宁在灯塔值守。" * 20)
+    note_path = notes / "handoff.md"
+    content = "\n\n".join(
+        [
+            "交接前，潮汐表锁在灯塔柜中。",
+            "顾宁拿到钥匙，但没有打开柜子。",
+            "交接后，账房登记了封存时间。",
+        ]
+    )
+    note_path.write_text(content, encoding="utf-8")
+    update_rag_settings(store, retrieval_mode="lexical")
+
+    prep = prepare_task_context(
+        store,
+        **_request(store, notes, chapter_id=chapter["id"], query="顾宁"),
+    )
+    row = next(item for item in prep["included"] if item.get("path") == "handoff.md")
+    start, end = (int(value) for value in row["locator"].split("-", 1))
+    assert row["excerpt"].startswith(content[start:end])
+
+    note_path.write_text(
+        content.replace("交接后，账房登记了封存时间。", "交接后，账房没有登记封存时间。"),
+        encoding="utf-8",
+    )
+    drift = check_preview(store, prep)
+
+    assert drift["drifted"] is True
+    assert "note:handoff.md" in {str(item.get("source_id") or "") for item in drift["changes"]}
+
+
+def test_staged_draft_candidate_is_not_read_as_chapter_canon(vault):
+    store, notes = vault
+    chapter = _chapter(store, notes, 89, body="顾宁仍在灯塔值守。" * 20)
+    narrative = NarrativeStore(store, notes_root=notes)
+    run = narrative.create_run(chapter_id=chapter["id"], kind="draft")
+    jobs = DurableJobService(store)
+    _job, lease = jobs.claim(worker_id="context-candidate-fixture", job_id=run["job_id"])
+    jobs.finish(run["job_id"], lease, result={"text": "待作者确认的候选句：未确认的航线从未成为正典。"})
+    narrative.sync_run(run["id"])
+    candidate = narrative.stage_draft_candidate(
+        run["id"], title="未确认的航线", content="待作者确认的候选句：未确认的航线从未成为正典。"
+    )
+
+    prep = prepare_task_context(
+        store,
+        **_request(store, notes, chapter_id=chapter["id"], query="未确认的航线"),
+    )
+
+    assert candidate["status"] == "staged"
+    assert "未确认的航线从未成为正典" not in prep["model_input"]
+    assert all(candidate["id"] != row["source_id"] for row in prep["included"])
 
 
 @pytest.fixture

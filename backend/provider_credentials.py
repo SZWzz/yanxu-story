@@ -9,12 +9,16 @@ instead of using the adjacent local key file.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import errno
 import json
+import hashlib
+import hmac
 import os
 from pathlib import Path
 import sys
 import tempfile
-from threading import RLock
+import time
+from threading import RLock, local
 from typing import Any, Iterator, Mapping
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -24,6 +28,7 @@ _FILE_VERSION = 1
 _CONFIG_FILE_ENV = "STORYIDE_PROVIDER_CONFIG_FILE"
 _MASTER_KEY_ENV = "STORYIDE_PROVIDER_CONFIG_KEY"
 _STORE_LOCK = RLock()
+_EXCLUSIVE_LOCK_STATE = local()
 _REASONING_EFFORT_VALUES = (
     "none",
     "minimal",
@@ -154,30 +159,71 @@ def _atomic_write(path: Path, content: str | bytes, *, mode: int = 0o600) -> Non
 def _exclusive_store_lock(path: Path) -> Iterator[None]:
     """Serialize file updates within and across local service processes."""
 
+    lock_key = str(path.resolve())
+    held_locks = getattr(_EXCLUSIVE_LOCK_STATE, "paths", None)
+    if held_locks is None:
+        held_locks = {}
+        _EXCLUSIVE_LOCK_STATE.paths = held_locks
+    if lock_key in held_locks:
+        held_locks[lock_key] += 1
+        try:
+            yield
+        finally:
+            held_locks[lock_key] -= 1
+        return
+
     lock_path = path.with_name(f".{path.name}.lock")
     _ensure_private_directory(path.parent)
-    with lock_path.open("a+", encoding="utf-8") as lock_file:
+    with lock_path.open("a+b") as lock_file:
         try:
             os.chmod(lock_path, 0o600)
         except OSError:
             pass
-        try:
-            import fcntl
+        backend: tuple[str, Any] | None = None
+        if os.name == "nt":
+            import msvcrt
 
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
-        except (ImportError, OSError):
-            # Atomic replacement still protects readers on platforms without
-            # POSIX advisory locks; the process lock protects this process.
-            pass
-        try:
-            yield
-        finally:
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+                    break
+                except OSError as exc:
+                    # LK_LOCK retries for only ten seconds before raising
+                    # EDEADLK. Provider dispatch can hold this lease longer,
+                    # so keep waiting as POSIX flock does for the same lock.
+                    if exc.errno != errno.EDEADLK:
+                        raise
+                    time.sleep(0.1)
+            backend = ("msvcrt", msvcrt)
+        else:
             try:
                 import fcntl
 
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-            except (ImportError, OSError):
-                pass
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+                backend = ("fcntl", fcntl)
+            except ImportError:
+                # Atomic replacement still protects readers on platforms with
+                # no advisory locking primitive; the process lock protects writes.
+                backend = None
+        held_locks[lock_key] = 1
+        try:
+            yield
+        finally:
+            held_locks.pop(lock_key, None)
+            if backend is not None:
+                try:
+                    if backend[0] == "msvcrt":
+                        lock_file.seek(0)
+                        backend[1].locking(lock_file.fileno(), backend[1].LK_UNLCK, 1)
+                    else:
+                        backend[1].flock(lock_file.fileno(), backend[1].LOCK_UN)
+                except OSError:
+                    pass
 
 
 def _fernet_for(path: Path, *, create: bool) -> Fernet:
@@ -211,7 +257,7 @@ def _fernet_for(path: Path, *, create: bool) -> Fernet:
 
 def _read_raw(path: Path) -> dict[str, Any]:
     if not path.exists():
-        return {"version": _FILE_VERSION, "providers": {}, "disabled": []}
+        return {"version": _FILE_VERSION, "providers": {}, "disabled": [], "secret_versions": {}}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -224,7 +270,28 @@ def _read_raw(path: Path) -> dict[str, Any]:
     disabled = payload.get("disabled", [])
     if not isinstance(disabled, list) or any(not isinstance(item, str) for item in disabled):
         raise ProviderCredentialError("provider credential file has invalid disabled providers")
+    secret_versions = payload.get("secret_versions", {})
+    if not isinstance(secret_versions, dict) or any(
+        not isinstance(provider, str)
+        or not isinstance(version, int)
+        or isinstance(version, bool)
+        or version < 0
+        for provider, version in secret_versions.items()
+    ):
+        raise ProviderCredentialError("provider credential file has invalid credential versions")
     return payload
+
+
+def _secret_versions_from_payload(payload: Mapping[str, Any]) -> dict[str, int]:
+    raw = payload.get("secret_versions", {})
+    if not isinstance(raw, Mapping):
+        raise ProviderCredentialError("provider credential file has invalid credential versions")
+    versions: dict[str, int] = {}
+    for provider, version in raw.items():
+        name = normalize_provider_name(provider)
+        if name and isinstance(version, int) and not isinstance(version, bool) and version >= 0:
+            versions[name] = max(versions.get(name, 0), version)
+    return versions
 
 
 def _decrypt_entries(path: Path, payload: Mapping[str, Any]) -> dict[str, str]:
@@ -339,6 +406,47 @@ def get_provider_api_key(provider: str) -> str:
     return read_provider_credentials().get(name, "")
 
 
+def get_provider_secret_version(provider: str) -> int:
+    """Return the durable, non-secret rotation counter for one provider."""
+
+    name = normalize_provider_name(provider)
+    if not name:
+        return 0
+    path = provider_credentials_path()
+    with _STORE_LOCK:
+        return _secret_versions_from_payload(_read_raw(path)).get(name, 0)
+
+
+def provider_credential_fingerprint(provider: str, source: str, credential: str) -> str:
+    """Build a stable keyed tag for a credential without persisting its value."""
+
+    name = normalize_provider_name(provider)
+    value = str(credential or "")
+    source_name = str(source or "").strip()
+    if not name or not source_name or not value:
+        return ""
+    path = provider_credentials_path()
+    with _STORE_LOCK:
+        fernet = _fernet_for(path, create=True)
+        configured_key = os.getenv(_MASTER_KEY_ENV, "").strip()
+        signing_key = configured_key.encode("ascii") if configured_key else _master_key_path(path).read_bytes().strip()
+        message = "\0".join(
+            ("storyide-provider-credential-v1", name, source_name, value)
+        ).encode("utf-8")
+        return hmac.new(signing_key, message, hashlib.sha256).hexdigest()
+
+
+@contextmanager
+def provider_credentials_guard() -> Iterator[None]:
+    """Keep a credential snapshot stable while an adapter is constructed."""
+
+    # Both locks are reentrant within a process. The file lock also fences a
+    # credential mutation in another StoryIDE process through adapter dispatch.
+    path = provider_credentials_path()
+    with _STORE_LOCK, _exclusive_store_lock(path):
+        yield
+
+
 def get_provider_profile(provider: str) -> dict[str, Any]:
     name = normalize_provider_name(provider)
     if not name:
@@ -366,6 +474,7 @@ def _write_provider_credentials_with_disabled(
     credentials: Mapping[str, str],
     *,
     profiles: Mapping[str, Mapping[str, Any]] | None = None,
+    secret_versions: Mapping[str, int] | None = None,
     disabled: set[str] | tuple[str, ...] | list[str],
 ) -> None:
     profiles = profiles or {}
@@ -399,10 +508,14 @@ def _write_provider_credentials_with_disabled(
         for item in disabled
         if normalize_provider_name(item)
     }
+    normalized_secret_versions = _secret_versions_from_payload(
+        {"secret_versions": dict(secret_versions or {})}
+    )
     payload = {
         "version": _FILE_VERSION,
         "providers": encrypted,
         "disabled": sorted(normalized_disabled),
+        "secret_versions": normalized_secret_versions,
     }
     serialized = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
     _atomic_write(path, serialized)
@@ -418,6 +531,7 @@ def set_provider_api_key(provider: str, api_key: str) -> None:
         payload = _read_raw(path)
         credentials = _decrypt_entries(path, payload)
         profiles = _provider_profiles_from_payload(payload)
+        secret_versions = _secret_versions_from_payload(payload)
         disabled = {
             normalize_provider_name(item)
             for item in payload.get("disabled", [])
@@ -425,10 +539,12 @@ def set_provider_api_key(provider: str, api_key: str) -> None:
         }
         disabled.discard(name)
         credentials[name] = value
+        secret_versions[name] = secret_versions.get(name, 0) + 1
         _write_provider_credentials_with_disabled(
             path,
             credentials,
             profiles=profiles,
+            secret_versions=secret_versions,
             disabled=disabled,
         )
 
@@ -442,8 +558,10 @@ def clear_provider_api_key(provider: str) -> bool:
         payload = _read_raw(path)
         credentials = _decrypt_entries(path, payload)
         profiles = _provider_profiles_from_payload(payload)
+        secret_versions = _secret_versions_from_payload(payload)
         was_configured = name in credentials
         credentials.pop(name, None)
+        secret_versions[name] = secret_versions.get(name, 0) + 1
         disabled = {
             normalize_provider_name(item)
             for item in payload.get("disabled", [])
@@ -454,6 +572,7 @@ def clear_provider_api_key(provider: str) -> bool:
             path,
             credentials,
             profiles=profiles,
+            secret_versions=secret_versions,
             disabled=disabled,
         )
         return was_configured
@@ -471,6 +590,7 @@ def set_provider_profile(provider: str, profile: Mapping[str, Any]) -> None:
         payload = _read_raw(path)
         credentials = _decrypt_entries(path, payload)
         profiles = _provider_profiles_from_payload(payload)
+        secret_versions = _secret_versions_from_payload(payload)
         profiles[name] = normalized
         disabled = {
             normalize_provider_name(item)
@@ -481,5 +601,6 @@ def set_provider_profile(provider: str, profile: Mapping[str, Any]) -> None:
             path,
             credentials,
             profiles=profiles,
+            secret_versions=secret_versions,
             disabled=disabled,
         )

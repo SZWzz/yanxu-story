@@ -6,6 +6,7 @@ import { SettingsPanel } from '../features/settings/SettingsPanel';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
 import { LAYOUT, conversationWidth, mainWidth } from '../domain/layout';
+import type { WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
 import type { AppConfig } from '../services/config';
 
@@ -49,6 +50,7 @@ export function ProjectShell({
   onNewTask: () => void;
 }) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspaceSection, setWorkspaceSection] = useState<WorkspaceSection>('task');
   const sidebarCollapsed = useLayoutStore((state) => state.sidebarCollapsed);
   const sidebarIsDrawer = useLayoutStore((state) => state.sidebarIsDrawer);
   const dockOpen = useLayoutStore((state) => state.dockOpen);
@@ -93,16 +95,30 @@ export function ProjectShell({
     return () => window.removeEventListener('keydown', onKey);
   }, [settingsOpen]);
 
+  const activateWorkspace = useCallback(
+    (section: WorkspaceSection) => {
+      setWorkspaceSection(section);
+      const layout = useLayoutStore.getState();
+      if (layout.mode === 'maximized') toggleDockMaximized();
+      else if (layout.mode === 'single-pane' && layout.pane === 'document') showTaskPane();
+      // 选中的工作区需要可见：从窄屏抽屉进入资料/交付后收起遮挡正文的抽屉。
+      if (layout.sidebarIsDrawer) setSidebarCollapsed(true);
+    },
+    [setSidebarCollapsed, showTaskPane, toggleDockMaximized],
+  );
+
   const selectTask = useCallback(
     (taskId: string) => {
       onSelectTask(taskId);
-      // 窄屏那一格是抽屉：作者点任务是为了看这一格的回答，列表还压在回答上等于白点
-      // （F02 第 3 片把这一刀推给 F06，量具当时就记着"选中之后抽屉仍然盖在正文上"）。
-      // 常驻栏不跟着收：那是作者自己的决定，不是选任务的副作用。
-      if (useLayoutStore.getState().sidebarIsDrawer) setSidebarCollapsed(true);
+      activateWorkspace('task');
     },
-    [onSelectTask, setSidebarCollapsed],
+    [activateWorkspace, onSelectTask],
   );
+
+  const createTask = useCallback(() => {
+    activateWorkspace('task');
+    onNewTask();
+  }, [activateWorkspace, onNewTask]);
 
   // The connection is owned here rather than inside the conversation pane: maximising
   // the document workspace unmounts that pane, and an author who is reading a file
@@ -198,9 +214,11 @@ export function ProjectShell({
           tasks={tasks}
           selectedTaskId={selectedTaskId}
           collapsed={sidebarCollapsed}
+          workspaceSection={workspaceSection}
+          onWorkspaceSelect={activateWorkspace}
           onCollapsedChange={setSidebarCollapsed}
           onSelectTask={selectTask}
-          onNewTask={onNewTask}
+          onNewTask={createTask}
           onOpenDocuments={openDock}
           onOpenSettings={openSettings}
           searchValue={searchValue}
@@ -228,7 +246,9 @@ export function ProjectShell({
               projectId={projectId}
               sessionId={selectedTaskId}
               taskTitle={selected?.title ?? null}
+              workspaceSection={workspaceSection}
               onOpenDocuments={openDock}
+              onSelectTask={onSelectTask}
               onOpenSettings={openSettings}
             />
           </div>

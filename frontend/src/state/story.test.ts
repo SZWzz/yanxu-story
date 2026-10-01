@@ -10,6 +10,7 @@ import {
   fetchRelationships,
   fetchThreads,
   patchFact,
+  patchRelationship,
   patchThread,
   createFact,
   createThread,
@@ -34,6 +35,7 @@ vi.mock('../services/story', async (importOriginal) => ({
   createEntity: vi.fn(),
   updateEntity: vi.fn(),
   createRelationship: vi.fn(),
+  patchRelationship: vi.fn(),
   createFact: vi.fn(),
   patchFact: vi.fn(),
   patchThread: vi.fn(),
@@ -115,6 +117,28 @@ describe('story store', () => {
     expect(useStoryStore.getState().entities).toEqual([]);
   });
 
+  it('does not apply an entity patch answer after the author switches projects', async () => {
+    vi.mocked(fetchEntities)
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] })
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'ent_beta', project_id: 'beta', name: '沈二' })], options: [] });
+    await useStoryStore.getState().load('alpha');
+
+    let release: (value: unknown) => void = () => {};
+    vi.mocked(updateEntity).mockImplementationOnce(
+      () => new Promise((resolve) => { release = resolve; }) as never,
+    );
+    const pending = useStoryStore.getState().patchEntity('ent_1', { summary: '迟到的修改' }, 'rev_ent_1');
+    await vi.waitFor(() => expect(updateEntity).toHaveBeenCalledTimes(1));
+
+    await useStoryStore.getState().load('beta');
+    release({ kind: 'ok', row: entity({ project_id: 'alpha', summary: '迟到的修改' }), sync: null });
+    await pending;
+
+    expect(useStoryStore.getState().projectId).toBe('beta');
+    expect(useStoryStore.getState().entities.map((row) => row.id)).toEqual(['ent_beta']);
+    expect(useStoryStore.getState().entities[0].summary).toBe('调查者');
+  });
+
   it('says which face it could not read, instead of calling it empty', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'failed', detail: 'network' });
     await useStoryStore.getState().load('alpha');
@@ -125,7 +149,7 @@ describe('story store', () => {
   it('loads the face the author switched to', async () => {
     useStoryStore.getState().setFace('threads');
     await useStoryStore.getState().load('alpha');
-    expect(vi.mocked(fetchThreads)).toHaveBeenCalledWith('alpha', {});
+    expect(vi.mocked(fetchThreads)).toHaveBeenCalledWith('alpha', { limit: 50, offset: 0 });
     expect(vi.mocked(fetchEntities)).not.toHaveBeenCalled();
   });
 
@@ -181,6 +205,18 @@ describe('story store', () => {
     expect(useStoryStore.getState().notice).toContain('unsupported entity kind: dragon');
   });
 
+  it('keeps a create with an unknown outcome out of the listing and warns against blind repetition', async () => {
+    vi.mocked(createEntity).mockResolvedValueOnce({ kind: 'unknown-outcome', detail: 'network' });
+    await useStoryStore.getState().load('alpha');
+
+    const outcome = await useStoryStore.getState().addEntity({ kind: 'character', name: '林九' });
+
+    expect(outcome).toBe('unknown-outcome');
+    expect(useStoryStore.getState().entities).toEqual([]);
+    expect(useStoryStore.getState().notice).toContain('结果未知');
+    expect(useStoryStore.getState().notice).toContain('不要重复创建');
+  });
+
   it('replaces a row from the server after a patch and keeps the relation pair', async () => {
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
     vi.mocked(updateEntity).mockResolvedValueOnce({
@@ -195,7 +231,7 @@ describe('story store', () => {
     vi.mocked(createRelationship).mockResolvedValueOnce({
       kind: 'ok',
       row: { id: 'rel_1' } as never,
-      sync: null,
+      sync: { path: '关系.md', changed: true, operationId: 'op_rel_1', chapterRevisionId: null },
     });
     await useStoryStore.getState().addRelationship({
       source_entity_id: 'ent_1',
@@ -203,6 +239,41 @@ describe('story store', () => {
       relation_type: 'friend',
     });
     expect(useStoryStore.getState().relationships.map((row) => row.id)).toEqual(['rel_1']);
+    expect(useStoryStore.getState().notice).toContain('关系.md');
+  });
+
+  it('does not label an unconfirmed relationship create as a success or a definite failure', async () => {
+    vi.mocked(createRelationship).mockResolvedValueOnce({ kind: 'unknown-outcome', detail: 'network' });
+    await useStoryStore.getState().load('alpha');
+
+    const outcome = await useStoryStore.getState().addRelationship({
+      source_entity_id: 'ent_1', target_entity_id: 'ent_2', relation_type: 'friend',
+    });
+
+    expect(outcome).toBe('unknown-outcome');
+    expect(useStoryStore.getState().notice).toContain('结果未知');
+    expect(useStoryStore.getState().relationships).toEqual([]);
+  });
+
+  it('patches a relationship with its displayed CAS row and reports the returned Markdown receipt', async () => {
+    const original = {
+      id: 'rel_1', project_id: 'alpha', source_entity_id: 'ent_1', target_entity_id: 'ent_2',
+      relation_type: 'friend', direction: 'symmetric', status: 'active', confidence: 'confirmed',
+      source: 'author', visibility: 'public', revision_id: 'rev_rel_1', source_stamp: null,
+      evidence: [], notes: '', valid_from: null, valid_to: null, metadata: {}, created_at: '', updated_at: 't1',
+    };
+    const updated = { ...original, status: 'ended', revision_id: 'rev_rel_2', updated_at: 't2' };
+    vi.mocked(patchRelationship).mockResolvedValueOnce({
+      kind: 'ok', row: updated, sync: { path: '关系.md', changed: true, operationId: 'op-rel', chapterRevisionId: null },
+    });
+    await useStoryStore.getState().load('alpha');
+
+    const result = await useStoryStore.getState().patchRelationship(original, { status: 'ended' });
+
+    expect(result).toBe('ok');
+    expect(patchRelationship).toHaveBeenCalledWith('alpha', 'rel_1', { status: 'ended' }, 'rev_rel_1', 't1');
+    expect(useStoryStore.getState().relationships[0]).toMatchObject({ id: 'rel_1', status: 'ended' });
+    expect(useStoryStore.getState().notice).toContain('关系.md');
   });
 
   it('forgets everything when the project is left', async () => {

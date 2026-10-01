@@ -1,6 +1,6 @@
 # StoryIDE 重建项目规划
 
-> 2026-10-01 阶段更新：N01–N10 已验收关闭；TODO-001～013 已编入 [M01–M07 详细实施计划](superpowers/plans/2026-09-30-todo-implementation-plan.md)，作为后续阶段。新版 M 承接原保存/历史/交付/连接等收尾义务，并明确覆盖统一资料卡、上下文及审稿修稿能力。M 尚未开工，见 [M 进度](implementation/m-todo-progress.md)。
+> 2026-10-01 阶段更新：N01–N10 已验收关闭；TODO-001～013 已按 [M01–M07 详细实施计划](superpowers/plans/2026-09-30-todo-implementation-plan.md)实施（DEV-20261001-099 至 DEV-20261001-116）。M07 完成 DOM/JSON 预算及整体验收；前端与生产 Browser 门通过，Python 全量及 wheel/性能差分等限制见 [M 验收](implementation/m-acceptance.md)。新版 M 承接原保存/历史/交付/连接等收尾义务，并覆盖统一资料卡、上下文及审稿修稿能力。M04-C 确认回执为五字段 bounded projection。当前事实见[开发档案](DEVELOPMENT.md)，[M 计划编制时初始状态快照](implementation/m-todo-progress.md)仅作历史。
 
 > 2026-10-01 当前接续：R 已收口，N01–N10 已交付并验收（N07：DEV-20260930-094；N08：DEV-20260930-095；N09：DEV-20260930-096；N10：DEV-20261001-098）。N 详细方案见 [N01–N10 计划](superpowers/plans/2026-09-25-backend-capabilities-qwen-plan.md)、[合同台账](implementation/n-contracts.md)、[隔离基线](implementation/n-baseline.md)、[升级证明](implementation/n-upgrade-proof.md)和[确定性评测报告](implementation/n-evaluation.md)。主线 R → N → M；旧兼容能力与证据继续保留，按 [RET 专项实施期](superpowers/plans/2026-09-29-legacy-retirement-plan.md)独立盘点、迁移和有条件退役。下文历史 M0–M7 不等于后续 M01–M07。
 

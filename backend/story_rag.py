@@ -34,6 +34,9 @@ RAG_INDEX_SCOPE = "project_notes"
 RAG_DEFAULT_MAX_RESULTS = 20
 RAG_MAX_RESULTS = 100
 RAG_GLOBAL_SCOPE_ID = "__global__"
+RAG_CHUNK_SIZE = 1200
+RAG_CHUNK_OVERLAP = 120
+RAG_SNIPPET_MAX_CHARS = 2400
 EMBEDDING_PROVIDERS = {"builtin-local", "openai-compatible"}
 EMBEDDING_LEGACY_PROVIDERS = {"offline"}
 EMBEDDING_LOCAL_MODEL = "storyide-local-hash-384"
@@ -895,8 +898,8 @@ def _note_chunks(notes_root: str | Path) -> list[dict[str, Any]]:
     if not root.exists():
         return []
     chunks: list[dict[str, Any]] = []
-    chunk_size = 1200
-    overlap = 120
+    chunk_size = RAG_CHUNK_SIZE
+    overlap = RAG_CHUNK_OVERLAP
     for path in sorted(root.rglob("*.md")):
         if any(part.startswith(".") for part in path.relative_to(root).parts):
             continue
@@ -1063,12 +1066,82 @@ def _cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
 
 
 def _snippet(content: str, query: str, *, width: int = 180) -> str:
+    return _snippet_window(content, query, width=width)[0]
+
+
+def _snippet_window(
+    content: str,
+    query: str,
+    *,
+    width: int = 180,
+    anchor_hint: int | None = None,
+) -> tuple[str, int, int]:
+    """Return a bounded evidence window with paragraph boundaries and raw offsets."""
+
     folded = content.casefold()
-    position = folded.find(query.casefold())
+    folded_query = str(query or "").casefold().strip()
+    position = folded.find(folded_query) if folded_query else -1
     if position < 0:
-        return content[:width].replace("\n", " ")
-    start = _outside_embedded_marker(content, max(0, position - width // 3))
-    return content[start : start + width].replace("\n", " ")
+        positions = [
+            folded.find(term.casefold())
+            for term in cjk_tokens(query)
+            if term and folded.find(term.casefold()) >= 0
+        ]
+        if positions:
+            position = min(positions) if anchor_hint is None else min(
+                positions, key=lambda item: (abs(item - anchor_hint), item)
+            )
+        elif anchor_hint is not None and content:
+            position = max(0, min(len(content) - 1, int(anchor_hint)))
+        else:
+            position = 0
+
+    paragraphs: list[tuple[int, int]] = []
+    paragraph_start = 0
+    for separator in re.finditer(r"\n[ \t]*\n+", content):
+        if separator.start() > paragraph_start:
+            paragraphs.append((paragraph_start, separator.start()))
+        paragraph_start = separator.end()
+    if paragraph_start < len(content):
+        paragraphs.append((paragraph_start, len(content)))
+    if not paragraphs:
+        return "", 0, 0
+
+    # A hit inside a marker-owned story block must stay inside that block.
+    # Widening it to neighboring prose can leave unrelated note text visible
+    # after the scope gate removes the restricted block, changing the established
+    # contract for hits whose only usable evidence is withheld.
+    markers = list(EMBEDDED_MARKER_RE.finditer(content))
+    for index, marker in enumerate(markers):
+        block_end = markers[index + 1].start() if index + 1 < len(markers) else len(content)
+        if marker.start() <= position < block_end:
+            return content[marker.start():block_end], marker.start(), block_end
+
+    current = next(
+        (index for index, (start, end) in enumerate(paragraphs) if start <= position < end),
+        min(range(len(paragraphs)), key=lambda index: abs(paragraphs[index][0] - position)),
+    )
+    start, end = paragraphs[current]
+    previous = paragraphs[current - 1][0] if current > 0 else start
+    following = paragraphs[current + 1][1] if current + 1 < len(paragraphs) else end
+    if following - previous <= RAG_SNIPPET_MAX_CHARS:
+        start, end = previous, following
+    elif end - start > RAG_SNIPPET_MAX_CHARS:
+        start = max(start, position - width // 3)
+        end = min(end, start + RAG_SNIPPET_MAX_CHARS)
+        start = max(paragraphs[current][0], end - RAG_SNIPPET_MAX_CHARS)
+
+    # Keep embedded story blocks whole so the downstream scope gate can still
+    # identify and remove a restricted record instead of seeing a broken marker.
+    for index, marker in enumerate(markers):
+        block_end = markers[index + 1].start() if index + 1 < len(markers) else len(content)
+        if marker.start() < start < block_end:
+            start = marker.start()
+        if marker.start() < end < block_end:
+            end = block_end
+    start = _outside_embedded_marker(content, start)
+    end = min(len(content), end)
+    return content[start:end], start, end
 
 
 def _outside_embedded_marker(content: str, start: int) -> int:
@@ -1146,6 +1219,7 @@ def lexical_search(
         if score <= 0:
             continue
         relative = path.relative_to(root).as_posix()
+        snippet, snippet_start, snippet_end = _snippet_window(content, query)
         results.append(
             {
                 "id": f"note:{relative}",
@@ -1154,7 +1228,10 @@ def lexical_search(
                 "title": path.stem,
                 "score": score,
                 "matched_terms": sorted(overlap),
-                "snippet": _snippet(content, query),
+                "snippet": snippet,
+                "snippet_start": snippet_start,
+                "snippet_end": snippet_end,
+                "context_window_atomic": True,
                 "source": "note-index-lexical",
                 "content_fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             }
@@ -1415,11 +1492,25 @@ def _dense_search(
                     "title": Path(path).stem,
                     "score": score,
                     "dense_score": score,
-                    "snippet": str(row["text"] or "")[:180].replace("\n", " "),
                     "source": "note-index-dense",
                     "chunk_index": int(row["chunk_index"]),
+                    "chunk_start": int(row["chunk_index"]) * (RAG_CHUNK_SIZE - RAG_CHUNK_OVERLAP),
                 }
         results = sorted(best.values(), key=lambda item: (-float(item["dense_score"]), item["path"]))[:limit]
+        for item in results:
+            content = _read_note_text(notes_root, str(item.get("path") or ""))
+            if not content:
+                continue
+            hint = int(item.get("chunk_start") or 0) + RAG_CHUNK_SIZE // 2
+            snippet, start, end = _snippet_window(content, query, anchor_hint=hint)
+            item.update(
+                {
+                    "snippet": snippet,
+                    "snippet_start": start,
+                    "snippet_end": end,
+                    "context_window_atomic": True,
+                }
+            )
         return results, {
             "status": "succeeded",
             "provider": provider,
@@ -1577,6 +1668,9 @@ def _hybrid_note_retrieval(
         target["channels"].add("lexical")
         target["matched_terms"] = item.get("matched_terms", [])
         target["snippet"] = item.get("snippet", "")
+        target["snippet_start"] = item.get("snippet_start")
+        target["snippet_end"] = item.get("snippet_end")
+        target["context_window_atomic"] = bool(item.get("context_window_atomic", True))
     for item in dense:
         path = str(item.get("path") or "")
         if not path:
@@ -1585,6 +1679,9 @@ def _hybrid_note_retrieval(
         target["dense_score"] = max(float(target["dense_score"]), float(item.get("dense_score", item.get("score", 0.0))))
         target["channels"].add("dense")
         target.setdefault("snippet", item.get("snippet", ""))
+        target.setdefault("snippet_start", item.get("snippet_start"))
+        target.setdefault("snippet_end", item.get("snippet_end"))
+        target.setdefault("context_window_atomic", bool(item.get("context_window_atomic", True)))
     for path, evidence in graph.get("notes", {}).items():
         target = ensure(path)
         target["graph_score"] = max(float(target["graph_score"]), float(evidence.get("score", 0.0)))
@@ -1603,6 +1700,9 @@ def _hybrid_note_retrieval(
     results: list[dict[str, Any]] = []
     for path, item in merged.items():
         content = _read_note_text(notes_root, path)
+        if content and item.get("snippet_start") is None:
+            snippet, start, end = _snippet_window(content, query)
+            item.update({"snippet": snippet, "snippet_start": start, "snippet_end": end})
         lexical_score = float(item["lexical_score"]) / lexical_max if lexical_max else 0.0
         dense_score = float(item["dense_score"]) / dense_max if dense_max else 0.0
         graph_score = float(item["graph_score"]) / graph_max if graph_max else 0.0
@@ -1622,6 +1722,9 @@ def _hybrid_note_retrieval(
             "graph_evidence": item.get("graph_evidence", [])[:12],
             "matched_terms": item.get("matched_terms", []),
             "snippet": item.get("snippet") or _snippet(content, query),
+            "snippet_start": item.get("snippet_start", 0),
+            "snippet_end": item.get("snippet_end", len(str(item.get("snippet") or ""))),
+            "context_window_atomic": bool(item.get("context_window_atomic", True)),
             "source": "note-index-hybrid",
             "content_fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest() if content else "",
         }

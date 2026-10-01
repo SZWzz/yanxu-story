@@ -25,11 +25,13 @@ Both are protocol stubs, not models.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import sys
 from types import SimpleNamespace
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -70,6 +72,23 @@ SENTINEL_KEY = "sk-LIVE-canary-never-echo-me"
 # 决定给哪句话、哪颗按钮，所以「散文当代码」必须在这里就红。
 MACHINE_CODE = re.compile(r"[a-z][a-z0-9_]{2,60}")
 HAN = re.compile(r"[一-鿿]")
+
+
+def test_stub_returns_json_chat_completion_for_non_streaming_clients():
+    reply = '{"findings":[],"goal_results":[]}'
+    with StubProvider(text=reply) as stub:
+        request = Request(
+            f"{stub.base_url}/chat/completions",
+            data=json.dumps({"model": "stub-writer", "messages": [{"role": "user", "content": "review"}]}).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=5) as response:
+            content_type = response.headers.get_content_type()
+            payload = json.loads(response.read().decode("utf-8"))
+
+    assert content_type == "application/json"
+    assert payload["choices"][0]["message"]["content"] == reply
 
 
 def test_streaming_stub_sends_the_first_text_frame_before_serializing_the_tail(monkeypatch):
@@ -119,7 +138,7 @@ def _run(coro):
     return asyncio.run(coro)
 
 
-def _wired(tmp_path, base_url, *, api_key="sk-stub-test"):
+def _wired(tmp_path, base_url, *, api_key="sk-stub-test", timeout_seconds=5.0):
     store = StoryStateStore(tmp_path, project_id="alpha")
     root = tmp_path / "alpha"
     root.mkdir(parents=True, exist_ok=True)
@@ -129,6 +148,7 @@ def _wired(tmp_path, base_url, *, api_key="sk-stub-test"):
         base_url=base_url,
         model="stub-writer",
         api_key=api_key,
+        timeout_seconds=timeout_seconds,
     )
     service = AgentService(lambda _pid: store, lambda _pid: root)
     documents = DocumentService(store=store, notes_root=root)
@@ -401,21 +421,53 @@ def test_a_stream_that_ends_without_a_terminal_frame_fails_as_provider_failed(tm
     assert "模型服务没说完就收线了" in message, message
     assert "terminal frame" in message, f"技术细节尾巴要看得出没收到终态帧：{message}"
     assert not turn["assistant_text"], "半截流不许落成一条完成回合的正文"
-    assert service.list_artifacts("alpha", session_id)["artifacts"] == [], "截断的半句不许进作者的候选"
-    # 作者界面据此决定给哪颗按钮：`degraded` 那一格说的是「能不能从现有进度接着写」。
-    # 半截流没资格被续写（续写等于把一条被截断的句子当成正稿），所以它是 False、可重试是 True。
+    summaries = service.list_artifacts("alpha", session_id)["artifacts"]
+    assert len(summaries) == 1, "已显示的半截正文应作为独立恢复候选保留"
+    assert summaries[0]["incomplete"] is True
+    assert summaries[0]["attempt_id"] == service._store("alpha").list_attempts(turn["id"])[0]["id"]
+    candidate = service.get_artifact("alpha", session_id, summaries[0]["artifact_id"])
+    assert candidate is not None
+    assert candidate["content"] == "灯塔的光扫过来"
+    assert candidate["content_sha256"] == hashlib.sha256("灯塔的光扫过来".encode("utf-8")).hexdigest()
+    assert candidate["applicable"] is False
+    assert candidate["source_manifest"]["recovery"]["failure_code"] == "provider_failed"
+    # 半截流是独立的只读候选，不代表可直接继续；作者仍可重新发起原请求。
     failed = [event for event in timeline["events"] if event["type"] == "run_failed"]
     assert failed[-1]["payload"]["degraded"] is False, failed[-1]["payload"]
     assert failed[-1]["payload"]["retryable"] is True, failed[-1]["payload"]
+
+
+def test_a_provider_timeout_after_visible_text_stages_the_partial_candidate(tmp_path):
+    plan = stream_plan(
+        delta(content="海风把窗帘吹起来，"),
+        {"sleep_before": 1.4},
+        delta(content="这帧来得太晚。"),
+        close_without_done=True,
+    )
+    with WireFixture([plan]) as fixture:
+        _store, service, _documents = _wired(
+            tmp_path, fixture.base_url, api_key=SENTINEL_KEY, timeout_seconds=1.0
+        )
+        session_id, turn, _timeline = _one_failing_turn(service, request_id="req-timeout-partial")
+
+    assert turn["status"] == "failed"
+    assert turn["error_code"] == "provider_timeout", turn
+    assert not turn["assistant_text"]
+    summaries = service.list_artifacts("alpha", session_id)["artifacts"]
+    assert len(summaries) == 1
+    candidate = service.get_artifact("alpha", session_id, summaries[0]["artifact_id"])
+    assert candidate["content"] == "海风把窗帘吹起来，"
+    assert candidate["incomplete"] is True
+    assert candidate["source_manifest"]["recovery"]["failure_code"] == "provider_timeout"
 
 
 def test_a_dead_stream_still_keeps_the_text_that_already_arrived():
     """截断不等于抹掉：适配器交回的终态消息必须留着已经读到的那半句。
 
     `provider._fail` 的 docstring 写的就是这一格（「终态失败：保留已经到达的部分内容」）。
-    上一条用例同时钉住了另一半：宿主**没有**把那份残稿抬给作者（`assistant_text` 空、
-    候选为空、`degraded` 是 False），所以这里的保留只服务一件事 —— 日志与恢复时还数得出
-    provider 到底说到哪儿。两个事实放在一起才说得清现状：把 `provider.py:407-413` 的
+    上一条用例同时钉住了另一半：宿主把已显示正文放进只读恢复候选，同时保持 `assistant_text` 空，
+    所以日志与作者都能数得出 provider 到底说到哪儿，而失败回合仍不是一条完成答复。两个事实放在一起
+    才说得清现状：把 `provider.py:407-413` 的
     `snapshot(terminal=True)` 换成空消息会在这里红，而不是等到有人指望那份残稿时才发现
     它从来没有过。
     """
@@ -559,7 +611,8 @@ def test_the_stub_cli_can_be_told_to_answer_with_a_tool_call(tmp_path) -> None:
 
     def ask() -> str:
         body = json.dumps({"model": "stub-writer",
-                           "messages": [{"role": "user", "content": "记一条记忆"}]}).encode("utf-8")
+                           "messages": [{"role": "user", "content": "记一条记忆"}],
+                           "stream": True}).encode("utf-8")
         request = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body,
                                         headers={"content-type": "application/json"})
         with urllib.request.urlopen(request, timeout=10) as response:

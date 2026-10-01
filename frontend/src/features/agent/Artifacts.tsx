@@ -11,6 +11,7 @@ import {
 } from '../../state/artifacts';
 import { applyUnavailable, lineDiff, mergeRows } from '../../domain/diff';
 import {
+  continueRecoveryCandidate,
   fetchProjectArtifact,
   fetchProjectArtifactPage,
   type AgentArtifactRow,
@@ -64,6 +65,15 @@ const ATTEMPT_STATUS_LABEL: Record<string, string> = {
   resolved: '已交接', reconciled: '已核对',
 };
 
+const RECOVERY_FAILURE_LABEL: Record<string, string> = {
+  provider_failed: '模型服务中断',
+  provider_timeout: '模型服务超时',
+  provider_unavailable: '模型服务不可用',
+  canceled: '作者取消',
+  service_restarted: '服务重启',
+  usage_limit_exceeded: '用量达到上限',
+};
+
 function ArtifactCard({
   projectId,
   sessionId,
@@ -84,10 +94,15 @@ function ArtifactCard({
   const previewing = useArtifactsStore((state) => state.previewing === row.artifact_id);
   const applying = useArtifactsStore((state) => state.applying === row.artifact_id);
   const openBody = useArtifactsStore((state) => state.openBody);
+  const recordRecoveryContinuation = useArtifactsStore((state) => state.recordRecoveryContinuation);
   const compare = useArtifactsStore((state) => state.compare);
   const revise = useArtifactsStore((state) => state.revise);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [copyOutcome, setCopyOutcome] = useState<'copied' | 'failed' | null>(null);
+  const [continuing, setContinuing] = useState(false);
+  const [continuationNotice, setContinuationNotice] = useState<string | null>(null);
+  const [continuationComplete, setContinuationComplete] = useState(false);
   const [comparing, setComparing] = useState(false);
   const [sourceArtifact, setSourceArtifact] = useState<AgentArtifactRow | null>(null);
   const [sourceUnavailable, setSourceUnavailable] = useState(false);
@@ -200,6 +215,63 @@ function ArtifactCard({
   const revisionHistory = body?.revision_history ?? row.revision_history ?? [];
   const revisionHistoryTruncated =
     body?.revision_history_truncated ?? row.revision_history_truncated ?? false;
+  const recovery = row.source_manifest.recovery;
+  const recoveryFailureCode =
+    recovery && typeof recovery === 'object' && 'failure_code' in recovery
+      ? String(recovery.failure_code || '')
+      : '';
+  const recoveryResolution =
+    recovery && typeof recovery === 'object' && 'resolution_state' in recovery
+      ? String(recovery.resolution_state || 'open')
+      : 'open';
+  const recoveryResolutionLabel: Record<string, string> = {
+    open: '待处理',
+    continued: '已继续',
+    discarded: '已丢弃',
+  };
+  const openRecoveryCandidate =
+    row.incomplete && recoveryResolution === 'open' && !continuationComplete;
+
+  async function continueIncompleteBody() {
+    setContinuing(true);
+    setContinuationNotice(null);
+    const result = await continueRecoveryCandidate(projectId, sessionId, row.artifact_id);
+    setContinuing(false);
+    if (result.kind === 'accepted') {
+      if (result.artifact) recordRecoveryContinuation(result.artifact);
+      setContinuationComplete(true);
+      setContinuationNotice(
+        result.created
+          ? '已创建独立续写任务；原残稿仍待阅读或复制。'
+          : '该残稿已关联同一个续写任务；原残稿仍可阅读或复制。',
+      );
+      return;
+    }
+    setContinuationNotice(
+      result.kind === 'context-stale'
+        ? result.message
+        : result.kind === 'request-conflict'
+          ? result.message
+          : result.kind === 'not-found'
+            ? '恢复候选已不可用；仍可复制当前已加载的正文。'
+            : result.kind === 'unauthorized'
+              ? '登录状态已失效，请重新登录后再继续。'
+              : result.kind === 'failed' && result.detail === 'network'
+                ? '请求暂未得到确认；再次点击会复用同一个续写任务。'
+                : '续写任务未能创建；残稿仍可阅读或复制。',
+    );
+  }
+
+  async function copyIncompleteBody() {
+    const content = body?.content;
+    if (content === undefined) return;
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopyOutcome('copied');
+    } catch {
+      setCopyOutcome('failed');
+    }
+  }
 
   return (
     <li
@@ -218,7 +290,9 @@ function ArtifactCard({
             row.incomplete && 'text-orange',
           )}
         >
-          {STATUS_LABEL[row.status]}
+          {row.incomplete
+            ? `恢复候选 · ${recoveryResolutionLabel[recoveryResolution] ?? STATUS_LABEL[row.status]}`
+            : STATUS_LABEL[row.status]}
         </span>
       </p>
 
@@ -234,7 +308,15 @@ function ArtifactCard({
 
       {row.incomplete ? (
         <p role="status" className="text-orange">
-          未完成的流式内容，只可阅读，不能应用。
+          {recoveryResolution === 'continued'
+            ? '此残稿已用于创建独立续写任务；仍只可阅读和复制，不能应用。'
+            : recoveryResolution === 'discarded'
+              ? '此恢复候选已丢弃，仍可阅读或复制已保存的正文。'
+              : '未完成的流式内容，只可阅读和复制，不能应用。'}
+          {recoveryFailureCode
+            ? ` 失败原因：${RECOVERY_FAILURE_LABEL[recoveryFailureCode] ?? '任务中断'}（${recoveryFailureCode}）。`
+            : ''}
+          {continuationNotice ? ` ${continuationNotice}` : ''}
         </p>
       ) : null}
 
@@ -351,7 +433,7 @@ function ArtifactCard({
             {loadingBody ? '读取中' : '查看全文'}
           </Button>
         ) : null}
-        {row.status === 'staged' && !comparing ? (
+        {row.status === 'staged' && !row.incomplete && !comparing ? (
           <Button
             size="xs"
             variant="quiet"
@@ -366,7 +448,28 @@ function ArtifactCard({
             {loadingTarget || previewing ? '准备写入预览' : '对比目标'}
           </Button>
         ) : null}
-        {row.status === 'staged' && !editing ? (
+        {row.incomplete && body ? (
+          <Button size="xs" variant="quiet" onClick={() => void copyIncompleteBody()}>
+            复制残稿
+          </Button>
+        ) : null}
+        {openRecoveryCandidate && body ? (
+          <Button
+            size="xs"
+            variant="accent"
+            data-testid="recovery-continue"
+            disabled={continuing}
+            onClick={() => void continueIncompleteBody()}
+          >
+            {continuing ? '正在检查来源' : '从残稿继续'}
+          </Button>
+        ) : null}
+        {row.incomplete && copyOutcome ? (
+          <span role="status" className={copyOutcome === 'copied' ? 'text-ink-3' : 'text-orange'}>
+            {copyOutcome === 'copied' ? '已复制' : '复制失败，请手动选择正文。'}
+          </span>
+        ) : null}
+        {row.status === 'staged' && !row.incomplete && !editing ? (
           <Button
             size="xs"
             variant="quiet"
@@ -378,12 +481,23 @@ function ArtifactCard({
             修订
           </Button>
         ) : null}
-        {row.status === 'staged' && !sourcePickerOpen ? (
+        {row.status === 'staged' && !row.incomplete && !sourcePickerOpen ? (
           <Button size="xs" variant="quiet" onClick={openSourcePicker}>
             {row.parent_artifact_id ? '修改来源' : '关联来源'}
           </Button>
         ) : null}
-        {row.status === 'staged' ? (
+        {row.incomplete ? (openRecoveryCandidate ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            onClick={() => void revise(projectId, sessionId, row.artifact_id, {
+              expectedArtifactVersion: row.artifact_version,
+              status: 'discarded',
+            })}
+          >
+            丢弃
+          </Button>
+        ) : null) : row.status === 'staged' ? (
           <Button
             size="xs"
             variant="quiet"
