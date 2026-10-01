@@ -57,6 +57,6 @@
 
 ## 变更与工作树边界
 
-M07 新增共用 DOM 分页器、故事 JSON budget route/owner 检查、必要 UI 返回/焦点恢复和 Windows 文本路径修复；合并前复核进一步覆盖了审稿 Story Commit 的请求预检和未知结果回执。未改 schema、备份格式或产品版本。M01–M07 已发布到 GitHub 分支 `codex/m01-m07-implementation`，本记录不将尚未通过的环境门禁描述为全绿。
+M07 新增共用 DOM 分页器、故事 JSON budget route/owner 检查、必要 UI 返回/焦点恢复和 Windows 文本路径修复；合并前复核进一步覆盖了审稿 Story Commit 的请求预检和未知结果回执。未改 schema、备份格式或产品版本。M01–M07 已发布到 GitHub 分支 `codex/m01-m07-implementation` 并快进合入 `main`，本记录不将尚未通过的环境门禁描述为全绿。
 
 详细记录见 [DEV-116](evidence/m07/DEV-116.md) 与后续补充 [DEV-117](evidence/m07/DEV-117.md)。
