@@ -4,6 +4,7 @@ import {
   BookStack,
   Check,
   Delivery,
+  GraphUp,
   Home,
   Plus,
   Search,
@@ -13,11 +14,27 @@ import {
   Xmark,
 } from 'iconoir-react';
 import { Button } from './Button';
-import { SegmentedControl } from './SegmentedControl';
 import { StatusPill } from './StatusPill';
 import { cn } from '../../lib/utils';
 import type { ArchiveFilter, SessionAttention } from '../../services/agent';
 import type { WorkspaceSection } from '../../domain/workspace';
+
+/**
+ * 左栏：项目与创作任务。
+ *
+ * Ported from beautiful-ui `components/primitives/SidebarNav.tsx` @ ff0f74d（保持来源登记；
+ * 那一版的付费图标集、演示用假会话列表与升级入口都没有进来）。
+ *
+ * 结构照 Figma「首屏 · 101/102」（节点 `17:3515` / `17:3030`）重排：
+ *   1. 顶部一行是**项目切换**＋折叠（不是标题文字，也不是一颗大按钮）；
+ *   2. 中间是「对话」分组：分组头（计数＋新建对话）、工具行（搜索＋归档筛选）、任务列表；
+ *   3. 底部是「项目内容」四格（文稿／故事资料／图谱／交付），再下面是单独的「设置」。
+ *
+ * 三条不动的纪律（F01–F07 已经量过，重排不许弄丢）：
+ *   - 折叠态里隐形的内容必须一起退出 Tab 序列（`inert`），否则键盘作者会走进一条看不见字的 36px 窄栏；
+ *   - 失败的列表读作“读不到”，不读作“没有任务”；
+ *   - 任务行上的标记来自服务端四种真状态，旧失败不一直挂红。
+ */
 
 /** 四种真状态各说各的话：一句"待处理"把"等你点一下"和"服务端没确认"混成了同一格。 */
 const ATTENTION_LABEL: Record<SessionAttention, string> = {
@@ -34,19 +51,6 @@ const ATTENTION_TONE: Record<SessionAttention, 'orange' | 'red' | 'neutral'> = {
   failed: 'red',
 };
 
-/**
- * Ported from beautiful-ui `components/primitives/SidebarNav.tsx` @ ff0f74d.
- *
- * ADAPTATION (required by main plan §4 rows 1 and 6):
- *   - The 12 `@central-icons-react/*` imports are a **paid** icon set whose
- *     installer checks `CENTRAL_LICENSE_KEY`; every one is replaced with
- *     `iconoir-react` (MIT). No paid glyph ships here.
- *   - `WORKSPACE`, `NAV_ITEMS` with `count: "3/10"`, the 8 `DEFAULT_RECENTS`
- *     fake chats, `WorkspaceMenu`'s no-op Invite/Sign out, the popsicle brand
- *     mark and the `footerLabel = "Upgrade"` upsell default are all removed.
- *     Everything below is driven by props; an empty list renders as empty.
- */
-
 export interface SidebarTask {
   id: string;
   title: string;
@@ -60,16 +64,27 @@ export interface SidebarTask {
 
 export interface SidebarNavProps {
   projectName: string;
+  /** 打开项目切换器（007）：它是左栏最上面那一格，不是弹在正文上的东西。 */
+  onOpenProjectSwitcher?: () => void;
   tasks: readonly SidebarTask[];
+  /** 「对话 N」里的 N 是**全部对话数**，不受当前筛选与分页影响。 */
+  taskCount?: number;
+  /** 「文稿 N」里的 N；读不到就不画那个数字。 */
+  documentCount?: number;
   selectedTaskId: string | null;
   collapsed: boolean;
   workspaceSection: WorkspaceSection;
   onWorkspaceSelect: (section: WorkspaceSection) => void;
   onCollapsedChange: (collapsed: boolean) => void;
   onSelectTask: (taskId: string) => void;
+  /** 分组头里的「＋」：新建一次对话。 */
   onNewTask: () => void;
   onOpenDocuments: () => void;
   onOpenSettings: () => void;
+  /** 设置页开着的时候，「设置」那一格要说得出“现在在这里”。 */
+  settingsOpen?: boolean;
+  /** 文稿栏开着的时候，「文稿」那一格同理。 */
+  documentsOpen?: boolean;
   searchValue: string;
   onSearchChange: (value: string) => void;
   loading?: boolean;
@@ -90,9 +105,25 @@ const ARCHIVE_LABELS: Record<ArchiveFilter, string> = {
   all: '全部',
 };
 
+/** 项目标记：名字第一个字，色块用 accent-tint（设计里 20×20 / 圆角 6）。 */
+function ProjectMark({ name }: { name: string }) {
+  const initial = [...name.trim()][0] ?? '·';
+  return (
+    <span
+      aria-hidden
+      className="grid size-5 shrink-0 place-items-center rounded-[6px] bg-accent-tint text-[11px] font-medium text-accent-ink"
+    >
+      {initial}
+    </span>
+  );
+}
+
 export function SidebarNav({
   projectName,
+  onOpenProjectSwitcher,
   tasks,
+  taskCount,
+  documentCount,
   selectedTaskId,
   collapsed,
   workspaceSection,
@@ -102,6 +133,8 @@ export function SidebarNav({
   onNewTask,
   onOpenDocuments,
   onOpenSettings,
+  settingsOpen = false,
+  documentsOpen = false,
   searchValue,
   onSearchChange,
   loading = false,
@@ -112,16 +145,84 @@ export function SidebarNav({
   archive = 'active',
   onArchiveChange,
 }: SidebarNavProps) {
+  const conversations = taskCount ?? tasks.length;
+
+  // 折叠轨道是**另一套摆法**，不是把展开那一栏“隐形”（Figma 201：项目标记 / 展开 / 新建对话 /
+  // 四个目的地 / 设置）。F01 量过的毛病是“文字还在 Tab 序列里”；这里干脆不渲染列表与搜索。
+  if (collapsed) {
+    return (
+      <aside
+        data-sidebar-collapsed="true"
+        aria-label="项目与创作任务"
+        className="flex h-full flex-col items-center gap-1.5 bg-page py-3 text-ink"
+      >
+        <button
+          type="button"
+          onClick={onOpenProjectSwitcher}
+          disabled={onOpenProjectSwitcher === undefined}
+          aria-label="切换项目"
+          title={projectName}
+          className="grid size-7 shrink-0 place-items-center rounded-control hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          <ProjectMark name={projectName} />
+        </button>
+        <button
+          type="button"
+          onClick={() => onCollapsedChange(false)}
+          aria-expanded={false}
+          aria-controls="sidebar-task-list"
+          aria-label="展开任务侧栏"
+          title="展开任务侧栏"
+          className="sidebar-toggle grid size-7 shrink-0 place-items-center rounded-full text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          <SidebarCollapse className="sidebar-collapse-control size-4" aria-hidden />
+          <SidebarExpand className="sidebar-expand-control size-4" aria-hidden />
+        </button>
+        <button
+          type="button"
+          onClick={onNewTask}
+          aria-label="新建对话"
+          title="新建对话"
+          className="grid size-[26px] shrink-0 place-items-center rounded-full text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+        >
+          <Plus className="size-3.5" aria-hidden />
+        </button>
+        <nav aria-label="项目内容" className="flex flex-col items-center gap-1.5">
+          <CollapsedAction icon={<Home className="size-[18px]" aria-hidden />} label="文稿" active={documentsOpen} onClick={onOpenDocuments} />
+          <CollapsedAction icon={<BookStack className="size-[18px]" aria-hidden />} label="故事资料" active={workspaceSection === 'story'} onClick={() => onWorkspaceSelect('story')} />
+          <CollapsedAction icon={<GraphUp className="size-[18px]" aria-hidden />} label="图谱" active={workspaceSection === 'graph'} onClick={() => onWorkspaceSelect('graph')} />
+          <CollapsedAction icon={<Delivery className="size-[18px]" aria-hidden />} label="交付" active={workspaceSection === 'delivery'} onClick={() => onWorkspaceSelect('delivery')} />
+        </nav>
+        <span className="flex-1" />
+        <CollapsedAction
+          icon={<Settings className="size-[18px]" aria-hidden />}
+          label="设置"
+          active={settingsOpen === true}
+          onClick={onOpenSettings}
+        />
+      </aside>
+    );
+  }
   return (
     <aside
       data-sidebar-collapsed={collapsed ? 'true' : 'false'}
       aria-label="项目与创作任务"
-      className="flex h-full flex-col gap-2 bg-page text-ink"
+      className="flex h-full flex-col gap-2 bg-page p-3 text-ink"
     >
-      <div className="sidebar-row sidebar-project-row flex items-center gap-1 px-2 pt-2">
-        <span className={collapsed ? 'sr-only' : 'sidebar-copy truncate text-[13px] font-semibold'}>
-          {projectName}
-        </span>
+      {/* 行 · 顶部 · 项目与折叠：项目切换 184×28（含标记、名字、箭头）＋ 折叠 28×28。 */}
+      <div className="sidebar-row sidebar-project-row flex items-center gap-1">
+        <button
+          type="button"
+          onClick={onOpenProjectSwitcher}
+          disabled={onOpenProjectSwitcher === undefined}
+          aria-label="切换项目"
+          title={projectName}
+          className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-control bg-surface px-1.5 text-left transition-colors duration-150 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent disabled:hover:bg-surface"
+        >
+          <ProjectMark name={projectName} />
+          <span className="sidebar-copy min-w-0 flex-1 truncate text-[13px] font-medium">{projectName}</span>
+          <ArrowDown className="sidebar-copy size-3.5 shrink-0 text-ink-3" aria-hidden />
+        </button>
         {/* One control, two stacked icons. Two buttons would both be named
             "展开任务侧栏" while collapsed, which reads as a duplicate to a screen
             reader and puts an unreachable control in the tab order. */}
@@ -132,174 +233,191 @@ export function SidebarNav({
           aria-controls="sidebar-task-list"
           aria-label={collapsed ? '展开任务侧栏' : '折叠任务侧栏'}
           title={collapsed ? '展开任务侧栏' : '折叠任务侧栏'}
-          className="sidebar-toggle size-7 shrink-0 rounded-full text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          className="sidebar-toggle grid size-7 shrink-0 place-items-center rounded-full text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
         >
           <SidebarCollapse className="sidebar-collapse-control size-4" aria-hidden />
           <SidebarExpand className="sidebar-expand-control size-4" aria-hidden />
         </button>
       </div>
 
-      <div className="sidebar-row px-2">
-        <Button
-          variant="primary"
-          size="sm"
-          className="w-full justify-start"
-          onClick={onNewTask}
-          aria-label="新建创作任务"
-        >
-          <Plus className="size-4" aria-hidden />
-          <span className="sidebar-copy">新建任务</span>
-        </Button>
-      </div>
+      {/* 分组 · 对话：分组头（计数＋新建）／工具行（搜索＋归档）／列表。 */}
+      <section aria-label="对话" className="flex min-h-0 flex-1 flex-col gap-0.5">
+        <div className="sidebar-row sidebar-conversation-head flex h-7 items-center gap-1.5 rounded-control bg-hover-2 pr-0.5 pl-1.5">
+          <ArrowDown className="sidebar-copy size-3 shrink-0 text-ink-3" aria-hidden />
+          <span className="sidebar-copy text-[13px]">对话</span>
+          <span className="sidebar-copy text-[13px] text-ink-3" data-testid="conversation-count">
+            {conversations}
+          </span>
+          <span className="flex-1" />
+          <button
+            type="button"
+            onClick={onNewTask}
+            aria-label="新建对话"
+            title="新建对话"
+            className="grid size-6 shrink-0 place-items-center rounded-control bg-surface text-ink-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+          >
+            <Plus className="size-3.5" aria-hidden />
+          </button>
+        </div>
 
-      <div className="sidebar-row sidebar-workspace-actions px-2">
-        <nav aria-label="创作工作区" className="flex flex-col gap-0.5">
-          <WorkspaceAction
-            icon={<BookStack className="size-5 shrink-0" aria-hidden />}
-            label="故事资料"
-            active={workspaceSection === 'story'}
-            onClick={() => onWorkspaceSelect('story')}
-          />
-          <WorkspaceAction
-            icon={<Delivery className="size-5 shrink-0" aria-hidden />}
-            label="交付"
-            active={workspaceSection === 'delivery'}
-            onClick={() => onWorkspaceSelect('delivery')}
-          />
-        </nav>
-      </div>
-
-      {/* 折叠时这些内容整块隐形（标题 opacity 0），但控件本身还留在 Tab 序列里 ——
-          F01 在真浏览器里量到键盘用户会走进一条看不见文字的 36px 窄栏。隐形就退出可达。 */}
-      <div className="sidebar-row sidebar-copy px-2" inert={collapsed}>
-        <label className="sr-only" htmlFor="sidebar-search">
-          搜索任务
-        </label>
-        <div className="relative">
-          <Search
-            className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-ink-3"
-            aria-hidden
-          />
-          <input
-            id="sidebar-search"
-            type="search"
-            value={searchValue}
-            onChange={(event) => onSearchChange(event.target.value)}
-            placeholder="搜索任务"
-            className="h-8 w-full rounded-control bg-field pr-7 pl-8 text-[13px] text-ink shadow-inset-field placeholder:text-ink-3"
-          />
-          {searchValue && (
-            <button
-              type="button"
-              onClick={() => onSearchChange('')}
-              aria-label="清除搜索"
-              className="absolute top-1/2 right-1.5 size-5 -translate-y-1/2 rounded-full text-ink-3 hover:bg-hover hover:text-ink"
-            >
-              <Xmark className="size-3.5" aria-hidden />
-            </button>
+        <div className="sidebar-row sidebar-copy flex items-center gap-1">
+          <label className="sr-only" htmlFor="sidebar-search">
+            搜索对话
+          </label>
+          <div className="relative min-w-0 flex-1">
+            <Search
+              className="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-ink-3"
+              aria-hidden
+            />
+            <input
+              id="sidebar-search"
+              type="search"
+              value={searchValue}
+              onChange={(event) => onSearchChange(event.target.value)}
+              placeholder="搜索对话"
+              className="h-7 w-full rounded-control bg-field pr-6 pl-6 text-[12px] text-ink placeholder:text-ink-3"
+            />
+            {searchValue && (
+              <button
+                type="button"
+                onClick={() => onSearchChange('')}
+                aria-label="清除搜索"
+                className="absolute top-1/2 right-1 size-5 -translate-y-1/2 rounded-full text-ink-3 hover:bg-hover hover:text-ink"
+              >
+                <Xmark className="size-3.5" aria-hidden />
+              </button>
+            )}
+          </div>
+          {onArchiveChange && (
+            <div className="relative w-[62px] shrink-0">
+              <select
+                aria-label="任务归档筛选"
+                value={archive}
+                onChange={(event) => onArchiveChange(event.target.value as ArchiveFilter)}
+                className="h-7 w-full appearance-none rounded-control bg-field pr-4 pl-1.5 text-[12px] text-ink-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+              >
+                {(['active', 'archived', 'all'] as const).map((option) => (
+                  <option key={option} value={option}>
+                    {ARCHIVE_LABELS[option]}
+                  </option>
+                ))}
+              </select>
+              <ArrowDown
+                className="pointer-events-none absolute top-1/2 right-1 size-2.5 -translate-y-1/2 text-ink-3"
+                aria-hidden
+              />
+            </div>
           )}
         </div>
-      </div>
 
-      {onArchiveChange && (
-        <div className="sidebar-row sidebar-copy px-2" inert={collapsed}>
-          <SegmentedControl
-            ariaLabel="任务归档筛选"
-            options={['active', 'archived', 'all'] as const}
-            labels={ARCHIVE_LABELS}
-            value={archive}
-            onChange={onArchiveChange}
-            className="w-full"
-          />
-        </div>
-      )}
-
-      <nav
-        id="sidebar-task-list"
-        aria-label="当前项目的创作任务"
-        inert={collapsed}
-        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
-      >
-        {error ? (
-          <TaskState text={error} tone="red" />
-        ) : loading ? (
-          <TaskState text="正在载入任务…" />
-        ) : tasks.length === 0 ? (
-          <TaskState
-            text={searchValue ? `没有匹配「${searchValue}」的任务` : '还没有创作任务'}
-          />
-        ) : (
-          <ul className="flex flex-col gap-0.5">
-            {tasks.map((task) => {
-              const selected = task.id === selectedTaskId;
-              return (
-                <li key={task.id}>
-                  <button
-                    type="button"
-                    aria-current={selected ? 'true' : undefined}
-                    onClick={() => onSelectTask(task.id)}
-                    className={cn(
-                      'sidebar-row flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left',
-                      selected ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
-                    )}
-                  >
-                    <span className="sidebar-copy min-w-0 flex-1">
-                      <span className="block truncate text-[13px]">{task.title}</span>
-                      <span className="block truncate text-[11px] text-ink-3">
-                        {task.updatedAtLabel}
+        <nav
+          id="sidebar-task-list"
+          aria-label="当前项目的创作任务"
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          {error ? (
+            <TaskState text={error} tone="red" />
+          ) : loading ? (
+            <TaskState text="正在载入任务…" />
+          ) : tasks.length === 0 ? (
+            <TaskState text={searchValue ? `没有匹配「${searchValue}」的任务` : '还没有对话'} />
+          ) : (
+            <ul className="flex flex-col gap-0.5">
+              {tasks.map((task) => {
+                const selected = task.id === selectedTaskId;
+                return (
+                  <li key={task.id}>
+                    <button
+                      type="button"
+                      aria-current={selected ? 'true' : undefined}
+                      onClick={() => onSelectTask(task.id)}
+                      className={cn(
+                        'sidebar-row flex min-h-12 w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left',
+                        selected ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+                      )}
+                    >
+                      <span className="sidebar-copy min-w-0 flex-1">
+                        <span className="block truncate text-[13px]">{task.title}</span>
+                        <span className="block truncate text-[11px] text-ink-3">
+                          {task.updatedAtLabel}
+                        </span>
                       </span>
-                    </span>
-                    {task.attention ? (
-                      <StatusPill
-                        tone={ATTENTION_TONE[task.attention]}
-                        dot={false}
-                        className="shrink-0 text-[11px]"
-                      >
-                        {ATTENTION_LABEL[task.attention]}
-                      </StatusPill>
-                    ) : null}
-                    {task.archived && (
-                      <StatusPill dot={false} className="shrink-0 text-[11px]">
-                        已归档
-                      </StatusPill>
-                    )}
-                    {selected && !collapsed && (
-                      <Check className="size-3.5 shrink-0 text-ink-3" aria-hidden />
-                    )}
-                  </button>
+                      {task.attention ? (
+                        <StatusPill
+                          tone={ATTENTION_TONE[task.attention]}
+                          dot={false}
+                          className="shrink-0 text-[11px]"
+                        >
+                          {ATTENTION_LABEL[task.attention]}
+                        </StatusPill>
+                      ) : null}
+                      {task.archived && (
+                        <StatusPill dot={false} className="shrink-0 text-[11px]">
+                          已归档
+                        </StatusPill>
+                      )}
+                      {selected && !collapsed && (
+                        <Check className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+              {hasMore && onLoadMore && (
+                <li>
+                  <Button
+                    variant="quiet"
+                    size="xs"
+                    className="w-full"
+                    onClick={onLoadMore}
+                    disabled={loadingMore}
+                    aria-busy={loadingMore || undefined}
+                  >
+                    加载更多
+                    <ArrowDown className="size-3.5" aria-hidden />
+                  </Button>
                 </li>
-              );
-            })}
-            {hasMore && onLoadMore && (
-              <li>
-                <Button
-                  variant="quiet"
-                  size="xs"
-                  className="w-full"
-                  onClick={onLoadMore}
-                  disabled={loadingMore}
-                  aria-busy={loadingMore || undefined}
-                >
-                  加载更多
-                  <ArrowDown className="size-3.5" aria-hidden />
-                </Button>
-              </li>
-            )}
-          </ul>
-        )}
+              )}
+            </ul>
+          )}
+        </nav>
+      </section>
+
+      {/* 导航 · 项目内容：文稿（开文稿栏）／故事资料／图谱／交付。 */}
+      <nav aria-label="项目内容" className="sidebar-row sidebar-workspace-actions flex flex-col gap-0.5">
+        <NavItem
+          icon={<Home className="size-[18px] shrink-0" aria-hidden />}
+          label="文稿"
+          active={documentsOpen}
+          count={documentCount}
+          onClick={onOpenDocuments}
+        />
+        <NavItem
+          icon={<BookStack className="size-[18px] shrink-0" aria-hidden />}
+          label="故事资料"
+          active={workspaceSection === 'story'}
+          onClick={() => onWorkspaceSelect('story')}
+        />
+        <NavItem
+          icon={<GraphUp className="size-[18px] shrink-0" aria-hidden />}
+          label="图谱"
+          active={workspaceSection === 'graph'}
+          onClick={() => onWorkspaceSelect('graph')}
+        />
+        <NavItem
+          icon={<Delivery className="size-[18px] shrink-0" aria-hidden />}
+          label="交付"
+          active={workspaceSection === 'delivery'}
+          onClick={() => onWorkspaceSelect('delivery')}
+        />
       </nav>
 
-      <div className="sidebar-row sidebar-footer-actions flex flex-col gap-2 border-t border-line px-2 py-2">
-        <FooterAction
-          icon={<Home className="size-4" aria-hidden />}
-          label="文稿工作区"
-          onClick={onOpenDocuments}
-        >
-          文稿工作区
-        </FooterAction>
+      {/* 底部 · 设置：它是单独一条，不跟在「项目内容」四格里。 */}
+      <div className="sidebar-row sidebar-footer-actions border-t border-line pt-2">
         <FooterAction
           icon={<Settings className="size-4" aria-hidden />}
           label="设置"
+          active={settingsOpen === true}
           onClick={onOpenSettings}
         >
           设置
@@ -312,11 +430,14 @@ export function SidebarNav({
 function FooterAction({
   icon,
   label,
+  active = false,
   children,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
+  /** 这一格现在是不是作者所在的地方。 */
+  active?: boolean;
   children: ReactNode;
   onClick: () => void;
 }) {
@@ -325,8 +446,12 @@ function FooterAction({
       type="button"
       onClick={onClick}
       aria-label={label}
+      aria-pressed={active}
       title={label}
-      className="sidebar-row sidebar-footer-action flex items-center gap-2 rounded-control px-2 py-1.5 text-[13px] text-ink-2 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+      className={cn(
+        'sidebar-row sidebar-footer-action flex h-8 w-full items-center gap-2 rounded-lg px-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+      )}
     >
       {icon}
       <span className="sidebar-copy">{children}</span>
@@ -334,7 +459,42 @@ function FooterAction({
   );
 }
 
-function WorkspaceAction({
+function NavItem({
+  icon,
+  label,
+  active,
+  count,
+  onClick,
+}: {
+  icon: ReactNode;
+  label: string;
+  active: boolean;
+  /** 读不到就不画（设计里只有「文稿」那一格有数）。 */
+  count?: number;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={active}
+      title={label}
+      onClick={onClick}
+      className={cn(
+        'sidebar-row sidebar-workspace-action flex h-8 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
+      )}
+    >
+      {icon}
+      <span className="sidebar-copy min-w-0 flex-1 truncate">{label}</span>
+      {count !== undefined && (
+        <span className="sidebar-copy text-[13px] text-ink-3">{count}</span>
+      )}
+    </button>
+  );
+}
+
+function CollapsedAction({
   icon,
   label,
   active,
@@ -353,12 +513,11 @@ function WorkspaceAction({
       title={label}
       onClick={onClick}
       className={cn(
-        'sidebar-row sidebar-workspace-action flex min-h-9 w-full cursor-pointer items-center gap-2 rounded-control px-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+        'grid size-7 shrink-0 place-items-center rounded-lg transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
         active ? 'bg-hover-2 text-ink' : 'text-ink-2 hover:bg-hover hover:text-ink',
       )}
     >
       {icon}
-      <span className="sidebar-copy">{label}</span>
     </button>
   );
 }

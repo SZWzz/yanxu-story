@@ -1183,6 +1183,66 @@ async def remove_story_visibility_grant(grant_id: str, project_id: str | None = 
         raise story_http_error(exc) from exc
 
 
+# ------------------------------------------------------------------ #
+# V08 形象图：照 `visibility-grants` 那一族的形状（列表 / 挂靠 / 摘掉）。
+# 上传走已有的 `POST /upload-media`；这里只存路径，不搬运像素。
+# ------------------------------------------------------------------ #
+
+
+@api_router.get("/story/assets", tags=["Story"])
+async def list_story_assets(
+    record_type: str | None = None,
+    record_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    project_id: str | None = None,
+):
+    try:
+        store = get_story_store(project_id)
+        assets, page = _page_rows(
+            store.list_assets,
+            record_type=record_type,
+            record_id=record_id,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "assets": assets,
+            **page,
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/assets", tags=["Story"])
+async def add_story_asset(data: dict, project_id: str | None = None):
+    """把一个已上传的图片挂到某个槽上；同一个槽再挂一次就是换图。"""
+
+    try:
+        return get_story_store(project_id).add_asset(
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            role=data.get("role", ""),
+            media_path=data.get("media_path", ""),
+            label=data.get("label", ""),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/assets/{asset_id}", tags=["Story"])
+async def remove_story_asset(asset_id: str, project_id: str | None = None):
+    """摘图是"作者撤掉了"，不是"没这东西" ⇒ 找不到报 4xx（与撤名同一句理由）。"""
+
+    try:
+        removed = get_story_store(project_id).remove_asset(asset_id)
+        if removed is None:
+            raise StoryStateError(f"story asset not found: {asset_id}")
+        return removed
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.get("/story/scope", tags=["Story"])
 async def read_story_record_scope(
     record_type: str,

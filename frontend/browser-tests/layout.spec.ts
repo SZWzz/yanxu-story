@@ -66,22 +66,32 @@ test.describe('narrow window', () => {
 
     const switcher = page.getByRole('navigation', { name: '工作面切换' });
     await expect(switcher).toBeVisible();
-    await switcher.getByRole('button', { name: '任务' }).click();
+    await switcher.getByRole('tab', { name: '对话' }).click();
     await expect(conversation).toBeVisible();
     await expect(dock).toBeHidden();
   });
 
   test('the collapsed rail never wraps its text into a single column', async ({ page }) => {
     await page.goto('/');
-    // A footer label, not the empty-list message: T14 made the rail server-backed, so
-    // "no tasks" is no longer something a run can count on. The wrapping risk is the
-    // same for any CJK string in the 36px rail.
-    const emptyState = page.getByText('文稿工作区');
-    await expect(emptyState).toBeInViewport();
-    const box = await emptyState.boundingBox();
-    // The regression is vertical wrapping: 7 characters one per line stacks to
-    // ~164px (7 line boxes plus the element's own py-3). A single clipped line
-    // measures ~44px, so 60 separates the two without tracking exact metrics.
-    expect(box!.height).toBeLessThan(60);
+    // 首屏 101（Figma 201）之后折叠轨道是**另一套摆法**：只有图标，没有文字。
+    // 所以这条量具换成两条真事实：轨道里没有任何可见文案（没有可竖排的字），
+    // 而且每一格的点击区域都在 36px 轨道里、高度不超过一行。
+    const rail = page.locator('[data-sidebar-collapsed="true"]');
+    await expect(rail).toBeVisible();
+    const visibleText = (await rail.innerText()).trim();
+    // 唯一允许出现的是项目标记那一个字（Figma 201 的 20×20 色块）；任何更长的文案
+    // 都会在 36px 轨道里竖排，那正是这条量具要拦的。
+    expect(visibleText.length, `折叠轨道里出现了文案：${visibleText}`).toBeLessThanOrEqual(1);
+
+    const buttons = rail.getByRole('button');
+    const heights: number[] = [];
+    for (let index = 0; index < (await buttons.count()); index += 1) {
+      const box = await buttons.nth(index).boundingBox();
+      expect(box, '折叠轨道里有一格没有几何尺寸').not.toBeNull();
+      heights.push(box!.height);
+      expect(box!.width, '折叠轨道里的点击区域宽于轨道').toBeLessThanOrEqual(36);
+    }
+    expect(heights.length, '折叠轨道里没有可数的控件').toBeGreaterThan(3);
+    expect(Math.max(...heights), '折叠轨道里有控件高得多行').toBeLessThan(60);
   });
 });

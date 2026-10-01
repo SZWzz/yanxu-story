@@ -86,7 +86,7 @@ test('界面切到「自动执行」：PATCH 被收下、服务端记住这一�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(TITLE);
+  await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();

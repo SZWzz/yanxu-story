@@ -34,14 +34,16 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(sessionTitle);
+  await page.getByLabel('搜索对话').fill(sessionTitle);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: sessionTitle });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByRole('button').click();
 
-  const toggle = page.getByRole('button', { name: /本章任务/ });
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // 入口在控制行的「＋」菜单里（Figma 101：输入卡片只留一行控件）。
   await expect(page.getByRole('region', { name: '本章任务详情' })).toHaveCount(0);
+  await page.getByRole('button', { name: '添加参考或章节任务' }).click();
+  const toggle = page.getByRole('menuitem', { name: '本章任务' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
   const panel = page.getByRole('region', { name: '本章任务详情' });
   await expect(panel.getByRole('heading', { name: title })).toBeVisible();
@@ -58,9 +60,7 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   await page.getByRole('button', { name: '收起文稿工作区' }).click();
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect(toggle).toBeVisible();
-  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  // 面板开着就一直在（菜单点完自己收起，所以这里不再去点那颗入口）。
   await expect(panel).toBeVisible();
   const dimensions = await page.evaluate(() => ({
     viewport: window.innerWidth,
@@ -70,8 +70,14 @@ test('章节任务按需显示当前目标，模型未配置时仍可打开文�
   expect(dimensions.document).toBeLessThanOrEqual(dimensions.viewport);
   expect(dimensions.panel).toBeLessThanOrEqual(dimensions.viewport);
 
-  await toggle.focus();
-  await page.keyboard.press('Tab');
-  await expect(page.getByRole('combobox', { name: '选择章节' })).toBeFocused();
+  // 键盘够得着面板里的第一个控件：从面板自己开始 Tab，不写死步数。
+  const chapterSelect = page.getByRole('combobox', { name: '选择章节' });
+  await panel.focus().catch(() => {});
+  let reached = false;
+  for (let step = 0; step < 4 && !reached; step += 1) {
+    await page.keyboard.press('Tab');
+    reached = await chapterSelect.evaluate((node) => node === document.activeElement);
+  }
+  expect(reached, '本章任务面板里按 Tab 走不到「选择章节」').toBe(true);
   await page.screenshot({ path: test.info().outputPath('chapter-task-panel-390px.png'), fullPage: true });
 });

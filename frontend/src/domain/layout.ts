@@ -10,6 +10,8 @@ export const LAYOUT = {
   dockMinPx: 520,
   dockTreeMinPx: 180,
   dockTreeMaxPx: 220,
+  /** 草稿树占文稿栏的比例：Figma 017 在 676px 的栏里要的是 216px。 */
+  dockTreeRatio: 0.32,
   /** Expanded dock defaults to ~55-60% of the main content remainder. */
   dockDefaultRatio: 0.575,
   narrowBreakpointPx: 1280,
@@ -65,7 +67,18 @@ export function shouldAutoCollapseSidebar(availablePx: number): boolean {
 }
 
 /** The tree lives inside the dock and must never exceed the dock itself. */
+/**
+ * 稿树那一栏的宽度（Figma 017）：跟着文稿栏的比例走，夹在 180–220 之间，也不超过栏宽。
+ *
+ * 这里原来是 `Math.max(LAYOUT.dockTreeMinPx, 0)` —— `0` 是个没填的占位符，式子恒等于 180，
+ * 于是"按比例"从来没发生过：676px 的栏里树本该 216，实测只有 180，正文因此少了 36px。
+ * 单测当时只断言"落在 [180,220] 内"，抓不到这件事（F04 §里记着这一条）。
+ */
 export function dockTreeWidth(dockWidthPx: number): number {
-  const band = Math.min(LAYOUT.dockTreeMaxPx, Math.max(LAYOUT.dockTreeMinPx, 0));
-  return Math.min(band, dockWidthPx);
+  if (dockWidthPx <= 0) return LAYOUT.dockTreeMinPx;
+  const wanted = Math.round(dockWidthPx * LAYOUT.dockTreeRatio);
+  return Math.max(
+    LAYOUT.dockTreeMinPx,
+    Math.min(LAYOUT.dockTreeMaxPx, wanted, Math.round(dockWidthPx)),
+  );
 }

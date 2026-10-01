@@ -904,6 +904,25 @@ class StoryStateStore:
                 CREATE INDEX IF NOT EXISTS idx_story_visibility_grants_project_record
                     ON story_visibility_grants(project_id, record_type, record_id, entity_id);
 
+                /* V08 形象图：一个槽一条（人物立绘 / 地点场景图 / 世界设定示意图 / 组织徽记）。
+                   像素文件不在库里 —— 那一列存的是 `POST /upload-media` 回来的相对路径，
+                   与文稿同一套路径纪律。`role` 决定比例，所以「同一个槽只有一个」写成唯一约束。 */
+                CREATE TABLE IF NOT EXISTS story_assets (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL,
+                    record_type TEXT NOT NULL,
+                    record_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    media_path TEXT NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(project_id, record_type, record_id, role)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_story_assets_project_record
+                    ON story_assets(project_id, record_type, record_id);
+
                 CREATE INDEX IF NOT EXISTS idx_entities_project_kind
                     ON entities(project_id, kind, name);
                 CREATE INDEX IF NOT EXISTS idx_facts_project_subject
@@ -1594,6 +1613,8 @@ class StoryStateStore:
             "story_disclosures",
             # DEC-007 的 POV 名单：与认知同侧，先于实体与关系删，逐表计数才说实话。
             "story_visibility_grants",
+            # V08 形象图：挂在任意权威记录上，也先于它们删，否则计数会少报一张。
+            "story_assets",
             # K03 的关系阶段与故事位置：episode 先于关系，边先于位置（外键是刻意保留的 ——
             # 阶段不能比它所依附的关系活得久）。节点先于事件与故事线。
             "story_thread_nodes",
@@ -6167,6 +6188,12 @@ class StoryStateStore:
                 if visibility == "pov-limited"
                 else []
             )
+            # V08：形象图与名单同一纪律 —— 报数不报路径，图片永进 prompt。
+            asset_total = connection.execute(
+                "SELECT COUNT(*) AS total FROM story_assets WHERE project_id = ? AND record_type = ?"
+                " AND record_id = ?",
+                (self.project_id, resolved_type, resolved_id),
+            ).fetchone()
             ordinals = self._ordinals(
                 connection,
                 [
@@ -6197,6 +6224,8 @@ class StoryStateStore:
             # 这道门自己报得出来：哪一档可见性、名单上有几个人（0 就是"作者还没点名"）
             "visibility": visibility or "",
             "pov_grant_count": len(pov_grants),
+            # 形象图只报张数；路径不在这一答复里，也就无从进模型输入。
+            "asset_count": int(asset_total["total"]) if asset_total is not None else 0,
             "coverage_gap": False,
             "reason": "",
             "reasons": [],
@@ -6441,6 +6470,122 @@ class StoryStateStore:
     def _all_visibility_grants(self) -> list[dict[str, Any]]:
         return self.list_visibility_grants()
 
+    # ------------------------------------------------------------------
+    # V08 形象图：一个槽一条挂靠。像素文件在文稿目录里，库里只存相对路径；
+    # 角色（role）决定比例，也决定「同一个槽只有一个」。
+    # ------------------------------------------------------------------
+
+    def add_asset(
+        self,
+        *,
+        record_type: str,
+        record_id: str,
+        role: str,
+        media_path: str,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """把一个已上传的图片挂到某个槽上；同一个槽重复挂就是换图，不是多一张。"""
+
+        clean_role = self._required_text(role, "role")
+        clean_path = self._required_text(media_path, "media_path")
+        now = _now()
+        with self._connect() as connection:
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            existing = connection.execute(
+                "SELECT * FROM story_assets WHERE project_id = ? AND record_type = ? AND record_id = ?"
+                " AND role = ?",
+                (self.project_id, resolved_type, resolved_id, clean_role),
+            ).fetchone()
+            if existing is not None:
+                asset_id = existing["id"]
+                connection.execute(
+                    "UPDATE story_assets SET media_path = ?, label = ?, updated_at = ? WHERE id = ?",
+                    (clean_path, str(label or ""), now, asset_id),
+                )
+            else:
+                asset_id = self._new_id("asset")
+                connection.execute(
+                    """
+                    INSERT INTO story_assets (
+                        id, project_id, record_type, record_id, role, media_path, label,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        asset_id, self.project_id, resolved_type, resolved_id, clean_role,
+                        clean_path, str(label or ""), now, now,
+                    ),
+                )
+            row = connection.execute("SELECT * FROM story_assets WHERE id = ?", (asset_id,)).fetchone()
+        return self._asset_row(row)
+
+    def list_assets(
+        self,
+        *,
+        record_type: str | None = None,
+        record_id: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        clean_type = str(record_type or "").strip() or None
+        clean_id = str(record_id or "").strip() or None
+        window, window_params = _pagination_window(limit, offset)
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM story_assets WHERE project_id = ?
+                  AND (? IS NULL OR record_type = ?) AND (? IS NULL OR record_id = ?)
+                ORDER BY created_at, id
+                """ + window,
+                (self.project_id, clean_type, clean_type, clean_id, clean_id, *window_params),
+            ).fetchall()
+        return [self._asset_row(row) for row in rows]
+
+    def remove_asset(self, asset_id: str) -> dict[str, Any] | None:
+        """摘掉一个槽里的图；没这一条就回 None（没图可摘不是数据事故）。"""
+
+        clean = self._required_text(asset_id, "asset_id")
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM story_assets WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            ).fetchone()
+            if row is None:
+                return None
+            removed = self._asset_row(row)
+            connection.execute(
+                "DELETE FROM story_assets WHERE id = ? AND project_id = ?", (clean, self.project_id)
+            )
+        return removed
+
+    def asset_count(self, *, record_type: str, record_id: str) -> int:
+        """只报数，不报路径：模型那一面拿到的就是这个整数。"""
+
+        with self._connect() as connection:
+            resolved_type, resolved_id = self._resolve_scope_reference(connection, record_type, record_id)
+            row = connection.execute(
+                "SELECT COUNT(*) AS total FROM story_assets WHERE project_id = ? AND record_type = ?"
+                " AND record_id = ?",
+                (self.project_id, resolved_type, resolved_id),
+            ).fetchone()
+        return int(row["total"]) if row is not None else 0
+
+    @staticmethod
+    def _asset_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project_id": row["project_id"],
+            "record_type": row["record_type"],
+            "record_id": row["record_id"],
+            "role": row["role"],
+            "media_path": row["media_path"],
+            "label": row["label"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def _all_assets(self) -> list[dict[str, Any]]:
+        return self.list_assets()
+
     def _record_visibility(
         self, connection: sqlite3.Connection, record_type: str, record_id: str
     ) -> str | None:
@@ -6554,6 +6699,47 @@ class StoryStateStore:
                     entity_id,
                     grant.get("created_at", _now()),
                     grant.get("updated_at", _now()),
+                ),
+            )
+
+    def _restore_asset_rows(
+        self, connection: sqlite3.Connection, snapshot: Mapping[str, Any]
+    ) -> None:
+        """形象图的挂靠随提交历史回来；引用必须指向**这一次恢复出来的**记录。"""
+
+        for item in snapshot.get("assets", []) or []:
+            asset = dict(item)
+            if asset.get("project_id") != self.project_id:
+                raise StoryStateError("commit contains a cross-project asset")
+            record_type = self._required_text(asset.get("record_type"), "asset.record_type")
+            if record_type not in SCOPE_RECORD_TYPES:
+                raise StoryStateError(f"commit contains an unsupported asset record type: {record_type}")
+            record_id = self._required_text(asset.get("record_id"), "asset.record_id")
+            table = SCOPE_RECORD_TYPES[record_type]
+            if connection.execute(
+                f"SELECT 1 FROM {table} WHERE id = ? AND project_id = ?",  # noqa: S608
+                (record_id, self.project_id),
+            ).fetchone() is None:
+                raise StoryStateError(
+                    f"commit contains an asset about a missing record: {record_type}:{record_id}"
+                )
+            connection.execute(
+                """
+                INSERT INTO story_assets (
+                    id, project_id, record_type, record_id, role, media_path, label,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    self._required_text(asset.get("id"), "asset.id"),
+                    self.project_id,
+                    record_type,
+                    record_id,
+                    self._required_text(asset.get("role"), "asset.role"),
+                    self._required_text(asset.get("media_path"), "asset.media_path"),
+                    str(asset.get("label") or ""),
+                    asset.get("created_at", _now()),
+                    asset.get("updated_at", _now()),
                 ),
             )
 
@@ -7186,6 +7372,8 @@ class StoryStateStore:
             # DEC-007：作者点过的 POV 名单也是正典的一部分 —— 恢复把许可抹掉，等于在作者
             # 没动手的情况下把某个人物从"能看这批材料的人"里拿出去。
             "visibility_grants": self._all_visibility_grants(),
+            # V08：形象图的挂靠同样是正典（谁挂着哪张图），恢复不能把它抹成空槽。
+            "assets": self._all_assets(),
             "narrative": narrative,
         }
 
@@ -7355,7 +7543,9 @@ class StoryStateStore:
                 base_snapshot.get("visibility_grants", []),
                 target_snapshot.get("visibility_grants", []),
             ),
-            "card_sets": self._diff_collection(
+            "assets": self._diff_collection(
+                base_snapshot.get("assets", []), target_snapshot.get("assets", [])
+            ),            "card_sets": self._diff_collection(
                 (base_snapshot.get("narrative") or {}).get("card_sets", []),
                 (target_snapshot.get("narrative") or {}).get("card_sets", []),
             ),
@@ -7427,6 +7617,9 @@ class StoryStateStore:
                 # K03：阶段先于关系、边先于位置 —— 关系一删，挂在它身上的阶段就没有归属了。
                 connection.execute("DELETE FROM story_cognitions WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM story_disclosures WHERE project_id = ?", (self.project_id,))
+                # V08：挂靠没有指向实体的外键（record_type/record_id 是间接引用），不显式清就会留下来
+                # 指向一次恢复后已不存在的记录。
+                connection.execute("DELETE FROM story_assets WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM story_thread_nodes WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM story_events WHERE project_id = ?", (self.project_id,))
                 connection.execute("DELETE FROM relationship_episodes WHERE project_id = ?", (self.project_id,))
@@ -7682,6 +7875,7 @@ class StoryStateStore:
                 self._restore_story_phase_rows(connection, snapshot)
                 self._restore_cognition_rows(connection, snapshot)
                 self._restore_visibility_grant_rows(connection, snapshot)
+                self._restore_asset_rows(connection, snapshot)
         except (KeyError, sqlite3.IntegrityError) as exc:
             raise StoryStateError("commit restore failed; current state was not published") from exc
 

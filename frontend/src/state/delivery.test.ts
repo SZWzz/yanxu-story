@@ -28,6 +28,8 @@ const artifact = (over: Partial<DeliveryArtifact> = {}): DeliveryArtifact => ({
   projectId: 'alpha',
   format: 'markdown',
   status: 'generated',
+  fileName: '决裂之后.md',
+  byteSize: 41 * 1024,
   hasFile: true,
   chapterCount: 1,
   createdAt: '',

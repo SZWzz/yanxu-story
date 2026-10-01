@@ -66,7 +66,30 @@ vi.mock('../../services/story', async (importOriginal) => ({
   fetchRelationships: vi.fn(async () => ({ kind: 'ok', relationships: [] })),
   fetchRelationshipEpisodes: vi.fn(async () => ({ kind: 'ok', episodes: [] })),
   fetchStoryPositions: vi.fn(async () => ({ kind: 'ok', positions: [] })),
-  fetchStoryGraph: vi.fn(),
+  // 详情卡尾部两条只读事实：默认「没有名单、没有披露」，判定走服务端的空可见性。
+  fetchStoryRecordScope: vi.fn(async () => ({
+    kind: 'ok',
+    scope: {
+      record_type: 'entity', record_id: '', viewer_entity_id: null, purpose: 'author_view',
+      visibility: '', pov_grant_count: 0, occurred_at_position_id: null, disclosed_at_position_id: null,
+      evidence_state: 'fresh', degraded: false, allowed: true, reasons: [],
+    },
+  })),
+  fetchStoryVisibilityGrants: vi.fn(async () => ({ kind: 'ok', grants: [], hasMore: false })),
+  fetchStoryDisclosures: vi.fn(async () => ({ kind: 'ok', disclosures: [], hasMore: false })),
+  fetchStoryAssets: vi.fn(async () => ({ kind: 'ok', assets: [], hasMore: false })),
+  // 详情卡的「关联章节 / 故事线」两行读一次焦点邻域：给一个空图，别让它落到 undefined。
+  fetchStoryGraph: vi.fn(async () => ({
+    kind: 'ok',
+    graph: {
+      project_id: 'alpha', nodes: [], edges: [],
+      scope: {
+        purpose: 'author_view', viewer_entity_id: null, at_position_id: null,
+        reader_position_id: null, filtered: false, limited: false,
+      },
+      page: null, withheld: [],
+    },
+  })),
   fetchStoryEvents: vi.fn(async () => ({ kind: 'ok', events: [] })),
   fetchStoryEvent: vi.fn(async () => ({ kind: 'not-found' })),
   fetchThreadNodes: vi.fn(async () => ({ kind: 'ok', nodes: [] })),
@@ -248,6 +271,7 @@ describe('story panel', () => {
           depth: 1, node_limit: 100, edge_limit: 200, truncated: false,
           can_continue: false, continuation: null,
         },
+        withheld: [],
       },
     });
     await mount();
@@ -407,6 +431,13 @@ describe('story panel', () => {
     expect(detail.textContent).toContain('friend');
     expect(detail.textContent).toContain('灯塔');
     expect(detail.textContent).toContain('第一章.md · 段 3 · 她握着钥匙');
+
+    // Figma 204 的「关联」四行式：关系 / 关联章节 / 事实 / 故事线。
+    const summary = within(detail).getByTestId('entity-relations-summary').textContent ?? '';
+    for (const label of ['关系', '关联章节', '事实', '故事线']) {
+      expect(summary, `关联摘要里没有「${label}」那一行`).toContain(label);
+    }
+    expect(summary).toContain('1 条');
   });
 
   it('keeps entity detail result cards at or below fifty across all related record groups', async () => {

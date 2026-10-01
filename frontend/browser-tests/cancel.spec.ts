@@ -63,7 +63,7 @@ test('进行中的回合：按下取消，服务端收下并停在「已取消�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(TITLE);
+  await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();

@@ -72,7 +72,7 @@ test('Provider 不可达说清楚是哪一格，改回配置后点重试真的�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(TITLE);
+  await page.getByLabel('搜索对话').fill(TITLE);
   const row = page.locator('#sidebar-task-list li').filter({ hasText: TITLE });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();
@@ -123,7 +123,7 @@ test('首条消息连接中断后保留输入，并用同一请求快照核对�
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill('首连恢复这一格');
+  await page.getByLabel('搜索对话').fill('首连恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '首连恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();
@@ -173,7 +173,7 @@ test('服务端已接受但回执损坏时仍保留 request id 并幂等重试',
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill('回执损坏恢复这一格');
+  await page.getByLabel('搜索对话').fill('回执损坏恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '回执损坏恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();
@@ -227,7 +227,7 @@ test('服务端已接受但返回 5xx 时仍用原 request id 核对结果', asy
 
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill('提交后 5xx 恢复这一格');
+  await page.getByLabel('搜索对话').fill('提交后 5xx 恢复这一格');
   const row = page.locator('#sidebar-task-list li').filter({ hasText: '提交后 5xx 恢复这一格' });
   await expect(row).toHaveCount(1);
   await row.getByRole('button').click();

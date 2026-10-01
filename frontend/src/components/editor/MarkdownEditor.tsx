@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
-import { EditorView, keymap } from '@codemirror/view';
+import { EditorView, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { syntaxHighlighting, defaultHighlightStyle } from '@codemirror/language';
+import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
+import { tags } from '@lezer/highlight';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
@@ -47,6 +48,36 @@ export function hasEditorState(documentId: string) {
   return editorStates.has(documentId);
 }
 
+/**
+ * 语法主题记号表（Figma 附录 B · 014）。
+ *
+ * 一条规则：**标记一律后退，正文是唯一的主角**。accent 只给两样东西 ——
+ * 链接，以及当前行的行号标；列表标记、引用标记、`**`、`#`、机器注释全部退到 ink-3。
+ * 之前这里用的是 CodeMirror 的 `defaultHighlightStyle`：标记与正文一样亮，
+ * 而 `<!-- storyide:chapter -->` 这种机器标记和小说正文抢同一层级。
+ */
+const storyideHighlightStyle = HighlightStyle.define([
+  {
+    tag: [tags.heading1, tags.heading2, tags.heading3, tags.heading4, tags.heading5, tags.heading6],
+    // 字号不变（保住 28px 行网格），只加粗：标题不是"更大"，是"更清楚"。
+    fontWeight: '600',
+    color: 'var(--color-ink)',
+  },
+  { tag: tags.strong, fontWeight: '600', color: 'var(--color-ink)' },
+  { tag: tags.emphasis, fontStyle: 'italic' },
+  { tag: [tags.link, tags.url], color: 'var(--color-accent-ink)', textDecoration: 'underline' },
+  {
+    tag: tags.monospace,
+    color: 'var(--color-ink)',
+    backgroundColor: 'var(--color-inset)',
+    borderRadius: '3px',
+    padding: '0 2px',
+  },
+  // 引用正文比正文淡一档；引用标记与其它标记一起退到最淡。
+  { tag: tags.quote, color: 'var(--color-ink-2)' },
+  { tag: [tags.processingInstruction, tags.comment], color: 'var(--color-ink-3)' },
+]);
+
 const editorTheme = EditorView.theme({
   '&': { height: '100%', backgroundColor: 'transparent', color: 'inherit' },
   '&.cm-focused': { outline: 'none' },
@@ -56,7 +87,22 @@ const editorTheme = EditorView.theme({
     lineHeight: '1.75',
   },
   '.cm-content': { padding: '10px 12px', caretColor: 'var(--color-orange)' },
-  '.cm-gutters': { display: 'none' },
+  // 行号栏 36px（设计 102/103）：正文从第 37px 起，正文行宽因此才是量过的那个数。
+  '.cm-gutters': {
+    display: 'block',
+    minWidth: '36px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: 'var(--color-ink-3)',
+  },
+  '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 8px', minWidth: '36px' },
+  // 当前行：行号提亮 + 加粗，左侧 2px accent 标；行本身不换底色（设计里没有底色）。
+  '.cm-activeLineGutter': {
+    color: 'var(--color-ink)',
+    fontWeight: '600',
+    backgroundColor: 'transparent',
+    boxShadow: 'inset 2px 0 0 var(--color-accent)',
+  },
   '.cm-activeLine': { backgroundColor: 'transparent' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
     backgroundColor: 'var(--color-accent-tint)',
@@ -73,7 +119,9 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
     history(),
     search(),
     markdown({ base: markdownLanguage }),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    lineNumbers(),
+    highlightActiveLineGutter(),
+    syntaxHighlighting(storyideHighlightStyle, { fallback: true }),
     EditorView.lineWrapping,
     editorTheme,
     listContinuationKeymap,

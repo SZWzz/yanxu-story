@@ -3,6 +3,7 @@ import { useEffect } from 'react';
 import { Button } from '../../components/ui/Button';
 import { deliveryDownloadHref } from '../../services/delivery';
 import { useDeliveryStore } from '../../state/delivery';
+import { updatedLabel } from '../../lib/time';
 
 /**
  * 交付入口 (T18 第 4 步): preflight, the author's own 生成 action, and the list of
@@ -19,6 +20,14 @@ const ISSUE_TEXT: Record<string, string> = {
   chapter_not_completed: '有章节还没标成已完成',
   chapter_content_missing: '有章节的正文文件读不到',
 };
+
+/** `41 KB`：作者看的是"这份有多大"，不是"有多少字节"。 */
+function byteSizeLabel(bytes: number | null): string {
+  if (bytes === null) return '—';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 export function DeliveryPanel({
   projectId,
@@ -133,9 +142,14 @@ export function DeliveryPanel({
               data-testid="delivery-artifact-row"
               className="flex items-center gap-2 border-b border-line py-1.5"
             >
-              <span className="font-medium">{artifact.format}</span>
-              <span className="text-ink-3">{artifact.chapterCount} 章</span>
-              <span className="truncate text-ink-3">{artifact.id}</span>
+              {/* Figma 205 的一行是：文件名 · 格式 · 大小 · 时间 · 下载。
+                  以前这里摆的是 `artifact.id` 与章节数 —— 那是服务端的主键，作者认不出来。 */}
+              <span className="min-w-0 flex-1 truncate font-medium" title={artifact.fileName || artifact.id}>
+                {artifact.fileName || `${artifact.id}.${artifact.format}`}
+              </span>
+              <span className="shrink-0 text-ink-3">{artifact.format}</span>
+              <span className="shrink-0 text-ink-3">{byteSizeLabel(artifact.byteSize)}</span>
+              <span className="shrink-0 text-ink-3">{updatedLabel(artifact.createdAt)}</span>
               <a
                 className="ml-auto shrink-0 underline"
                 href={deliveryDownloadHref(projectId, artifact.id)}

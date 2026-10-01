@@ -170,8 +170,9 @@
 }
 
 /* ══ SidebarNav slice — beautiful-ui globals.css:424-505 ══ */
+/* 首屏 101 把轨道内边距改成 12px（p-3），行宽就是容器宽；写死 208 会让每一行右边短 8px。 */
 .sidebar-row {
-  width: 208px;
+  width: 100%;
   transition-duration: var(--sidebar-copy-duration);
   transition-timing-function: var(--sidebar-easing);
 }
@@ -207,12 +208,11 @@
 }
 
 [data-sidebar-collapsed='true'] .sidebar-row {
-  width: 36px;
+  width: 100%;
 }
 
 [data-sidebar-collapsed='true'] .sidebar-project-row {
   justify-content: center;
-  padding-inline: 0;
 }
 
 [data-sidebar-collapsed='true'] .sidebar-footer-actions {

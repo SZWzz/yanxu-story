@@ -242,7 +242,7 @@ export function StoryGraphPanel({
             <span>{graph.nodes.length} 条资料 · {graph.edges.length} 条边</span>
             <span>{graph.scope.filtered ? '已按所选人物视角过滤' : '作者范围'}</span>
             {graph.scope.limited ? <span role="status" className="text-orange">部分资料受当前范围限制，隐藏身份不会显示。</span> : null}
-            {graph.page.truncated ? <span role="status" className="text-orange">已到本次上限；可从可见节点重新聚焦继续。</span> : null}
+            {graph.page?.truncated ? <span role="status" className="text-orange">已到本次上限；可从可见节点重新聚焦继续。</span> : null}
           </div>
           {refreshing ? <p role="status" className="mt-1 text-[11px] text-ink-3">正在更新当前局部图…</p> : null}
           <div className="mt-2 max-h-80 overflow-auto rounded border border-line bg-inset" aria-hidden="true">
@@ -353,7 +353,7 @@ export function StoryGraphPanel({
               ) : null}
             </section>
           </div>
-          {graph.page.can_continue && graph.page.continuation === 'increase-depth' ? (
+          {graph.page?.can_continue && graph.page.continuation === 'increase-depth' ? (
             <Button size="sm" variant="ghost" className="mt-2" onClick={() => setDepth(2)}>
               再展开一层
             </Button>

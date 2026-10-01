@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import sqlite3
 from threading import Event, Thread
 
@@ -1770,6 +1771,27 @@ def test_delivery_artifact_reports_external_source_edits_without_rewriting_histo
     changed_title = narrative.get_delivery(second["id"])
     assert changed_title["freshness"]["state"] == "stale"
     assert changed_title["freshness"]["reason"] == "chapter_metadata_changed"
+
+
+def test_the_delivery_list_reports_a_file_name_and_a_byte_size(tmp_path):
+    """Figma 205 那一行列的是「决裂之后.md · md · 41 KB · 昨天 14:20」：文件名与大小。
+
+    这两格以前只能靠界面自己拼（于是它摆出的是服务端主键 `delivery_x`）——
+    作者认不出那是哪一份，也看不出它有多大。
+    """
+
+    store, _adapter, chapter = make_chapter(tmp_path, title="第一章")
+    store.update_chapter(chapter["id"], status="completed")
+    narrative = NarrativeStore(store, notes_root=tmp_path)
+    artifact = narrative.create_delivery(format="markdown", title="交付快照")
+
+    listed = narrative.list_deliveries()
+    row = next(item for item in listed if item["id"] == artifact["id"])
+    assert row["file_name"].endswith(".md")
+    assert row["byte_size"] == os.path.getsize(artifact["artifact_path"])
+    assert row["byte_size"] > 0
+    # 路径本身仍然不出接口：界面拿文件名与大小，下载走 /download。
+    assert "artifact_path" in row  # 服务端内部字段仍在（下载要用），但界面不读它
 
 
 def test_narrative_rows_are_included_in_story_commit_restore(tmp_path):

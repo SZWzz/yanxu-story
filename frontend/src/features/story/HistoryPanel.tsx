@@ -39,6 +39,7 @@ const COLLECTION_LABELS: Record<string, string> = {
   cognitions: '人物认知',
   disclosures: '读者披露',
   visibility_grants: 'POV 名单',
+  assets: '形象图',
   card_sets: '卡片组',
   story_cards: '故事卡',
   narrative_runs: '生成运行',

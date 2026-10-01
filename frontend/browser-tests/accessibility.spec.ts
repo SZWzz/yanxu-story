@@ -35,17 +35,6 @@ async function importDocs(request: APIRequestContext, items: { path: string; con
 
 test.describe('T20 §10.1 视觉与可访问性', () => {
   test('窄屏下故事资料与高级资料分组标签不竖排，也不撑破版面', async ({ page }) => {
-    const lineCount = (node: Element) => {
-      const out: { label: string; lines: number }[] = [];
-      for (const button of Array.from(node.querySelectorAll('button'))) {
-        const text = button.firstChild;
-        if (!text) continue;
-        const range = document.createRange();
-        range.selectNodeContents(text);
-        out.push({ label: button.textContent ?? '', lines: range.getClientRects().length });
-      }
-      return out;
-    };
     for (const width of [1600, 700] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto('/');
@@ -117,19 +106,23 @@ test.describe('T20 §10.1 视觉与可访问性', () => {
           expect(box!.height, `${width}px 下「${name}」菜单高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
           checked.push(name);
         }
-        {
+        if (width === 1600) {
+          // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
+          // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
           const name = '任务归档筛选';
-          const control = page.getByRole('tablist', { name });
+          const control = page.getByRole('combobox', { name });
           await expect(control, `${width}px 下找不到「${name}」控件`).toBeVisible();
+          const box = await control.boundingBox();
+          expect(box, `「${name}」控件没有几何尺寸`).not.toBeNull();
+          expect(box!.height, `${width}px 下「${name}」高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
+          expect(box!.height, `${width}px 下「${name}」点击区域不足 24px`).toBeGreaterThanOrEqual(24);
           checked.push(name);
-          const stacked = await control.evaluate(lineCount);
-          expect(stacked.length, `「${name}」里没有可数的选项文本`).toBeGreaterThan(1);
-          expect(
-            stacked.filter((tab) => tab.lines > 1).map((tab) => tab.label),
-            `${width}px 下「${name}」的选项竖排成多行`,
-          ).toEqual([]);
         }
-        expect(checked).toEqual(['任务类型', '授权模式', '任务归档筛选']);
+        // 700px 那一档轨道已经折成 36px 的图标条（Figma 201/202），搜索与归档筛选
+        // 不在这一档提供 —— 折叠轨道有没有可竖排的文案由 layout.spec.ts 量。
+        expect(checked).toEqual(
+          width === 1600 ? ['任务类型', '授权模式', '任务归档筛选'] : ['任务类型', '授权模式'],
+        );
     }
   });
 

@@ -100,7 +100,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto(`${backend.origin}/`);
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByRole('button').click();
@@ -154,7 +154,7 @@ test('作者确认章节报告后可逐段接受、保存恢复并显式写入�
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
   await resumedSessionRow.getByRole('button').click();

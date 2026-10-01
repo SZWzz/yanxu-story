@@ -191,6 +191,8 @@ _OPTIONAL_COUNTED_TABLES = (
     # DEC-007 的 POV 名单：丢了它，恢复完"这条只给谁看"会整体退回"没人被点过名"，
     # 而那一格在 POV 生成里读起来就是"作者还没写许可"，不是"许可被丢了"。
     "story_visibility_grants",
+    # V08 形象图：挂靠关系本身就是作者写的正典（哪个槽挂着哪张图）。
+    "story_assets",
 )
 
 

@@ -2,6 +2,7 @@ import { type Ref, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
+import { fetchProviderModels } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore } from '../../state/settings';
 import { useThemeStore } from '../../state/theme';
 
@@ -38,6 +39,10 @@ export function SettingsPanel({
   const theme = useThemeStore((state) => state.theme);
   const setTheme = useThemeStore((state) => state.setTheme);
   const [draft, setDraft] = useState({ provider: '', baseUrl: '', model: '', apiKey: '', reasoningEffort: '' });
+  /** Model 的真下拉选项：来自 POST /story/model-settings/models（这条接口此前前端一次都没调过）。 */
+  const [catalog, setCatalog] = useState<{ kind: 'loading' | 'ready' | 'failed'; models: string[]; message: string }>({
+    kind: 'loading', models: [], message: '',
+  });
 
   useEffect(() => {
     void load(projectId);
@@ -54,6 +59,32 @@ export function SettingsPanel({
       reasoningEffort: current.reasoningEffort || settings.reasoningEffort,
     }));
   }, [settings]);
+
+  // 换 provider 之后模型清单就不再是上一家的了；列不出来时保留手填那一格，并把服务端的话说出来。
+  useEffect(() => {
+    if (!settings) return;
+    let live = true;
+    setCatalog({ kind: 'loading', models: [], message: '' });
+    void fetchProviderModels(projectId, { provider: settings.provider }).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setCatalog({
+          kind: 'ready',
+          models: result.catalog.models,
+          message: result.catalog.status === 'failed'
+            ? result.catalog.message ?? result.catalog.code ?? '模型清单没列出来'
+            : '',
+        });
+        return;
+      }
+      if (result.kind === 'refused') setCatalog({ kind: 'failed', models: [], message: result.message });
+      else if (result.kind === 'unauthorized') setCatalog({ kind: 'failed', models: [], message: '需要登录。' });
+      else setCatalog({ kind: 'failed', models: [], message: result.detail });
+    });
+    return () => {
+      live = false;
+    };
+  }, [projectId, settings]);
 
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
@@ -72,9 +103,6 @@ export function SettingsPanel({
   return (
     <section
       aria-label="模型与连接设置"
-      role="dialog"
-      aria-modal="true"
-      tabIndex={-1}
       ref={ref}
       className="flex h-full min-h-0 flex-col gap-3 overflow-auto rounded-lg border border-line bg-surface p-4 text-[13px]"
       data-testid="settings-panel"
@@ -112,12 +140,34 @@ export function SettingsPanel({
         </label>
         <label className="flex flex-col gap-1">
           Model
-          <input
-            aria-label="model"
-            className="rounded border border-line bg-inset px-2 py-1"
-            value={draft.model}
-            onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
-          />
+          {catalog.kind === 'ready' && catalog.models.length > 0 ? (
+            <select
+              aria-label="model"
+              className="rounded border border-line bg-inset px-2 py-1"
+              value={draft.model}
+              onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
+            >
+              {catalog.models.includes(draft.model) ? null : (
+                <option value={draft.model}>{draft.model || '（当前未设置）'}</option>
+              )}
+              {catalog.models.map((option) => (
+                <option key={option} value={option}>{option}</option>
+              ))}
+            </select>
+          ) : (
+            <input
+              aria-label="model"
+              className="rounded border border-line bg-inset px-2 py-1"
+              value={draft.model}
+              onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
+            />
+          )}
+          {catalog.kind === 'loading' ? <span className="text-[11px] text-ink-3">正在列模型…</span> : null}
+          {catalog.kind === 'failed' || catalog.message !== '' ? (
+            <span role="status" data-testid="model-catalog-note" className="text-[11px] text-ink-3">
+              模型清单：{catalog.kind === 'failed' ? '没列出来' : '按服务端给的算'}（{catalog.message}）
+            </span>
+          ) : null}
         </label>
         <label className="flex flex-col gap-1 sm:col-span-2">
           Base URL
