@@ -1,11 +1,13 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  addStoryVisibilityGrant,
   fetchStoryDisclosures,
   fetchStoryPositions,
   fetchStoryRecordScope,
   fetchStoryVisibilityGrants,
+  removeStoryVisibilityGrant,
   type StoryRecordScope,
 } from '../../services/story';
 import { EntityScopeSections } from './EntityScopeSections';
@@ -14,6 +16,8 @@ vi.mock('../../services/story', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   fetchStoryRecordScope: vi.fn(),
   fetchStoryVisibilityGrants: vi.fn(),
+  addStoryVisibilityGrant: vi.fn(),
+  removeStoryVisibilityGrant: vi.fn(),
   fetchStoryDisclosures: vi.fn(),
   fetchStoryPositions: vi.fn(),
 }));
@@ -60,13 +64,14 @@ beforeEach(() => {
   });
 });
 
-function mount(refreshToken = 0) {
+function mount(refreshToken = 0, entityOptions: Array<{ id: string; label: string }> = []) {
   render(
     <EntityScopeSections
       projectId="alpha"
       recordType="entity"
       recordId="ent_1"
       namesById={namesById}
+      entityOptions={entityOptions}
       refreshToken={refreshToken}
     />,
   );
@@ -97,9 +102,44 @@ describe('EntityScopeSections', () => {
     });
     mount();
 
-    await waitFor(() => expect(screen.getByTestId('visibility-grants').textContent).toContain('2 位 · 沈砚 · 李元朗'));
+    await waitFor(() => expect(screen.getByTestId('visibility-grants').textContent).toContain('2 位'));
+    expect(screen.getByTestId('visibility-grants').textContent).toContain('沈砚 · 李元朗');
     expect(screen.getByText('仅指名')).toBeTruthy();
     expect(screen.getByText('这条资料只有名单里点名的人能用；其余资料沿用「公开」。')).toBeTruthy();
+  });
+
+  it('lets the author manage the list from the 名单 row, and says who is on it', async () => {
+    vi.mocked(fetchStoryRecordScope).mockResolvedValue({
+      kind: 'ok', scope: scope({ visibility: 'pov-limited', pov_grant_count: 1 }),
+    });
+    vi.mocked(fetchStoryVisibilityGrants).mockResolvedValue({
+      kind: 'ok', hasMore: false,
+      grants: [{
+        id: 'g1', project_id: 'alpha', record_type: 'entity', record_id: 'ent_1',
+        entity_id: 'ent_1', created_at: '', updated_at: '',
+      }],
+    });
+    mount(0, [
+      { id: 'ent_1', label: '沈砚' },
+      { id: 'ent_2', label: '李元朗' },
+    ]);
+
+    const manage = await screen.findByRole('button', { name: '管理' });
+    expect(manage.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(manage);
+    const panel = await screen.findByTestId('visibility-manage');
+
+    // 已经在名单上的人不再出现在候选里；候选只带名字，不带别的资料内容。
+    expect(within(panel).queryByRole('option', { name: '沈砚' })).toBeNull();
+    expect(within(panel).getByRole('option', { name: '李元朗' })).toBeTruthy();
+    fireEvent.change(within(panel).getByLabelText('把这条资料点名给'), { target: { value: 'ent_2' } });
+    fireEvent.click(within(panel).getByRole('button', { name: '加入名单' }));
+    await waitFor(() => expect(addStoryVisibilityGrant).toHaveBeenCalledWith('alpha', {
+      recordType: 'entity', recordId: 'ent_1', entityId: 'ent_2',
+    }));
+
+    fireEvent.click(await within(panel).findByRole('button', { name: '撤下' }));
+    await waitFor(() => expect(removeStoryVisibilityGrant).toHaveBeenCalledWith('alpha', 'g1'));
   });
 
   it('states a private record never enters model input, author scope included', async () => {

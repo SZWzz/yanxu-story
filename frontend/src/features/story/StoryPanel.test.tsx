@@ -277,7 +277,9 @@ describe('story panel', () => {
     await mount();
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
-    fireEvent.click(screen.getByRole('button', { name: '查看局部图' }));
+    // 局部图收进了卡头的「⋯」（Figma 204：卡头只留 编辑 与 ⋯）。
+    fireEvent.click(screen.getByRole('button', { name: '更多' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '查看局部图' }));
     const relationship = await screen.findByRole('button', { name: /林九.*朋友.*周闻/ });
     fireEvent.click(relationship);
     fireEvent.click(screen.getByRole('button', { name: '打开资料与证据' }));
@@ -313,8 +315,9 @@ describe('story panel', () => {
     expect(screen.getByRole('treeitem', { name: '人物 01' })).toBeTruthy();
     expect(screen.queryByRole('treeitem', { name: '人物 51' })).toBeNull();
 
+    // 设计里搜索没有单独的「搜索」按钮：改完按回车就查（服务端那条 q= 参数还在）。
     fireEvent.change(screen.getByRole('textbox', { name: '搜索设定' }), { target: { value: '灯塔' } });
-    fireEvent.click(screen.getByRole('button', { name: '搜索设定' }));
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索设定' }), { key: 'Enter' });
     expect(await screen.findByRole('treeitem', { name: '灯塔守望者' })).toBeTruthy();
     await waitFor(() => expect(fetchEntities).toHaveBeenNthCalledWith(3, 'alpha', {
       kind: '', status: 'active', q: '灯塔', limit: 50, offset: 0,
@@ -346,9 +349,11 @@ describe('story panel', () => {
     await mount();
 
     const tree = screen.getByRole('tree', { name: '人物与地点资料树' });
-    const characterGroup = within(tree).getByRole('treeitem', { name: /Character/ });
+    // 分组头跟着**服务端的 kind** 走；内建几类显示中文名（Figma 204 的「人物 3」），
+    // 作者自定义的类型照服务端 label 显示。
+    const characterGroup = within(tree).getByRole('treeitem', { name: /人物/ });
     const character = within(tree).getByRole('treeitem', { name: '林九' });
-    const placeGroup = within(tree).getByRole('treeitem', { name: /place/i });
+    const placeGroup = within(tree).getByRole('treeitem', { name: /地点/ });
     const place = within(tree).getByRole('treeitem', { name: '旧港' });
     expect(tree.textContent).toContain('别名：守塔人、九爷');
     expect(character.getAttribute('aria-level')).toBe('2');
@@ -372,7 +377,8 @@ describe('story panel', () => {
 
     const detail = screen.getByRole('complementary', { name: '林九详情' });
     expect(detail.textContent).toContain('调查者');
-    fireEvent.click(within(detail).getByRole('button', { name: '打开 人物.md' }));
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '打开 人物.md' }));
     expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
   });
 
@@ -390,7 +396,10 @@ describe('story panel', () => {
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = screen.getByRole('complementary', { name: '林九详情' });
-    expect(detail.textContent).toContain('暂无对应文档');
+    // 没有承载文档时「⋯」里就不给"打开"那一项，而不是在卡头挂一句灰字。
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    expect(within(detail).queryByRole('menuitem', { name: /^打开 / })).toBeNull();
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
 
     fireEvent.click(within(detail).getByRole('button', { name: '编辑资料' }));
     fireEvent.change(within(detail).getByLabelText('资料简介'), { target: { value: '临时修改' } });
@@ -597,7 +606,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
 
     const summary = await screen.findByRole('region', { name: '人物认知摘要' });
-    expect(summary.textContent).toContain('未登记');
+    // 分区先出现、内容后到（服务端答"没有认知行"之后才是这句）；load 期间断言会读到"读取中"。
+    await waitFor(() => expect(summary.textContent).toContain('未登记'));
     expect(summary.textContent).not.toContain('明确不知情');
   });
 
@@ -903,7 +913,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建资料' }));
 
     await waitFor(() => expect(useStoryStore.getState().entities.some((row) => row.name === '沈二')).toBe(true));
-    expect(screen.queryByTestId('story-entity-row')).toBeNull();
+    // 两栏常驻（Figma 204）：建完列表还在原地，新那一条就在里面，右侧换成了它的卡。
+    expect(screen.getAllByTestId('story-entity-row').length).toBeGreaterThan(0);
     expect(screen.getByRole('complementary', { name: '沈二详情' })).toBeTruthy();
     expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('人物.md'))).toBe(true);
   });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ArrowRight, MoreHoriz, TextSquare } from 'iconoir-react';
 
 import { EntityScopeSections } from './EntityScopeSections';
 import { EntityAssetSlot } from './EntityAssetSlot';
@@ -39,6 +40,21 @@ const COGNITION_STANCE_LABELS: Record<string, string> = {
   misbelieves: '误解',
   doubts: '怀疑',
   unaware: '明确不知情',
+};
+
+/** 故事线的状态也用作者的话（设计里写「推进中」）。 */
+const THREAD_STATUS_LABELS: Record<string, string> = {
+  open: '推进中',
+  resolved: '已收束',
+  dormant: '搁置',
+  archived: '已归档',
+};
+
+/** 状态徽章用作者的话（Figma 204 的「已确认」），不是 `active` 这种枚举值。 */
+const ENTITY_STATUS_LABELS: Record<string, string> = {
+  active: '已确认',
+  archived: '已归档',
+  stale: '待核实',
 };
 
 function failureText(result: { kind: string; detail?: string }) {
@@ -416,7 +432,10 @@ function RelationshipCard({
 export function EntityDetailPanel({
   projectId,
   entity,
+  kindLabel,
   namesById,
+  entityOptions,
+  entitySummaries = {},
   relationTypes,
   sourcePath,
   refreshToken,
@@ -431,7 +450,13 @@ export function EntityDetailPanel({
 }: {
   projectId: string;
   entity: StoryEntityRow;
+  /** 这一类的作者可读名（服务端 `entity-types` 给的 label），卡片头上那枚徽章用它。 */
+  kindLabel?: string;
   namesById: ReadonlyMap<string, string>;
+  /** 「可见性 · 管理」里能点名的人（作者侧数据）。 */
+  entityOptions?: ReadonlyArray<{ id: string; label: string }>;
+  /** 列表里已经加载过的那些资料的简介：关联行写「与X（简介）」时先看这里。 */
+  entitySummaries?: Record<string, string>;
   relationTypes: { id: string; label?: string }[];
   sourcePath: string | null;
   refreshToken: number;
@@ -491,6 +516,8 @@ export function EntityDetailPanel({
   const [counterparts, setCounterparts] = useState<PagedListing<StoryEntityRow>>({ kind: 'idle' });
   const [counterpartId, setCounterpartId] = useState('');
   const [counterpartNames, setCounterpartNames] = useState<Record<string, string>>({});
+  /** 对端的简介：设计里那一行写的是「与李元朗（守城人）」，括号里是它的简介。 */
+  const [counterpartSummaries, setCounterpartSummaries] = useState<Record<string, string>>({});
   const [counterpartLoadingMore, setCounterpartLoadingMore] = useState(false);
   const [relationshipSaving, setRelationshipSaving] = useState(false);
   const [relationshipMessage, setRelationshipMessage] = useState<string | null>(null);
@@ -498,7 +525,20 @@ export function EntityDetailPanel({
    * 「关联章节 / 故事线」这两格的数据（Figma 204 的四行式）。
    * 图上一次读回这个资料的邻域就够了 —— 不为了两个数字再开第二条接口。
    */
-  const [neighbours, setNeighbours] = useState<{ chapters: string[]; threads: string[] } | null>(null);
+  const [neighbours, setNeighbours] = useState<{
+    chapters: string[];
+    threads: Array<{ label: string; status: string }>;
+  } | null>(null);
+  /** 常用设定那一块的行：资料自己的 metadata。 */
+  const metadataRows = Object.entries(entity.metadata ?? {}).flatMap(([key, value]) =>
+    typeof value === 'string' || typeof value === 'number'
+      ? [[key, String(value)] as [string, string]]
+      : value === null || value === undefined || typeof value === 'object'
+        ? []
+        : [[key, String(value)] as [string, string]],
+  );
+  /** 卡片头那两个动作之外的都收进「⋯」（Figma 204）。 */
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const beginEdit = () => {
     setDraft({ name: entity.name, summary: entity.summary });
@@ -782,6 +822,16 @@ export function EntityDetailPanel({
     return namesById.get(otherId) ?? counterpartNames[otherId] ?? otherId;
   };
 
+  /** 「与X（简介）」：简介读不到就只写名字，不编一句话。 */
+  const otherEntityLabel = (relationship: StoryRelationshipRow) => {
+    const otherId = relationship.source_entity_id === entity.id
+      ? relationship.target_entity_id
+      : relationship.source_entity_id;
+    const name = otherEntityName(relationship);
+    const summary = entitySummaries[otherId] ?? counterpartSummaries[otherId];
+    return summary ? `${name}（${summary}）` : name;
+  };
+
   const relationshipRows = relationships.kind === 'ok' ? relationships.rows : [];
   const visibleRelationships = activeRelationshipPhaseId
     ? relationshipRows.filter((row) => row.id === activeRelationshipPhaseId)
@@ -794,13 +844,45 @@ export function EntityDetailPanel({
     : [];
 
   useEffect(() => {
+    if (relationships.kind !== 'ok') return;
+    const known = new Set(namesById.keys());
+    const unknown = [
+      ...new Set(relationships.rows.flatMap((row) => [row.source_entity_id, row.target_entity_id])),
+    ]
+      .filter((id) => !known.has(id) && counterpartNames[id] === undefined)
+      .slice(0, 20);
+    if (unknown.length === 0) return;
+    let live = true;
+    void Promise.all(
+      unknown.map(async (id) => {
+        const result = await fetchEntity(projectId, id);
+        return result.kind === 'ok' ? ([id, result.entity.name, result.entity.summary] as const) : null;
+      }),
+    ).then((rows) => {
+      if (!live) return;
+      const found = rows.filter((row): row is readonly [string, string, string] => row !== null);
+      if (found.length === 0) return;
+      setCounterpartNames((current) => ({ ...current, ...Object.fromEntries(found.map(([id, name]) => [id, name])) }));
+      setCounterpartSummaries((current) => ({
+        ...current,
+        ...Object.fromEntries(found.filter(([, , summary]) => summary !== '').map(([id, , summary]) => [id, summary])),
+      }));
+    });
+    return () => {
+      live = false;
+    };
+  }, [relationships, namesById, counterpartNames, projectId]);
+
+  useEffect(() => {
     let live = true;
     setNeighbours(null);
     void fetchStoryGraph(projectId, { mode: 'focus', focusType: 'entity', focusId: entity.id, depth: 1 }).then(
       (result) => {
         if (!live || result.kind !== 'ok') return;
         const chapters = result.graph.nodes.filter((node) => node.type === 'chapter').map((node) => node.label);
-        const threads = result.graph.nodes.filter((node) => node.type === 'thread').map((node) => node.label);
+        const threads = result.graph.nodes
+          .filter((node) => node.type === 'thread')
+          .map((node) => ({ label: node.label, status: node.status }));
         setNeighbours({ chapters, threads });
       },
     );
@@ -809,17 +891,35 @@ export function EntityDetailPanel({
     };
   }, [projectId, entity.id, refreshToken]);
 
+  /** 原文证据汇总：关系与事实两边登记的 evidence 合起来，按"有来源的在前"取最近一条。 */
+  const evidenceRows = [
+    ...(relationships.kind === 'ok' ? relationships.rows : []),
+    ...(facts.kind === 'ok' ? facts.rows : []),
+  ].flatMap((row) =>
+    (Array.isArray(row.evidence) ? row.evidence : []).flatMap((item) => {
+      const evidence = (item ?? {}) as Record<string, unknown>;
+      const source = typeof evidence.source === 'string' ? evidence.source : '';
+      if (source === '') return [];
+      return [{
+        source,
+        locator: typeof evidence.locator === 'string' ? evidence.locator : '',
+        quote: typeof evidence.quote === 'string' ? evidence.quote : '',
+      }];
+    }),
+  );
+
   return (
     <aside
       aria-label={`${entity.name}详情`}
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-line bg-inset p-3"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-window bg-surface shadow-card"
       data-testid="story-entity-detail"
     >
-      <header className="flex items-start gap-2 border-b border-line pb-2">
+      {/* 卡头（Figma 204）：形象图槽位在左，名字与两枚徽章同一行，简介在下一行，
+          右侧只留两个动作 —— 编辑 与 ⋯。来源文档与局部图都收进 ⋯ 里。 */}
+      <header className="flex items-start gap-3 border-b border-line p-4">
         <Button size="sm" variant="ghost" className="shrink-0" onClick={onBack}>
           返回人物与地点
         </Button>
-        {/* V08：形象图槽位就在头一行 —— 空着也不能让卡片因此变形（空态固定 72×96）。 */}
         <EntityAssetSlot
           projectId={projectId}
           recordType="entity"
@@ -838,36 +938,95 @@ export function EntityDetailPanel({
             />
           ) : (
             <>
-              <h2 ref={headingRef} tabIndex={-1} className="truncate text-[15px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent" title={entity.name}>{entity.name}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2
+                  ref={headingRef}
+                  tabIndex={-1}
+                  className="truncate text-[17px] font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                  title={entity.name}
+                >
+                  {entity.name}
+                </h2>
+                <span data-testid="entity-kind-badge" className="rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-2">
+                  {kindLabel ?? entity.kind}
+                </span>
+                <span data-testid="entity-status-badge" className="rounded-full bg-inset px-2 py-0.5 text-[11px] text-ink-2">
+                  {ENTITY_STATUS_LABELS[entity.status] ?? entity.status}
+                </span>
+              </div>
               <p className="mt-1 break-words text-[12px] text-ink-2">{entity.summary || '暂无简介'}</p>
             </>
           )}
-          <p className="mt-1 text-[11px] text-ink-3">{entity.kind} · {entity.status}</p>
         </div>
-        {sourcePath ? (
-          <Button size="sm" variant="ghost" className="shrink-0" onClick={() => onOpenSource(sourcePath)}>
-            打开 {sourcePath}
-          </Button>
-        ) : <span className="shrink-0 text-[11px] text-ink-3">暂无对应文档</span>}
-        {editing ? (
-          <div className="flex shrink-0 flex-wrap gap-1">
-            <Button size="sm" variant="ghost" disabled={saving} onClick={cancelEdit}>取消编辑</Button>
-            <Button size="sm" disabled={saving || !draft.name.trim()} onClick={() => void saveEdit()}>
-              {saving ? '正在保存…' : '保存资料'}
-            </Button>
-          </div>
-        ) : (
-          <Button size="sm" variant="quiet" onClick={beginEdit}>编辑资料</Button>
-        )}
-        <Button
-          size="sm"
-          variant="quiet"
-          aria-expanded={graphOpen}
-          aria-controls={`story-graph-${entity.id}`}
-          onClick={() => setGraphOpen((open) => !open)}
-        >
-          {graphOpen ? '收起局部图' : '查看局部图'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-1">
+          {editing ? (
+            <>
+              <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
+                取消
+              </Button>
+              <Button
+                size="sm"
+                aria-label="保存资料"
+                disabled={saving || !draft.name.trim()}
+                onClick={() => void saveEdit()}
+              >
+                {saving ? '正在保存…' : '保存'}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
+                编辑
+              </Button>
+              <div className="relative">
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  aria-label="更多"
+                  aria-expanded={moreOpen}
+                  aria-haspopup="menu"
+                  onClick={() => setMoreOpen((open) => !open)}
+                >
+                  <MoreHoriz className="size-4" aria-hidden />
+                </Button>
+                {moreOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="更多"
+                    className="absolute top-8 right-0 z-30 w-48 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-expanded={graphOpen}
+                      aria-controls={`story-graph-${entity.id}`}
+                      onClick={() => {
+                        setGraphOpen((open) => !open);
+                        setMoreOpen(false);
+                      }}
+                      className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                    >
+                      {graphOpen ? '收起局部图' : '查看局部图'}
+                    </button>
+                    {sourcePath ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          onOpenSource(sourcePath);
+                          setMoreOpen(false);
+                        }}
+                        className="flex w-full items-center rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                      >
+                        打开 {sourcePath}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+              </div>
+            </>
+          )}
+        </div>
       </header>
 
       <div className="min-h-0 flex-1 space-y-4 overflow-auto py-3 text-[13px]">
@@ -894,6 +1053,21 @@ export function EntityDetailPanel({
             </Button>
           </section>
         ) : null}
+        {/* 常用设定（Figma 204）：这一条资料自己写着的键值行。没有就不画这一块。 */}
+        {metadataRows.length > 0 && activeRelationshipPhaseId === null ? (
+          <section aria-label="常用设定" data-testid="entity-settings-rows">
+            <h3 className="text-[12px] text-ink-3">常用设定</h3>
+            <dl className="mt-1 space-y-0.5 text-[12px]">
+              {metadataRows.map(([key, value]) => (
+                <div key={key} className="flex gap-3">
+                  <dt className="w-12 shrink-0 text-ink-3">{key}</dt>
+                  <dd className="min-w-0 flex-1 break-words">{value}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        ) : null}
+
         {graphOpen ? (
           <div id={`story-graph-${entity.id}`}>
             <StoryGraphPanel
@@ -907,54 +1081,101 @@ export function EntityDetailPanel({
         {/* 关联四行式（Figma 204）：关系 / 关联章节 / 事实 / 故事线。
             下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
         <section aria-label="关联" data-testid="entity-relations-summary">
-          <h3 className="font-medium">关联</h3>
-          <dl className="mt-1 space-y-0.5 text-[12px]">
-            <div className="flex gap-2">
-              <dt className="w-20 shrink-0 text-ink-3">关系</dt>
+          <h3 className="text-[12px] text-ink-3">关联</h3>
+          <dl className="mt-1 space-y-1 text-[12px]">
+            <div className="flex items-start gap-2">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink-3">关系</dt>
               <dd className="min-w-0 flex-1">
                 {relationships.kind === 'ok' ? relationships.rows.length : '—'} 条
                 {relationships.kind === 'ok' && relationships.rows.length > 0 ? (
                   <span className="text-ink-2">
-                    {' · '}
-                    {[...new Set(relationships.rows.map((row) => otherEntityName(row)))].slice(0, 4).join('、')}
+                    {' '}
+                    {[...new Set(relationships.rows.map((row) => otherEntityLabel(row)))].slice(0, 4).join('、')}
                   </span>
                 ) : null}
               </dd>
             </div>
-            <div className="flex gap-2">
-              <dt className="w-20 shrink-0 text-ink-3">关联章节</dt>
+            <div className="flex items-start gap-2">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink-3">关联章节</dt>
               <dd className="min-w-0 flex-1">
                 {neighbours === null ? '读取中…' : `${neighbours.chapters.length} 处`}
                 {neighbours && neighbours.chapters.length > 0 ? (
-                  <span className="text-ink-2"> · {neighbours.chapters.slice(0, 3).join('、')}</span>
+                  <span className="text-ink-2"> 最近：{neighbours.chapters.slice(0, 2).join('、')}</span>
                 ) : null}
               </dd>
             </div>
-            <div className="flex gap-2">
-              <dt className="w-20 shrink-0 text-ink-3">事实</dt>
+            <div className="flex items-start gap-2">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink-3">事实</dt>
               <dd className="min-w-0 flex-1">
                 {facts.kind === 'ok' ? `${facts.rows.length} 条` : '—'}
                 {facts.kind === 'ok' && facts.rows.length > 0 ? (
                   <span className="text-ink-2">
-                    {' · '}
+                    {' '}
                     {facts.rows.filter((row) => row.status === 'active').length} 条已确认、
                     {facts.rows.filter((row) => row.status !== 'active').length} 条待核实
                   </span>
                 ) : null}
               </dd>
             </div>
-            <div className="flex gap-2">
-              <dt className="w-20 shrink-0 text-ink-3">故事线</dt>
+            <div className="flex items-start gap-2">
+              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
+              <dt className="w-16 shrink-0 text-ink-3">故事线</dt>
               <dd className="min-w-0 flex-1">
                 {neighbours === null ? '读取中…' : `${neighbours.threads.length} 条`}
                 {neighbours && neighbours.threads.length > 0 ? (
-                  <span className="text-ink-2"> · {neighbours.threads.slice(0, 3).join('、')}</span>
+                  <span className="text-ink-2">
+                    {' '}
+                    {neighbours.threads
+                      .slice(0, 3)
+                      .map((thread) => `${thread.label} · ${THREAD_STATUS_LABELS[thread.status] ?? thread.status}`)
+                      .join('、')}
+                  </span>
                 ) : null}
               </dd>
             </div>
           </dl>
         </section>
 
+        {/* 原文证据（Figma 204）：一条汇总行 —— 有几条、最近一条在哪，以及跳过去的入口。 */}
+        <section aria-label="原文证据" data-testid="entity-evidence-row">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
+            <span>{evidenceRows.length} 条原文证据</span>
+            <span className="text-ink-3">
+              {evidenceRows.length > 0
+                ? `最近 ${evidenceRows[0].source}${evidenceRows[0].locator ? ` ${evidenceRows[0].locator}` : ''}`
+                : '还没有登记原文证据'}
+            </span>
+            {evidenceRows.length > 0 && evidenceRows[0].source ? (
+              <button
+                type="button"
+                onClick={() => onOpenSource(evidenceRows[0].source)}
+                className="ml-auto shrink-0 text-accent-ink underline"
+              >
+                定位到原文
+              </button>
+            ) : null}
+          </div>
+        </section>
+
+        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
+        {activeRelationshipPhaseId === null ? (
+          <EntityScopeSections
+            projectId={projectId}
+            recordType="entity"
+            recordId={entity.id}
+            namesById={namesById}
+            entityOptions={entityOptions}
+            refreshToken={refreshToken}
+          />
+        ) : null}
+
+        {/* 下面是可编辑的明细：关联（Figma 204 的「管理」那一侧要落在这里）。
+            摘要在上面，作者的一手操作在这里，两边读的是同一份服务端数据。 */}
+        <h3 className="border-t border-line pt-3 text-[12px] text-ink-3">关联明细（可编辑）</h3>
         <section aria-label="关联人物与地点">
           <h3 className="font-medium">关联人物与地点</h3>
           {relationships.kind === 'loading' ? <p role="status" className="mt-1 text-[12px] text-ink-3">读取关系中…</p> : null}
@@ -1169,17 +1390,16 @@ export function EntityDetailPanel({
           /> : null}
         </section> : null}
 
-        {/* 详情卡尾部两条只读事实：可见性与披露。判定与名单都来自服务端，这里只画。 */}
-        {activeRelationshipPhaseId === null ? (
-          <EntityScopeSections
-            projectId={projectId}
-            recordType="entity"
-            recordId={entity.id}
-            namesById={namesById}
-            refreshToken={refreshToken}
-          />
-        ) : null}
       </div>
+
+      {/* 卡脚（Figma 204）：来源与修订次数是只读事实；写操作的按钮在卡头。 */}
+      <footer className="flex items-center gap-2 border-t border-line px-4 py-2 text-[11px] text-ink-3">
+        <span>
+          来源 · {sourcePath ? sourcePath : '手工录入'}
+        </span>
+        {/* 设计写的是「修订 N 次」，服务端只给当前版本号 —— 报版本号，不编一个次数。 */}
+        <span>版本 {entity.revision_id.slice(0, 12)}</span>
+      </footer>
     </aside>
   );
 }
