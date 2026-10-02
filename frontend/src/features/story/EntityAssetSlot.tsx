@@ -43,12 +43,15 @@ export function EntityAssetSlot({
   recordId,
   entityKind,
   refreshToken,
+  initial,
 }: {
   projectId: string;
   recordType: string;
   recordId: string;
   entityKind: string;
   refreshToken: number;
+  /** 空槽里那个字（设计 204 的「沈」）：名字的首字，由调用方给。 */
+  initial?: string;
 }) {
   const spec = ASSET_SLOTS[entityKind];
   const [state, setState] = useState<Load>({ kind: 'loading' });
@@ -136,19 +139,33 @@ export function EntityAssetSlot({
   return (
     <section aria-label={`形象图 · ${spec.label}`} data-testid="entity-asset-slot" className="shrink-0">
       {state.kind === 'ready' ? (
-        <div
-          className="flex items-center justify-center overflow-hidden rounded border border-line bg-inset"
-          style={{ width: 72, height: boxHeight }}
-        >
-          {asset ? (
-            // 永不裁切：contain 而不是 cover，留边由 inset 底填。
+        asset ? (
+          <div
+            className="overflow-hidden rounded border border-line bg-inset"
+            style={{ width: 72, height: boxHeight }}
+          >
+            {/* 永不裁切：contain 而不是 cover，留边由 inset 底填。 */}
             <img
               src={mediaUrl(projectId, asset.media_path)}
               alt={`${spec.label}：${asset.label || spec.label}`}
               className="h-full w-full object-contain"
             />
-          ) : null}
-        </div>
+          </div>
+        ) : (
+          // 空槽就是上传入口（设计 204 的那一格）：大小固定 72×96，
+          // 里面是名字首字与「＋ 立绘」，没有图也占同样的地方。
+          <button
+            type="button"
+            data-testid="entity-asset-empty"
+            disabled={busy}
+            onClick={() => fileRef.current?.click()}
+            className="grid place-items-center rounded bg-inset text-ink-3 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            style={{ width: 72, height: 96 }}
+          >
+            {initial ? <span className="text-[17px] text-ink-2">{initial}</span> : null}
+            <span className="text-[11px]">＋ {spec.label}</span>
+          </button>
+        )
       ) : null}
 
       {state.kind === 'loading' ? (
@@ -166,9 +183,11 @@ export function EntityAssetSlot({
             className="hidden"
             onChange={(event) => void onFile(event.target.files?.[0])}
           />
-          <Button size="xs" variant="quiet" disabled={busy} onClick={() => fileRef.current?.click()}>
-            {asset ? `换${spec.label}` : `＋ ${spec.label}`}
-          </Button>
+          {asset ? (
+            <Button size="xs" variant="quiet" disabled={busy} onClick={() => fileRef.current?.click()}>
+              换{spec.label}
+            </Button>
+          ) : null}
           {asset ? (
             <Button size="xs" variant="quiet" disabled={busy} onClick={() => void detach(asset)}>
               摘掉

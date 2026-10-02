@@ -56,9 +56,10 @@ describe('EntityAssetSlot', () => {
     await waitFor(() => expect(fetchStoryAssets).toHaveBeenCalledWith('alpha', {
       recordType: 'entity', recordId: 'ent_1',
     }));
-    await screen.findByRole('button', { name: '＋ 立绘' });
+    await screen.findByTestId('entity-asset-empty');
 
-    const box = screen.getByTestId('entity-asset-slot').querySelector('div');
+    // 空槽本身就是上传入口（设计 204）：名字首字与「＋ 立绘」都在这一格里面。
+    const box = screen.getByTestId('entity-asset-empty');
     expect(box?.getAttribute('style')).toContain('width: 72px');
     expect(box?.getAttribute('style')).toContain('height: 96px');
   });
@@ -84,7 +85,7 @@ describe('EntityAssetSlot', () => {
       kind: 'ok', asset: asset({ media_path: 'attachments/新立绘.png' }),
     });
     mount('character');
-    await screen.findByRole('button', { name: '＋ 立绘' });
+    await screen.findByTestId('entity-asset-empty');
 
     const file = new File(['png'], 'new.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText('上传立绘'), { target: { files: [file] } });
@@ -103,7 +104,7 @@ describe('EntityAssetSlot', () => {
       kind: 'refused', code: 'story_state_error', message: 'entity is not in this project',
     });
     mount('character');
-    await screen.findByRole('button', { name: '＋ 立绘' });
+    await screen.findByTestId('entity-asset-empty');
 
     fireEvent.change(screen.getByLabelText('上传立绘'), {
       target: { files: [new File(['png'], 'new.png', { type: 'image/png' })] },
@@ -123,7 +124,7 @@ describe('EntityAssetSlot', () => {
     fireEvent.click(await screen.findByRole('button', { name: '摘掉' }));
     await waitFor(() => expect(removeStoryAsset).toHaveBeenCalledWith('alpha', 'asset_1'));
     expect((await screen.findByTestId('asset-notice')).textContent).toContain('已摘掉');
-    await screen.findByRole('button', { name: '＋ 立绘' });
+    await screen.findByTestId('entity-asset-empty');
   });
 
   it('draws no slot for a kind that has no portrait column', async () => {
