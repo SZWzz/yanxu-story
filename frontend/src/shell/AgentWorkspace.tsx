@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { Composer } from '../features/agent/Composer';
 import { Timeline } from '../features/agent/Timeline';
+import { cn } from '../lib/utils';
 import { StoryPanel } from '../features/story/StoryPanel';
 import { StoryGraphWorkspace } from '../features/graph/StoryGraphWorkspace';
 import { DeliveryPanel } from '../features/delivery/DeliveryPanel';
@@ -149,7 +150,15 @@ export function AgentWorkspace({
       {/* 阅读列：正文与输入区共享同一条居中的宽度上限，且**所有界面状态都从这里长出去** ——
           之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
           （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
-      <div className="mx-auto flex min-h-0 w-full max-w-[var(--reading-max)] flex-1 flex-col gap-3">
+      <div
+        className={cn(
+          'mx-auto flex min-h-0 w-full flex-1 flex-col gap-3',
+          // 故事资料与交付不走阅读列：Figma 204 是铺满工作区的两栏，205 是一张宽卡。
+          workspaceSection === 'story' || workspaceSection === 'delivery'
+            ? 'max-w-none'
+            : 'max-w-[var(--reading-max)]',
+        )}
+      >
         {taskContextMounted ? (
           <div hidden={!taskContextOpen} className="max-h-[42%] shrink-0 overflow-y-auto">
             <TaskContextPanel projectId={projectId} sessionId={sessionId} />

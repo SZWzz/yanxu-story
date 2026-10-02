@@ -916,11 +916,14 @@ export function EntityDetailPanel({
     >
       {/* 卡头（Figma 204）：形象图槽位在左，名字与两枚徽章同一行，简介在下一行，
           右侧只留两个动作 —— 编辑 与 ⋯。来源文档与局部图都收进 ⋯ 里。 */}
-      <header className="flex items-start gap-3 border-b border-line p-4">
-        <Button size="sm" variant="ghost" className="shrink-0" onClick={onBack}>
+      <header className="flex items-start gap-4 border-b border-line p-4">
+        {/* 设计 204 的卡头从槽位开始（桌面两栏常驻，不需要"退回去"）；
+            窄屏是单栏，退回列表还得靠它。 */}
+        <Button size="sm" variant="ghost" className="shrink-0 md:hidden" onClick={onBack}>
           返回人物与地点
         </Button>
         <EntityAssetSlot
+          initial={entity.name.slice(0, 1)}
           projectId={projectId}
           recordType="entity"
           recordId={entity.id}
@@ -954,26 +957,12 @@ export function EntityDetailPanel({
                   {ENTITY_STATUS_LABELS[entity.status] ?? entity.status}
                 </span>
               </div>
-              <p className="mt-1 break-words text-[12px] text-ink-2">{entity.summary || '暂无简介'}</p>
+              <p className="mt-1.5 break-words text-[13px] text-ink-2">{entity.summary || '暂无简介'}</p>
             </>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          {editing ? (
-            <>
-              <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
-                取消
-              </Button>
-              <Button
-                size="sm"
-                aria-label="保存资料"
-                disabled={saving || !draft.name.trim()}
-                onClick={() => void saveEdit()}
-              >
-                {saving ? '正在保存…' : '保存'}
-              </Button>
-            </>
-          ) : (
+          {editing ? null : (
             <>
               <Button size="sm" variant="quiet" aria-label="编辑资料" onClick={beginEdit}>
                 编辑
@@ -1057,7 +1046,7 @@ export function EntityDetailPanel({
         {metadataRows.length > 0 && activeRelationshipPhaseId === null ? (
           <section aria-label="常用设定" data-testid="entity-settings-rows">
             <h3 className="text-[12px] text-ink-3">常用设定</h3>
-            <dl className="mt-1 space-y-0.5 text-[12px]">
+            <dl className="mt-2 space-y-1.5 text-[13px]">
               {metadataRows.map(([key, value]) => (
                 <div key={key} className="flex gap-3">
                   <dt className="w-12 shrink-0 text-ink-3">{key}</dt>
@@ -1082,21 +1071,21 @@ export function EntityDetailPanel({
             下面是可编辑的明细 —— 摘要是作者的"一眼看清"，不是把明细换掉。 */}
         <section aria-label="关联" data-testid="entity-relations-summary">
           <h3 className="text-[12px] text-ink-3">关联</h3>
-          <dl className="mt-1 space-y-1 text-[12px]">
-            <div className="flex items-start gap-2">
+          <dl className="mt-2 text-[13px]">
+            <div className="flex items-start gap-2 border-t border-line py-2.5">
               <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
               <dt className="w-16 shrink-0 text-ink-3">关系</dt>
               <dd className="min-w-0 flex-1">
                 {relationships.kind === 'ok' ? relationships.rows.length : '—'} 条
                 {relationships.kind === 'ok' && relationships.rows.length > 0 ? (
                   <span className="text-ink-2">
-                    {' '}
+                    {' 与'}
                     {[...new Set(relationships.rows.map((row) => otherEntityLabel(row)))].slice(0, 4).join('、')}
                   </span>
                 ) : null}
               </dd>
             </div>
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 border-t border-line py-2.5">
               <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
               <dt className="w-16 shrink-0 text-ink-3">关联章节</dt>
               <dd className="min-w-0 flex-1">
@@ -1106,7 +1095,7 @@ export function EntityDetailPanel({
                 ) : null}
               </dd>
             </div>
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 border-t border-line py-2.5">
               <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
               <dt className="w-16 shrink-0 text-ink-3">事实</dt>
               <dd className="min-w-0 flex-1">
@@ -1120,7 +1109,7 @@ export function EntityDetailPanel({
                 ) : null}
               </dd>
             </div>
-            <div className="flex items-start gap-2">
+            <div className="flex items-start gap-2 border-t border-line py-2.5">
               <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
               <dt className="w-16 shrink-0 text-ink-3">故事线</dt>
               <dd className="min-w-0 flex-1">
@@ -1140,8 +1129,8 @@ export function EntityDetailPanel({
         </section>
 
         {/* 原文证据（Figma 204）：一条汇总行 —— 有几条、最近一条在哪，以及跳过去的入口。 */}
-        <section aria-label="原文证据" data-testid="entity-evidence-row">
-          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+        <section aria-label="原文证据" data-testid="entity-evidence-row" className="border-t border-line py-2.5">
+          <div className="flex flex-wrap items-center gap-2 text-[13px]">
             <TextSquare className="size-3.5 shrink-0 text-ink-3" aria-hidden />
             <span>{evidenceRows.length} 条原文证据</span>
             <span className="text-ink-3">
@@ -1393,12 +1382,28 @@ export function EntityDetailPanel({
       </div>
 
       {/* 卡脚（Figma 204）：来源与修订次数是只读事实；写操作的按钮在卡头。 */}
-      <footer className="flex items-center gap-2 border-t border-line px-4 py-2 text-[11px] text-ink-3">
+      <footer className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-[11px] text-ink-3">
         <span>
           来源 · {sourcePath ? sourcePath : '手工录入'}
         </span>
         {/* 设计写的是「修订 N 次」，服务端只给当前版本号 —— 报版本号，不编一个次数。 */}
         <span>版本 {entity.revision_id.slice(0, 12)}</span>
+        {editing ? (
+          <span className="ml-auto flex items-center gap-1">
+            <Button size="sm" variant="ghost" aria-label="取消编辑" disabled={saving} onClick={cancelEdit}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              aria-label="保存资料"
+              disabled={saving || !draft.name.trim()}
+              onClick={() => void saveEdit()}
+            >
+              {saving ? '正在保存…' : '保存'}
+            </Button>
+          </span>
+        ) : null}
       </footer>
     </aside>
   );

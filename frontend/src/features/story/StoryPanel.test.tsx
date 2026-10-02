@@ -207,19 +207,20 @@ describe('story panel', () => {
   it('keeps low-level facts, memory, and history under an explicit advanced entry', async () => {
     await mount();
 
-    expect(screen.getByRole('tablist', { name: '故事资料分类' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '人物与地点' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '关系' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '故事线' })).toBeTruthy();
-    expect(screen.queryByRole('tab', { name: '事实' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '记忆' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '历史' })).toBeNull();
+    // 设计 204 的页头只有「故事资料」这一行；换面藏在名字后面的菜单里。
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
 
-    fireEvent.click(screen.getByText('高级资料'));
-    expect(screen.getByRole('tablist', { name: '高级资料' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '事实' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '记忆' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '历史' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
+    const menu = screen.getByRole('menu', { name: '资料面' });
+    expect(within(menu).getByRole('menuitem', { name: '人物与地点' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '关系' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '故事线' })).toBeTruthy();
+    // 低层的三面在一个组标题下面，不是跟主面平铺。
+    expect(within(menu).getByText('高级资料')).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '事实' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '记忆' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '历史' })).toBeTruthy();
   });
 
   it('shows the rows the server listed and names the document it read them from', async () => {
@@ -230,8 +231,14 @@ describe('story panel', () => {
     const row = screen.getByTestId('story-entity-row');
     expect(row.textContent).toContain('林九');
     expect(row.textContent).toContain('调查者');
-    // The path is the server's, so the button cannot promise a file the record is not in.
-    expect(screen.getByRole('button', { name: '打开 人物.md' })).toBeTruthy();
+    // 设计 204 的行只有名字与简介；服务端给的那份文档挂在右边卡片的 ⋯ 里，
+    // 所以这里既不摆按钮，也不替它保证"这条记录就在那份文件里"。
+    expect(within(row).queryByRole('button', { name: /打开 .*\.md/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    expect(within(detail).getByRole('menuitem', { name: '打开 人物.md' })).toBeTruthy();
   });
 
   it('starts new entity authoring in the same detail card area without writing until confirmed', async () => {
@@ -848,7 +855,10 @@ describe('story panel', () => {
     vi.mocked(storyDocumentPath).mockReturnValue('人物.md');
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '打开 人物.md' }));
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '打开 人物.md' }));
 
     expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
     expect(useLayoutStore.getState().dockOpen).toBe(true);
@@ -860,8 +870,8 @@ describe('story panel', () => {
     await mount();
     await waitFor(() => expect(screen.getByTestId('story-entity-row').textContent).toContain('甲'));
 
-    const select = screen.getAllByText('类型')[0].parentElement?.querySelector('select');
-    expect(select).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const select = screen.getByLabelText('类型');
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'b', name: '乙' })], options: [] });
     fireEvent.change(select as HTMLSelectElement, { target: { value: 'character' } });
 
@@ -875,6 +885,7 @@ describe('story panel', () => {
   it('only offers entity statuses the story API accepts', async () => {
     await mount();
 
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
     const statusFilter = screen.getByLabelText('状态') as HTMLSelectElement;
     expect(Array.from(statusFilter.options).map((option) => option.value)).toEqual(['', 'active', 'archived', 'stale']);
   });
@@ -982,11 +993,10 @@ function storyNodeRow(over: Partial<StoryThreadNodeRow> = {}): StoryThreadNodeRo
 
 async function openFace(label: string) {
   await mount();
-  if (['事实', '记忆', '历史'].includes(label)) {
-    fireEvent.click(screen.getByText('高级资料'));
-    await act(async () => {});
-  }
-  fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${label}$`) }));
+  // 设计 204 里没有标签条：六条面挂在名字后面那颗小箭头上（`切换资料面`）。
+  fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${label}$`) }));
   await act(async () => {});
 }
 

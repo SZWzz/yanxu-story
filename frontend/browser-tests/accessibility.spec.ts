@@ -34,290 +34,266 @@ async function importDocs(request: APIRequestContext, items: { path: string; con
 }
 
 test.describe('T20 §10.1 视觉与可访问性', () => {
-  test('窄屏下故事资料与高级资料分组标签不竖排，也不撑破版面', async ({ page }) => {
+  test('窄屏下故事资料用菜单换面，六个面都不撑破版面', async ({ page }) => {
     for (const width of [1600, 700] as const) {
       await page.setViewportSize({ width, height: 900 });
       await page.goto('/');
       await page.getByRole('button', { name: '故事资料' }).click();
-      const primary = page.getByRole('tablist', { name: '故事资料分类' });
-      await expect(primary).toBeVisible();
-      await expect(page.getByRole('tab', { name: '事实', exact: true })).toHaveCount(0);
+      const panel = page.getByTestId('story-panel');
+      // 设计 204 的页头只有「故事资料」这一行：没有标签条。
+      await expect(panel.getByRole('tablist')).toHaveCount(0);
 
-      for (const face of ['人物与地点', '关系', '故事线'] as const) {
-        await page.getByRole('tab', { name: face, exact: true }).click();
-        const measured = await primary.evaluate((node) => ({
-          listWidth: Math.round(node.getBoundingClientRect().width * 10) / 10,
-          tabs: Array.from(node.querySelectorAll('button')).map((button) => {
-            const text = button.firstChild as Text | null;
-            const range = document.createRange();
-            if (text) range.selectNode(text);
-            return {
-              label: button.textContent ?? '',
-              lines: text ? range.getClientRects().length : 0,
-            };
-          }),
-          overflow: (() => {
-            const root = node.closest('[data-testid="story-panel"]') as HTMLElement | null;
-            return root ? root.scrollWidth - root.clientWidth : -1;
-          })(),
-        }));
-        expect(
-          measured.tabs.filter((tab) => tab.lines > 1).map((tab) => tab.label),
-          `${width}px 的「${face}」面下有标签竖排成多行`,
-        ).toEqual([]);
-        expect(measured.tabs).toHaveLength(3);
-        expect(measured.listWidth, `${width}px 下主导航没有实际宽度`).toBeGreaterThan(180);
-        expect(measured.overflow, `${width}px 下故事面板横向溢出`).toBeLessThanOrEqual(1);
-      }
-
-      await page.getByRole('button', { name: '高级资料' }).click();
-      const advanced = page.getByRole('tablist', { name: '高级资料' });
-      await expect(advanced).toBeVisible();
-      for (const face of ['事实', '记忆', '历史'] as const) {
-        await page.getByRole('tab', { name: face, exact: true }).click();
+      for (const face of ['人物与地点', '关系', '故事线', '事实', '记忆', '历史'] as const) {
+        await page.getByRole('button', { name: '切换资料面' }).click();
+        const menu = page.getByRole('menu', { name: '资料面' });
+        const item = menu.getByRole('menuitem', { name: face, exact: true });
+        await expect(item).toBeVisible();
+        // 菜单项是"一行一个"：被挤成两行（高度涨上去）就算竖排。
+        const itemBox = await item.boundingBox();
+        expect(itemBox, `「${face}」菜单项没有几何尺寸`).not.toBeNull();
+        expect(itemBox!.height, `${width}px 下「${face}」菜单项高 ${itemBox!.height}px，不止一行`).toBeLessThanOrEqual(34);
+        await item.click();
         if (face === '历史') await expect(page.getByTestId('history-panel')).toBeVisible();
-        const measured = await advanced.evaluate((node) => ({
-          tabs: Array.from(node.querySelectorAll('button')).map((button) => {
-            const text = button.firstChild as Text | null;
-            const range = document.createRange();
-            if (text) range.selectNode(text);
-            return { label: button.textContent ?? '', lines: text ? range.getClientRects().length : 0 };
-          }),
-          overflow: (() => {
-            const root = node.closest('[data-testid="story-panel"]') as HTMLElement | null;
-            return root ? root.scrollWidth - root.clientWidth : -1;
-          })(),
-        }));
-        expect(measured.tabs).toHaveLength(3);
-        expect(measured.tabs.filter((tab) => tab.lines > 1).map((tab) => tab.label)).toEqual([]);
-        expect(measured.overflow, `${width}px 下高级资料横向溢出`).toBeLessThanOrEqual(1);
+        const overflow = await panel.evaluate((node) => node.scrollWidth - node.clientWidth);
+        expect(overflow, `${width}px 下「${face}」面横向溢出`).toBeLessThanOrEqual(1);
       }
 
-        // 同一处改动影响的是所有使用者。F03 之后 composer 的任务类型与授权模式已经收成菜单，
-        // 「选项竖排成多行」那一格对它们不再成立（选项不在页面上铺开），所以判据换成
-        // 「控件自己只占一行、看得见」；分段控件的竖排检查留给还在用它的归档筛选。
-        // 三个控件在两档宽度下都必须实测存在，`checked` 就是防"看不见就跳过"的空跑形状。
-        const checked: string[] = [];
-        for (const name of ['任务类型', '授权模式'] as const) {
-          const menu = page.getByLabel(name);
-          await expect(menu, `${width}px 下找不到「${name}」菜单`).toBeVisible();
-          const box = await menu.boundingBox();
-          expect(box, `「${name}」菜单没有几何尺寸`).not.toBeNull();
-          expect(box!.height, `${width}px 下「${name}」菜单高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
-          checked.push(name);
-        }
-        if (width === 1600) {
-          // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
-          // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
-          const name = '任务归档筛选';
-          const control = page.getByRole('combobox', { name });
-          await expect(control, `${width}px 下找不到「${name}」控件`).toBeVisible();
-          const box = await control.boundingBox();
-          expect(box, `「${name}」控件没有几何尺寸`).not.toBeNull();
-          expect(box!.height, `${width}px 下「${name}」高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
-          expect(box!.height, `${width}px 下「${name}」点击区域不足 24px`).toBeGreaterThanOrEqual(24);
-          checked.push(name);
-        }
-        // 700px 那一档轨道已经折成 36px 的图标条（Figma 201/202），搜索与归档筛选
-        // 不在这一档提供 —— 折叠轨道有没有可竖排的文案由 layout.spec.ts 量。
-        expect(checked).toEqual(
-          width === 1600 ? ['任务类型', '授权模式', '任务归档筛选'] : ['任务类型', '授权模式'],
-        );
+      // 回到资料面：体量那一行写着服务端给的数，不是空壳。
+      await page.getByRole('button', { name: '切换资料面' }).click();
+      await page.getByRole('menu', { name: '资料面' }).getByRole('menuitem', { name: '人物与地点' }).click();
+      await expect(page.getByTestId('story-entity-tally')).toBeVisible();
     }
   });
 
-  test('浅色与深色都达到正文对比度，且切换真的换了像素', async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await importDocs(
-      page.request,
-      [{ path: '对比度样张.md', content: '# 对比度样张\n\n正文若干。\n' }],
-      'a11y-contrast',
-    );
-    await openWorkspace(page);
-
-    const measured: Record<string, { ratio: number; background: string }> = {};
-    for (const theme of ['浅色', '深色'] as const) {
-      await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme === '深色' ? 'dark' : 'light');
-      await page.reload();
-      const tree = await openWorkspace(page);
-      const label = tree.getByRole('treeitem', { name: /对比度样张/ }).locator('span[title]').first();
-      await expect(label).toBeVisible();
-      // 算法与门槛都在 `contrast.ts` 里（F07 起多处共用），这一格只负责挑样张与字号判断据。
-      const sample = await measureContrast(label);
-      // 4.5:1 是正文尺寸的门槛；样张要是被量成大字（≥18.66px），这把尺子就得换 3:1。
-      expect(parseFloat(sample.fontSize), `样张字号 ${sample.fontSize} 不是正文尺寸`).toBeLessThan(18);
-      expectAccessibleContrast(sample, `${theme}主题下树标签正文`);
-      measured[theme] = { ratio: sample.ratio, background: sample.background };
-    }
-
-    // 主题没生效时两处背景会一样：那样这一条要先失败，免得对比度数字是同一张脸读了两遍。
-    expect(measured['深色'].background).not.toBe(measured['浅色'].background);
-    console.log(`[a11y-theme] ${JSON.stringify(measured)}`);
-  });
-
-  test('窄屏 700 + 三十字中文文件名：不许撑破版面，也不许多占一行', async ({ page }) => {
-    await page.setViewportSize({ width: 700, height: 900 });
-    const longName = '第十二章·夜色压下来时灯塔还在转，主角在原地停了三秒，又想起那句没有说完的话';
-    await importDocs(
-      page.request,
-      [
-        { path: `${longName}/正文.md`, content: '# 正文\n\n很长名字的样章。\n' },
-        { path: '普通章节.md', content: '# 普通\n\n对照行。\n' },
-      ],
-      'a11y-longname',
-    );
-    const tree = await openWorkspace(page);
-    const folder = tree.getByRole('treeitem', { name: longName.slice(0, 8) });
-    await expect(folder).toBeVisible();
-
-    const geometry = await folder.evaluate((row) => {
-      const label = row.querySelector('span[title]') ?? row.querySelector('span');
-      const list = row.closest('[role="tree"]') as HTMLElement;
-      return {
-        labelHeight: Math.round((label as HTMLElement).getBoundingClientRect().height),
-        wrapped: (label as HTMLElement).scrollHeight > (label as HTMLElement).clientHeight + 1,
-        clipped: (label as HTMLElement).scrollWidth > (label as HTMLElement).clientWidth + 1,
-        title: label?.getAttribute('title') ?? '',
-        listOverflowX: list.scrollWidth - list.clientWidth,
-        documentOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-        treeWidth: Math.round(list.getBoundingClientRect().width),
-      };
-    });
-    // 编辑区还剩多宽：树的容器不在 role=region 里，所以两个盒子各自量。
-    const dockBox = await page.getByRole('region', { name: '文稿工作区' }).boundingBox();
-    const editorWidth = Math.round((dockBox?.width ?? 0) - geometry.treeWidth);
-    console.log(
-      `[a11y-longname] ${JSON.stringify({ chars: [...longName].length, editorWidth, ...geometry })}`,
-    );
-
-    expect(geometry.labelHeight, `长中文名把行撑成了 ${geometry.labelHeight}px 高`).toBeLessThanOrEqual(28);
-    expect(geometry.wrapped, '长中文名换行了：窄栏里一行一个字不算"显示得下"').toBe(false);
-    expect(geometry.clipped, '这一行根本没被裁切：长名断言测了个短名').toBe(true);
-    expect(geometry.title, '截断后 title 没带全名，作者无从得知这一行到底是什么').toContain(longName);
-    expect(geometry.listOverflowX, `文件树横向溢出 ${geometry.listOverflowX}px`).toBeLessThanOrEqual(0);
-    expect(geometry.documentOverflowX, '整份文档出现横向滚动').toBeLessThanOrEqual(0);
-    // 树在窄屏不能再靠 `hidden md:flex` 消失：它消失了这一屏就没有别的路径能打开文件。
-    // 但把树留下也不许把编辑区挤到不能用，所以两个宽度都要量。
-    expect(editorWidth, `编辑区只剩 ${editorWidth}px`).toBeGreaterThanOrEqual(240);
-  });
-
-  test('reduced-motion：动效时长归零，展开后的几何与不减弱时一致', async ({ page }) => {
-    await page.setViewportSize({ width: 1600, height: 900 });
-    await importDocs(page.request, [{ path: '动效样张.md', content: '# 动效\n\n正文。\n' }], 'a11y-motion');
-
-    const openDockGeometry = async () => {
-      const tree = await openWorkspace(page);
-      const box = await tree.boundingBox();
-      const status = await page.getByTestId('workspace-status').isVisible();
-      return { ...(box ?? { x: 0, y: 0, width: 0, height: 0 }), status };
-    };
-
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reduced = await openDockGeometry();
-    const durations = await page.evaluate(() => {
-      const worst: { selector: string; transition: string; animation: string }[] = [];
-      for (const node of Array.from(document.querySelectorAll('body *'))) {
-        const styles = getComputedStyle(node as HTMLElement);
-        const transition = styles.transitionDuration ?? '0s';
-        const animation = styles.animationDuration ?? '0s';
-        const over = (value: string) =>
-          value.split(',').some((part) => Number.parseFloat(part.trim()) * 1000 > 20);
-        if (over(transition) || over(animation)) {
-          worst.push({
-            selector: `${node.tagName.toLowerCase()}.${(node.getAttribute('class') ?? '').split(' ')[0]}`,
-            transition,
-            animation,
-          });
-        }
+  test('窄屏下输入卡片的控件自己只占一行，看得见', async ({ page }) => {
+    for (const width of [1600, 700] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto('/');
+      // 同一处改动影响的是所有使用者。
+      // 「选项竖排成多行」那一格对它们不再成立（选项不在页面上铺开），所以判据换成
+      // 「控件自己只占一行、看得见」；分段控件的竖排检查留给还在用它的归档筛选。
+      // 三个控件在两档宽度下都必须实测存在，`checked` 就是防"看不见就跳过"的空跑形状。
+      const checked: string[] = [];
+      for (const name of ['任务类型', '授权模式'] as const) {
+        const menu = page.getByLabel(name);
+        await expect(menu, `${width}px 下找不到「${name}」菜单`).toBeVisible();
+        const box = await menu.boundingBox();
+        expect(box, `「${name}」菜单没有几何尺寸`).not.toBeNull();
+        expect(box!.height, `${width}px 下「${name}」菜单高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
+        checked.push(name);
       }
-      return worst.slice(0, 8);
-    });
+      if (width === 1600) {
+        // 首屏 101 把归档筛选从三个并排档位收成 62px 的下拉：它自己只占一行，
+        // 选项不再铺在页面上，所以这里量的是「控件可见、只有一行、点击区域够高」。
+        const name = '任务归档筛选';
+        const control = page.getByRole('combobox', { name });
+        await expect(control, `${width}px 下找不到「${name}」控件`).toBeVisible();
+        const box = await control.boundingBox();
+        expect(box, `「${name}」控件没有几何尺寸`).not.toBeNull();
+        expect(box!.height, `${width}px 下「${name}」高 ${box!.height}px，不止一行`).toBeLessThanOrEqual(34);
+        expect(box!.height, `${width}px 下「${name}」点击区域不足 24px`).toBeGreaterThanOrEqual(24);
+        checked.push(name);
+      }
+      // 700px 那一档轨道已经折成 36px 的图标条（Figma 201/202），搜索与归档筛选
+      // 不在这一档提供 —— 折叠轨道有没有可竖排的文案由 layout.spec.ts 量。
+      expect(checked).toEqual(
+        width === 1600 ? ['任务类型', '授权模式', '任务归档筛选'] : ['任务类型', '授权模式'],
+      );
+    }
+  });
 
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
+test('浅色与深色都达到正文对比度，且切换真的换了像素', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await importDocs(
+    page.request,
+    [{ path: '对比度样张.md', content: '# 对比度样张\n\n正文若干。\n' }],
+    'a11y-contrast',
+  );
+  await openWorkspace(page);
+
+  const measured: Record<string, { ratio: number; background: string }> = {};
+  for (const theme of ['浅色', '深色'] as const) {
+    await page.evaluate((value) => localStorage.setItem('storyide.theme.v1', value), theme === '深色' ? 'dark' : 'light');
     await page.reload();
-    const normal = await openDockGeometry();
-
-    console.log(
-      `[a11y-motion] ${JSON.stringify({
-        offenders: durations.length,
-        first: durations[0] ?? null,
-        reducedWidth: Math.round(reduced.width),
-        normalWidth: Math.round(normal.width),
-      })}`,
-    );
-
-    // 不是"关掉了动效就完了"：减弱动效之后这一屏必须和不减弱时一样能用。
-    expect(durations, `${durations.length} 个元素在 reduce 下仍有动效：${JSON.stringify(durations)}`).toEqual([]);
-    expect(Math.round(reduced.width)).toBe(Math.round(normal.width));
-    expect(reduced.status).toBe(true);
-  });
-
-  test('键盘：方向键走树，菜单可接焦点，关掉之后焦点回到原处', async ({ page, request }) => {
-    await page.setViewportSize({ width: 1600, height: 900 });
-    const folderName = '键盘可达目录';
-    await importDocs(
-      request,
-      [
-        { path: `${folderName}/第一.md`, content: '# 一\n' },
-        { path: '键盘对照.md', content: '# 二\n' },
-      ],
-      'a11y-keyboard',
-    );
     const tree = await openWorkspace(page);
-    const activePath = () =>
-      page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset?.path ?? '');
-    const activeRole = () =>
-      page.evaluate(() => document.activeElement?.getAttribute('role') ?? document.activeElement?.tagName ?? '');
-    const activeLabel = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
-    // 焦点回到"哪一行"要看最近的带 data-path 的祖先：菜单按钮在行里，但自己没有 data-path。
-    const activeRowPath = () =>
-      page.evaluate(() => {
-        const node = document.activeElement as HTMLElement | null;
-        return node?.closest?.('[data-path]')?.getAttribute('data-path') ?? '';
-      });
+    const label = tree.getByRole('treeitem', { name: /对比度样张/ }).locator('span[title]').first();
+    await expect(label).toBeVisible();
+    // 算法与门槛都在 `contrast.ts` 里（F07 起多处共用），这一格只负责挑样张与字号判断据。
+    const sample = await measureContrast(label);
+    // 4.5:1 是正文尺寸的门槛；样张要是被量成大字（≥18.66px），这把尺子就得换 3:1。
+    expect(parseFloat(sample.fontSize), `样张字号 ${sample.fontSize} 不是正文尺寸`).toBeLessThan(18);
+    expectAccessibleContrast(sample, `${theme}主题下树标签正文`);
+    measured[theme] = { ratio: sample.ratio, background: sample.background };
+  }
 
-    const first = tree.getByRole('treeitem').first();
-    await first.click();
-    const startPath = await activePath();
-    await page.keyboard.press('ArrowDown');
-    await expect.poll(activePath, { timeout: 5_000 }).not.toBe(startPath);
-    expect(await activePath()).not.toBe('');
+  // 主题没生效时两处背景会一样：那样这一条要先失败，免得对比度数字是同一张脸读了两遍。
+  expect(measured['深色'].background).not.toBe(measured['浅色'].background);
+  console.log(`[a11y-theme] ${JSON.stringify(measured)}`);
+});
 
-    // 操作菜单：键盘打开后要能直接 Tab/方向键进到菜单项，关掉要回到那个触发按钮，
-    // 否则键盘作者每开一次菜单就被扔回文档开头。
-    const trigger = tree.getByRole('treeitem').first().getByRole('button', { name: /的操作菜单$/ });
-    await trigger.focus();
-    await page.keyboard.press('Enter');
-    const menu = page.getByRole('menu');
-    await expect(menu).toBeVisible();
-    expect(
-      await activeRole(),
-      `打开菜单后焦点在 ${await activeRole()} 上，键盘作者进不去这个菜单`,
-    ).toBe('menuitem');
-    // 菜单项之间用 Tab 走得到（它们是原生按钮）；这一条记的是实际可达路径，
-    // role=menu 的左右箭头漫游目前没有实现，别在断言里假装它有。
-    const firstItem = await activeLabel();
-    await page.keyboard.press('Tab');
-    expect(await activeLabel(), '两个菜单项之间 Tab 走不过去').not.toBe(firstItem);
-    await page.keyboard.press('Escape');
-    await expect(menu).toBeHidden();
-    expect(await activeRowPath(), '菜单关掉后焦点没留在原来那一行').toBe(startPath);
+test('窄屏 700 + 三十字中文文件名：不许撑破版面，也不许多占一行', async ({ page }) => {
+  await page.setViewportSize({ width: 700, height: 900 });
+  const longName = '第十二章·夜色压下来时灯塔还在转，主角在原地停了三秒，又想起那句没有说完的话';
+  await importDocs(
+    page.request,
+    [
+      { path: `${longName}/正文.md`, content: '# 正文\n\n很长名字的样章。\n' },
+      { path: '普通章节.md', content: '# 普通\n\n对照行。\n' },
+    ],
+    'a11y-longname',
+  );
+  const tree = await openWorkspace(page);
+  const folder = tree.getByRole('treeitem', { name: longName.slice(0, 8) });
+  await expect(folder).toBeVisible();
 
-    // 确认对话框同理：它是 aria-modal 的，焦点必须进去、关掉必须回来。
-    const folderTrigger = tree
-      .getByRole('treeitem', { name: new RegExp(folderName) })
-      .getByRole('button', { name: /的操作菜单$/ });
-    await folderTrigger.click();
-    await page.getByRole('menuitem', { name: /移入回收区/ }).first().click();
-    const dialog = page.getByRole('dialog');
-    await expect(dialog).toBeVisible();
-    const inside = await dialog.evaluate((node) => node.contains(document.activeElement));
-    expect(inside, '对话框弹出来了，焦点还在外面：读屏用户看不见它').toBe(true);
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-    expect(
-      await activeRowPath(),
-      '对话框关掉后焦点没回到打开它的那一行',
-    ).toContain(folderName);
+  const geometry = await folder.evaluate((row) => {
+    const label = row.querySelector('span[title]') ?? row.querySelector('span');
+    const list = row.closest('[role="tree"]') as HTMLElement;
+    return {
+      labelHeight: Math.round((label as HTMLElement).getBoundingClientRect().height),
+      wrapped: (label as HTMLElement).scrollHeight > (label as HTMLElement).clientHeight + 1,
+      clipped: (label as HTMLElement).scrollWidth > (label as HTMLElement).clientWidth + 1,
+      title: label?.getAttribute('title') ?? '',
+      listOverflowX: list.scrollWidth - list.clientWidth,
+      documentOverflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      treeWidth: Math.round(list.getBoundingClientRect().width),
+    };
   });
+  // 编辑区还剩多宽：树的容器不在 role=region 里，所以两个盒子各自量。
+  const dockBox = await page.getByRole('region', { name: '文稿工作区' }).boundingBox();
+  const editorWidth = Math.round((dockBox?.width ?? 0) - geometry.treeWidth);
+  console.log(
+    `[a11y-longname] ${JSON.stringify({ chars: [...longName].length, editorWidth, ...geometry })}`,
+  );
+
+  expect(geometry.labelHeight, `长中文名把行撑成了 ${geometry.labelHeight}px 高`).toBeLessThanOrEqual(28);
+  expect(geometry.wrapped, '长中文名换行了：窄栏里一行一个字不算"显示得下"').toBe(false);
+  expect(geometry.clipped, '这一行根本没被裁切：长名断言测了个短名').toBe(true);
+  expect(geometry.title, '截断后 title 没带全名，作者无从得知这一行到底是什么').toContain(longName);
+  expect(geometry.listOverflowX, `文件树横向溢出 ${geometry.listOverflowX}px`).toBeLessThanOrEqual(0);
+  expect(geometry.documentOverflowX, '整份文档出现横向滚动').toBeLessThanOrEqual(0);
+  // 树在窄屏不能再靠 `hidden md:flex` 消失：它消失了这一屏就没有别的路径能打开文件。
+  // 但把树留下也不许把编辑区挤到不能用，所以两个宽度都要量。
+  expect(editorWidth, `编辑区只剩 ${editorWidth}px`).toBeGreaterThanOrEqual(240);
+});
+
+test('reduced-motion：动效时长归零，展开后的几何与不减弱时一致', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await importDocs(page.request, [{ path: '动效样张.md', content: '# 动效\n\n正文。\n' }], 'a11y-motion');
+
+  const openDockGeometry = async () => {
+    const tree = await openWorkspace(page);
+    const box = await tree.boundingBox();
+    const status = await page.getByTestId('workspace-status').isVisible();
+    return { ...(box ?? { x: 0, y: 0, width: 0, height: 0 }), status };
+  };
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const reduced = await openDockGeometry();
+  const durations = await page.evaluate(() => {
+    const worst: { selector: string; transition: string; animation: string }[] = [];
+    for (const node of Array.from(document.querySelectorAll('body *'))) {
+      const styles = getComputedStyle(node as HTMLElement);
+      const transition = styles.transitionDuration ?? '0s';
+      const animation = styles.animationDuration ?? '0s';
+      const over = (value: string) =>
+        value.split(',').some((part) => Number.parseFloat(part.trim()) * 1000 > 20);
+      if (over(transition) || over(animation)) {
+        worst.push({
+          selector: `${node.tagName.toLowerCase()}.${(node.getAttribute('class') ?? '').split(' ')[0]}`,
+          transition,
+          animation,
+        });
+      }
+    }
+    return worst.slice(0, 8);
+  });
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.reload();
+  const normal = await openDockGeometry();
+
+  console.log(
+    `[a11y-motion] ${JSON.stringify({
+      offenders: durations.length,
+      first: durations[0] ?? null,
+      reducedWidth: Math.round(reduced.width),
+      normalWidth: Math.round(normal.width),
+    })}`,
+  );
+
+  // 不是"关掉了动效就完了"：减弱动效之后这一屏必须和不减弱时一样能用。
+  expect(durations, `${durations.length} 个元素在 reduce 下仍有动效：${JSON.stringify(durations)}`).toEqual([]);
+  expect(Math.round(reduced.width)).toBe(Math.round(normal.width));
+  expect(reduced.status).toBe(true);
+});
+
+test('键盘：方向键走树，菜单可接焦点，关掉之后焦点回到原处', async ({ page, request }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const folderName = '键盘可达目录';
+  await importDocs(
+    request,
+    [
+      { path: `${folderName}/第一.md`, content: '# 一\n' },
+      { path: '键盘对照.md', content: '# 二\n' },
+    ],
+    'a11y-keyboard',
+  );
+  const tree = await openWorkspace(page);
+  const activePath = () =>
+    page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset?.path ?? '');
+  const activeRole = () =>
+    page.evaluate(() => document.activeElement?.getAttribute('role') ?? document.activeElement?.tagName ?? '');
+  const activeLabel = () => page.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+  // 焦点回到"哪一行"要看最近的带 data-path 的祖先：菜单按钮在行里，但自己没有 data-path。
+  const activeRowPath = () =>
+    page.evaluate(() => {
+      const node = document.activeElement as HTMLElement | null;
+      return node?.closest?.('[data-path]')?.getAttribute('data-path') ?? '';
+    });
+
+  const first = tree.getByRole('treeitem').first();
+  await first.click();
+  const startPath = await activePath();
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(activePath, { timeout: 5_000 }).not.toBe(startPath);
+  expect(await activePath()).not.toBe('');
+
+  // 操作菜单：键盘打开后要能直接 Tab/方向键进到菜单项，关掉要回到那个触发按钮，
+  // 否则键盘作者每开一次菜单就被扔回文档开头。
+  const trigger = tree.getByRole('treeitem').first().getByRole('button', { name: /的操作菜单$/ });
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu');
+  await expect(menu).toBeVisible();
+  expect(
+    await activeRole(),
+    `打开菜单后焦点在 ${await activeRole()} 上，键盘作者进不去这个菜单`,
+  ).toBe('menuitem');
+  // 菜单项之间用 Tab 走得到（它们是原生按钮）；这一条记的是实际可达路径，
+  // role=menu 的左右箭头漫游目前没有实现，别在断言里假装它有。
+  const firstItem = await activeLabel();
+  await page.keyboard.press('Tab');
+  expect(await activeLabel(), '两个菜单项之间 Tab 走不过去').not.toBe(firstItem);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  expect(await activeRowPath(), '菜单关掉后焦点没留在原来那一行').toBe(startPath);
+
+  // 确认对话框同理：它是 aria-modal 的，焦点必须进去、关掉必须回来。
+  const folderTrigger = tree
+    .getByRole('treeitem', { name: new RegExp(folderName) })
+    .getByRole('button', { name: /的操作菜单$/ });
+  await folderTrigger.click();
+  await page.getByRole('menuitem', { name: /移入回收区/ }).first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  const inside = await dialog.evaluate((node) => node.contains(document.activeElement));
+  expect(inside, '对话框弹出来了，焦点还在外面：读屏用户看不见它').toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  expect(
+    await activeRowPath(),
+    '对话框关掉后焦点没回到打开它的那一行',
+  ).toContain(folderName);
+});
 });
