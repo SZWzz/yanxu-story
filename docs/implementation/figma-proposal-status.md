@@ -56,8 +56,10 @@
 3. **深色 214 的 14 处未绑定图标填充/描边**：设计侧没绑变量；实现侧一律走 token（`--accent`/`--line-strong`），
    渲染正确但两边不是同一套绑定，属于设计文件侧待收。
 4. **207 的 h1/h2 横线来源**（计划 §4 未决第 1 条）：仍未查明；预览态目前没有那条线。
-5. **未入库**：本轮新增/改动仍在工作树里（作者未授权提交）。`tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`
-   因此红 —— 它量的是"这些文件进了版本库没有"，不是代码缺陷。
+5. ~~未入库~~ —— 已入库：本轮全部改动提交为 **`8e86b1b`**（86 files, +7015/−684），
+   `tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 随之转绿
+   （它量的是"这些文件进了版本库没有"，不是代码缺陷）。工作树只剩 `.agents/`、`.scratch/`、`skills-lock.json`
+   三个与本轮无关的未跟踪项；`.scratch/` 是本页引用的截图与量具（证据，故意不入库）。
 
 ## 2. 验证（本轮实测，命令即证据）
 
@@ -77,10 +79,10 @@ git diff --check                                    # 通过
 - **11 条符号链接特权**（`OSError: [WinError 1314]`）：`test_project_deletion_gates`(4) / `test_attachment_service`(2) /
   `test_document_workspace`(2) / `test_k01_context_baseline`(1) / `test_project_backup_service`(1) —— 非管理员 Windows 建不了符号链接。
 - **4 条本机没有 `printf`**：`test_agent_bash_safety`(2) / `test_agent_rebuild`(2)。
-- **1 条未入库**：`test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has`（见上）。
+- ~~1 条未入库~~：`test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 随 `8e86b1b` 转绿（见上）。
 
 基线对照：动手前 1946 passed / 17 failed（其中 2 条是本轮改动引起的，已修：`story_records` 路由数 69→72、
-`diff_commit` 新增 `assets` 后前端 `DIFF_COLLECTIONS` 必须跟上）。收尾 1952 passed / 15 failed。
+`diff_commit` 新增 `assets` 后前端 `DIFF_COLLECTIONS` 必须跟上）。入库后 `1953 passed / 14 failed`（剩下 14 条全是本机环境类）。
 
 ### 真机截图（对照用）
 

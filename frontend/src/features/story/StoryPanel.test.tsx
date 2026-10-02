@@ -459,6 +459,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = await screen.findByRole('complementary', { name: '林九详情' });
 
+    // 三组数据各自异步到；先等到它们都画出来再数，否则数到的是"还没渲染完"的 0。
+    await waitFor(() => expect(detail.querySelectorAll('li').length).toBeGreaterThan(0));
     expect(detail.querySelectorAll('li')).toHaveLength(48);
     expect(detail.querySelectorAll('li').length).toBeLessThanOrEqual(50);
   });
