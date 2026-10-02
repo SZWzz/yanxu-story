@@ -1325,6 +1325,57 @@ export async function fetchStoryDisclosures(
   return { kind: 'ok', disclosures: page.rows, hasMore: page.hasMore };
 }
 
+export type StoryGrantWriteResult =
+  | { kind: 'ok'; grant: StoryVisibilityGrantRow }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+/** 名单是作者侧数据，只有作者改得动：给这条资料点名一个人。 */
+export async function addStoryVisibilityGrant(
+  projectId: string,
+  args: { recordType: string; recordId: string; entityId: string },
+): Promise<StoryGrantWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/visibility-grants?${query(projectId, {})}`, {
+    record_type: args.recordType,
+    record_id: args.recordId,
+    entity_id: args.entityId,
+  });
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const grant = result.payload as Partial<StoryVisibilityGrantRow> | null;
+  if (typeof grant?.id !== 'string') return { kind: 'failed', detail: 'visibility-grants 响应缺少 id' };
+  return { kind: 'ok', grant: grant as StoryVisibilityGrantRow };
+}
+
+/** 撤名是"作者改了主意"：找不到那一条要报出来，不能静默当成功。 */
+export async function removeStoryVisibilityGrant(
+  projectId: string,
+  grantId: string,
+): Promise<StoryGrantWriteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/visibility-grants/${encodeURIComponent(grantId)}?${query(projectId, {})}`,
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const grant = result.payload as Partial<StoryVisibilityGrantRow> | null;
+  if (typeof grant?.id !== 'string') return { kind: 'failed', detail: 'visibility-grants 响应缺少 id' };
+  return { kind: 'ok', grant: grant as StoryVisibilityGrantRow };
+}
+
 /** 一处范围判定；详情卡只读它，不在前端另写一套可见性判断。 */
 export async function fetchStoryRecordScope(
   projectId: string,

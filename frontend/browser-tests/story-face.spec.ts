@@ -79,7 +79,7 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   await expect(detail).toContainText(name);
   await detail.getByRole('button', { name: '返回人物与地点' }).click();
   await page.getByLabel('搜索设定').fill(name);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: name })).toBeVisible();
 
   // 服务端事实：结构化索引里有它，文档里也有它的块。
@@ -129,7 +129,7 @@ test('资料卡可以编辑名称和简介，取消不写入，保存更新结�
 
   await detail.getByRole('button', { name: '返回人物与地点' }).click();
   await page.getByLabel('搜索设定').fill(`${name}-修订`);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: `${name}-修订` }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText('更新后的简介');
 
@@ -265,7 +265,7 @@ test('地点卡显示相关人物认知，并能独立搜索另一端登记有�
 
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(placeName);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: placeName }).click();
   const detail = page.getByTestId('story-entity-detail');
   await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText('明确不知情');
@@ -312,10 +312,10 @@ test('资料树按别名搜索同一稳定 ID，支持键盘导航与窄屏列�
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(alias);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
 
   const tree = page.getByRole('tree', { name: '人物与地点资料树' });
-  const category = tree.getByRole('treeitem', { name: /Character/ });
+  const category = tree.getByRole('treeitem', { name: /人物/ });
   const entity = tree.locator(`[data-tree-key="entity:${row.id}"]`);
   await expect(entity).toContainText(alias);
   await category.focus();
@@ -354,9 +354,13 @@ test('局部图按当前焦点读取，关系证据可打开本页之外的资�
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(focusName);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: focusName }).click();
-  await page.getByRole('button', { name: '查看局部图' }).click();
+  // 局部图收进了卡头的「⋯」（Figma 204：卡头只留 编辑 与 ⋯）。
+  // 中栏页头也有一个「更多」，所以要限定在这张资料卡里点。
+  const card = page.getByTestId('story-entity-detail');
+  await card.getByRole('button', { name: '更多' }).click();
+  await card.getByRole('menuitem', { name: '查看局部图' }).click();
 
   const relationList = page.getByRole('region', { name: '局部图关系清单' });
   await relationList.getByRole('button', { name: new RegExp(`${focusName}.*${neighborName}`) }).click();
@@ -408,7 +412,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   await expect(addedDetail).toContainText(added);
   await addedDetail.getByRole('button', { name: '返回人物与地点' }).click();
   await page.getByLabel('搜索设定').fill(added);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: added })).toBeVisible();
   expect(await serverNote(request, '人物.md')).toContain(added);
 
