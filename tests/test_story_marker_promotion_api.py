@@ -351,3 +351,72 @@ def test_duplicates_on_either_side_are_refused():
     problems = expected_binding_problems(duplicate, [_binding("entities", 0, "entity", "ent_a")])
 
     assert problems == ["binding_duplicate: expected:entities[0]"]
+
+
+from backend.story_save_receipts import build_rule_save_receipt
+
+
+def test_built_receipt_has_the_public_shape_and_keeps_its_semantics_through_projection():
+    receipt = build_rule_save_receipt(
+        project_id="p",
+        document_id="doc_1",
+        author_operation_id="op_1",
+        trigger_module="entities",
+        warnings=["w"],
+        promotion_documents={
+            "人物.md": {
+                "document_id": "doc_1",
+                "status": "applied",
+                "source_fingerprint": "fp1",
+                "content_fingerprint": "fp2",
+                "edits": [{"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}],
+                "source_content": "正文只留在内部回执里",
+                "byte_fingerprint": "bytes",
+            }
+        },
+    )
+
+    public = project_public_receipt(receipt)
+
+    assert public["status"] == "synced"
+    assert public["trigger_module"] == "entities"
+    assert public["warnings"] == ["w"]
+    assert public["receipt_id"] == receipt["receipt_id"]
+    document = public["promotion"]["documents"]["人物.md"]
+    assert document["edits"][0]["line"] == 5
+    assert "source_content" not in document and "byte_fingerprint" not in document
+    assert "正文只留在内部回执里" not in repr(public)
+
+
+def test_promotion_id_is_always_derived_from_the_receipt_id():
+    receipt = build_rule_save_receipt(
+        project_id="p",
+        document_id="doc_1",
+        author_operation_id="op_1",
+        trigger_module="entities",
+        promotion_documents={"人物.md": {"promotion_id": "调用方自带的必须被覆盖"}},
+    )
+
+    document = receipt["promotion"]["documents"]["人物.md"]
+
+    assert document["promotion_id"] == promotion_id_for(receipt["receipt_id"])
+    assert document["promotion_id"] != "调用方自带的必须被覆盖"
+
+
+def test_blocked_dependency_is_only_present_when_given():
+    plain = build_rule_save_receipt(
+        project_id="p", document_id="d", author_operation_id="o", trigger_module="threads"
+    )
+    blocked = build_rule_save_receipt(
+        project_id="p",
+        document_id="d",
+        author_operation_id="o",
+        trigger_module="threads",
+        status="blocked_dependency",
+        blocked_dependency="entities",
+    )
+
+    assert "blocked_dependency" not in plain
+    assert "promotion" not in plain  # 没有 promotion 时不留空壳
+    assert blocked["blocked_dependency"] == "entities"
+    assert blocked["status"] == "blocked_dependency"
