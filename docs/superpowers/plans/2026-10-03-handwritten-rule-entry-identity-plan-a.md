@@ -267,12 +267,12 @@ def test_ambiguous_module_performs_no_persistent_write(identity_vault, monkeypat
 
 **Interfaces:** 清场候选索引 + 执行后模块错误；只在来源可靠、模块无 skipped/errors、无歧义和所选删除语义允许时执行。`needs_decision`/warnings 产出有界公开投影。
 
-- [ ] **Step 1: 先核实 §0.1 已裁定。** 跨保存恢复若被选择，先完成独立恢复设计与实现验收；本计划不得直接调用物理删除来代替。 —— 2026-10-03：§0.1 **已裁定**（作者选"保留跨保存剪切恢复"），承诺已同步修订；恢复设计见 [可恢复删除设计](../specs/2026-10-03-recoverable-entry-deletion-design.md)，**实现验收未完成**，故本 Step 未勾完；在验收通过前 `remove_stale_record` / `delete_entity` 保持现状。
-- [ ] **Step 2: 写清场 RED。** 纯删除只清正确 ID；写入期间 CAS/字段错误后不清任何 stale；重名幽灵保留并 warning；metadata 来源不全保留；关系/事实/故事线各一条真实删除用例。缺失文件、空正文、无合法规则 section 不清场；显式存在的规则 section 删除最后一条后，按 §0.1 已选删除语义处理，不能将它与空文件混为一谈。删除世界规则/绑定世界时既有保护仍有效，失败不能留下部分关联清理。
-- [ ] **Step 3: 写文件副作用 RED。** spy `_write_story_document` / `_remove_story_rule_block`，Agent 读入口不得触发文件清场。若现有路径触发，显式加保存调用方的 cleanup 授权参数，默认关闭；读路径只返回待处理状态，不能用进程内锁代表作者授权。写路径关联文件清理继续逐文件 CAS，不作跨文件原子承诺。
-- [ ] **Step 4: 实现后置门。** 重新检查 `can_reconcile` 与实际应用错误。清场前预检所有受保护实体和关联版本；数据库关联清理在同一事务中，发生冲突回滚。文件 CAS 失败或未知结果独立报告并阻止无证据重试。未知结果不得改成 synced。
-- [ ] **Step 5: 运行。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_identity_sync.py tests/test_story_knowledge_cas.py tests/test_story_state.py tests/test_story_world_rule_ownership.py tests/test_agent_context_budget.py`。另按真实 caller inventory 补选相关读路径 suite。
-- [ ] **Step 6: 更新 `docs/DEVELOPMENT.md`。** 写清选中的删除语义、设计差异、读入口副作用边界、真实失败集合与未验证项。
+- [x] **Step 1: 先核实 §0.1 已裁定。** 跨保存恢复若被选择，先完成独立恢复设计与实现验收；本计划不得直接调用物理删除来代替。 —— 2026-10-03：§0.1 **已裁定**（作者选"保留跨保存剪切恢复"），承诺已同步修订；恢复设计见 [可恢复删除设计](../specs/2026-10-03-recoverable-entry-deletion-design.md)，**实现与验收已完成**（`a79adf9`），清场不再落物理删除。
+- [x] **Step 2: 写清场 RED。** …… —— 2026-10-03 落地：`tests/test_story_entry_recovery.py` 2 条（手写条目与带 marker 的块：剪下不许物理删、粘回拿回原 ID/立绘/关系）+ `tests/test_story_tombstone_lifecycle.py` 6 条（保留期限、C4 两条路、显式删除优先、矩阵反腐烂）。RED 两条都是**行为红**（带 marker 时 `deleted["entities"] == 1`；手写条目留在活表里当幽灵）。既有 3 处 `deleted==1` 断言（`tests/test_story_knowledge.py`）按已选语义改为 `tombstoned==1`。**如实记一处偏离**：判据替换只落在实体/世界，关系/事实/故事线沿用既有签名判据、只换动作。
+- [x] **Step 3: 写文件副作用 RED。** spy `_write_story_document` / `_remove_story_rule_block`，Agent 读入口不得触发文件清场。…… —— 已由 `f08ee3b`（`tests/test_story_rule_read_boundary.py`）满足；本任务的 tombstone 路径**零文件写入**，读入口不调用复活/清理（复活只在 `#sync_story_rule_documents` 里发生）。
+- [x] **Step 4: 实现后置门。** 重新检查 `can_reconcile` 与实际应用错误。清场前预检所有受保护实体和关联版本；数据库关联清理在同一事务中，发生冲突回滚。…… —— 2026-10-03：后置门沿用 Task 2/3 的三道门（模块执行门 + `#_module_has_application_error` + `#can_reconcile`），清场候选取自 `decision.stale`（对着**本轮快照**做 CAS），动作换成 tombstone；快照与移走在**同一事务**里，冲突即整体回滚、记录留在活表并 `mark_skipped`；`world_has_rules` 保护不变。
+- [x] **Step 5: 运行。** …… —— 2026-10-03：干净 HEAD 导出 + 本任务改动（14 个文件）→ **162 passed**；工作树（含并行会话 WIP）同套件 → **153 passed**；定点突变 3 处全部咬住。
+- [x] **Step 6: 更新 `docs/DEVELOPMENT.md`。** 写清选中的删除语义、设计差异、读入口副作用边界、真实失败集合与未验证项。 —— `DEV-20261003-022`（裁定与设计）与 `DEV-20261003-023`（实现、偏离、既有红、验证）。
 
 ### Task 5: 全面回归与 Plan B 交接
 
