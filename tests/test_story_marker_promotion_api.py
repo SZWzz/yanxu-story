@@ -292,3 +292,62 @@ def test_a_legacy_operation_is_told_the_protocol_does_not_exist():
         plan_bytes=1,
         budget_bytes=100,
     ) == "replay"
+
+
+from backend.story_save_receipts import expected_binding_problems
+
+
+from backend.story_marker_promotion import BoundRuleEntry
+
+
+def _binding(collection, entry_index, record_type, record_id):
+    return BoundRuleEntry(collection, entry_index, {"name": "x"}, record_type, record_id)
+
+
+def test_matching_bindings_produce_no_problems():
+    expected = [{"collection": "entities", "entry_index": 0, "record_type": "entity", "record_id": "ent_a"}]
+    actual = [_binding("entities", 0, "entity", "ent_a")]
+
+    assert expected_binding_problems(expected, actual) == []
+
+
+def test_equal_counts_with_different_identities_are_still_refused():
+    """两个下标都对得上、条数也相同，但指向的记录不同 —— 这正是"只比条目数"会漏掉的错位。"""
+
+    expected = [
+        {"collection": "entities", "entry_index": 0, "record_type": "entity", "record_id": "ent_a"},
+        {"collection": "entities", "entry_index": 1, "record_type": "entity", "record_id": "ent_b"},
+    ]
+    actual = [
+        _binding("entities", 0, "entity", "ent_b"),
+        _binding("entities", 1, "entity", "ent_a"),
+    ]
+
+    problems = expected_binding_problems(expected, actual)
+
+    assert len(problems) == 4  # 两条 missing + 两条 unexpected
+    assert any(item.startswith("binding_missing:") for item in problems)
+    assert any(item.startswith("binding_unexpected:") for item in problems)
+
+
+def test_missing_and_unexpected_bindings_are_reported_by_name():
+    expected = [{"collection": "entities", "entry_index": 0, "record_type": "entity", "record_id": "ent_a"}]
+    actual = [_binding("entities", 0, "entity", "ent_a"), _binding("entities", 1, "entity", "ent_b")]
+
+    assert expected_binding_problems(expected, actual) == [
+        "binding_unexpected: entities[1] -> entity:ent_b"
+    ]
+    assert expected_binding_problems(actual, expected) == [
+        "binding_missing: entities[1] -> entity:ent_b"
+    ]
+
+
+def test_duplicates_on_either_side_are_refused():
+    duplicate = [
+        {"collection": "entities", "entry_index": 0, "record_type": "entity", "record_id": "ent_a"},
+        {"collection": "entities", "entry_index": 0, "record_type": "entity", "record_id": "ent_a"},
+    ]
+
+    problems = expected_binding_problems(duplicate, [_binding("entities", 0, "entity", "ent_a")])
+
+    assert problems == ["binding_duplicate: expected:entities[0]"]

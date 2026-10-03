@@ -217,3 +217,49 @@ def plan_bytes(plan: Any) -> int:
     import json
 
     return len(json.dumps(bounded_promotion_payload(plan), ensure_ascii=False).encode("utf-8"))
+
+
+def _plan_field(item: Any, name: str, default: Any = "") -> Any:
+    """计划里的条目既可能是 dict（持久化 payload），也可能是 BoundRuleEntry（内存对象）。"""
+
+    if isinstance(item, Mapping):
+        return item.get(name, default)
+    return getattr(item, name, default)
+
+
+def expected_binding_problems(expected_bindings: Any, bindings: Any) -> list[str]:
+    """校验"条目与 marker 的一一映射"（§1.1）：**不能只比条目数**。
+
+    `expected_bindings` 是计划里持久化的那条映射，`bindings` 是这一次真正要写的绑定。两者必须一一
+    对应：少一条、多一条、重复、或同一下标指向了别的记录，都要给出稳定 code 的问题，让调用方拒绝
+    落盘 —— 数量相同但身份不同，正是"错位"最危险的样子。
+    """
+
+    def key_of(item: Any) -> tuple[Any, ...]:
+        index = _plan_field(item, "entry_index", -1)
+        try:
+            index = int(index)
+        except (TypeError, ValueError):
+            index = -1
+        return (
+            str(_plan_field(item, "collection") or ""),
+            index,
+            str(_plan_field(item, "record_type") or ""),
+            str(_plan_field(item, "record_id") or ""),
+        )
+
+    problems: list[str] = []
+    expected_keys = [key_of(item) for item in expected_bindings or ()]
+    binding_keys = [key_of(item) for item in bindings or ()]
+    for label, keys in (("expected", expected_keys), ("binding", binding_keys)):
+        seen: set[tuple[Any, ...]] = set()
+        for key in keys:
+            if key in seen:
+                problems.append(f"binding_duplicate: {label}:{key[0]}[{key[1]}]")
+            seen.add(key)
+    expected_set, binding_set = set(expected_keys), set(binding_keys)
+    for key in sorted(expected_set - binding_set):
+        problems.append(f"binding_missing: {key[0]}[{key[1]}] -> {key[2]}:{key[3]}")
+    for key in sorted(binding_set - expected_set):
+        problems.append(f"binding_unexpected: {key[0]}[{key[1]}] -> {key[2]}:{key[3]}")
+    return problems
