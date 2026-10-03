@@ -19,6 +19,14 @@ from ...plugin_host import get_plugin_manager
 from ...project_context import context_for_runtime, notes_dir_for_runtime, story_store_for_runtime
 from ...share import delete_token_for_note, update_token_path
 from ...story_documents import ChapterDocumentAdapter, content_fingerprint, normalize_note_path
+from ...story_save_receipts import (
+    RECEIPT_ID_KEY,
+    RECEIPT_PROTOCOL_VERSION,
+    RECEIPT_VERSION_KEY,
+    coordinate_saved_rule_document,
+    project_public_receipt,
+    story_rule_receipt_id,
+)
 from ...story_knowledge import (
     apply_tag_batch,
     get_note_backlink_view,
@@ -92,6 +100,57 @@ def defer_story_rule_document_sync(note_path: str, project_id: str | None) -> di
         "changed": False,
         "reason": "author_draft",
     }
+
+
+def _note_receipt_operation_extra(service, normalized_path: str, operation_id: str) -> dict | None:
+    """§1.3 step 1 for the information path: declare the receipt protocol inside the
+    note save's own operation result.
+
+    Same rule as the editor path, and the same trap: the declaration is what lets the
+    receipt read route tell "new protocol, receipt not written yet" apart from "this
+    operation predates receipts". Without it a brand-new `/api/notes` save reads back as
+    `legacy_receipt_unavailable`. Ordinary notes declare nothing — they have no receipt.
+    """
+
+    if story_rule_module_for_path(normalized_path) is None:
+        return None
+    document = service.documents.find_by_path(normalized_path)
+    document_id = str((document or {}).get("document_id") or "")
+    if not document_id:
+        return None
+    return {
+        RECEIPT_VERSION_KEY: RECEIPT_PROTOCOL_VERSION,
+        RECEIPT_ID_KEY: story_rule_receipt_id(service.store.project_id, document_id, operation_id),
+    }
+
+
+def _note_story_receipt(service, save_result, content: str, story_sync, normalized_path: str):
+    """Run the marker promotion for an information-path save and project it (§1.2).
+
+    `response_mode="information"` on purpose: on this route the plugin hook
+    `on_note_save` has already rewritten the body, so the plan has to describe the
+    **post-plugin on-disk** text — the only snapshot the marker CAS may authorize.
+
+    The receipt is an addition to the save, never a precondition for it: the author's
+    bytes are already durable here, so a coordinator or projection failure means "no
+    receipt this time" and nothing else. The caller must not turn it into an error.
+    """
+
+    if story_rule_module_for_path(normalized_path) is None:
+        return None
+    try:
+        receipt = coordinate_saved_rule_document(
+            service,
+            {**save_result, "applied_entries": (story_sync or {}).get("applied_entries") or {}},
+            content,
+            response_mode="information",
+        )
+        if receipt is None:
+            return None
+        return project_public_receipt(receipt)
+    except Exception:  # 补写是保存的附加值：它炸了，作者刚写的字也必须留下
+        logger.exception("Story rule receipt failed for note %s", normalized_path)
+        return None
 
 
 def _chapter_owning_note_path(notes_dir: str, note_path: str, project_id: str | None) -> dict | None:
@@ -1028,6 +1087,10 @@ async def create_or_update_note(
     except StoryStateError as exc:
         raise _document_write_error(exc) from exc
 
+    # `content_for_receipt` is only ever the *information*-mode fallback: on a fresh save
+    # the coordinator reads the post-plugin file itself, and on a replay the transformed
+    # text was never built in this request.
+    content_for_receipt: str | None = None
     if result is None:
         if not expected_fingerprint and not if_absent:
             # Only now is it worth asking whether the target already holds content:
@@ -1069,6 +1132,7 @@ async def create_or_update_note(
         transformed_content = get_plugin_manager().dispatch(
             'on_note_save', note_path=normalized_path, content=note_content
         )
+        content_for_receipt = transformed_content
 
         try:
             result = service.save_path(
@@ -1078,7 +1142,12 @@ async def create_or_update_note(
                 if_absent=if_absent,
                 operation_id=operation_id,
                 operation_args_hash=operation_args_hash,
-                operation_result_extra={"created": is_new_note},
+                operation_result_extra={
+                    "created": is_new_note,
+                    # §1.3 step 1: a root rule document's save declares the receipt protocol
+                    # inside its own journal row, before the sync call below.
+                    **(_note_receipt_operation_extra(service, normalized_path, operation_id) or {}),
+                },
             )
         except StoryStateError as exc:
             message = str(exc)
@@ -1131,6 +1200,14 @@ async def create_or_update_note(
         story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
     if story_sync is not None:
         response["story_sync"] = story_sync
+    # §1.3 step 4: the marker write is a coordinated *second* write carrying its own
+    # journal row. `information` because the plugin may have rewritten the body after
+    # this handler read it, so the plan must follow the post-plugin on-disk text.
+    receipt = _note_story_receipt(
+        service, result, content_for_receipt, story_sync, normalized_path
+    )
+    if receipt is not None:
+        response["story_receipt"] = receipt
     return response
 
 
@@ -1183,6 +1260,10 @@ async def append_to_note(
 
         # A stable retry must be answered before reading the now-appended file or
         # generating a new timestamp/plugin transformation.
+        # `content_for_receipt` is only ever the *information*-mode fallback: on a fresh
+        # append the coordinator reads the post-plugin file itself, and on a replay the
+        # transformed text was never built in this request.
+        content_for_receipt: str | None = None
         if written is None:
             existing_content = get_note_content(notes_dir, normalized_path)
 
@@ -1203,6 +1284,7 @@ async def append_to_note(
             transformed_content = get_plugin_manager().dispatch(
                 'on_note_save', note_path=normalized_path, content=new_content
             )
+            content_for_receipt = transformed_content
 
             # Commit through the same compare-and-swap every other write uses, with the
             # fingerprint of the text this request actually read (§5.1).
@@ -1223,6 +1305,9 @@ async def append_to_note(
                     expected_fingerprint=content_fingerprint(existing_content),
                     operation_id=operation_id,
                     operation_args_hash=operation_args_hash,
+                    operation_result_extra=(
+                        _note_receipt_operation_extra(service, normalized_path, operation_id) or {}
+                    ),
                 )
             except StoryStateError as exc:
                 raise _document_write_error(exc) from exc
@@ -1241,6 +1326,14 @@ async def append_to_note(
             story_sync = sync_saved_story_rule_document(notes_dir, note_path, project_id)
         if story_sync is not None:
             response["story_sync"] = story_sync
+        # Same §1.3 step 4 as `create_or_update_note`: an append to a root rule document
+        # is still a save of that document, and `information` is the mode that reads the
+        # body back after the append/plugin rewrite.
+        receipt = _note_story_receipt(
+            service, written, content_for_receipt, story_sync, normalized_path
+        )
+        if receipt is not None:
+            response["story_receipt"] = receipt
         return response
     except HTTPException:
         raise

@@ -1019,13 +1019,26 @@ def story_rule_reparser(project_id: str, module: str, path: str) -> Any:
 def _parent_operation_problem(
     service: Any, *, save_result: Mapping[str, Any]
 ) -> str | None:
-    """规则 2：父操作必须已 applied，且 document/path 与 args hash 一致。"""
+    """规则 2：父操作必须已 applied，且 project/path 与 args hash 一致。
+
+    父操作有两种**合法**形状：编辑器那条路按 document id 写，父行里有身份；`/api/notes`
+    那条路用 `save_path` **按路径**写，父行的 `document_id` 本来就是 NULL。所以"document 一致"
+    只在父行确实记了身份时才有可比对象：
+
+    * project 必须一致；
+    * **path 必须一致**（两种形状都有 path，这是身份的可比部分）；
+    * args hash 只要本次保存手里有就必须命中；
+    * `document_id` 只有父行非 NULL 时才要求相等 —— NULL 不是"跳过校验"，path 与 args
+      hash 仍然命中；非 NULL 而不等仍然必须拒，那条判据没有被放宽。
+    """
 
     operation_id = str(save_result.get("operation_id") or "")
     prior = service.operation_status(operation_id)
     if prior is None:
         return None  # 调用方手里的就是这次的真实结果（journal 是辅助证据，不是许可来源）
     if str(prior.get("kind") or "") != "save":
+        return PROMOTION_STATUS_SOURCE_MISMATCH
+    if prior.get("project_id") and str(prior.get("project_id")) != str(service.store.project_id):
         return PROMOTION_STATUS_SOURCE_MISMATCH
     status = str(prior.get("status") or "")
     if status == RECEIPT_RUNNING:
@@ -1034,7 +1047,8 @@ def _parent_operation_problem(
         return PROMOTION_STATUS_OUTCOME_UNKNOWN
     if status != RECEIPT_APPLIED:
         return PROMOTION_STATUS_SOURCE_MISMATCH
-    if str(prior.get("document_id") or "") != str(save_result.get("document_id") or ""):
+    prior_document_id = str(prior.get("document_id") or "")
+    if prior_document_id and prior_document_id != str(save_result.get("document_id") or ""):
         return PROMOTION_STATUS_SOURCE_MISMATCH
     path = str(prior.get("path") or "")
     if path and path != str(save_result.get("path") or ""):
