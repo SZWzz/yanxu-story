@@ -139,8 +139,10 @@
 ### 4.5 前端最小 diff
 
 - `frontend/src/services/documents.ts#saveDocument`：把 `story_sync.promotion` 解析进 `SaveResult`。
-  **指纹那半不用改** —— `frontend/src/shell/useAutosave.ts#useAutosave` 已经用回执里的
-  `content_fingerprint` 重定基准，会自动认到"补完 marker 之后的那一版"。
+  **指纹要取补完 marker 的那一版**：回执顶层的 `content_fingerprint` 是作者那次写入（补 marker
+  **之前**）的版本，而文件此刻是补完之后的 —— 下一次保存必须拿补完之后的当基准，否则会撞 409。
+  所以 `SaveResult.fingerprint` 在存在 promotion 时取 `promotion.content_fingerprint`，`SaveResult.promotion`
+  把它连同插入清单一起带给调用方。
 - `frontend/src/state/documents.ts`：新增动作（暂名 `applyServerEdits(documentId, edits)`）。**只有当前
   草稿等于这次发出去的正文时**才把 marker 行贴进去（与 autosave 机器里 `draft.draft === sent.content`
   同源的守卫）；草稿已往前走就只更新基准指纹、不贴文本。
