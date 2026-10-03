@@ -221,15 +221,22 @@ def test_absence_and_legacy_share_one_404_shape_but_not_one_code(monkeypatch, tm
     assert receipt_code(foreign_id, "op-foreign") == "not_found"
     assert receipt_code(document_id, "op-never-saved") == "not_found"
 
-    # Genuinely legacy: written by the pre-Task-4 writer (`/api/notes`), whose operation
-    # result carries `created` but no receipt protocol declaration.
+    # Genuinely legacy: an operation whose result carries no receipt protocol
+    # declaration. `/api/notes` used to be the example, but since this slice the note
+    # path declares too — so the fixture is an ordinary (non-root-rule) note operation,
+    # which declares nothing by design.
+    _write(notes, "散记.md", "# 散记\n")
+    _document_ids(client, "receipt-absence")
+    plain = _write(notes, "散记.md", "# 散记\n\n一段。\n")
     legacy = post_note(
         client,
-        "/api/notes/人物.md?project_id=receipt-absence",
-        json={"content": PEOPLE_ON_DISK, "operation_id": "receipt-absence-legacy"},
+        "/api/notes/散记.md?project_id=receipt-absence",
+        json={"content": plain.read_text(encoding="utf-8"), "operation_id": "receipt-absence-legacy"},
     )
     assert legacy.status_code == 200, legacy.text
-    assert receipt_code(document_id, "receipt-absence-legacy") == "legacy_receipt_unavailable"
+    assert "story_receipt" not in legacy.json()
+    plain_id = _document_ids(client, "receipt-absence")["散记.md"]
+    assert receipt_code(plain_id, "receipt-absence-legacy") == "legacy_receipt_unavailable"
 
     # New protocol, receipt not written yet (the coordinator never got to run): the
     # declaration in the save's operation result is the only thing that says so.
@@ -268,3 +275,380 @@ def test_a_receipt_failure_never_fails_the_author_save(monkeypatch, tmp_path):
     assert body["content_fingerprint"] == hashlib.sha256(PEOPLE_SAVED.encode("utf-8")).hexdigest()
     # The author's bytes are the ones that survived the failure.
     assert target.read_text(encoding="utf-8") == PEOPLE_SAVED
+
+
+# ---------------------------------------------------------------------------
+# Second slice: the information path (`POST /api/notes/{path}`).
+#
+# Same transport promise, one real difference: on the note route the plugin hook
+# `on_note_save` runs *after* the handler has read the caller's body, so the text
+# that reaches the disk may not be the text the caller sent. That is exactly why
+# the coordinator is called with `response_mode="information"`: the promotion plan
+# (marker line numbers, source fingerprint) has to describe the **post-plugin
+# on-disk** snapshot. Calling it `editor` here would either be refused outright
+# (fingerprint mismatch against the save result) or plan against stale line
+# numbers.
+# ---------------------------------------------------------------------------
+
+#: The caller's body: one blank line between the two entity headings.
+PEOPLE_SENT = (
+    "# 人物设定\n"
+    "\n"
+    "## 人物\n"
+    "\n"
+    "### 顾宁\n"
+    "- 类型：character\n"
+    "- 状态：active\n"
+    "\n"
+    "### 紫月\n"
+    "- 类型：character\n"
+    "- 状态：active\n"
+)
+#: What the simated plugin hands the saver instead: a two-blank-line gap in front of
+#: 紫月 shifts every later line down by exactly one.
+PEOPLE_REWRITTEN = PEOPLE_SENT.replace("### 紫月", "\n### 紫月")
+#: An ordinary note that is *not* one of the four root rule documents.
+ORDINARY_NOTE = "# 随笔\n\n今天写到第二幕了。\n"
+
+
+def _fake_plugin_manager(sent: str, rewritten: str):
+    """A plugin host whose `on_note_save` performs one deterministic rewrite."""
+
+    class _Manager:
+        def __init__(self):
+            self.rewrites = 0
+
+        def dispatch(self, hook: str, **payload: Any):
+            if hook != "on_note_save":
+                return payload.get("content") or payload.get("initial_content") or ""
+            if payload.get("content") != sent:
+                return payload.get("content")
+            self.rewrites += 1
+            return rewritten
+
+    return _Manager()
+
+
+def _note_save(client, project_id: str, path: str, content: str, operation_id: str):
+    return post_note(
+        client,
+        f"/api/notes/{path}?project_id={project_id}",
+        json={"content": content, "operation_id": operation_id},
+    )
+
+
+def _marker_lines(edits) -> list[int]:
+    """The 1-based insert lines of a promotion plan's marker edits."""
+
+    return sorted(int(edit["line"]) for edit in edits)
+
+
+def _rule_entry_lines(content: str) -> list[int]:
+    """0-based indices of the `### 名字` heading lines a marker is inserted in front of.
+
+    `story_marker_promotion` inserts at the entry's recorded `source_line`, which the
+    rule parser reports as the heading row of the entry block.
+    """
+
+    return [
+        index
+        for index, line in enumerate(content.splitlines())
+        if line.startswith("### ")
+    ]
+
+
+def _with_markers(content: str, edits) -> str:
+    """`content` with the plan's own marker text prepended to each edited line.
+
+    The promotion is a *second* write, so the assertion after a successful save is
+    "the pre-promotion snapshot plus exactly these insertions", not "the snapshot".
+    """
+
+    out = content.splitlines(keepends=True)
+    for edit in edits:
+        index = int(edit["line"]) - 1
+        out[index] = f"{edit['text']}{out[index]}"
+    return "".join(out)
+
+
+def test_a_note_save_of_a_root_rule_document_returns_the_public_receipt(monkeypatch, tmp_path):
+    """Case 1: the note route carries the same §1.2 whitelisted receipt, and the
+    declaration really landed in this save's own operation result (that is what the
+    read route uses to tell "new protocol, receipt pending" from "legacy session")."""
+
+    from backend.http.routers import workspace as workspace_router
+
+    client, notes = _client(monkeypatch, tmp_path, "receipt-note")
+    target = _write(notes, "人物.md", PEOPLE_ON_DISK)
+    document_id = _document_ids(client, "receipt-note")["人物.md"]
+    monkeypatch.setattr(workspace_router, "get_plugin_manager", lambda: _fake_plugin_manager(PEOPLE_SENT, PEOPLE_REWRITTEN))
+
+    # The route must ask for the mode that re-reads the post-plugin text, because on this
+    # path the plugin hook runs after the handler read the caller's body.
+    modes: list[str] = []
+    real_coordinate = workspace_router.coordinate_saved_rule_document
+
+    def record_mode(service, save_result, saved_content, *, response_mode):
+        modes.append(response_mode)
+        return real_coordinate(service, save_result, saved_content, response_mode=response_mode)
+
+    monkeypatch.setattr(workspace_router, "coordinate_saved_rule_document", record_mode)
+
+    saved = _note_save(client, "receipt-note", "人物.md", PEOPLE_SENT, "receipt-note-1")
+
+    assert saved.status_code == 200, saved.text
+    assert modes == ["information"]
+    body = saved.json()
+    receipt = body["story_receipt"]
+    assert receipt["author_operation_id"] == "receipt-note-1"
+    assert receipt["receipt_id"].startswith("story-rule-receipt:")
+    assert receipt["trigger_module"] == "entities"
+    for key in PUBLIC_KEYS:
+        assert key in receipt
+    assert set(receipt) <= set(PUBLIC_KEYS)  # nothing outside the §1.2 whitelist
+    _assert_no_internal_receipt_keys(receipt)
+
+    promotion = receipt["promotion"]["documents"]["人物.md"]
+    assert promotion["status"] == "applied"
+    assert promotion["source_fingerprint"] == hashlib.sha256(
+        PEOPLE_REWRITTEN.encode("utf-8")
+    ).hexdigest()
+    assert promotion["edits"]
+
+    # The declaration lives in the *save's own* journal row, not in a later row.
+    service = workspace_router._document_service("receipt-note")
+    recorded = service.operation_result("receipt-note-1")
+    assert recorded["story_rule_receipt_version"] == 1
+    assert recorded["story_rule_receipt_id"] == receipt["receipt_id"]
+
+    # The declaration is also what makes the read route classify this operation as
+    # new-protocol: it must not answer `legacy_receipt_unavailable`.
+    read = client.get(
+        f"/api/documents/{document_id}/story-sync-receipts/receipt-note-1",
+        params={"project_id": "receipt-note"},
+    )
+    if read.status_code == 404:  # independent slice: the read route need not exist yet
+        assert read.json()["detail"]["code"] != "legacy_receipt_unavailable"
+    else:
+        assert read.json()["receipt_id"] == receipt["receipt_id"]
+
+
+def test_the_information_mode_plans_from_the_post_plugin_on_disk_text(tmp_path):
+    """Case 2, the bite of `information` vs `editor`.
+
+    Same service, same save result, same applied entries, same passed body — only
+    `response_mode` differs, so nothing about the fixture can explain the difference:
+
+    * `editor` treats the passed body as the snapshot. When the body no longer matches
+      what the save wrote it must refuse to plan (`source_mismatch`, no fingerprints),
+      because a marker CAS may not be authorized against a text nobody saved.
+    * `information` re-reads the post-plugin **on-disk** text, so it plans against the
+      bytes that are really there: the fingerprint is the on-disk one and the insertion
+      lines follow the on-disk line numbering.
+    """
+
+    from backend.document_service import DocumentService
+    from backend.story_documents import content_fingerprint
+    from backend.story_record_markdown import sync_story_rule_documents
+    from backend.story_save_receipts import (
+        RECEIPT_ID_KEY,
+        RECEIPT_VERSION_KEY,
+        coordinate_saved_rule_document,
+        project_public_receipt,
+        story_rule_receipt_id,
+    )
+    from backend.story_state import StoryStateStore
+
+    def plan_for(mode: str, project_id: str):
+        """One independent save + one coordinated plan in the requested mode."""
+
+        root = tmp_path / project_id
+        root.mkdir(parents=True)
+        service = DocumentService(
+            store=StoryStateStore(root, project_id=project_id), notes_root=root
+        )
+        _write(root, "人物.md", PEOPLE_ON_DISK)
+        service.register_existing()
+        document = service.documents.find_by_path("人物.md")
+        operation_id = f"{project_id}-1"
+        # The save records the post-plugin bytes. `PEOPLE_SENT` is what the caller
+        # *passed*; `PEOPLE_REWRITTEN` is what the plugin handed the saver instead.
+        saved = service.save_path(
+            "人物.md",
+            PEOPLE_REWRITTEN,
+            expected_fingerprint=service.current_fingerprint(document["document_id"]),
+            if_absent=False,
+            operation_id=operation_id,
+            operation_result_extra={
+                RECEIPT_VERSION_KEY: 1,
+                RECEIPT_ID_KEY: story_rule_receipt_id(
+                    project_id, document["document_id"], operation_id
+                ),
+            },
+        )
+        assert service.read_text(document["document_id"]) == PEOPLE_REWRITTEN
+        assert saved["content_fingerprint"] == content_fingerprint(PEOPLE_REWRITTEN)
+        sync = sync_story_rule_documents(str(root), service.store)
+        receipt = coordinate_saved_rule_document(
+            service,
+            {**saved, "applied_entries": sync["applied_entries"]},
+            PEOPLE_SENT,
+            response_mode=mode,
+        )
+        return (
+            project_public_receipt(receipt)["promotion"]["documents"]["人物.md"],
+            root / "人物.md",
+            saved["content_fingerprint"],
+        )
+
+    # Fresh project per mode: a second call on the same receipt id would legitimately
+    # *replay* the first one instead of recomputing a plan.
+    editor, _, editor_saved_fp = plan_for("editor", "mode-bite-editor")
+    information, information_path, _ = plan_for("information", "mode-bite-information")
+
+    on_disk_fp = content_fingerprint(PEOPLE_REWRITTEN)
+    body_fp = content_fingerprint(PEOPLE_SENT)
+    on_disk_rows = _rule_entry_lines(PEOPLE_REWRITTEN)
+    body_rows = _rule_entry_lines(PEOPLE_SENT)
+    assert on_disk_fp != body_fp
+    assert len(on_disk_rows) == 2
+
+    # `editor` may not plan from a body that is not what the save wrote. It still reports
+    # *which* version is on disk — that is what lets a client re-read the right one —
+    # and that reported version is explicitly not the body the caller passed.
+    assert editor["status"] == "source_mismatch"
+    assert editor["source_fingerprint"] == editor_saved_fp
+    assert editor["source_fingerprint"] != body_fp
+    assert editor["edits"] == []
+
+    # `information` follows the on-disk text: fingerprint AND line numbers.
+    assert information["status"] == "applied"
+    assert information["source_fingerprint"] == on_disk_fp
+    assert information["source_fingerprint"] != body_fp
+    assert _marker_lines(information["edits"]) == [row + 1 for row in on_disk_rows]
+    assert [row + 1 for row in on_disk_rows] != [row + 1 for row in body_rows]
+
+    # ... and the promotion really put those markers at those lines.
+    assert information_path.read_text(encoding="utf-8") == _with_markers(
+        PEOPLE_REWRITTEN, information["edits"]
+    )
+
+
+
+def test_an_ordinary_note_save_returns_no_receipt_and_writes_none(monkeypatch, tmp_path):
+    """Case 3: only the four root rule documents participate. An ordinary note must
+    not grow a receipt, must not declare the protocol in its journal, and must not
+    answer as if a receipt were pending."""
+
+    from backend.http.routers import workspace as workspace_router
+
+    client, notes = _client(monkeypatch, tmp_path, "receipt-note-plain")
+    _write(notes, "随笔.md", "# 随笔\n")
+    document_id = _document_ids(client, "receipt-note-plain")["随笔.md"]
+    monkeypatch.setattr(
+        workspace_router,
+        "coordinate_saved_rule_document",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("an ordinary note must not be coordinated")
+        ),
+    )
+
+    saved = _note_save(client, "receipt-note-plain", "随笔.md", ORDINARY_NOTE, "receipt-note-plain-1")
+
+    assert saved.status_code == 200, saved.text
+    assert "story_receipt" not in saved.json()
+    service = workspace_router._document_service("receipt-note-plain")
+    recorded = service.operation_result("receipt-note-plain-1") or {}
+    assert "story_rule_receipt_version" not in recorded
+    assert "story_rule_receipt_id" not in recorded
+
+    read = client.get(
+        f"/api/documents/{document_id}/story-sync-receipts/receipt-note-plain-1",
+        params={"project_id": "receipt-note-plain"},
+    )
+    assert read.status_code == 404, read.text
+    assert read.json()["detail"]["code"] == "legacy_receipt_unavailable"
+
+
+def test_a_note_receipt_failure_never_fails_the_author_note_save(monkeypatch, tmp_path):
+    """Containment on the information path: the coordinator blowing up is a log line,
+    not a failed note save — the author's bytes are already durable."""
+
+    from backend.http.routers import workspace as workspace_router
+
+    client, notes = _client(monkeypatch, tmp_path, "receipt-note-failure")
+    target = _write(notes, "人物.md", PEOPLE_ON_DISK)
+    _document_ids(client, "receipt-note-failure")
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("the receipt coordinator is on fire")
+
+    monkeypatch.setattr(workspace_router, "coordinate_saved_rule_document", explode)
+
+    saved = _note_save(
+        client, "receipt-note-failure", "人物.md", PEOPLE_SAVED, "receipt-note-failure-1"
+    )
+
+    assert saved.status_code == 200, saved.text
+    assert "story_receipt" not in saved.json()
+    assert target.read_text(encoding="utf-8") == PEOPLE_SAVED
+
+
+def test_a_parent_row_that_does_record_an_identity_is_still_enforced(tmp_path):
+    """The information path's parent row legitimately has `document_id = NULL`, so the
+    identity check had to accept that shape. This pins the boundary of that relaxation:
+    a parent that *does* record a document id still has to agree, and a NULL parent is
+    not a free pass — `path` and the args hash still have to hit.
+    """
+
+    from backend.document_service import DocumentService
+    from backend.story_save_receipts import (
+        PROMOTION_STATUS_SOURCE_MISMATCH,
+        _parent_operation_problem,
+    )
+    from backend.story_state import StoryStateStore
+
+    service = DocumentService(
+        store=StoryStateStore(tmp_path, project_id="parent-identity"), notes_root=tmp_path
+    )
+    row = {
+        "operation_id": "parent-1",
+        "kind": "save",
+        "project_id": "parent-identity",
+        "document_id": "doc-other",
+        "path": "人物.md",
+        "status": "applied",
+        "args_hash": "",
+    }
+    service.operation_status = lambda operation_id: dict(row)
+    save_result = {
+        "operation_id": "parent-1",
+        "document_id": "doc-kept",
+        "path": "人物.md",
+        "status": "applied",
+    }
+
+    # A recorded-but-different id is still a mismatch, not "the parent is path-shaped".
+    assert (
+        _parent_operation_problem(service, save_result=save_result)
+        == PROMOTION_STATUS_SOURCE_MISMATCH
+    )
+
+    # NULL id: path becomes the comparable identity, so a different path still fails.
+    row["document_id"] = None
+    row["path"] = "关系.md"
+    assert (
+        _parent_operation_problem(service, save_result=save_result)
+        == PROMOTION_STATUS_SOURCE_MISMATCH
+    )
+
+    # ... and a NULL parent that agrees on path (the real note shape) is legal.
+    row["path"] = "人物.md"
+    assert _parent_operation_problem(service, save_result=save_result) is None
+
+    # A recorded args hash still has to match, NULL id or not.
+    row["args_hash"] = "recorded-hash"
+    assert (
+        _parent_operation_problem(service, save_result={**save_result, "args_hash": "other"})
+        == PROMOTION_STATUS_SOURCE_MISMATCH
+    )
