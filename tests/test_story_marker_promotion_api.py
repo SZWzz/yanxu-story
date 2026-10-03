@@ -1,0 +1,80 @@
+"""Plan B Task 3 的起手：稳定 ID 派生与回执的公开白名单投影。
+
+协调器与持久回执都要用到这两块纯逻辑：
+
+* receipt ID 必须**稳定**（同一父操作重试得到同一个），且**不能**把 project/document/operation
+  这些不受限的用户标识直接拼进对外可见的字符串（§1.3 规则 1）；promotion ID 由它派生，
+  这样"同一次作者保存只允许一次子写入"可以靠 ID 本身表达。
+* 回执对外只能是白名单投影：内部字段（正文、字节指纹、调试对象）一律不外发（§1.2 的公开 DTO）。
+"""
+
+from backend.story_save_receipts import (
+    promotion_id_for,
+    project_public_receipt,
+    story_rule_receipt_id,
+)
+
+
+def test_receipt_id_is_stable_and_does_not_expose_raw_identifiers():
+    first = story_rule_receipt_id("proj-alpha", "doc_1", "op_9")
+
+    assert first == story_rule_receipt_id("proj-alpha", "doc_1", "op_9")
+    assert first.startswith("story-rule-receipt:")
+    for raw in ("proj-alpha", "doc_1", "op_9"):
+        assert raw not in first
+
+
+def test_receipt_id_separates_projects_documents_and_operations():
+    base = story_rule_receipt_id("a", "doc", "op")
+
+    assert base != story_rule_receipt_id("b", "doc", "op")
+    assert base != story_rule_receipt_id("a", "doc2", "op")
+    assert base != story_rule_receipt_id("a", "doc", "op2")
+
+
+def test_promotion_id_is_derived_from_the_receipt_id():
+    receipt_id = story_rule_receipt_id("p", "d", "o")
+    promotion_id = promotion_id_for(receipt_id)
+
+    assert promotion_id.startswith("story-marker:")
+    assert promotion_id == promotion_id_for(receipt_id)
+    assert promotion_id != promotion_id_for(story_rule_receipt_id("p", "d", "o2"))
+
+
+def test_public_receipt_keeps_the_whitelist_and_drops_internals():
+    receipt = {
+        "status": "synced",
+        "receipt_id": "story-rule-receipt:x",
+        "author_operation_id": "op",
+        "trigger_module": "entities",
+        "needs_decision": [],
+        "warnings": ["w"],
+        "promotion": {
+            "documents": {
+                "人物.md": {
+                    "document_id": "doc_1",
+                    "promotion_id": "story-marker:y",
+                    "status": "applied",
+                    "source_fingerprint": "fp1",
+                    "content_fingerprint": "fp2",
+                    "edits": [{"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}],
+                    "source_content": "作者正文不该外发",
+                    "byte_fingerprint": "bytes",
+                }
+            },
+            "skipped": [],
+        },
+        "internal_debug": {"secret": "不该外发"},
+    }
+
+    public = project_public_receipt(receipt)
+
+    assert public["status"] == "synced"
+    assert public["receipt_id"] == "story-rule-receipt:x"
+    assert public["trigger_module"] == "entities"
+    document = public["promotion"]["documents"]["人物.md"]
+    assert document["edits"] == [{"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}]
+    assert "source_content" not in document
+    assert "byte_fingerprint" not in document
+    assert "internal_debug" not in public
+    assert "不该外发" not in repr(public)
