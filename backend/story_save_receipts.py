@@ -184,3 +184,30 @@ def bound_entries_from_applied(
             BoundRuleEntry(collection, entry_index, rows[entry_index], record_type, record_id)
         )
     return bound
+
+
+def bounded_promotion_payload(plan: Any) -> dict[str, Any]:
+    """把一份计划压成**有界**的持久化 payload：插入清单 + 指纹 + 预期绑定。
+
+    §1.3 规则 3：文件副作用之前必须先持久化计划，但**禁止持久化完整正文** —— 所以
+    `source_content` 永远不进 payload；预算也是按这份 payload 的大小算的（见 `plan_bytes`）。
+    """
+
+    return {
+        "module": str(getattr(plan, "module", "") or ""),
+        "path": str(getattr(plan, "path", "") or ""),
+        "source_fingerprint": str(getattr(plan, "source_fingerprint", "") or ""),
+        "byte_fingerprint": str(getattr(plan, "byte_fingerprint", "") or ""),
+        "edits": [dict(edit) for edit in (getattr(plan, "edits", ()) or ())],
+        "expected_bindings": [
+            dict(binding) for binding in (getattr(plan, "expected_bindings", ()) or ())
+        ],
+    }
+
+
+def plan_bytes(plan: Any) -> int:
+    """计划的公开预算口径：有界 payload 的 UTF-8 字节数（**与正文大小无关**）。"""
+
+    import json
+
+    return len(json.dumps(bounded_promotion_payload(plan), ensure_ascii=False).encode("utf-8"))
