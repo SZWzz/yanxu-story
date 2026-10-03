@@ -32,6 +32,7 @@ import {
   patchStoryEvent,
   patchThreadNode,
   deleteStoryEvent,
+  deleteStoryEntity,
   storyDocumentPath,
 } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
@@ -66,7 +67,30 @@ vi.mock('../../services/story', async (importOriginal) => ({
   fetchRelationships: vi.fn(async () => ({ kind: 'ok', relationships: [] })),
   fetchRelationshipEpisodes: vi.fn(async () => ({ kind: 'ok', episodes: [] })),
   fetchStoryPositions: vi.fn(async () => ({ kind: 'ok', positions: [] })),
-  fetchStoryGraph: vi.fn(),
+  // 详情卡尾部两条只读事实：默认「没有名单、没有披露」，判定走服务端的空可见性。
+  fetchStoryRecordScope: vi.fn(async () => ({
+    kind: 'ok',
+    scope: {
+      record_type: 'entity', record_id: '', viewer_entity_id: null, purpose: 'author_view',
+      visibility: '', pov_grant_count: 0, occurred_at_position_id: null, disclosed_at_position_id: null,
+      evidence_state: 'fresh', degraded: false, allowed: true, reasons: [],
+    },
+  })),
+  fetchStoryVisibilityGrants: vi.fn(async () => ({ kind: 'ok', grants: [], hasMore: false })),
+  fetchStoryDisclosures: vi.fn(async () => ({ kind: 'ok', disclosures: [], hasMore: false })),
+  fetchStoryAssets: vi.fn(async () => ({ kind: 'ok', assets: [], hasMore: false })),
+  // 详情卡的「关联章节 / 故事线」两行读一次焦点邻域：给一个空图，别让它落到 undefined。
+  fetchStoryGraph: vi.fn(async () => ({
+    kind: 'ok',
+    graph: {
+      project_id: 'alpha', nodes: [], edges: [],
+      scope: {
+        purpose: 'author_view', viewer_entity_id: null, at_position_id: null,
+        reader_position_id: null, filtered: false, limited: false,
+      },
+      page: null, withheld: [],
+    },
+  })),
   fetchStoryEvents: vi.fn(async () => ({ kind: 'ok', events: [] })),
   fetchStoryEvent: vi.fn(async () => ({ kind: 'not-found' })),
   fetchThreadNodes: vi.fn(async () => ({ kind: 'ok', nodes: [] })),
@@ -86,6 +110,7 @@ vi.mock('../../services/story', async (importOriginal) => ({
   patchStoryEvent: vi.fn(),
   patchThreadNode: vi.fn(),
   deleteStoryEvent: vi.fn(),
+  deleteStoryEntity: vi.fn(),
   storyDocumentPath: vi.fn(() => null),
 }));
 
@@ -154,6 +179,7 @@ beforeEach(() => {
   vi.mocked(fetchEntityTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] });
   vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
   vi.mocked(fetchEntity).mockReset();
+  vi.mocked(deleteStoryEntity).mockReset();
   vi.mocked(fetchRelationship).mockReset();
   vi.mocked(fetchStoryGraph).mockReset();
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
@@ -184,19 +210,20 @@ describe('story panel', () => {
   it('keeps low-level facts, memory, and history under an explicit advanced entry', async () => {
     await mount();
 
-    expect(screen.getByRole('tablist', { name: '故事资料分类' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '人物与地点' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '关系' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '故事线' })).toBeTruthy();
-    expect(screen.queryByRole('tab', { name: '事实' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '记忆' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '历史' })).toBeNull();
+    // 设计 204 的页头只有「故事资料」这一行；换面藏在名字后面的菜单里。
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(screen.queryByRole('menu')).toBeNull();
 
-    fireEvent.click(screen.getByText('高级资料'));
-    expect(screen.getByRole('tablist', { name: '高级资料' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '事实' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '记忆' })).toBeTruthy();
-    expect(screen.getByRole('tab', { name: '历史' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
+    const menu = screen.getByRole('menu', { name: '资料面' });
+    expect(within(menu).getByRole('menuitem', { name: '人物与地点' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '关系' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '故事线' })).toBeTruthy();
+    // 低层的三面在一个组标题下面，不是跟主面平铺。
+    expect(within(menu).getByText('高级资料')).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '事实' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '记忆' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '历史' })).toBeTruthy();
   });
 
   it('shows the rows the server listed and names the document it read them from', async () => {
@@ -207,8 +234,43 @@ describe('story panel', () => {
     const row = screen.getByTestId('story-entity-row');
     expect(row.textContent).toContain('林九');
     expect(row.textContent).toContain('调查者');
-    // The path is the server's, so the button cannot promise a file the record is not in.
-    expect(screen.getByRole('button', { name: '打开 人物.md' })).toBeTruthy();
+    // 设计 204 的行只有名字与简介；服务端给的那份文档挂在右边卡片的 ⋯ 里，
+    // 所以这里既不摆按钮，也不替它保证"这条记录就在那份文件里"。
+    expect(within(row).queryByRole('button', { name: /打开 .*\.md/ })).toBeNull();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    expect(within(detail).getByRole('menuitem', { name: '打开 人物.md' })).toBeTruthy();
+  });
+
+  it('returns to the refreshed project entity list after confirming deletion', async () => {
+    const remaining = entity({ id: 'ent_2', name: '王七', revision_id: 'rev_ent_2' });
+    vi.mocked(fetchEntities)
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity(), remaining], options: [] })
+      .mockResolvedValueOnce({ kind: 'ok', entities: [remaining], options: [] });
+    vi.mocked(deleteStoryEntity).mockResolvedValueOnce({
+      kind: 'ok',
+      receipt: {
+        record_type: 'entity', record_id: 'ent_1', deleted: true,
+        document_sync: { changed: true, removed_blocks: 1, results: [] },
+        cascaded: { relationships: 0, facts: 0, detached_threads: 0 },
+      },
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '删除资料' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => expect(screen.queryByTestId('story-entity-detail')).toBeNull());
+    await waitFor(() => expect(fetchEntities).toHaveBeenCalledTimes(2));
+    const remainingButton = screen.getByRole('treeitem', { name: '王七' });
+    expect(screen.queryByRole('treeitem', { name: '林九' })).toBeNull();
+    expect(remainingButton).toBe(document.activeElement);
+    expect(deleteStoryEntity).toHaveBeenCalledWith('alpha', 'ent_1', 'rev_ent_1', '');
   });
 
   it('starts new entity authoring in the same detail card area without writing until confirmed', async () => {
@@ -248,12 +310,15 @@ describe('story panel', () => {
           depth: 1, node_limit: 100, edge_limit: 200, truncated: false,
           can_continue: false, continuation: null,
         },
+        withheld: [],
       },
     });
     await mount();
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
-    fireEvent.click(screen.getByRole('button', { name: '查看局部图' }));
+    // 局部图收进了卡头的「⋯」（Figma 204：卡头只留 编辑 与 ⋯）。
+    fireEvent.click(screen.getByRole('button', { name: '更多' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '查看局部图' }));
     const relationship = await screen.findByRole('button', { name: /林九.*朋友.*周闻/ });
     fireEvent.click(relationship);
     fireEvent.click(screen.getByRole('button', { name: '打开资料与证据' }));
@@ -289,8 +354,10 @@ describe('story panel', () => {
     expect(screen.getByRole('treeitem', { name: '人物 01' })).toBeTruthy();
     expect(screen.queryByRole('treeitem', { name: '人物 51' })).toBeNull();
 
-    fireEvent.change(screen.getByRole('textbox', { name: '搜索设定' }), { target: { value: '灯塔' } });
+    // 搜索输入框收在图标后；打开后仍按回车执行服务端搜索。
     fireEvent.click(screen.getByRole('button', { name: '搜索设定' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '搜索设定' }), { target: { value: '灯塔' } });
+    fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索设定' }), { key: 'Enter' });
     expect(await screen.findByRole('treeitem', { name: '灯塔守望者' })).toBeTruthy();
     await waitFor(() => expect(fetchEntities).toHaveBeenNthCalledWith(3, 'alpha', {
       kind: '', status: 'active', q: '灯塔', limit: 50, offset: 0,
@@ -322,9 +389,11 @@ describe('story panel', () => {
     await mount();
 
     const tree = screen.getByRole('tree', { name: '人物与地点资料树' });
-    const characterGroup = within(tree).getByRole('treeitem', { name: /Character/ });
+    // 分组头跟着**服务端的 kind** 走；内建几类显示中文名（Figma 204 的「人物 3」），
+    // 作者自定义的类型照服务端 label 显示。
+    const characterGroup = within(tree).getByRole('treeitem', { name: /人物/ });
     const character = within(tree).getByRole('treeitem', { name: '林九' });
-    const placeGroup = within(tree).getByRole('treeitem', { name: /place/i });
+    const placeGroup = within(tree).getByRole('treeitem', { name: /地点/ });
     const place = within(tree).getByRole('treeitem', { name: '旧港' });
     expect(tree.textContent).toContain('别名：守塔人、九爷');
     expect(character.getAttribute('aria-level')).toBe('2');
@@ -348,7 +417,8 @@ describe('story panel', () => {
 
     const detail = screen.getByRole('complementary', { name: '林九详情' });
     expect(detail.textContent).toContain('调查者');
-    fireEvent.click(within(detail).getByRole('button', { name: '打开 人物.md' }));
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '打开 人物.md' }));
     expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
   });
 
@@ -366,7 +436,10 @@ describe('story panel', () => {
 
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = screen.getByRole('complementary', { name: '林九详情' });
-    expect(detail.textContent).toContain('暂无对应文档');
+    // 没有承载文档时「⋯」里就不给"打开"那一项，而不是在卡头挂一句灰字。
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    expect(within(detail).queryByRole('menuitem', { name: /^打开 / })).toBeNull();
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
 
     fireEvent.click(within(detail).getByRole('button', { name: '编辑资料' }));
     fireEvent.change(within(detail).getByLabelText('资料简介'), { target: { value: '临时修改' } });
@@ -407,6 +480,43 @@ describe('story panel', () => {
     expect(detail.textContent).toContain('friend');
     expect(detail.textContent).toContain('灯塔');
     expect(detail.textContent).toContain('第一章.md · 段 3 · 她握着钥匙');
+
+    // Figma 204 的「关联」四行式：关系 / 关联章节 / 事实 / 故事线。
+    const summary = within(detail).getByTestId('entity-relations-summary').textContent ?? '';
+    for (const label of ['关系', '关联章节', '事实', '故事线']) {
+      expect(summary, `关联摘要里没有「${label}」那一行`).toContain(label);
+    }
+    expect(summary).toContain('1 条');
+  });
+
+  it('matches the story data action style and right-aligns storyline links', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(fetchStoryGraph).mockResolvedValueOnce({
+      kind: 'ok',
+      graph: {
+        project_id: 'alpha', nodes: [], edges: [],
+        scope: {
+          purpose: 'author_view', viewer_entity_id: null, at_position_id: null,
+          reader_position_id: null, filtered: false, limited: false,
+        },
+        page: null, withheld: [],
+      },
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    const disclosure = within(detail).getByRole('button', { name: '登记披露' });
+    const manageChapters = within(detail).getByRole('button', { name: '在故事线中管理章节关联' });
+    const openStoryline = within(detail).getByRole('button', { name: '打开故事线' });
+
+    expect(manageChapters.className).toBe(disclosure.className);
+    expect(openStoryline.className).toBe(disclosure.className);
+    for (const action of [manageChapters, openStoryline]) {
+      const row = action.closest('dd');
+      expect(row?.className).toMatch(/\bflex\b/);
+      expect(row?.querySelector('span.flex-1')).not.toBeNull();
+    }
   });
 
   it('keeps entity detail result cards at or below fifty across all related record groups', async () => {
@@ -428,6 +538,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
     const detail = await screen.findByRole('complementary', { name: '林九详情' });
 
+    // 三组数据各自异步到；先等到它们都画出来再数，否则数到的是"还没渲染完"的 0。
+    await waitFor(() => expect(detail.querySelectorAll('li').length).toBeGreaterThan(0));
     expect(detail.querySelectorAll('li')).toHaveLength(48);
     expect(detail.querySelectorAll('li').length).toBeLessThanOrEqual(50);
   });
@@ -564,7 +676,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
 
     const summary = await screen.findByRole('region', { name: '人物认知摘要' });
-    expect(summary.textContent).toContain('未登记');
+    // 分区先出现、内容后到（服务端答"没有认知行"之后才是这句）；load 期间断言会读到"读取中"。
+    await waitFor(() => expect(summary.textContent).toContain('未登记'));
     expect(summary.textContent).not.toContain('明确不知情');
   });
 
@@ -805,7 +918,10 @@ describe('story panel', () => {
     vi.mocked(storyDocumentPath).mockReturnValue('人物.md');
     await mount();
 
-    fireEvent.click(screen.getByRole('button', { name: '打开 人物.md' }));
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '打开 人物.md' }));
 
     expect(useDocumentsStore.getState().openRequest?.path).toBe('人物.md');
     expect(useLayoutStore.getState().dockOpen).toBe(true);
@@ -817,8 +933,8 @@ describe('story panel', () => {
     await mount();
     await waitFor(() => expect(screen.getByTestId('story-entity-row').textContent).toContain('甲'));
 
-    const select = screen.getAllByText('类型')[0].parentElement?.querySelector('select');
-    expect(select).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
+    const select = screen.getByLabelText('类型');
     vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity({ id: 'b', name: '乙' })], options: [] });
     fireEvent.change(select as HTMLSelectElement, { target: { value: 'character' } });
 
@@ -832,6 +948,7 @@ describe('story panel', () => {
   it('only offers entity statuses the story API accepts', async () => {
     await mount();
 
+    fireEvent.click(screen.getByRole('button', { name: '筛选' }));
     const statusFilter = screen.getByLabelText('状态') as HTMLSelectElement;
     expect(Array.from(statusFilter.options).map((option) => option.value)).toEqual(['', 'active', 'archived', 'stale']);
   });
@@ -870,7 +987,8 @@ describe('story panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '创建资料' }));
 
     await waitFor(() => expect(useStoryStore.getState().entities.some((row) => row.name === '沈二')).toBe(true));
-    expect(screen.queryByTestId('story-entity-row')).toBeNull();
+    // 两栏常驻（Figma 204）：建完列表还在原地，新那一条就在里面，右侧换成了它的卡。
+    expect(screen.getAllByTestId('story-entity-row').length).toBeGreaterThan(0);
     expect(screen.getByRole('complementary', { name: '沈二详情' })).toBeTruthy();
     expect(screen.getAllByRole('status').some((status) => status.textContent?.includes('人物.md'))).toBe(true);
   });
@@ -938,11 +1056,10 @@ function storyNodeRow(over: Partial<StoryThreadNodeRow> = {}): StoryThreadNodeRo
 
 async function openFace(label: string) {
   await mount();
-  if (['事实', '记忆', '历史'].includes(label)) {
-    fireEvent.click(screen.getByText('高级资料'));
-    await act(async () => {});
-  }
-  fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${label}$`) }));
+  // 设计 204 里没有标签条：六条面挂在名字后面那颗小箭头上（`切换资料面`）。
+  fireEvent.click(screen.getByRole('button', { name: '切换资料面' }));
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('menuitem', { name: new RegExp(`^${label}$`) }));
   await act(async () => {});
 }
 

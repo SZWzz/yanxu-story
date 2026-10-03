@@ -21,13 +21,14 @@ from ...story_knowledge import (
     update_story_relationship_record,
 )
 from ...story_review import ReviewError, ReviewService
+from ... import story_world_rule_sync
+from ...story_character_profile_sync import update_story_character_profile_record
 from ...story_state import (
     ENTITY_KINDS,
-    RELATION_TYPE_ALIASES_BY_ID,
-    RELATION_TYPES,
     StoryRevisionError,
     StoryStateError,
 )
+from ...story_timeline_projection import project_entity_timeline
 
 api_router = APIRouter(route_class=StoryRecordBudgetRoute)
 
@@ -143,17 +144,151 @@ async def get_story_entity(entity_id: str, project_id: str | None = None):
 
 
 @api_router.get("/story/relation-types", tags=["Story"])
-async def list_story_relation_types():
-    return {
-        "relation_types": [
-            {
-                "id": relation_id,
-                **definition,
-                "aliases": list(RELATION_TYPE_ALIASES_BY_ID.get(relation_id, ())),
-            }
-            for relation_id, definition in RELATION_TYPES.items()
-        ]
-    }
+async def list_story_relation_types(project_id: str | None = None):
+    try:
+        return {"relation_types": get_story_store(project_id).list_relation_types()}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/world-owner", tags=["Story"])
+async def get_story_world_rule_owner(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_world_rule_owner(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/world-owner", tags=["Story"])
+async def update_story_world_rule_owner(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        owner_world_id = payload.get("owner_world_id")
+        if set(payload) - {"owner_world_id"}:
+            raise StoryStateError("unsupported world-rule owner fields")
+        return story_world_rule_sync.update_story_world_rule_owner_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            owner_world_id,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/profile", tags=["Story"])
+async def get_story_character_profile(entity_id: str, project_id: str | None = None):
+    try:
+        return get_story_store(project_id).get_character_profile(entity_id)
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.get("/story/entities/{entity_id}/timeline", tags=["Story"])
+async def get_story_entity_timeline(
+    entity_id: str,
+    position_id: str,
+    project_id: str | None = None,
+):
+    try:
+        return project_entity_timeline(
+            get_story_store(project_id), entity_id, position_id
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/entities/{entity_id}/profile", tags=["Story"])
+async def update_story_character_profile(
+    entity_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        profile = payload.pop("profile", None)
+        if payload:
+            raise StoryStateError("unsupported character profile request fields")
+        return update_story_character_profile_record(
+            get_project_notes_dir(project_id, create=True),
+            get_story_store(project_id),
+            entity_id,
+            profile,
+            expected_revision_id=expected_revision_id,
+        )
+    except StoryStateError as exc:
+        if "operation outcome unknown:" in str(exc):
+            raise HTTPException(
+                status_code=503,
+                detail={"code": "outcome_unknown", "message": str(exc)},
+            ) from exc
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/relation-types", tags=["Story"])
+async def create_story_relation_type(data: dict, project_id: str | None = None):
+    try:
+        _reject_caller_revision(data)
+        store = get_story_store(project_id)
+        return store.create_relation_type(
+            label=data.get("label", ""),
+            aliases=data.get("aliases", []),
+            direction=data.get("direction", ""),
+            source_kinds=data.get("source_kinds", []),
+            target_kinds=data.get("target_kinds", []),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/relation-types/{relation_type_id}", tags=["Story"])
+async def update_story_relation_type(
+    relation_type_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        payload = dict(data)
+        _reject_caller_revision(payload)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        return get_story_store(project_id).update_relation_type(
+            relation_type_id,
+            expected_revision_id=expected_revision_id,
+            **payload,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/relation-types/{relation_type_id}", tags=["Story"])
+async def delete_story_relation_type(
+    relation_type_id: str,
+    data: dict,
+    project_id: str | None = None,
+):
+    try:
+        expected_revision_id = data.get("expected_revision_id")
+        get_story_store(project_id).delete_relation_type(
+            relation_type_id,
+            expected_revision_id=expected_revision_id,
+        )
+        return {"deleted": True}
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
 
 
 @api_router.post("/story/entities", tags=["Story"])
@@ -1068,6 +1203,22 @@ async def record_story_cognition(data: dict, project_id: str | None = None):
         raise story_http_error(exc) from exc
 
 
+@api_router.patch("/story/cognitions/{cognition_id}", tags=["Story"])
+async def update_story_cognition(cognition_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        expected_updated_at = payload.pop("expected_updated_at", None)
+        return get_story_store(project_id).update_cognition(
+            cognition_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **payload,
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
 @api_router.delete("/story/cognitions/{cognition_id}", tags=["Story"])
 async def remove_story_cognition(cognition_id: str, project_id: str | None = None):
     try:
@@ -1114,6 +1265,22 @@ async def record_story_disclosure(data: dict, project_id: str | None = None):
             position_id=data.get("position_id"),
             evidence=data.get("evidence"),
             metadata=data.get("metadata", {}),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.patch("/story/disclosures/{disclosure_id}", tags=["Story"])
+async def update_story_disclosure(disclosure_id: str, data: dict, project_id: str | None = None):
+    try:
+        payload = dict(data)
+        expected_revision_id = payload.pop("expected_revision_id", None)
+        expected_updated_at = payload.pop("expected_updated_at", None)
+        return get_story_store(project_id).update_disclosure(
+            disclosure_id,
+            expected_revision_id=expected_revision_id,
+            expected_updated_at=expected_updated_at,
+            **payload,
         )
     except StoryStateError as exc:
         raise story_http_error(exc) from exc
@@ -1178,6 +1345,66 @@ async def remove_story_visibility_grant(grant_id: str, project_id: str | None = 
         removed = get_story_store(project_id).remove_visibility_grant(grant_id)
         if removed is None:
             raise StoryStateError(f"POV grant not found: {grant_id}")
+        return removed
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+# ------------------------------------------------------------------ #
+# V08 形象图：照 `visibility-grants` 那一族的形状（列表 / 挂靠 / 摘掉）。
+# 上传走已有的 `POST /upload-media`；这里只存路径，不搬运像素。
+# ------------------------------------------------------------------ #
+
+
+@api_router.get("/story/assets", tags=["Story"])
+async def list_story_assets(
+    record_type: str | None = None,
+    record_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+    project_id: str | None = None,
+):
+    try:
+        store = get_story_store(project_id)
+        assets, page = _page_rows(
+            store.list_assets,
+            record_type=record_type,
+            record_id=record_id,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "assets": assets,
+            **page,
+        }
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.post("/story/assets", tags=["Story"])
+async def add_story_asset(data: dict, project_id: str | None = None):
+    """把一个已上传的图片挂到某个槽上；同一个槽再挂一次就是换图。"""
+
+    try:
+        return get_story_store(project_id).add_asset(
+            record_type=data.get("record_type", ""),
+            record_id=data.get("record_id", ""),
+            role=data.get("role", ""),
+            media_path=data.get("media_path", ""),
+            label=data.get("label", ""),
+        )
+    except StoryStateError as exc:
+        raise story_http_error(exc) from exc
+
+
+@api_router.delete("/story/assets/{asset_id}", tags=["Story"])
+async def remove_story_asset(asset_id: str, project_id: str | None = None):
+    """摘图是"作者撤掉了"，不是"没这东西" ⇒ 找不到报 4xx（与撤名同一句理由）。"""
+
+    try:
+        removed = get_story_store(project_id).remove_asset(asset_id)
+        if removed is None:
+            raise StoryStateError(f"story asset not found: {asset_id}")
         return removed
     except StoryStateError as exc:
         raise story_http_error(exc) from exc

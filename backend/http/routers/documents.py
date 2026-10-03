@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 
 from fastapi import APIRouter, HTTPException, Request
@@ -10,9 +11,12 @@ from fastapi import APIRouter, HTTPException, Request
 from ...bootstrap.runtime import current_runtime
 from ...document_service import DocumentService
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
+from ...story_knowledge import story_rule_module_for_path, sync_story_rule_documents
 from ...story_state import StoryStateError
+from ..errors import safe_error_message
 from ..rate_limits import rate_limit
 
+logger = logging.getLogger("uvicorn.error")
 api_router = APIRouter()
 
 
@@ -20,6 +24,48 @@ def get_story_store(project_id: str | None = None):
     """Compatibility-sized accessor bound to the request's app runtime."""
 
     return story_store_for_runtime(current_runtime(), project_id)
+
+
+def _runtime_project_id() -> str:
+    return current_runtime().project_id
+
+
+def sync_saved_story_rule_document(
+    notes_dir: str, note_path: str, project_id: str | None
+) -> dict | None:
+    """Reconcile a saved root rule document without failing the file save.
+
+    This lives beside the two write routes rather than inside a route because every
+    path that can change `人物.md` / `关系.md` / `故事线.md` / `世界观.md` has to run it:
+    the markdown is the author's source of truth, the Story index is what 故事资料
+    reads, and a save that only lands on disk leaves the two permanently apart.
+    Everything that is not one of the four project-root documents returns `None`, so
+    an ordinary chapter or note write carries no receipt and pays no parse cost.
+    """
+
+    module = story_rule_module_for_path(note_path)
+    if module is None:
+        return None
+    resolved_project_id = project_id or _runtime_project_id()
+    try:
+        result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
+        result["trigger_module"] = module
+        return result
+    except Exception as exc:
+        logger.exception("Story rule sync failed for project %s (%s)", resolved_project_id, module)
+        return {
+            "project_id": resolved_project_id,
+            "trigger_module": module,
+            "status": "error",
+            "changed": False,
+            "created": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "updated": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "deleted": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+            "errors": [safe_error_message(exc, "规则文档未能同步到故事数据")],
+            "warnings": [],
+            "documents": {},
+        }
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
@@ -174,7 +220,16 @@ async def save_document_content(
             expected_fingerprint=expected_fingerprint,
             operation_id=operation_id,
         )
-        return {"project_id": service.store.project_id, **result}
+        response = {"project_id": service.store.project_id, **result}
+        # 这条路由是编辑器唯一的写路径，所以根规则文档的反向同步必须挂在这里。
+        # 0.3.3 只把它挂在 `/api/notes/{path}` 上，0.4.0 换写路径时漏了：作者在文稿里
+        # 改 `人物.md`，盘上是新的一版，故事资料读的索引却一直是旧的。
+        story_sync = sync_saved_story_rule_document(
+            str(service.notes_root), str(result.get("path") or ""), project_id
+        )
+        if story_sync is not None:
+            response["story_sync"] = story_sync
+        return response
     except StoryStateError as exc:
         raise _document_write_error(exc) from exc
 

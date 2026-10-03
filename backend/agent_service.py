@@ -270,6 +270,20 @@ class Submission:
     created: bool
 
 
+@dataclass
+class _StreamPhaseState:
+    """Mutable streaming state shared by the lifted `_run_turn` phases."""
+
+    assistant_text: list[str]
+    usage: dict[str, Any]
+    completion_payload: dict[str, Any]
+    deferred_events: list[HarnessEvent]
+    assistant_delta_buffer: list[str]
+    assistant_delta_first_emitted: bool
+    assistant_delta_flush_task: asyncio.Task[Any] | None
+    assistant_delta_flush_error: Exception | None
+    heartbeat_task: asyncio.Task[Any] | None
+
 class AgentService:
     """Durable session API plus in-process stream fan-out."""
 
@@ -2587,7 +2601,526 @@ class AgentService:
             )
         )
 
-    async def _run_turn(
+    def _prepare_claimed_run(self, *, attempt_id, claimed, lease_token, model, project_id, provider, resume_prompt, run_id, session_id, store, token, turn, turn_id) -> Any:
+        """Context-assembly phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        session = store.get_session(session_id)
+        if session is None:
+            raise KeyError("agent session not found")
+        attempt = store.get_attempt(attempt_id) or claimed
+        interactions = store.list_interactions(turn_id)
+        config = attempt.get("config") or {}
+        context_window = int(config.get("context_window") or 0) or None
+        max_output_tokens = int(config.get("max_output_tokens") or 0) or None
+        context_budget = context_budget_details(
+            context_window,
+            max_output_tokens=max_output_tokens,
+        )
+        char_budget = context_input_char_budget(
+            context_window,
+            max_output_tokens=max_output_tokens,
+        )
+        turn_context = dict(turn.get("context") or {})
+        recovery_binding = turn_context.get("recovery_continuation")
+        if isinstance(recovery_binding, Mapping):
+            source_context = recovery_binding.get("source_context")
+            source_context = source_context if isinstance(source_context, Mapping) else {}
+            source_snapshot = recovery_binding.get("source_snapshot")
+            source_snapshot = source_snapshot if isinstance(source_snapshot, Mapping) else {}
+            source_turn = dict(turn)
+            source_turn["prompt"] = str(recovery_binding.get("source_prompt") or "")
+            source_turn["context"] = dict(source_context)
+            try:
+                self._require_recovery_sources_unchanged(
+                    project_id,
+                    session_id,
+                    source_turn=source_turn,
+                    source_prompt=str(recovery_binding.get("source_prompt") or ""),
+                    source_context=source_context,
+                    config=recovery_binding.get("source_config")
+                    if isinstance(recovery_binding.get("source_config"), Mapping)
+                    else {},
+                    expected=source_snapshot,
+                )
+            except AgentContextPreviewConflict as exc:
+                raise AgentEngineBlocked(exc.code, str(exc)) from exc
+        preparation_id = str(turn_context.get("context_preparation_id") or "")
+        fingerprint = str(turn_context.get("context_fingerprint") or "")
+        if bool(preparation_id) != bool(fingerprint):
+            raise AgentEngineBlocked(
+                "context_preview_required",
+                "the queued turn has an incomplete context preparation binding",
+            )
+        if preparation_id:
+            try:
+                prepared_context_bundle = self.validate_context_preparation(
+                    project_id,
+                    session_id=session_id,
+                    context=turn_context,
+                    preparation_id=preparation_id,
+                    fingerprint=fingerprint,
+                    context_window=context_window,
+                    max_output_tokens=max_output_tokens,
+                    include_agent_memory_sources=True,
+                )
+            except AgentContextPreviewConflict as exc:
+                raise AgentEngineBlocked(exc.code, str(exc)) from exc
+        else:
+            # Compatibility for turns accepted before context preparation was bound.
+            prepared_context_bundle = self._context_bundle_for(
+                project_id,
+                self.notes_root_provider(project_id),
+                store.story_store,
+                session,
+                turn_context,
+                context_window=context_window,
+                max_output_tokens=max_output_tokens,
+                prompt=str(turn.get("prompt") or ""),
+                include_agent_memory_sources=True,
+            )
+        if _required_context_budget_gaps(prepared_context_bundle):
+            raise AgentEngineBlocked(
+                "context_required_budget",
+                "required context does not fit the current budget; refresh the context or narrow the required source",
+            )
+        self._require_core_engine(store, session_id)
+        self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
+        self._require_approved_batch_is_resumable(store, turn_id, interactions)
+        # 历史是中立 JSON（envelope、checkpoint，或上一次落库的 `result_history`）。
+        # 挂起的审批不在这条历史里 —— 续跑走 P08#2 那份 checkpoint 与 durable interaction。
+        history = bounded_core_history(
+            self._core_history_payload(store, session_id, attempt, turn, session),
+            max_chars=char_budget,
+        )
+        # §6 K06：上一回合按更宽的一档读进来的东西，不许因为"它已经在历史里"就跟着进本轮 POV 输入。
+        # 这条判在宿主这一层，不下进 core 的通用循环（§5.2 "业务范围与预算留在宿主"）。
+        # 注意这一带的 `store` 是 AgentStore（会话/回合/事件），范围判定要的是故事库。
+        story_store = store.story_store
+        turn_scope = resolve_turn_scope(story_store, dict(turn.get("context") or {}))
+        history, history_scope_actions = scope_history_for_turn(
+            story_store,
+            history,
+            purpose_applied=turn_scope["purpose_applied"],
+            viewer_entity_id=turn_scope["viewer_entity_id"] or None,
+            story_position_id=turn_scope["story_position_id"] or None,
+            reader_position_id=turn_scope["reader_position_id"] or None,
+        )
+        if history_scope_actions:
+            store.append_event(
+                session_id,
+                turn_id=turn_id,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                event_type="history_scope",
+                status="withheld"
+                if any(item["kind"] == "history_withheld" for item in history_scope_actions)
+                else "reported",
+                payload={"scope": turn_scope, "actions": history_scope_actions},
+            )
+        answered = {
+            str(item.get("tool_call_id")): dict(item.get("decision") or {})
+            for item in interactions
+            if item.get("status") == "resolved" and str(item.get("kind") or "") == "question"
+        }
+        if answered:
+            # 提问没有副作用，作者的答案按既有宿主规矩重开一轮（同款文案与判据），
+            # 而不是把回答过的 `ask_user_question` 再执行一次 —— 那一执行就是再问一次。
+            resume_prompt = self._question_resume_prompt(
+                str(turn.get("prompt") or ""), interactions, answered
+            )
+            if resume_prompt is not None:
+                history = []
+        memory_snapshot: dict[str, Any]
+        try:
+            agent_memory = AgentMemoryStore(store.story_store)
+            prepared_memory_sources = prepared_context_bundle.pop(
+                "_agent_memory_sources", None
+            )
+            prepared_memory_source_count = prepared_context_bundle.pop(
+                "_agent_memory_source_count", None
+            )
+            if not isinstance(prepared_memory_sources, list):
+                prepared_memory_sources = agent_memory.context_sources(
+                    str(turn.get("prompt") or ""),
+                    limit=8,
+                )
+            memory_sources = sorted(
+                (
+                    dict(source)
+                    for source in prepared_memory_sources
+                    if isinstance(source, Mapping)
+                ),
+                key=lambda source: (int(source.get("priority") or 0), str(source.get("source_id") or "")),
+            )
+            # Agent 记忆是**另一条**进模型的路：它不经过打包层那道 `_apply_scope`，
+            # 所以这一段要自己过同一处判定（DEV-20260926-035 实测到未披露材料的正文
+            # 从工作记忆/长期记忆两侧照样进 system 消息）。
+            if turn_scope.get("missing_viewer"):
+                memory_blocked = []
+                memory_unjudged = (
+                    int(prepared_memory_source_count)
+                    if isinstance(prepared_memory_source_count, int)
+                    and not isinstance(prepared_memory_source_count, bool)
+                    and prepared_memory_source_count >= 0
+                    else len(memory_sources)
+                )
+                memory_sources = []
+            else:
+                memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
+                    partition_memory_sources(
+                        store.story_store,
+                        memory_sources,
+                        viewer_entity_id=turn_scope["viewer_entity_id"] or None,
+                        story_position_id=turn_scope["story_position_id"] or None,
+                        reader_position_id=turn_scope["reader_position_id"] or None,
+                    )
+                )
+            if memory_blocked or memory_unjudged:
+                # 与 `history_scope` 同一形状：挡了几条、为什么挡、几条判不动，都要能被事后读到，
+                # 否则"这一段记忆没发出去"与"这一段记忆根本没生成"在事件流里长得一样
+                store.append_event(
+                    session_id,
+                    turn_id=turn_id,
+                    run_id=run_id,
+                    attempt_id=attempt_id,
+                    event_type="memory_scope",
+                    # 判不动的那些今天也是"裁掉"（DEC-005），不再是"照带但自报" ⇒ 光自报也算 withheld
+                    status="withheld" if (memory_blocked or memory_unjudged) else "reported",
+                    payload={
+                        "scope": turn_scope,
+                        "withheld": [
+                            {
+                                "source_id": str(row.get("source_id") or ""),
+                                "record_type": str(verdict.get("record_type") or ""),
+                                "record_id": str(verdict.get("record_id") or ""),
+                                "reason": str(verdict.get("reason") or ""),
+                            }
+                            for row, verdict in memory_blocked
+                        ],
+                        "unjudged_prose": memory_unjudged,
+                    },
+                )
+            memory_char_budget = max(
+                2_000,
+                min(
+                    12_000,
+                    context_input_char_budget(
+                        context_window,
+                        max_output_tokens=max_output_tokens,
+                    )
+                    // 4,
+                ),
+            )
+            memory_blocks = [
+                "\n".join(
+                    item
+                    for item in (
+                        f"[{source.get('type', 'agent_memory')}] {source.get('label', 'Agent memory')}",
+                        str(source.get("text") or "").strip(),
+                    )
+                    if item
+                )
+                for source in memory_sources
+                if str(source.get("text") or "").strip()
+            ]
+            memory_prompt = "\n\n".join(memory_blocks)[:memory_char_budget]
+            memory_snapshot = {
+                "agent_id": agent_memory.agent_id,
+                "agent_memory_revision": int(agent_memory.profile().get("memory_revision") or 0),
+                "agent_memory_status": "available",
+                "agent_memory_prompt": memory_prompt,
+                "agent_memory_source_count": len(memory_sources),
+                # 挡了几条、几条判不动：不写进快照，作者与后面读事件的人都只能看到"发了一段记忆"
+                "agent_memory_withheld": len(memory_blocked),
+                "agent_memory_unjudged": memory_unjudged,
+            }
+        except Exception as exc:
+            # Agent memory is an enhancement around the core story Agent.
+            # Keep the failure explicit in the private run snapshot while
+            # allowing the turn to continue with canon/context tools.
+            logger.warning(
+                "Agent memory unavailable for project=%s exception_type=%s",
+                project_id,
+                type(exc).__name__,
+            )
+            memory_snapshot = {
+                "agent_memory_status": "unavailable",
+                "agent_memory_prompt": "",
+                "agent_memory_source_count": 0,
+            }
+        context = AgentToolContext(
+            project_id=project_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            run_id=run_id,
+            attempt_id=attempt_id,
+            store=store.story_store,
+            notes_root=Path(self.notes_root_provider(project_id)).resolve(),
+            workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
+            context_snapshot={
+                **turn_context,
+                "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),
+                "context_window": context_window,
+                "context_window_source": str(config.get("context_window_source") or "unknown"),
+                "max_output_tokens": max_output_tokens,
+                "context_char_budget": context_input_char_budget(
+                    context_window,
+                    max_output_tokens=max_output_tokens,
+                ),
+                "context_token_budget": int(prepared_context_bundle.get("context_token_budget") or 0),
+                "prepared_context_bundle": prepared_context_bundle,
+                **context_budget,
+                **memory_snapshot,
+                "completed_mutations": sum(
+                    1
+                    for operation in store.list_operations(turn_id)
+                    if str(operation.get("status") or "") in {"applied", "reconciled"}
+                ),
+                "resume_recovery_mode": "question_answer" if resume_prompt else "",
+            },
+            authorization_mode=normalize_authorization_mode(
+                (attempt.get("config") or {}).get("authorization_mode")
+                or session.get("authorization_mode")
+            ),
+            is_cancelled=lambda: token.cancelled,
+            worker_id=self.worker_id,
+            lease_token=lease_token,
+            lease_is_valid=lambda: store.is_attempt_lease_valid(
+                attempt_id,
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+            ),
+            approved_interactions={
+                str(item.get("tool_call_id")): item
+                for item in interactions
+                if item.get("status") == "resolved"
+                and isinstance(item.get("decision"), Mapping)
+                and bool(item["decision"].get("approved"))
+            },
+            # Python core 没有框架的 deferred-tool 通道：「作者拒过」这件事必须自己带，
+            # 否则第二遍网关会把拒绝当成没问过，再弹一张一模一样的卡。
+            # 只算 approval 那一类 —— 回答过的问题不是拒绝。
+            declined_interactions={
+                str(item.get("tool_call_id")): dict(item.get("decision") or {})
+                for item in interactions
+                if item.get("status") == "resolved"
+                and str(item.get("kind") or "") == "approval"
+                and isinstance(item.get("decision"), Mapping)
+                and not bool(item["decision"].get("approved"))
+            },
+            operation_journal=store,
+            loop_guard=ToolLoopGuard(),
+        )
+        registry = self.registry_factory()
+        visible_tool_names = frozenset(
+            definition.name
+            for definition in registry.definitions()
+            if definition.model_visible
+            or (
+                definition.name == "run_bash"
+                and decide_tool_authorization(definition, context.authorization_mode).allowed
+                and normalize_authorization_mode(context.authorization_mode) == "full"
+            )
+        )
+        context = replace(
+            context,
+            available_tool_names=visible_tool_names,
+        )
+        harness: Any = CoreHarness(
+            registry,
+            stream_fn=self._core_stream_fn(
+                store.story_store,
+                dict(attempt.get("config") or {}),
+                provider=provider,
+                model=model,
+                session_id=session_id,
+                project_id=project_id,
+            ),
+            # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
+            # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
+            instructions_for=instructions_for,
+            # 作者设定的窗口/输出上限随请求走：适配器靠它算 `max_tokens`。
+            model=Model(
+                id=str((attempt.get("config") or {}).get("model") or model or ""),
+                provider=str((attempt.get("config") or {}).get("provider") or ""),
+                context_window=context_window,
+                max_output_tokens=max_output_tokens,
+            ),
+            # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
+            # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
+            max_turns=DEFAULT_REQUEST_LIMIT,
+        )
+        return session, attempt, history, context, registry, harness, resume_prompt
+
+
+    async def _flush_assistant_delta_buffer(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+        """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        task = state.assistant_delta_flush_task
+        current = asyncio.current_task()
+        state.assistant_delta_flush_task = None
+        if task is not None and task is not current and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        if not state.assistant_delta_buffer:
+            return
+        delta = "".join(state.assistant_delta_buffer)
+        state.assistant_delta_buffer.clear()
+        self._persist_assistant_delta_batch(
+            project_id,
+            session_id,
+            turn_id,
+            run_id,
+            attempt_id,
+            delta,
+            assistant_text_snapshot="".join(state.assistant_text),
+            status="running",
+            worker_id=self.worker_id,
+            lease_token=lease_token,
+            store=store,
+        )
+
+
+    async def _timed_assistant_delta_flush(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+        """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        current = asyncio.current_task()
+        try:
+            await asyncio.sleep(ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS)
+            await self._flush_assistant_delta_buffer(
+                state=state,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                project_id=project_id,
+                run_id=run_id,
+                session_id=session_id,
+                store=store,
+                turn_id=turn_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Surface asynchronous persistence failures at the next
+            # harness boundary or immediately after the stream returns.
+            state.assistant_delta_flush_error = exc
+        finally:
+            if state.assistant_delta_flush_task is current:
+                state.assistant_delta_flush_task = None
+
+
+    def _schedule_assistant_delta_flush(self, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+        """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        if not state.assistant_delta_buffer:
+            return
+        if state.assistant_delta_flush_task is None or state.assistant_delta_flush_task.done():
+            state.assistant_delta_flush_task = asyncio.create_task(
+                self._timed_assistant_delta_flush(
+                    state=state,
+                    attempt_id=attempt_id,
+                    lease_token=lease_token,
+                    project_id=project_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                    store=store,
+                    turn_id=turn_id,
+                )
+            )
+
+
+    async def _handle_harness_event(self, event: HarnessEvent, *, state: _StreamPhaseState, attempt_id: Any, lease_token: Any, project_id: Any, run_id: Any, session_id: Any, store: Any, turn_id: Any) -> Any:
+        """Lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        if state.assistant_delta_flush_error is not None:
+            raise state.assistant_delta_flush_error
+        if event.type == "run_usage":
+            state.usage.update(dict(event.payload))
+        if event.type == "assistant_message_completed":
+            state.completion_payload.update(dict(event.payload))
+        if event.type != "assistant_message_delta":
+            # Keep timeline ordering stable: pending text is durable before
+            # a tool, completion, or terminal event becomes observable.
+            await self._flush_assistant_delta_buffer(
+                state=state,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                project_id=project_id,
+                run_id=run_id,
+                session_id=session_id,
+                store=store,
+                turn_id=turn_id,
+            )
+        if event.type in {"run_failed", "run_canceled"}:
+            # 终态事件归 finalize 那一次事务写。投影器那份在这里落地，作者就会在同一份
+            # 时间线上读到两个结局，而且事件里的代码与 turn 行的代码各说各话。
+            return
+        if event.type == "assistant_message_delta":
+            if not state.assistant_delta_first_emitted:
+                state.assistant_delta_first_emitted = True
+                await self._record_harness_event(
+                    project_id,
+                    session_id,
+                    turn_id,
+                    run_id,
+                    attempt_id,
+                    event,
+                    state.assistant_text,
+                    state.deferred_events,
+                    None,
+                    self.worker_id,
+                    lease_token,
+                    store=store,
+                )
+                return
+            await self._record_harness_event(
+                project_id,
+                session_id,
+                turn_id,
+                run_id,
+                attempt_id,
+                event,
+                state.assistant_text,
+                state.deferred_events,
+                state.assistant_delta_buffer,
+                self.worker_id,
+                lease_token,
+                store=store,
+            )
+            if state.assistant_delta_buffer:
+                self._schedule_assistant_delta_flush(
+                    state=state,
+                    attempt_id=attempt_id,
+                    lease_token=lease_token,
+                    project_id=project_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                    store=store,
+                    turn_id=turn_id,
+                )
+            else:
+                await self._flush_assistant_delta_buffer(
+                    state=state,
+                    attempt_id=attempt_id,
+                    lease_token=lease_token,
+                    project_id=project_id,
+                    run_id=run_id,
+                    session_id=session_id,
+                    store=store,
+                    turn_id=turn_id,
+                )
+            return
+        await self._record_harness_event(
+            project_id,
+            session_id,
+            turn_id,
+            run_id,
+            attempt_id,
+            event,
+            state.assistant_text,
+            state.deferred_events,
+            state.assistant_delta_buffer,
+            self.worker_id,
+            lease_token,
+            store=store,
+        )
+
+
+    async def _admit_claimed_attempt(
         self,
         project_id: str,
         session_id: str,
@@ -2596,10 +3129,8 @@ class AgentService:
         attempt_id: str,
         run_id: str,
         token: CancellationToken,
-        provider: str,
-        model: str,
-        reasoning_effort: str,
-    ) -> None:
+    ) -> Any:
+        """Admission phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
         if not await self._wait_for_turn_order(project_id, session_id, turn_id, token):
             store = self._store(project_id)
             try:
@@ -2617,14 +3148,12 @@ class AgentService:
                 pass
             if store.get_turn(turn_id):
                 await self._notify_session(project_id, session_id)
-            return
+            return None
 
         store = self._store(project_id)
         turn = store.get_turn(turn_id)
         if turn is None:
-            return
-        frozen_artifact_spec: dict[str, Any] = {}
-        recovery_source_snapshot: dict[str, Any] = {}
+            return None
         claimed = None
         while not token.cancelled:
             claimed = self._claim_agent_attempt_fairly(project_id, attempt_id)
@@ -2635,375 +3164,348 @@ class AgentService:
                 # Another process may have won the durable claim, or an
                 # author may have canceled the attempt.  Do not spin forever
                 # on a row that this task can no longer own.
-                return
+                return None
             if store.attempt_blocked_by_task_batch_control(attempt_id):
                 # A task pause is not a cancellation. Leave the attempt queued
                 # for explicit resume, and release this in-process task slot.
-                return
+                return None
             await asyncio.sleep(min(0.25, max(0.02, self.heartbeat_interval)))
         if claimed is None:
+            return None
+        return store, turn, claimed
+
+    async def _drive_harness(
+        self,
+        *,
+        store: AgentStore,
+        harness: Any,
+        context: AgentToolContext,
+        history: Sequence[Any],
+        turn: Mapping[str, Any],
+        resume_prompt: str | None,
+        provider: str,
+        model: str,
+        reasoning_effort: str,
+        attempt: Mapping[str, Any],
+        state: _StreamPhaseState,
+        project_id: str,
+        run_id: str,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        lease_token: str,
+        token: CancellationToken,
+    ) -> Any:
+        """Provider-stream phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        core_resume = self._core_resume_ready(store, turn_id)
+        if core_resume:
+            result = await harness.resume(
+                context=context,
+                on_event=(lambda event: self._handle_harness_event(event, state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)),
+                turn_id=turn_id,
+                planning_prompt=resume_prompt or turn["prompt"],
+                reasoning_effort=reasoning_effort,
+                cancellation_token=token,
+            )
+        else:
+            result = await harness.run(
+                prompt=resume_prompt if resume_prompt is not None else turn["prompt"],
+                context=context,
+                on_event=(lambda event: self._handle_harness_event(event, state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)),
+                planning_prompt=resume_prompt or turn["prompt"],
+                message_history=None if resume_prompt is not None else (history or None),
+                provider=provider,
+                model=model,
+                reasoning_effort=reasoning_effort,
+                settings_snapshot=dict(attempt.get("config") or {}),
+                cancellation_token=token,
+            )
+        if state.assistant_delta_flush_error is not None:
+            raise state.assistant_delta_flush_error
+        await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
+        if isinstance(result.usage, Mapping):
+            state.usage.update(dict(result.usage))
+        if result.status == "canceled":
+            raise CoreRunCanceled()
+        if result.status == "failed":
+            detail = dict(result.detail or {})
+            raise CoreRunFailed(
+                str(detail.get("code") or "agent_failed"),
+                str(detail.get("message") or ""),
+            )
+        return result
+
+    async def _settle_run_result(
+        self,
+        *,
+        result: Any,
+        store: AgentStore,
+        registry: Any,
+        context: AgentToolContext,
+        run_id: str,
+        session_id: str,
+        turn_id: str,
+        attempt_id: str,
+        lease_token: str,
+        project_id: str,
+        state: _StreamPhaseState,
+        turn: Mapping[str, Any],
+        frozen_artifact_spec: dict[str, Any],
+    ) -> None:
+        """Persistence/terminal phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        # core 的历史是中立 JSON；裁短按 user 边界，和旧引擎那份 adapter 互不干涉。
+        result_history_json = core_history_json(
+            bounded_core_history(list(result.messages), max_chars=MAX_SESSION_HISTORY_CHARS)
+        )
+        pending = self._pending_with_previews(result.pending, registry=registry, context=context)
+        if pending is not None:
+            persisted = store.persist_deferred_interaction(
+                turn_id=turn_id,
+                attempt_id=attempt_id,
+                pending=pending,
+                result_history=result_history_json,
+                required_events=[
+                    {"type": item.type, "payload": item.payload}
+                    for item in state.deferred_events
+                ],
+                usage=state.usage or None,
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+                # core 的暂停没有框架的 checkpoint 可续，恢复靠 P08#2 那份 checkpoint：
+                # 同一事务里不写它，作者批准之后就只剩「谈不上的恢复」。
+                checkpoint=self._core_checkpoint(
+                    registry=registry,
+                    context=context,
+                    run_id=run_id,
+                    messages=result.messages,
+                    pending=pending,
+                ),
+            )
+            for persisted_event in persisted.get("events") or []:
+                self._publish(project_id, session_id, persisted_event)
             return
+        # The harness emits the completed stream text before the
+        # service finalizes the durable turn.  Some PydanticAI
+        # result variants expose that text only through the stream
+        # event, leaving ``result.output`` empty even though the
+        # model produced a final answer.  Keep one source of truth
+        # for the turn, event, and memory projection.
+        final_text = str(
+            result.output
+            or state.completion_payload.get("text")
+            or "".join(state.assistant_text)
+            or ""
+        )
+        if not final_text.strip():
+            # A tool-heavy run can otherwise fall through to a
+            # successful terminal state without any author-facing
+            # answer. Keep that outcome explicit and retryable
+            # instead of rendering a blank completed turn.
+            raise ValueError("assistant output is empty")
+        finalized = store.finalize_success(
+            attempt_id=attempt_id,
+            assistant_text=final_text,
+            result_history=result_history_json,
+            usage=state.usage,
+            worker_id=self.worker_id,
+            lease_token=lease_token,
+            run_id=run_id,
+            event_payload={"has_answer": bool(final_text)},
+            assistant_event_payload={"text": final_text},
+            # The answer the author reads is the same bytes T16 may apply, so it
+            # is staged in this transaction rather than derived later.
+            artifact=frozen_artifact_spec,
+        )
+        for staged in (finalized.get("assistant_event"), finalized.get("artifact_event")):
+            if staged:
+                self._publish(project_id, session_id, staged)
+        try:
+            AgentMemoryStore(store.story_store).record_turn_summary(
+                prompt=str(turn.get("prompt") or ""),
+                assistant_text=final_text,
+                source_session_id=session_id,
+                source_turn_id=turn_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Agent turn summary could not be persisted project=%s turn=%s exception_type=%s",
+                project_id,
+                turn_id,
+                type(exc).__name__,
+            )
+        # Publish the terminal event after the best-effort memory
+        # projection.  Consumers that refresh the project Agent
+        # memory on ``run_finished`` then observe the completed turn
+        # summary instead of racing the filesystem write.
+        self._publish(project_id, session_id, finalized["event"])
+
+    async def _settle_canceled_run(
+        self,
+        *,
+        state: _StreamPhaseState,
+        store: AgentStore,
+        run_id: str,
+        attempt_id: str,
+        lease_token: str,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        frozen_artifact_spec: dict[str, Any],
+        recovery_source_snapshot: dict[str, Any],
+    ) -> None:
+        """Canceled terminal phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
+        partial_text = "".join(state.assistant_text)
+        try:
+            finalized = store.finalize_terminal(
+                attempt_id=attempt_id,
+                status="canceled",
+                error_code="canceled",
+                error_message="已取消",
+                assistant_text="",
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+                usage=state.usage or None,
+                run_id=run_id,
+                event_type="run_canceled",
+                payload={"message": "已取消"},
+                incomplete_artifact=(
+                    _incomplete_artifact_spec(
+                        frozen_artifact_spec,
+                        content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
+                        failure_code="canceled",
+                        source_snapshot=recovery_source_snapshot,
+                    )
+                    if partial_text.strip()
+                    else None
+                ),
+            )
+            self._publish(project_id, session_id, finalized["event"])
+            if finalized.get("artifact_event"):
+                self._publish(project_id, session_id, finalized["artifact_event"])
+        except AgentConflict:
+            pass
+
+    async def _settle_failed_run(
+        self,
+        exc: Exception,
+        *,
+        state: _StreamPhaseState,
+        store: AgentStore,
+        run_id: str,
+        attempt_id: str,
+        lease_token: str,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        provider: str,
+        model: str,
+        frozen_artifact_spec: dict[str, Any],
+        recovery_source_snapshot: dict[str, Any],
+    ) -> None:
+        """Failure terminal phase lifted out of `_run_turn` (step 5, 2026-10-02)."""
+        await self._flush_assistant_delta_buffer(state=state, attempt_id=attempt_id, lease_token=lease_token, project_id=project_id, run_id=run_id, session_id=session_id, store=store, turn_id=turn_id)
+        code, message = self._safe_failure_with_context(
+            exc,
+            provider=provider,
+            model=model,
+        )
+        if code == "agent_failed":
+            try:
+                failed_tool_events = [
+                    event
+                    for event in store.list_events(session_id, limit=500)
+                    if event.get("turn_id") == turn_id
+                    and event.get("event_type") == "tool_finished"
+                    and event.get("status") == "failed"
+                ]
+            except Exception:
+                failed_tool_events = []
+            if failed_tool_events:
+                code, message = self._safe_failure_with_tool_event(exc, failed_tool_events[-1])
+        partial_text = "".join(state.assistant_text)
+        has_partial_text = bool(partial_text.strip())
+        degraded_codes = {
+            "usage_limit_exceeded",
+            "agent_loop_circuit_open",
+            "agent_plan_budget_exhausted",
+            "agent_plan_phase_violation",
+        }
+        if code in degraded_codes and has_partial_text:
+            message = f"{message} 已将已显示正文保存为只读恢复候选，可查看或复制。"
+        logger.exception(
+            "StoryIDE agent run failed code=%s exception_type=%s",
+            code,
+            type(exc).__name__,
+        )
+        try:
+            finalized = store.finalize_terminal(
+                attempt_id=attempt_id,
+                status="failed",
+                error_code=code,
+                error_message=message,
+                worker_id=self.worker_id,
+                lease_token=lease_token,
+                usage=state.usage or None,
+                run_id=run_id,
+                assistant_text="",
+                event_type="run_failed",
+                payload={
+                    "code": code,
+                    "message": message,
+                    "retryable": code not in {"invalid_model_output"},
+                    "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
+                    "degraded": code in degraded_codes,
+                },
+                # Persist only author-visible text. Every unsuccessful partial run
+                # stays separate from the completed-answer column and is read-only.
+                incomplete_artifact=(
+                    _incomplete_artifact_spec(
+                        frozen_artifact_spec,
+                        content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
+                        failure_code=code,
+                        source_snapshot=recovery_source_snapshot,
+                    )
+                    if has_partial_text
+                    else None
+                ),
+            )
+            self._publish(project_id, session_id, finalized["event"])
+            if finalized.get("artifact_event"):
+                self._publish(project_id, session_id, finalized["artifact_event"])
+        except AgentConflict:
+            pass
+
+    async def _run_turn(
+        self,
+        project_id: str,
+        session_id: str,
+        turn_id: str,
+        *,
+        attempt_id: str,
+        run_id: str,
+        token: CancellationToken,
+        provider: str,
+        model: str,
+        reasoning_effort: str,
+    ) -> None:
+        admission = await self._admit_claimed_attempt(
+            project_id,
+            session_id,
+            turn_id,
+            attempt_id=attempt_id,
+            run_id=run_id,
+            token=token,
+        )
+        if admission is None:
+            return
+        store, turn, claimed = admission
+        frozen_artifact_spec: dict[str, Any] = {}
+        recovery_source_snapshot: dict[str, Any] = {}
         run_id = str(claimed.get("run_id") or run_id or f"agent_run_{uuid.uuid4().hex}")
         attempt_count = int(claimed.get("attempt_no") or turn.get("attempt_count") or 1)
         lease_token = str(claimed.get("lease_token") or "")
         resume_prompt: str | None = None
-
-        def prepare_claimed_run() -> tuple[
-            dict[str, Any],
-            dict[str, Any],
-            list[Any],
-            AgentToolContext,
-            AgentToolRegistry,
-            CoreHarness,
-        ]:
-            nonlocal resume_prompt
-            session = store.get_session(session_id)
-            if session is None:
-                raise KeyError("agent session not found")
-            attempt = store.get_attempt(attempt_id) or claimed
-            interactions = store.list_interactions(turn_id)
-            config = attempt.get("config") or {}
-            context_window = int(config.get("context_window") or 0) or None
-            max_output_tokens = int(config.get("max_output_tokens") or 0) or None
-            context_budget = context_budget_details(
-                context_window,
-                max_output_tokens=max_output_tokens,
-            )
-            char_budget = context_input_char_budget(
-                context_window,
-                max_output_tokens=max_output_tokens,
-            )
-            turn_context = dict(turn.get("context") or {})
-            recovery_binding = turn_context.get("recovery_continuation")
-            if isinstance(recovery_binding, Mapping):
-                source_context = recovery_binding.get("source_context")
-                source_context = source_context if isinstance(source_context, Mapping) else {}
-                source_snapshot = recovery_binding.get("source_snapshot")
-                source_snapshot = source_snapshot if isinstance(source_snapshot, Mapping) else {}
-                source_turn = dict(turn)
-                source_turn["prompt"] = str(recovery_binding.get("source_prompt") or "")
-                source_turn["context"] = dict(source_context)
-                try:
-                    self._require_recovery_sources_unchanged(
-                        project_id,
-                        session_id,
-                        source_turn=source_turn,
-                        source_prompt=str(recovery_binding.get("source_prompt") or ""),
-                        source_context=source_context,
-                        config=recovery_binding.get("source_config")
-                        if isinstance(recovery_binding.get("source_config"), Mapping)
-                        else {},
-                        expected=source_snapshot,
-                    )
-                except AgentContextPreviewConflict as exc:
-                    raise AgentEngineBlocked(exc.code, str(exc)) from exc
-            preparation_id = str(turn_context.get("context_preparation_id") or "")
-            fingerprint = str(turn_context.get("context_fingerprint") or "")
-            if bool(preparation_id) != bool(fingerprint):
-                raise AgentEngineBlocked(
-                    "context_preview_required",
-                    "the queued turn has an incomplete context preparation binding",
-                )
-            if preparation_id:
-                try:
-                    prepared_context_bundle = self.validate_context_preparation(
-                        project_id,
-                        session_id=session_id,
-                        context=turn_context,
-                        preparation_id=preparation_id,
-                        fingerprint=fingerprint,
-                        context_window=context_window,
-                        max_output_tokens=max_output_tokens,
-                        include_agent_memory_sources=True,
-                    )
-                except AgentContextPreviewConflict as exc:
-                    raise AgentEngineBlocked(exc.code, str(exc)) from exc
-            else:
-                # Compatibility for turns accepted before context preparation was bound.
-                prepared_context_bundle = self._context_bundle_for(
-                    project_id,
-                    self.notes_root_provider(project_id),
-                    store.story_store,
-                    session,
-                    turn_context,
-                    context_window=context_window,
-                    max_output_tokens=max_output_tokens,
-                    prompt=str(turn.get("prompt") or ""),
-                    include_agent_memory_sources=True,
-                )
-            if _required_context_budget_gaps(prepared_context_bundle):
-                raise AgentEngineBlocked(
-                    "context_required_budget",
-                    "required context does not fit the current budget; refresh the context or narrow the required source",
-                )
-            self._require_core_engine(store, session_id)
-            self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)
-            self._require_approved_batch_is_resumable(store, turn_id, interactions)
-            # 历史是中立 JSON（envelope、checkpoint，或上一次落库的 `result_history`）。
-            # 挂起的审批不在这条历史里 —— 续跑走 P08#2 那份 checkpoint 与 durable interaction。
-            history = bounded_core_history(
-                self._core_history_payload(store, session_id, attempt, turn, session),
-                max_chars=char_budget,
-            )
-            # §6 K06：上一回合按更宽的一档读进来的东西，不许因为"它已经在历史里"就跟着进本轮 POV 输入。
-            # 这条判在宿主这一层，不下进 core 的通用循环（§5.2 "业务范围与预算留在宿主"）。
-            # 注意这一带的 `store` 是 AgentStore（会话/回合/事件），范围判定要的是故事库。
-            story_store = store.story_store
-            turn_scope = resolve_turn_scope(story_store, dict(turn.get("context") or {}))
-            history, history_scope_actions = scope_history_for_turn(
-                story_store,
-                history,
-                purpose_applied=turn_scope["purpose_applied"],
-                viewer_entity_id=turn_scope["viewer_entity_id"] or None,
-                story_position_id=turn_scope["story_position_id"] or None,
-                reader_position_id=turn_scope["reader_position_id"] or None,
-            )
-            if history_scope_actions:
-                store.append_event(
-                    session_id,
-                    turn_id=turn_id,
-                    run_id=run_id,
-                    attempt_id=attempt_id,
-                    event_type="history_scope",
-                    status="withheld"
-                    if any(item["kind"] == "history_withheld" for item in history_scope_actions)
-                    else "reported",
-                    payload={"scope": turn_scope, "actions": history_scope_actions},
-                )
-            answered = {
-                str(item.get("tool_call_id")): dict(item.get("decision") or {})
-                for item in interactions
-                if item.get("status") == "resolved" and str(item.get("kind") or "") == "question"
-            }
-            if answered:
-                # 提问没有副作用，作者的答案按既有宿主规矩重开一轮（同款文案与判据），
-                # 而不是把回答过的 `ask_user_question` 再执行一次 —— 那一执行就是再问一次。
-                resume_prompt = self._question_resume_prompt(
-                    str(turn.get("prompt") or ""), interactions, answered
-                )
-                if resume_prompt is not None:
-                    history = []
-            memory_snapshot: dict[str, Any]
-            try:
-                agent_memory = AgentMemoryStore(store.story_store)
-                prepared_memory_sources = prepared_context_bundle.pop(
-                    "_agent_memory_sources", None
-                )
-                prepared_memory_source_count = prepared_context_bundle.pop(
-                    "_agent_memory_source_count", None
-                )
-                if not isinstance(prepared_memory_sources, list):
-                    prepared_memory_sources = agent_memory.context_sources(
-                        str(turn.get("prompt") or ""),
-                        limit=8,
-                    )
-                memory_sources = sorted(
-                    (
-                        dict(source)
-                        for source in prepared_memory_sources
-                        if isinstance(source, Mapping)
-                    ),
-                    key=lambda source: (int(source.get("priority") or 0), str(source.get("source_id") or "")),
-                )
-                # Agent 记忆是**另一条**进模型的路：它不经过打包层那道 `_apply_scope`，
-                # 所以这一段要自己过同一处判定（DEV-20260926-035 实测到未披露材料的正文
-                # 从工作记忆/长期记忆两侧照样进 system 消息）。
-                if turn_scope.get("missing_viewer"):
-                    memory_blocked = []
-                    memory_unjudged = (
-                        int(prepared_memory_source_count)
-                        if isinstance(prepared_memory_source_count, int)
-                        and not isinstance(prepared_memory_source_count, bool)
-                        and prepared_memory_source_count >= 0
-                        else len(memory_sources)
-                    )
-                    memory_sources = []
-                else:
-                    memory_sources, memory_blocked, memory_unjudged, _memory_unjudged_rows = (
-                        partition_memory_sources(
-                            store.story_store,
-                            memory_sources,
-                            viewer_entity_id=turn_scope["viewer_entity_id"] or None,
-                            story_position_id=turn_scope["story_position_id"] or None,
-                            reader_position_id=turn_scope["reader_position_id"] or None,
-                        )
-                    )
-                if memory_blocked or memory_unjudged:
-                    # 与 `history_scope` 同一形状：挡了几条、为什么挡、几条判不动，都要能被事后读到，
-                    # 否则"这一段记忆没发出去"与"这一段记忆根本没生成"在事件流里长得一样
-                    store.append_event(
-                        session_id,
-                        turn_id=turn_id,
-                        run_id=run_id,
-                        attempt_id=attempt_id,
-                        event_type="memory_scope",
-                        # 判不动的那些今天也是"裁掉"（DEC-005），不再是"照带但自报" ⇒ 光自报也算 withheld
-                        status="withheld" if (memory_blocked or memory_unjudged) else "reported",
-                        payload={
-                            "scope": turn_scope,
-                            "withheld": [
-                                {
-                                    "source_id": str(row.get("source_id") or ""),
-                                    "record_type": str(verdict.get("record_type") or ""),
-                                    "record_id": str(verdict.get("record_id") or ""),
-                                    "reason": str(verdict.get("reason") or ""),
-                                }
-                                for row, verdict in memory_blocked
-                            ],
-                            "unjudged_prose": memory_unjudged,
-                        },
-                    )
-                memory_char_budget = max(
-                    2_000,
-                    min(
-                        12_000,
-                        context_input_char_budget(
-                            context_window,
-                            max_output_tokens=max_output_tokens,
-                        )
-                        // 4,
-                    ),
-                )
-                memory_blocks = [
-                    "\n".join(
-                        item
-                        for item in (
-                            f"[{source.get('type', 'agent_memory')}] {source.get('label', 'Agent memory')}",
-                            str(source.get("text") or "").strip(),
-                        )
-                        if item
-                    )
-                    for source in memory_sources
-                    if str(source.get("text") or "").strip()
-                ]
-                memory_prompt = "\n\n".join(memory_blocks)[:memory_char_budget]
-                memory_snapshot = {
-                    "agent_id": agent_memory.agent_id,
-                    "agent_memory_revision": int(agent_memory.profile().get("memory_revision") or 0),
-                    "agent_memory_status": "available",
-                    "agent_memory_prompt": memory_prompt,
-                    "agent_memory_source_count": len(memory_sources),
-                    # 挡了几条、几条判不动：不写进快照，作者与后面读事件的人都只能看到"发了一段记忆"
-                    "agent_memory_withheld": len(memory_blocked),
-                    "agent_memory_unjudged": memory_unjudged,
-                }
-            except Exception as exc:
-                # Agent memory is an enhancement around the core story Agent.
-                # Keep the failure explicit in the private run snapshot while
-                # allowing the turn to continue with canon/context tools.
-                logger.warning(
-                    "Agent memory unavailable for project=%s exception_type=%s",
-                    project_id,
-                    type(exc).__name__,
-                )
-                memory_snapshot = {
-                    "agent_memory_status": "unavailable",
-                    "agent_memory_prompt": "",
-                    "agent_memory_source_count": 0,
-                }
-            context = AgentToolContext(
-                project_id=project_id,
-                session_id=session_id,
-                turn_id=turn_id,
-                run_id=run_id,
-                attempt_id=attempt_id,
-                store=store.story_store,
-                notes_root=Path(self.notes_root_provider(project_id)).resolve(),
-                workspace_root=Path(self.workspace_root_provider(project_id)).resolve(),
-                context_snapshot={
-                    **turn_context,
-                    "chapter_id": turn.get("chapter_id") or (turn.get("context") or {}).get("chapter_id"),
-                    "context_window": context_window,
-                    "context_window_source": str(config.get("context_window_source") or "unknown"),
-                    "max_output_tokens": max_output_tokens,
-                    "context_char_budget": context_input_char_budget(
-                        context_window,
-                        max_output_tokens=max_output_tokens,
-                    ),
-                    "context_token_budget": int(prepared_context_bundle.get("context_token_budget") or 0),
-                    "prepared_context_bundle": prepared_context_bundle,
-                    **context_budget,
-                    **memory_snapshot,
-                    "completed_mutations": sum(
-                        1
-                        for operation in store.list_operations(turn_id)
-                        if str(operation.get("status") or "") in {"applied", "reconciled"}
-                    ),
-                    "resume_recovery_mode": "question_answer" if resume_prompt else "",
-                },
-                authorization_mode=normalize_authorization_mode(
-                    (attempt.get("config") or {}).get("authorization_mode")
-                    or session.get("authorization_mode")
-                ),
-                is_cancelled=lambda: token.cancelled,
-                worker_id=self.worker_id,
-                lease_token=lease_token,
-                lease_is_valid=lambda: store.is_attempt_lease_valid(
-                    attempt_id,
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                ),
-                approved_interactions={
-                    str(item.get("tool_call_id")): item
-                    for item in interactions
-                    if item.get("status") == "resolved"
-                    and isinstance(item.get("decision"), Mapping)
-                    and bool(item["decision"].get("approved"))
-                },
-                # Python core 没有框架的 deferred-tool 通道：「作者拒过」这件事必须自己带，
-                # 否则第二遍网关会把拒绝当成没问过，再弹一张一模一样的卡。
-                # 只算 approval 那一类 —— 回答过的问题不是拒绝。
-                declined_interactions={
-                    str(item.get("tool_call_id")): dict(item.get("decision") or {})
-                    for item in interactions
-                    if item.get("status") == "resolved"
-                    and str(item.get("kind") or "") == "approval"
-                    and isinstance(item.get("decision"), Mapping)
-                    and not bool(item["decision"].get("approved"))
-                },
-                operation_journal=store,
-                loop_guard=ToolLoopGuard(),
-            )
-            registry = self.registry_factory()
-            visible_tool_names = frozenset(
-                definition.name
-                for definition in registry.definitions()
-                if definition.model_visible
-                or (
-                    definition.name == "run_bash"
-                    and decide_tool_authorization(definition, context.authorization_mode).allowed
-                    and normalize_authorization_mode(context.authorization_mode) == "full"
-                )
-            )
-            context = replace(
-                context,
-                available_tool_names=visible_tool_names,
-            )
-            harness: Any = CoreHarness(
-                registry,
-                stream_fn=self._core_stream_fn(
-                    store.story_store,
-                    dict(attempt.get("config") or {}),
-                    provider=provider,
-                    model=model,
-                    session_id=session_id,
-                    project_id=project_id,
-                ),
-                # 授权措辞、记忆块、Skill 索引只有 `agent_harness.instructions_for` 这一份实现，
-                # core 引擎用它而不是再写一套 —— 换引擎不许换指令。
-                instructions_for=instructions_for,
-                # 作者设定的窗口/输出上限随请求走：适配器靠它算 `max_tokens`。
-                model=Model(
-                    id=str((attempt.get("config") or {}).get("model") or model or ""),
-                    provider=str((attempt.get("config") or {}).get("provider") or ""),
-                    context_window=context_window,
-                    max_output_tokens=max_output_tokens,
-                ),
-                # 轮数上限跟着引擎换了个落点，但没消失：旧引擎是 `UsageLimits(request=48)`，
-                # core 是 `AgentLoopConfig.max_turns`。不递进去就是无界循环（`max_turns` 默认 None）。
-                max_turns=DEFAULT_REQUEST_LIMIT,
-            )
-            return session, attempt, history, context, registry, harness
 
         try:
             start_events = store.append_event_batch(
@@ -3029,7 +3531,7 @@ class AgentService:
             # 所以掉 lease 时仍然走原来那条 `AgentConflict → 静默返回` 的路。
             await self._hand_over()
             with store.story_store.connection_scope():
-                session, attempt, history, context, registry, harness = prepare_claimed_run()
+                session, attempt, history, context, registry, harness, resume_prompt = self._prepare_claimed_run(attempt_id=attempt_id, claimed=claimed, lease_token=lease_token, model=model, project_id=project_id, provider=provider, resume_prompt=resume_prompt, run_id=run_id, session_id=session_id, store=store, token=token, turn=turn, turn_id=turn_id)
             frozen_target = self._chapter_target(project_id, turn)
             frozen_artifact_spec = _artifact_spec(turn, target=frozen_target)
             recovery_source_snapshot = self._recovery_source_snapshot(
@@ -3080,135 +3582,20 @@ class AgentService:
             await self._notify_session(project_id, session_id)
             return
 
-        assistant_text: list[str] = []
-        usage: dict[str, Any] = {}
-        completion_payload: dict[str, Any] = {}
-        deferred_events: list[HarnessEvent] = []
-        assistant_delta_buffer: list[str] = []
-        assistant_delta_first_emitted = False
-        assistant_delta_flush_task: asyncio.Task[Any] | None = None
-        assistant_delta_flush_error: Exception | None = None
-        heartbeat_task: asyncio.Task[Any] | None = None
-
-        async def flush_assistant_delta_buffer() -> None:
-            nonlocal assistant_delta_flush_task
-            task = assistant_delta_flush_task
-            current = asyncio.current_task()
-            assistant_delta_flush_task = None
-            if task is not None and task is not current and not task.done():
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-            if not assistant_delta_buffer:
-                return
-            delta = "".join(assistant_delta_buffer)
-            assistant_delta_buffer.clear()
-            self._persist_assistant_delta_batch(
-                project_id,
-                session_id,
-                turn_id,
-                run_id,
-                attempt_id,
-                delta,
-                assistant_text_snapshot="".join(assistant_text),
-                status="running",
-                worker_id=self.worker_id,
-                lease_token=lease_token,
-                store=store,
-            )
-
-        async def timed_assistant_delta_flush() -> None:
-            nonlocal assistant_delta_flush_task, assistant_delta_flush_error
-            current = asyncio.current_task()
-            try:
-                await asyncio.sleep(ASSISTANT_DELTA_BATCH_MAX_WAIT_SECONDS)
-                await flush_assistant_delta_buffer()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                # Surface asynchronous persistence failures at the next
-                # harness boundary or immediately after the stream returns.
-                assistant_delta_flush_error = exc
-            finally:
-                if assistant_delta_flush_task is current:
-                    assistant_delta_flush_task = None
-
-        def schedule_assistant_delta_flush() -> None:
-            nonlocal assistant_delta_flush_task
-            if not assistant_delta_buffer:
-                return
-            if assistant_delta_flush_task is None or assistant_delta_flush_task.done():
-                assistant_delta_flush_task = asyncio.create_task(timed_assistant_delta_flush())
-
-        async def on_event(event: HarnessEvent) -> None:
-            nonlocal assistant_delta_first_emitted
-            if assistant_delta_flush_error is not None:
-                raise assistant_delta_flush_error
-            if event.type == "run_usage":
-                usage.update(dict(event.payload))
-            if event.type == "assistant_message_completed":
-                completion_payload.update(dict(event.payload))
-            if event.type != "assistant_message_delta":
-                # Keep timeline ordering stable: pending text is durable before
-                # a tool, completion, or terminal event becomes observable.
-                await flush_assistant_delta_buffer()
-            if event.type in {"run_failed", "run_canceled"}:
-                # 终态事件归 finalize 那一次事务写。投影器那份在这里落地，作者就会在同一份
-                # 时间线上读到两个结局，而且事件里的代码与 turn 行的代码各说各话。
-                return
-            if event.type == "assistant_message_delta":
-                if not assistant_delta_first_emitted:
-                    assistant_delta_first_emitted = True
-                    await self._record_harness_event(
-                        project_id,
-                        session_id,
-                        turn_id,
-                        run_id,
-                        attempt_id,
-                        event,
-                        assistant_text,
-                        deferred_events,
-                        None,
-                        self.worker_id,
-                        lease_token,
-                        store=store,
-                    )
-                    return
-                await self._record_harness_event(
-                    project_id,
-                    session_id,
-                    turn_id,
-                    run_id,
-                    attempt_id,
-                    event,
-                    assistant_text,
-                    deferred_events,
-                    assistant_delta_buffer,
-                    self.worker_id,
-                    lease_token,
-                    store=store,
-                )
-                if assistant_delta_buffer:
-                    schedule_assistant_delta_flush()
-                else:
-                    await flush_assistant_delta_buffer()
-                return
-            await self._record_harness_event(
-                project_id,
-                session_id,
-                turn_id,
-                run_id,
-                attempt_id,
-                event,
-                assistant_text,
-                deferred_events,
-                assistant_delta_buffer,
-                self.worker_id,
-                lease_token,
-                store=store,
-            )
+        state = _StreamPhaseState(
+            assistant_text=[],
+            usage={},
+            completion_payload={},
+            deferred_events=[],
+            assistant_delta_buffer=[],
+            assistant_delta_first_emitted=False,
+            assistant_delta_flush_task=None,
+            assistant_delta_flush_error=None,
+            heartbeat_task=None,
+        )
 
         try:
-            heartbeat_task = asyncio.create_task(
+            state.heartbeat_task = asyncio.create_task(
                 self._heartbeat_attempt(
                     store,
                     attempt_id,
@@ -3216,238 +3603,77 @@ class AgentService:
                     token,
                 )
             )
-            core_resume = self._core_resume_ready(store, turn_id)
-            if core_resume:
-                result = await harness.resume(
-                    context=context,
-                    on_event=on_event,
-                    turn_id=turn_id,
-                    planning_prompt=resume_prompt or turn["prompt"],
-                    reasoning_effort=reasoning_effort,
-                    cancellation_token=token,
-                )
-            else:
-                result = await harness.run(
-                    prompt=resume_prompt if resume_prompt is not None else turn["prompt"],
-                    context=context,
-                    on_event=on_event,
-                    planning_prompt=resume_prompt or turn["prompt"],
-                    message_history=None if resume_prompt is not None else (history or None),
-                    provider=provider,
-                    model=model,
-                    reasoning_effort=reasoning_effort,
-                    settings_snapshot=dict(attempt.get("config") or {}),
-                    cancellation_token=token,
-                )
-            if assistant_delta_flush_error is not None:
-                raise assistant_delta_flush_error
-            await flush_assistant_delta_buffer()
-            if isinstance(result.usage, Mapping):
-                usage.update(dict(result.usage))
-            if result.status == "canceled":
-                raise CoreRunCanceled()
-            if result.status == "failed":
-                detail = dict(result.detail or {})
-                raise CoreRunFailed(
-                    str(detail.get("code") or "agent_failed"),
-                    str(detail.get("message") or ""),
-                )
-            # core 的历史是中立 JSON；裁短按 user 边界，和旧引擎那份 adapter 互不干涉。
-            result_history_json = core_history_json(
-                bounded_core_history(list(result.messages), max_chars=MAX_SESSION_HISTORY_CHARS)
-            )
-            pending = self._pending_with_previews(result.pending, registry=registry, context=context)
-            if pending is not None:
-                persisted = store.persist_deferred_interaction(
-                    turn_id=turn_id,
-                    attempt_id=attempt_id,
-                    pending=pending,
-                    result_history=result_history_json,
-                    required_events=[
-                        {"type": item.type, "payload": item.payload}
-                        for item in deferred_events
-                    ],
-                    usage=usage or None,
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                    # core 的暂停没有框架的 checkpoint 可续，恢复靠 P08#2 那份 checkpoint：
-                    # 同一事务里不写它，作者批准之后就只剩「谈不上的恢复」。
-                    checkpoint=self._core_checkpoint(
-                        registry=registry,
-                        context=context,
-                        run_id=run_id,
-                        messages=result.messages,
-                        pending=pending,
-                    ),
-                )
-                for persisted_event in persisted.get("events") or []:
-                    self._publish(project_id, session_id, persisted_event)
-            else:
-                # The harness emits the completed stream text before the
-                # service finalizes the durable turn.  Some PydanticAI
-                # result variants expose that text only through the stream
-                # event, leaving ``result.output`` empty even though the
-                # model produced a final answer.  Keep one source of truth
-                # for the turn, event, and memory projection.
-                final_text = str(
-                    result.output
-                    or completion_payload.get("text")
-                    or "".join(assistant_text)
-                    or ""
-                )
-                if not final_text.strip():
-                    # A tool-heavy run can otherwise fall through to a
-                    # successful terminal state without any author-facing
-                    # answer. Keep that outcome explicit and retryable
-                    # instead of rendering a blank completed turn.
-                    raise ValueError("assistant output is empty")
-                finalized = store.finalize_success(
-                    attempt_id=attempt_id,
-                    assistant_text=final_text,
-                    result_history=result_history_json,
-                    usage=usage,
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                    run_id=run_id,
-                    event_payload={"has_answer": bool(final_text)},
-                    assistant_event_payload={"text": final_text},
-                    # The answer the author reads is the same bytes T16 may apply, so it
-                    # is staged in this transaction rather than derived later.
-                    artifact=frozen_artifact_spec,
-                )
-                for staged in (finalized.get("assistant_event"), finalized.get("artifact_event")):
-                    if staged:
-                        self._publish(project_id, session_id, staged)
-                try:
-                    AgentMemoryStore(store.story_store).record_turn_summary(
-                        prompt=str(turn.get("prompt") or ""),
-                        assistant_text=final_text,
-                        source_session_id=session_id,
-                        source_turn_id=turn_id,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "Agent turn summary could not be persisted project=%s turn=%s exception_type=%s",
-                        project_id,
-                        turn_id,
-                        type(exc).__name__,
-                    )
-                # Publish the terminal event after the best-effort memory
-                # projection.  Consumers that refresh the project Agent
-                # memory on ``run_finished`` then observe the completed turn
-                # summary instead of racing the filesystem write.
-                self._publish(project_id, session_id, finalized["event"])
-        except CoreRunCanceled:
-            await flush_assistant_delta_buffer()
-            partial_text = "".join(assistant_text)
-            try:
-                finalized = store.finalize_terminal(
-                    attempt_id=attempt_id,
-                    status="canceled",
-                    error_code="canceled",
-                    error_message="已取消",
-                    assistant_text="",
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                    usage=usage or None,
-                    run_id=run_id,
-                    event_type="run_canceled",
-                    payload={"message": "已取消"},
-                    incomplete_artifact=(
-                        _incomplete_artifact_spec(
-                            frozen_artifact_spec,
-                            content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
-                            failure_code="canceled",
-                            source_snapshot=recovery_source_snapshot,
-                        )
-                        if partial_text.strip()
-                        else None
-                    ),
-                )
-                self._publish(project_id, session_id, finalized["event"])
-                if finalized.get("artifact_event"):
-                    self._publish(project_id, session_id, finalized["artifact_event"])
-            except AgentConflict:
-                pass
-        except Exception as exc:  # provider and model failures are explicit product states
-            await flush_assistant_delta_buffer()
-            code, message = self._safe_failure_with_context(
-                exc,
+            result = await self._drive_harness(
+                store=store,
+                harness=harness,
+                context=context,
+                history=history,
+                turn=turn,
+                resume_prompt=resume_prompt,
                 provider=provider,
                 model=model,
+                reasoning_effort=reasoning_effort,
+                attempt=attempt,
+                state=state,
+                project_id=project_id,
+                run_id=run_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                token=token,
             )
-            if code == "agent_failed":
-                try:
-                    failed_tool_events = [
-                        event
-                        for event in store.list_events(session_id, limit=500)
-                        if event.get("turn_id") == turn_id
-                        and event.get("event_type") == "tool_finished"
-                        and event.get("status") == "failed"
-                    ]
-                except Exception:
-                    failed_tool_events = []
-                if failed_tool_events:
-                    code, message = self._safe_failure_with_tool_event(exc, failed_tool_events[-1])
-            partial_text = "".join(assistant_text)
-            has_partial_text = bool(partial_text.strip())
-            degraded_codes = {
-                "usage_limit_exceeded",
-                "agent_loop_circuit_open",
-                "agent_plan_budget_exhausted",
-                "agent_plan_phase_violation",
-            }
-            if code in degraded_codes and has_partial_text:
-                message = f"{message} 已将已显示正文保存为只读恢复候选，可查看或复制。"
-            logger.exception(
-                "StoryIDE agent run failed code=%s exception_type=%s",
-                code,
-                type(exc).__name__,
+            await self._settle_run_result(
+                result=result,
+                store=store,
+                registry=registry,
+                context=context,
+                run_id=run_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                project_id=project_id,
+                state=state,
+                turn=turn,
+                frozen_artifact_spec=frozen_artifact_spec,
             )
-            try:
-                finalized = store.finalize_terminal(
-                    attempt_id=attempt_id,
-                    status="failed",
-                    error_code=code,
-                    error_message=message,
-                    worker_id=self.worker_id,
-                    lease_token=lease_token,
-                    usage=usage or None,
-                    run_id=run_id,
-                    assistant_text="",
-                    event_type="run_failed",
-                    payload={
-                        "code": code,
-                        "message": message,
-                        "retryable": code not in {"invalid_model_output"},
-                        "partial_text": partial_text[:MAX_ASSISTANT_OUTPUT_CHARS] if has_partial_text else None,
-                        "degraded": code in degraded_codes,
-                    },
-                    # Persist only author-visible text. Every unsuccessful partial run
-                    # stays separate from the completed-answer column and is read-only.
-                    incomplete_artifact=(
-                        _incomplete_artifact_spec(
-                            frozen_artifact_spec,
-                            content=partial_text[:MAX_ASSISTANT_OUTPUT_CHARS],
-                            failure_code=code,
-                            source_snapshot=recovery_source_snapshot,
-                        )
-                        if has_partial_text
-                        else None
-                    ),
-                )
-                self._publish(project_id, session_id, finalized["event"])
-                if finalized.get("artifact_event"):
-                    self._publish(project_id, session_id, finalized["artifact_event"])
-            except AgentConflict:
-                pass
+        except CoreRunCanceled:
+            await self._settle_canceled_run(
+                state=state,
+                store=store,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                project_id=project_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                frozen_artifact_spec=frozen_artifact_spec,
+                recovery_source_snapshot=recovery_source_snapshot,
+            )
+        except Exception as exc:  # provider and model failures are explicit product states
+            await self._settle_failed_run(
+                exc,
+                state=state,
+                store=store,
+                run_id=run_id,
+                attempt_id=attempt_id,
+                lease_token=lease_token,
+                project_id=project_id,
+                session_id=session_id,
+                turn_id=turn_id,
+                provider=provider,
+                model=model,
+                frozen_artifact_spec=frozen_artifact_spec,
+                recovery_source_snapshot=recovery_source_snapshot,
+            )
         finally:
-            if assistant_delta_flush_task is not None:
-                assistant_delta_flush_task.cancel()
-                await asyncio.gather(assistant_delta_flush_task, return_exceptions=True)
-            if heartbeat_task is not None:
-                heartbeat_task.cancel()
-                await asyncio.gather(heartbeat_task, return_exceptions=True)
+            if state.assistant_delta_flush_task is not None:
+                state.assistant_delta_flush_task.cancel()
+                await asyncio.gather(state.assistant_delta_flush_task, return_exceptions=True)
+            if state.heartbeat_task is not None:
+                state.heartbeat_task.cancel()
+                await asyncio.gather(state.heartbeat_task, return_exceptions=True)
             batch_binding = store.get_turn_batch_binding(turn_id)
             if batch_binding is not None:
                 store.settle_task_batch_pause(batch_binding["batch_id"])

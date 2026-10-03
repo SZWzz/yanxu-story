@@ -64,6 +64,8 @@ describe('delivery panel', () => {
           hasFile: true,
           chapterCount: 2,
           createdAt: '',
+          fileName: '决裂之后.md',
+          byteSize: 41 * 1024,
         },
       ],
     });
@@ -71,6 +73,10 @@ describe('delivery panel', () => {
 
     const row = await screen.findByTestId('delivery-artifact-row');
     expect(row.textContent).toContain('markdown');
+    // Figma 205 的一行：文件名 · 格式 · 大小 · 时间。主键（delivery_9）不该出现在行上。
+    expect(row.textContent).toContain('决裂之后.md');
+    expect(row.textContent).toContain('41 KB');
+    expect(row.textContent).not.toContain('delivery_9');
     expect(row.querySelector('a')?.getAttribute('href')).toBe(
       '/api/story/deliveries/delivery_9/download?project_id=alpha',
     );

@@ -55,7 +55,9 @@ async function newFolder(page: import('@playwright/test').Page): Promise<string>
       rows.map((row) => row.getAttribute('data-path') ?? ''),
     );
   const before = await paths();
-  await page.getByRole('button', { name: '新建目录' }).click();
+  // Figma 016：新建文稿 / 新建目录 / 导入文件… 都收在工具栏的「＋」菜单里。
+  await page.getByRole('button', { name: '新建文稿或目录' }).click();
+  await page.getByRole('menuitem', { name: '新建目录' }).click();
   let created = '';
   await expect(async () => {
     const now = await paths();
@@ -221,11 +223,21 @@ test('the 200px toolbar keeps every label on one line', async ({ page }) => {
   await openWorkspace(page);
   // The rail once wrapped Chinese text one character per line at this width; a label
   // taller than its own line height is that bug again.
-  for (const label of ['新建目录', '导入', '导出全部']) {
+  // 「＋」自己 + 仍然独立的两格（导出）要在一行里；新建类动作现在在菜单里，
+  // 打开菜单逐项量它们的行高（菜单项同样不许竖排）。
+  for (const label of ['新建文稿或目录', '导出全部']) {
     const box = await page.getByRole('button', { name: label }).boundingBox();
     expect(box, label).not.toBeNull();
     expect(box!.height, label).toBeLessThanOrEqual(30);
   }
+  await page.getByRole('button', { name: '新建文稿或目录' }).click();
+  for (const label of ['新建文稿', '新建目录', '导入文件…']) {
+    const box = await page.getByRole('menuitem', { name: label }).boundingBox();
+    expect(box, label).not.toBeNull();
+    expect(box!.height, label).toBeLessThanOrEqual(30);
+  }
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: '新建文稿或目录' }).click();
 });
 
 test('the search box asks the server for content matches and can open one', async ({ page, request }) => {
@@ -282,4 +294,49 @@ test('a leaf deletes without asking, and nothing in the flow errors', async ({ p
 
   expect(bad).toEqual([]);
   expect(consoleErrors).toEqual([]);
+});
+
+test('新建文稿：建出来就进重命名态，命名之后服务端真有一份文稿（Figma 016）', async ({ page, request }) => {
+  await openWorkspace(page);
+  const name = `新建即命名-${stamp}`;
+
+  await page.getByRole('button', { name: '新建文稿或目录' }).click();
+  await page.getByRole('menuitem', { name: '新建文稿' }).click();
+
+  // 建完立刻进重命名态：输入框里是临时名，作者不用去树里找那一条。
+  const input = page.getByRole('textbox', { name: '新的名称' });
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue(/未命名文稿/);
+
+  await input.fill(name);
+  await input.press('Enter');
+
+  // 服务端那一侧真有一份文稿，而且只有这一份叫这个名字。
+  await expect(async () => {
+    const listed = await (await request.get(`/api/notes?project_id=${project}`)).json();
+    const matches = (listed.notes ?? []).filter((note: { path: string }) => note.path === `${name}.md`);
+    expect(matches).toHaveLength(1);
+  }).toPass({ timeout: 10_000 });
+  await expect(page.getByRole('treeitem', { name: new RegExp(name) })).toBeVisible();
+});
+
+test('草稿树：展开时按比例占 216px，收起后宽度还给正文（Figma 017）', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openWorkspace(page);
+  await page.getByRole('button', { name: '刷新', exact: true }).click();
+
+  const tree = page.getByTestId('dock-tree');
+  await expect(tree).toBeVisible();
+  const expanded = await tree.boundingBox();
+  expect(expanded, '草稿树没有几何尺寸').not.toBeNull();
+  // 文稿栏默认 676（1176 × 0.575），216 是设计给这一档的比例宽度。
+  expect(Math.round(expanded!.width)).toBe(216);
+
+  await page.getByRole('button', { name: '收起草稿树' }).click();
+  await expect(page.getByTestId('dock-tree')).toHaveCount(0);
+  // 收起的入口还在（不然作者找不回来）。
+  const expand = page.getByRole('button', { name: '展开草稿树' });
+  await expect(expand).toBeVisible();
+  await expand.click();
+  await expect(page.getByTestId('dock-tree')).toBeVisible();
 });

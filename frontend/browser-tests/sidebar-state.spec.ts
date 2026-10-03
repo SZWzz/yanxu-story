@@ -105,8 +105,16 @@ test('侧栏那一格说的是服务端的真状态：新建的 ask 任务不挂
   expect(text).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
   expect(text).toContain('刚刚');
 
-  // 顶栏的项目名是**一个**配置的读数，不是被伪装成已接入的多项目切换器。
-  await expect(page.getByRole('button', { name: /切换项目|选择项目|所有项目/ })).toHaveCount(0);
+  // 首屏 101（附录 A 007）之后，顶部那一格是**真**的项目切换入口：点得开，
+  // 打开的是服务端目录，不是一个自己编出来的多项目列表。
+  const switcher = page.getByRole('button', { name: '切换项目' });
+  await expect(switcher).toHaveCount(1);
+  await switcher.click();
+  const dialog = page.getByRole('dialog', { name: '项目切换器' });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText('新建项目')).toBeVisible();
+  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(dialog).toBeHidden();
 });
 
 test('真挂在批准上的那一格，侧栏认得出来', async ({ page }) => {
@@ -195,8 +203,9 @@ test('M02-A 左侧故事/交付入口在折叠轨道和窄屏抽屉中可达且�
   await page.goto(`${backend.origin}/`);
   await page.waitForSelector('aside[aria-label="项目与创作任务"]');
 
-  const workspaceNav = page.getByRole('navigation', { name: '创作工作区' });
+  const workspaceNav = page.getByRole('navigation', { name: '项目内容' });
   const story = workspaceNav.getByRole('button', { name: '故事资料' });
+  const graph = workspaceNav.getByRole('button', { name: '图谱' });
   const delivery = workspaceNav.getByRole('button', { name: '交付' });
   const rail = page.locator('[data-rail-mode="inline"]');
   const wideRail = await rail.boundingBox();
@@ -215,20 +224,26 @@ test('M02-A 左侧故事/交付入口在折叠轨道和窄屏抽屉中可达且�
   expect(collapsedStory!.width).toBeGreaterThanOrEqual(24);
   expect(collapsedStory!.height).toBeGreaterThanOrEqual(24);
   expect(collapsedRail!.width).toBe(36);
-  expect(collapsedStory!.width).toBe(36);
-  expect(collapsedStory!.height).toBe(36);
+  // Figma 201：折叠轨道里每一格是 28×28（图标 18），不再是被拉满 36px 的行。
+  expect(collapsedStory!.width).toBe(28);
+  expect(collapsedStory!.height).toBe(28);
   expect(collapsedStory!.x).toBeGreaterThanOrEqual(collapsedRail!.x);
   expect(collapsedStory!.x + collapsedStory!.width).toBeLessThanOrEqual(
     collapsedRail!.x + collapsedRail!.width,
   );
 
+  // Figma 201：折叠轨道里是标记 / 展开 / 新建对话 / 四个目的地 / 设置。
+  // 全部限定在折叠轨道自己身上：中栏还有一个「打开文稿」，裸名字会同时命中两个。
+  const collapsedRailNav = page.locator('aside[aria-label="项目与创作任务"]');
   const collapsedActions = [
-    page.getByRole('button', { name: '展开任务侧栏' }),
-    page.getByRole('button', { name: '新建创作任务' }),
+    collapsedRailNav.getByRole('button', { name: '切换项目', exact: true }),
+    collapsedRailNav.getByRole('button', { name: '展开任务侧栏', exact: true }),
+    collapsedRailNav.getByRole('button', { name: '新建对话', exact: true }),
+    collapsedRailNav.getByRole('button', { name: '文稿', exact: true }),
     story,
+    graph,
     delivery,
-    page.getByRole('button', { name: '文稿工作区' }),
-    page.getByRole('button', { name: '设置', exact: true }),
+    collapsedRailNav.getByRole('button', { name: '设置', exact: true }),
   ];
   const collapsedActionProblems: string[] = [];
   for (const action of collapsedActions) {
@@ -247,9 +262,14 @@ test('M02-A 左侧故事/交付入口在折叠轨道和窄屏抽屉中可达且�
   }
   expect(collapsedActionProblems, `折叠轨道有目标尺寸不足或超出边界的动作`).toEqual([]);
 
-  await page.keyboard.press('Tab'); // 新建任务
-  await page.keyboard.press('Tab'); // 第一个固定工作区入口
-  await expect(story).toBeFocused();
+  // 折叠轨道里按 Tab 必须**走得到**第一个固定工作区入口。这里不写死步数：
+  // 轨道上还有项目切换/展开/新建对话，数步子会把这条量具变成“顺序没变”而不是“够得着”。
+  let reachedByKeyboard = false;
+  for (let step = 0; step < 8 && !reachedByKeyboard; step += 1) {
+    await page.keyboard.press('Tab');
+    reachedByKeyboard = await story.evaluate((node) => node === document.activeElement);
+  }
+  expect(reachedByKeyboard, '折叠轨道里按 Tab 走不到「故事资料」').toBe(true);
   expect(await story.evaluate((node) => getComputedStyle(node).boxShadow)).not.toBe('none');
   await page.keyboard.press('Enter');
   await expect(page.getByRole('region', { name: '故事资料' })).toBeVisible();

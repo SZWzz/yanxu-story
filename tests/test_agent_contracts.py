@@ -15,6 +15,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 
 from backend import ai as ai_module
+from backend import model_settings as model_settings_module  # patch the owner, not the facade
 from backend import main  # noqa: E402
 from backend.http.routers import agent as agent_routes  # noqa: E402
 from backend.agent_harness import _public_value  # noqa: E402
@@ -154,7 +155,7 @@ def test_the_agent_endpoint_ruler_never_accepts_a_fake_provider(tmp_path):  # no
     read_live = ai_module.get_model_settings
     for provider in ("test", "", "not-a-provider"):
         reader = pytest.MonkeyPatch()
-        reader.setattr(ai_module, "get_model_settings", lambda _store, value=provider: {
+        reader.setattr(model_settings_module, "get_model_settings", lambda _store, value=provider: {
             **read_live(store), "provider": value})
         try:
             with pytest.raises(ai_module.ProviderUnavailable, match="fake|test|没有配置|无效"):
@@ -180,7 +181,7 @@ def test_the_endpoint_model_and_secret_come_from_the_server_snapshot(tmp_path, m
         seen["provider"] = provider
         return "secret-for-" + provider
 
-    monkeypatch.setattr(ai_module, "resolve_provider_api_key", fake_key)
+    monkeypatch.setattr(model_settings_module, "resolve_provider_api_key", fake_key)
     endpoint = ai_module.resolve_agent_endpoint(
         store, _live_snapshot(store, api_key="from-a-client-request")
     )

@@ -13,6 +13,7 @@ import { create } from 'zustand';
 import { buildTree, filterTree, type DocumentTree, type TreeEntry } from '../domain/tree';
 import {
   createFolder,
+  createNote,
   exportBatch,
   fetchDocumentTree,
   fetchTrash,
@@ -85,6 +86,8 @@ interface TreeState {
   rename: (from: string, to: string, operationId: string) => Promise<boolean>;
   move: (from: string, to: string, operationId: string) => Promise<boolean>;
   addFolder: (path: string) => Promise<boolean>;
+  /** 建一份新文稿并把它选中；`path` 由界面算好（含唯一化）。 */
+  createNote: (path: string, content: string) => Promise<boolean>;
   runImport: (batchId: string, items: Array<{ path: string; content: string }>) => Promise<void>;
   runExport: (selector: { documentIds?: string[]; paths?: string[] }) => Promise<ExportItem[]>;
   runSearch: (needle: string) => Promise<void>;
@@ -263,6 +266,23 @@ export const useTreeStore = create<TreeState>()((set, get) => ({
     const to = targetFolder ? `${targetFolder}/${name}` : name;
     if (to === from) return false;
     return get().rename(from, to, operationId);
+  },
+
+  createNote: async (path, content) => {
+    const projectId = get().projectId;
+    if (!projectId) return false;
+    const result = await createNote(projectId, path, content, `note-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+    if (result.kind === 'target-exists') {
+      set({ lastError: '同名文稿已经存在' });
+      return false;
+    }
+    if (result.kind !== 'ok') {
+      set({ lastError: reason(result) });
+      return false;
+    }
+    await get().load(projectId);
+    set({ selectedPath: path });
+    return true;
   },
 
   addFolder: async (path) => {

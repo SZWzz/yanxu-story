@@ -92,7 +92,7 @@ async function startRewrite(page: import('@playwright/test').Page, stamp: string
     page.getByText(`选段：${path} 第 ${start + 1}–${start + PASSAGE.length} 字`, { exact: false }),
   ).toBeVisible();
 
-  await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(创作)?任务/ }).click();
+  await page.getByRole('complementary', { name: '项目与创作任务' }).getByRole('button', { name: /新建(对话|创作任务|任务)/ }).click();
   await page.getByLabel('任务类型').selectOption('rewrite_selection');
   await page.getByLabel('创作要求').fill('把这一句收紧。');
   const sent = page.waitForRequest(

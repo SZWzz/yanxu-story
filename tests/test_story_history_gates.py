@@ -38,7 +38,9 @@ def _read(path: Path) -> str:
 
 def _diff_commit_return_keys() -> set[str]:
     """The literal keys of `StoryStateStore.diff_commit`'s return dict, without importing it."""
-    tree = ast.parse(_read(ROOT / "backend" / "story_state.py"))
+    # Step 6b (DEV-20261002-020) moved `diff_commit` into the commit repository;
+    # the store only keeps a forwarding facade without the literal return dict.
+    tree = ast.parse(_read(ROOT / "backend" / "story_commit_repository.py"))
     function = next(
         node
         for node in ast.walk(tree)
@@ -207,7 +209,9 @@ def test_restoring_a_commit_leaves_the_markdown_and_document_identity_alone(tmp_
     assert {row["name"] for row in store.list_entities()} == {"Luna"}
     assert store.list_facts(entity_id=luna["id"]) == []
 def _python_status_set(name: str) -> set[str]:
-    tree = ast.parse(_read(ROOT / "backend" / "story_state.py"))
+    # Step 6b-0 (DEV-20261002-019) moved the story vocabulary to the base module;
+    # ``story_state`` only re-exports it, so the literal lives in the owner.
+    tree = ast.parse(_read(ROOT / "backend" / "story_state_base.py"))
     for node in tree.body:
         if not isinstance(node, ast.Assign) or not node.targets:
             continue
@@ -218,7 +222,7 @@ def _python_status_set(name: str) -> set[str]:
                 for item in node.value.elts
                 if isinstance(item, ast.Constant) and isinstance(item.value, str)
             }
-    raise AssertionError(f"backend/story_state.py 里没有 {name} 的字面量集合")
+    raise AssertionError(f"backend/story_state_base.py 里没有 {name} 的字面量集合")
 
 
 def _frontend_string_list(export: str) -> list[str]:

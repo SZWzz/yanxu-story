@@ -1,20 +1,18 @@
 import { expect, type Page } from '@playwright/test';
 
-const ADVANCED_FACES = new Set(['事实', '记忆', '历史']);
-
 export async function openStoryPanel(page: Page): Promise<void> {
   await page.getByRole('button', { name: '故事资料' }).click();
   await expect(page.getByTestId('story-panel')).toBeVisible();
 }
 
+/**
+ * 换面（Figma 204 里没有标签条）：点名字后面那颗「切换资料面」，再点菜单里的那一面。
+ *
+ * 菜单里六条面都在，「高级资料」只是低层三面的组标题。
+ */
 export async function selectStoryFace(page: Page, label: string): Promise<void> {
-  const tab = page.getByRole('tab', { name: label, exact: true });
-  if (ADVANCED_FACES.has(label)) {
-    if (!(await tab.isVisible().catch(() => false))) {
-      await page.getByRole('button', { name: '高级资料' }).click();
-    }
-  } else if (!(await tab.isVisible().catch(() => false))) {
-    await page.getByRole('button', { name: '返回故事资料' }).click();
-  }
-  await tab.click();
+  await page.getByRole('button', { name: '切换资料面' }).click();
+  const menu = page.getByRole('menu', { name: '资料面' });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: label, exact: true }).click();
 }

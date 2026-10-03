@@ -2,9 +2,23 @@
 
 更新：2026-10-01。本页用于区分当前执行、已交付基线、延期与历史方案；具体任务状态以实施进度和实际代码为准。本页不把历史计划的完成声明当作本轮实测。
 
+2026-10-03 全部故事资料类型的删除：设计边界见[删除设计说明](../specs/2026-10-03-story-entity-deletion-design.md)，执行步骤见[实施计划](2026-10-03-story-entity-deletion-plan.md)，实际验证与未运行的宽套件见[开发档案 DEV-015](../../DEVELOPMENT.md#dev-20261003-015)。删除项目资料及其结构化关联；章节正文和媒体文件保留；仍绑定规则的世界拒绝删除。
+
+2026-10-03 作者故事资料模型与体验增强：已完成实施，四领域阶段和审查修正的事实与验证边界见[开发档案 DEV-010–014](../../DEVELOPMENT.md#dev-20261003-014)；设计边界见[设计说明](../specs/2026-10-03-author-story-materials-design.md)，步骤与验收条件见[实施计划](2026-10-03-author-story-materials-plan.md)。关系校验、关系类型目录、人物档案、规则归属/同步、时点投影分别位于专责模块；Store facade 与详情面板只委托/接线。
+
+2026-10-02 逐帧视觉复核发现：Figma 新旧 surface/border 变量混用、对话面板 metrics、768px 轨道位置、设置 213 三组排布等仍与当前工作树不一致。当前改进目标见 [视觉差异盘点](../../implementation/figma-visual-audit-2026-10-02.md) 与 [视觉一致性实施计划](2026-10-02-figma-visual-parity.md)。旧状态表里的功能完成标记不代表像素级视觉验收。
+
+2026-10-02 后端巨石拆分：盘点见 [后端巨石职责盘点](../../implementation/backend-monolith-inventory.md)（DEV-20261002-012），拆分顺序、差分方案与每步验收见 [后端巨石拆分计划](2026-10-02-backend-monolith-extraction-plan.md)。实施从第 1 步 `backend/utils.py` 开始。
+
+2026-10-02 用户追加故事资料编辑性改进，实施目标见 [故事资料详情编辑设计](../specs/2026-10-02-story-data-detail-editing-design.md) 与 [实施计划](2026-10-02-story-data-detail-editing.md)。实施完成，已通过后端源码编译、前端类型检查、生产构建与浏览器表单入口核对；章节关联继续由故事线维护，实体范围判定保持服务端只读。
+
+2026-10-03 用户批准故事资料详情页优化；目标、响应式范围与验收条件见 [设计稿](../specs/2026-10-03-story-materials-detail-optimization-design.md) 与 [实施计划](2026-10-03-story-materials-detail-optimization.md)。当前实施事实以开发档案为准。
+
 ## 当前唯一开发主线
 
 2026-10-01 阶段更新：N01–N10 已验收关闭（DEV-20261001-098），证据见 [N10 验收](../../implementation/n-acceptance.md) 与 [N→M 交接](../../implementation/n-handoff.md)。作者已要求按 GitHub 最新 main 执行 [M01–M07 详细实施计划](2026-09-30-todo-implementation-plan.md)；M01–M07 已实施（DEV-20261001-099 至 DEV-20261001-117），OPEN-038/039 已关闭。M07 前端与生产 Browser 门通过；环境受限、未验证门及性能比较边界见 [M 验收](../../implementation/m-acceptance.md)与[M 交接](../../implementation/m-handoff.md)。当前事实见 [M 基线](../../implementation/m-baseline.md)、[M 合同](../../implementation/m-contracts.md)与开发档案；[M 计划编制时初始状态快照](../../implementation/m-todo-progress.md)仅作历史。
+
+2026-10-01 V 线（Figma 提案）实施状态：V01–V08 已全部落地（图谱工作面截断出口、设置弹层改成 7 组独立页、详情卡可见性与披露、形象图 `story_assets`；V06/V07 复核确认在 M 期间落地）。作者 2026-10-02 追加「完全按照 Figma 实现所有提案」后，本轮补齐了首屏 101/102/103（浅深）、窄屏 201/202/203、附录 A 007/008/009（含服务端项目计数）、附录 B 012/014/016/017、图谱 214/215/216 的力导向与虚线受限边，以及工作面 204 关联四行式 / 205 交付行列 / 210 检索试跑 / 217 三段式。**当前事实以 [逐帧状态总表](../../implementation/figma-proposal-status.md) 为准**；V 线历史记在 [V 实施进度](../../implementation/figma-frontend-proposal-progress.md)。
 
 2026-10-01 N01–N10 已交付并验收关闭（N04 见 DEV-20260930-091，N05 见 DEV-20260930-092，N06 见 DEV-20260930-093，N07 见 DEV-20260930-094，N08 见 DEV-20260930-095，N10 见 DEV-20261001-098）：[N01–N10 详细方案](2026-09-25-backend-capabilities-qwen-plan.md)的当前合同、B05 去重与隔离基线见 [N 合同](../../implementation/n-contracts.md) 和 [N 基线](../../implementation/n-baseline.md)。最终 P06 A/B 固定门已通过。旧 API、插件及示例、主题、语言包和验收证据继续保留；[RET 专项实施期](2026-09-29-legacy-retirement-plan.md)的删除仍须独立兼容窗口与作者确认。M01–M07 已完成实施，真实 Provider canary 仍依既有 author-gated 约束不运行。
 
@@ -39,6 +53,7 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 | [项目规划](../../PROJECT_PLAN.md) | 当前排期摘要；其历史汇编不能覆盖本入口 |
 | [后续待办](../../FUTURE_WORK.md) | TODO-001～013 已排入 M；逐项实施状态与其余一般候选的权威清单 |
 | [M01–M07 TODO 实施计划](2026-09-30-todo-implementation-plan.md) / [M 验收](../../implementation/m-acceptance.md) / [M 交接](../../implementation/m-handoff.md) | M01–M07 已实施；M 验收列出通过、环境阻塞和未验证门；[计划初始快照](../../implementation/m-todo-progress.md)不作进度日志 |
+| [V01–V08 Figma 前端提案计划](2026-10-01-figma-frontend-proposal-plan.md) / [V 实施进度](../../implementation/figma-frontend-proposal-progress.md) / [**逐帧状态总表**](../../implementation/figma-proposal-status.md) | V 线全部落地；作者 2026-10-02 追加「按 Figma 实现全部提案」后，首屏 101/102/103＋窄屏 201/202/203、附录 A 007/008/009、附录 B 014/016/017、图谱 214/215/216 与工作面 204/205/210/217 的差距都已补齐。**当前状态、逐帧判据与仍存差距以 [逐帧状态总表](../../implementation/figma-proposal-status.md) 为准**（Provider 下拉按作者裁定待定；深色 214 的未绑定图标与 207 的 h1/h2 横线属设计文件侧待收） |
 | [0.4.0 工作区主计划](2026-09-20-storyide-0.4.0-agent-workspace-plan.md) / [T 交接](2026-09-20-storyide-0.4.0-qwen-handoff.md) | 已交付产品/契约基线，不重跑 T01 或重建 frontend |
 | [B04/B05 后端计划](2026-09-20-storyide-backend-0.4.0-0.5.0-plan.md) | B04 由 T 任务吸收；B05-01…05 全部延期，包括 B05-04 |
 | [Python core P 计划](2026-09-21-storyide-0.6.0-python-pi-agent-core-plan.md) | **P01→P10 已实施完毕并入库推送**（`284c325`，评审三条在 `49b0f82`）；§8 六条 1/2/3/5/6 成立（5 的进度交付预算经作者重裁为 P95 ≤ 50 ms，整回合那一格仍按移交记）。**验收 4 第一次真跑过**（第六十二次，作者给临时凭据并授权）：provider 可达、拿到终态正文，但报告量出 `text_delta` 为 0 —— 混合帧丢通道那个真缺陷已在第六十三次修完（`MX122` 钉住）。**验收 4 仍不算结**：修完之后复跑一次才算，而复跑要**新的凭据 + 重新授权**（给过的那份出现在对话里，建议已按轮换处理）。`main` 上 CI 的三族红已逐条收口，且**推送后的 CI 复验已到位**：`ead4138` 那一趟五个 job 全绿，`[perf]` 行里 `"cores":2` / `budgetVerdict:"withheld"` 真走过，a11y 装 CJK 字体后整门 69 passed（专项进度 §69）。版本已按作者 2026-09-24 核准抬到 `0.6.0` |
@@ -46,6 +61,7 @@ Node sidecar / TS 插件原样兼容 / 旧 L/H 执行序列：不执行
 | [故事知识与任务上下文 K 计划](2026-09-22-story-knowledge-context-qwen-plan.md) / [K 专项历史](../../implementation/story-knowledge-context-progress.md) | K01–K10 退出复核通过（DEV-20260928-029）；K10 验收细节见 [K10 交付记录](../../implementation/k10-acceptance.md)。OPEN-018 与真实 Provider 质量保持各自状态。 |
 | [后端整理 R01–R09 计划](2026-09-25-backend-organization-qwen-handoff-plan.md) / [R 合同台账](../../implementation/backend-organization-contracts.md) / [R 历史进度](../../implementation/backend-organization-progress.md) | 已验收；DEV-080 修复并复核 R02/R07/R09 三项缺口，全量 Python 与新 P06 A/B 通过；后续 N01–N10 已全部验收。 |
 | [能力补齐 N01–N10 计划](2026-09-25-backend-capabilities-qwen-plan.md) / [N 合同](../../implementation/n-contracts.md) / [N 验收](../../implementation/n-acceptance.md) / [N 交接](../../implementation/n-handoff.md) | **N01–N10 已验收关闭**：端到端链、contract differential、旧库恢复、Python/前端/安装/Docker/夹具与固定 P06 A/B 门均通过；M01 基线/合同阶段已开始，产品功能尚未实施。 |
+| [后端巨石拆分计划](2026-10-02-backend-monolith-extraction-plan.md) / [巨石职责盘点](../../implementation/backend-monolith-inventory.md) | 六步拆分顺序与六道差分门（D1 公共面冻结、D2 身份等价、D3 搬移不改写、D4 无回指、D5 调用点零改动、D6 打包/锚点）；第 1 步 `utils.py` 拆 7 个平铺模块并留 facade |
 | [旧 L 分层计划](2026-09-21-storyide-0.6.0-backend-layering-qwen-plan.md) | 顶部任务处置表有效；历史 L 正文不执行；剩余全局分层 P10 后重估 |
 | [旧 H / 0.7.0 方案](2026-09-21-storyide-0.7.0-harness-qwen-plan.md) | 历史撤销方案；不恢复 Node 或 TS 插件源码兼容承诺 |
 | 2026-09-03 至 2026-09-19 的计划 | 历史需求、缺陷与实现证据；不自动视为已完成，也不是当前独立执行队列。可被 P 任务引用其不变量与测试，不能按原开工提示词重新实施 |

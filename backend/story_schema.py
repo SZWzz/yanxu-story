@@ -232,6 +232,60 @@ CREATE INDEX IF NOT EXISTS idx_story_job_events_project_job
 """
 
 
+RELATION_TYPE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS project_relation_types (
+    project_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    label TEXT NOT NULL,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    direction TEXT NOT NULL CHECK(direction IN ('directed', 'symmetric')),
+    source_kinds_json TEXT NOT NULL DEFAULT '[]',
+    target_kinds_json TEXT NOT NULL DEFAULT '[]',
+    active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0, 1)),
+    revision_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, id),
+    UNIQUE(project_id, label)
+);
+CREATE INDEX IF NOT EXISTS idx_project_relation_types_project_label
+    ON project_relation_types(project_id, label COLLATE NOCASE, id);
+"""
+
+
+WORLD_RULE_OWNER_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_world_rule_owners (
+    project_id TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    owner_world_id TEXT NOT NULL,
+    revision_id TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, rule_id)
+);
+CREATE INDEX IF NOT EXISTS idx_story_world_rule_owners_project_world
+    ON story_world_rule_owners(project_id, owner_world_id, rule_id);
+"""
+
+
+CHARACTER_PROFILE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_entity_profiles (
+    project_id TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    gender TEXT,
+    appearance TEXT,
+    personality TEXT,
+    preferences TEXT,
+    goals TEXT,
+    background TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(project_id, entity_id),
+    FOREIGN KEY(entity_id) REFERENCES entities(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_story_entity_profiles_project_entity
+    ON story_entity_profiles(project_id, entity_id);
+"""
+
+
 def _add_column_if_missing(connection: Any, table: str, column: str, definition: str) -> None:
     columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
     if column not in columns:
@@ -239,10 +293,16 @@ def _add_column_if_missing(connection: Any, table: str, column: str, definition:
 
 
 def initialize_extension_schema(connection: Any) -> None:
-    """Create and upgrade all review, job, and narrative tables idempotently."""
+    """Create and upgrade all review, job, narrative, and story catalog tables idempotently."""
     connection.executescript(REVIEW_SCHEMA)
     connection.executescript(JOBS_SCHEMA)
     connection.executescript(NARRATIVE_SCHEMA)
+    connection.executescript(RELATION_TYPE_SCHEMA)
+    connection.executescript(WORLD_RULE_OWNER_SCHEMA)
+    connection.executescript(CHARACTER_PROFILE_SCHEMA)
+    _add_column_if_missing(
+        connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"
+    )
 
     _add_column_if_missing(
         connection, "draft_candidates", "author_message", "TEXT NOT NULL DEFAULT ''"

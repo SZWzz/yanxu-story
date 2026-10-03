@@ -29,9 +29,15 @@ async function openStoryFace(page: Page) {
   await openStoryPanel(page);
 }
 
+async function backToList(detail: ReturnType<Page['getByTestId']>) {
+  // 桌面是两栏常驻（Figma 204），列表一直在，没有"退回去"这一步；窄屏是单栏，要靠它。
+  const back = detail.getByRole('button', { name: '返回人物与地点' });
+  if (await back.isVisible().catch(() => false)) await back.click();
+}
+
 async function openNewEntityCard(page: Page) {
-  const backToList = page.getByRole('button', { name: '返回人物与地点' });
-  if (await backToList.isVisible().catch(() => false)) await backToList.click();
+  const back = page.getByRole('button', { name: '返回人物与地点' });
+  if (await back.isVisible().catch(() => false)) await back.click();
   await page.getByRole('button', { name: '新建资料' }).click();
 }
 
@@ -59,7 +65,11 @@ test('服务端登记的设定在界面上能看到，并能跳到承载它的�
   const line = page.locator('[data-testid="story-entity-row"]', { hasText: name });
   await expect(line).toBeVisible();
 
-  await line.getByRole('button', { name: '打开 人物.md' }).click();
+  // 设计 204 的列表行只有名字与简介：来源文档在右边卡片的 ⋯ 里打开。
+  await line.getByRole('treeitem').click();
+  const detail = page.getByTestId('story-entity-detail');
+  await detail.getByRole('button', { name: '更多' }).click();
+  await detail.getByRole('menuitem', { name: '打开 人物.md' }).click();
   // 打开的是那份文档本身（标签上就是它的路径），不是又一个预览。
   await expect(page.getByRole('button', { name: '关闭 人物.md' })).toBeVisible();
   await expect(page.getByRole('textbox', { name: '文档正文' })).toBeVisible();
@@ -74,12 +84,12 @@ test('从界面新登记一条设定：结构化索引与承载文档都要长�
   await page.getByLabel('资料简介').fill('船夫');
   await page.getByRole('button', { name: '创建资料' }).click();
 
-  await expect(page.getByTestId('story-panel').getByRole('status')).toContainText('人物.md');
+  await expect(page.getByTestId('story-notice')).toContainText('人物.md');
   const detail = page.getByTestId('story-entity-detail');
   await expect(detail).toContainText(name);
-  await detail.getByRole('button', { name: '返回人物与地点' }).click();
+  await backToList(detail);
   await page.getByLabel('搜索设定').fill(name);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: name })).toBeVisible();
 
   // 服务端事实：结构化索引里有它，文档里也有它的块。
@@ -123,13 +133,13 @@ test('资料卡可以编辑名称和简介，取消不写入，保存更新结�
   await detail.getByRole('button', { name: '保存资料' }).click();
   await expect(detail).toContainText('更新后的简介');
   await expect(
-    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+    page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
   ).toContainText('人物.md');
   expect(patchCount).toBe(1);
 
-  await detail.getByRole('button', { name: '返回人物与地点' }).click();
+  await backToList(detail);
   await page.getByLabel('搜索设定').fill(`${name}-修订`);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: `${name}-修订` }).click();
   await expect(page.getByTestId('story-entity-detail')).toContainText('更新后的简介');
 
@@ -265,7 +275,7 @@ test('地点卡显示相关人物认知，并能独立搜索另一端登记有�
 
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(placeName);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: placeName }).click();
   const detail = page.getByTestId('story-entity-detail');
   await expect(page.getByRole('region', { name: '相关人物认知摘要' })).toContainText('明确不知情');
@@ -312,10 +322,10 @@ test('资料树按别名搜索同一稳定 ID，支持键盘导航与窄屏列�
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(alias);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
 
   const tree = page.getByRole('tree', { name: '人物与地点资料树' });
-  const category = tree.getByRole('treeitem', { name: /Character/ });
+  const category = tree.getByRole('treeitem', { name: /人物/ });
   const entity = tree.locator(`[data-tree-key="entity:${row.id}"]`);
   await expect(entity).toContainText(alias);
   await category.focus();
@@ -354,9 +364,13 @@ test('局部图按当前焦点读取，关系证据可打开本页之外的资�
   await page.setViewportSize({ width: 390, height: 844 });
   await openStoryFace(page);
   await page.getByRole('textbox', { name: '搜索设定' }).fill(focusName);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await page.getByRole('treeitem', { name: focusName }).click();
-  await page.getByRole('button', { name: '查看局部图' }).click();
+  // 局部图收进了卡头的「⋯」（Figma 204：卡头只留 编辑 与 ⋯）。
+  // 中栏页头也有一个「更多」，所以要限定在这张资料卡里点。
+  const card = page.getByTestId('story-entity-detail');
+  await card.getByRole('button', { name: '更多' }).click();
+  await card.getByRole('menuitem', { name: '查看局部图' }).click();
 
   const relationList = page.getByRole('region', { name: '局部图关系清单' });
   await relationList.getByRole('button', { name: new RegExp(`${focusName}.*${neighborName}`) }).click();
@@ -385,7 +399,7 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   await page.getByLabel('资料名称').fill(kept);
   await page.getByRole('button', { name: '创建资料' }).click();
   await expect(
-    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+    page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
   ).toContainText('人物.md');
 
   // ② 存为一版：列表里那一行必须是服务端答回来的，不是界面自己添的。
@@ -406,9 +420,9 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   await page.getByRole('button', { name: '创建资料' }).click();
   const addedDetail = page.getByTestId('story-entity-detail');
   await expect(addedDetail).toContainText(added);
-  await addedDetail.getByRole('button', { name: '返回人物与地点' }).click();
+  await backToList(addedDetail);
   await page.getByLabel('搜索设定').fill(added);
-  await page.getByRole('button', { name: '搜索设定' }).click();
+  await page.getByLabel('搜索设定').press('Enter');
   await expect(page.locator('[data-testid="story-entity-row"]', { hasText: added })).toBeVisible();
   expect(await serverNote(request, '人物.md')).toContain(added);
 
@@ -429,7 +443,11 @@ test('历史面：存一版 → 服务端算差异 → 确认后结构化状态�
   // ⑥ 真的确认之后：正文留着新写的那一段，结构化索引回到那一版。
   await row.getByRole('button', { name: '回到这一版' }).click();
   await page.getByRole('button', { name: '确认回到这一版' }).click();
-  await expect(page.getByTestId('story-panel').getByRole('status')).toContainText('正文文件没有被改动');
+  // 这一条是**恢复回执**（历史面自己的 status），不是设定回执；面板里同时还有
+  // 别的 role=status，所以按文案筛一条，而不是数第几个。
+  await expect(
+    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '正文文件没有被改动' }),
+  ).toContainText('正文文件没有被改动');
 
   const gone = (await (
     await request.get(
@@ -467,7 +485,7 @@ test('事实那一面能从界面登记并改状态：写进去的与读回来�
   await page.getByLabel('资料名称').fill(subject);
   await page.getByRole('button', { name: '创建资料' }).click();
   await expect(
-    page.getByTestId('story-panel').getByRole('status').filter({ hasText: '人物.md' }),
+    page.getByTestId('story-notice').filter({ hasText: '人物.md' }),
   ).toContainText('人物.md');
 
   await selectStoryFace(page, '事实');
@@ -513,7 +531,7 @@ test('服务端不收的登记不进列表，原因写在屏幕上', async ({ pa
   // 对象留空：`create_fact` 会答"必须有对象"，界面不许把这条自己补成一行。
   await page.getByRole('button', { name: '登记事实' }).click();
 
-  await expect(page.getByTestId('story-panel').getByRole('status')).toContainText(
+  await expect(page.getByTestId('story-notice')).toContainText(
     'fact requires object_entity_id or object_value',
   );
   await expect(page.locator('[data-testid="story-fact-row"]', { hasText: predicate })).toHaveCount(0);

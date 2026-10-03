@@ -19,7 +19,7 @@ import pytest
 from backend.document_service import DocumentService
 from backend.story_documents import content_fingerprint
 from backend.story_knowledge import delete_story_record, sync_story_record
-from backend.story_state import StoryStateStore
+from backend.story_state import StoryRevisionError, StoryStateStore
 
 
 def _vault(tmp_path, *, chapter_at: str | None):
@@ -71,6 +71,160 @@ def test_a_setting_written_into_an_ordinary_document_creates_no_chapter_revision
     assert store.list_chapters() == []
     documents = DocumentService(store=store, notes_root=root)
     assert documents.operation_status("op-does-not-exist") is None
+
+
+def test_deleting_an_entity_cleans_target_references_only_in_its_project_and_keeps_media(tmp_path):
+    store, root, _ = _vault(tmp_path, chapter_at=None)
+    other_project = StoryStateStore(tmp_path, project_id="beta")
+    target = _character(store)
+    keep = store.create_entity(kind="place", name="青石巷")
+    knower = store.create_entity(kind="character", name="旁观者")
+    beta_knower = other_project.create_entity(kind="character", name="异项目旁观者")
+    target_fact = store.create_fact(
+        subject_entity_id=target["id"], predicate="拥有", object_value="旧宅"
+    )
+    keep_fact = store.create_fact(
+        subject_entity_id=keep["id"], predicate="位于", object_value="城中"
+    )
+    target_relationship = store.create_relationship(
+        source_entity_id=target["id"], target_entity_id=keep["id"], relation_type="located_in"
+    )
+
+    store.record_cognition(
+        knower["id"], record_type="entity", record_id=target["id"], stance="knows", content="目标认知"
+    )
+    store.record_cognition(
+        knower["id"], record_type="entity", record_id=keep["id"], stance="knows", content="保留认知"
+    )
+    store.record_disclosure(record_type="entity", record_id=target["id"], audience="reader")
+    store.record_disclosure(record_type="entity", record_id=keep["id"], audience="reader")
+    store.record_disclosure(
+        record_type="entity", record_id=keep["id"], audience=target["id"]
+    )
+    store.record_cognition(
+        knower["id"], record_type="relationship", record_id=target_relationship["id"],
+        stance="knows", content="关系认知",
+    )
+    store.record_disclosure(
+        record_type="relationship", record_id=target_relationship["id"], audience="reader"
+    )
+    with other_project._connect() as connection:
+        connection.execute(
+            """
+            INSERT INTO story_cognitions (
+                id, project_id, knower_entity_id, record_type, record_id, stance, content,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, 'entity', ?, 'knows', '异项目认知', 'test', 'test')
+            """,
+            (other_project._new_id("cog"), other_project.project_id, beta_knower["id"], target["id"]),
+        )
+        connection.execute(
+            """
+            INSERT INTO story_disclosures (
+                id, project_id, record_type, record_id, audience, created_at, updated_at
+            ) VALUES (?, ?, 'entity', ?, 'reader', 'test', 'test')
+            """,
+            (other_project._new_id("disc"), other_project.project_id, target["id"]),
+        )
+        connection.execute(
+            """
+            INSERT INTO story_assets (
+                id, project_id, record_type, record_id, role, media_path, label, created_at, updated_at
+            ) VALUES (?, ?, 'entity', ?, 'portrait', 'portrait.png', '', 'test', 'test')
+            """,
+            (other_project._new_id("asset"), other_project.project_id, target["id"]),
+        )
+        connection.execute(
+            """
+            INSERT INTO story_visibility_grants (
+                id, project_id, record_type, record_id, entity_id, created_at, updated_at
+            ) VALUES (?, ?, 'fact', ?, ?, 'test', 'test')
+            """,
+            (
+                other_project._new_id("grant"), other_project.project_id,
+                target_fact["id"], beta_knower["id"],
+            ),
+        )
+    store.add_visibility_grant(record_type="fact", record_id=target_fact["id"], entity_id=knower["id"])
+    store.add_visibility_grant(record_type="fact", record_id=keep_fact["id"], entity_id=knower["id"])
+    store.add_visibility_grant(
+        record_type="relationship", record_id=target_relationship["id"], entity_id=knower["id"]
+    )
+    media = root / "portrait.png"
+    media.write_bytes(b"preserve uploaded media")
+    store.add_asset(
+        record_type="entity", record_id=target["id"], role="portrait", media_path="portrait.png"
+    )
+    store.add_asset(record_type="entity", record_id=keep["id"], role="portrait", media_path="portrait.png")
+    store.add_asset(
+        record_type="relationship", record_id=target_relationship["id"],
+        role="portrait", media_path="portrait.png",
+    )
+
+    delete_story_record(
+        root, store, "entity", target["id"], expected_revision_id=target["revision_id"]
+    )
+
+    assert store.list_cognitions(record_type="entity", record_id=target["id"]) == []
+    assert len(store.list_cognitions(record_type="entity", record_id=keep["id"])) == 1
+    assert len(other_project.list_cognitions(record_type="entity", record_id=target["id"])) == 1
+    assert store.list_cognitions(
+        record_type="relationship", record_id=target_relationship["id"]
+    ) == []
+    assert store.list_disclosures(record_type="entity", record_id=target["id"]) == []
+    assert len(store.list_disclosures(record_type="entity", record_id=keep["id"])) == 1
+    assert len(other_project.list_disclosures(record_type="entity", record_id=target["id"])) == 1
+    assert store.list_disclosures(
+        record_type="relationship", record_id=target_relationship["id"]
+    ) == []
+    assert store.list_visibility_grants(record_type="fact", record_id=target_fact["id"]) == []
+    assert len(store.list_visibility_grants(record_type="fact", record_id=keep_fact["id"])) == 1
+    assert len(other_project.list_visibility_grants(record_type="fact", record_id=target_fact["id"])) == 1
+    assert store.list_visibility_grants(
+        record_type="relationship", record_id=target_relationship["id"]
+    ) == []
+    assert store.list_assets(record_type="entity", record_id=target["id"]) == []
+    assert len(store.list_assets(record_type="entity", record_id=keep["id"])) == 1
+    assert len(other_project.list_assets(record_type="entity", record_id=target["id"])) == 1
+    assert store.list_assets(record_type="relationship", record_id=target_relationship["id"]) == []
+    assert media.read_bytes() == b"preserve uploaded media"
+
+
+def test_world_delete_refusal_keeps_relationship_fact_and_markdown_untouched(tmp_path):
+    store, root, _ = _vault(tmp_path, chapter_at=None)
+    world = store.create_entity(kind="world", name="示例世界")
+    character = store.create_entity(kind="character", name="旅人")
+    rule = store.create_entity(kind="world_rule", name="灵气规则")
+    store.set_world_rule_owner(
+        rule["id"], world["id"], expected_revision_id=rule["revision_id"]
+    )
+    rule = store.get_entity(rule["id"])
+    relationship = store.create_relationship(
+        source_entity_id=world["id"], target_entity_id=character["id"], relation_type="contains"
+    )
+    fact = store.create_fact(
+        subject_entity_id=world["id"], predicate="规则", object_value="灵气充盈"
+    )
+    sync_story_record(root, store, "entity", world)
+    sync_story_record(root, store, "entity", rule)
+    sync_story_record(root, store, "relationship", relationship)
+    sync_story_record(root, store, "fact", fact)
+    snapshots = {
+        path: path.read_text(encoding="utf-8")
+        for path in (root / "世界.md", root / "关系.md")
+        if path.exists()
+    }
+
+    with pytest.raises(StoryRevisionError, match="world_has_rules"):
+        delete_story_record(
+            root, store, "entity", world["id"], expected_revision_id=world["revision_id"]
+        )
+
+    assert store.get_entity(world["id"]) is not None
+    assert store.get_entity(rule["id"]) is not None
+    assert store.get_relationship(relationship["id"]) is not None
+    assert store.get_fact(fact["id"]) is not None
+    assert {path: path.read_text(encoding="utf-8") for path in snapshots} == snapshots
 
 
 def test_creating_a_missing_story_document_gives_it_an_identity_and_a_revision(tmp_path):

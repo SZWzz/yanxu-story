@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { fetchAppConfig, type AppConfig } from './services/config';
+import { fetchProjectCatalog, type ProjectCatalog } from './services/projects';
 import { useAgentStore } from './state/agent';
 import { useArtifactsStore } from './state/artifacts';
 import { ProjectShell } from './shell/ProjectShell';
@@ -17,6 +18,11 @@ type ConfigState =
 export function App() {
   const [state, setState] = useState<ConfigState>({ kind: 'loading' });
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  /** 活动项目由**前端**持有：每条请求都显式带 project_id，不需要服务端“切换”。 */
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [catalog, setCatalog] = useState<ProjectCatalog | null>(null);
+  /** 目录读回来了没有：没读回来之前不许把「未命名项目」当成结论说出去。 */
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -41,7 +47,20 @@ export function App() {
     useThemeStore.getState().hydrate();
   }, []);
 
-  const projectId = state.kind === 'ready' ? state.config.story.projectId : null;
+  const projectId = activeProjectId ?? (state.kind === 'ready' ? state.config.story.projectId : null);
+
+  // 目录（项目切换器 + 左栏那两个数字）读一次，新建/认领/删除之后再读。
+  const reloadCatalog = useCallback(async () => {
+    const result = await fetchProjectCatalog();
+    if (result.kind === 'ok') {
+      setCatalog(result.catalog);
+      setCatalogLoaded(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadCatalog();
+  }, [reloadCatalog, projectId]);
 
   const sessions = useAgentStore((store) => store.sessions);
   const status = useAgentStore((store) => store.status);
@@ -61,6 +80,8 @@ export function App() {
   // and the shell cannot change the hook order.
   useEffect(() => {
     if (!projectId) return;
+    // 换项目就是换工作区：上一个项目的选中任务、文稿与资料都不跟着过去。
+    setSelectedTaskId(null);
     useLayoutStore.getState().hydrate();
     useLayoutStore.getState().setProject(projectId);
     void loadSessions(projectId);
@@ -125,10 +146,24 @@ export function App() {
     return <CenterNotice title="正在连接本地工作区" body="读取 /api/config…" />;
   }
 
+  // 左栏顶部那一格显示的是**项目名**（Figma 101：决裂之后的小说 / 007 的「未命名项目」），
+  // 不是应用名。目录里查不到这个 id 只有两种可能：它是个还没命名的隐式项目（首次运行、
+  // 一行都还没写），或者目录还没读回来 —— 前者说「未命名项目」，后者先不说结论。
+  const currentProjectName = catalogLoaded
+    ? catalog?.projects.find((row) => row.id === projectId)?.name ?? '未命名项目'
+    : state.config.name;
+
   return (
     <ProjectShell
       config={state.config}
-      projectId={state.config.story.projectId}
+      projectName={currentProjectName}
+      projectId={projectId ?? state.config.story.projectId}
+      onSwitchProject={(next) => setActiveProjectId(next)}
+      onProjectsChanged={() => void reloadCatalog()}
+      conversationCount={catalog?.projects.find((row) => row.id === projectId)?.conversations
+        ?? catalog?.unclaimed.find((row) => row.id === projectId)?.conversations}
+      documentCount={catalog?.projects.find((row) => row.id === projectId)?.documents
+        ?? catalog?.unclaimed.find((row) => row.id === projectId)?.documents}
       tasks={visibleTasks}
       selectedTaskId={selectedTaskId}
       searchValue={search}

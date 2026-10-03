@@ -25,6 +25,7 @@ from pathlib import Path
 import pytest
 
 import backend.agent_store as store_module
+import backend.agent_store_schema as schema_module
 from backend.agent_service import AgentService
 from backend.agent_store import (
     ACTIVE_ATTEMPT_STATUSES,
@@ -41,6 +42,9 @@ from backend.agent_tools import (
 from backend.story_state import StoryStateStore
 
 STORE_SOURCE = Path(store_module.__file__).read_text(encoding="utf-8")
+# Step 4 (DEV-20261002-016) moved the DDL/migration code out of ``agent_store.py``,
+# so the partial-index literal now lives in the schema owner module.
+SCHEMA_SOURCE = Path(schema_module.__file__).read_text(encoding="utf-8")
 
 
 def _durable(tmp_path):
@@ -118,7 +122,7 @@ def test_every_status_the_writer_produces_is_declared(tmp_path):
 
 def test_the_python_active_set_matches_the_partial_index():
     """「一回合一个活跃 attempt」由 partial index 的字面量强制，那份字面量必须等于 Python 集合。"""
-    ddl = STORE_SOURCE.split("idx_agent_v2_attempts_one_active")[1].split(";")[0]
+    ddl = SCHEMA_SOURCE.split("idx_agent_v2_attempts_one_active")[1].split(";")[0]
     listed = set(re.findall(r"'([a-z_]+)'", ddl.split("status IN")[1]))
 
     assert listed == ACTIVE_ATTEMPT_STATUSES, (

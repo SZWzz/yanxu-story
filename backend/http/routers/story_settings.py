@@ -10,6 +10,7 @@ from ...ai import (
     ModelRequest,
     ProviderError,
     get_model_settings,
+    list_provider_options,
     list_provider_models,
     test_provider as run_provider_test,
     update_model_settings,
@@ -130,6 +131,13 @@ async def update_story_model_settings(data: dict, project_id: str | None = None)
         raise workflow_http_error(exc) from exc
 
 
+@api_router.get("/story/model-settings/providers", tags=["Story"])
+async def list_story_model_settings_providers(project_id: str | None = None):
+    """List registered provider ids and display labels without exposing settings or secrets."""
+
+    return {"providers": list_provider_options()}
+
+
 @api_router.post("/story/model-settings/models", tags=["Story"])
 async def list_story_model_settings_models(data: dict, project_id: str | None = None):
     try:
@@ -169,6 +177,18 @@ async def test_story_provider(data: dict, project_id: str | None = None):
             get_project_context(project_id).story_store,
             request,
             fake_response=data.get("fake_response"),
+            settings_override={
+                field: data[field]
+                for field in (
+                    "provider",
+                    "base_url",
+                    "model",
+                    "api_key",
+                    "reasoning_effort",
+                    "timeout_seconds",
+                )
+                if field in data
+            },
         )
     except (StoryStateError, ProviderError, ValueError) as exc:
         raise workflow_http_error(exc) from exc

@@ -1,7 +1,7 @@
 import type { AppConfig } from '../services/config';
 
 /** The author-facing surface shown in the centre pane. */
-export type WorkspaceSection = 'task' | 'story' | 'delivery';
+export type WorkspaceSection = 'task' | 'story' | 'graph' | 'delivery';
 
 export interface WorkspaceStatus {
   label: string;

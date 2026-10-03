@@ -38,6 +38,7 @@ function graph(over: Partial<StoryGraphProjection> = {}): StoryGraphProjection {
       depth: 1, node_limit: 100, edge_limit: 200, truncated: false,
       can_continue: true, continuation: 'increase-depth',
     },
+    withheld: [],
     ...over,
   };
 }

@@ -2499,6 +2499,14 @@ class NarrativeStore:
         artifacts = [self._decode_delivery(row) for row in rows]
         for artifact in artifacts:
             artifact["freshness"] = self._delivery_freshness(artifact, current_snapshot)
+            # 作者看得懂的两格（Figma 205：`决裂之后.md` / `41 KB`）：文件名与字节数。
+            # 路径本身仍不出接口 —— 下载走 `/download`，界面不需要也不该拿到磁盘位置。
+            path = Path(str(artifact.get("artifact_path") or ""))
+            artifact["file_name"] = path.name
+            try:
+                artifact["byte_size"] = path.stat().st_size if path.is_file() else None
+            except OSError:
+                artifact["byte_size"] = None
         return artifacts
 
     def _current_delivery_snapshot(self) -> tuple[list[dict[str, Any]], dict[str, str | None]]:

@@ -29,13 +29,15 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.goto('/');
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   const sessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(sessionRow).toHaveCount(1);
   await sessionRow.getByRole('button').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
 
-  await page.getByRole('button', { name: '多目标任务' }).click();
+  // 「多目标任务」收进了页头的「更多」菜单（Figma 101/102 页头只有 文稿 与 ⋯）。
+  await page.getByRole('button', { name: '更多' }).click();
+  await page.getByRole('menuitem', { name: '多目标任务' }).click();
   await page.getByRole('button', { name: '新建多目标任务' }).click();
   await page.getByLabel('多目标任务名称').fill(title);
   await page.getByLabel('搜索文稿目标').fill(tag);
@@ -93,12 +95,14 @@ test('the conversation creates a three-document task, links its session, and rev
 
   await page.reload();
   await expect(page.getByTestId('workspace-status')).toBeVisible();
-  await page.getByLabel('搜索任务').fill(title);
+  await page.getByLabel('搜索对话').fill(title);
   const resumedSessionRow = page.locator('#sidebar-task-list li').filter({ hasText: title });
   await expect(resumedSessionRow).toHaveCount(1);
   await resumedSessionRow.getByRole('button').click();
   await expect(page.getByTestId('stream-status')).toContainText('已连接');
-  await page.getByRole('button', { name: '多目标任务' }).click();
+  // 「多目标任务」收进了页头的「更多」菜单（Figma 101/102 页头只有 文稿 与 ⋯）。
+  await page.getByRole('button', { name: '更多' }).click();
+  await page.getByRole('menuitem', { name: '多目标任务' }).click();
   const batches = page.getByRole('region', { name: '执行批次' });
   await expect(batches).toContainText('已暂停 · 0/3');
   await batches.getByRole('button', { name: '继续批次' }).click();

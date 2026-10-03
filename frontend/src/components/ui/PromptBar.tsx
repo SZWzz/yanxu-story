@@ -1,5 +1,5 @@
-import { type KeyboardEvent } from 'react';
-import { Plus, Xmark } from 'iconoir-react';
+import { type KeyboardEvent, type ReactNode } from 'react';
+import { NavArrowDown, Plus, Xmark } from 'iconoir-react';
 import { Button } from './Button';
 import { cn } from '../../lib/utils';
 
@@ -43,6 +43,13 @@ export interface PromptBarProps {
   onRemoveContext: (id: string) => void;
   onAttach?: () => void;
   /**
+   * 控制行最左边那一格（Figma 101 的「＋」）。它是一个**菜单**，不是“上传文件”：
+   * 这个产品里没有文件选择器，把菜单叫成“添加文件”就是在画一个不存在的功能。
+   */
+  leading?: ReactNode;
+  /** 控制行里跟在 ＋ 后面的控件（任务类型 / 授权模式两个菜单）。 */
+  controls?: ReactNode;
+  /**
    * 服务端配置的只读摘要（F03 / G2）。这里**没有**模型选择器：provider、base_url、model
    * 与密钥都必须来自服务端那一份配置快照，而写它的那一格是安装级全局、不分项目
    * （`backend/main.py` 的 `get_global_story_store()`，`project_id` 收下不用）——
@@ -68,6 +75,8 @@ export function PromptBar({
   contexts,
   onRemoveContext,
   onAttach,
+  leading,
+  controls,
   modelSummary,
   onOpenSettings,
   disabled = false,
@@ -143,41 +152,58 @@ export function PromptBar({
         </p>
       )}
 
-      <div className="flex items-center gap-2">
-        {onAttach && (
-          <Button variant="quiet" size="xs" onClick={onAttach} aria-label="添加文件或选段">
-            <Plus className="size-4" aria-hidden />
-          </Button>
-        )}
+      {/* 控制行：宽的时候是一行；窄到放不下就折成两行（Figma 203 的
+          「控制行 · 一次说清」＋「控制行 · 第二行（模型与发送）」）。
+          两组各自不拆开 —— 拆到一半会留下一个孤立的下拉或一颗孤立的发送键。 */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {leading}
+          {onAttach && (
+            <Button variant="quiet" size="xs" onClick={onAttach} aria-label="添加文件或选段">
+              <Plus className="size-4" aria-hidden />
+            </Button>
+          )}
+          {controls}
+        </div>
 
         <span className="sr-only" id="composer-model-label">
           模型
         </span>
-        <span
-          data-testid="model-summary"
-          role="status"
-          aria-labelledby="composer-model-label"
-          className={cn('max-w-[22ch] truncate text-[12px]', SUMMARY_TONE[modelSummary.tone])}
+        <div className="ml-auto flex items-center gap-1.5">
+        {/* 模型那一格是**一个控件**：值写在它身上，按下去打开模型设置。
+            以前“值”与“按钮”是两格，输入区于是多出一格永远重复的“模型设置”。 */}
+        <Button
+          variant="quiet"
+          size="xs"
+          onClick={onOpenSettings}
+          aria-label="打开模型设置"
         >
-          {modelSummary.label}
-        </span>
-        <Button variant="quiet" size="xs" onClick={onOpenSettings} aria-label="打开模型设置">
-          模型设置
+          <span
+            data-testid="model-summary"
+            role="status"
+            aria-labelledby="composer-model-label"
+            className={cn('max-w-[10ch] truncate', SUMMARY_TONE[modelSummary.tone])}
+          >
+            {modelSummary.label}
+          </span>
+          <NavArrowDown className="size-2.5" aria-hidden />
         </Button>
 
-        <span className="ml-auto text-[11px] text-ink-3" aria-hidden>
+        <span className="text-[11px] text-ink-3" aria-hidden>
           {value.length} 字
         </span>
 
-        <Button
-          variant="accent"
-          size="sm"
-          onClick={submit}
-          disabled={!canSend}
-          aria-busy={submitting}
-        >
-          {submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
-        </Button>
+          <Button
+            variant="accent"
+            size="sm"
+            className="rounded-full"
+            onClick={submit}
+            disabled={!canSend}
+            aria-busy={submitting}
+          >
+            {submitting ? '提交中' : retryPending ? '核对并重试原请求' : '发送'}
+          </Button>
+        </div>
       </div>
     </div>
   );

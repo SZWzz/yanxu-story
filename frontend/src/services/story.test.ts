@@ -18,8 +18,14 @@ import {
   createFact,
   createThread,
   createRelationship,
+  createRelationType,
+  fetchWorldRuleOwner,
+  patchWorldRuleOwner,
+  fetchCharacterProfile,
+  patchCharacterProfile,
   fetchEntities,
   fetchEntityTypes,
+  fetchRelationTypes,
   fetchFacts,
   fetchCognitions,
   fetchChapters,
@@ -30,6 +36,7 @@ import {
   fetchStoryEvent,
   fetchStoryGraph,
   fetchStoryPositions,
+  fetchEntityTimeline,
   fetchLatestNarrativeReviewReport,
   confirmChapterReviewRevision,
   runNarrativeRun,
@@ -48,8 +55,11 @@ import {
   patchFact,
   patchThread,
   patchRelationship,
+  patchRelationType,
+  deleteRelationType,
   patchStoryEvent,
   deleteStoryEvent,
+  deleteStoryEntity,
   previewStoryContext,
   storyDocumentPath,
   updateEntity,
@@ -353,6 +363,101 @@ describe('story services', () => {
     expect(result).toMatchObject({ kind: 'ok', relationships: [], hasMore: true });
   });
 
+  it('keeps custom relation type CRUD project-scoped and revision-aware', async () => {
+    const relationType = {
+      id: 'custom_1', label: '盟约', aliases: ['同盟'], direction: 'symmetric',
+      source_kinds: ['character'], target_kinds: ['organization'], custom: true,
+      revision_id: 'rev_1',
+    };
+    respond(201, relationType);
+
+    const created = await createRelationType('alpha', {
+      label: '盟约', aliases: ['同盟'], direction: 'symmetric',
+      source_kinds: ['character'], target_kinds: ['organization'],
+    });
+
+    expect(calls[0]).toEqual({
+      method: 'POST', url: '/api/story/relation-types?project_id=alpha',
+      body: {
+        label: '盟约', aliases: ['同盟'], direction: 'symmetric',
+        source_kinds: ['character'], target_kinds: ['organization'],
+      },
+    });
+    expect(created).toMatchObject({ kind: 'ok', relationType: { id: 'custom_1', revision_id: 'rev_1' } });
+
+    respond(200, { ...relationType, label: '共守盟约', revision_id: 'rev_2' });
+    const updated = await patchRelationType('alpha', 'custom_1', {
+      label: '共守盟约', expectedRevisionId: 'rev_1',
+    });
+    expect(calls[1]).toEqual({
+      method: 'PATCH', url: '/api/story/relation-types/custom_1?project_id=alpha',
+      body: { label: '共守盟约', expected_revision_id: 'rev_1' },
+    });
+    expect(updated).toMatchObject({ kind: 'ok', relationType: { revision_id: 'rev_2' } });
+
+    respond(409, { detail: 'relation type is used' });
+    const refusedDelete = await deleteRelationType('alpha', 'custom_1', 'rev_2');
+    expect(calls[2]).toEqual({
+      method: 'DELETE', url: '/api/story/relation-types/custom_1?project_id=alpha',
+      body: { expected_revision_id: 'rev_2' },
+    });
+    expect(refusedDelete.kind).toBe('refused');
+  });
+
+  it('rejects a malformed relation type catalog response instead of trusting an unchecked cast', async () => {
+    respond(200, { relation_types: [{ id: 4, label: false }] });
+
+    const result = await fetchRelationTypes('alpha');
+
+    expect(result).toMatchObject({ kind: 'failed' });
+  });
+
+  it('reads and changes a world-rule owner through the project-scoped binding endpoint', async () => {
+    respond(200, {
+      rule_id: 'ent_rule', owner_world_id: null, owner_world: null, revision_id: 'rev_1',
+    });
+    const before = await fetchWorldRuleOwner('alpha', 'ent_rule');
+    expect(calls[0].url).toBe('/api/story/entities/ent_rule/world-owner?project_id=alpha');
+    expect(before).toMatchObject({ kind: 'ok', owner: { owner_world_id: null, revision_id: 'rev_1' } });
+
+    respond(200, {
+      rule_id: 'ent_rule', owner_world_id: 'ent_world',
+      owner_world: { id: 'ent_world', kind: 'world', name: '示例世界' },
+      revision_id: 'rev_2',
+      document_sync: { path: '世界.md', changed: true, operation_id: 'op_1', chapter_revision_id: null },
+    });
+    const after = await patchWorldRuleOwner('alpha', 'ent_rule', 'ent_world', 'rev_1');
+    expect(calls[1]).toEqual({
+      method: 'PATCH',
+      url: '/api/story/entities/ent_rule/world-owner?project_id=alpha',
+      body: { owner_world_id: 'ent_world', expected_revision_id: 'rev_1' },
+    });
+    expect(after).toMatchObject({ kind: 'ok', owner: { owner_world_id: 'ent_world', revision_id: 'rev_2' } });
+  });
+
+  it('reads and updates a character profile through its own project-scoped endpoint', async () => {
+    respond(200, { entity_id: 'ent_1', profile: { gender: '男' }, revision_id: 'rev_1' });
+    const before = await fetchCharacterProfile('alpha', 'ent_1');
+    expect(calls[0].url).toBe('/api/story/entities/ent_1/profile?project_id=alpha');
+    expect(before).toMatchObject({ kind: 'ok', profile: { profile: { gender: '男' }, revision_id: 'rev_1' } });
+
+    respond(200, {
+      entity_id: 'ent_1', profile: { gender: '男', appearance: '银发' }, revision_id: 'rev_2',
+      document_sync: { path: '人物.md', changed: true, operation_id: 'op_1', chapter_revision_id: null },
+    });
+    const after = await patchCharacterProfile('alpha', 'ent_1', { gender: '男', appearance: '银发' }, 'rev_1');
+    expect(calls[1]).toEqual({
+      method: 'PATCH', url: '/api/story/entities/ent_1/profile?project_id=alpha',
+      body: { profile: { gender: '男', appearance: '银发' }, expected_revision_id: 'rev_1' },
+    });
+    expect(after).toMatchObject({ kind: 'ok', profile: { revision_id: 'rev_2' } });
+  });
+
+  it('does not trust malformed character profile fields', async () => {
+    respond(200, { entity_id: 'ent_1', profile: { event_timeline: 'wrong domain' }, revision_id: 'rev_1' });
+    expect(await fetchCharacterProfile('alpha', 'ent_1')).toMatchObject({ kind: 'failed' });
+  });
+
   it('reads a single project-scoped relationship row for conflict reconciliation', async () => {
     respond(200, {
       id: 'rel_1', project_id: 'alpha', source_entity_id: 'ent_1', target_entity_id: 'ent_2',
@@ -406,6 +511,32 @@ describe('story services', () => {
     expect(positions).toMatchObject({ kind: 'ok', positions: [{ id: 'pos_1', label: '灯塔初见', ordinal: 1 }] });
   });
 
+  it('requests a project-scoped entity timeline and rejects a foreign-project response', async () => {
+    respond(200, {
+      entity: ENTITY,
+      position: {
+        id: 'pos_1', project_id: 'alpha', label: '灯塔初见', chapter_id: null,
+        ordinal: 1, calendar_label: '', revision_id: '1', metadata: {}, created_at: '', updated_at: '', chapter: null,
+      },
+      relationships: [], unplaced_relationships: [], events: [], untimed_events: [], untimed_facts: [],
+      coverage: { relationship_count: 0, unplaced_relationship_count: 0, event_count: 0, untimed_event_count: 0, fact_count: 0, truncated: {} },
+    });
+    const timeline = await fetchEntityTimeline('alpha', ENTITY.id, 'pos_1');
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: '/api/story/entities/ent_1/timeline?project_id=alpha&position_id=pos_1',
+      body: undefined,
+    });
+    expect(timeline).toMatchObject({ kind: 'ok', timeline: { entity: { id: 'ent_1' }, position: { id: 'pos_1' } } });
+
+    respond(200, {
+      entity: { ...ENTITY, project_id: 'beta' },
+      position: { id: 'pos_1', project_id: 'alpha' },
+      relationships: [], events: [], untimed_events: [], untimed_facts: [], coverage: {},
+    });
+    expect(await fetchEntityTimeline('alpha', ENTITY.id, 'pos_1')).toMatchObject({ kind: 'failed' });
+  });
+
   it('requests a bounded project-scoped neighborhood with time and POV filters', async () => {
     respond(200, {
       project_id: 'alpha', nodes: [{ id: 'ent_1', type: 'entity', label: '林九', status: 'active', level: 0 }],
@@ -424,6 +555,62 @@ describe('story services', () => {
       '/api/story/graph?project_id=alpha&focus_type=entity&focus_id=ent_1&relationship_type=friend&at_position_id=pos_1&reader_position_id=pos_2&viewer_entity_id=ent_1&depth=2&node_limit=10&edge_limit=20',
     );
     expect(result).toMatchObject({ kind: 'ok', graph: { scope: { filtered: true }, page: { depth: 2 } } });
+  });
+
+  it('derives each edge’s endpoint types from the node list, because the server does not send them', async () => {
+    // 实测形状：服务端的边只有 id / source / target / type / status。
+    // 之前这里照抄 edge.source_type（undefined），可见键集合里永远是 "undefined:ent_x"，
+    // 于是全量图的每一条边都被筛掉，画面上只剩孤立的点 —— 这条判据钉住那个形状差。
+    respond(200, {
+      project_id: 'alpha',
+      nodes: [
+        { id: 'ent_1', type: 'entity', label: '示例人物', status: 'active', level: 0 },
+        { id: 'chap_1', type: 'chapter', label: '第一章', status: 'draft', level: 1 },
+      ],
+      edges: [
+        { id: 'rel_1', source: 'ent_1', target: 'chap_1', type: 'appears_in', status: 'active' },
+      ],
+    });
+    const result = await fetchStoryGraph('alpha', { mode: 'full' });
+    if (result.kind !== 'ok') throw new Error('expected ok');
+    const [edge] = result.graph.edges;
+    expect(edge.source_type).toBe('entity');
+    expect(edge.target_type).toBe('chapter');
+    expect(edge.family).toBe('relationship');
+    expect(edge.label).toBe('');
+    expect(edge.level).toBe(0);
+  });
+
+  it('reads the whole project graph unbounded, the POV graph by viewer only, and keeps the legacy focus shape', async () => {
+    // 三种读法后端确实给三种形状：全量只有 nodes/edges（无 scope/page），
+    // POV 带 scope+withheld（不变 page），只有焦点图带 page。客户端必须把它们归一成一种投影。
+    respond(200, { nodes: [], edges: [] });
+    const full = await fetchStoryGraph('alpha', { mode: 'full' });
+    respond(200, {
+      project_id: 'alpha', nodes: [], edges: [],
+      scope: { purpose: 'pov_generation', viewer_entity_id: 'ent_1', at_position_id: null, reader_position_id: 'pos_2' },
+      withheld: [{ record_type: 'entity', record_id: 'ent_9', reason: 'not_disclosed_in_scope', graph_kind: 'node' }],
+    });
+    const pov = await fetchStoryGraph('alpha', { mode: 'pov', viewerEntityId: 'ent_1', readerPositionId: 'pos_2' });
+    respond(200, {
+      project_id: 'alpha', nodes: [{ id: 'ent_1', type: 'entity', label: '林九', status: 'active', level: 0 }],
+      edges: [],
+      scope: { purpose: 'author_view', viewer_entity_id: 'ent_1', at_position_id: null, reader_position_id: null, filtered: false, limited: false },
+      page: { depth: 1, node_limit: 100, edge_limit: 200, truncated: false, can_continue: false, continuation: null },
+    });
+    const legacy = await fetchStoryGraph('alpha', { focusType: 'entity', focusId: 'ent_1', viewerEntityId: 'ent_1' });
+
+    // 上限只在焦点图生效：全量/POV 两种不带 limit 的请求，后端会拒绝 depth/limit 的非默认值。
+    expect(calls.map((call) => call.url)).toEqual([
+      '/api/story/graph?project_id=alpha',
+      '/api/story/graph?project_id=alpha&viewer_entity_id=ent_1&reader_position_id=pos_2',
+      '/api/story/graph?project_id=alpha&focus_type=entity&focus_id=ent_1&viewer_entity_id=ent_1&depth=1&node_limit=100&edge_limit=200',
+    ]);
+    expect(full).toMatchObject({ kind: 'ok', graph: { page: null, withheld: [], scope: { filtered: false, limited: false } } });
+    // 没有 page 不是“没有上限”，是不分页；limited 只能由 withheld 推出来。
+    expect(pov).toMatchObject({ kind: 'ok', graph: { page: null, scope: { filtered: true, limited: true } } });
+    expect(pov).toMatchObject({ kind: 'ok', graph: { withheld: [{ record_type: 'entity', record_id: 'ent_9' }] } });
+    expect(legacy).toMatchObject({ kind: 'ok', graph: { page: { depth: 1 } } });
   });
 
   it('loads events and storyline nodes and creates a node with scoped stable references', async () => {
@@ -692,6 +879,39 @@ describe('story services', () => {
       method: 'PATCH',
       url: '/api/story/entities/ent_1?project_id=alpha',
       body: { summary: '新版定义', expected_revision_id: 'rev_ent_1' },
+    });
+  });
+
+  it('sends a confirmed project-scoped entity deletion with both revision tokens', async () => {
+    respond(200, {
+      record_type: 'entity', record_id: 'ent_1', deleted: true,
+      document_sync: { changed: true, removed_blocks: 1, results: [] },
+      cascaded: { relationships: 2, facts: 1, detached_threads: 0 },
+    });
+
+    const result = await deleteStoryEntity('alpha', 'ent_1', 'rev_ent_1', 'updated-at-1');
+
+    expect(calls[0]).toEqual({
+      method: 'DELETE',
+      url: '/api/story/entities/ent_1?project_id=alpha',
+      body: {
+        confirm: true, expected_revision_id: 'rev_ent_1', expected_updated_at: 'updated-at-1',
+      },
+    });
+    expect(result).toMatchObject({
+      kind: 'ok', receipt: { record_type: 'entity', record_id: 'ent_1', deleted: true },
+    });
+  });
+
+  it('keeps refusal codes and unknown entity-delete outcomes explicit', async () => {
+    respond(409, { detail: { code: 'world_has_rules', message: 'world still owns rules' } });
+    await expect(deleteStoryEntity('alpha', 'ent_1', 'rev_ent_1', 'updated-at-1')).resolves.toMatchObject({
+      kind: 'refused', code: 'world_has_rules',
+    });
+
+    respond(503, { detail: 'write result could not be read' });
+    await expect(deleteStoryEntity('alpha', 'ent_1', 'rev_ent_1', 'updated-at-1')).resolves.toEqual({
+      kind: 'unknown-outcome', detail: 'http_503',
     });
   });
 

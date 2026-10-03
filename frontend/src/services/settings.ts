@@ -42,6 +42,15 @@ export type ConnectionResult =
   | Unauthorized
   | Failure;
 
+export interface ProviderTestOptions {
+  provider: string;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  reasoningEffort?: string;
+  timeoutSeconds?: number;
+}
+
 const SETTINGS_PATH = '/api/story/model-settings';
 
 async function send(method: string, url: string, body?: unknown): Promise<
@@ -175,29 +184,41 @@ export async function saveModelSettings(
  * `fake_response`: a simulated reply is a test fixture, and the panel must not be able
  * to produce one by accident.
  */
-export async function testConnection(projectId: string): Promise<ConnectionResult> {
-  const result = await send('POST', withProject(projectId, '/api/story/ai/test'), {
+export async function testConnection(
+  projectId: string,
+  options?: ProviderTestOptions,
+): Promise<ConnectionResult> {
+  const body: Record<string, unknown> = {
     task: 'chapter_direction',
     prompt: '连接测试',
     output_mode: 'text',
-  });
+  };
+  if (options) {
+    body.provider = options.provider;
+    body.base_url = options.baseUrl;
+    body.model = options.model;
+    if (options.apiKey?.trim()) body.api_key = options.apiKey.trim();
+    if (options.reasoningEffort !== undefined) body.reasoning_effort = options.reasoningEffort;
+    if (options.timeoutSeconds !== undefined) body.timeout_seconds = options.timeoutSeconds;
+  }
+  const result = await send('POST', withProject(projectId, '/api/story/ai/test'), body);
   if (isTransport(result)) return result;
   if (result.response.status >= 400) {
     // 服务器没有给出 code 时，也要把状态本身带出来：一个含糊的"设置不对"会盖掉真实故障。
     return { kind: 'unreachable', code: `http_${result.response.status}`, message: reason(result.payload) };
   }
-  const body = (result.payload ?? {}) as Record<string, unknown>;
-  if (body.simulated === true) return { kind: 'simulated' };
-  if (body.status === 'succeeded') {
+  const responseBody = (result.payload ?? {}) as Record<string, unknown>;
+  if (responseBody.simulated === true) return { kind: 'simulated' };
+  if (responseBody.status === 'succeeded') {
     return {
       kind: 'connected',
-      provider: typeof body.provider === 'string' ? body.provider : '',
-      model: typeof body.model === 'string' ? body.model : '',
+      provider: typeof responseBody.provider === 'string' ? responseBody.provider : '',
+      model: typeof responseBody.model === 'string' ? responseBody.model : '',
     };
   }
   return {
     kind: 'unreachable',
-    code: typeof body.code === 'string' ? body.code : 'provider_unavailable',
-    message: typeof body.message === 'string' ? body.message : 'provider connection failed',
+    code: typeof responseBody.code === 'string' ? responseBody.code : 'provider_unavailable',
+    message: typeof responseBody.message === 'string' ? responseBody.message : 'provider connection failed',
   };
 }

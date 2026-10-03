@@ -1,9 +1,45 @@
 # StoryIDE 开发档案
 
-更新：2026-10-01。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
+更新：2026-10-03。本文是开发事实、当前状态、未闭合问题和决策记录的唯一维护入口；一般后续改进候选统一记在 [FUTURE_WORK](FUTURE_WORK.md)。
 专项计划继续分列，见[计划索引](superpowers/plans/README.md)；产品边界见 [PRODUCT](../PRODUCT.md)，工程规则见 [AGENTS](../AGENTS.md) 与 [RTK](../RTK.md)。
 
 ## 当前状态
+
+2026-10-03 作者故事资料模型与时点依据体验（DEV-20261003-010–014）：已完成项目自定义关系类型目录、世界规则专用归属、结构化人物档案和只读时点/依据投影；复核后又把关系校验与世界归属 Markdown 同步移至专责模块。Store facade 与详情页只委托/组合接线。最终领域回归 171 项、前端聚焦 61 项、typecheck、production build 和临时 vault 浏览器用例均通过。完整 `tests/test_story_api.py` 因 Windows asyncio `socketpair()` 环境挂起未运行；新增 API 由直接路由用例覆盖。live 项目没有写入样例资料；本轮按既有授权重启 8765，OpenAPI 返回 200 且确认 profile/timeline 路由已加载；关系目录和世界绑定未额外做 live 手工复核。最终 `docs_anchor_check.py` exit 0（715 OK、404 无从判断、1729 上游不可核对），`git diff --check` exit 0（只有 LF/CRLF 提示）。无提交或推送。
+
+2026-10-03 故事资料返回入口与搜索收纳（DEV-20261003-008）：详情与新建状态的“返回”移到“故事资料”标题前；搜索栏默认折叠为图标，点击展开并支持回车搜索、Esc 收起。Figma 当前前端对齐帧 `76:294` 同步更新；8765 live 页面已刷新并核对示例人物详情与搜索展开/收起。typecheck/build 通过；自动化测试未运行。
+
+2026-10-03 故事资料关联摘要与入口对齐（DEV-20261003-007）：复核 Figma 204 后，箭头行标签为 Noto Sans SC Regular 13px/400，数量与补充值为 Regular 11px/400，并非粗体；前端改为主文字色标签、三级文字色的 11px 值。故事线两个操作复用项目现有“登记披露”样式并右对齐。聚焦样式测试 4 项、StoryPanel 新增用例 1 项、typecheck/build 通过（1809 modules）；StoryPanel 全文件仍有 7 项旧英文枚举断言失败及 8 个未处理读取 mock 错误。8765 已刷新到当前构建并在“示例作品 → 故事资料 → 示例人物”核对右对齐。
+
+2026-10-03 Figma 字体补正（DEV-20261003-006）：按当前 Figma 页的 `Noto Sans SC` UI 字体和 `UI/Title-17`（17px、700、150% 行高）调整全局字体优先级、故事资料标题字重与 Figma 标题行高；等宽字体优先 `JetBrains Mono`。本机 Noto Sans SC 已安装，浏览器报告可用并确认全局栈以它开头；字体未打包，缺少相应系统字体的机器仍走回退。聚焦 Vitest 3 项通过，前端 typecheck/build 通过（1808 modules）。npm 镜像不可解析（`ENOTFOUND registry.npmmirror.com`），未下载字体包。8765 服务原先停机，按既有启动请求重新启动；当前默认项目故事资料为空，未在 live 页面验证示例人物标题。
+
+2026-10-03 故事资料登记入口悬停边框（DEV-20261003-005）：按用户反馈将关系、披露、人物认知和事实登记入口的边框改为仅悬停显示，默认透明；保留蓝字、悬停底色和标题行右对齐。前端构建通过，live 页面默认计算样式确认无可见边框，悬停样式类已加载。未运行自动化测试。
+
+2026-10-02 巨石拆分第 4 步（DEV-20261002-016）：`backend/agent_store.py` 外提 schema/迁移到 `agent_store_schema.py`（1091 行）+ 共用小助手 `agent_store_util.py`（55 行），store 保留同名门面、锁、连接与写前门；差分用**数据库形状金样本**（117 对象/56 表/61 索引/9 版）+ 14 个函数体“只差接收者改名”的 AST 证明 + 委托 spy；聚焦 **449 + 154 passed**（5 条符号链接环境失败）；K9 变异改指新常量后实跑 **KILLED**；顺带修掉 step 3 让 `test_docs_anchor_check.py` 收集期红（44 passed）并清掉一条变异预检噪声。详见 [拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 与下方 DEV-20261002-016。
+
+2026-10-02 巨石拆分第 3 步（DEV-20261002-015）：`backend/ai.py`（2526 行）拆为 5 个平铺模块（provider_contracts / model_catalog / model_output / provider_openai / model_settings）并留 244 行 facade；D1 用运行时命名空间冻结 125 个绑定、D2 97 个符号身份等价、D3 97 个定义 AST 相同、语句序列 97/97、D4 无环；聚焦 **338 passed**；新增 facade-patch 纪律门（先说 12 处、修完 0 处）；文档锚点 exit 0（修 10 处）、变异预检 8 条改指新 owner 后回到既有噪声。详见 [拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 与下方 DEV-20261002-015。
+
+2026-10-02 巨石拆分第 2 步（DEV-20261002-014）：`backend/story_knowledge.py`（4027 行）拆为 4 个平铺模块并留 282 行 facade，11 个内嵌闭包提为顶层函数；D1–D6 逐项通过（含 144 个名字冻结、112 个定义 AST 相同、行为快照锁、函数体逐行证明、语句序列 113/113），聚焦 **197 + 361 passed**；当场抓到并修掉“拆分器漏掉纯语句”的真缺陷。详见 [拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 与下方 DEV-20261002-014。
+
+2026-10-02 巨石拆分第 1 步（DEV-20261002-013）：`backend/utils.py`（1224 行）拆为 6 个平铺模块并留 154 行 facade，`note_index` 的反向 lazy import 改指 `vault_scan`；差分六门中 D1（71 个名字全在）、D2（46 个符号身份等价）、D3（47 个定义 AST 与基线相同）、D4（无回指）、D5（21 个 importer 零改动）通过；全量 **2025 passed, 12 skipped, 16 failed**，逐条归因后**本步引入的失败为 0**（14 条在 HEAD 基线同样失败的环境项，1 条并发写入者的路由计数，1 条未入索引新文件）。详见 [拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 与下方 DEV-20261002-013。
+
+2026-10-02 后端巨石职责盘点（DEV-20261002-012）：只读盘点 `story_state.py`、`agent_store.py`、`agent_service.py`、`story_knowledge.py`、`ai.py`、`utils.py` 等 12 个候选模块的职责块、importer 面与拆分成本，登记“事务/schema owner 不可拆、DDL 已分三处共 58 张表、hub 必须保留同名 facade”三条硬约束与建议顺序；未改运行时代码、未跑测试、未读真实 vault。详见 [后端巨石职责盘点](implementation/backend-monolith-inventory.md) 与下方 DEV-20261002-012。
+
+2026-10-02 CommandCode 模型目录端点补正（DEV-20261002-010）：模型目录失败时后端回退到单一内置 DeepSeek；当保存的 Base URL 含 `/chat/completions` 时，目录请求会错误拼成 `/chat/completions/models`。现已剥离 Chat Completions 后缀再请求 `/models`，`tests/test_ai_providers.py` 27 项通过。当前 8765 服务的 Provider DTO 仍只返回 `id`/`label`，而当前源码还会返回安全的 `base_url`/`model`，说明运行实例未加载当前工作树；重启后才能确认 UI 使用修复后的实现。详见下方 DEV-20261002-010。
+
+2026-10-02 故事资料类型徽标补正（DEV-20261002-009）：按用户指出补改示例人物详情标题旁的“人物”徽标，Figma 节点 `17:5628`/`17:5629` 使用 `#E9F3FF` 底、`#0070DD` 字，6px 圆角、22px 高。前端 build/typecheck 通过，刷新后的 8765 页面已人工确认蓝底蓝字；未运行自动化测试。详见下方 DEV-20261002-009。
+
+2026-10-02 Figma 视觉一致性修正（DEV-20261002-007）：已实现本轮能从 Figma 帧与变量确认的背景/边框、对话 metrics、状态行、响应式轨道、图谱/故事/交付和超宽设置排布。人工预览覆盖 1440×900、1032×768、768×1024、390×844、3000×800；用户提出运行页未显示改动后，执行前端 typecheck/build 均通过，新 hash 资源由 8765 返回 200，无需重启后端。未运行自动化测试。深色状态 tint 精确值与 207 文稿标题线仍缺少可复核源稿；492px/500px 冲突继续保留。详见下方 DEV-20261002-007。
+
+2026-10-02 故事资料色彩对齐（DEV-20261002-008）：按用户复核修正人物选中项背景/勾选色和“已确认”徽标；Figma Light 对应 `#E9F3FF`、`#0285FF`、`#E8F5ED`、`#00702D`，徽标 6px 圆角/22px 高；Dark tint 使用精确值 `#27374A`、`#263931`。前端 typecheck/build 通过，8765 新 hash 资源 HTTP 200；刷新后的 1093×1109 故事资料页已人工确认颜色，未运行自动化测试。此记录更正 DEV-007 将深色 tint 列为无 Figma 值的暂记；文稿 207 标题线仍未核实，492px/500px 冲突仍保留。详见下方 DEV-20261002-008。
+
+2026-10-02 Figma 实施补齐（DEV-20261002-001）：Provider 选项由独立只读接口提供，设置面改用服务端 Provider 下拉并按选择刷新 Model；项目根布局增加 8px 侧栏间距。前端 32 项与后端路由 3 项聚焦验证通过；390px 与 1440px 浏览器实测 gap 为 8px。服务现运行于 `http://127.0.0.1:8765/`。
+
+2026-10-02 模型设置联动修复（DEV-20261002-004）：Provider 下拉返回非敏感 profile 的 Base URL/模型，选择后同步填入并用草稿测试连接；CommandCode 模型目录只列出支持 OpenAI Chat Completions 的型号。聚焦前后端 **48 passed**、typecheck/build 通过，生产浏览器设置用例通过。整套 Browser 为 115 passed / 2 failed；两条失败（1000 文稿打开 P95 365ms、已记录间歇的 novel-workflow 跨项目步骤）与本次设置改动无关，长链隔离复跑仍复现。详见下方 DEV-20261002-004。
+
+2026-10-02 CommandCode 型号与推理强度选择（DEV-20261002-005）：目录按型号返回精确或通用强度档位，设置草稿 key 查询目录；模型切换同步更新可选档，Agent 将非默认档作为 `reasoning_effort` 发给上游。目录没有档位（含目录失败或手动输入未知型号）时保留 CommandCode 通用档，并将旧 Provider 不兼容值归一到默认档。后端聚焦 **89 passed**，设置页相关 Vitest **30 passed**，typecheck/build 通过。全前端 Vitest 的 859 条断言通过，但因 `EntityScopeSections.test.tsx`、`StoryPanel.test.tsx` 报 11 个未处理拒绝而退出码为 1；详见下方 DEV-20261002-005。
+
+2026-10-02 图谱工作面（DEV-20261002-003）：未选中节点时隐藏详情侧栏并让画布扩展；选中可见或受限节点时显示其详情。
 
 2026-10-01 M01–M07 产品实施已完成，M07 最终验收已执行并记录环境受限项：作者要求以 GitHub 最新 main 为基线按 TODO-001–013 执行 M01–M07；N01–N10 已由 DEV-20261001-098 验收关闭。实施基线为 9f8cab06a40bd594d0463586503fdca8751d842f。M01 盘点/合同见 [M 当前基线](implementation/m-baseline.md) 与 [M 合同](implementation/m-contracts.md)；M 阶段记录见 DEV-20261001-099 至 DEV-20261001-117。M01 仅新增可复现临时夹具脚本与文档；M02-A 将故事资料/交付迁至左侧并保护文稿入口；M02-B/C 完成八类资料卡片、关系/事件卡片及分页；M02-D 修复历史版本说明提前清空和 IME Enter 误提交；M03-A/B 完成材料身份/时点、固定协议与发送前失效复核；M04-A/B/C 完成目标审稿、freshness/证据定位、作者确认快照、durable job 执行与独立修稿候选，不自动应用且无 schema 变化；M05-A/B 完成段落局部接受，以及失败正文的持久恢复候选与受检续写；M05-C 补齐文件回执丢失时的候选恢复与损坏快照的受控待核处理；M06-A 按需复用现有章节目标/人物、Composer 当前参考预览和文档草稿，章节切换新建绑定会话且人工编辑始终可用；M06-B 增加按章节筛选和计划/已发生区分、稿件章节/故事时点双标签、证据版本与引文偏移校验，以及独立项目事件视图；M06-C 让交付预检问题可跳转到对应文稿，并在网络中断、损坏 2xx 回执或可能发生在持久提交后的 5xx/408 时保留原请求快照与 request id 供幂等核对。M04-C 确认回执已收敛为 512 KiB 内的五字段状态投影。M07 已关闭 OPEN-038/039，并经合并前复核补齐 review commit 回执预算；原始实施提交后的全量 Python 为 1,938 passed、12 skipped、15 项 Windows 环境权限失败，DEV-117 后定向 review/workflow 套件 7 项通过（全量未重跑）；前端与生产 Browser 分别 807/111 项通过。安装门与同条件性能差分等未验证限制见 M 验收。OPEN-018 的稿件顺序与故事发生顺序仍分离且未裁定。原 41 个有效日加约 25% 缓冲是估算，不是日历承诺。
 
@@ -71,12 +107,12 @@ N04 验证命令：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard
 | --- | --- | --- |
 | 排期 | 当前主线 F → K → R → N → M；其后接 A01–A03。A04 需 K09/K10、OPEN-018 作者决定和 M01 证据满足条件；A05 目前仅为需求评估闸门。P 为已交付基线 | [A01–A05 后续路线](superpowers/plans/2026-09-26-author-workflow-expansion-roadmap.md)、[原计划索引快照](archive/development/plan-index-before-unification-2026-09-26.md) |
 | P / F | 既有记录为已交付；遗留问题与真实 Provider 条件仍须分别追踪 | [P 历史记录](implementation/v0.6.0-python-pi-agent-core-progress.md)、[F 历史记录](implementation/v0.6.0-frontend-workspace-progress.md) |
-| K02 | K02 已于 DEV-20260928-016 通过退出复核。以下流水是各开发记录当时的历史观察；版本/来源拆分、稳定 ID 与不按名字猜测、强制 PATCH CAS 的当前状态以 DEV-20260928-014 / -016 为准。 真 CAS + 导航 + 迁移/恢复证明**已收口到可判程度**：恢复发布那一步的 Windows 根因修掉、旧包恢复与新表端到端读回有判据（DEV-20260926-016）；「更新入口逐一核实」做完全量并修掉两处空守卫（DEV-20260926-023）。**旧库迁移那一格已量成可复现判据**（DEV-20260927-008）：把现形状库削回旧形状（DROP K03 七表 + 两个后加列 + marker）再开，七表与两列补回、四类行一条不丢、episode 只补一段、重开零变化、库比代码新则拒；顺带把预检面 `dry_run_migration` 从"比一个自 0.3.0 起从没动过的整数"改成 `StoryStateStore#probe_schema`（在临时副本上跑**真迁移**再差回来）；「新表不漏备份」那条守卫的分母从"当前库里存在的表"扩到"后端源码里会建的表"（49 张写 `project_id` 的：45 进清单 / 4 登记理由 / 0 两边都不在，DEV-20260927-009）。**旧库那一格已从"形状等价"升到"真旧码产物"**（DEV-20260927-013：`scripts/k02_old_vault_migration_proof.py` 在 0.3.0 那棵树上亲自 seed、现树开同一份库比八条规则，七处反向抽查逐处问过"撤掉它哪条该红"；顺带证伪了我自己第一版的 R7 —— 挡住旧事实的是缺认知不是披露）。**当时仍开放三句**：版本列服务端生成 vs 调用方自填（含 `revision_id` 兼职来源戳）、身份映射（`UNIQUE(kind,name)` 与同名回落）；**K02 片（2026-09-27 规则文档反向同步）**：`sync_story_rule_documents` 那四个 upsert 此前**没有任何函数级判据**，补上之后实测三处丢更新（entity / relationship / fact 同时写`metadata` 整列时会抹掉作者刚写进去的键），thread 那一处绿是因为它在循环里又读了一次现值（把这条实测钉进判据）；四处现在都走 `backend/story_knowledge.py#_sync_write`（守卫钉在**调用方读过的那一行**的 `updated_at` 上，撞车才重读重算），而 `facts` / `relationships` 原本根本没有会前进的守卫令牌 —— 两张表的 `revision_id` 与 threads 同一形状（服务端写一次不前进），故 `backend/story_state.py#update_fact` / `#update_relationship` 各补了一道 `expected_updated_at`（SQL 条件 + 查影响行数，与 `update_thread` / `update_entity` 同口径，**不动** `revision_id` 的语义）。顺带量出新缺陷 OPEN-025：GUI 建的事实被写进 `## 关系` 小节，反向同步把它当关系解析 ⇒ 事实这一族“文档→正典”那半从来就没通过（DEV-20260927-020）；**同日续片（DEV-20260927-021）**：`backend/story_knowledge.py#_persist_story_record_source` 剩下那三支（relationship / fact / thread）带的 `expected_revision_id` 被实测证伪为**假牙** —— 这三张表的 `revision_id` 由调用方自填、服务端写一次不前进，于是三条新判据一上线全红（作者同时写的 metadata 键被整列覆写抹掉）；四支现在都接在同一份 `backend/story_knowledge.py#_sync_write` 上（守卫钉在调用方读过的那一行的 `updated_at`，撞车才重读重算），上一片为 entity 那一支写的 bespoke 重试循环一并收进来，旧注释里那句「另外三支都带了预期版本」随之更正；**同日再续（DEV-20260927-022）**：上一片读码定位到的那处（`backend/story_knowledge.py#sync_story_rule_documents` 里 `remove_stale_record` 摘线程成员那一步整列裸写）先写成判据再改 —— **第一版判据是绿的，绿不是挡住了**：窗口演在「读列表」那一次上，而这一趟同步前后读了三次线程表，删除那一步读到的是新值；把注入换成「在同步落笔那一刻让并发者提交」（wrap `StoryStateStore.update_thread`）之后当场红，红法是并发加进来的成员被落笔之前那份成员表抹掉。修法是抽出唯一 owner `backend/story_knowledge.py#_detach_entity_from_threads`（守卫 + 撞车后按新读到的成员表重算），`#_delete_story_record_impl` 与同步那处都改为调它 —— 同一份逻辑此前有两份，一份有牙一份没牙；**片（2026-09-27 同日，DEV-20260927-024）**：「K02 / K03 / K04 那几张新表纳入项目删除」这句从读码升级成读数 —— `tests/test_story_navigation.py#test_deleting_a_project_clears_every_navigation_and_phase_table` 把九张表逐张点名 `deleted_rows`（认知、披露、线程节点、事件、关系阶段、位置边、位置、目录成员、目录），并钉住另一个项目一行不动；既有那条 delete_project 判据只建实体与故事线，量不到这一族。牙检两处的读数顺带改掉了我写在 docstring 里的因果：把「目录成员」从删除顺序里摘掉，红的不是外键失败，而是它被父表级联先清空、计数报 0 ⇒ 这一格量的是「这张表有没有被自己的 DELETE 点到」；**同日再一片（DEV-20260927-025）**：把上一片 D1 读数与产码注释对不上的那句核清楚了 —— `backend/story_state.py#StoryStateStore` 里「反过来删会撞上外键」这句**没有依据**：五对父子表（目录→成员、关系→阶段、位置→边、事件→节点、实体→认知）各真删一次再回滚，**没有一对抛错**，子表的键是 `ON DELETE CASCADE`（四对）或 `ON DELETE SET NULL`（节点上的 `event_id` / `position_id`）；⇒ 顺序真正要的是「逐表计数说实话」与「别静默断链」。注释已按实测改写（只改注释），并新钉 `tests/test_story_navigation.py#test_deleting_a_parent_row_first_cascades_or_detaches_instead_of_refusing`；牙检 F1 / F2 把那两条键改成 `RESTRICT` 才第一次出现旧注释所说的 `FOREIGN KEY constraint failed` | DEV-20260926-016、-023、-025、DEV-20260927-008、-009、[K 历史记录](implementation/story-knowledge-context-progress.md)、DEV-20260927-020、DEV-20260927-021、DEV-20260927-022、DEV-20260927-024、DEV-20260927-025 |
+| K02 | K02 已于 DEV-20260928-016 通过退出复核。以下流水是各开发记录当时的历史观察；版本/来源拆分、稳定 ID 与不按名字猜测、强制 PATCH CAS 的当前状态以 DEV-20260928-014 / -016 为准。 真 CAS + 导航 + 迁移/恢复证明**已收口到可判程度**：恢复发布那一步的 Windows 根因修掉、旧包恢复与新表端到端读回有判据（DEV-20260926-016）；「更新入口逐一核实」做完全量并修掉两处空守卫（DEV-20260926-023）。**旧库迁移那一格已量成可复现判据**（DEV-20260927-008）：把现形状库削回旧形状（DROP K03 七表 + 两个后加列 + marker）再开，七表与两列补回、四类行一条不丢、episode 只补一段、重开零变化、库比代码新则拒；顺带把预检面 `dry_run_migration` 从"比一个自 0.3.0 起从没动过的整数"改成 `StoryStateStore#probe_schema`（在临时副本上跑**真迁移**再差回来）；「新表不漏备份」那条守卫的分母从"当前库里存在的表"扩到"后端源码里会建的表"（49 张写 `project_id` 的：45 进清单 / 4 登记理由 / 0 两边都不在，DEV-20260927-009）。**旧库那一格已从"形状等价"升到"真旧码产物"**（DEV-20260927-013：`scripts/k02_old_vault_migration_proof.py` 在 0.3.0 那棵树上亲自 seed、现树开同一份库比八条规则，七处反向抽查逐处问过"撤掉它哪条该红"；顺带证伪了我自己第一版的 R7 —— 挡住旧事实的是缺认知不是披露）。**当时仍开放三句**：版本列服务端生成 vs 调用方自填（含 `revision_id` 兼职来源戳）、身份映射（`UNIQUE(kind,name)` 与同名回落）；**K02 片（2026-09-27 规则文档反向同步）**：`sync_story_rule_documents` 那四个 upsert 此前**没有任何函数级判据**，补上之后实测三处丢更新（entity / relationship / fact 同时写`metadata` 整列时会抹掉作者刚写进去的键），thread 那一处绿是因为它在循环里又读了一次现值（把这条实测钉进判据）；四处现在都走 `backend/story_record_markdown.py#_sync_write`（守卫钉在**调用方读过的那一行**的 `updated_at` 上，撞车才重读重算），而 `facts` / `relationships` 原本根本没有会前进的守卫令牌 —— 两张表的 `revision_id` 与 threads 同一形状（服务端写一次不前进），故 `backend/story_state.py#update_fact` / `#update_relationship` 各补了一道 `expected_updated_at`（SQL 条件 + 查影响行数，与 `update_thread` / `update_entity` 同口径，**不动** `revision_id` 的语义）。顺带量出新缺陷 OPEN-025：GUI 建的事实被写进 `## 关系` 小节，反向同步把它当关系解析 ⇒ 事实这一族“文档→正典”那半从来就没通过（DEV-20260927-020）；**同日续片（DEV-20260927-021）**：`backend/story_record_markdown.py#_persist_story_record_source` 剩下那三支（relationship / fact / thread）带的 `expected_revision_id` 被实测证伪为**假牙** —— 这三张表的 `revision_id` 由调用方自填、服务端写一次不前进，于是三条新判据一上线全红（作者同时写的 metadata 键被整列覆写抹掉）；四支现在都接在同一份 `backend/story_record_markdown.py#_sync_write` 上（守卫钉在调用方读过的那一行的 `updated_at`，撞车才重读重算），上一片为 entity 那一支写的 bespoke 重试循环一并收进来，旧注释里那句「另外三支都带了预期版本」随之更正；**同日再续（DEV-20260927-022）**：上一片读码定位到的那处（`backend/story_record_markdown.py#sync_story_rule_documents` 里 `remove_stale_record` 摘线程成员那一步整列裸写）先写成判据再改 —— **第一版判据是绿的，绿不是挡住了**：窗口演在「读列表」那一次上，而这一趟同步前后读了三次线程表，删除那一步读到的是新值；把注入换成「在同步落笔那一刻让并发者提交」（wrap `StoryStateStore.update_thread`）之后当场红，红法是并发加进来的成员被落笔之前那份成员表抹掉。修法是抽出唯一 owner `backend/story_record_markdown.py#_detach_entity_from_threads`（守卫 + 撞车后按新读到的成员表重算），`#_delete_story_record_impl` 与同步那处都改为调它 —— 同一份逻辑此前有两份，一份有牙一份没牙；**片（2026-09-27 同日，DEV-20260927-024）**：「K02 / K03 / K04 那几张新表纳入项目删除」这句从读码升级成读数 —— `tests/test_story_navigation.py#test_deleting_a_project_clears_every_navigation_and_phase_table` 把九张表逐张点名 `deleted_rows`（认知、披露、线程节点、事件、关系阶段、位置边、位置、目录成员、目录），并钉住另一个项目一行不动；既有那条 delete_project 判据只建实体与故事线，量不到这一族。牙检两处的读数顺带改掉了我写在 docstring 里的因果：把「目录成员」从删除顺序里摘掉，红的不是外键失败，而是它被父表级联先清空、计数报 0 ⇒ 这一格量的是「这张表有没有被自己的 DELETE 点到」；**同日再一片（DEV-20260927-025）**：把上一片 D1 读数与产码注释对不上的那句核清楚了 —— `backend/story_state.py#StoryStateStore` 里「反过来删会撞上外键」这句**没有依据**：五对父子表（目录→成员、关系→阶段、位置→边、事件→节点、实体→认知）各真删一次再回滚，**没有一对抛错**，子表的键是 `ON DELETE CASCADE`（四对）或 `ON DELETE SET NULL`（节点上的 `event_id` / `position_id`）；⇒ 顺序真正要的是「逐表计数说实话」与「别静默断链」。注释已按实测改写（只改注释），并新钉 `tests/test_story_navigation.py#test_deleting_a_parent_row_first_cascades_or_detaches_instead_of_refusing`；牙检 F1 / F2 把那两条键改成 `RESTRICT` 才第一次出现旧注释所说的 `FOREIGN KEY constraint failed` | DEV-20260926-016、-023、-025、DEV-20260927-008、-009、[K 历史记录](implementation/story-knowledge-context-progress.md)、DEV-20260927-020、DEV-20260927-021、DEV-20260927-022、DEV-20260927-024、DEV-20260927-025 |
 | K03 片 1–6（故事位置、关系阶段、事件与故事线节点，含 HTTP 读法；片 4＝阶段作用到送给模型的材料；片 5＝计划阶段不升格为既成事实；片 6＝事件/节点成为范围受限候选） | K03 退出复核通过并在 DEV-20260928-019 以工具清单和真实网关回包再次复核。事件与故事线节点已进入唯一候选发现入口；认知、披露、证据范围闸作用于常规与固定来源；节点正文不复制父线程或关联事件正文。原始处理器清单保留作者审计身份，网关模型内容移除隐藏身份与正文。 | DEV-20260926-002、-003、-004、DEV-20260927-016、DEV-20260927-017、DEV-20260927-023、DEV-20260928-018、-019 |
 | K04 片 1–2（认知、披露、统一范围判定 + HTTP、Agent 工具与图谱 DTO） | K04 退出复核通过（DEV-20260928-019）：正典/人物信念分离、未知认知显式降级、发生与披露双时点、证据过期、HTTP 与 store 共用判定、真实 Agent 上下文与图谱按 POV 服务端过滤均有判据。POV 图谱可见记录附完整范围判定，隐藏记录无标签/正文，结构边随隐藏端点移除。OPEN-020 的全入口清单仍是 K06 验收项，不阻止 K04 已列出的出口合同通过；K08 负责作者界面的点名入口。 | DEV-20260926-005、-006、DEV-20260928-019 |
 | K05 片 1–3（上下文准备服务 + 发现归一 + `build_context` 换到新打包层 + 夹具验收面） | K05 退出复核通过（DEV-20260928-020）：五项退出判据在当前入口均通过——长章尾部必需段落入包、无关材料不挤掉必需来源、预算不足显式报缺口/部分覆盖、续写/改写/检查/规划分别应用选择额度、manifest 与实际模型块字节一致。事件与线索节点已纳入候选后仍共享同一预算和范围过滤。 | DEV-20260926-007、-008、-009、-010、-012、DEV-20260928-020 |
 | K06 片 1–42（翻向 + 工具补查/检索/图/正典读/记忆/旧历史携带同一范围 + 入口透传 + 端到端对账 + 全入口实测清单 + 历史差分 + 交付物两条读路径与差分里的字符串格子 + 审计/发现两条派生记录 + Agent 记忆这条通道（打包层与运行时段）+ 规则文档这一载体（量出，未处置）+ 挂起的提案清单 + 清单面八格改成先判后切 + 检索/派生三处同样改成先判后切 + 诊断清单接闸（量具补上第三类身份键）+ 项目技能这一载体量出来 + 叙事运行两面接闸 + 清单表加第五堆（端的不是项目材料）+ 设定候选清单接闸（顺带量出「在册却没牙」与「空身份把 POV 问炸」各一处）+ 第八种载体：项目行自己的自由文本（量出，未处置）+ 真仓库夹具与第三把尺子（被挡记录的文件路径整条回来）+ **项目技能那一族的五处入口收口**（片 19 量出、DEV-20260927-030 挡下清单/正文/系统索引三格，DEV-20260927-031 补上文件系统遍历与检索语料两格 —— `read_file` 整份读、`list_directory` 连加载失败那份的名字、`search_files` 占掉 `max_results` 的名额、`search_story_context` 把 `SKILL.md` 当笔记语料，四处接同一个 owner，**片 29 补上第七处 `git_diff`（技能与规则文档的非章节那一半整块不回）并挡掉规则原文三格工具面**：分区 **32 有闸 / 1 只剩身份字段 / 5 整段正文漏 / 3 未证 / 3 端的不是项目材料**，剩那 5 格里两格在打包层（等 OPEN-027）、一格项目行文本（等 OPEN-028 那句读法）、一格未标注记忆、一格片 25 的搭车标题）**片 31（DEV-20260927-035）**：未标注记忆那一族在工具面 / 打包层 / 运行时段三个面裁掉（分区 → 33/1/4/3/3），并按 DEC-004 的澄清把 `excluded.*` 的真实条数从模型面收进作者审计（出口一次改写）；顺带补住 `_get_agent_memory` 在 kept 变空后回落整行的漏、以及登记两句裁定的矛盾 OPEN-030）**片 32（DEV-20260927-036，DEC-004 主体）**：范围裁后投影的纯规则下沉成 `backend/scope_projection.py` 一份，打包层的 `fingerprint` 只对**可见投影**算（实测：只改视角读不到的那条事实，`model_input` 一字不变而指纹会变；摘掉被挡行的身份五格与 retrieval 那三项裁前产物之后才稳），`budget.omitted_count` / `candidate_count` 这类精确隐藏条数从模型面收进 `scope_audit`，模型侧换成一个不随隐藏材料增减变化的 `scope_limited`）**片 33（DEV-20260927-037，DEC-005 落到打包层）**：装行那一道按 DEC-005 把四份作者规则文档与项目自带技能那些行标成范围省略（量出**技能族的第八处入口**：技能以普通 `note` 行整份进 POV 的包，`model_input` 带 119 字正文），打包层新增一族缺口 `scope_project_free_text`（只报数不报名）；路径口径下沉成 `backend/project_text.py` 一份，工具面与打包面共用（改一次口径两面一起红，已按变异验过）；`get_story_project` 按 OPEN-028 裁成 B 的那一读只清 `description` 且只在真裁掉字时报数 ⇒ 分区 **33/1/4/3/3 → 34/1/3/3/3**；顺带量出并登记 OPEN-031（检索切块把 `<!-- storyide -->` 打断 ⇒ 嵌块判定在那条通道失明），裁块那一格判据搬到通道可控的章节正文上（搬完重验有牙）**片 34（DEV-20260927-038，OPEN-031 归因，产码未动）**：那一格的根因不是索引切块而是检索摘要窗口（`_snippet` 取命中点前 60 字、共 180 字 ⇒ 必从中间切开 60 字长的标记），于是挡不挡取决于查询词落在块前还是块后；钉一条两侧都会红的现状判据（块后＝半截标记 + 正文照旧进 `model_input`；块前＝标记完整、裁得动 + 笔记自己的话留着），清单面分区一格没动 **34/1/3/3/3****片 35（DEV-20260927-039，DEC-007 第 1 片）**：新增 `story_visibility_grants`（项目内 POV 名单，形状跟着认知/披露走，`entity_id` 级联）并接满七处登记（建表索引 / 备份对账 / 提交快照 / 恢复 / 历史差分（含 `frontend/src/services/history.ts` 的 `DIFF_COLLECTIONS` 一项）/ 项目删除优先序 / 项目隔离），`record_scope` 把 `visibility` 接成**第三道门**：`public` 只是"可继续按两轴判"、`private` 含作者档永不进模型、`pov-limited` 要显式名单（端点不自动授予知情，空名单拒绝并提示补标）、未知值拒绝；**门关着就不再问两轴**（免得把作者点过的限制混进 `coverage_gap` 计数）；八条判据 + 五处变异都有牙，既有那两条"新表必须进备份清单"的门实测会替我盯住漏登记；对外读写与 `OPEN-032`（`pov-limited` 在作者档那一支的读法）待下一片 | **K06 退出复核通过（DEV-20260928-021）**：当前工具清单 44/44 已归组（40 GATED、3 无项目材料、1 控制流；身份/正文漏项与未证均为 0）；直接查询同态、路径/备注裁剪、端到端 Provider/manifest 对账、预算与既有恢复/审批/request_id/单流协议均有本轮回归证据。以下是此前各片的历史实现流水，保留原读数。两个开关已翻；`get_current_context` 不再写死作者档，选段进包；`search_story`/`read_chapter`/`read_file`/`search_files`/RAG/图/正典 getter/记忆检索/旧历史都问同一处范围判定并报 `withheld`；`preview_story_context` 与 `backend/main.py` 两处入口已透传 `viewer_entity_id`/`story_position_id`，`history_scope` 事件有断言；量出并修掉五处更深缺陷（认知轴套在载体上、桶额度只算字符、两遍打包报错理由、历史里 `details` 只是状态信封、复合 id 问判定会 500）+ 笔记里嵌入正典块的泄漏（裁块 + 重算指纹）。§6 两句退出各有端到端判据。**残余三格"判不动"只报不挡**（笔记纯散文、模型自述文本、无引用的记忆）⇒ 阶段验收未完成。**片 5（2026-09-26）改口径为"问出来"**：注册表 44 个模型可见读工具逐个实测，量出并修掉六处免检路径（列表三处、打包入口只读参数、`scope` 默认值盖掉快照、笔记块没有记录身份、语义分析整份回、交付预览端出目录）+ withheld 重复报，新判据 13 条；但清单面仍有 30 格本轮量不出（OPEN-020），"所有路径都已验"这句不成立。**片 6**：`diff_story_commit` 实测把被挡事实的改前改后一起带回（`$.diff.facts.changed[0].before.object_value`），按八族「集合名→记录类型」表逐集合裁，改前与改后一起丢、只留身份与理由，1 条判据两头带反向对照。**清单面补第二把尺子**（DEV-20260926-029）：除正文标记外再问「被挡记录的 id 有没有整条回来」，分区从 12/3/29 改成 **17 有闸 / 3 只剩身份字段 / 24 未证** —— 那 5 格是之前量得到却没量，不是新修好的。**片 7**：`git diff` 是同一段正文的第三条入口，按 `diff --git` 分块后用既有 owner 认章节、整块不回；非 ASCII 路径要还原 git 的八进制转义，否则认不出章节就等于没挡（判据含三格反向对照）。**片 8**：可核引用（逐章抽索引、问未登场人物时整条挡下）与审计生成（挡下就不真的落一份审计）也接上同一道闸；清单分区 22 有闸 / 1 只剩身份字段 / 6 整段正文漏 / 15 未证。**片 16**（2026-09-27）：八张清单表原本先截断再判范围，被挡的那一行占掉可给那一行的名额（`limit=1` 且窗口内那条被挡时 POV 档拿到**空列表**，而这些工具没有 offset，问不回来）；统一成一份 `backend/agent_tool_scope.py#_scope_window` 先判后切、凑满名额即停（实测判定 1.18 ms/条，所以不能整表判完再切），人物表与审计两处补了取数层 offset；反向抽查 MX6 暴露出「取数层不走就是死循环」，于是加了停当条件并有判据。**片 17**（同日）：同一族剩下的检索/派生三处（`search_story`、`find_story_semantic_references`、`search_agent_memory`）也给取数层补了 offset 并走同一份 `_scope_window`；`list_story_deliveries` 按实测排除（交付物那一行自己不会被挡下，闸裁的是它内嵌的章），`search_story_context` 按结构排除（它的 `limit` 同时喂五处，改顺序要先改 RAG 预算与 trace 语义）。这一轮还抓到量具自己的一处假绿：`__pycache__` 按 (int 秒 mtime, size) 认新，相邻两轮同尺寸的改动会复用上一轮的字节码 —— 反向抽查的子进程从此必须带 `PYTHONDONTWRITEBYTECODE=1` 并回读盘上文本核对。**片 18**（2026-09-27）：把未证堆逐格重扫时量到 `list_story_diagnostics` 的一行带着被挡关系的 `relationship_id`（清单表的第二把尺子只认 `id`/`record_id`/`chapter_id`，生产侧片 15 早就认键名族，量具没跟上 ⇒ 这一格在未证堆里绿着）。尺子扩到那一族键名后当场红，随后这一面接上同一道闸；未证堆 14 格改成各自的实测读数，含一处更正（`get_story_narrative_run` 实测是调用不起来，不是「回包不含标记」）。**片 19**（2026-09-27）：给表加第七个标记 + 一份真项目技能，量出 `list_skills`/`view_skill` 两格整段正文漏、`search_story_context` 在册读数多一项（笔记检索把 `SKILL.md` 当语料）；更前一格是 `backend/agent_harness.py` 把技能索引拼进**系统指令**，两档读数逐字相同 ⇒ 这一路不经过工具也不问视角。分区 23 / 1 / 8 / 12；处置等 OPEN-022。**片 20**（同日）：`list_story_narrative_runs` / `get_story_narrative_run` 两面一次判定都没跑，POV 档读到被挡那一章的整行（三格都带那条 `chapter_id`，`input` 里还有存储层写进去的章标题）；运行行自己写着 `chapter_id` ⇒ 属**可判的免检入口**，接闸而不是排队等裁 ⇒ 分区 25 / 1 / 8 / 10。**片 21**（同日）：清单表加第五堆「端的不是项目材料」（运行环境、词表、暂停面的问句三格，每次重量、拒空读数），并撤回我自己写的一条假读数——`ask_story_direction`/`ask_user_question` 那句「调用直接 ValidationError」是量具只支持一个参数造成的，补上参数就正常 deferred；顺带量到 `ask_story_direction` 是条存在性探针（记进 OPEN-019）。这一片的反向抽查还证伪了第一版尺子（只扫被挡材料时 `list_directory` 能混进第五堆），换成扫全库字符串。**片 22**（2026-09-27）：`list_story_setting_candidates` 从未证堆进有闸堆 —— 夹具缺的不是 stub provider 而是一次真 worker 结算（`DurableJobService.claim` → `finish` → `stage_setting_candidates`）；同一份夹具顺带量到两处更根本的：① `diff_story_commit` 那一格**在册但闸没有牙**（候选行的身份装在 `payload_json` 这个字符串列里，片 9 那道字符串闸解开后交给的树过滤器只裁"列表里的行"，于是从未判过）⇒ 认身份那一层现在会自己解字符串列；② 不绑章的项目级运行让 POV 档**直接报错**（空 `chapter_id` 送去判定得到 `record_id is required`），修在判定入口：批量侧先过 `_judgeable`、单条侧空身份回"判不动"。中途我加的一遍"按内容整行裁"被自己的反向抽查证伪（撤掉它判据照绿），已删。**片 23**（同日，只动量具）：加第八个标记量"项目行自己写着的自由文本"⇒ 44 个读面两档逐个问，只有 `get_story_project` 的 `$.project.description` 带它、且**两档逐字节相同**（判定对它没有答案：`projects` 不是可判记录类型，也没有披露/认知挂点）；这一格从"未证"改册进第四堆，未证 6 → 5，实测**牵动零格**（兑现上一轮"会牵动其余读数 ⇒ 单独一片"那句待办）。**片 24**（同日）：清单表配上真 git 仓库，未证堆从 5 → 3，同时加"被挡记录的**文件路径**整条回来"这把第三尺子 —— 它一上线连挖三处：`git_status` 整面一次判定都没跑（连 `scope`/`withheld` 都没有）、交付物三面把 `chapter_order` 那串文件名原样端出（差分一行里三格一起带）、预览面只裁了 `chapters` 一格而 `manifest.chapters` 没过闸。三处都接同一个 owner（`chapter_id_by_note_path` → 单条判定），路径整条抹掉；`git_diff` 按实测改成"半挡半漏"（章节那块挡住、作者改过的非章节文件随差分回来）；**片 25 量第九种载体（关系行自己的 `notes`）**：被挡那一行零牵动（裁整行的闸连行里的字符串一起裁掉），而**允许给出**的那一行把未披露章的标题带了出去 ⇒ 分区现值 **26 / 1 / 11 / 3 / 3**，第四堆第一次出现"判定答了可给"的一格；**片 26 把 `event`/`thread_node` 这两类可判记录第一次送进清单表**（夹具此前从没造过它们）：44 面里只有 `diff_story_commit` 端得出事件，而它的注解行族（`cognitions`/`disclosures`）把被挡事件的 id 与注解正文一起带回 POV 档 —— 已按被注解记录补一道闸（DEV-20260927-018），分区现值不变 26 / 1 / 11 / 3 / 3；**片 27 给清单表补第四、五类形状**（允许那一行里的**一串 id**、以及**以记录 id 当键**的那一格），两处都落在交付物的章目索引上（`included_chapter_ids` / `manifest.chapters` / `manifest.revisions`），按片 24 已裁的口径整格抹掉并留痕；同时改掉量具自己那处宽免（“留痕不算”原先沿路往下传，根上点名一次就整包免检）—— 分区现值仍 26 / 1 / 11 / 3 / 3，`participant_entity_ids` 一形登记为实测零格、处置等 OPEN-019（DEV-20260927-019）**片 37（2026-09-27，DEV-20260927-041）**：DEV-040 下一步① 落地 —— 七处判定入口不再按 `filtered` 短路，**作者档也问同一处判定**，`private` 那行的正文不再由 `diff_story_commit` / `get_story_relationship` / `list_story_audits` / `list_story_relationships` 带进模型输入（片 36 那张现状表归零并换成正面断言）；**另量到第五处、那张表覆盖不到的一面**：打包层 `context_prep.py#_apply_scope` 在作者档整段不跑，作者档的 `included` 里确实带着 `private` 那一行 ⇒ 记录判定改成两档都跑，DEC-005 那三族自由文本裁块仍只在 POV 那一趟。代价实测（作者档 `limit=20` 清单面）`1.29→14.82 ms` / `0.63→13.87 ms`，四组反向抽查各有对应判据红。**片 39（2026-09-27，DEV-20260927-043）**：7 项等裁里第一项落地 —— OPEN-031 按作者授权代裁成 DEC-010，
-检索摘要的窗口不再切开嵌块标记（`backend/story_rag.py#_outside_embedded_marker`，标记正则提进 `backend/utils.py#EMBEDDED_MARKER_RE` 一份），
+检索摘要的窗口不再切开嵌块标记（`backend/story_rag.py#_outside_embedded_marker`，标记正则提进 `backend/vault_notes.py#EMBEDDED_MARKER_RE` 一份；2026-10-02 拆分前在 `backend/utils.py`），
 以前漏那一档现在整行进 `omitted` 且理由说得出是嵌块，原本裁得动那一档一格没变；清单表 44 面读数**零牵动**（那几格走的是整份读文件那条路，不是摘要窗口）
 | DEV-20260926-013、-014、-015、-027、-028、-029、-030、DEV-20260926-031、DEV-20260926-032、DEV-20260926-033、DEV-20260926-034、DEV-20260926-035、DEV-20260926-036、DEV-20260926-038、DEV-20260927-001、DEV-20260927-002、DEV-20260927-003、DEV-20260927-004、DEV-20260927-005、-006、-007、-010、-011、DEV-20260927-014、DEV-20260927-015、DEV-20260927-018、DEV-20260927-019 |
 | K07 片 1（备份/恢复：Windows 发布根因 + 备份带走别的项目字节 + 正文与版本戳对不上） | 三处都按病因量出来后修掉：`backend/story_state.py#_ClosingConnection` 让 `with` 退出即关连接（Windows 不许改名内含打开文件的目录），`#_scope_snapshot` 补 `VACUUM`（删行不等于删字节），`backend/main.py` 的 `include=content` 与指纹同一个域。**新表端到端恢复第一次在本机成立**（ZIP→恢复到新目录→产品自己的读法答回来）。全量 A/B 从 24 红降到 11 红、新增 0 名，护栏 clean。**K07 阶段未收口**：修订失效/兼容那一格未动 | DEV-20260926-016 |
@@ -135,7 +171,7 @@ N04 验证命令：`PYTHONPATH=tests .venv/bin/python -m pytest -q -p vaultguard
 | OPEN-022 | **当前：DEC-005 默认排除与工具侧自由文本收口已由 K06 清单复核（DEV-20260928-021）：44 个读工具没有身份/正文漏项，允许关系的 `notes` 只留作者审计；模型自述的无身份历史文本仍单列 OPEN-014，不在此宣称已消除。** 以下保留早期发现与逐轮历史：**原状态：已裁定；技能那一族六处入口闭合（清单/正文/系统索引见 `#DEV-20260927-030`，文件系统遍历与检索语料见 `#DEV-20260927-031`，`git_diff` 那一处见 `#DEV-20260927-032`）；规则原文族再挡了三格工具面（`get_story_rules` / `read_file` / `search_files` / `search_story_context` / `git_diff`），剩两格在打包层（OPEN-027 的归属经 `#DEV-20260927-033` 已判给打包层；**同一份可见投影与它的指纹已经合成一份** —— 纯规则下沉到 `#backend/scope_projection.py`、指纹只对可见投影算、`budget` 那两个精确条数收进作者审计，见 `#DEV-20260927-036`；还剩的是「打包层把规则原文当成合法材料整份进包」那一半）；**未标注记忆那一族已实施**（工作记忆 + 无引用/悬空引用的长期记忆，三个面，`#DEV-20260927-035`），同一篇还把模型面的**真实隐藏条数**收回作者审计（DEC-004 澄清推翻了前三片\"报数不报名即符合\"那句结论）。其余待实施：项目行自由文本（这一族另见 OPEN-028，裁句有两种读法）/ 允许行里搭着别人家的标题。** **〔2026-09-27 范围不一致要如实记：技能不进 POV 这句话现在只对清单与正文两个读面成立，对 `search_files` / `search_story_context` 把 `SKILL.md` 当检索语料捞出来那一面还不成立。〕**以下保留发现时事实与选项。** **判不动的自由文本载体要不要进 POV 的包**（2026-09-26 片 11 实测三处）：`get_current_context` / `preview_story_context` / `search_agent_memory` 三个面都带着同一份Agent **工作记忆**（`working.md` 的自由文本），它没有任何记录引用 ⇒ 统一范围判定对它给不出答案；同族还有第二种：一条长期记忆引的记录已被删（引用悬空），同样判不动。片 13 又量出**第三种载体**：作者的四份规则文档（`人物.md` / `世界.md` / `关系.md` / `故事线.md`）里的设定条目 —— 它们不是 `SCOPE_RECORD_TYPES` 里的记录，也没有披露轴，`get_story_rules` 在 POV 档整份端出（实测在册读数 `设定文档的正文` + `未登场人物的名字`），`search_files` / `search_story_context` / `get_current_context` / `preview_story_context` 四格跟着一起带上那一段。本轮把两件事分开了：**该挡的**（引用可判且被挡）在打包层与运行时段都按引用裁掉（片 12 起 `#partition_memory_sources` 是这一组合的唯一一份，运行时还会落一条 `memory_scope` 事件），`excerpt` 清空只留元数据；**判不动的**照旧进包，但必须自报缺口 `scope_memory_free_prose`（计数，与 `scope_unannotated` 分列）。**不挡**任何实施（可判的那一半已经挡住并有判据）；**挡**的是『POV 的生成输入里没有未披露材料』这句更强的话。 | 作者裁一句处置：① 整份不给（会断掉模型自己的连续性）② 只给指纹/修订号 ③ 照给但按视角改写摘要 ④ 维持现状 + 自报（本轮的实现）。裁之前不猜。2026-09-27 片 19 又量出**同族两种载体**：① 项目自带技能（`<workspace>/skills/…/SKILL.md`）—— 描述与整份正文会经 `list_skills` / `view_skill` / `search_story_context` 进 POV 档；② 更前一格：`backend/agent_harness.py` 把技能索引（名字 + 描述）拼进系统指令，这一路不经过工具、也不经过清单，实测 POV 与作者档两行逐字相同。两处都只登记不处置。**2026-09-27 片 23 量出第六种载体，且它和前面几种不同问**：项目**那一行自己**写着的自由文本（`projects.description`）经 `get_story_project` 整行进 POV 档，实测 `$.project.description` **两档逐字节相同** —— 别几种是"有文本没有引用可判"，这一种是"连挂点都没有"（`projects` 不在 `SCOPE_RECORD_TYPES`，无披露行、无认知行），所以它多一条前置问题：**项目级文本要不要挂在披露/时点轴上**（或永远算作者元数据、不参加视角过滤）。这一格未处置、只登记。**〔2026-09-27 片 25 多出一条可达的实测，原文不改〕**此前这族的读数都是'判定对这一格没有答案'的载体；现在有一格是**判定答了'可给'**：视角人物拿得到的那条关系，它自己的 `notes` 里写着未披露那一章的标题 ⇒ `list_story_relationships` 在 POV 档把标题端了出去（改册在 `TEXT_LEAK_OPEN`，反证是只改那句备注就让钉住的那格红）。要裁的其实不是这段上下文本身，而是它顺带提到的**别人家的身份** —— 这句让'整段不给'这个选项比别几格更贵。见 `docs/DEVELOPMENT.md#DEV-20260927-015` | DEV-20260926-034、DEV-20260926-035、DEV-20260927-004、DEV-20260927-010、DEV-20260927-030 |
 | OPEN-023 | **当前：已裁定，待实施验证（DEC-006 / DEV-20260927-026）；以下保留发现时事实与选项。** **旧库带上来的断言类记录，在 POV 档里默认一条都给不出去**（2026-09-27 真旧码量具实测）：旧树写不出认知行，而 `StoryStateStore#record_scope` 的口径是**没有认知记录就不可给**（并自报 `coverage_gap`，实测 6/6 都报了）⇒ 同一份 0.3.0 的库，作者档 11 条全可给，POV 档只有人物 3 + 章 2 = 5 条，事实/关系/故事线三类**全空**。方向本身是安全的（默认拒绝，不是泄漏），也与 CI 里既有口径一致（`tests/test_story_cognition_scope.py#test_a_person_and_a_chapter_are_not_things_a_character_may_not_know`）；**不挡** K02/K03/K06 已收口的判据，也**不挡** K04 的判定实现本身；**挡**的是"把 0.3.0 的库带上来就能直接写 POV 章"这句产品话，也挡着 K04 的回填边界。 | 作者裁一句：迁移时是否给旧记录补一份"视角人物知道本章节里出现过的一切"级别的认知；还是不回填、改为在首次进 POV 档时明说"这批旧记录没人知道，需要标注"（`coverage_gap` 已经在报）。裁之前量具里的 R8 那一格（判据写在 `scripts/k02_old_vault_migration_proof.py#verdict`）钉住现状形状，做了回填就该让它红。 | DEV-20260927-013 |
 | OPEN-024 | **当前：已裁定，待实施验证（DEC-007 / DEV-20260927-026）；以下保留发现时事实与选项。** **`visibility` 到今天还没参与统一范围判定**（2026-09-27 直接量判定本身，DEV-20260927-014）：非端点读者挂上认知行之后，`public` / `private` / `pov-limited` 三种值在 `record_scope`、`filter_records_for_scope` 与端到端 `build_context(scope="pov")` 三处读数**全部一样：可给、无原因**；对照组里端点人物反而被挡（挡住的是缺认知，不是可见性）。另有两处形状事实：① 关系行上**没有**"限定给哪些 POV"的名单字段 ⇒ `pov-limited` 今天不可实现为"只给某人看"；② `list_relationships` 返回整行（`notes`/`metadata`/`evidence`/`visibility` 都在），工具面 `backend/agent_tool_story_reads.py#_list_story_relationships` 不裁字段 ⇒ 一条关系只要判为可给，它的自由文本备注整段进模型（第九种载体，与 OPEN-022 同族不同格）。**不挡** K02/K03/K06 已收口的判据（那些量的都是认知/披露两轴）；**挡**三句：K04"覆盖所有进入模型的路径"、K05 里以 `pov-limited`/`private` 表达的禁止项、清单表里"关系自由文本"那一格。 | 作者裁一句（三条候选互不等价，实现侧不类推）：**A** 不加字段 —— `pov-limited` 只对两个端点人物可给、`private` 永不进模型；**B** 加一列 POV 名单 —— 语义完整但要动表结构与 K01 §6 那 11 处登记；**C** 把 `visibility` 并进现有两轴（`pov-limited` = 端点自动 knows）。裁之前 `notes` 那一格按 OPEN-022 的既有口径只报不挡。**〔DEC-007 第 1 片已实施，`#DEV-20260927-039`〕**：`story_visibility_grants` 表 + 七处登记 + `visibility` 独立门已落地并有判据有牙（B 选项里那句"新增项目内 POV 名单"不再只是纸面）；**未闭合**的是对外读写（HTTP/工具/界面点名入口）与"提示作者补标"的可见处，见 ①②③；`pov-limited` 在作者档那一支的读法另登记 **OPEN-032**。 | DEV-20260927-014 |
-| OPEN-025 | **当前：已裁定，待实施验证（DEC-008 / DEV-20260927-026）；以下保留发现时事实与选项。** **正向写文档时事实块落在 `## 关系` 小节，反向同步就把它当关系解析**（2026-09-27 量 `sync_story_rule_documents` 时实测）：`backend/story_knowledge.py#_append_story_rule_block` 的 `section_title` 参数被 `_STORY_RULE_SECTIONS[key]` 那组名字盖掉，而 `relations` 那组里没有“事实” ⇒ GUI 建的事实时`sync_story_record` 明明指定了“事实”那一节，块仍被插进 `## 关系`；反向解析又**只按小节分类**（`add_relation(..., is_fact=...)` 的 `is_fact` 来自块在哪个小节，不看有没有 `- 谓词：`）⇒ 这条事实被当关系条目送去同步，报一句 `relations: Luna守护灯塔: unsupported relation type: 守护` 就跳过 —— **作者刚建的事实永远同步不回正典**，且 `synced` 计数读起来像“已核过”。本轮没顺手改：三个处置选项对**已有文档**的效果不同（① 只改放置：旧文档里那些已经在 `## 关系` 下的事实块仍解析成关系，要么迁移要么留一份不兼容；② 改解析按字段分：`- 谓词：` 优先于小节，老文档立刻好，但作者手写在关系小节里的“谓词”块含义会变；③ 两边都认 + 一次迁移）。**不挡**任何实施（HTTP 面直接建事实仍写进库，只有“文档→库”这一半断）；**挡**的是“规则文档与正典双向对账”这句 —— 现在只能说三个模块对得上、事实这一族对不上。 | 作者裁一句走哪个选项（本轮按“量出来 + 登记”处理，判据要落地得先知道按小节还是按字段）。见 `docs/DEVELOPMENT.md#DEV-20260927-020` | DEV-20260927-020 |
+| OPEN-025 | **当前：已裁定，待实施验证（DEC-008 / DEV-20260927-026）；以下保留发现时事实与选项。** **正向写文档时事实块落在 `## 关系` 小节，反向同步就把它当关系解析**（2026-09-27 量 `sync_story_rule_documents` 时实测）：`backend/story_rule_documents.py#_append_story_rule_block` 的 `section_title` 参数被 `_STORY_RULE_SECTIONS[key]` 那组名字盖掉，而 `relations` 那组里没有“事实” ⇒ GUI 建的事实时`sync_story_record` 明明指定了“事实”那一节，块仍被插进 `## 关系`；反向解析又**只按小节分类**（`add_relation(..., is_fact=...)` 的 `is_fact` 来自块在哪个小节，不看有没有 `- 谓词：`）⇒ 这条事实被当关系条目送去同步，报一句 `relations: Luna守护灯塔: unsupported relation type: 守护` 就跳过 —— **作者刚建的事实永远同步不回正典**，且 `synced` 计数读起来像“已核过”。本轮没顺手改：三个处置选项对**已有文档**的效果不同（① 只改放置：旧文档里那些已经在 `## 关系` 下的事实块仍解析成关系，要么迁移要么留一份不兼容；② 改解析按字段分：`- 谓词：` 优先于小节，老文档立刻好，但作者手写在关系小节里的“谓词”块含义会变；③ 两边都认 + 一次迁移）。**不挡**任何实施（HTTP 面直接建事实仍写进库，只有“文档→库”这一半断）；**挡**的是“规则文档与正典双向对账”这句 —— 现在只能说三个模块对得上、事实这一族对不上。 | 作者裁一句走哪个选项（本轮按“量出来 + 登记”处理，判据要落地得先知道按小节还是按字段）。见 `docs/DEVELOPMENT.md#DEV-20260927-020` | DEV-20260927-020 |
 | OPEN-026 | **`docs/implementation/k01-contract-inventory.md` 不在 `scripts/docs_anchor_check.py` 的 `DEFAULT_DOCS` 语料里 ⇒ 那道锚点门永远不为它那些 `path:行号` 引用报红**（2026-09-27 实测：单跑这一份 162 格 = **OK 25 / 无从判断 111 / 行号已漂移 26**，漂移集中在 `backend/story_state.py`、`context_builder.py`、`agent_tools.py`、`story_backup.py` 这些 09-26 之后又长了几千行的文件上）。这是**登记过的免检面**，不是漏检：不挡任何实施，挡的是"锚点门已经覆盖 K01 证据位"这句误读。 | 两个选项，不在这轮替作者定：① 把这份档案接进 `DEFAULT_DOCS`（代价：那 26 格当场把门拉红，要逐格改成 `path#symbol`）；② 维持免检并在档案头写明"这些行号是抄表当天的地址"（当前做法，口径提示已在档案头上并指向本条）。 | DEV-20260927-027 |
 | OPEN-027 | **当前：投影归属已明确，打包层负责，待实施验证；附带的 project_summary 删除问题仍须核对兼容性，见 DEV-20260927-033。** **DEC-004 动手之前要先答一句归属："裁后投影"由谁建**（2026-09-27 实测三条读数，见 `docs/DEVELOPMENT.md#DEV-20260927-027` 的"未做⑦"）。真活着的那格：`backend/context_builder.py#build_context` 末尾的 `fingerprint` 把整份 manifest 喂进哈希，而 manifest 里被挡那些行带着 `content_fingerprint`（＝**被挡正文自己**的 sha256，见 `backend/context_prep.py#_omitted`）⇒ 改一条隐藏正文会改 POV 档拿到的指纹，DEC-004 那句"改隐藏记录不改可见投影与其指纹"今天不成立。而摘身份这一歩现在住在网关（DEC-003②③ 的落点），两边看的不是同一份投影。 | 两条候选，作者点一句选哪个（改的是内部契约形状，不动对外词汇）：① 打包层自己产一份"可见投影"并对它哈希，网关不再二次裁；② 打包层复用网关那份投影（代价：两个 owner 互相依赖）。**选定之前 DEC-004 不动 `fingerprint` 的算法。** 顺带请一句：`_project_inventory` 那份 `project_summary` 全仓**零消费者**（实测 `grep -rn project_summary backend/` 只命中赋值那一行），但每次 `build_context` 都为它读最多 20 个章节文件 —— 删（对外产物少一格）还是留（继续付 I/O）？ | DEV-20260927-027 |
 
@@ -1024,7 +1060,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 实测到并已修掉的两个形状：
   1. **笔记里嵌入的正典块把秘密带了回来**。POV 档下 `fact:<id>` 那一行确实被挡，但同一条事实会以
      `<!-- storyide:fact:<id> -->` 块嵌在一份 `note:` 行里，而 note 行没有 record 身份、第一轮过滤整行都不看它 ——
-     闸后的正文从"载体"这一侧原样进入模型输入。修：新增 `backend/utils.py#EMBEDDED_MARKER_RE`
+     闸后的正文从"载体"这一侧原样进入模型输入。修：新增 `backend/vault_notes.py#EMBEDDED_MARKER_RE`（2026-10-02 拆分前在 `backend/utils.py`）
      与 `#_clip_embedded_records`（在 §5.2 第 3 步的同一处判定里按 marker 偏移裁掉被挡的块、保留前文与未挡的块，
      并重算 `excerpt` 与 `content_fingerprint` —— 发出去的是裁过的，指纹就得是裁过的那份；
      整行都是被挡块就连行挡下并写明 `detail`），产物侧报 `embedded_withheld` 与缺口 `scope_embedded_withheld`。
@@ -1535,10 +1571,10 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 逐条核过的 CAS 入口（18 处带 `expected_*` 的写入口 + `story_jobs` 三处）：
   15 处是 `GUARDED+ROWCOUNT`（SQL 里带守卫且看影响行数）；`story_jobs` 那三处是本轮早些时候修的；
   **两处是空守卫**，形状和 `story_jobs` 那个一模一样（读后预检，落笔不带条件）：
-  - `backend/story_knowledge.py#_persist_story_record_source`：关系 / 事实 / 故事线三支都传了预期版本，
+  - `backend/story_record_markdown.py#_persist_story_record_source`：关系 / 事实 / 故事线三支都传了预期版本，
     **只有 entity 那一支 `update_entity(record_id, metadata=metadata)` 不传** —— 而 `metadata` 是整列 JSON 覆写。
     实测（判据 ①，先红）：作者同时写的 `{"作者的键": "作者的值"}` 被一次设定文档同步**整列抹掉**。
-  - `backend/story_knowledge.py#_delete_story_record_impl`：摘 `entity_ids` 那一支同样不传，
+  - `backend/story_record_markdown.py#_delete_story_record_impl`：摘 `entity_ids` 那一支同样不传，
     `entity_ids` 也是整列覆写。实测（判据 ②，先红）：删实体时**作者刚加进这条线的成员跟着消失了**（`[]`）。
 - 修的过程中量到一件更要紧的事（判据 ③ 把它钉住）：**`threads.revision_id` 由调用方自填，服务端写一次不会让它前进**。
   所以我第一版给 `update_thread` 加的 `expected_revision_id` 守卫**形同不存在** —— 判据仍然红，
@@ -2627,7 +2663,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 依据 / 决策 ID：任务 #9 第③项（K01 契约退出条件里"旧库迁移/恢复证明"那句）；作者 2026-09-25 处理意见。
   取号前重读尾部：最新一条是 DEV-20260927-007。
 - 先把"这一格到底缺什么"量清楚（原来那句"要证多代 `schema_meta` 迁移序列"隐含了一个不存在的前提）：
-  `backend/story_state.py#SCHEMA_VERSION` 一直是 `1` —— `git log -S "SCHEMA_VERSION = "` 只有一条命中
+  `backend/story_state_base.py#SCHEMA_VERSION` 一直是 `1` —— `git log -S "SCHEMA_VERSION = "` 只有一条命中
   （`67269ee feat: rebuild StoryIDE through 0.3.0`），**从没被加过号**。**这个事实不是本轮新量到的**：
   K01 盘点 §6 早就写着"版本号恒为 1、从未递过"（`docs/implementation/k01-contract-inventory.md`），
   本轮量到的是它的**两个后果**：① 于是"多代迁移序列证明"这句没有对应对象，任务 #9 里"这一格与①的版本
@@ -3077,13 +3113,13 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 改动范围与原因：
   - `tests/test_story_knowledge_cas.py` 新增 6 条判据：`test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key`（四种记录类型各一格，**这个入口此前没有任何函数级判据**，它的入口是 `backend/main.py` 里那条规则文档同步路由）+ `test_a_fact_write_with_a_stale_updated_at_expectation_is_blocked_in_sql` + `test_a_relationship_write_with_a_stale_updated_at_expectation_is_blocked_in_sql`。
   - `backend/story_state.py#update_fact`、`backend/story_state.py#update_relationship` 各补 `expected_updated_at`（读后预检 + SQL 条件 `AND (? IS NULL OR updated_at = ?)` + 查影响行数），口径抄 `#update_thread` / `#update_entity`。**没有**动 `revision_id` 的语义（那是 §8 第 2 条待裁）。
-  - `backend/story_knowledge.py#_sync_write`：四个 upsert 共用的新 owner。守卫钉在**调用方读过的那一行**的 `updated_at`；撞车才重读现值，并按新读到的那一行重算 `metadata`（同步只 Own `story_rule_source` 那一格，别的是别人家的键）；两次都撞就把冲突抛出去（由各 `process_*` 记成 skipped，不静默覆盖）。
+  - `backend/story_record_markdown.py#_sync_write`：四个 upsert 共用的新 owner。守卫钉在**调用方读过的那一行**的 `updated_at`；撞车才重读现值，并按新读到的那一行重算 `metadata`（同步只 Own `story_rule_source` 那一格，别的是别人家的键）；两次都撞就把冲突抛出去（由各 `process_*` 记成 skipped，不静默覆盖）。
 - 量到的四件事：
   1. **三处实测丢更新**（entity / relationship / fact）：反向同步读到过期快照后把 `metadata` **整列**写回，作者刚写进去的键一起被抹掉且没有任何报错。thread 那一格绿 —— 绿的原因不是有守卫，而是那一支在循环里**又读了一次现值**；这条实测用 `calls >= 2` 钉在判据里，免得下一位把绿读成"这一支已经有牙"。
   2. **`facts` / `relationships` 的 `revision_id` 与 threads 同一形状**：实测服务端写一次不前进 ⇒ 旁边那三支 `_persist_story_record_source` 现在带的 `expected_revision_id` 对丢更新**没有牙**（本轮只量不改，见未做①）。
   3. 这两张表此前**根本没有** `expected_updated_at` 参数（实测报 `unsupported fact fields: expected_updated_at`）—— 这就是"逐条核实"和"类推"的差：threads / entities 有的那道守卫，facts / relationships 没有。
   4. **我自己的第一版被牙检证伪两次**：(a) 助手内部先重读现值再写 ⇒ 守卫永远不撞，V1 撤掉守卫**零条红**；改成"守卫钉在调用方读过的那一行"才有牙。(b) 夹具里作者那一笔写成"只加键、不换同步那一格" ⇒ V2 撤掉撞车重算也**零条红**（不写也不丢），改成"整列覆写自己那一格"之后"同步必须落地"才成为可断言的事。⇒ 与片 27 同一课：撤掉不红，先问判据测没测到那件事，再问改动落没落在调用链上。
-- 顺带量出的新缺陷（登记为 OPEN-025，本轮不动产码）：GUI 建事实时 `sync_story_record` 指定了 `section_title="事实"`，但 `backend/story_knowledge.py#_append_story_rule_block` 用 `_STORY_RULE_SECTIONS[key]` 那组名字定位小节（`relations` 那组里没有"事实"）⇒ 块被插进 `## 关系`；而反向解析只按小节分类（`add_relation` 的 `is_fact` 来自块在哪个小节，不看有没有 `- 谓词：`）⇒ 这条事实被当关系解析，报 `unsupported relation type: 守护` 后跳过。本片的 fact 判据是**手工把块挪进 `## 事实`** 才走到 `process_fact` 的。
+- 顺带量出的新缺陷（登记为 OPEN-025，本轮不动产码）：GUI 建事实时 `sync_story_record` 指定了 `section_title="事实"`，但 `backend/story_rule_documents.py#_append_story_rule_block` 用 `_STORY_RULE_SECTIONS[key]` 那组名字定位小节（`relations` 那组里没有"事实"）⇒ 块被插进 `## 关系`；而反向解析只按小节分类（`add_relation` 的 `is_fact` 来自块在哪个小节，不看有没有 `- 谓词：`）⇒ 这条事实被当关系解析，报 `unsupported relation type: 守护` 后跳过。本片的 fact 判据是**手工把块挪进 `## 事实`** 才走到 `process_fact` 的。
 - 验证命令 / 环境 / 结果：
   - 判据先写先红：`pytest -q tests/test_story_knowledge_cas.py::test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key`（改产码之前）⇒ 3 failed / 1 passed，红法里能看见 `story_rule_source` 那一格顶掉了作者刚写的键。
   - 实现后：`pytest -q tests/test_story_knowledge_cas.py tests/test_story_knowledge.py` ⇒ **23 passed**；整个 CAS 文件 14 passed。
@@ -3103,7 +3139,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 依据 / 决策 ID：作者 2026-09-25 第 2 条在册要求"DB 条件更新必须带版本守卫并检查受影响行数，**其它更新入口逐条核实不许类推**"。上一片量的是反向同步四个入口，这一片是它旁边那三支同一形状、同一族入口。
 - 改动范围与原因：
   - `tests/test_story_knowledge_cas.py#test_a_source_stamp_write_must_not_erase_a_concurrent_author_edit`（参数化 relationship / fact / thread 三格）：形状照既有那条 entity 判据来，只换记录类型；两头都钉 —— 作者的键必须活着，**来源戳也必须落地**（否则"不写"就能骗过判据）。判据里另外钉住两件事：`revision_id` 仍不前进（若哪天变成服务端生成，本条与守卫的理由都要重判）、`updated_at` 确实前进了（否则窗口是空的）。
-  - `backend/story_knowledge.py#_persist_story_record_source`：四支并成一次 `#_sync_write` 调用。上一片为 entity 补的那段 bespoke 重试循环一并收进来 —— 同一件事不该有四套写法，且那三支的"假牙"正是照着它改掉的。
+  - `backend/story_record_markdown.py#_persist_story_record_source`：四支并成一次 `#_sync_write` 调用。上一片为 entity 补的那段 bespoke 重试循环一并收进来 —— 同一件事不该有四套写法，且那三支的"假牙"正是照着它改掉的。
 - 量到的三件事：
   1. **三支全红，红法就是丢更新**：过期快照 + 整列覆写 ⇒ 作者刚写进去的 metadata 键被抹掉，只剩来源戳。relationship / fact / thread 各一格，没有一格是"其实挡住了"。
   2. **假牙的成因在存储层不在调用方**：`update_relationship` / `update_fact` / `update_thread` 的 `revision_id` 由调用方自填且服务端写一次不前进（本文件早就钉过 threads 那一格，本片把 facts / relationships 也钉上），所以"我传了 expected_revision_id"这句话对丢更新**没有任何含义**。
@@ -3118,7 +3154,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     还原后复跑 exit 0、零红。
   - 全量 A/B：`PYTHONDONTWRITEBYTECODE=1 TEMP=TMP=TMPDIR=<WINDOWS_PATH> .venv/Scripts/python.exe -X utf8 -m pytest -q -rf` ⇒ **11 failed / 1423 passed / 12 skipped（263.71s）**；失败 11 条与本会话前几轮同一组 Windows 环境阻塞（POSIX 白名单 7、symlink 权限 3、Dockerfile 发布路径守卫 1，后者由作者未提交的三个文件引起）。绿侧 +3（本片新加的三格参数化判据）。
   - `PYTHONDONTWRITEBYTECODE=1 .venv/Scripts/python.exe -X utf8 -m py_compile backend/story_knowledge.py` ⇒ 通过。
-- 未做 / 风险 / 阻塞：① 反向同步 thread 那一支仍**没有独立的丢更新判据** —— 它今天不红是因为那一支在循环里又读了一次现值（已用 `calls >= 2` 钉住这个事实），要造出"第二次读也旧"的窗口才谈得上给它一条有牙的判据；〔2026-09-27 **这一小条已闭合**，见 `#DEV-20260927-028`：窗口造出来了（把每一次 `list_threads` 都演成旧快照，只留守卫自己那一次重读），牙检同时把"这一格的绿是借来的"做成实验证据 —— 摘掉那枚令牌时 `test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key[thread]` 仍然绿，新那条红。本段其余部分（②③④）未动〕② 本轮只把"来源戳 + 反向同步"这一族收口。按 §8 第 2 条继续逐条核实时**读码定位到一处同形状的未挡入口**：`backend/story_knowledge.py#sync_story_rule_documents` 里那个删除函数，同步删实体那一段把线程的 `entity_ids` 按这一次读重算后**整列写回，一个 expected_ 都没带**—— 而 `_delete_story_record_impl` 里那段几乎同样的逻辑早就带守卫 + 撞车重算（`backend/story_knowledge.py#_delete_story_record_impl` 里那段带 `expected_updated_at` 的重试）。这一条是**读码定位、尚未判据量过**（红法与两侧不对称只是线索，不算读数），下一片要先写判据再改；另注意它不能直接套 `_sync_write`：那一处要重算的是"从新读到的成员表里摘掉那一个"，而 `_sync_write` 只重算 metadata，重试时会把原 `changes` 再贴一次。③ OPEN-025（事实块放错小节）只登记未修；④ 浏览器门未跑（这批改动没有一条判据落在浏览器面上）。
+- 未做 / 风险 / 阻塞：① 反向同步 thread 那一支仍**没有独立的丢更新判据** —— 它今天不红是因为那一支在循环里又读了一次现值（已用 `calls >= 2` 钉住这个事实），要造出"第二次读也旧"的窗口才谈得上给它一条有牙的判据；〔2026-09-27 **这一小条已闭合**，见 `#DEV-20260927-028`：窗口造出来了（把每一次 `list_threads` 都演成旧快照，只留守卫自己那一次重读），牙检同时把"这一格的绿是借来的"做成实验证据 —— 摘掉那枚令牌时 `test_a_rule_document_sync_must_not_erase_a_concurrent_metadata_key[thread]` 仍然绿，新那条红。本段其余部分（②③④）未动〕② 本轮只把"来源戳 + 反向同步"这一族收口。按 §8 第 2 条继续逐条核实时**读码定位到一处同形状的未挡入口**：`backend/story_record_markdown.py#sync_story_rule_documents` 里那个删除函数，同步删实体那一段把线程的 `entity_ids` 按这一次读重算后**整列写回，一个 expected_ 都没带**—— 而 `_delete_story_record_impl` 里那段几乎同样的逻辑早就带守卫 + 撞车重算（`backend/story_record_markdown.py#_delete_story_record_impl` 里那段带 `expected_updated_at` 的重试）。这一条是**读码定位、尚未判据量过**（红法与两侧不对称只是线索，不算读数），下一片要先写判据再改；另注意它不能直接套 `_sync_write`：那一处要重算的是"从新读到的成员表里摘掉那一个"，而 `_sync_write` 只重算 metadata，重试时会把原 `changes` 再贴一次。③ OPEN-025（事实块放错小节）只登记未修；④ 浏览器门未跑（这批改动没有一条判据落在浏览器面上）。
 - 退出条件逐项结论：K02"真实 CAS"这一格现在覆盖"写来源戳四支 + 反向同步四支 = 八个入口，一份 owner、一枚真会前进的令牌"；仍**不判阶段验收完成** —— §8-1（同名多义）、§8-2（版本列 vs 来源戳）两句仍等作者裁，且 ① 那一格没有独立判据。
 - 提交或未提交状态：**未 stage、未推送**（`git diff --cached` 为空）。改动面：`backend/story_knowledge.py`、`tests/test_story_knowledge_cas.py`、本文（K02 状态行）。AGENTS.md 未动。
 - 下一步：① thread 那一格的独立判据；② OPEN-019 / 021 / 022 / 023 / 024 / 025 六句等裁。
@@ -3130,7 +3166,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 依据 / 决策 ID：作者 2026-09-25 第 2 条在册要求"其它更新入口逐条核实不许类推"；DEV-20260927-021 未做② 留的位置。
 - 改动范围与原因：
   - 新判据 `tests/test_story_knowledge_cas.py#test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_added_thread_member`：作者在文档里删掉一个条目 ⇒ 同步删该实体并把它从线程成员里摘掉；同一时刻作者往那条线里加进第三位 ⇒ 那一位必须活着，且实体必须真的被删掉（反向对照，免得"什么都没做"也算通过）。
-  - `backend/story_knowledge.py#_detach_entity_from_threads`（新）：两处同形逻辑并成一份 owner。原先 `#_delete_story_record_impl` 那一份带 `expected_updated_at` + 撞车重算，而同步里的 `remove_stale_record` 那一份**一个 expected_ 都不带** —— 同一件事两份写法，一份有牙一份没牙。
+  - `backend/story_record_markdown.py#_detach_entity_from_threads`（新）：两处同形逻辑并成一份 owner。原先 `#_delete_story_record_impl` 那一份带 `expected_updated_at` + 撞车重算，而同步里的 `remove_stale_record` 那一份**一个 expected_ 都不带** —— 同一件事两份写法，一份有牙一份没牙。
 - 量到的三件事：
   1. **读码定位那一处确认是真丢更新**：判据先写先红，红法是并发加进来的成员消失（`members` 只剩留下的那位），同时 `deleted.entities` 确实是 1 ⇒ 删除那一步走到了、写也写了。
   2. **第一版判据绿过一次，而绿是"没演到那一幕"**：第一版把窗口演在 `list_threads` 的第一次读上 —— 实测这一趟同步前后读了三次线程表，删除那一步拿到的是新值，于是"挡住了"是假象。换成**在同步落笔那一刻**再让并发者提交（wrap `StoryStateStore.update_thread`），窗口与"读了几次"无关，测的才真是"写的时候有没有守卫"。
@@ -3399,7 +3435,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 改动范围与原因：
   - 只加判据，**产码一行没动**：`tests/test_story_knowledge_cas.py#test_the_thread_branch_is_guarded_even_when_every_list_read_is_stale`。
   - 为什么原来那条不算数：四个 upsert 共用的那条 parametrized 判据靠 `#_stale_first_list` 演"读现值读到旧快照"，
-    而它只演**第一次** `list_threads`。`backend/story_knowledge.py#sync_story_rule_documents` 里 thread 那一支
+    而它只演**第一次** `list_threads`。`backend/story_record_markdown.py#sync_story_rule_documents` 里 thread 那一支
     在自己的循环中读现值读了两次（先扫成员、再按标题取 `existing`）⇒ 喂给 `#_sync_write` 的那一行是新值，
     守卫压根没被试过。DEV-20260927-021 当时把这件事钉成 `calls >= 2` 的"读数说明"，但**没有一条会因此变红**。
   - 新判据把**每一次** `list_threads` 都演成旧快照，只留 `#_sync_write` 撞车后自己那一次 `get_thread` 读到现值，
@@ -3447,7 +3483,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
     守卫进 SQL（`AND (? IS NULL OR updated_at = ?)`）+ 检查 `rowcount` 后抛 `revision conflict`，
     与同文件 `#delete_entity` 已有的那一形**逐字同构**（不是新发明）。原来那枚 `expected_revision_id` 保留 ——
     它实测不前进（DEV-20260927-020），但删掉它会顺手改掉"调用方自填版本不符就不删"这一层既有语义。
-  - `backend/story_knowledge.py#sync_story_rule_documents` 里 `remove_stale_record` 的**五处**删除
+  - `backend/story_record_markdown.py#sync_story_rule_documents` 里 `remove_stale_record` 的**五处**删除
     （删实体时连带删的关系 / 事实，以及按文档缺块删的关系 / 事实 / 故事线）都把**自己读到的那一行**的
     `updated_at` 交出去。撞车之后不静默：外层那圈本来就 `mark_skipped(...)` 并写进 `result["errors"]`。
   - 判据（`tests/test_story_knowledge_cas.py`）：
@@ -3670,7 +3706,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   ② `get_story_rules` 的回包本来就有 `exists: false` 这一档 ⇒ 可以留空壳，但那会被模型读成"作者还没写规则"，
   比"报名字"更坏，所以选择整格不给 + 报数。
 - 改动范围与原因（判定仍一处、目录/文件名各只一份）：
-  - `backend/story_knowledge.py#story_rule_document_paths`（新）：四份规则文档的路径**只从**
+  - `backend/story_rule_documents.py#story_rule_document_paths`（新）：四份规则文档的路径**只从**
     `STORY_ENTRY_DEFINITIONS` 派生（那张表已经有主，抄文件名就是第二份口径）。
   - `backend/agent_tool_files.py#hidden_project_text_paths`（新）：这一趟要隐掉的 = 项目技能整棵子树 + 四份规则文档；
     仍只问 `_project_skill_material_hidden` 那一处。`#_inside_hidden_skill` 改名 `#_inside_hidden_path`（服务两族）。
@@ -3745,7 +3781,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 日期 / 实施者：2026-09-27 / Qoder。取号前重读尾部：最新一条是 DEV-20260927-032。
 - 依据 / 在册要求：作者 2026-09-25 第 2 条"版本由服务端生成；DB 条件更新必须带版本守卫并检查受影响行数；
   **其它更新入口逐条核实，不许类推**"，加上 `#DEV-20260927-022` 未做②（删除侧那两枚假牙）。
-- ① 修的（一处，`backend/story_knowledge.py#remove_stale_record` 的实体分支）：
+- ① 修的（一处，`backend/story_record_markdown.py#remove_stale_record` 的实体分支）：
   同一个函数里三枝子记录的删除都带着两枚令牌，最后那句实体却是裸的 —— `store.delete_entity(record["id"])`。
   判据先红在预测的那一处：`deleted:{entities: 1, relationships: 1, facts: 1}`、`skipped.entities: 0`、`errors: []`
   ⇒ 作者在这一瞬改过的那个人物被静默删掉，报告上什么都读不出来。
@@ -3966,7 +4002,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   - `<WINDOWS_PATH>`：**技能族的第八处入口**——项目自带技能以普通 `note` 那一类行进包（`note:skills/dengweng/SKILL.md`，POV 档带 119 字正文进 `model_input`）。它不是 `story_document`，也不在 RAG 语料里（片 28 已挡），所以此前那七处入口一处都挡不到它；`backend/context_prep.py` 里连 "skill" 这个词都没出现 ⇒ **这一格读码看不出来，只有量**。
   - 夹具前提另量一次：`get_project(create_if_missing=False)` 在项目行不存在时抛 `project not found` ⇒ 判据要先 `store.get_project()` 把那一行建出来（我第一次跑就红在夹具上，不是红在产码上）。
 - 改了什么（口径只加一份，不复制）：
-  1. 新纯规则模块 `backend/project_text.py`：`#project_free_text_paths`（项目技能整棵子树 + 四份规则文档，只从 `#backend/agent_skills.py#project_skill_roots` 与 `#backend/story_knowledge.py#story_rule_document_paths` 派生）与 `#inside_hidden_path`（前缀算法只有一份）。**规则文档被隐的基准从"工作区根"改成"笔记根"**，跟 `#read_story_rule_documents` 的读取口径对齐：现役接线里两根是同一个目录（`#backend/main.py` 只给了 `notes_root`，`#backend/agent_service.py#AgentService.__init__` 是 `workspace_root_provider or notes_root_provider`）⇒ 读数一格没动，改的是"两根真分开时不再挡错方向"那一格。
+  1. 新纯规则模块 `backend/project_text.py`：`#project_free_text_paths`（项目技能整棵子树 + 四份规则文档，只从 `#backend/agent_skills.py#project_skill_roots` 与 `#backend/story_rule_documents.py#story_rule_document_paths` 派生）与 `#inside_hidden_path`（前缀算法只有一份）。**规则文档被隐的基准从"工作区根"改成"笔记根"**，跟 `#read_story_rule_documents` 的读取口径对齐：现役接线里两根是同一个目录（`#backend/main.py` 只给了 `notes_root`，`#backend/agent_service.py#AgentService.__init__` 是 `workspace_root_provider or notes_root_provider`）⇒ 读数一格没动，改的是"两根真分开时不再挡错方向"那一格。
   2. `#backend/agent_tool_files.py#hidden_project_text_paths` 与 `#is_inside_hidden_path` 改成问那份规则（本模块继续只答"这一趟算不算被过滤"，那一格仍是 `project_skill_material_hidden` 一处）。
   3. `#backend/context_prep.py#_apply_scope`：新增 `notes_root` 参数，把落在被隐路径里的行标成 `omitted_code="scope"` 的省略行（正文清空、理由写"判定对它没有答案"，不复显正文），并**单独回一个计数**（回六样）⇒ 打包产物新增一族缺口 `scope_project_free_text`（只报数不报名，DEC-003①）。这一支放在装行那一道而不是发现那一道，是因为 `#prepare_task_context` 里那句既有口径"发现取全，判定只在本模块做一处"；`_note_sources` 里 `scope in {"author","project"}` 说的是**发现口径**，不是放行口径 —— 实测 POV 档确实带着它们。
   4. `#backend/agent_tool_story_reads.py#_get_story_project`：过滤档只清 `description` 那一格自由文本，项目身份与结构化那几格照给；`excluded.project_description` **只在真裁掉了字时**才报 1（空描述没东西可挡，报数就是虚报缺口）。条数与理由按片 31/32 已有的出口改写进作者审计。
@@ -4289,7 +4325,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
   （`#DEV-20260927-038`：切块发生在查询时的 `_snippet`，不在索引里），它把选项 A 的代价前提"索引要重建、指纹会变"直接推翻，
   所以三条候选里剩下的不是"A 与 B 哪个贵"，而是"在 `_snippet` 一处收边界"。
 - 改动范围（三处，产码 21 行）：
-  1. `backend/utils.py#EMBEDDED_MARKER_RE` —— 从 `context_prep` 提上来。理由不是整洁：现在**有两个读它的人**
+  1. `backend/vault_notes.py#EMBEDDED_MARKER_RE`（2026-10-02 拆分前在 `backend/utils.py`）—— 从 `context_prep` 提上来。理由不是整洁：现在**有两个读它的人**
      （打包层的裁块判定、检索通道的窗口），而 `story_rag` 不能反向 import `context_prep`
      （`context_builder → story_rag`、`context_prep → context_builder`，那条边会成环）；`utils` 是两侧都无依赖的那一层。
   2. `backend/story_rag.py#_outside_embedded_marker` —— 窗口起点掉进标记中间就退到标记**开头**（不是结尾：退到结尾等于
@@ -4525,7 +4561,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 依据：接手时工作树已存在的 `tests/test_story_knowledge_cas.py#test_an_http_delete_requires_a_token_that_actually_moves` 明确把 OPEN-029 改为 DEC-013：两条 HTTP 删除入口必须提交会随服务端写入前进的 `expected_updated_at`。本片承接该既有判据与契约，不更改 `revision_id` 的生成语义。
 - 改动范围：
   1. `backend/http/routers/story_records.py#delete_story_relationship` 与 `#delete_story_entity` 拒绝缺失或空白 `expected_updated_at`；关系删除把这枚令牌传入存储层，不再以调用方自填且不前进的 `expected_revision_id` 作为删除守卫。
-  2. `backend/story_knowledge.py#_delete_story_record_impl` 的关系分支把 `expected_updated_at` 传到 `StoryStateStore.delete_relationship`，由 SQL CAS 与影响行数检查挡住陈旧令牌；实体分支沿用已有的同类 CAS。
+  2. `backend/story_record_markdown.py#_delete_story_record_impl` 的关系分支把 `expected_updated_at` 传到 `StoryStateStore.delete_relationship`，由 SQL CAS 与影响行数检查挡住陈旧令牌；实体分支沿用已有的同类 CAS。
   3. 既有判据里关系单行 GET 路由并不存在，且重命名后遗留了旧变量 `second`。将这几处读回改为现存关系清单和实体单条 GET，不增加新的产品路由；`tests/test_story_knowledge.py` 的旧删除调用改为提交它们刚读到的令牌。
   4. 前端源码复查只找到记忆删除使用 `DELETE`，没有关系或实体删除调用；K08 若新增这些调用须提交读取时拿到的 `updated_at`。
 - 验证命令 / 环境 / 结果：
@@ -5896,6 +5932,776 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 - 提交或未提交状态：修改留在共享工作树；未暂存、未提交、未推送，未执行 reset/checkout/clean。
 - 下一步：M06-A 盘点章节目标、角色、引用资料、草稿状态、上下文复用及人工编辑入口，先为无蓝图、已有草稿、章节切换、资料更新、模型不可用和任务恢复建立聚焦测试，再决定最小 UI/服务切片。
 
+### DEV-20261002-001 — Figma Provider 下拉与主布局间距
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户要求补齐 Figma 前端审计中的两项；Figma 209/213 Provider 与 Model 下拉，以及 101/203 侧栏到主工作区 8px 间距。
+
+改动范围与原因：新增 `GET /api/story/model-settings/providers`，只返回注册 Provider 的 id/label；设置页改用真实 Provider 下拉，切换时清空旧 Model 与 Base URL 草稿并按该 Provider 已存配置或默认配置请求模型目录，未知当前 Provider 仍作为当前项显示；ProjectShell 根容器增加 `gap-2`。同步更新 Figma 状态表与路由/UI/布局判据。没有 schema 或项目数据迁移。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend test -- --run src/features/settings/SettingsPanel.test.tsx src/shell/ProjectShell.test.tsx` 为 **32 passed**；项目 venv `python -m pytest -q tests/test_http_story_settings_router.py` 为 **3 passed**；`npm --prefix frontend run build` 通过，Vite 提示既有大 chunk 警告；项目 venv `python -m py_compile backend/ai.py backend/http/routers/story_settings.py backend/main.py` 通过。默认 sandbox 启动该 venv 首次报 `uv trampoline failed to spawn Python child process / permission denied (os error 5)`，使用授权的本地执行重跑后通过。运行服务健康检查为 healthy，新 Provider API 返回注册表中的 10 个 id/label。浏览器 CUA 几何读数：390×844 与 1440×900 的 root `gap` 均为 8px；390 帧 rail x=0 width=36、main x=44 width=346、页面 scrollWidth=390；1440 帧无页面横溢。
+
+未做 / 风险 / 阻塞：未跑全量前端、Python 或 Browser 套件，也未跑真实 Provider canary。工作树已有 `frontend/src/shell/AgentWorkspace.tsx` 用户改动，本次未触碰；`.agents/`、`.scratch/`、`skills-lock.json` 未跟踪项也保留。
+
+退出条件逐项结论：独立 Provider 清单接口和前端下拉已连通；切换 Provider 时模型目录跟随所选项；8px 侧栏间距在两个目标视口实测。两项实现完成，未宣称全项目 Figma 验收完成。
+
+提交或未提交状态：改动在共享工作树，未暂存、未提交、未推送。StoryIDE 服务已重启并运行于 `127.0.0.1:8765`。
+
+下一步：如果继续 Figma 对齐，先处理状态表仍列出的关系标签、深色图标绑定与预览标题分隔线差距。
+
+### DEV-20261002-002 — 修正首屏对话面背景
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出浏览器中的「当前任务对话」背景与 Figma 不同；对应帧 101（`17:3514`）。
+
+改动范围与原因：Figma 帧 101 的对话工作面为白色 `surface` 并带 14px 圆角，现状透明继承灰色 `canvas` 且四角直角。在 `AgentWorkspace` 对话容器绑定 `bg-surface rounded-window`（`--radius-window: 14px`），保留根容器 `canvas`，因此侧栏与 8px 间隙不变。新增前端判据锁定背景和圆角 token，并在 Figma 状态表列明要求。
+
+验证命令 / 环境 / 结果 / 证据：先运行新增背景/圆角判据得到预期失败（原 class 不含 `bg-surface` / `rounded-window`）；修正后 `npm --prefix frontend test -- --run src/shell/ProjectShell.test.tsx` 为 **27 passed**，`npm --prefix frontend run typecheck` 通过，`npm --prefix frontend run build` 通过（有既存的大 JS chunk 提示）。1440×900 本地页面截图 `.scratch/ux-capture-final/A-empty--1440x900--figma-surface-fix.png` 实测对话区计算背景 `oklch(1 0 0)`、圆角 `14px`；四角形态与 Figma 帧 101 一致。
+
+未做 / 风险 / 阻塞：未重审首屏其他视觉细节，也未宣称所有 Figma 帧均已验收；构建保留 Vite 大 chunk 提示。
+
+退出条件逐项结论：本条用户反馈的对话背景与四角圆角已和 Figma surface/14px 窗口 token 对齐，并通过聚焦判据和生产构建；侧栏与 gutter 保持 canvas。
+
+提交或未提交状态：改动在共享工作树，未暂存、未提交、未推送；保留此前已有的其他修改与 `.scratch/` 证据。
+
+下一步：按状态总表继续逐帧复核其它视觉差异。
+
+### DEV-20261002-003 — 图谱未选中节点时隐藏详情侧栏
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出图谱空状态不应常驻「点一个节点看它连着什么」分栏；Figma 214/216 展示的是已选节点侧栏（正常 / 受限两态），未定义未选中占位栏。
+
+改动范围与原因：`StoryGraphWorkspace` 仅在选中可见节点或受限节点时渲染「选中节点」侧栏；没有选中项（包括 0 节点空图）时移除侧栏，由 flex 画布自然占满工作区。正常和受限节点详情内容及交互保持原样。同步更新 Figma 状态表与两项空/未选中判据。
+
+验证命令 / 环境 / 结果 / 证据：新增判据先 RED，未选中且有节点、0 节点空图都检测到常驻侧栏；修正后 `npm --prefix frontend test -- --run src/features/graph/StoryGraphWorkspace.test.tsx`：**7 passed**。`npm --prefix frontend exec -- vite build frontend --config frontend/vite.config.ts`：成功（1807 modules，存在既有 >500 kB chunk 提示）。本地 820×1113 浏览器实测为 0 节点、无「选中节点」区域，空图画布扩展至工作面右侧；浏览器当前 AX 树也只保留画布空态，无侧栏。截图：[图谱空状态](../.scratch/ux-capture-final/graph-empty--820x1113--hidden-sidebar.png)。`npm --prefix frontend run typecheck` 未通过，错误在既有/并行修改的设置文件：`SettingsPanel.test.tsx:45-46` 将 `baseUrl` 作为 `ProviderOption` 字段；`services/settings.test.ts:100` 给单参数 `testConnection` 传入两个参数。不是图谱文件错误，本次未改设置范围。
+
+未做 / 风险 / 阻塞：全量类型检查被上述设置测试类型错误阻断；未运行全量前端或浏览器套件。生产构建保留大 chunk 提示。
+
+退出条件逐项结论：未选中项（含空图）不再显示详情分栏，画布填充剩余工作面；选中正常或受限节点仍显示对应详情。实现和聚焦判据完成；全量类型检查仍待设置文件问题修复后重跑。
+
+提交或未提交状态：共享工作树修改未暂存、未提交、未推送；保留此前所有修改。
+
+下一步：修正设置模块类型错误后再跑 `npm --prefix frontend run typecheck`；之后按状态表继续复核剩余 Figma 差异。
+
+### DEV-20261002-004 — 修复 Provider profile 与连接测试接线
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出设置中的 Provider 与 Base URL 没有直接关联，并指出 CommandCode 配置有问题；继承 DEV-20261002-001 的 Provider 清单实现，并更正其“切换时清空 Base URL”的缺口。
+
+改动范围与原因：`GET /story/model-settings/providers` 现在在 id/label 外返回当前 provider 的安全非敏感 profile `base_url` 和 `model`，未存 profile 时回退到品牌默认值，API Key 始终不返回。设置页切换 Provider 时同步填入该 profile 的 Base URL/模型，并按这组值刷新目录；CommandCode 的远端目录保留 `supported_endpoints`，只向设置面暴露支持 `/chat/completions` 的模型，避免把仅支持 `/messages` 的型号交给固定使用 Chat Completions 的 Agent adapter。连接测试使用当前草稿的 provider、URL、模型、推理档位及作者输入的临时 API Key 构造单次 provider adapter，不更改已保存设置或凭据；普通 Agent 回合仍只读服务端保存的配置快照。
+
+RED / GREEN：前端 Provider 切换与未保存草稿测试、服务客户端 request-body 测试先 RED（下拉模型查询未发送新 profile、测试请求缺少草稿字段）；CommandCode 目录测试把 messages-only 型号加入期望作为反例。最小实现后各聚焦套件通过。一次 Python 测试启动遇到 Windows 沙箱拒绝 uv trampoline/底层解释器；经受控本地执行使用项目 venv 重跑，未替换成机器 Python。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend test -- --run src/features/settings/SettingsPanel.test.tsx src/services/settings.test.ts src/state/settings.test.ts`：**20 passed**；`.venv/Scripts/python.exe -m pytest -q tests/test_ai_providers.py tests/test_http_story_settings_router.py --tb=short`（`PYTHONPATH=tests`）：**28 passed**；`npm --prefix frontend run typecheck` 通过；`npm --prefix frontend run build` 成功（Vite 提示 JS chunk 高于 500 kB 建议线）。生产构建 Browser 门 `STORYIDE_PYTHON=<REPO>\.venv\Scripts\python.exe npm --prefix frontend run test:browser`：**115 passed / 2 failed**。本次相关的 `settings-memory.spec.ts` 四项全过，含 UI 发起连接测试；失败为已知未闭合的 1000 文稿打开 P95 **365 ms**（预算 300 ms）与 `novel-workflow.spec.ts` 跨项目文稿步骤超时。后者以 `--grep '建目录与文稿'` 隔离复跑仍在同一按钮等待处失败；历史间歇记录见 `docs/implementation/v0.6.0-frontend-workspace-progress.md` §测试稳定性。`git diff --check` 通过（保留工作树既有 LF→CRLF 警告）。未运行真实 Provider canary。
+
+未做 / 风险 / 阻塞：未运行真实 Provider canary；完整 Browser 门仍有上述两项非本次设置路径失败，未将完整门记为通过。构建保留大 chunk 警告。
+
+退出条件逐项结论：切换 Provider 时 Base URL/模型来自同一非敏感 profile/default；未保存草稿可被连接测试实际使用且不持久化；CommandCode 型号按 adapter endpoint 过滤，三项均有前后端或浏览器证据。实现完成；全项目浏览器门未全绿，相关失败已分离记录。
+
+提交或未提交状态：共享工作树修改未暂存、未提交、未推送；既有用户改动及 `.agents/`、`.scratch/`、`skills-lock.json` 未跟踪项保持原样。
+
+下一步：用户后续若处理完整 Browser 门，先按已记录 owner 分别复核文稿打开性能预算与 novel-workflow 的跨项目 UI 步骤；本次不扩大到该范围。
+
+### DEV-20261002-005 — 修复 CommandCode 型号与推理强度选择
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户反馈连接虽成功，但 CommandCode 模型与推理强度不可选；按已批准方案 [设计](superpowers/specs/2026-10-02-commandcode-model-settings-design.md) 与 [实施计划](superpowers/plans/2026-10-02-commandcode-model-settings.md) 执行。未知具体型号时使用已确认的通用档位 `low`、`medium`、`high`、`xhigh`、`max`；上游拒绝请求保持显式失败。
+
+改动范围与原因：`/story/model-settings/models` 为每个可选模型附带 `reasoning_effort_options_by_model`，接受目录行声明的已知档位，否则提供 CommandCode 通用档位，并继续剔除不支持 Chat Completions 的型号。设置页将作者刚输入的草稿 API Key 仅用于目录请求，依照当前草稿模型呈现档位，切换型号时把不适用的选择重置为默认。若目录失败或作者手填未知型号，也显示 `none`、`low`、`medium`、`high`、`xhigh`、`max`，并把先前 Provider 不兼容的草稿档位重置为 `none`。Agent adapter 的 CommandCode 能力行改为走顶层 `reasoning_effort`，使非默认档位到达上游；不添加另一个模型循环或“删字段重试”的静默降级。新增 UI 的 `fetchProviderOptions` 调用后，也为嵌入式 SettingsPage 测试补齐该服务 mock。
+
+RED / GREEN：新后端目录测试先因 response 缺少 per-model map 得到 `KeyError`；强度和 Agent wire 测试分别复现仅返回 `none` 和 payload 缺少 `reasoning_effort`。前端目录解析先得到未定义 map，设置页测试先因未发送草稿 key 而失败。只读审查又发现目录拒绝时设置页沿用了 OpenAI 的 `minimal` 选项；新增失败目录/手填未知型号判据先 RED，再实现通用档位和不兼容值归一后转 GREEN。设置页嵌入测试补齐 `fetchProviderOptions` mock。
+
+验证命令 / 环境 / 结果 / 证据：`.venv/Scripts/python.exe -m pytest -q tests/test_ai_providers.py tests/test_http_story_settings_router.py tests/agent_runtime/test_provider_openai_compat.py`：**89 passed in 31.91s**；`npm --prefix frontend test -- SettingsPanel.test.tsx SettingsPage.test.tsx settings.test.ts`：**30 passed**；`npm --prefix frontend run typecheck`：通过；`npm --prefix frontend run build`：通过（JS bundle 1,398.18 kB，高于 500 kB 建议线）；`git diff --check`：通过，Git 打印工作树既有 LF→CRLF 转换警告。`npm --prefix frontend test`：**64 个文件的 859 条断言通过**，但 Vitest 报告 11 个未处理拒绝并以退出码 1 结束；堆栈落在 `EntityScopeSections.test.tsx`、`StoryPanel.test.tsx`，仅这两组测试隔离运行也可复现其 mock 服务返回 `undefined` 后的拒绝。设置相关测试均通过。未运行真实 Provider canary。
+
+未做 / 风险 / 阻塞：整套前端 Vitest 的两个故事资料测试文件仍报告未处理拒绝，本次不扩大范围修改。Vite 保留大 bundle 建议警告。真实 CommandCode 服务端对各型号具体档位的接受情况未做 canary；上游拒绝会按 provider failure 返回，不伪装成功。只读代码审查发现的 CommandCode 目录失败回退问题已通过新增判据修复，并经只读复查通过。
+
+退出条件逐项结论：草稿 key 可用于只读型号目录且不会持久化；多个 Chat Completions 型号可切换并按各自目录档位更新强度下拉；缺少型号级档位时开放通用档位；保存后的非默认选择会由 Agent adapter 实际发送。相关后端与设置页聚焦验证、typecheck 和生产构建完成；整套前端 Vitest 仍有上述独立未处理拒绝，故不记整套全绿。
+
+提交或未提交状态：共享工作树修改未暂存、未提交、未推送；保留先前用户工作树变更。
+
+下一步：若要关闭整套前端 Vitest 非零退出，分别修正 `EntityScopeSections.test.tsx`、`StoryPanel.test.tsx` 未处理的 mock promise，再重跑 `npm --prefix frontend test`。
+
+### DEV-20261002-006 — Figma 前端视觉差异盘点与目标启动
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：按用户要求全面核对当前前端与 Figma 页面 `StoryIDE · 界面重建`；延续已确认的写作台式方向、隐藏常规连接成功状态、保留图谱无选中时隐藏详情栏的行为。
+
+改动范围与原因：新增 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md)、[实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md) 和 `.planning/2026-10-02-figma-visual-parity/` 阶段记录；在计划索引加入入口。差异包括 Theme v2 与旧版帧背景混用、对话间距/标题/描边、768px 折叠轨道位置，以及图谱、故事资料、交付、设置和文稿预览的逐帧表面/布局。Figma 内部对 492px/500px 宽度说明的冲突保留待核，不全局改写旧色板。
+
+RED / GREEN：本阶段为只读盘点、计划编写和目标启动，没有生产代码修改。
+
+验证命令 / 环境 / 结果 / 证据：读取 Figma 节点/变量、当前源码和浏览器 820×1113/768×1024 证据；未运行测试或构建。
+
+未做 / 风险 / 阻塞：各页面视觉修正尚未实施；207 标题横线与 Theme v2 深色状态 tint 缺少可复核的精确样式值，先保持待核。工作区其他未提交修改与未跟踪文件均保留。
+
+退出条件逐项结论：差异盘点与实施计划已落盘并可审阅；持久目标已启动，目前状态为实施中，不能记为验收完成。
+
+提交或未提交状态：共享工作树修改未暂存、未提交、未推送；未清理或覆盖既有用户改动。
+
+下一步：继续依据用户的逐帧反馈修正视觉差异；207 文稿标题线仍需可复核的源图，492px/500px 宽度冲突继续保留。
+
+### DEV-20261002-007 — Figma 前端视觉一致性修正
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：按用户要求完成当前实现与 Figma 的全面差异盘点、实施计划和目标模式修正。沿用写作台式方向；常规连接状态不显示；图谱未选中时不显示空详情侧栏。以可复核的详细帧/变量为依据，不改 Figma，不猜缺失的设计参数。
+
+改动范围与原因：更新 `frontend/src/design/globals.css`、`frontend/src/shell/ProjectShell.tsx`、`frontend/src/shell/AgentWorkspace.tsx`、`frontend/src/features/agent/Timeline.tsx`、`frontend/src/features/story/StoryPanel.tsx`、`frontend/src/features/graph/StoryGraphWorkspace.tsx`、`frontend/src/features/delivery/DeliveryPanel.tsx`、`frontend/src/features/settings/SettingsPage.tsx`。按工作面绑定旧版 page/Theme v2 canvas 与边框；对话卡片采用 12px padding、8px gap、14px radius、Figma ring/shadow，标题 17px 粗体、正文宽度 640px；768–1023px task-only 折叠轨道移到右侧；常规成功状态行隐藏，异常流状态保留，技术诊断由“更多”菜单打开；故事资料、图谱、交付和设置按对应帧调整间距/表面，3000px 设置帧并列模型连接、项目、外观三组并保留其余设置组。
+
+实现与人工复核：本轮没有新增或运行自动化测试。在临时源码预览中检查 1440×900、1032×768、768×1024、390×844、3000×800：768px task-only 折叠轨道位于右侧；390px 和打开文稿的分栏轨道留在左侧；普通“已连接”状态不可见，技术诊断仍能从“更多”打开；对话计算样式为 12px/8px/14px 且标题 17px；3000px 设置为三列，无横向溢出。
+
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`：TypeScript typecheck 通过，Vite 构建成功（1807 modules）；产物 JS 1,400.76 KB，保留既有的 500 KB chunk 提示；postbuild 写入 147 个源码文件摘要。构建后 `http://127.0.0.1:8765/` 返回新资源 `/static/assets/index-nm1oUAuI.js` 与 `/static/assets/index-DjAKM8fV.css`，两个资源均 HTTP 200；后端路由逐请求读取 `frontend/dist/index.html`，没有重启后端。自动化测试未运行。逐帧记录见 [视觉差异盘点](implementation/figma-visual-audit-2026-10-02.md) 及 [实施计划](superpowers/plans/2026-10-02-figma-visual-parity.md)。临时源码预览服务器已停止，临时预览配置已清理。
+
+未做 / 风险 / 阻塞：Figma 证据没有给出可复核的深色状态 tint 精确值，CSS 的 alpha tint 保持现状；本地无 frame 207 源图，未添加 h1/h2 横线。详细帧 102/217 的 492px 与汇总帧 218 的 500px 冲突保留，未硬编码宽度。深色模式未作浏览器人工预览，不能据 token 写入声称深色视觉验收通过。
+
+退出条件逐项结论：本轮所有可确认、可实施的差异已有实现或明确保留理由，并已记录人工浏览器观察与源稿缺口；不声明整体像素级验收通过。需要从 Figma 补齐深色 tint 与 207 源图，才能判断那两项差异是否需继续改动。
+
+提交或未提交状态：共享工作树仍有本轮前就存在的大量未提交/未跟踪用户改动；本轮没有暂存、提交、推送或删除既有文件。只清理了本轮新增的临时 Vite 配置与预览标签。
+
+下一步：刷新 8765 当前浏览器页面以加载新 hash 资源；若作者补充 frame 207 源图或 Figma 深色 tint 的具体值，再按证据修订。自动化测试与浏览器门仍未运行。
+
+### DEV-20261002-008 — 故事资料人物与已确认颜色对齐
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出故事资料“人物、已确认”颜色仍与 Figma 不一致。读取 Figma `StoryIDE · 界面重建` 的节点 `17:5580`（选中人物项）、`17:5586`（选中勾）与 `17:5630`/`17:5631`（已确认徽标与文字），并复核 Theme、Theme/Dark 变量集合。
+
+改动范围与原因：`StoryPanel` 选中人物项改用 `accent/tint`，勾选图标改用 `accent/default`；`EntityDetailPanel` 只对 `active`（已确认）使用 success 色，其他状态仍用中性色；徽标对齐 Figma 的 22px 高与 6px chip 圆角。`globals.css` 深色 accent/success tint 从半透明色改为 Figma 实值。浅色语义 token 已精确对应设计，无需改写。
+
+实现与人工复核：执行前端构建后在当前 `http://127.0.0.1:8765/` 刷新页面，切到“示例作品”项目，打开故事资料并选择“示例人物”；1093×1109 页面截图确认选中行为浅蓝底、蓝色勾，“已确认”为浅绿底绿色文字。自动化测试未运行。
+
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 成功构建 1807 modules；产物 JS 1,400.86 KB，仍有既有的 500 KB chunk 提示；postbuild 记录 147 个源码摘要。8765 的 `/` 返回 200，新 JS `/static/assets/index-CHMJoaFV.js` 与 CSS `/static/assets/index-auxZ9ett.css` 均返回 200。`git diff --check` 通过，只有现存 CRLF 转换提示。无须重启后端。
+
+未做 / 风险 / 阻塞：未运行自动化测试；本次只确认故事资料页对应状态，不声明全部界面像素级验收通过。DEV-007 记录的深色 tint 未核实事项由本记录更正；207 文稿标题线仍待源图，492px/500px Figma 宽度冲突仍保留。
+
+退出条件逐项结论：所指的人物选中项与已确认徽标已按对应 Figma token 修正并在真实 8765 页面核对；工作区保持未提交状态。
+
+提交或未提交状态：保留共享工作树既有修改；本阶段未暂存、提交、推送或删除文件。
+
+下一步：若继续完成整体视觉差异，先取得 Figma frame 207 的可复核源图，再决定标题横线；继续保留 492px/500px 的源稿冲突说明。
+
+### DEV-20261002-009 — 故事资料人物类型徽标对齐
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出示例人物标题旁的“人物”仍呈白色。Figma frame 204 的类型徽标节点 `17:5628` 为 38×22、corner radius 6、填充变量 `accent/tint #E9F3FF`；文字节点 `17:5629` 绑定 `accent/ink #0070DD`。
+
+改动范围与原因：`EntityDetailPanel` 的 `entity-kind-badge` 从中性灰 pill 改为现有 `accent-tint` / `accent-ink` token，补齐 Figma 蓝底蓝字、6px 圆角、22px 高度和 8px 水平留白。`已确认` 的绿色状态徽标保持不变。
+
+实现与人工复核：重新构建后在当前 `http://127.0.0.1:8765/` 加载“示例作品”故事资料并选择“示例人物”。1093×1109 页面截图显示标题旁“人物”为蓝底蓝字；左侧选中条目保持蓝底，“已确认”保持绿底绿字。
+
+验证命令 / 环境 / 结果 / 证据：在 `frontend/` 执行 `npm run build`，TypeScript typecheck 通过、Vite 构建成功（1807 modules），postbuild 写入 147 个源码摘要。`frontend/dist/index.html` 引用 JS `/static/assets/index-Fk3g1iBR.js`，8765 提供该资源 HTTP 200；JS 中 `entity-kind-badge` 包含新 token 类。构建保留既有超过 500 KB chunk 提示。自动化测试未运行；`git diff --check` 退出码 0；无需重启后端。
+
+未做 / 风险 / 阻塞：只核对本次指出的类型徽标，不声明全站像素级验收通过；共享工作树已有其他未提交改动。
+
+退出条件逐项结论：故事资料标题旁类型徽标已按 Figma 节点改色并在实际 8765 页面确认。
+
+提交或未提交状态：未暂存、提交、推送或删除文件；保留共享工作树所有既有改动。
+
+下一步：继续按用户反馈处理其他尚未闭合的视觉差异；frame 207 标题线与 492px/500px 宽度冲突仍见 DEV-20261002-007。
+
+### DEV-20261002-010 — CommandCode 模型目录端点补正
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户反馈设置页的 CommandCode 只显示一个 DeepSeek 型号；沿用已批准的 CommandCode 模型设置方案 DEV-20261002-005。
+
+改动范围与原因：保存的 CommandCode `base_url` 含完整 `/chat/completions` 路径时，模型目录实现又在其后添加 `/models`，最终请求 `.../chat/completions/models`。本地目录接口实测返回 `status=failed`、`source=builtin`、`provider_failed`（HTTP 403），回退列表只有 `deepseek/deepseek-v4-flash`，因此前端只显示一个 DeepSeek。`backend/provider_openai.py::OpenAICompatibleProvider.list_model_details` 现在先剥离配置的 `endpoint_path`，再构造 `/models`；新增 `tests/test_ai_providers.py` 回归用例覆盖完整 Chat Completions URL。没有改变 CommandCode 的模型过滤：仍只列出上游声明支持 `/chat/completions` 的型号。
+
+验证命令 / 环境 / 结果 / 证据：先运行新用例确认 RED，观测到请求为 `https://api.commandcode.ai/provider/v1/chat/completions/models`，断言预期为 `https://api.commandcode.ai/provider/v1/models`。项目命令 `.venv\Scripts\python.exe -m pytest -q tests/test_ai_providers.py::test_command_code_catalog_uses_models_endpoint_when_base_url_includes_chat_endpoint` 因 `uv trampoline failed to spawn Python child process` / `permission denied (os error 5)` 无法启动。改用工作区 Python 3.12.14 并设置 `PYTHONPATH=.venv\Lib\site-packages`；默认 pytest 临时目录也遇 `WinError 5`，指定 `.scratch\pytest-cmdcode-green-20261002` 并加 `-p no:cacheprovider` 后，`tests/test_ai_providers.py` **27 passed**。`git diff --check -- backend/ai.py tests/test_ai_providers.py docs/DEVELOPMENT.md` 退出码 0，仅有既有 LF/CRLF 转换提示。
+
+未做 / 风险 / 阻塞：当前 `http://127.0.0.1:8765/api/story/model-settings/providers?project_id=1` 返回的 CommandCode 字段仍只有 `id`、`label`，当前工作树源码则会返回非敏感 `base_url`、`model`；运行中的后端尚未加载当前源码。此次不重启正在使用的 StoryIDE 服务；读取服务进程启动信息时 `Get-CimInstance Win32_Process` 返回“拒绝访问”，因此无法安全确认原启动方式。也未重试真实模型目录请求；修复后的真实上游型号列表需在后端重启后确认。若正确 `/models` 地址仍返回 403，还需根据上游错误体确认账号 API 权限，当前后端只回传状态码。
+
+退出条件逐项结论：错误 URL 的构造和单模型内置回退根因已有自动化回归覆盖，后端代码修复已通过整个 Provider 测试文件；运行中 UI 是否恢复完整目录待重启后的真实 Provider 目录结果确认，故不标记端到端验收通过。
+
+提交或未提交状态：共享工作树保持原状；本阶段只修改 `backend/ai.py`、`tests/test_ai_providers.py` 与本文，不暂存、提交或推送，不触碰其他已有改动。
+
+下一步：重启当前 StoryIDE 后端并重新读取模型目录；若仍为 403，显式显示或核对 CommandCode 上游认证/账号权限错误后再确定原因。
+
+### DEV-20261002-011 — 故事资料枚举中文展示
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：用户指出故事资料出现英文类型名与关系类型菜单；浏览器截图中可见 `World Rule`、`located_in_active`。后端 `/story/relation-types` 会同时返回稳定英文 ID、英文说明和中文别名，前端原先丢弃 aliases 并直接显示英文说明或 ID。
+
+改动范围与原因：新增 `frontend/src/features/story/storyLabels.ts`，关系类型优先取服务端中文别名；旧记录 `located_in_active` 仅在显示时回退为基础类型“位于”，API/数据库值不变。关系创建菜单、关系卡片、关系列表、局部图谱关系筛选共用此标签；关系状态、置信度、内建资料类型与状态、事实和故事线状态改为中文显示，`world_rule` 显示为“世界规则”。服务与 store 保留 `aliases` 字段，写入仍提交稳定 ID。
+
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` 通过（`tsc --noEmit`、Vite 1808 modules；构建仍有既有 JS chunk >500 kB 警告）。刷新 `http://127.0.0.1:8765/` 并选择“示例作品 → 故事资料 → 示例人物”：浏览器可访问性树显示左栏“世界规则”、关系卡“示例世界 · 位于 · 有效”；关系下拉 18 个类型均为中文，DOM option 的 value 仍是 `romantic`、`located_in` 等稳定 ID。未运行自动化测试。
+
+未做 / 风险 / 阻塞：作者自定义类型继续显示其服务端名称；未知关系 ID 回退为“其他关系”，不把内部 ID 暴露给界面。未改后端/API 或数据库，也未重启后端。
+
+退出条件逐项结论：截图所示英文类型名与关系枚举已在运行页面替换为中文；关系类型菜单及关系卡状态均已核对；接口和值保持不变。未据此宣称故事资料其他文案或全站已全部通过逐帧验收。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；保留此前已有的其他修改。
+
+下一步：继续按 Figma 视觉差异盘点收敛其他待核项；新增关系类型优先使用服务端中文别名。
+
+### DEV-20261002-012 — 后端巨石职责盘点（只读）
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“先做巨石职责盘点”；承接上一轮关于后端顶层裸文件是否要归目录的讨论（结论：不先搬目录，先量化职责混装）。
+
+改动范围与原因：只读分析，未改任何运行时代码。新增 [后端巨石职责盘点](implementation/backend-monolith-inventory.md)，按 AST 结构、静态 import 图、方法级外部调用面与近似关键词分类，盘点 12 个候选模块：`story_state.py`（7887 行 / 199 方法 / 24 表 / 44 importer / 116 处文档锚点）、`agent_store.py`（7208 行 / 148 方法 / 20 表 / 11 importer）、`agent_service.py`（3869 行，`_run_turn` 单方法 870 行）、`story_knowledge.py`（4027 行，89 个顶层函数，另有 602 行的 `sync_story_rule_documents` 内嵌 5 个闭包）、`ai.py`、`utils.py` 等。登记三条硬约束（事务与 schema owner 不可拆；DDL 已分 `story_state._initialize` / `story_schema` / `agent_store._initialize_task_schema` 三处共 58 张表；`story_state` 44 个 importer 必须保留同名 facade），并给出 `utils.py` → `story_knowledge.py` → `ai.py` → `agent_store.py` → `agent_service.py` → `story_state.py` 的建议顺序与每步 RED 守卫。工具脚本留在未提交的 `.scratch/`（`monolith_inventory.py`、`monolith_methods.py`、`classify_contexts.py`、`importers.py`），未纳入任何门。
+
+验证命令 / 环境 / 结果 / 证据：项目 venv 在 Windows 上为 `.venv/Scripts/python.exe`（AGENTS.md 记的 `.venv/bin/python` 在本机不存在）。`.venv/Scripts/python.exe scripts/docs_anchor_check.py docs/implementation/backend-monolith-inventory.md` → **锚点总数 0**（首版有 2 格裸路径加行号引用，已改为“第 N 行”表述）；`git diff --check -- docs/implementation/backend-monolith-inventory.md` 退出码 0。取证哈希在文档 §0 锁定（`story_state.py` `a3d1892c9e46…`、`agent_store.py` `a5e88533f960…`、`agent_service.py` `f05f304f7ccb…`、`story_knowledge.py` `267bc5f3cb6d…`、`ai.py` `25431c3e0526…`、`utils.py` `beee33e01fd7…`）。本轮**未运行任何测试**：只读盘点无行为改动，且树内有并发写入者与运行中的 8765 服务。
+
+未做 / 风险 / 阻塞：未改运行时代码、未跑测试、未读取或写入真实 `data/.storyide/`、未使用真实 Provider。盘点期间检测到并发写入者改动 `backend/ai.py`、`tests/test_ai_providers.py`、`docs/DEVELOPMENT.md`、前端若干文件，以及运行服务写入真实 vault；文档所有数字以 §0 的 sha256 版本为准，重跑前需重新取哈希。**更正**：上一轮口头估算称“382 条变异锚点会整批失效”，实测变异电池 382 条 entry 中只有 37 条引用 backend 路径字面量，本盘点对象命中 `story_state` 4、`agent_store` 4、`story_rag` 1，`agent_service`/`story_knowledge`/`ai`/`utils` 为 0；主要成本是文档锚点与 importer/facade，以盘点文档 §4 为准。
+
+退出条件逐项结论：五个巨石、五个半边巨石与八个不候选模块均有行数/方法数/表数/importer/锚点/测试覆盖读数与代表符号行号；“不可拆边界”“建议顺序”“建议不做的事”已写入文档。未据此宣称任何拆分已完成或已验证。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本轮新增一个未跟踪文档，保留全部既有改动。
+
+下一步：等作者裁定是否按建议顺序开工（建议从 `utils.py` 试点）；开工前先确认树内无其他写者，再按 R 轮流程先写 RED。
+
+### DEV-20261002-013 — 巨石拆分第 1 步：`backend/utils.py` 拆 6 个平铺模块（差分方案 D1–D6）
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“写差分方案后开始实施”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md)，盘点见 [后端巨石职责盘点](implementation/backend-monolith-inventory.md)（DEV-20261002-012）。本次实施第 1 步（`utils.py`），第 2–6 步未开工。
+
+改动范围与原因：`backend/utils.py`（1224 行）按职责拆为 6 个平铺模块并留 facade —— `backend/pagination.py`（99 行，分页）、`backend/vault_paths.py`（189 行，路径安全/命名/媒体类型/目录发现）、`backend/vault_scan.py`（387 行，vault 扫描 + 标签/链接提取缓存 + 索引标签查询）、`backend/vault_notes.py`（338 行，笔记读写/搜索/反链）、`backend/vault_folders.py`（82 行，文件夹生命周期）、`backend/note_templates.py`（162 行，模板与占位符）；`backend/utils.py` 变 154 行 facade（71 个原顶层绑定全部保留，含 `Path`/`note_index`/`logger` 等意外再导出）。**方案起草时的 7 模块切法经差分发现不无环**：`get_all_tags`/`get_notes_by_tag` 需要 `ensure_index_built`（必须与 `scan_notes_fast_walk` 同模），而 `get_tags_and_links_cached` 需要 `parse_tags`，于是 `note_tags` 独立会成环；插函数级 lazy import 会改动函数体、与 D3 冲突。故把 `parse_tags`/`get_all_tags`/`get_notes_by_tag` 并入 `vault_scan`（它们本就是扫描产出的标签层），最终 6 模块。`backend/note_index.py` 只改一行：函数体内 `from .utils import parse_tags` → `from .vault_scan import parse_tags`（环从 `note_index → vault_scan → note_index` 的导入期环降为调用期 lazy import）。新增两个测试：`tests/test_utils_split_contract.py`（D1 公共面冻结 / D2 身份等价 / D4 无回指 / 修环守卫）与 `tests/test_vault_note_modules.py`（搬移面行为与跨模块缓存一致性锁）。
+
+差分门（方案 §2；本步逐门结果）：
+
+- **D1 公共面冻结**：以搬移前 AST 取出 71 个顶层绑定（含私有名与意外再导出），facade 逐名 `hasattr` 通过；`backend.utils` 的 71 个名字一个不少。
+- **D2 身份等价**：46 个搬移符号在 `backend.utils.X is <owner>.X` 逐名通过（缓存 `_tag_cache`/`_links_cache`/`_SCAN_WALK_CACHE` 也是同一个 dict 对象，不是副本）。
+- **D3 搬移不改写**：`.scratch/utils_split_proof.py` 逐定义比较归一化 AST（`ast.dump`）：**47 个定义（46 个搬移 + `logger`）全部与基线相同**，退出码 0；基线 `.scratch/utils_original.py` 的 sha256 前 12 位为 `a5358affd2a4…`，与 `git show HEAD:backend/utils.py` 一致（工作树是 CRLF，比较前按 LF 归一）。模块体由 AST 行区间切片生成，不是重写。
+- **D4 无回指**：6 个新模块的 import 集合里没有 `utils`；`note_index` 的反向 lazy import 已改指 `vault_scan`。
+- **D5 调用点零改动**：21 个 importer（`main`、`context_builder`、`story_knowledge`、`story_documents`、`export`、`share`、`story_rag`、`context_prep`、`attachment_service`、`document_service`、`note_index` 等）一行未改；`git diff` 里只出现 `backend/utils.py` 与 `backend/note_index.py` 这 2 个后端文件。
+- **D6 打包/锚点/变异**：平铺模块落在已登记的 `backend` 包内，`pyproject.toml` 的 `packages` 未动（无安装门成本）；`docs_anchor_check.py` 退出码 0（2841 项，符号不存在 0）——为此把 5 处指向 `backend/utils.py` 的历史符号锚点改指 `backend/vault_notes.py` 并注明拆分前位置；mutation `--check-anchors` 382 条中 2 条 broken、2 条同文多处，**均非本次改动**（见下）。
+
+验证命令 / 环境 / 结果 / 证据：venv 为 `.venv/Scripts/python.exe`（本机 Windows；AGENTS 记的 `.venv/bin/python` 不存在）。
+
+- 新守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_utils_split_contract.py tests/test_vault_note_modules.py` → **67 passed**；加 vaultguard（`PYTHONPATH=tests … -p vaultguard`）同样 **67 passed**，`[vaultguard] clean`。
+- 聚焦回归：bootstrap + agent scope 六件套 **142 passed**；workspace/document/attachment **128 passed, 4 failed**（全为 Windows 符号链接特权 `WinError 1314`）；discovery/story surfaces/knowledge/tool-scope **38 passed**。
+- 全量：`.venv/Scripts/python.exe -m pytest -q` → **2025 passed, 12 skipped, 16 failed in 644.75s**。
+- 失败归因（`git worktree add .scratch/head-baseline HEAD --detach` 后用同一 venv 重跑同一批 node id）→ 在 HEAD 基线同样 **14 failed, 2 passed**：4 条 `test_agent_bash_safety`/`test_agent_rebuild` 与 10 条符号链接用例（`WinError 1314` 客户端无特权）是既有环境失败，与拆分无关；HEAD 上通过而当前失败的 2 条是：① `test_story_record_routes_live_in_a_main_independent_router`（`assert len(routes) == 72` 实测 74）—— 并发写入者正在 `backend/http/routers/story_records.py` 加 2 条路由（+32 行），尚未同步该冻结计数；② `test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` —— 本步 6 个新文件与写入者 1 个新文件未入 Git index（方案 §7 已登记，不 stage 用户工作树）。**按此归因，本步引入的失败为 0。**
+
+未做 / 风险 / 阻塞：纯重排，无行为、API、schema、备份范围或日志面变化（`logger` 仍取 `logging.getLogger("uvicorn.error")`）。未提交、未暂存；保留全部既有改动。**树内有并发写入者**：本阶段内 `backend/ai.py`、`backend/story_state.py`、`backend/main.py`、`backend/agent_runtime/provider.py`、`backend/http/routers/story_records.py`、`backend/http/routers/story_settings.py`、前端若干文件与真实 vault 都在被另一进程改动，全量套件因此跑在混合树上；上述路由计数失败即其产物。`p02_mutation_proof.py --check-anchors` 报的 2 条 broken 也不是本步：MX129 的锚点文字在 `git show HEAD:backend/story_rag.py` 里就已不存在（该窗口逻辑早已改成 `_outside_embedded_marker(content, start)`，电池锚点未跟），P9 的目标测试节点被写入者在 `tests/agent_runtime/test_provider_openai_compat.py` 改掉（HEAD 里存在、当前工作树里不存在）；2 条同文多处（MX9/MX134）为 N06 已记录的既有项。未运行：真实 Provider canary、真实 vault 读写、Docker、wheel/安装完整证明、前端与浏览器门（均与本次后端重排无关）。
+
+退出条件逐项结论：第 1 步的 6 个模块与 facade 已落地，D1–D6 六门逐项通过（D6 的两项既有噪声已归因）；`utils.py` 从 1224 行降为 154 行 facade，职责分散到 6 个单职责模块；无调用点被迫修改。不宣称第 2–6 步已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 6 个未跟踪模块与 2 个未跟踪测试文件，并修改 `backend/utils.py`、`backend/note_index.py`（1 行）、5 处文档锚点、本档案与计划/README。
+
+下一步：按方案 §5 增量推进第 2 步（`story_knowledge.py` 拆 rules / record-docs / graph / tags，并把 602 行 `sync_story_rule_documents` 的 5 个内嵌闭包提为可测顶层函数），先写 RED 守卫再实施；开工前确认树内无其他写者，并重取文件哈希。
+
+### DEV-20261002-014 — 巨石拆分第 2 步：`backend/story_knowledge.py` 拆 4 个模块 + 提升 11 个闭包
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 2 步，盘点见 [后端巨石职责盘点](implementation/backend-monolith-inventory.md)。本步分两段：2a 模块化搬移、2b 闭包提升（行为重构）。
+
+改动范围与原因：`backend/story_knowledge.py`（4027 行）按职责拆为 4 个平铺模块并留 282 行 facade —— `backend/story_rule_documents.py`（1448 行：规则文档解析/渲染/块改写 + 规则词汇与别名表）、`backend/story_record_markdown.py`（1768 行：记录 markdown 块 + 同步/更新用例）、`backend/note_tags.py`（389 行：标签归一化/frontmatter 改写/批量操作）、`backend/knowledge_graph.py`（549 行：统一图谱投影与反链视图）；`story_knowledge.py` 只再导出 144 个搬移前存在的名字（112 个自有符号 + 32 个历史再导出，含 `StoryStateError`、`note_index`）。2b 把 `sync_story_rule_documents`（602 行）内嵌的 **11 个闭包全部**提为顶层函数（`mark_created`/`mark_updated`/`mark_deleted`/`mark_skipped`/`process_entity`/`process_relationship`/`process_fact`/`can_reconcile`/`source_belongs_to`/`entity_natural_key`/`remove_stale_record`），捕获变量按 `symtable` 的真实自由变量表算成关键字参数（`result`/`store`/`view`/`entities`/`notes_root`），函数体逐行未改。
+
+差分门（2a 搬移）：
+
+- **D1 公共面冻结**：以搬移前 AST 取 144 个顶层绑定，facade 逐名 `hasattr` 通过。
+- **D2 身份等价**：112 个搬移符号 `backend.story_knowledge.X is <owner>.X` 逐名通过；`_STORY_RULE_WRITE_LOCK` 仍是同一个 `RLock` 对象（规则层持有、记录层导入，两处副本会让互斥静默失效，已加断言）。
+- **D3 搬移不改写**：`.scratch/sk_proof.py` 逐定义比较归一化 AST → **112 个定义全部与基线相同**（基线 `.scratch/sk_original.py` sha256 前 12 位 `118fa5586ccc…` = `git show HEAD:backend/story_knowledge.py`）；`sync_story_rule_documents` 单列为 2b 的重构项，改用行为锁。
+- **D4 无回指**：4 个新模块不 import `story_knowledge`；额外钉住“规则层不得 import 记录层”（A→B 会成环）。分层单向：`note_tags` ← `knowledge_graph`；`story_rule_documents` ← `story_record_markdown`。
+- **D5 调用点零改动（一处登记偏差）**：生产代码 11 个 importer 一行未改；**测试改了 1 个文件**——`tests/test_story_knowledge_cas.py` 的两处 `monkeypatch.setattr(story_knowledge, "_get_story_record", …)` 改指 `story_record_markdown`。原因：该测试注入的是实现模块的模块级全局，引擎在自身模块内解析这个名字；facade 只再导出同一个对象，改 facade 上的属性不再进入引擎。这是仓库既有做法（R 轮把 test caller 迁到新 owner），登记为非等价项。
+- **D6 打包/锚点/变异**：平铺模块不新增子包，`pyproject.toml` 未动；`docs_anchor_check.py` **exit 0**（2842 项，符号不存在 0）——为此把 20 处指向 `backend/story_knowledge.py#…` 的历史锚点机械改指新 owner 模块（19 处长式 + 1 处 `#backend/…` 前导 `#` 写法）；mutation `--check-anchors` 382 条仍是那 2 条既有 broken（MX129 锚点文字在 HEAD 的 `story_rag.py` 里就已不存在、P9 目标测试被并发写入者改掉）与 2 条既有同文多处，非本步引入。
+
+2b 的门（行为重构，不用 AST 相等）：
+
+- **行为快照锁** `tests/test_story_rule_sync_projection.py`：四个场景（首次创建 2 实体+1 关系+1 事实+1 故事线并跳过 1 条未注册关系类型、重复同步幂等、作者删块后的反向同步、重跑第 3 次）的规范化投影（掩掉 uuid 后的 created/updated/deleted/skipped/errors/warnings/documents + 每个文档的 status/entry_count/applied）。`GOLDEN` 在**改动前**用 `SYNC_LOCK_CAPTURE=1` 采集并内联；提升后逐字段不变。
+- **函数体逐行证明** `.scratch/lift_proof.py`：11 个提升后的函数体与原始闭包体逐行相同（只多出文档化的 `result=`/`store=`/`view=`/`entities=`/`notes_root=` 关键字实参），退出码 0。
+- **语句序列证明** `.scratch/stmt_proof.py`：搬移后 113 条模块级语句与基线 113 条完全一致；提升后只剩 12 条已登记差异（`sync_story_rule_documents` 1 条被改 + 11 条新顶层函数）。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 新守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_story_knowledge_split_contract.py` → **123 passed**；行为锁 `tests/test_story_rule_sync_projection.py` + `tests/test_story_knowledge_cas.py` → **26 passed**。
+- 聚焦回归（两批）：① knowledge/surfaces/revision/document-workspace/workspace-router/story-settings/discovery/project-entry/chapters/rag-invalidation/tool-scope → **197 passed, 2 failed**（2 条为 Windows 符号链接特权 `WinError 1314`，已在 HEAD 基线复现的既有环境失败）；② split-contract/knowledge/cas/projection/surfaces/revision/narrative-director/context-prep/project-entry/tool-scope/agent-tool-scope → **361 passed**。
+- 反向验证：D3 的 112 项、lift_proof 的 11 项、行为锁的 4 场景、语句序列的 113/113 均有独立脚本可重跑（都在未提交的 `.scratch/`）。
+
+未做 / 风险 / 阻塞：**本步抓到并修掉一个真缺陷**——第一版拆分器只识别“绑定名字的语句”（def/class/assign），把 `_KNOWN_RULE_SECTION_TITLES.update(('事实','关系事实','fact','facts'))` 这条**纯语句**整条漏掉了，于是解析层少了 4 个小节标题，事实块被并进关系小节解析，`tests/test_story_knowledge_cas.py` 5 条红（其中 4 条当场证明了我的改动是唯一原因：HEAD 工作树 + 并发写入者的 `story_state.py` 下同样用例全绿）。修法是让拆分器按“语句”而不是“名字”工作（按语句触碰的名字归属模块，无法唯一归属就拒绝运行），并新增通用门 `stmt_proof.py`（回头复核第 1 步：无 MISSING）。其余：未提交、未暂存；树内并发写入者继续改动 `backend/ai.py`／`story_state.py`／`main.py`／`story_records.py`／前端，本步只碰上述 4+1 个后端文件与 2 个测试文件。第 2 步的两个大模块仍偏大（1448 行 / 1768 行），进一步拆分（把记录块的渲染与同步引擎分开）留作后续候选，不在本步声明完成。
+
+退出条件逐项结论：第 2 步的 4 个模块与 facade 已落地，11 个闭包已提为顶层可测函数；D1–D4、D6 逐项通过，D5 的 1 处测试偏差已登记；D3 的 1 项非等价由行为锁承担。不宣称第 3–6 步已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 4 个未跟踪模块与 2 个未跟踪测试文件，并修改 `backend/story_knowledge.py`、1 个测试文件、20 处文档锚点、本档案与方案状态。
+
+下一步：第 3 步 `backend/ai.py`（2463 行）：拆 model settings/snapshot、provider 注册解析、models.dev 目录缓存、输出校验/任务协议；`provider_credentials.py` 的凭证存储边界不动；先写 RED 守卫再实施。
+
+### DEV-20261002-015 — 巨石拆分第 3 步：`backend/ai.py` 拆 5 个无环模块
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 3 步，盘点见 [后端巨石职责盘点](implementation/backend-monolith-inventory.md)。凭证存储边界（`provider_credentials.py`）按要求不动。
+
+改动范围与原因：`backend/ai.py`（拆分前 2526 行，含工作树里并发写入者的既有改动）按依赖方向拆为 5 个平铺模块并留 244 行 facade —— `backend/provider_contracts.py`（153 行：错误类、`ModelRequest`/`ModelResult`/`Provider` 协议、`input_fingerprint`、`OfflineProvider`）、`backend/model_catalog.py`（260 行：模型元数据与 models.dev 目录缓存）、`backend/model_output.py`（366 行：故事任务输出协议与输出校验）、`backend/provider_openai.py`（558 行：OpenAI 兼容客户端、`FakeProvider`、reasoning effort 映射）、`backend/model_settings.py`（1251 行：设置表/快照/守卫、provider 注册表与 `provider_for`）。facade 再导出 125 个搬移前存在的名字。
+
+**分层不是按“块大小”而是按依赖解出来的**：`provider_for` 读设置值与密钥解析，而 `_public_settings` 又读 `PROVIDERS` 与 reasoning 选项 —— 这两个方向互相依赖，因此“设置/快照”与“provider 注册/解析”必须落同一个模块；`OfflineProvider` 也不能与 `ModelRequest` 分开（后者的默认工厂在前者的类体求值时就要存在），故它留在 contracts 层。落定后的拓扑序：`provider_contracts` → `model_catalog` → `model_output` → `provider_openai` → `model_settings`，`.scratch/ai_cycle.py`（graphlib）复核无环。
+
+差分门：
+
+- **D1 公共面冻结**：这次不用 AST 推断，而用**运行时命名空间**（`vars(backend.ai)`，125 个非 `__` 绑定）—— 前两步的 AST 取法漏掉了 `AnnAssign` 形式的全局（本文件有 4 个），运行时面是权威读数。
+- **D2 身份等价**：97 个搬移符号 `backend.ai.X is <owner>.X` 逐名通过；`PROVIDERS` 与 `_SETTINGS_LOCK` 仍是同一个对象（注册表与锁被复制会让品牌静默丢失、互斥静默失效）。
+- **D3 搬移不改写**：`.scratch/ai_proof.py` 对 97 个定义比较归一化 AST（基线 `.scratch/ai_original.py` = 拆分前的工作树副本，因为本文件早被并发写入者改过、不能用 HEAD）→ **全部相同**；`.scratch/stmt_proof.py` 语句序列 97/97，无漏搬。
+- **D4 无回指**：5 个新模块不 import `ai`；另钉住“provider 客户端不得反向依赖设置层”。
+- **D5 调用点零改动（测试面 4 个文件登记偏差）**：生产 importer 一行未改；**测试改了 4 个文件**（`test_agent_contracts.py`、`test_agent_context_budget.py`、`test_ai_jobs_rag.py`、`test_ai_providers.py`）。原因是同类陷阱的两种朝向，两者都在此登记：
+  1. **模块级 import → 必须打“读者”模块**：`model_settings` 在导入期把 `get_provider_profile`、`OpenAICompatibleProvider` 绑进自己的命名空间，于是 `monkeypatch.setattr("backend.ai.X")`（facade）和 `setattr("backend.provider_credentials.X")`（定义处）都打不到它，必须打 `backend.model_settings.X`。
+  2. **函数内 lazy import → 打 facade 才对**：`story_rag` 在函数体里 `from .ai import OpenAICompatibleProvider`，调用时才从 facade 取属性，所以那 3 条 RAG 用例必须继续打 `backend.ai.OpenAICompatibleProvider`（我一开始按“定义处”改过去，3 条当场红，才量出这条区别）。
+  新增永久门 `tests/test_facade_patch_discipline.py`：扫描全套件，凡 monkeypatch 打在 facade 上而实现读的是 owner 模块全局的引用即判红，并识别“函数内 lazy import”这一合法例外；本步它先说 12 处，修完为 0。
+- **D6 打包/锚点/变异**：平铺模块不新增子包，`pyproject.toml` 未动；`docs_anchor_check.py` **exit 0**（2838 项）—— 为此修 10 处：3 处符号锚点改指新 owner（`_refuse_if_provider_config_drifted`→model_settings、`endpoint_path`→provider_openai 的类成员、`OpenAICompatibleProvider.list_model_details`→provider_openai），3 处行号锚点改成能活着的符号（stdlib 客户端→`provider_openai.py#OpenAICompatibleProvider`、建表语句→`model_settings.py#_ensure_settings_table`、context_window 解析顺序→`model_settings.py#_settings_values`），1 处历史行号改散文（“第 1385 行”），3 处**锚点语法举例**（MX96/ANCHOR_RE 说明里的 `backend/ai.py` 第 1627 行）改成不含 `path:行号` 的写法，避免把举例当引用。变异电池预检：8 条锚点文字原在 `backend/ai.py`，已改指 `model_settings.py`（7）与 `provider_openai.py`（1），预检回到既有的 2 条 broken（MX129 锚点早已过时、“收集测试本身就失败”是并发写入者删掉的测试节点）与 2 条既有同文多处，**非本步引入**。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_ai_split_contract.py tests/test_facade_patch_discipline.py` → **114 passed**。
+- 聚焦回归（12 个文件：providers/api/jobs-rag/credentials/story-settings-router/agent_runtime 的 provider 契约与注册/context-budget/agent-contracts/narrative-director/rag-invalidation/ai-split）→ **338 passed, 0 failed**。
+- 归因：本步失败的**只有**上表 4 个测试文件的 12 处 facade patch（全部修完转绿）；环境类失败（Windows 符号链接特权、bash 缺失）与并发写入者改动不计入本步结论。
+- 未跑：完整 mutation battery（本仪器会原地改写生产文件、要求独占树，树里有并发写入者，按仓库既有口径不跑）；未触碰真实 vault 与真实 Provider。
+
+未做 / 风险 / 阻塞：`model_settings.py` 仍有 1251 行（设置存储 + 注册表 + `provider_for` 三件事绑在一起，原因是上面那条双向依赖）；再拆需要先把“设置读取”与“provider 装配”之间的环拆开（例如让 `_public_settings` 只吃一个已解析的快照映射），属后续候选，不在本步声明完成。未提交、未暂存。
+
+退出条件逐项结论：第 3 步的 5 个模块与 facade 已落地；D1–D4、D6 逐项通过，D5 的 4 个测试文件偏差已登记，D3 的基线用工作树副本而非 HEAD 已说明理由。不宣称第 4–6 步已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 5 个未跟踪模块与 2 个未跟踪测试文件，并修改 `backend/ai.py`、4 个测试文件、10 处文档锚点、`scripts/p02_mutation_proof.py`（8 处锚点 + 2 个常量）、本档案与方案状态。
+
+下一步：第 4 步 `backend/agent_store.py`（7208 行）外提 schema/迁移（`_initialize_task_schema` 419 行、`_preflight_task_schema` 143 行、`_initialize` 290 行）为新模块，store 保留 facade 与写前门；先写 RED 守卫再实施。
+
+### DEV-20261002-016 — 巨石拆分第 4 步：`backend/agent_store.py` 外提 schema/迁移
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 4 步。本步只搬 DDL/迁移，连接、锁与写前门仍归 store。
+
+改动范围与原因：`backend/agent_store.py`（6207 行 → 拆分前 7208 行）把 11 个 schema/迁移成员提为顶层函数，落在 `backend/agent_store_schema.py`（1091 行）：`_agent_task_tables`、`_preflight_task_schema`（143 行）、`_create_event_recovery_tables`、`_create_task_session_indexes`、`_create_task_summary_indexes`、`_create_task_decision_indexes`、`_create_task_batch_tables`、`_create_task_batch_control_table`、`_initialize_task_schema`（419 行）、`_initialize`（290 行 → `initialize_agent_schema(connection, project_id)`）、`get_agent_schema_version`；9 个 schema 版本常量一并搬走。store 侧保留**同名、同签名的薄委托成员**：`AgentStore._preflight_task_schema(connection)`（story_state 直接调它）、`AgentStore.get_agent_schema_version(store)`（story_backup/upgrade 调它）、`store._initialize()`（保留 `with self._lock, self._connect()`，只把连接交给模块）都照旧可用。另有三个**非 schema 专属**的小助手（`_now`/`_json`/`_attempt_usage_json`，迁移代码与 store 其余部分共用）落在更底层的 `backend/agent_store_util.py`（55 行），而不是塞进 schema 模块——否则 store 会为通用助手反向依赖 schema 层。
+
+差分门：
+
+- **本步的“行为锁”不是公共面而是数据库形状**（schema owner 搬家最怕 DDL 变了）：`tests/agent_store_schema_shape.json` 在拆分前采集一次，含 117 个 sqlite_master 对象（56 张表 + 61 个索引，SQL 归一化）与每张表的 `PRAGMA table_info`（列名/类型/notnull/pk）加 `schema_version`；`tests/test_agent_store_schema_split.py::test_the_built_database_shape_is_unchanged` 逐字段断言不变。
+- **D3 搬移不改写**：`.scratch/step4_proof.py` 把原方法体取出、只做**接收者改名**（`cls._agent_task_tables`→`agent_task_tables`、`cls._create_*`→`create_*`、`cls./self._preflight_task_schema`→`preflight_task_schema`、`self.project_id`→`project_id`）后与新函数体比 AST → **14 个函数体（11 个搬移 + 3 个助手）只差这些改名**，`_initialize` 唯一的结构变化是丢掉 `with self._lock, self._connect()` 包装（锁与连接仍是 store 的所有权）。
+- **D2 的等价物是委托证明**：方法不能谈“同一个对象”，所以守卫改成“把 spy 打进 **store 模块的全局**（facade 读的就是它），调用类门面/实例门面，断言 spy 被调用”，并额外断言 `store._initialize()` 走 `initialize_agent_schema` 且第二次执行仍是幂等 no-op。第一版守卫把 spy 打进 schema 模块，结果 5 条测试**因为别的原因**变绿（初始化内部互相调用也会命中 spy），已改成打 store 侧——这正是第 3 步量出的“打读者模块”那条规则的延续。
+- **D4 无回指**：`agent_store_schema` / `agent_store_util` 都不 import `agent_store`（有断言）。
+- **D5 调用点零改动**：生产 importer 一行未改（story_state/story_backup/upgrade 仍按老形状调用）；后端 diff 只有 `backend/agent_store.py` 一个被改文件 + 2 个新模块。
+- **D6 打包/锚点/变异**：`docs_anchor_check.py` **exit 0**（2841 项，facade 同名成员让原锚点继续成立）；变异电池预检里 **K9** 的锚点（`UNIQUE(project_id, session_id), FOREIGN KEY(...) ON DELETE CASCADE`）随 DDL 搬进 schema 模块并**缩进由 20 格变 16 格**，已改指新常量 `AGENT_STORE_SCHEMA` 并按新缩进重写锚点与替换文本；`p02_mutation_proof.py K9` 实跑 **KILLED（1 failed），全部文件已按快照还原 True**，证明搬移后的 DDL 仍在电池覆盖内。
+
+顺带修掉的第 3 步余波（本步 D6 才暴露）：`tests/test_docs_anchor_check.py` 用 `backend/ai.py` 当“真实模块 + 真实行号”的夹具，而 `update_model_settings` 已随 step 3 搬进 `model_settings.py`，于是该文件在**收集期**就断言失败（`_worktree_ai_line` 找到 0 处），并连带把变异预检里的“收集测试本身就失败”那条噪声点亮。修法：工作树那部分夹具改指 `backend/model_settings.py`（helper 更名 `_worktree_settings_line`），而声明历史基准 `fb2e21e` 的那几格**保持 `backend/ai.py` 的第 1500 行**（那个 commit 里符号就在那儿），硬编码的 1500/1627/1591 就地改成 1252 行内的 1200/1150。现该文件 **44 passed, 12 skipped**，变异预检的收集噪声随之消失（只剩既有的 MX129 与并发写入者删掉的 P9 节点两条）。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_agent_store_schema_split.py` → **9 passed**；`tests/test_docs_anchor_check.py` → **44 passed, 12 skipped**。
+- 聚焦回归：`tests/agent_runtime` + agent_tasks/durability/artifacts/p08_checkpoint/backup_restore_gates/upgrade_workflow → **449 passed**；story_state/story_api/project_deletion_gates/project_backup_service/agent_diagnostics/agent_event_recovery/agent_release_hardening/agent_memory → **154 passed, 5 failed**，5 条全是本机 Windows 符号链接特权（`WinError 1314`）环境失败，已在 HEAD 基线复现（第 1 步归因时一次做掉）。
+- 归因：本步没有引入任何失败；并发写入者改动（ai.py/story_state.py/main.py/story_records.py/前端）不计入本步结论。
+- 未跑：完整 mutation battery（只跑 K9 单条；全量会长时间原地改写生产文件，树内有并发写入者）；未触碰真实 vault 与真实 Provider。
+
+未做 / 风险 / 阻塞：`agent_store.py` 从 7208 行降到 6207 行，仍是本仓第二大文件（148 个方法里 ~110 个领域方法未动）；本步只兑现“schema/迁移外提 + 写前门保留”。未提交、未暂存。
+
+退出条件逐项结论：schema/迁移代码已在独立模块，store 保留连接/锁/写前门与同名门面；数据库形状、版本门、委托路径、变异覆盖四项均有证据；不宣称第 5–6 步已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 2 个未跟踪模块与 1 个形状金样本 + 1 个守卫测试，并修改 `backend/agent_store.py`、`tests/test_docs_anchor_check.py`、`scripts/p02_mutation_proof.py`（K9 锚点 + 1 个常量）、本档案与方案状态。
+
+下一步：第 5 步 `backend/agent_service.py`（3869 行）把 `_run_turn`（870 行）阶段化；属行为重构，先写阶段级特征测试锁住事件序列与终态。
+
+### DEV-20261002-017 — 巨石拆分第 5 步：`agent_service._run_turn` 阶段化（行为重构 + 行为快照锁）
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 5 步。本步是**行为重构**（不是搬文件），按方案 §2.2 与 §3.3 用**行为快照锁**代替 D3 的 AST 相等。
+
+改动范围与原因：`backend/agent_service.py` 的 `AgentService._run_turn` 由 870 行单方法拆成阶段方法 + 207 行协调器。新增一个模块级 `_StreamPhaseState`（dataclass，承接原 9 个 `nonlocal` 流式单元）与 10 个阶段方法：
+
+| 阶段 | 方法 | 行数 | 来源 |
+| --- | --- | --- | --- |
+| 准入 | `_admit_claimed_attempt` | 53 | `_wait_for_turn_order` 取消终态 + 领租约循环 |
+| 上下文装配 | `_prepare_claimed_run` | 349 | 原 347L `prepare_claimed_run` 闭包 |
+| provider 流 | `_drive_harness` | 60 | `harness.run/resume` + flush + 状态判定 |
+| 事件/工具 | `_handle_harness_event`（另有流式三兄弟 `_flush_assistant_delta_buffer`/`_timed_assistant_delta_flush`/`_schedule_assistant_delta_flush`） | 94 | 原 `on_event` 与流式闭包 |
+| 持久化/成功终态 | `_settle_run_result` | 103 | pending 落库 / `finalize_success` |
+| 取消终态 | `_settle_canceled_run` | 46 | `CoreRunCanceled` 分支 |
+| 失败终态 | `_settle_failed_run` | 89 | 通用 `except Exception` 分支 |
+
+协调器 `_run_turn` 只串阶段：准入 → 前言（start events + 准备 + 冻结 artifact 规格）→ 心跳 → `_drive_harness` → `_settle_run_result`；`except CoreRunCanceled`/`except Exception` 分别落 `_settle_canceled_run`/`_settle_failed_run`；`finally` 仍是锁/清理/唤醒。**没有换代码路径**：分支顺序、事件顺序、终态码、`AgentConflict` 静默返回、准备阶段 `AgentEngineBlocked` 的 `code=reason` 都照旧。
+
+差分门：
+
+- **D1 公共面冻结**：AST 顶层名 `git show HEAD` vs 工作树 = 少 0 个、只多 `_StreamPhaseState`；`AgentService` 方法集合少 0 个。新增的 11 个名字全是私有（`_` 前缀）。
+- **D3（行为快照锁，登记为非等价）**：新增 `tests/test_run_turn_phases.py`，在**拆分前**用 `TURN_PHASE_CAPTURE=1` 从 HEAD 原实现采到 `GOLDEN`，锁三种终态：正常流式成功、provider 不完整被拒（`provider_unavailable`）、作者取消（`canceled`）；每条锁 **持久化事件类型序列 + turn/attempt 终态 + error_code**。实测把 `HEAD:backend/agent_service.py`（LF sha256 `bee6176744ca…`）临时放回工作树，GOLDEN 逐字通过；本步落地的 `backend/agent_service.py`（sha256 `1ebb8460c29c…`）同样逐字通过、连跑 3 次稳定。非等价项按 §2.2 登记：`__module__`/`inspect.getsource`/调用帧/私有方法名变了，日志 logger 名与生产调用面未变。
+- **D2（阶段化等价物）**：`test_the_lifted_phase_methods_are_used_by_a_turn` 把 9 个阶段方法逐个包 spy，跨“成功 + 被拒 + 取消”三个回合断言每个阶段至少被调用 1 次 —— 否则“阶段化”就只是改名、旧块仍 inline。
+- **D4 无回指**：本步不新增模块（`_StreamPhaseState` 与原方法同文件），无回指环。
+- **D5 调用点零改动**：`agent_service` 的生产 importer（`backend/agent_host.py`、`backend/main.py`，以及经 `agent_host` 的 HTTP 路由）未因本步改一行；本步只写 `backend/agent_service.py`、新增 `tests/test_run_turn_phases.py`、重指 `scripts/p02_mutation_proof.py` 的 8 条锚点。（共享树里 `backend/main.py` 等文件的既有改动来自并发写入者，不计入本步。）
+- **D6 打包/锚点/变异**：无新模块 → `pyproject.packages` 不动；`docs_anchor_check.py` **exit 0**（2842 项，OK 710）；变异预检从拆分后一度 5+3=8 条 BROKEN 回到**只剩既有的 MX129/P9（+MX9/MX134 多处同文）**；重指后的 **H11 H14 Q7 V3 Z8 U6 V1 V2 实跑 8/8 KILLED，全部文件按快照还原 True**，且 `agent_service.py` 与脚本重生成结果**逐字节相同**。
+
+顺带修掉两处前序步骤余波（本步跑宽表才暴露）：
+
+- **第 4 步余波的 `tests/test_agent_p08_identity.py`**：`test_the_python_active_set_matches_the_partial_index` 仍从 `agent_store.py` 读 `idx_agent_v2_attempts_one_active` 的 DDL 字面量，而 DDL 已随 DEV-20261002-016 搬进 `agent_store_schema.py`，收集期直接 `IndexError`。修法：该测试引入 `agent_store_schema` 并新增 `SCHEMA_SOURCE`，只把 partial-index 那一格改指新 owner；`assert_attempt_transition` 的调用点仍读 `agent_store.py`。现 **8 passed**。
+- **第 3 步余波的 `tests/test_docs_anchor_symbolize.py`**：3 条用例的夹具把 `update_model_settings` 定位在 `backend/ai.py`，而它已随 DEV-20261002-015 搬进 `backend/model_settings.py`，断言 `len(hits)==1` 得 0。修法与 DEV-20261002-016 对 `tests/test_docs_anchor_check.py` 的一致：夹具与三处文档串改指 `backend/model_settings.py`。现该文件与 `test_docs_anchor_check.py` 合计 **49 passed, 12 skipped**。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 阶段锁：`.venv/Scripts/python.exe -m pytest -q tests/test_run_turn_phases.py` → **2 passed**（连跑 3 次稳定）；对 HEAD 原实现跑同一 GOLDEN → 通过。
+- 聚焦回归（`tests/agent_runtime` + 23 个 agent 相关文件，含本步两个守卫与前序修复）→ **694 passed / 2 failed**，2 条均为本机 Windows 环境阻塞：`test_basic_workspace_tools_are_scoped_and_operational`（`allowlisted executable is not available: printf`）与 `test_bash_cancellation_terminates_the_child_process`（同族 `sleep`），属既有 OPEN-016 一族，报错在 `backend/agent_tool_commands.py#_resolve_safe_executable`，与本步无关。
+- 文档/组织/发布路径：`tests/test_docs_anchor_check.py`、`tests/test_docs_anchor_symbolize.py`、`tests/test_backend_organization_boundaries.py` 全绿；`tests/test_release_paths.py::test_dockerfile_only_copies_files_a_clean_checkout_has` 仍红，offenders = 18 个**未入库在制品**（第 1–4 步新模块 17 个 + 并发写入者的 `frontend/src/features/story/storyLabels.ts`），按本仓既有口径记录：本步不新增模块、对这份清单**零贡献**，且“不 stage”是本次任务的硬约束。
+- 未触碰真实 vault、未跑真实 Provider canary、未跑全量变异电池（只跑 8 条命名条目）。
+
+未做 / 风险 / 阻塞：`_run_turn` 从 870 行降到 207 行，但 207 行里仍含前言（start events + 冻结 artifact 规格 + `_prepare_claimed_run` 调用）与 finally 清理 —— 这两段没有再拆，理由是它们是“回合前言/收尾”而非六阶段之一，且阶段边界已可单测。`AgentService` 仍有 80+ 方法未动（本步只处理 `_run_turn`）。未提交、未暂存。
+
+退出条件逐项结论：`_run_turn` 已按准入/上下文装配/provider 流/工具事件/持久化/终态阶段化；行为快照锁（事件序列 + 终态）在 HEAD 原实现与本步实现上逐字一致；阶段 spy 证明阶段真的被调用；D1/D5/D6 逐项通过；D3 按行为重构改为快照锁并登记非等价。不宣称第 6 步已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 1 个未跟踪守卫测试，并修改 `backend/agent_service.py`、`tests/test_agent_p08_identity.py`、`tests/test_docs_anchor_symbolize.py`、`scripts/p02_mutation_proof.py`（8 条锚点）、本档案与方案状态。
+
+下一步：第 6 步 `backend/story_state.py`（7887 行）：先图投影（读侧）外提，再逐域 repository 化（写侧，共用连接与事务），最后 commit/restore 定义 `snapshot(conn)/restore_rows(conn, commit_id)` 协议；连接/事务/`_initialize`/58 张表 DDL owner 不可拆。先写该域读写快照 RED。
+
+### DEV-20261002-018 — 巨石拆分第 6 步（增量 6a）：`story_state` 图投影（读侧）外提
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 6 步前半。本增量只做读侧图投影（纯 DTO 组装），不碰连接/事务/写入。
+
+改动范围与原因：新增 `backend/story_graph_projection.py`（纯模块，仅 import `typing`），从 `StoryStateStore` 提出四段纯组装：
+
+| 新符号 | 来源 | 说明 |
+| --- | --- | --- |
+| `graph_scope_judgeables(nodes, edges)` | `_story_graph_for_scope_snapshot` 前段 | 把全图 DTO 分成“可判范围的记录”与“结构边” |
+| `build_scoped_graph_response(...)` | `_story_graph_for_scope_snapshot` 后段（~90L） | 已判快照 → 带 verdict 的 scoped graph DTO |
+| `neighborhood_adjacency_query(...)` | `story_graph_neighborhood.adjacent` 的 SQL 构造 | entity/chapter 两分支的 SQL + 参数（thread 仍在 store 组装） |
+| `build_neighborhood_response(...)` | `story_graph_neighborhood` 后段（~150L） | 已扫快照 + POV verdict → 有界邻域 DTO（排序/截断/分页） |
+
+`StoryStateStore` 保留同名方法 `story_graph_neighborhood`（303L→203L，仍在 store 内做扫描/解码/位置校验/范围判定）与 `_story_graph_for_scope_snapshot`（110L→40L，仍在 store 内调 `story_graph()` 与 `filter_records_for_scope`），二者都是 facade 转调新模块。连接、事务、SQL 读、`filter_records_for_scope` 判定与 `_initialize` 全未动。
+
+差分门：
+
+- **D1 公共面冻结**：AST 顶层名 `git show HEAD` vs 工作树 = 少 0 个、增 0 个；`StoryStateStore` 方法集合少 0 个（工作树新出现的 `update_cognition`/`update_disclosure` 是并发写入者早于本步就有的改动，不计入本步）。
+- **D3 搬移不改写**：`.scratch/step6a_proof.py` 把两段搬移后的函数体与 `git show HEAD:backend/story_state.py` 里同名方法中的对应片段做**归一化 AST** 比较，只允许接收者改名（`self.project_id`→`project_id`；`clean_viewer/clean_at/clean_reader/clean_type/clean_id`→对应参数）→ **3/3 段 AST 相等**，加上 SQL 字面量/参数列表逐项在场检查 **6/6 通过，RESULT PASS**。
+- **D2/D4**：新增 `tests/test_story_graph_projection_split.py`（7 passed）：模块可导入且四个符号可调用；`StoryStateStore` 四个公共图入口都在；模块的 AST import 集合不含 `story_state`（回指会重建读侧依赖环）。另把该模块加进 `tests/test_backend_organization_boundaries.py#test_pure_story_rule_modules_have_no_io_imports_or_calls` 的硬编码纯模块名单（无 IO import/调用）。
+- **D5 调用点零改动**：`story_graph_for_scope`/`story_graph` 未改；44 个 importer 一行未动；本步只写 `backend/story_state.py`、新增 `backend/story_graph_projection.py` 与 `tests/test_story_graph_projection_split.py`。
+- **D6 打包/锚点/变异**：平铺模块落在已登记 `backend` 包 → `pyproject.packages` 不动；`docs_anchor_check.py` **exit 0**（2844 项，OK 712）；变异预检仍只剩既有的 MX129/P9（+MX9/MX134 多处同文），**story_state 两条（K11、MX126）实跑 KILLED，全部文件按快照还原 True**。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_story_graph_projection_split.py` → **7 passed**；行为金样本 `GOLDEN` 在**拆分前**用 `GRAPH_PROJECTION_CAPTURE=1` 从工作树原实现采得（`story_graph`/`story_graph_for_scope` 作者档与 POV 档/三种 `story_graph_neighborhood`），ID 用 monkeypatch 的确定性 `_new_id` 生成，原子串 20086 字符。
+- 聚焦回归（story_state/story_api/cognition/scope/navigation/surfaces/revision/snapshot/关系相位/可见性/工具面/canon/事件与伏线 + 本步守卫）→ **283 passed / 0 failed**。
+- 组织边界：`tests/test_backend_organization_boundaries.py` → **8 passed**。
+- 未触碰真实 vault、未跑真实 Provider canary、未跑全量变异电池（只跑 story_state 的 2 条命名条目）。
+
+未做 / 风险 / 阻塞：本增量只兑现“图投影（读侧）外提”；`story_state.py` **逐域 repository 化（写侧）与 commit/restore 的 `snapshot/restore_rows` 协议尚未开工**，将在后续 DEV 记录继续。`story_state.py` 仍 7887 行级别，`story_graph_neighborhood` 仍在 store（因它含 SQL 扫描与 live POV 判定，纯化只能搬后段）。未提交、未暂存。
+
+退出条件逐项结论：第 6 步的“先图投影（读侧）外提”已落地，D1/D3/D4/D5/D6 逐项通过；不宣称第 6 步整体完成，也不宣称写侧 repository 化或 commit/restore 协议已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 1 个未跟踪模块与 1 个未跟踪守卫测试，并修改 `backend/story_state.py`、`tests/test_backend_organization_boundaries.py`、本档案与方案状态。
+
+下一步：第 6 步增量 6b：写侧逐域 repository 化（共用连接与事务，store 保留 facade 与写前门），先选一域冻结读写快照 RED。
+
+### DEV-20261002-019 — 巨石拆分第 6 步（增量 6b-0）：`story_state` 共享词汇/纯助手外提到 `story_state_base.py`
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案见 [后端巨石拆分计划](superpowers/plans/2026-10-02-backend-monolith-extraction-plan.md) 第 6 步。写侧逐域 repository 化的**前置条件**：仓库模块不许回指 facade（D4），所以错误类、受校验枚举与纯值助手必须先落到更底一层的基座模块。
+
+改动范围与原因：新增 `backend/story_state_base.py`（246L，只 import `json`/`re`/`datetime`/`typing`/`schema_versions`），从 `story_state.py` 搬走 32 个顶层定义（共 166L）：两个错误类（`StoryStateError`/`StoryRevisionError`）、25 个枚举/常量（`ENTITY_KINDS`…`RELATION_TYPE_ALIASES`、`SCHEMA_NAME`/`SCHEMA_VERSION`）、五个纯助手（`_normalized_relation_key`/`canonical_relation_type`/`_now`/`_json_value`/`_pagination_window`）。`story_state.py` 用 `from .story_state_base import (...)` 全量再导出（D1），本文件从 7906L 降到 7751L。连接类、事务、`_initialize`、DDL、写入逻辑一律未动。
+
+差分门：
+
+- **D1 公共面冻结**：新增 `tests/test_story_state_base_split.py`，`FROZEN_SURFACE` 是 `git show HEAD:backend/story_state.py` 的全部 71 个顶层绑定；facade 一个不缺（35 passed）。
+- **D2 身份等价**：对 32 个搬走的名字逐个断言 `backend.story_state.X is backend.story_state_base.X`。
+- **D3 搬移不改写**：32/32 个搬走的定义与基线**逐字 AST 相等**（无接收者改名）→ `RESULT PASS`。登记非等价：`StoryStateError.__module__` 从 `backend.story_state` 变为 `backend.story_state_base`（§2.2 明列的模块归属变化）。
+- **D4 无回指**：基座模块的 AST import 集合不含 `backend.story_state`（test 断言）。
+- **D5 调用点零改动**：44 个 importer 一行未动（都是 `from backend.story_state import …`，facade 再导出保证同一对象）；本步只写 `backend/story_state.py`、新增 `backend/story_state_base.py` 与守卫测试。
+- **D6 打包/锚点/变异**：平铺模块在已登记 `backend` 包，`pyproject` 不动；`docs_anchor_check.py` **exit 0**（2845 项，OK 713）—— 过程中发现 `docs/DEVELOPMENT.md:2656` 的 `SCHEMA_VERSION` 引用（原指 `backend/story_state.py`）随搬移变坏，按 DEV-20261002-016 的先例**改指新 owner** `backend/story_state_base.py#SCHEMA_VERSION`（DEV-20260927-008 的史实内容未改，只换仍会烂的引用路径）；变异预检仍只剩既有的 MX129/P9（+MX9/MX134 多处同文），**story_state 两条（K11、MX126）实跑 KILLED，全部文件按快照还原 True**。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`.venv/Scripts/python.exe -m pytest -q tests/test_story_state_base_split.py` → **35 passed**。
+- 聚焦回归（story_state/story_api/knowledge/ai/agent core/组织边界/utils/agent_store schema 各分割守卫）→ **508 passed / 0 failed**。
+- 未触碰真实 vault、未跑真实 Provider canary、未跑全量变异电池（只跑 story_state 的 2 条命名条目）。
+
+未做 / 风险 / 阻塞：`_schema_shape`/`_schema_pending_work`（纯 schema 形状助手，依赖 `_ClosingConnection`）仍在 store；`story_state.py` 逐域 repository 与 commit/restore 协议仍未开工。未提交、未暂存。
+
+退出条件逐项结论：基座模块已落地并全量再导出，D1–D6 逐项通过；不宣称 6b 的逐域 repository 或 6c 协议已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 1 个未跟踪模块与 1 个未跟踪守卫测试，并修改 `backend/story_state.py`、`docs/DEVELOPMENT.md`（一处失效引用）、本档案与方案状态。
+
+下一步：第 6 步增量 6b-1：选第一域（拟 `entities`）建 `story_<domain>_repository.py`，函数收 store 作共用连接/事务 owner，store 留同名 facade；先冻结该域读写快照 RED。
+
+### DEV-20261002-020 — 巨石拆分第 6 步（增量 6b）：写侧逐域 repository 化（13 个域模块）
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案第 6 步“逐域 repository 化（写侧，共用连接与事务）”。
+
+改动范围与原因：在基座模块（DEV-20261002-019）之上，把 `StoryStateStore` 的 13 个写侧领域提到平铺模块，每个模块的函数把 store 当**共用连接/事务 owner**（duck-typed，函数体把 `self.` 换成 `store.`），store 保留**同名同签名的 facade** 转调：
+
+| 模块 | 迁移方法数 | store 内方法行数 |
+| --- | --- | --- |
+| `story_entities_repository` | 6 | 254 |
+| `story_catalog_repository` | 9 | 300 |
+| `story_fact_repository` | 6 | 266 |
+| `story_event_repository` | 5 | 251 |
+| `story_chapter_repository` | 9 | 365 |
+| `story_thread_repository` | 5 | 248 |
+| `story_relationship_repository` | 11 | 429 |
+| `story_position_repository` | 6 | 170 |
+| `story_thread_node_repository` | 7 | 324 |
+| `story_cognition_repository` | 10 | 442 |
+| `story_scope_repository` | 2 | 281 |
+| `story_asset_repository` | 4 | 118 |
+| `story_project_repository` | 7 | 414 |
+
+`story_state.py` 从 7751L 降到 4596L。**连接、锁、`connection_scope`、`transaction`、`_initialize`、`_assert_supported_schema_before_write` 与全部 DDL 仍是 store 的（逐行未动）**；私有解码器/校验器（`_entity`/`_fact`/`_chapter`/`_thread`/`_catalog`/`_validate_*` 等）保留在 store，供多域共用。
+
+差分门：
+
+- **D1 公共面冻结**：新增 `tests/test_story_entities_repository_split.py`（7 passed）与 `tests/test_story_domain_repositories_split.py`（114 passed），后者用 `OWNERS` 表列出 13 个模块 × 方法，逐个断言模块可导入、`StoryStateStore` 仍暴露同名入口。
+- **D2 身份等价**：facade 是委托（方法不能谈“同一对象”，与 DEV-016 同口径）；行为由 D3 等价 + 快照锁代替。
+- **D3 搬移不改写**：对 13 个模块共 **87 个函数体**逐个做“只把 `self` 改名 `store`”的归一化 AST 对比 → **87/87 相等**；facade 与基线方法签名/返回注解逐个相等。其中 `update_cognition`/`update_disclosure` 不在 `HEAD`（并发写入者在共享树里新加），改用**本步开工前的共享工作树副本** `ss_before_6b3.py` 作基线，同样相等。
+- **D4 无回指**：13 个模块的 AST import 集合不含 `backend.story_state`（均为 `story_state_base` / `story_timeline_rules`）；params 用 `store: Any` 避免 import 类型。
+- **D5 调用点零改动**：44 个 importer 与 store 内其他方法都仍按同名 facade 调用，一行未改；本步只写 `backend/story_state.py`、新增 12 个仓库模块与两个守卫测试（entities 单独一份，其余合并一份）。
+- **D6 打包/锚点/变异**：无新子包；`docs_anchor_check.py` **exit 0**（2847 项，OK 715）；变异预检里 **K11 的锚点（`ordered_tables.extend(...)`）随 `delete_project` 搬进 `story_project_repository.py`，已改指新常量 `STORY_PROJECT_REPO`**；重指后 **K11、MX126 实跑 KILLED，全部文件按快照还原 True**；预检其余仍只剩既有的 MX129/P9（+MX9/MX134 多处同文）。
+
+行为快照锁（§2.2 要求行为重构/搬移都要有等价证据）：
+
+- `test_the_entity_read_write_cycle_is_unchanged_by_the_lift`（实体的 create→get→list→options→update→delete，时间戳 scrub，`_new_id` 确定性化）。
+- `test_the_domain_read_write_snapshot_is_unchanged_by_the_lift`（实体/章节/伏线/事实/目录/成员的事件读写快照，229 行金样本）：先在实施后的树上采得，再**把实施前的 `ss_before_6b2.py` 换回工作树跑同一金样本 → 通过**，证明这一批搬移行为不变。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`tests/test_story_entities_repository_split.py` → **7 passed**；`tests/test_story_domain_repositories_split.py` → **114 passed**。
+- 聚焦回归（story_state/story_api/两个新守卫/graph 锚点/cognition/scope/visibility/events+threads/phases/relationship phases/navigation/surfaces/assets/canon/revision/snapshot/HTTP story records）→ **358 passed / 1 failed**，唯一失败是 `test_story_record_routes_live_in_a_main_independent_router` 的 `72 != 74`，**归因：并发写入者在 `backend/http/routers/story_records.py` 新增了 `PATCH /story/cognitions/{id}` 与 `PATCH /story/disclosures/{id}` 两条路由**（`git diff` 可见，本步未碰该文件、也不新增路由）。
+- 未触碰真实 vault、未跑真实 Provider canary、未跑全量变异电池（只跑 story_state / 项目清扫 2 条命名条目）。
+
+未做 / 风险 / 阻塞：13 个域里没有搬私有解码器/校验器（多域共用，留在 store）；**6c 的 commit/restore `snapshot/restore_rows` 协议仍未开工**；`search_story` 与 proposals/commits 领域也尚未成模块。未提交、未暂存。
+
+退出条件逐项结论：写侧 13 个域已 repository 化且共用 store 的连接/事务，D1–D6 逐项通过，行为快照锁对实施前树可复现；不宣称 6c 已开工。
+
+提交或未提交状态：共享工作树未暂存、提交或推送；本步新增 12 个未跟踪仓库模块与 2 个未跟踪守卫测试，并修改 `backend/story_state.py`、`scripts/p02_mutation_proof.py`（1 个常量 + K11 目标）、本档案与方案状态。
+
+下一步：第 6 步增量 6c：把 6 个 `_restore_*_rows` + `_story_snapshot` 等定义成每域 `snapshot(conn)`/`restore_rows(conn, commit_id)` 协议，先冻结 commit/restore 前后快照 RED。
+
+### DEV-20261002-021 — 巨石拆分第 6 步完成：写侧剩余域 + commit/restore `snapshot/restore_rows` 协议 + 全量套件
+
+日期 / 实施者：2026-10-02 / Codex
+
+依据 / 决策 ID：作者要求“开启目标模式完成全部步骤”；方案第 6 步的后两半（逐域 repository 收尾与 commit/restore 协议）。
+
+改动范围与原因：
+
+- **6b 收尾 5 个域模块**：`story_commit_repository`（create_proposal/list_proposals/get_proposal/set_proposal_status/create_commit/get_commit/diff_commit/list_commits/restore_commit）、`story_visibility_repository`、`story_diagnostics_repository`、`story_agent_memory_repository`、`story_search_repository`；与 DEV-20261002-020 的 13 个域合计 **18 个 repository 模块**。
+- **6c commit/restore 协议**：新增 `backend/story_commit_protocol.py`，定义 `SnapshotDomain(name, keys, snapshot(store), restore(store, connection, snapshot, context))` 与按序注册表 `SNAPSHOT_DOMAINS`（workflow → catalog → story_phase → cognition → visibility → asset，该顺序同时复现原快照键序与原恢复顺序）。6 个 `_restore_*_rows` 与 `_workflow_snapshot_rows` 的实现搬进协议模块，store 留同名 facade（D1）；`_story_snapshot` 改为合并各域 `snapshot()`，`restore_commit` 改为按注册表恢复（`narrative` 仍在 workflow 与其余之间）。
+- `story_state.py` 从 4596L 降到 **3035L**（起点 7887L）。**连接、锁、`connection_scope`、`transaction`、`_initialize`、`_assert_supported_schema_before_write` 与全部 DDL owner 仍是 store 的，逐行未动**；读侧 `story_graph`/`story_graph_for_scope` 仍在 store（薄聚合）。
+
+差分门：
+
+- **D1**：`tests/test_story_domain_repositories_split.py` 用 `OWNERS` 表覆盖 18 个模块 × 方法，逐个数模块可导入 + `StoryStateStore` 仍暴露同名入口；`tests/test_story_commit_protocol_split.py` 覆盖协议模块与 11 个 store 入口。
+- **D2**：facade 委托（与 DEV-20261002-016 同口径）。
+- **D3**：18 个模块共 **106 个函数体**逐个做“`self`→`store`”归一化 AST 对比 → **106/106 相等**；其中 `update_cognition`/`update_disclosure`（并发写入者新增、不在 HEAD）用 6b 开工前快照作基线，`restore_commit`（被 6c 改写）用 6b 收尾前快照作基线；facade 签名/返回注解逐个相等。另有 6c 的 **7 个函数体**对同前快照 AST 相等。
+- **D4**：18 个模块与协议模块的 AST import 集合都不含 `backend.story_state`（只 import `story_state_base`/`story_timeline_rules`；`restore_commit` 用 `story_commit_protocol`）。
+- **D5**：44 个 importer 与 store 内调用点一行未改（都走同名 facade）；本步只写 `backend/story_state.py`、新增 18 个仓库模块 + 协议模块 + 基座/投影模块与守卫测试。
+- **D6**：`docs_anchor_check.py` **exit 0**（2847 项，OK 715）；变异预检只剩既有 MX129/P9（+MX9/MX134 多处同文）；**K11（已改指 `story_project_repository`）、MX126 实跑 KILLED，按快照还原 True**。
+
+行为快照锁：`tests/test_story_commit_protocol_split.py` 的 `GOLDEN` 是 commit → 变异（新增实体/改章节标题/移成员/加目录）→ `restore_commit` 的完整周期（含 26 个快照键与恢复后实体/章节/目录/认知），在实施前采集、时间戳 scrub 后稳定通过；A/B 由 6b 的 `ss_before_6b2.py` 可复现。
+
+顺带修掉的三处前序余波（本步宽表才暴露；都是测试从 `story_state.py` 直接读字面量，而符号已搬走）：`tests/test_story_history_gates.py` 的 `_python_status_set` 改读 `story_state_base.py`、`_diff_commit_return_keys` 改读 `story_commit_repository.py`；`tests/test_agent_p08_checkpoint.py` 的删除清单改读 `story_project_repository.py` 的 `delete_project`。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- 守卫：`tests/test_story_commit_protocol_split.py` → **14 passed**；`tests/test_story_domain_repositories_split.py` → **165 passed**；`tests/test_story_entities_repository_split.py` → **7 passed**。
+- 聚焦回归（story_state/story_api/commit 协议/18 域守卫/graph 投影/revision/snapshot/history/canon/surfaces/phases/relationship phases/events+threads/p08 checkpoint/branding/cognition/scope/visibility/assets/navigation/knowledge/组织边界/core 边界/HTTP story records/rag 失效）→ **473 passed / 1 failed**，唯一失败是并发写入者新增 2 条 PATCH 路由导致的 `test_story_record_routes_live_in_a_main_independent_router` 的 `72 != 74`。
+- **全量 Python 套件**：`.venv/Scripts/python.exe -m pytest -q` → **2482 passed / 16 failed / 12 skipped**（406s）。16 条逐条归因：
+  - **10 条 Windows 符号链接特权**（`WinError 1314`，OPEN-016 ①）：`test_attachment_service` 2、`test_document_workspace` 2、`test_k01_context_baseline` 1、`test_project_backup_service` 1、`test_project_deletion_gates` 4。
+  - **4 条 POSIX bash 缺失**（`allowlisted executable is not available: cat/printf/sleep`，OPEN-016 ②）：`test_agent_bash_safety` 2、`test_agent_rebuild` 2；报错在 `backend/agent_tool_commands.py#_resolve_safe_executable`。
+  - **1 条并发写入者路由计数**：`test_http_story_records_router` 的 `72 != 74`（该文件新增 2 条 PATCH 路由，本步未碰）。
+  - **1 条未入库在制品**：`test_release_paths::test_dockerfile_only_copies_files_a_clean_checkout_has`，offenders = 39 个未跟踪文件（本计划第 1–6 步新增模块 + 前端 `storyLabels.ts`），按“不 stage”硬约束记录。
+  - **无一条归因于本步改动**。
+- 未触碰真实 vault、未跑真实 Provider canary、未跑全量变异电池（只跑 story_state/项目清扫 2 条命名条目）。
+
+未做 / 风险 / 阻塞：私有解码器/校验器（`_entity`/`_fact`/…）与 `_all_*` 读取器仍在 store（多域共用）；`story_graph_neighborhood` 仍在 store（含 SQL 扫描与 live POV 判定）；变异电池未跑全量（会长时间原地改写生产文件，AGENTS.md 要求独占树）；19 个新模块 + 4 个守卫测试未 stage（作者要求）。
+
+退出条件逐项结论：第 6 步三段（6a 图投影读侧、6b 逐域写侧 repository、6c commit/restore `snapshot/restore_rows` 协议）已全部落地；第 1–6 步全部实施完毕，各自 DEV 记录与计划状态已更新；全量套件已产出并逐条归因。连接/事务/`_initialize`/58 张表 DDL owner 未被拆分。
+
+提交或未提交状态：共享工作树未暂存、提交或推送。
+
+下一步：无计划内步骤。残留风险：`test_release_paths` 与 `test_http_story_records_router` 两条红分别等提交动作与并发写入者收口；全量变异电池未跑。
+
+### DEV-20261003-001 — 故事资料详情编辑入口完成
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：`docs/superpowers/specs/2026-10-02-story-data-detail-editing-design.md` 与对应实施计划；用户已批准开始实施。
+改动范围与原因：
+
+- 为人物认知与披露增加项目范围内的修订 CAS 更新路由；校验目标、人物和故事位置引用，更新 `revision_id` / `updated_at`。前端服务接通新增与修改请求。
+- 故事资料详情提供关系和事实新增/编辑、披露新增/编辑、人物认知新增/编辑、关系可见性名单管理，以及通往现有故事线编辑器的入口。章节关联仍保存在故事线的 `entity_ids` / `chapter_ids`；实体范围判定仍只读。
+- 名单、披露和故事位置选择增加分页加载；认知目标类型显示中文，当前人物详情中的认知编辑固定该人物为知情者。
+- 未改数据库 schema；没有提交、暂存或清理工作树。
+
+验证命令 / 环境 / 结果 / 证据：
+
+- `npm --prefix frontend run typecheck` → exit 0。
+- `npm --prefix frontend run build` → exit 0，Vite 转换 1808 个模块；产物 JS 为 1427.86 kB，保留已有的单 chunk 超过 500 kB 提示。
+- 项目虚拟环境命令 `.venv/Scripts/python.exe -m py_compile backend/story_state.py backend/http/routers/story_records.py` 曾失败：`uv trampoline failed to spawn Python child process / permission denied (os error 5)`。改用工作区捆绑 Python 对 `backend/story_state.py`、`backend/story_cognition_repository.py`、`backend/http/routers/story_records.py` 执行内存 `compile()` → 3 个源文件全部通过。
+- `git diff --check` → exit 0；Git 输出 LF/CRLF 转换提示，没有空白错误。
+- 本机 `http://127.0.0.1:8765/` 服务正在运行。浏览器中打开现有项目的示例人物详情，核对关系类型、状态、置信度、可见性选项为中文，且事实、披露、人物认知表单与故事线导航均可见；所有打开的表单均取消，没有写入项目资料。页面控制台错误列表为空。
+- 未运行自动化测试，符合本次执行计划约束。当前样例项目没有故事线或章节记录，因此只能核对章节按钮能打开故事线面，不能在现有数据上验证某条故事线的章节修改。
+
+未做 / 风险 / 阻塞：无实现阻塞；故事线的线程级编辑路径没有可用样例记录供浏览器交互核对。共享工作树仍含模块拆分及其他在制更改，本次未触碰无关更改。
+退出条件逐项结论：关系、事实、披露、认知和故事线维护入口已接通；认知和披露更新按修订 CAS 写入；名单管理属于作者侧，实体范围保持服务端只读；前端类型检查、生产构建、后端源码编译和可用表单入口核对通过。未宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送。
+下一步：无计划内实现步骤；本地开发服务保持运行。
+
+### DEV-20261003-002 — 故事资料登记按钮样式统一
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户指出“登记披露、登记一条关系等按钮”需要对齐，并使用“新建资料”的颜色。
+改动范围与原因：关系、披露、人物认知、事实四个新增入口改为 `primary` 变体；关系入口移至区块标题行，与其他新增入口共用右侧对齐；表单内保存/取消和既有编辑动作保持原样。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；单 JS chunk >500 kB 提示仍存在。`http://127.0.0.1:8765/` → HTTP 200，返回新资源 `index-BXZ1Qrji.css` / `index-Dft3wYyT.js`。未运行自动化测试；当前浏览器标签无法由控制接口绑定，未做页面截图复核。
+未做 / 风险 / 阻塞：需要刷新当前浏览器页面才能加载新构建；无代码实现阻塞。
+退出条件逐项结论：四个登记入口使用同一主按钮颜色，并在对应标题行右侧对齐；构建通过。运行页面的视觉复核待刷新浏览器后完成。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：刷新 `http://127.0.0.1:8765/` 核对当前故事资料详情。
+
+### DEV-20261003-003 — 故事资料登记入口改为蓝色文字操作
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户复核 DEV-20261003-002 后指出实心按钮样式观感不佳，要求取消按钮框并将文字改为蓝色。
+改动范围与原因：关系、披露、人物认知、事实新增入口改用 quiet 按钮变体；去除 hover 底色，以 `accent-ink` token 显示蓝字；保留此前对齐的区块标题行布局，并保留键盘焦点环。编辑、保存、取消操作不变。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；JS chunk >500 kB 提示仍存在。`http://127.0.0.1:8765/` 返回 HTTP 200，新资源为 `index-hmP3B_rC.css` / `index-Hx4xml0q.js`。在 820px 宽的 StoryIDE 浏览器中刷新并打开“示例作品 → 故事资料 → 示例人物”；DOM computed style 显示四个登记按钮均为透明背景、0px 边框、`accent-ink` 文字，右边缘均为 799px；截图复核确认无按钮底框且字为蓝色。未运行自动化测试。
+未做 / 风险 / 阻塞：单个 JS chunk 仍超过 500 kB 建议线，为既有构建提示；无本次实现阻塞。
+退出条件逐项结论：四个登记入口均无可见按钮底框、使用蓝色文字，且与各自区块标题同行、右边缘对齐；前端构建与 live 页面视觉复核通过。未宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤。
+
+### DEV-20261003-004 — 故事资料登记入口增加边框
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户复核蓝色文字样式后要求给登记入口加按钮边框。
+改动范围与原因：关系、披露、人物认知、事实新增入口加 `border-line` 细边框；保留 `accent-ink` 蓝色文字、透明背景、原有对齐和键盘焦点环。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；JS chunk >500 kB 提示仍存在。浏览器刷新至“示例作品 → 故事资料 → 示例人物”，computed style 显示四个入口均为 `1px solid rgb(229, 233, 236)` 边框、透明背景、同一 `accent-ink` 字色，右边缘均为 799px；截图确认边框清晰且没有填充底色。未运行自动化测试。
+未做 / 风险 / 阻塞：单个 JS chunk 仍超过 500 kB 建议线，为既有构建提示；无本次实现阻塞。
+退出条件逐项结论：四个登记入口均有统一细边框、蓝色文字和透明背景，右侧对齐；构建与 live 页面视觉复核通过。未宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤。
+
+### DEV-20261003-005 — 故事资料登记入口边框改为悬停显示
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户复核 DEV-20261003-004 后要求边框像“编辑”入口一样只在鼠标悬停时显示。
+改动范围与原因：四个登记入口的默认边框颜色设为透明，悬停时使用 `border-line`，同时显示与 `quiet` 操作一致的 `hover` 底色；蓝字、透明默认背景、右侧对齐和键盘焦点环保持不变。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1808 个模块；JS chunk >500 kB 提示仍存在。刷新“示例作品 → 故事资料 → 示例人物”后，四个按钮 computed style 均为透明背景、透明默认边框、相同蓝字，右边缘均为 799px；按钮 class 均包含 `hover:border-line hover:bg-hover`。未运行自动化测试。
+未做 / 风险 / 阻塞：单个 JS chunk 仍超过 500 kB 建议线，为既有构建提示；无本次实现阻塞。
+退出条件逐项结论：默认状态不显示边框；悬停边框与 hover 底色规则已加在四个登记入口；实时页面默认样式与对齐已核对，构建通过。未宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤。
+
+### DEV-20261003-007 — 故事资料关联摘要与故事线入口对齐
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户问箭头后的文字是否应加粗并要求对照 Figma；随后要求“在故事线中管理章节关联”和“打开故事线”按当前项目“登记披露”的样式并对齐。
+改动范围与原因：Figma 204 详情根节点 `17:5625` 的四行标签节点 `17:5654`、`17:5661`、`17:5668`、`17:5675` 使用 Noto Sans SC Regular 13px/400、`text/primary`；数量与补充值节点 `17:5655–5656`、`17:5662–5663`、`17:5669–5670`、`17:5676–5677` 使用 Regular 11px/400、`text/tertiary`。所以这些文字不应加粗；前端将标签改回主文字色、值调整到 11px/三级文字色。新增共用 `STORY_SECTION_ACTION_CLASS`，原登记操作继续用同一常量；两个故事线入口（以及同一行的具体故事线编辑入口）复用“登记披露”的 quiet 蓝字、透明常态边框、hover 边框/底色与焦点环样式。值占据弹性空间，按钮靠右对齐。
+验证命令 / 环境 / 结果 / 证据：先运行 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx -t "matches the story data action style and right-aligns storyline links"`，新增用例因按钮样式不一致按预期失败；修正后同命令 **1 passed / 62 skipped**。`npm --prefix frontend test -- src/design/typography.test.ts` → **4 passed**。`npm --prefix frontend run build` → exit 0，内含 TypeScript typecheck，Vite 转换 1809 个模块；既有 JS chunk >500 kB 提示保留。8765 页面刷新后在 749×1057 页面截图核对，三个入口右边缘对齐；辅助入口呈蓝字、常态无边框。全量 `npm --prefix frontend test -- src/features/story/StoryPanel.test.tsx --reporter=dot` → exit 1（56 passed、7 failed、8 errors）；失败断言仍要求英文内部值 `friend`、`ended`、`allied`、`active`、`disputed`、`resolved`，另有未配置返回值的 `fetchEntity` mock 抛错，与本次字号和按钮类无关。
+未做 / 风险 / 阻塞：未修复 StoryPanel 现有英文枚举断言与读取 mock 错误；本次不扩大到其测试夹具或枚举展示。bundle 大小提示仍存在。
+退出条件逐项结论：Figma 字重已核实为常规；标签/数值层级与源稿一致；指定故事线入口与当前登记操作共用样式并在实时页面右对齐；新增定向测试与构建通过。StoryPanel 全文件未通过，不宣称其回归通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：如继续整理测试债务，再单独更新 StoryPanel 的旧枚举显示断言与 fetchEntity mock。
+
+### DEV-20261003-008 — 故事资料返回入口与搜索收纳
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户要求将“返回人物与地点”改名“返回”并移至“故事资料”标题前，同时把搜索框折叠为图标；沿用此前建立的“故事资料 · 当前前端对齐”Figma 帧。
+改动范围与原因：StoryPanel 在查看/新建资料时于主标题前显示统一返回入口；移除详情卡头和新建卡头的重复长标签。工具栏搜索默认显示搜索图标，点击后展开输入框，回车执行搜索、Esc 收起并把焦点还给图标。同步更新 Figma 帧 `76:294`：返回按钮、资料头部内容重排，工具栏过滤/刷新/搜索图标靠拢新建操作；搜索图标描边绑定现有 `text/secondary` 变量。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0；`npm --prefix frontend run build` → exit 0（Vite 转换 1809 个模块，仍显示既有单 chunk >500 kB 提示）。8765 页面刷新到“示例作品 → 故事资料 → 示例人物”后，截图确认返回在标题前、搜索默认为图标；点击搜索图标后 AX 显示搜索字段，点击关闭后字段收起。Figma `76:294` 预览与前端头部布局一致。自动化测试未运行。
+未做 / 风险 / 阻塞：未执行自动化测试；现有构建 chunk 大小提示保留，与本次布局改动无关；无本次实现阻塞。
+退出条件逐项结论：返回文案及位置、搜索图标折叠与展开交互、Figma 对齐帧均已核实；TypeScript 检查和生产构建通过。不宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤。
+
+### DEV-20261003-009 — 故事资料详情信息层级与响应式布局
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：作者批准 Figma 提案帧 `78:400` 后要求实施，并追问宽屏适配；按已确认设计一并覆盖窄屏、常规工作区和 2xl 宽屏。
+改动范围与原因：四类关联统计按窄屏单列、常规宽度两列、2xl 四列排列；移除重复的“关联明细（可编辑）”总标题并把分隔线移到首个可编辑分组；新增“知情与披露”分组，将可见性与披露卡片并列显示，保留加载/错误状态、名单管理、登记与编辑表单；长篇隐私及故事轴说明改用键盘可操作的原生展开区，所有说明仍可完整读取。未改接口、状态归属或资料数据。
+验证命令 / 环境 / 结果 / 证据：`npm --prefix frontend run typecheck` → exit 0。`npm --prefix frontend run build` → exit 0，Vite 转换 1809 个模块；既有单 JS chunk 大于 500 kB 提示仍在（1429.52 kB，gzip 440.96 kB）。浏览器 `http://127.0.0.1:8765/` 在 749px 视口恢复后无页面横向溢出，统计区和规则卡片均为两列；1600px 宽屏实测统计区为四列（每列约 283px）、规则卡片为两列（每卡约 567px），文档宽度仍为 1600px；560px 窄屏两组内容均堆叠为单列，所有卡片节点无横向溢出。AX 树确认所有资料操作与状态仍在；展开说明后原规则文案可读，Space/Enter 可折叠或展开。`git diff --check` → 无空白错误。未新增或运行自动化测试。
+未做 / 风险 / 阻塞：生产构建保留既有的大 JS chunk 体积提示；本次实现无阻塞。
+退出条件逐项结论：信息分组、两列常规布局、2xl 四列统计、窄屏堆叠、完整解释文本和原有可编辑操作均已实现；类型检查、构建及浏览器响应式复核通过。未宣称自动化测试通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤。
+
+### DEV-20261003-010 — 项目自定义关系类型目录
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：TODO-016 阶段 A；作者要求关系类型可按项目维护，同时保持领域模块职责清楚。
+改动范围与原因：新增纯关系类型规则、项目目录仓储、扩展 schema、专用 API 与前端 `relation-types/` 管理器；Store facade 和详情页只委托/挂载。Markdown label 映射保留自定义类型名称，通用内置关系语义及现有关系记录继续兼容。
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_relation_type_catalog.py tests\test_story_relation_type_api.py tests\test_story_relation_type_markdown.py` → 6 passed；同轮完整聚焦后端回归（关系、归属、profile、timeline 与 `tests/test_story_state.py`）→ 43 passed。前端合并聚焦测试 → 61 passed；typecheck/build 和临时 vault 浏览器回归结果记于 DEV-013。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，Windows asyncio TestClient socketpair 挂起；新增 API transport 另有直接路由用例。没有额外对 live 项目手工编辑关系目录。
+退出条件逐项结论：项目隔离、端点约束、自定义类型引用兼容及 Markdown label 往返的阶段聚焦用例通过；实现与内置基础词表、通用关系 CRUD 分离。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：进入世界规则归属阶段。
+
+### DEV-20261003-011 — 世界规则专用归属
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：TODO-016 阶段 B；用户明确指出世界规则需要“绑定世界”，不能套用普通登记关系。
+改动范围与原因：增加独立 owner 领域模块、专用归属表/API、Markdown 映射和 `world-rule/` 绑定组件；删除仍被绑定世界受保护。详情页只挂载组件，不调用通用 relationship CRUD；旧的未绑定规则不自动迁移。
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_world_rule_ownership.py tests\test_story_world_rule_api.py tests\test_story_world_rule_markdown.py` → 5 passed；归属 API 由直接路由用例验证。前端合并聚焦测试 → 61 passed；typecheck/build 及其他前端结果见 DEV-013。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，原因见 DEV-010；没有额外用 live 作者资料变更来手测绑定。
+退出条件逐项结论：同项目世界绑定、类型/项目拒绝、版本冲突、解绑/删除保护及 Markdown 兼容性聚焦用例通过；世界归属保持为专用关系模型。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：进入结构化人物档案阶段。
+
+### DEV-20261003-012 — 结构化人物档案
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：TODO-016 阶段 C；作者希望人物稳定设定可分项维护，同时事实、时点、认知和披露仍由各自模块负责。
+改动范围与原因：新增六个可空人物字段的纯规则、独立 profile repository/schema、Markdown mapper、单独同步协调器、专用 GET/PATCH transport 与 `character-profile/` 编辑器；档案与 entity revision CAS 在同一事务，旧 summary 不自动拆分或覆盖。Entity detail 只挂载编辑器并接入保存回调。
+验证命令 / 环境 / 结果 / 证据：`.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_character_profile.py tests\test_story_character_profile_api.py tests\test_story_character_profile_markdown.py` → 7 passed。8765 重启后 OpenAPI 已加载 GET/PATCH profile route，选定 live 项目中的示例人物详情可读取空档案，字段表单在当前工作区呈两列且无横向溢出；没有保存示例或更改作者资料。前端聚焦结果见 DEV-013。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，原因见 DEV-010；已有简介中的“性格/喜好/目标”不自动迁移，需作者自行确认后填写。
+退出条件逐项结论：空字段清理、长度/类型规则、非人物拒绝、项目隔离、CAS、Markdown 往返和旧 summary 保留聚焦用例通过；档案与事实/关系/认知/披露职责分离。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：进入只读时点与依据投影阶段。
+
+### DEV-20261003-013 — 故事时点与资料依据投影
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：TODO-016 阶段 D；作者要求故事资料能按作者指定时点核对关系状态、相关事件和原文依据；缺失顺序与证据必须保持未知。
+改动范围与原因：增加纯只读 `story_timeline_projection.py`、专用 timeline GET route、typed service 和 `entity-timeline/` 前端模块。投影组合既有位置、关系阶段、事件、事实及证据；设定数量上限和截断标记，区分计划/已发生、未标时点和无证据；不新增事实存储，也不推断正文顺序。详情页仅传实体/项目 ID 并挂载组件。
+验证命令 / 环境 / 结果 / 证据：最终后端命令 `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp .scratch\pytest-author-story-materials-final tests\test_story_timeline_projection.py tests\test_story_timeline_api.py tests\test_story_character_profile.py tests\test_story_character_profile_markdown.py tests\test_story_character_profile_api.py tests\test_story_relation_type_catalog.py tests\test_story_relation_type_api.py tests\test_story_relation_type_markdown.py tests\test_story_world_rule_ownership.py tests\test_story_world_rule_markdown.py tests\test_story_world_rule_api.py tests\test_story_rule_sync_projection.py tests\test_story_state.py` → 43 passed。`npm --prefix frontend test -- src/features/story/character-profile/CharacterProfileEditor.test.tsx src/features/story/relation-types/RelationTypeManager.test.tsx src/features/story/relation-types/relationTypeAvailability.test.ts src/features/story/world-rule/WorldRuleBindingSection.test.tsx src/features/story/entity-timeline/evidencePresentation.test.ts src/features/story/entity-timeline/EntityTimelineSection.test.tsx src/services/story.test.ts` → 61 passed；`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0。获准本机网络运行的 `$env:STORYIDE_PYTHON = '<REPO>\.venv\Scripts\python.exe'; npm --prefix frontend run test:browser -- browser-tests/entity-timeline.spec.ts` → 1 passed；使用临时 vault，覆盖键盘时点选择、未知顺序、API 与 560/1600px 无横向溢出。build 保留既有 >500 kB JS chunk 提示。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 未运行，Windows TestClient asyncio socketpair 挂起，新增 handler 由直接路由测试覆盖；关系目录和世界归属未额外做 live 手工复核。8765 OpenAPI timeline route 已加载；browser gate 使用临时 vault。未运行真实 Provider canary。
+退出条件逐项结论：关系类型、世界归属、人物档案、时点/证据四阶段的聚焦后端回归 43 项、前端回归 61 项、typecheck/build 和隔离浏览器用例通过。计划和开发档案均记录边界；完整 API suite 的环境限制单独保留，不宣称通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤；如需完整 Story API TestClient 复验，待 Windows asyncio 环境阻塞消失后补跑。
+
+### DEV-20261003-014 — 审查反馈：关系校验与世界规则同步拆分
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：作者要求模块职责保持清楚；只读代码审查指出 Store facade 仍含关系业务校验、通用 Markdown writer 承担世界归属同步，并发现关系类型接口对非 iterable 字段会产生未捕获 `TypeError`。
+改动范围与原因：新增 `story_relationship_validation.py`，将 relationship 状态、方向、时点和端点校验从 `StoryStateStore` 方法移出，facade 保留同签名委托；新增 `story_world_rule_sync.py`，接管 Markdown 世界归属解析/更新和 linked-document CAS 写入，HTTP route 委托该模块，并从通用 `process_entity` 只调用专责归属同步操作。`story_record_markdown.py` 不再定义世界归属更新用例。关系类型纯规则拒绝字符串、映射及非 iterable 的别名/端点集合并返回 `StoryStateError`，API 返回 400。
+验证命令 / 环境 / 结果 / 证据：先运行聚焦红测 5 项 → 5 failed，两个专责模块不存在，三个标量字段分别重现 `TypeError`。修正一处测试调用参数后，focused route/module 测试 → 9 passed。最终后端命令（包含关系/世界归属/profile/timeline、StoryState 和 `test_story_knowledge_split_contract.py`）→ **171 passed**；前端聚焦 **61 passed**；`npm --prefix frontend run build`（含 typecheck）→ exit 0，1816 modules；获准本机网络的临时 vault Playwright timeline 用例 → 1 passed，覆盖键盘选择和 560/1600px 布局。build 保留单 chunk >500 kB 提示。8765 已按既有授权重启；`/openapi.json` 返回 200，确认 profile 与 timeline 路由已加载。`.venv\Scripts\python.exe scripts\docs_anchor_check.py` → exit 0，2848 anchors：715 OK、404 无从判断、1729 上游不可核对；`git diff --check` → exit 0，仅有 Git LF/CRLF 提示。
+未做 / 风险 / 阻塞：完整 `tests/test_story_api.py` 仍因 Windows asyncio TestClient socketpair 挂起未运行；新增 API 用直接路由测试覆盖。关系目录和世界规则绑定未额外做 live 手工复核。未运行真实 Provider canary。
+退出条件逐项结论：Facade 对关系校验只做委托；世界归属写入与 Markdown 同步位于专责模块；目录字段坏形状映射为客户端校验错误；覆盖红绿测试与合并领域回归通过；服务重启后确认新增 API 路由已加载；文档锚点和补丁差异门通过。完整 Story API suite 与关系目录/世界绑定 live 手工复核仍按上述边界标记为未验证。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他已有更改。
+下一步：无计划内实现步骤；若后续需要确认关系目录或世界绑定 live 表单，再单独做作者界面手工复核。
+
+### DEV-20261003-015 — 全部故事资料类型删除与关联清理
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：用户指出资料更多菜单缺少删除，并确认“全部都删”；按模块职责清晰的既有要求将引用清理由独立 repository 承担。
+改动范围与原因：统一详情“更多”菜单为所有 entity 类型提供确认删除；专用 `entity-deletion/` feature 负责交互、revision/CAS 请求、拒绝/未知结果处理和核对恢复，详情面板只挂载，StoryPanel 在成功后刷新筛选列表并恢复焦点。新增 `story_entity_reference_repository.py` 按 `project_id` 清理目标实体、其关系/事实的 cognition、disclosure、visibility grant、asset 挂载引用；删除人物时清除把它作为披露受众的引用。既有 Markdown 删除协调器继续负责资料块，实体 repository 负责单事务的旁表清理；世界规则归属保留独立模型。删除资料及附属关系/事实和故事线成员，但保留章节正文和媒体文件；仍绑定规则的世界在任何依赖删除或 Markdown 写入前拒绝删除。
+验证命令 / 环境 / 结果 / 证据：后端聚焦删除、回滚、归属、实体仓储和 CAS 回归（见 `.planning/2026-10-03-story-entity-deletion/progress.md` 中完整命令）→ **21 passed**。`npm --prefix frontend test -- story.test.ts EntityDeletionAction.test.tsx` → **97 passed**；`npm --prefix frontend test -- StoryPanel.test.tsx -t 'returns to the refreshed project entity list after confirming deletion'` → **1 passed**。`npm --prefix frontend run typecheck`、`npm --prefix frontend run build` → exit 0；build 保留既有大 JS chunk 体积提示。`git diff --check` → 无空白错误，仅有工作树 LF/CRLF 提示。
+未做 / 风险 / 阻塞：全量 `StoryPanel.test.tsx` → 7 failed、8 unhandled errors；单独复现的首个旧断言要求内部枚举 `friend`，而现实现显示本地化“朋友”，与删除接线无关。较大的 `tests/test_story_surfaces.py` 集合运行 90 秒后仍停留在 11 个进度点、无 pytest 汇总或诊断，已中断；本轮精确聚焦后端集合通过。未在持久化的 `127.0.0.1:8765` 作者数据上执行删除，使用组件和面板回归覆盖交互及刷新。
+退出条件逐项结论：全部 entity 类型共用菜单可发起删除；删除副作用按项目隔离且受 revision CAS 保护；旁表引用、披露受众、关系/事实和故事线依赖被清理；媒体与章节正文保留；world 规则绑定保护、确认/取消、未知结果核对和删除后焦点恢复均由聚焦实现/回归覆盖。完整 StoryPanel 与宽后端 suite 不通过/未完成的部分如上单独记录，不宣称全量通过。
+提交或未提交状态：共享工作树未暂存、提交或推送；保留其他既有改动。
+下一步：无计划内实现步骤；如需清理 StoryPanel 旧枚举断言或复跑宽后端 suite，应作为独立测试债务处理。
+
+### DEV-20261003-016 — 手写规则条目身份分配器（Plan A Task 1）
+
+日期 / 实施者：2026-10-03 / DeepSeek Harness agent
+依据 / 决策 ID：按 [修订 Plan A](../superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md) §1.1/§1.2/§3 Task 1 与 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md)（`b0e334d`）实施；本阶段只做纯分配器，不含任何接入。
+改动范围与原因：新增 `backend/story_entry_identity.py` —— `EntryDecision`（`matched`/`created`/`stale` 一律是 `records` 下标；`needs_decision` 非空时清空 `created`/`stale`，交调用方冻结模块）、`AppliedRuleEntry`、`assign_entries_to_records(entries, records, *, owned_record_ids, record_type, stored_key, entry_natural_key, record_natural_key)`。趟次按 §1.2：显式 marker（原块要求 `source_entry_key == '<type>:<id>'`；marker 类型不符 / 记录不在本项目快照 / 同一条记录被两块认领，三种都进 `needs_decision`）→ 复制块按**完整** `:copy:N` 来源键认领自己的副本 → 唯一自然键（**早于**任何位置匹配）→ 重名存量按文档序 × 解析出的**数值**位置确定性配对并 warning → 干净的一对一改名（完整位置键相同、非复制块、空键不许命中）→ 未被认领条目新建 / 未被认领 owned 记录进清场候选。所有权按 §1.1：自然键兼容匹配与清场只作用于 `owned_record_ids`；显式 marker 在整个项目快照里找记录，来源 metadata 被作者替换也照样认领、不新建第二条。来源键为空的存量记录只 warning、绝不进清场。新增 `tests/test_story_entry_identity.py` 16 条（含修订计划原样给出的 `test_rename_plus_insert_has_no_executable_create_or_delete`）。未触碰任何既有生产模块。
+验证命令 / 环境 / 结果 / 证据：RED `.venv\Scripts\python.exe -m pytest -q tests/test_story_entry_identity.py` → `ModuleNotFoundError: No module named 'backend.story_entry_identity'`（本任务的目标红是“缺少分配器”，不是夹具或编码错误）。GREEN 同命令 → **16 passed**。定点突变：把重名配对的排序键从 `parsed_position(...)` 换成原始字符串 → **1 failed / 15 passed**（红的正是数值位置那条），还原后 **16 passed** —— 证明“`:10` 不得按字典序排在 `:2` 之前”由测试咬住，而非实现自述。
+未做 / 风险 / 阻塞：本任务**没有**产生接入、清场或 promotion 代码。两道开工门仍未闭合，Task 2 及以后不得开始：（1）修订 Plan A 的 Global Constraints 要求拆分重构先入库，`git status --short -- backend/story_record_markdown.py backend/story_rule_documents.py` 迄今仍为 `??`，故不得实施接入；**作者 2026-10-03 明确选择"等拆分重构入库后再接入"**，因此本轮不动那批文件，也不暂存/提交其他会话的 WIP。（2）修订 Plan A §0.1 的删除语义属**作者裁定**；**作者 2026-10-03 明确选择"先不裁定，标为待定并修订设计承诺"**，故按此把 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) 的 §2 目标 2、§4.1 表第 4 行、§4.2、§6 测试 3、§7 第 1 步改为"只产出清场候选、不执行物理删除，是否物理删除待裁定"（`481f68d`），并在 §3 决策表登记第五行"删除语义：待定"。Task 4、删除验收与 Plan A 完整交付保持未完成。另记一处待作者与评审复核的保守行为：作者把某条记录的 `story_rule_source` metadata 换掉后其来源键为空，本实现把它计入“名字消失的剩余 owned 记录”，因而**冻结该模块**（同时报 warning 且不清场）；这是按 §1.2 规则 6“缺省空键不许命中”加规则 7 推出的，不是新语义。
+退出条件逐项结论：Task 1 的退出条件（纯分配器落地、边界单测全绿、阶段差异只含新模块与新测试）满足；Plan A 整体验收**未完成**（两道门未闭合），Plan B 未开始。不得据此宣称“手写条目稳定身份已交付”。
+提交或未提交状态：`dd36c69`（分配器 + 单测）与 `481f68d`（设计承诺按待定口径修订）已提交。**本文这条记录本身未入库**：`docs/DEVELOPMENT.md` 此刻含其他会话的未提交改动，按 Global Constraints 不整文件暂存。
+下一步：等拆分重构入库（门 1）后，按修订 Plan A Task 2 开始实体/世界接入（Task 4 仍需门 2 的删除语义裁定）。
+
+### DEV-20261003-017 — 当前工作树 GitHub 快照交付
+日期 / 实施者：2026-10-03 / Codex
+依据 / 决策 ID：作者明确要求“提交下目前的改动到 GitHub”；范围包括当前共享工作树内的源码、测试、正式文档、项目技能及任务工作记录。
+改动范围与原因：汇总后端领域仓储与工具模块拆分、Provider/model 配置、作者故事资料与删除功能、前端布局，以及修订后的手写规则身份 Plan A/B。保留 `.scratch/`、`.pi/` 本地运行数据，不纳入提交；只对五个新增 Python 文件及两份新增设计文档清理行尾空白，不追加功能实现。
+验证命令 / 环境 / 结果 / 证据：Windows 项目 `.venv\Scripts\python.exe`；`git fetch origin` 成功，交付分支 `codex/figma-frontend-proposal`。`npm --prefix frontend run build`（含 typecheck）→ exit 0，1818 modules；保留既有 >500 kB chunk 提示。`npm --prefix frontend test` → **881 passed、9 failed、10 unhandled errors**，exit 1：失败分布为 `App.test.tsx` 1 项、`token-guard.test.ts` 1 项、`StoryPanel.test.tsx` 7 项；异步错误位于详情关联实体读取。未将此结果表述为前端验收通过。
+后端验证的完整命令（PowerShell，允许本机回环通信，临时目录 + 真实 vault 保护）：
+
+```powershell
+$env:PYTHONPATH = 'tests'
+.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider -p vaultguard --basetemp .scratch\pytest-github-delivery-verified tests\test_agent_store_schema_split.py tests\test_ai_split_contract.py tests\test_story_state_base_split.py tests\test_story_entities_repository_split.py tests\test_story_domain_repositories_split.py tests\test_story_graph_projection_split.py tests\test_story_commit_protocol_split.py tests\test_story_knowledge_split_contract.py tests\test_utils_split_contract.py tests\test_vault_note_modules.py tests\test_backend_organization_boundaries.py tests\test_facade_patch_discipline.py tests\test_story_character_profile.py tests\test_story_character_profile_markdown.py tests\test_story_relation_type_catalog.py tests\test_story_relation_type_markdown.py tests\test_story_world_rule_markdown.py tests\test_story_world_rule_ownership.py tests\test_story_timeline_projection.py tests\test_story_entry_identity.py tests\test_story_state.py tests\test_release_paths.py tests\test_story_character_profile_api.py tests\test_story_relation_type_api.py tests\test_story_world_rule_api.py tests\test_story_timeline_api.py tests\test_http_story_settings_router.py tests\test_backend_bootstrap.py
+```
+
+结果：**639 passed、1 failed**，exit 1；`vaultguard` clean，未触碰作者真实 vault。唯一失败 `test_agent_store_schema_split.py::test_the_built_database_shape_is_unchanged`：夹具比较涵盖整个数据库，当前仅新增 `project_relation_types`、`story_entity_profiles`、`story_world_rule_owners` 三张表及其索引，既有 objects/columns 无移除或变更，Agent schema version 仍为 9；本轮未改写快照或放宽断言。
+文档检查：`.venv\Scripts\python.exe scripts\docs_anchor_check.py` → exit 0，2848 anchors：715 OK、404 无从判断、1729 上游不可核对；未可核对的部分不视为通过。单独检查两份修订 Plan A/B → 2 anchors OK，exit 0。
+未做 / 风险 / 阻塞：默认沙盒内后端/直接路由/全量文档检查停滞后中断；在允许本机网络的环境重跑后取得以上完整结果。未运行完整 Python suite、浏览器 suite、真实 Provider canary 或 mutation battery。本次为作者授权的当前快照交付，测试失败仍需后续处理；Plan A 接入及删除语义裁定、Plan B 实施仍不因提交而完成。
+退出条件逐项结论：构建/typecheck、bootstrap/相关领域回归和文档可核对部分已取得上述实测结果；Python 聚焦集合及前端全量存在失败，不宣称全部验收通过。提交前再次执行 `git diff --cached --check`，Git 回执确认提交与远端一致性。
+提交或未提交状态：本记录随当前快照交付 `origin/codex/figma-frontend-proposal`；实际提交 SHA 与推送结果以 Git 回执和本轮交付回复为准。
+下一步：按记录处理测试失败；手写规则身份接入仍遵循修订计划及作者尚未裁定的删除边界。
+
 ## 记录与归档规则
 
 1. 开工先读本文，再读专项计划和所需证据。计划规定目标、步骤、依赖和验收条件；本文记录实际发生的事。计划索引不复制测试数字或交付流水账。
@@ -5931,6 +6737,7 @@ A 那条的代价前提被片 34 自己的归因推翻了 —— 切块发生在
 | [0.2.1 进度](implementation/v0.2.1-progress.md) / [0.4.0 进度](implementation/v0.4.0-agent-workspace-progress.md) | 早期实现记录 |
 | [P 进度](implementation/v0.6.0-python-pi-agent-core-progress.md) / [F 进度](implementation/v0.6.0-frontend-workspace-progress.md) | core 与前端历史证据 |
 | [K 进度](implementation/story-knowledge-context-progress.md) / [K01 盘点](implementation/k01-contract-inventory.md) | K 历史记录与持续可引用的专项盘点附件 |
+| [后端巨石职责盘点](implementation/backend-monolith-inventory.md) | 后端巨石/半边巨石/不候选模块的职责块、importer 面与拆分成本（只读，2026-10-02） |
 | [R 进度](implementation/backend-organization-progress.md) / [N 进度](implementation/backend-capabilities-progress.md) / [M 进度](implementation/storyide-polish-progress.md) | 统一归档前的规划交接记录 |
 
 新证据附件继续放在 `docs/implementation/` 的相应位置；包含机器绝对路径、令牌等的原始报告沿用仓库既有净化规则，不因归档而直接入库。

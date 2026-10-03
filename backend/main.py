@@ -294,6 +294,7 @@ from .http.routers.story_settings import (
     update_story_project,
     get_story_model_settings,
     update_story_model_settings,
+    list_story_model_settings_providers,
     list_story_model_settings_models,
     test_story_provider,
 )
@@ -387,6 +388,9 @@ from .http.routers.story_records import (
     list_story_visibility_grants,
     add_story_visibility_grant,
     remove_story_visibility_grant,
+    list_story_assets,
+    add_story_asset,
+    remove_story_asset,
     read_story_record_scope,
     filter_story_records_by_scope,
     get_story_graph,

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Plus } from 'iconoir-react';
 
 import { PromptBar, type ModelSummary } from '../../components/ui/PromptBar';
 import { ChapterTaskPanel } from './ChapterTaskPanel';
@@ -52,9 +53,11 @@ const MODES: ReadonlyArray<{ id: AuthorizationMode; label: string; hint: string 
   { id: 'full', label: '完全授权', hint: 'Agent 可直接写入项目文件（仍可取消）' },
 ];
 
-/** 两个菜单共用一版外观：单层输入面、当前值直接可读，不额外包一层卡片。 */
+/** 控制行里的菜单：26px 高、单层输入面、当前值直接可读（Figma 101 的 76×26 / r8）。 */
 const MENU_CLASS =
-  'h-8 max-w-[16ch] rounded-control bg-field px-2 text-[13px] text-ink shadow-inset-field';
+  // 9ch：Figma 201 在 386px 宽的阅读列里把这一行放得下（76px 的两个菜单）。
+  // 再宽一点就会折行 —— 折行本身是 203 的行为，不是 201 的。
+  'h-[26px] max-w-[10ch] rounded-[8px] bg-field px-1.5 text-[12px] text-ink shadow-inset-field';
 
 const NOOP_OPEN_DOCUMENT = (_path: string) => {};
 const NOOP_SESSION_CREATED = (_sessionId: string) => {};
@@ -144,6 +147,9 @@ export function Composer({
     setUnboundDraft('');
   }, [sessionId, unboundDraft, setDraft]);
   const [referenceOpen, setReferenceOpen] = useState(false);
+  /** 输入区那一行只留一个「＋」入口：本次参考资料与本章任务都从它展开（Figma 101）。 */
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [chapterOpen, setChapterOpen] = useState(false);
   const [fixedSourceIds, setFixedSourceIds] = useState<string[]>([]);
   const [excludedSourceIds, setExcludedSourceIds] = useState<string[]>([]);
   const [storyPositionId, setStoryPositionId] = useState('');
@@ -414,17 +420,20 @@ export function Composer({
 
   return (
     <div className="flex shrink-0 flex-col gap-2">
-      <ChapterTaskPanel
-        projectId={projectId}
-        sessionId={sessionId}
-        chapterId={session?.chapter_id ?? null}
-        referencePreview={chapterReferencePreview}
-        referenceState={chapterReferenceState}
-        onRefreshReferences={refreshChapterReferences}
-        onOpenDocument={onOpenDocument ?? NOOP_OPEN_DOCUMENT}
-        onSessionCreated={onSessionCreated ?? NOOP_SESSION_CREATED}
-        modelSummary={chapterModelSummary}
-      />
+      {chapterOpen ? (
+        <ChapterTaskPanel
+          projectId={projectId}
+          sessionId={sessionId}
+          chapterId={session?.chapter_id ?? null}
+          referencePreview={chapterReferencePreview}
+          referenceState={chapterReferenceState}
+          onRefreshReferences={refreshChapterReferences}
+          onOpenDocument={onOpenDocument ?? NOOP_OPEN_DOCUMENT}
+          onSessionCreated={onSessionCreated ?? NOOP_SESSION_CREATED}
+          modelSummary={chapterModelSummary}
+          showToggle={false}
+        />
+      ) : null}
       {taskBinding ? (
         <div role="status" aria-label="批次执行目标" className="flex flex-wrap items-center gap-2 rounded-control bg-accent-tint px-3 py-2 text-[12px] text-ink">
           <span>本条消息将登记到批次目标：{taskBinding.label}</span>
@@ -452,19 +461,7 @@ export function Composer({
       ) : null}
 
       <div className="flex min-w-0 flex-col gap-1">
-        <button
-          type="button"
-          aria-expanded={referenceOpen}
-          aria-controls="composer-reference-panel"
-          disabled={retryPending}
-          onClick={toggleReferencePanel}
-          className="self-start rounded-full px-2 py-1 text-[12px] text-ink-2 hover:bg-hover"
-        >
-          本次参考资料
-          {currentReference?.status === 'ready' && currentReference.preview
-            ? ` · ${currentReference.preview.budget.selected_count} 条入包`
-            : ''}
-        </button>
+        {/* 入口在下面控制行的「＋」里；面板开着的时候就画在输入卡片上方。 */}
         {referenceOpen ? (
           <section
             id="composer-reference-panel"
@@ -539,48 +536,31 @@ export function Composer({
             </button>
             {currentReference?.status === 'ready' && currentReference.preview ? (
               <>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-ink-2">
-                  <span>{currentReference.preview.budget.selected_count} 条进入上下文</span>
-                  <span>清单 {currentReference.preview.manifest.length} 项</span>
-                  <span>
-                    {currentReference.preview.viewer_filter_applied
-                      ? '已按本章视角过滤'
-                      : currentReference.preview.scope === 'pov'
-                        ? '视角不可用，未完成视角过滤'
-                        : '作者范围'}
-                  </span>
-                  <span title={currentReference.preview.fingerprint}>来源指纹已记录</span>
-                </div>
-                {currentReference.preview.pins.refused.length > 0 ? (
-                  <p role="status" className="text-orange">
-                    {currentReference.preview.pins.refused.length} 条固定来源未被接受：
-                    {currentReference.preview.pins.refused.map((item) => `${item.source_id}（${item.reason}）`).join('、')}
-                  </p>
-                ) : null}
-                <details>
-                  <summary className="cursor-pointer text-ink-2">
-                    来源与范围结果（{currentReference.preview.manifest.length}）
-                  </summary>
-                  <ul className="mt-1">
-                    {currentReference.preview.manifest.map((row) => {
+                {/* 三段照 Figma 217 排：会进入的 / 被排除的 / 预算。
+                    排除项只带类型、id 与理由 —— 判定理由不能写成内容摘要，
+                    所以被排除那一栏**不画 excerpt**。 */}
+                <section aria-label="会进入的" data-testid="reference-included">
+                  <h4 className="font-medium text-ink-2">
+                    会进入的 · {currentReference.preview.budget.selected_count} 条 ·{' '}
+                    {currentReference.preview.budget.used_chars} 字
+                  </h4>
+                  <ul className="mt-1 space-y-1">
+                    {currentReference.preview.manifest.filter((row) => row.selected).map((row) => {
                       const pinned = fixedSourceIds.includes(row.source_id);
                       const excluded = excludedSourceIds.includes(row.source_id);
                       const label = row.label || row.source_id;
                       return (
-                        <li key={row.source_id} className="flex min-w-0 flex-col gap-1 border-t border-line py-2">
+                        <li key={row.source_id} className="rounded-control border border-line p-2">
                           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                             <strong className="max-w-full break-words font-medium text-ink">{label}</strong>
                             <span className="text-ink-3">{row.type}</span>
-                            <span className={cn('text-ink-3', row.selected ? 'text-green' : 'text-orange')}>
-                              {row.selected ? '已纳入' : row.omitted_reason || '未纳入'}
-                            </span>
+                            {pinned ? <span className="text-accent-ink">已固定</span> : null}
                           </div>
-                          <code className="break-all text-[10px] text-ink-3">{row.source_id}</code>
-                          {row.path ? <span className="break-all text-ink-3">{row.path}</span> : null}
-                          {row.selected && row.excerpt ? (
-                            <p className="whitespace-pre-wrap break-words text-ink-2">{row.excerpt}</p>
+                          {row.path ? <span className="block break-all text-ink-3">{row.path}</span> : null}
+                          {row.excerpt ? (
+                            <p className="mt-1 whitespace-pre-wrap break-words text-ink-2">{row.excerpt}</p>
                           ) : null}
-                          <div className="flex flex-wrap gap-2">
+                          <div className="mt-1 flex flex-wrap gap-2">
                             <button
                               type="button"
                               aria-label={`${pinned ? '取消固定来源' : '固定来源'} ${label}`}
@@ -604,70 +584,67 @@ export function Composer({
                       );
                     })}
                   </ul>
-                </details>
-                <details>
-                  <summary className="cursor-pointer text-ink-2">
-                    范围与覆盖缺口（{currentReference.preview.coverage_gaps.length}）
-                  </summary>
+                  {currentReference.preview.manifest.some((row) => row.selected) ? null : (
+                    <p className="mt-1 text-ink-3">这一次没有被纳入的材料。</p>
+                  )}
+                </section>
+
+                <section aria-label="被排除的" data-testid="reference-excluded">
+                  <h4 className="font-medium text-ink-2">
+                    被排除的 · {currentReference.preview.manifest.filter((row) => !row.selected).length} 条
+                  </h4>
+                  <ul className="mt-1 space-y-1">
+                    {currentReference.preview.manifest.filter((row) => !row.selected).map((row) => (
+                      <li key={row.source_id} className="flex min-w-0 flex-col">
+                        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+                          <strong className="max-w-full break-words font-medium text-ink">{row.label || row.source_id}</strong>
+                          <span className="text-ink-3">{row.type}</span>
+                        </span>
+                        <code className="break-all text-[10px] text-ink-3">{row.source_id}</code>
+                        <span className="break-words text-orange">{row.omitted_reason || '未纳入'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {currentReference.preview.manifest.some((row) => !row.selected) ? null : (
+                    <p className="mt-1 text-ink-3">没有材料被排除。</p>
+                  )}
+                  <p className="mt-1 text-[11px] text-ink-3">排除项只带类型、id 与理由，不带正文。</p>
+                </section>
+
+                <section aria-label="预算" data-testid="reference-budget">
+                  <h4 className="font-medium text-ink-2">预算</h4>
+                  <p className="mt-1 text-ink-2">
+                    {currentReference.preview.budget.used_chars} / {currentReference.preview.budget.max_chars} 字 ·{' '}
+                    缺口 {currentReference.preview.coverage_gaps.length} 处 · 拒绝引用{' '}
+                    {currentReference.preview.pins.refused.length} 条
+                  </p>
                   {currentReference.preview.coverage_gaps.length ? (
-                    <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-2">
+                    <ul className="mt-1 list-disc space-y-0.5 pl-5 text-ink-2">
                       {currentReference.preview.coverage_gaps.map((gap, index) => (
                         <li key={`${gap.kind}-${index}`}>
                           <span className="font-medium">{gap.kind}</span>：{gap.detail}
                         </li>
                       ))}
                     </ul>
-                  ) : <p className="mt-1 text-ink-3">后端没有报告覆盖缺口。</p>}
-                </details>
+                  ) : (
+                    <p className="mt-1 text-ink-3">后端没有报告覆盖缺口。</p>
+                  )}
+                  {currentReference.preview.pins.refused.length > 0 ? (
+                    <p role="status" className="mt-1 text-orange">
+                      {currentReference.preview.pins.refused.length} 条固定来源未被接受：
+                      {currentReference.preview.pins.refused.map((item) => `${item.source_id}（${item.reason}）`).join('、')}
+                    </p>
+                  ) : null}
+                </section>
               </>
             ) : null}
           </section>
         ) : null}
       </div>
 
-      {/* 两个开关都收成菜单：当前值就写在菜单上（授权那一格必须持续可见），
-          解释只在选了"会改变结果的那一档"时出现。之前是两组 SegmentedControl
-          加两行常驻说明 —— 作者开始写作前先面对一张表单（F01 的 U02）。 */}
+      {/* 控制行只剩下一次说清楚的那几个控件（Figma 101/102）：＋ 菜单 / 任务类型 / 授权模式 /
+          模型 / 字数 / 发送。解释只在选了“会改变结果的那一档”时出现。 */}
       <div className="flex flex-wrap items-center gap-2">
-        <select
-          aria-label="任务类型"
-          value={workflow}
-          disabled={retryPending}
-          onChange={(event) => {
-            const next = event.target.value as AgentWorkflow;
-            // 选不上的那一档不许被选中：真实浏览器不会给出这个值，但 store 可以被任何东西驱动，
-            // 这里再挡一次，免得「没有引用也能选局部重写」从别的路径进来。
-            if (unavailableWorkflows.includes(next)) return;
-            setWorkflow(next);
-            setWorkflowNotice(null);
-          }}
-          className={cn(MENU_CLASS)}
-        >
-          {WORKFLOWS.map((item) => (
-            <option
-              key={item.id || 'plain'}
-              value={item.id}
-              disabled={item.needsSelection !== undefined && unavailableWorkflows.includes(item.id)}
-            >
-              {item.label}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="授权模式"
-          value={session?.authorization_mode ?? 'ask'}
-          disabled={retryPending || session === null}
-          onChange={(event) => {
-            if (sessionId) void setMode(projectId, sessionId, event.target.value as AuthorizationMode);
-          }}
-          className={cn(MENU_CLASS, session === null && 'opacity-50')}
-        >
-          {MODES.map((mode) => (
-            <option key={mode.id} value={mode.id}>
-              {mode.label}
-            </option>
-          ))}
-        </select>
         {workflow !== '' ? (
           <span data-testid="workflow-hint" className="text-[11px] text-ink-3">
             {workflowHint}
@@ -687,6 +664,100 @@ export function Composer({
       ) : null}
 
       <PromptBar
+        leading={
+          <div className="relative">
+            <button
+              type="button"
+              aria-label="添加参考或章节任务"
+              aria-expanded={moreOpen}
+              aria-haspopup="menu"
+              disabled={retryPending}
+              onClick={() => setMoreOpen((open) => !open)}
+              className="grid size-[26px] place-items-center rounded-full bg-field text-ink-2 hover:text-ink disabled:opacity-50"
+            >
+              <Plus className="size-3.5" aria-hidden />
+            </button>
+            {moreOpen ? (
+              <div
+                role="menu"
+                aria-label="参考与章节"
+                className="absolute bottom-8 left-0 z-30 w-48 rounded-lg border border-line bg-surface p-1 shadow-overlay"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={referenceOpen}
+                  aria-controls="composer-reference-panel"
+                  onClick={() => {
+                    toggleReferencePanel();
+                    setMoreOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  本次参考资料
+                  {currentReference?.status === 'ready' && currentReference.preview
+                    ? ` · ${currentReference.preview.budget.selected_count} 条入包`
+                    : ''}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-expanded={chapterOpen}
+                  onClick={() => {
+                    setChapterOpen((open) => !open);
+                    setMoreOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  本章任务
+                </button>
+              </div>
+            ) : null}
+          </div>
+        }
+        controls={
+          <>
+            <select
+              aria-label="任务类型"
+              value={workflow}
+              disabled={retryPending}
+              onChange={(event) => {
+                const next = event.target.value as AgentWorkflow;
+                // 选不上的那一档不许被选中：真实浏览器不会给出这个值，但 store 可以被任何东西驱动，
+                // 这里再挡一次，免得「没有引用也能选局部重写」从别的路径进来。
+                if (unavailableWorkflows.includes(next)) return;
+                setWorkflow(next);
+                setWorkflowNotice(null);
+              }}
+              className={cn(MENU_CLASS)}
+            >
+              {WORKFLOWS.map((item) => (
+                <option
+                  key={item.id || 'plain'}
+                  value={item.id}
+                  disabled={item.needsSelection !== undefined && unavailableWorkflows.includes(item.id)}
+                >
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="授权模式"
+              value={session?.authorization_mode ?? 'ask'}
+              disabled={retryPending || session === null}
+              onChange={(event) => {
+                if (sessionId) void setMode(projectId, sessionId, event.target.value as AuthorizationMode);
+              }}
+              className={cn(MENU_CLASS, session === null && 'opacity-50')}
+            >
+              {MODES.map((mode) => (
+                <option key={mode.id} value={mode.id}>
+                  {mode.label}
+                </option>
+              ))}
+            </select>
+          </>
+        }
         value={sessionId ? draft : unboundDraft}
         onChange={(value) => {
           if (sessionId) setDraft(sessionId, value);

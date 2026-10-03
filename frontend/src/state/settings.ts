@@ -5,6 +5,7 @@ import {
   saveModelSettings,
   testConnection,
   type ModelSettings,
+  type ProviderTestOptions,
 } from '../services/settings';
 
 /**
@@ -58,7 +59,7 @@ interface SettingsState {
   test: TestState;
   load: (projectId: string) => Promise<void>;
   save: (patch: Parameters<typeof saveModelSettings>[1]) => Promise<SaveOutcome>;
-  runTest: () => Promise<TestState['kind']>;
+  runTest: (options?: ProviderTestOptions) => Promise<TestState['kind']>;
   forgetProject: (projectId: string) => void;
   reset: () => void;
 }
@@ -121,12 +122,12 @@ export const useSettingsStore = create<SettingsState>()((set, get) => {
       return 'ok';
     },
 
-    runTest: async () => {
+    runTest: async (options) => {
       const { projectId } = get();
       if (!projectId) return 'failed';
       const generation = get().generation;
       set({ test: { kind: 'testing' } });
-      const result = await testConnection(projectId);
+      const result = await testConnection(projectId, options);
       if (!mine(projectId, generation)) return 'failed';
       if (result.kind === 'unauthorized') set({ test: { kind: 'unauthorized' } });
       else if (result.kind === 'failed') set({ test: { kind: 'failed', detail: result.detail } });

@@ -219,12 +219,12 @@ def test_queued_run_rejects_provider_context_metadata_drift(monkeypatch, tmp_pat
         "settings_updated_at": "same",
         "secret_version": 1,
     }
-    monkeypatch.setattr("backend.ai.get_model_settings", lambda _store: settings)
+    monkeypatch.setattr("backend.model_settings.get_model_settings", lambda _store: settings)
     monkeypatch.setattr(
-        "backend.ai.get_model_settings_epoch",
+        "backend.model_settings.get_model_settings_epoch",
         lambda _store: {"settings_updated_at": "same", "secret_version": 1},
     )
-    monkeypatch.setattr("backend.ai.resolve_provider_api_key", lambda _store, _provider: "secret")
+    monkeypatch.setattr("backend.model_settings.resolve_provider_api_key", lambda _store, _provider: "secret")
 
     from backend import ai as ai_module
 

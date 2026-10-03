@@ -23,7 +23,11 @@ export interface ProjectLayout {
   dockWidthPx: number;
   dockMaximized: boolean;
   sidebarCollapsed: boolean;
+  /** 写作区在会话栏的哪一边。存的是作者的选择，与窗口宽度无关。 */
+  dockSide: DockSide;
 }
+
+export type DockSide = 'right' | 'left';
 
 export type WorkspaceMode = 'task-only' | 'split' | 'single-pane' | 'maximized';
 export type Pane = 'task' | 'document';
@@ -33,6 +37,7 @@ const defaultProjectLayout = (viewportWidth: number): ProjectLayout => ({
   dockWidthPx: viewportWidth > 0 ? defaultDockWidth(viewportWidth) : 0,
   dockMaximized: false,
   sidebarCollapsed: false,
+  dockSide: 'right',
 });
 
 interface LayoutState extends ProjectLayout {
@@ -62,6 +67,8 @@ interface LayoutState extends ProjectLayout {
   toggleDock: () => void;
   setDockWidth: (widthPx: number) => void;
   resizeDockBy: (deltaPx: number) => void;
+  setDockSide: (side: DockSide) => void;
+  toggleDockSide: () => void;
   toggleDockMaximized: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
@@ -140,6 +147,8 @@ function readStored(): Record<string, ProjectLayout> {
           dockWidthPx: candidate.dockWidthPx,
           dockMaximized: candidate.dockMaximized,
           sidebarCollapsed: candidate.sidebarCollapsed,
+          // 在这个字段存在之前存的布局没有它：默认靠右，而不是把整条偏好丢掉。
+          dockSide: candidate.dockSide === 'left' ? 'left' : 'right',
         };
       }
     }
@@ -189,6 +198,7 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
       // Only the author's own choice is stored; a window that happens to be narrow
       // is not a preference.
       sidebarCollapsed: authored,
+      dockSide: patch.dockSide ?? state.dockSide,
     };
     const byProject = state.activeProjectId
       ? { ...state.byProject, [state.activeProjectId]: merged }
@@ -286,6 +296,18 @@ export const useLayoutStore = create<LayoutState>((set, get) => {
 
     resizeDockBy: (deltaPx) =>
       commit({ dockWidthPx: fitDockWidth(roomOf(get()), get().dockWidthPx + deltaPx) }),
+
+    /**
+     * 写作区在哪一边是作者的选择，跟窗口宽度无关，也不需要重算宽度：
+     * 宽度是同一根分隔条量出来的，换边只换顺序。
+     */
+    setDockSide: (side) => {
+      const next: DockSide = side === 'left' ? 'left' : 'right';
+      if (next === get().dockSide) return;
+      commit({ dockSide: next });
+    },
+
+    toggleDockSide: () => get().setDockSide(get().dockSide === 'left' ? 'right' : 'left'),
 
     toggleDockMaximized: () => {
       const state = get();

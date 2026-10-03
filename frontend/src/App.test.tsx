@@ -108,6 +108,36 @@ describe('<App>', () => {
     expect(await screen.findByText('项目 alpha')).toBeTruthy();
   });
 
+  // 首屏 101 / 附录 A 007：左栏顶部那一格是**项目名**，不是应用名；项目还没有名字时
+  // 就说「未命名项目」，而不是拿 config.name 顶上。
+  it('puts the project’s own name in the rail’s switcher, not the app name', async () => {
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/agent/sessions?': pageOf([]),
+      '/api/story/projects': ok({
+        projects: [{ id: 'alpha', name: '长夜与灯火', conversations: 2, documents: 3 }],
+        unclaimed_projects: [],
+      }),
+    });
+    render(<App />);
+
+    const switcher = await screen.findByRole('button', { name: '切换项目' });
+    expect(switcher.textContent).toContain('长夜与灯火');
+    expect(switcher.textContent).not.toContain('StoryIDE');
+  });
+
+  it('calls a project with no catalog row 未命名项目 instead of showing the app name', async () => {
+    stubRoutes({
+      '/api/config': ok(config()),
+      '/api/agent/sessions?': pageOf([]),
+      '/api/story/projects': ok({ projects: [], unclaimed_projects: [] }),
+    });
+    render(<App />);
+
+    const switcher = await screen.findByRole('button', { name: '切换项目' });
+    expect(switcher.textContent).toContain('未命名项目');
+  });
+
   it('lists real sessions as tasks', async () => {
     stubRoutes({
       '/api/config': ok(config()),
@@ -238,7 +268,7 @@ describe('<App>', () => {
     await screen.findByRole('button', { name: /续写第八章/ });
     fetchMock.mockClear();
 
-    fireEvent.change(screen.getByLabelText('搜索任务'), { target: { value: '第八章' } });
+    fireEvent.change(screen.getByLabelText('搜索对话'), { target: { value: '第八章' } });
 
     await vi.waitFor(() => {
       const url = String(
