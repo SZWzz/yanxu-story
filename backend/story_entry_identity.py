@@ -145,6 +145,33 @@ def _group(indexes, items, natural_key: NaturalKey) -> dict[Any, list[int]]:
     return groups
 
 
+def _rename_is_plausible(
+    entries: Sequence[Row],
+    records: Sequence[Row],
+    free_entries: Sequence[int],
+    vanished: Sequence[int],
+    stored_key: Callable[[Row], str],
+) -> bool:
+    """"新条目其实就是那条消失的记录改了名"这件事，有没有证据。
+
+    证据有两条：**位置键重合**（作者改了名、位置没动），或**两侧条数相同**（存在一对一替换的
+    可能）。两条都没有时（例如作者整篇重写文档、新条目远少于消失的记录），"某个新条目是某条
+    旧记录改了名"这个解释不可得 ⇒ 不做裁决：新条目按新建处理，消失的记录照旧走清场。
+
+    这条窄化是**为了让修订计划自洽**：§1.2 规则 7 的字面读法（"旧名字消失 + 需要新建"一律
+    交裁决）会把整篇重写也冻住，而 §3 Task 2 Step 4 要求
+    `tests/test_story_knowledge.py::test_story_rule_documents_use_chinese_values_and_accept_chinese_manual_values`
+    （作者把 人物.md 整篇换成一条手写条目，消失的是两条 GUI 记录）保持绿。两者只有这一种
+    读法能同时满足。已记入 `docs/DEVELOPMENT.md` 等待复核。
+    """
+
+    if len(free_entries) == len(vanished):
+        return True
+    vanished_keys = {stored_key(records[index]).strip() for index in vanished}
+    vanished_keys.discard("")
+    return any(entry_source_key(entries[index]) in vanished_keys for index in free_entries)
+
+
 def assign_entries_to_records(
     entries: Sequence[Row],
     records: Sequence[Row],
@@ -289,7 +316,7 @@ def assign_entries_to_records(
         )
         if clean_rename:
             claim(entry_index, free_owned[0])
-        else:
+        elif _rename_is_plausible(entries, records, free_entries, vanished, stored_key):
             needs_decision.append(
                 _decision(
                     "one_record_lost_its_name",
