@@ -12,6 +12,16 @@ from ...bootstrap.runtime import current_runtime
 from ...document_service import DocumentService
 from ...project_context import notes_dir_for_runtime, story_store_for_runtime
 from ...story_knowledge import story_rule_module_for_path, sync_story_rule_documents
+from ...story_save_receipts import (
+    PROMOTION_LEGACY_RECEIPT_UNAVAILABLE,
+    RECEIPT_ID_KEY,
+    RECEIPT_PROTOCOL_VERSION,
+    RECEIPT_VERSION_KEY,
+    coordinate_saved_rule_document,
+    project_public_receipt,
+    read_rule_save_receipt,
+    story_rule_receipt_id,
+)
 from ...story_state import StoryStateError
 from ..errors import safe_error_message
 from ..rate_limits import rate_limit
@@ -66,6 +76,46 @@ def sync_saved_story_rule_document(
             "warnings": [],
             "documents": {},
         }
+
+
+def _public_story_receipt(service, result, content: str, story_sync) -> dict | None:
+    """Run the marker promotion for one author save and project its receipt (§1.2).
+
+    The receipt is an addition to the save, never a precondition for it: the author's
+    bytes are already durable when this runs, so a coordinator or projection failure
+    means "no receipt this time" and nothing else. Callers must not turn it into an
+    error response.
+    """
+
+    try:
+        receipt = coordinate_saved_rule_document(
+            service,
+            {**result, "applied_entries": (story_sync or {}).get("applied_entries") or {}},
+            content,
+            response_mode="editor",
+        )
+        if receipt is None:
+            return None
+        return project_public_receipt(receipt)
+    except Exception:  # 补写是保存的附加值：它炸了，作者刚写的字也必须留下
+        logger.exception("Story rule receipt failed for document %s", result.get("document_id"))
+        return None
+
+
+def _receipt_is_legacy(public: dict) -> bool:
+    """Did this receipt come from the "old operation has no receipt" boundary?
+
+    That boundary gets its own 404 code rather than a synthesized promotion, so a client
+    re-reads the disk version and takes the existing difference path.
+    """
+
+    promotion = public.get("promotion")
+    documents = promotion.get("documents") if isinstance(promotion, dict) else None
+    return any(
+        isinstance(document, dict)
+        and str(document.get("status") or "") == PROMOTION_LEGACY_RECEIPT_UNAVAILABLE
+        for document in (documents or {}).values()
+    )
 
 
 def get_project_notes_dir(project_id: str | None = None, *, create: bool = False) -> str:
@@ -215,10 +265,25 @@ async def save_document_content(
         # No chapter refusal here: `DocumentService.save` keeps the revision chain for a
         # chapter-bound path and refuses a stale one atomically, which is stronger than
         # sending the author's own editor to a route they cannot use.
+        #
+        # §1.3 step 1: a root rule document's save declares the receipt protocol **inside
+        # its own operation result**. It has to be the save's own journal row, because that
+        # is what lets the read route tell "new protocol, receipt not written yet" from
+        # "this operation predates receipts". Ordinary documents declare nothing.
+        module = story_rule_module_for_path(str(document.get("path") or ""))
+        operation_result_extra = None
+        if module is not None:
+            operation_result_extra = {
+                RECEIPT_VERSION_KEY: RECEIPT_PROTOCOL_VERSION,
+                RECEIPT_ID_KEY: story_rule_receipt_id(
+                    service.store.project_id, document_id, operation_id
+                ),
+            }
         result = service.save(
             document_id, content,
             expected_fingerprint=expected_fingerprint,
             operation_id=operation_id,
+            operation_result_extra=operation_result_extra,
         )
         response = {"project_id": service.store.project_id, **result}
         # 这条路由是编辑器唯一的写路径，所以根规则文档的反向同步必须挂在这里。
@@ -229,6 +294,12 @@ async def save_document_content(
         )
         if story_sync is not None:
             response["story_sync"] = story_sync
+        if module is not None:
+            # §1.3 step 4: the marker write is a coordinated *second* write carrying its
+            # own journal row. It never fails the author's save (see the helper).
+            receipt = _public_story_receipt(service, result, content, story_sync)
+            if receipt is not None:
+                response["story_receipt"] = receipt
         return response
     except StoryStateError as exc:
         raise _document_write_error(exc) from exc
@@ -299,6 +370,47 @@ async def get_document_operation(operation_id: str, project_id: str | None = Non
             status_code=404, detail={'code': 'not_found', 'message': 'operation not found'}
         )
     return {"project_id": service.store.project_id, "operation": operation}
+
+
+@api_router.get(
+    "/documents/{document_id}/story-sync-receipts/{author_operation_id}", tags=["Documents"]
+)
+async def get_document_story_sync_receipt(
+    document_id: str, author_operation_id: str, project_id: str | None = None
+):
+    """Replay the receipt persisted for one author operation (§1.3 steps 6/7).
+
+    Read-only: no sync, no promotion, no file write. Every miss answers the same 404
+    shape, so "foreign or unknown identity" and "this operation never wrote a receipt"
+    are one answer to a client; an operation that predates receipts instead names
+    itself with `legacy_receipt_unavailable`, so the client re-reads the disk version
+    rather than being handed a synthesized promotion.
+    """
+    try:
+        service = _document_service(project_id)
+        document = service.get(document_id)
+        if document is None:
+            raise HTTPException(
+                status_code=404, detail={'code': 'not_found', 'message': 'document not found'}
+            )
+        receipt = read_rule_save_receipt(service, document_id, author_operation_id)
+    except StoryStateError as exc:
+        raise _document_error(exc) from exc
+    if receipt is None:
+        raise HTTPException(
+            status_code=404,
+            detail={'code': 'not_found', 'message': 'no receipt for this author operation'},
+        )
+    public = project_public_receipt(receipt)
+    if _receipt_is_legacy(public):
+        raise HTTPException(
+            status_code=404,
+            detail={
+                'code': PROMOTION_LEGACY_RECEIPT_UNAVAILABLE,
+                'message': 'this operation predates story sync receipts',
+            },
+        )
+    return {"project_id": service.store.project_id, **public}
 
 
 @api_router.post("/documents/scan", tags=["Documents"])

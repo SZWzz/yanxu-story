@@ -2345,11 +2345,17 @@ def test_the_editor_save_of_a_root_rule_document_reaches_story_materials(monkeyp
     assert saved.status_code == 200, saved.text
     assert saved.json()["story_sync"]["created"]["entities"] == 2
     assert entity_names() == {"顾宁", "紫月"}
-    # 同步不许回头改这份文件：编辑器把回执里的指纹当下一版的底，同步要是往文件里补了
-    # 什么（例如给手写条目插 marker），下一次自动保存就会拿旧指纹撞 409。
-    assert saved.json()["content_fingerprint"] == hashlib.sha256(
+    # 保存之后盘上的那份**不再等于**作者发来的版本：回执里的 promotion 会补写 marker。
+    # 于是回执必须同时给两个指纹（§1.2）：`source_fingerprint` 是作者这次保存的快照
+    # （marker 之前，编辑器下一版的底），`content_fingerprint` 是补写之后的盘上版本。
+    # 从前这里断言的是"盘上哈希 == 保存的 content_fingerprint"，那在补写之后必然不成立；
+    # 真正要钉住的是 marker 确实落了盘，以及两个指纹各自描述哪一份文本。
+    receipt_document = saved.json()["story_receipt"]["promotion"]["documents"]["人物.md"]
+    assert receipt_document["content_fingerprint"] == hashlib.sha256(
         (notes / "人物.md").read_bytes()
     ).hexdigest()
+    assert receipt_document["source_fingerprint"] == saved.json()["content_fingerprint"]
+    assert "<!-- storyide:entity:" in (notes / "人物.md").read_text(encoding="utf-8")
 
     # 同名的嵌套文件是普通正文（只有项目根那四份参与反同步），普通文稿也不带这份回执。
     quiet = save("资料/人物.md", "# 资料夹里的人物\n\n### 不是设定\n- 类型：character\n", "rule-doc-save-2")
