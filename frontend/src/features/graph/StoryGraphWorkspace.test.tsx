@@ -69,8 +69,22 @@ describe('StoryGraphWorkspace', () => {
     expect(screen.getByText('章节 1')).toBeTruthy();
     expect(screen.getByText('故事线 1')).toBeTruthy();
     expect(screen.getByText('节点上限 100 · 边上限 200 只在焦点图生效；全量图不分页')).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
     expect(screen.getByRole('button', { name: '示例人物' })).toBeTruthy();
     expect(screen.getByRole('button', { name: '城北驿站' })).toBeTruthy();
+  });
+
+  it('hides the node sidebar when the graph has no nodes', async () => {
+    vi.mocked(fetchStoryGraph).mockResolvedValue({
+      kind: 'ok',
+      graph: projection({ nodes: [], edges: [] }),
+    });
+    renderWorkspace();
+
+    await screen.findByText(/0 个节点 · 0 条关系 · 全项目/);
+    expect(screen.getByTestId('graph-canvas')).toBeTruthy();
+    expect(screen.queryByRole('complementary', { name: '选中节点' })).toBeNull();
+    expect(screen.queryByText('点一个节点看它连着什么。')).toBeNull();
   });
 
   it('builds the node sidebar from this response only and can refocus and return', async () => {

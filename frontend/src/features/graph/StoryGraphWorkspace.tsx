@@ -11,6 +11,7 @@ import {
   type StoryGraphWithheld,
 } from '../../services/story';
 import { cn } from '../../lib/utils';
+import { storyRelationTypeLabel } from '../story/storyLabels';
 
 /**
  * 图谱工作面：同一个投影的三种读法（全项目 / 按视角人物 / 焦点邻域）。
@@ -245,7 +246,9 @@ export function StoryGraphWorkspace({
     let live = true;
     void fetchRelationTypes(projectId).then((result) => {
       if (!live || result.kind !== 'ok') return;
-      setRelationLabels(Object.fromEntries(result.types.map((type) => [type.id, type.label ?? type.id])));
+      setRelationLabels(Object.fromEntries(
+        result.types.map((type) => [type.id, storyRelationTypeLabel(type.id, result.types)]),
+      ));
     });
     return () => {
       live = false;
@@ -339,10 +342,8 @@ export function StoryGraphWorkspace({
     setSelected(null);
   }
 
-  const limitedCount = withheld.filter((row) => row.graph_kind !== 'edge').length;
-
   return (
-    <section aria-label="图谱工作面" className="flex h-full min-w-0 flex-col gap-3 overflow-hidden p-4">
+    <section aria-label="图谱工作面" className="flex h-full min-w-0 flex-col gap-3 overflow-hidden p-3">
       <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
         <h1 className="text-[17px] font-semibold">图谱</h1>
         <span data-testid="graph-summary" className="text-[12px] text-ink-3">
@@ -571,35 +572,32 @@ export function StoryGraphWorkspace({
             </div>
           </div>
 
-          <aside
-            aria-label="选中节点"
-            className="w-80 shrink-0 overflow-y-auto rounded-control border border-line bg-surface p-4"
-          >
-            {selectedWithheld ? (
-              <WithheldDetail row={selectedWithheld} onBackToFull={backToFull} />
-            ) : selectedNode ? (
-              <NodeDetail
-                node={selectedNode}
-                graph={graph}
-                outgoing={outgoing}
-                incoming={incoming}
-                byKey={byKey}
-                relationLabels={relationLabels}
-                onSelect={selectNode}
-                onFocus={(node) => {
-                  setFocus({ id: node.id, type: node.type, label: node.label });
-                  setDepth(1);
-                  setSelected(null);
-                }}
-                onOpenEntity={onOpenEntity}
-              />
-            ) : (
-              <p className="text-[12px] text-ink-3">
-                点一个节点看它连着什么。
-                {limitedCount > 0 ? `这一屏还有 ${limitedCount} 条记录受当前范围限制，只显示形态。` : ''}
-              </p>
-            )}
-          </aside>
+          {selectedWithheld || selectedNode ? (
+            <aside
+              aria-label="选中节点"
+              className="w-80 shrink-0 overflow-y-auto rounded-control border border-line bg-surface p-4"
+            >
+              {selectedWithheld ? (
+                <WithheldDetail row={selectedWithheld} onBackToFull={backToFull} />
+              ) : selectedNode ? (
+                <NodeDetail
+                  node={selectedNode}
+                  graph={graph}
+                  outgoing={outgoing}
+                  incoming={incoming}
+                  byKey={byKey}
+                  relationLabels={relationLabels}
+                  onSelect={selectNode}
+                  onFocus={(node) => {
+                    setFocus({ id: node.id, type: node.type, label: node.label });
+                    setDepth(1);
+                    setSelected(null);
+                  }}
+                  onOpenEntity={onOpenEntity}
+                />
+              ) : null}
+            </aside>
+          ) : null}
         </div>
       ) : null}
     </section>

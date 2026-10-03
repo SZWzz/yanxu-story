@@ -48,6 +48,7 @@ export function AgentWorkspace({
   const loadArtifacts = useArtifactsStore((state) => state.load);
   const [taskContextOpen, setTaskContextOpen] = useState(false);
   const [taskContextMounted, setTaskContextMounted] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const openChapterDocument = useCallback((path: string) => {
     useDocumentsStore.getState().requestOpenPath(path);
@@ -84,21 +85,31 @@ export function AgentWorkspace({
   return (
     <section
       aria-label="当前任务对话"
-      className="flex h-full min-w-0 flex-col gap-3 overflow-hidden p-4"
+      className={cn(
+        'flex h-full min-w-0 flex-col overflow-hidden',
+        workspaceSection === 'task'
+          ? 'gap-2 rounded-window bg-surface p-3 shadow-figma-workspace'
+          : 'gap-0 bg-transparent p-0',
+      )}
     >
+      {/* 门禁用的"外壳就绪"标记：画面上看不到它，也不占页头那一行的高度。
+          它跟着**工作区**走，不是跟着页头走 —— 工作面（故事资料/交付）没有页头，
+          但量具照样得知道外壳已就绪。 */}
+      <span data-testid="workspace-status" className="sr-only">
+        项目 {projectId}
+      </span>
       {/* 页头（Figma 101/102）：只有任务名（有任务时）与两个动作 —— 文稿 / 更多。
           应用名、项目 id、「多目标任务」都从这一行拿掉：前两个是轨道那一格的读数，
-          第三个收进「更多」。 */}
+          第三个收进「更多」。
+          Figma 204/205 的中栏里没有这一行（那两帧只有左栏＋中栏，中栏自带页头），
+          所以工作面不画它：文稿入口在轨道那一格，交付/故事资料不需要它。 */}
+      {workspaceSection === 'task' ? (
       <header className="flex h-7 shrink-0 items-center gap-3">
         {taskTitle ? (
           // `min-w-0` 是必需的：flex 子项默认不肯缩到内容宽度以下，长任务名会把
           // 390px 的视口撑出横向滚动（narrow-faces 那条量具量的就是这个）。
-          <h1 className="min-w-0 shrink truncate text-[15px] font-semibold">{taskTitle}</h1>
+          <h1 className="figma-task-title min-w-0 shrink truncate">{taskTitle}</h1>
         ) : null}
-        {/* 门禁用的“外壳就绪”标记：画面上看不到它，也不占据页头那一行的高度。 */}
-        <span data-testid="workspace-status" className="sr-only">
-          项目 {projectId}
-        </span>
         <span className="flex-1" />
         <Button
           variant="quiet"
@@ -142,21 +153,36 @@ export function AgentWorkspace({
               >
                 {taskContextOpen ? '收起多目标任务' : '多目标任务'}
               </button>
+              {sessionId ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  aria-pressed={diagnosticsOpen}
+                  onClick={() => {
+                    setDiagnosticsOpen((open) => !open);
+                    setMoreOpen(false);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                >
+                  {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
       </header>
+      ) : null}
 
       {/* 阅读列：正文与输入区共享同一条居中的宽度上限，且**所有界面状态都从这里长出去** ——
           之前没有会话时 Timeline 提前返回一个不生长的 <p>，输入区就跟着浮到页面上四分之一处
           （F01 实测：空态距底 594px，工作态 20px，跳 604px）。 */}
       <div
         className={cn(
-          'mx-auto flex min-h-0 w-full flex-1 flex-col gap-3',
+          'mx-auto flex min-h-0 w-full flex-1 flex-col',
           // 故事资料与交付不走阅读列：Figma 204 是铺满工作区的两栏，205 是一张宽卡。
           workspaceSection === 'story' || workspaceSection === 'delivery'
-            ? 'max-w-none'
-            : 'max-w-[var(--reading-max)]',
+            ? 'max-w-none gap-0'
+            : 'max-w-[var(--reading-max)] gap-2',
         )}
       >
         {taskContextMounted ? (
@@ -190,15 +216,25 @@ export function AgentWorkspace({
             ) : null}
           </div>
         ) : (
-          <Timeline projectId={projectId} sessionId={sessionId} />
+          <Timeline
+            projectId={projectId}
+            sessionId={sessionId}
+            diagnosticsOpen={diagnosticsOpen}
+            onDiagnosticsOpenChange={setDiagnosticsOpen}
+            hideDiagnosticsTrigger
+          />
         )}
-        <Composer
-          projectId={projectId}
-          sessionId={sessionId}
-          onOpenSettings={onOpenSettings}
-          onOpenDocument={openChapterDocument}
-          onSessionCreated={onSelectTask}
-        />
+        {/* 输入区只属于"对话"这一面。Figma 204/205/214 那三帧的工作面里只有
+            左栏与中栏，没有输入区 —— 在故事资料或交付上写小说是没有意义的一件事。 */}
+        {workspaceSection === 'task' ? (
+          <Composer
+            projectId={projectId}
+            sessionId={sessionId}
+            onOpenSettings={onOpenSettings}
+            onOpenDocument={openChapterDocument}
+            onSessionCreated={onSelectTask}
+          />
+        ) : null}
       </div>
     </section>
   );

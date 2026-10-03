@@ -7,6 +7,7 @@ import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { ProjectSwitcher } from '../features/projects/ProjectSwitcher';
 import { useAgentStream } from '../features/agent/useAgentStream';
 import { useLayoutStore } from '../state/layout';
+import { useThemeStore } from '../state/theme';
 import { LAYOUT, conversationWidth, dockTreeWidth, mainWidth } from '../domain/layout';
 import type { WorkspaceSection } from '../domain/workspace';
 import type { ArchiveFilter } from '../services/agent';
@@ -77,6 +78,7 @@ export function ProjectShell({
   const mode = useLayoutStore((state) => state.mode);
   const pane = useLayoutStore((state) => state.pane);
   const viewportWidth = useLayoutStore((state) => state.viewportWidth);
+  const resolvedTheme = useThemeStore((state) => state.resolved);
   const setViewport = useLayoutStore((state) => state.setViewport);
   const setDockWidth = useLayoutStore((state) => state.setDockWidth);
   const resizeDockBy = useLayoutStore((state) => state.resizeDockBy);
@@ -170,6 +172,20 @@ export function ProjectShell({
         ? false
         : !dockOpen || mode === 'split';
   const showSeparator = mode === 'split' && showDock;
+  const rightSideRail =
+    !sidebarIsDrawer &&
+    !settingsOpen &&
+    workspaceSection === 'task' &&
+    sidebarCollapsed &&
+    !showDock &&
+    viewportWidth >= 768 &&
+    viewportWidth < 1024;
+  const darkGraphUsesV2Canvas =
+    showTask && workspaceSection === 'graph' && resolvedTheme === 'dark';
+  const useFramePageSurface =
+    (settingsOpen && viewportWidth < 1800) ||
+    (showTask && workspaceSection === 'delivery') ||
+    (showTask && workspaceSection === 'graph' && !darkGraphUsesV2Canvas);
 
   const selected = tasks.find((task) => task.id === selectedTaskId) ?? null;
   // The panes divide what is left after the rail, not the whole window — and a rail that
@@ -265,7 +281,8 @@ export function ProjectShell({
     <div
       ref={regionRef}
       data-resizing={dragging ? 'true' : 'false'}
-      className="flex h-dvh bg-canvas text-ink"
+      data-theme-frame={useFramePageSurface ? 'legacy-page' : 'theme-v2-canvas'}
+      className={`flex h-dvh gap-2 text-ink ${useFramePageSurface ? 'bg-frame-page' : 'bg-canvas-v2'}`}
     >
       {/* 窄窗口里展开侧栏是一层浮起来的抽屉：240px 栏 + 360px 正文放不下 390px 的窗口
           （F01 量到那一档本来就有 6px 页面级横溢）。点遮罩收起，作者永远有一条出路。 */}
@@ -279,10 +296,11 @@ export function ProjectShell({
       ) : null}
       <div
         data-rail-mode={sidebarIsDrawer ? 'drawer' : 'inline'}
+        data-rail-side={rightSideRail ? 'right' : 'left'}
         className={
           sidebarIsDrawer
             ? 'fixed inset-y-0 left-0 z-30 w-60 shadow-overlay'
-            : `shrink-0 overflow-hidden ${sidebarCollapsed ? 'w-9' : 'w-60'}`
+            : `shrink-0 overflow-hidden ${rightSideRail ? 'order-last ' : ''}${sidebarCollapsed ? 'w-9' : 'w-60'}`
         }
       >
         <SidebarNav
@@ -326,6 +344,7 @@ export function ProjectShell({
               projectId={projectId}
               projectName={config.name}
               onClose={closeSettings}
+              wideLayout={viewportWidth >= 1800}
               ref={settingsRef}
             />
           </div>

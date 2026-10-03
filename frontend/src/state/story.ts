@@ -17,6 +17,7 @@ import {
   storyDocumentPath,
   updateEntity,
   type EntityTypeOption,
+  type StoryRelationTypeOption,
   type StoryEntityRow,
   type StoryFactRow,
   type StoryRelationshipRow,
@@ -61,7 +62,7 @@ interface StoryState {
   face: StoryFace;
   filters: StoryFilters;
   entityTypes: EntityTypeOption[];
-  relationTypes: { id: string; label?: string }[];
+  relationTypes: StoryRelationTypeOption[];
   entities: StoryEntityRow[];
   entitiesHasMore: boolean;
   entityOffset: number;

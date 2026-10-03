@@ -1,0 +1,297 @@
+"""Story-state scope write-side repository (step 6b).
+
+The store owns the connection/transaction; these functions receive it as
+``store`` (duck-typed) and perform the domain reads/writes. ``story_state.py``
+keeps same-signature facades, so no caller changes.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from typing import Any, Iterable, Iterator, Mapping, Sequence
+
+from .story_state_base import (
+    CHAPTER_STATUSES,
+    COGNITION_BEARING_RECORD_TYPES,
+    COGNITION_STANCES,
+    COGNITION_STANCE_ALIASES,
+    COGNITION_STANCE_EPISTEMICS,
+    ENTITY_KINDS,
+    ENTITY_STATUSES,
+    FACT_STATUSES,
+    PROJECT_ID_RE,
+    PROPOSAL_STATUSES,
+    RELATION_CONFIDENCES,
+    RELATION_SOURCES,
+    RELATION_STATUSES,
+    RELATION_TYPES,
+    RELATION_TYPE_ALIASES,
+    RELATION_VISIBILITIES,
+    SCOPE_RECORD_TYPES,
+    SCHEMA_NAME,
+    SCHEMA_VERSION,
+    STORY_ENTITY_NAME_MAX_CHARS,
+    STORY_ENTITY_SUMMARY_MAX_CHARS,
+    STORY_QUERY_MAX_CHARS,
+    THREAD_STATUSES,
+    VISIBILITY_CARRIER_TABLES,
+    StoryRevisionError,
+    StoryStateError,
+    _json_value,
+    _now,
+    _pagination_window,
+    canonical_relation_type,
+)
+from .story_timeline_rules import (
+    EPISODE_OCCURRENCES,
+    EPISODE_ORIGINS,
+    POSITION_EDGE_KINDS,
+    THREAD_NODE_STAGES,
+    THREAD_NODE_STAGE_ALIASES,
+    THREAD_NODE_STAGE_LABELS,
+    StoryTimelineRuleError,
+    interval_for_episode,
+    intervals_conflict,
+    resolve_thread_node_stage,
+)
+
+
+def record_scope(store: Any, *, record_type: str, record_id: str, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:
+        """**唯一**的范围判定：这条材料在这个视角、这两个位置上能不能进模型输入。
+
+        两条轴分开传：`at_position_id` 是故事发生/写到哪一幕（管认知区间），
+        `reader_position_id` 是读者读到哪（管披露进度）。§4.3 的三条硬规则都在这里：
+        缺认知标注 **不等于** 人物已知；证据过期不当最新事实；
+        排除项只带类型与理由，**不带秘密正文**。
+        """
+        clean_viewer = str(viewer_entity_id or "").strip() or None
+        clean_at = str(at_position_id or "").strip() or None
+        clean_reader = str(reader_position_id or "").strip() or None
+        with store._connect() as connection:
+            resolved_type, resolved_id = store._resolve_scope_reference(connection, record_type, record_id)
+            own_cognitions = [
+                store._cognition_row(row)
+                for row in store._cognition_rows(
+                    connection,
+                    knower_entity_id=clean_viewer,
+                    record_type=resolved_type,
+                    record_id=resolved_id,
+                )
+            ]
+            every_cognition = (
+                own_cognitions
+                if clean_viewer
+                else [
+                    store._cognition_row(row)
+                    for row in store._cognition_rows(
+                        connection, record_type=resolved_type, record_id=resolved_id
+                    )
+                ]
+            )
+            disclosures = [
+                store._disclosure_row(row)
+                for row in connection.execute(
+                    "SELECT * FROM story_disclosures WHERE project_id = ? AND record_type = ? AND record_id = ?"
+                    " ORDER BY created_at, id",
+                    (store.project_id, resolved_type, resolved_id),
+                ).fetchall()
+            ]
+            if clean_viewer and connection.execute(
+                "SELECT 1 FROM entities WHERE id = ? AND project_id = ?", (clean_viewer, store.project_id)
+            ).fetchone() is None:
+                raise StoryStateError(f"viewer entity reference is not in this project: {clean_viewer}")
+            evidence_state = store._evidence_state(
+                connection,
+                [
+                    store._record_evidence(connection, SCOPE_RECORD_TYPES[resolved_type], resolved_id),
+                    *(cognition["evidence"] for cognition in every_cognition),
+                    *(disclosure["evidence"] for disclosure in disclosures),
+                ],
+            )
+            own_position = store._record_position(connection, resolved_type, resolved_id)
+            # DEC-007 的第三道门：`visibility` 与它那份显式名单，跟两轴一起在这里问（判定只此一处）
+            visibility = store._record_visibility(connection, resolved_type, resolved_id)
+            pov_grants = (
+                store._visibility_grant_entities(connection, resolved_type, resolved_id)
+                if visibility == "pov-limited"
+                else []
+            )
+            # V08：形象图与名单同一纪律 —— 报数不报路径，图片永进 prompt。
+            asset_total = connection.execute(
+                "SELECT COUNT(*) AS total FROM story_assets WHERE project_id = ? AND record_type = ?"
+                " AND record_id = ?",
+                (store.project_id, resolved_type, resolved_id),
+            ).fetchone()
+            ordinals = store._ordinals(
+                connection,
+                [
+                    clean_at,
+                    clean_reader,
+                    own_position,
+                    *(cognition["from_position_id"] for cognition in own_cognitions),
+                    *(cognition["until_position_id"] for cognition in own_cognitions),
+                    *(disclosure["position_id"] for disclosure in disclosures),
+                ],
+            )
+        at_rank = ordinals.get(clean_at) if clean_at else None
+        reader_rank = ordinals.get(clean_reader) if clean_reader else None
+        disclosed_at = next(
+            (disclosure["position_id"] for disclosure in disclosures if disclosure["position_id"]), None
+        )
+        answer: dict[str, Any] = {
+            "record_type": resolved_type,
+            "record_id": resolved_id,
+            "viewer_entity_id": clean_viewer,
+            "purpose": "author_view" if clean_viewer is None else "pov_generation",
+            "at_position_id": clean_at,
+            "reader_position_id": clean_reader,
+            "occurred_at_position_id": own_position,
+            "disclosed_at_position_id": disclosed_at,
+            "evidence_state": evidence_state,
+            "degraded": evidence_state in {"stale", "unverifiable"},
+            # 这道门自己报得出来：哪一档可见性、名单上有几个人（0 就是"作者还没点名"）
+            "visibility": visibility or "",
+            "pov_grant_count": len(pov_grants),
+            # 形象图只报张数；路径不在这一答复里，也就无从进模型输入。
+            "asset_count": int(asset_total["total"]) if asset_total is not None else 0,
+            "coverage_gap": False,
+            "reason": "",
+            "reasons": [],
+        }
+
+        # `private` 与未知值这一档连作者档也不给进模型（DEC-007 明写"含作者档模型"）；
+        # `pov-limited` 在无视角那一支按"名单管的是视角"放行，并把这件事登记成待裁（OPEN-032），
+        # 不自己发明第三种读法。
+        visibility_block = store._visibility_gate_reason(visibility)
+        if clean_viewer is None:
+            beliefs: list[str] = []
+            for cognition in every_cognition:
+                label = COGNITION_STANCE_EPISTEMICS[cognition["stance"]]
+                if label not in beliefs:
+                    beliefs.append(label)
+            if own_position is None:
+                answer["occurred_at_position_id"] = next(
+                    (
+                        cognition["from_position_id"]
+                        for cognition in every_cognition
+                        if cognition["from_position_id"]
+                    ),
+                    None,
+                )
+            author_reasons = list(visibility_block)
+            answer.update(
+                {
+                    # 作者档只被 `visibility` 这道门挡；证据过期在那一支只是说出来，不撤读（既有语义，
+                    # 由 `tests/test_story_cognition_scope.py` 钉着："作者视图仍然看得见这条正典"）
+                    "allowed": not author_reasons,
+                    "epistemic": "canon",
+                    "viewer_beliefs": beliefs,
+                    "reasons": author_reasons
+                    + ([f"evidence is {evidence_state}"] if answer["degraded"] else []),
+                }
+            )
+            answer["reason"] = "; ".join(answer["reasons"])
+            return answer
+
+        reasons: list[str] = list(visibility_block)
+        reasons.extend(store._pov_grant_reasons(visibility, pov_grants, clean_viewer))
+        # 门关着的时候不再问两轴：交集里已经有一项为假，再报一次"缺认知标注"会把作者点过的
+        # 限制混进缺标注那个计数里（那格是 K04 的账，`coverage_gap`）。
+        gate_blocked = bool(reasons)
+        # 读者披露轴：只有作者显式管过这件事才设闸
+        if not gate_blocked and disclosures:
+            told = [
+                rank
+                for rank in (
+                    ordinals.get(str(disclosure["position_id"] or "")) for disclosure in disclosures
+                )
+                if rank is not None
+            ]
+            if reader_rank is None:
+                reasons.append("reader disclosure position is unknown")
+            elif not any(rank <= reader_rank for rank in told):
+                reasons.append("not disclosed to the reader at this position")
+        # 认知轴（只作用于断言，见 `COGNITION_BEARING_RECORD_TYPES`）
+        epistemic = "unknown"
+        believed_content = ""
+        active: list[dict[str, Any]] = []
+        undeterminable = False
+        if gate_blocked:
+            # 门已经关上：认知状态无从谈起，也不谎称"载体默认可给"
+            pass
+        elif resolved_type in COGNITION_BEARING_RECORD_TYPES:
+            for cognition in own_cognitions:
+                verdict = store._cognition_is_active(cognition, at_rank, ordinals)
+                if verdict is None:
+                    undeterminable = True
+                elif verdict:
+                    active.append(cognition)
+            if not own_cognitions:
+                reasons.append("no cognition recorded for this viewer")
+                answer["coverage_gap"] = True
+            elif active:
+                head = active[0]
+                epistemic = COGNITION_STANCE_EPISTEMICS[head["stance"]]
+                believed_content = head["content"]
+                if head["stance"] == "unaware":
+                    reasons.append("the author recorded this viewer as unaware")
+            elif undeterminable:
+                reasons.append("cognition interval cannot be resolved at this position")
+            else:
+                reasons.append("no active cognition at this position")
+        else:
+            # 载体（人物/章节）：作者没写、也不该写"某人知道自己存在"这类认知行
+            epistemic = "canon"
+        if evidence_state == "stale" and not gate_blocked:
+            reasons.append("evidence is stale")
+        if own_position is None and active:
+            answer["occurred_at_position_id"] = active[0]["from_position_id"]
+
+        answer.update(
+            {
+                "allowed": not reasons,
+                "epistemic": epistemic,
+                "believed_content": believed_content,
+                "reasons": reasons,
+            }
+        )
+        answer["reason"] = "; ".join(reasons)
+        return answer
+
+
+def filter_records_for_scope(store: Any, records: Iterable[tuple[str, str]], *, viewer_entity_id: str | None=None, at_position_id: str | None=None, reader_position_id: str | None=None) -> dict[str, Any]:
+        """按统一范围判定把候选切成两堆。
+
+        排除那一堆**只带类型、id 与理由**，不带正文 —— §4.3 要的是"不要揭露"的约束
+        尽量不把秘密本身塞进上下文，连"顺带回声"都不该有。
+        """
+        allowed: list[dict[str, Any]] = []
+        excluded: list[dict[str, Any]] = []
+        gaps = 0
+        for record_type, record_id in records:
+            scope = store.record_scope(
+                record_type=record_type,
+                record_id=record_id,
+                viewer_entity_id=viewer_entity_id,
+                at_position_id=at_position_id,
+                reader_position_id=reader_position_id,
+            )
+            if scope["allowed"]:
+                allowed.append(scope)
+            else:
+                gaps += 1 if scope["coverage_gap"] else 0
+                excluded.append(
+                    {
+                        key: scope[key]
+                        for key in (
+                            "record_type",
+                            "record_id",
+                            "epistemic",
+                            "reason",
+                            "evidence_state",
+                            "coverage_gap",
+                        )
+                    }
+                )
+        return {"allowed": allowed, "excluded": excluded, "coverage_gaps": gaps}

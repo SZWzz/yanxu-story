@@ -190,11 +190,12 @@ def test_review_output_contract_rejects_malformed_goal_results(result, message):
 
 def test_model_catalog_metadata_refresh_does_not_advance_settings_epoch(tmp_path, monkeypatch):
     from backend import ai
+    from backend import provider_credentials, provider_openai  # patch the owners, not the facade
 
     model = "story-catalog-metadata-test"
     store = StoryStateStore(tmp_path, project_id="alpha")
-    monkeypatch.setattr(ai, "get_provider_profile", lambda _provider: {})
-    monkeypatch.setattr(ai, "set_provider_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(provider_credentials, "get_provider_profile", lambda _provider: {})
+    monkeypatch.setattr(provider_credentials, "set_provider_profile", lambda *_args, **_kwargs: None)
     update_model_settings(
         store,
         provider="openai",
@@ -214,7 +215,7 @@ def test_model_catalog_metadata_refresh_does_not_advance_settings_epoch(tmp_path
                 }
             ]
 
-    monkeypatch.setattr(ai, "OpenAICompatibleProvider", CatalogProvider)
+    monkeypatch.setattr(provider_openai, "OpenAICompatibleProvider", CatalogProvider)
     before = ai.get_model_settings_epoch(store)
 
     result = ai.list_provider_models(store, project_id="alpha")

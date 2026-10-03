@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { fetchProviderModels } from './retrieval';
 import { fetchModelSettings, saveModelSettings, testConnection } from './settings';
 
 type Call = { method: string; url: string; body: unknown };
@@ -44,6 +45,40 @@ afterEach(() => {
 });
 
 describe('provider settings client', () => {
+  it('parses per-model reasoning options from the model catalog', async () => {
+    respond(200, {
+      status: 'succeeded',
+      provider: 'command-code',
+      models: ['deepseek/deepseek-v4-flash'],
+      source: 'remote',
+      metadata_source: 'provider',
+      reasoning_effort_options_by_model: {
+        'deepseek/deepseek-v4-flash': [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+      },
+    });
+
+    const result = await fetchProviderModels('alpha', {
+      provider: 'command-code',
+      baseUrl: 'https://api.commandcode.ai/provider/v1',
+      model: 'deepseek/deepseek-v4-flash',
+      apiKey: 'cmd-draft-key',
+    });
+
+    expect(calls[0].url).toBe('/api/story/model-settings/models?project_id=alpha');
+    expect(calls[0].body).toEqual({
+      provider: 'command-code',
+      base_url: 'https://api.commandcode.ai/provider/v1',
+      model: 'deepseek/deepseek-v4-flash',
+      api_key: 'cmd-draft-key',
+    });
+    expect(result.kind).toBe('ok');
+    if (result.kind === 'ok') {
+      expect(result.catalog.reasoningEffortOptionsByModel).toEqual({
+        'deepseek/deepseek-v4-flash': [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+      });
+    }
+  });
+
   it('reads the settings without ever seeing the key', async () => {
     respond(200, DTO);
     const result = await fetchModelSettings('alpha');
@@ -92,6 +127,29 @@ describe('provider settings client', () => {
     await expect(testConnection('alpha')).resolves.toMatchObject({
       kind: 'unreachable',
       code: 'provider_unavailable',
+    });
+  });
+
+  it('sends the current unsaved provider fields only to the connection-test request', async () => {
+    respond(200, { status: 'succeeded', provider: 'command-code', model: 'deepseek/deepseek-v4-flash' });
+    await testConnection('alpha', {
+      provider: 'command-code',
+      baseUrl: 'https://api.commandcode.ai/provider/v1',
+      model: 'deepseek/deepseek-v4-flash',
+      apiKey: 'cmd-draft-key',
+      reasoningEffort: 'none',
+    });
+
+    expect(calls[0].url).toBe('/api/story/ai/test?project_id=alpha');
+    expect(calls[0].body).toEqual({
+      task: 'chapter_direction',
+      prompt: '连接测试',
+      output_mode: 'text',
+      provider: 'command-code',
+      base_url: 'https://api.commandcode.ai/provider/v1',
+      model: 'deepseek/deepseek-v4-flash',
+      api_key: 'cmd-draft-key',
+      reasoning_effort: 'none',
     });
   });
 

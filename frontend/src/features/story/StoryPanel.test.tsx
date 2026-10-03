@@ -32,6 +32,7 @@ import {
   patchStoryEvent,
   patchThreadNode,
   deleteStoryEvent,
+  deleteStoryEntity,
   storyDocumentPath,
 } from '../../services/story';
 import { useDocumentsStore } from '../../state/documents';
@@ -109,6 +110,7 @@ vi.mock('../../services/story', async (importOriginal) => ({
   patchStoryEvent: vi.fn(),
   patchThreadNode: vi.fn(),
   deleteStoryEvent: vi.fn(),
+  deleteStoryEntity: vi.fn(),
   storyDocumentPath: vi.fn(() => null),
 }));
 
@@ -177,6 +179,7 @@ beforeEach(() => {
   vi.mocked(fetchEntityTypes).mockResolvedValue({ kind: 'ok', types: [{ id: 'character', label: 'Character' }] });
   vi.mocked(fetchEntities).mockResolvedValue({ kind: 'ok', entities: [], options: [] });
   vi.mocked(fetchEntity).mockReset();
+  vi.mocked(deleteStoryEntity).mockReset();
   vi.mocked(fetchRelationship).mockReset();
   vi.mocked(fetchStoryGraph).mockReset();
   vi.mocked(fetchChapters).mockResolvedValue({ kind: 'ok', chapters: [] });
@@ -239,6 +242,35 @@ describe('story panel', () => {
     const detail = await screen.findByTestId('story-entity-detail');
     fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
     expect(within(detail).getByRole('menuitem', { name: '打开 人物.md' })).toBeTruthy();
+  });
+
+  it('returns to the refreshed project entity list after confirming deletion', async () => {
+    const remaining = entity({ id: 'ent_2', name: '王七', revision_id: 'rev_ent_2' });
+    vi.mocked(fetchEntities)
+      .mockResolvedValueOnce({ kind: 'ok', entities: [entity(), remaining], options: [] })
+      .mockResolvedValueOnce({ kind: 'ok', entities: [remaining], options: [] });
+    vi.mocked(deleteStoryEntity).mockResolvedValueOnce({
+      kind: 'ok',
+      receipt: {
+        record_type: 'entity', record_id: 'ent_1', deleted: true,
+        document_sync: { changed: true, removed_blocks: 1, results: [] },
+        cascaded: { relationships: 0, facts: 0, detached_threads: 0 },
+      },
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    fireEvent.click(within(detail).getByRole('button', { name: '更多' }));
+    fireEvent.click(within(detail).getByRole('menuitem', { name: '删除资料' }));
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => expect(screen.queryByTestId('story-entity-detail')).toBeNull());
+    await waitFor(() => expect(fetchEntities).toHaveBeenCalledTimes(2));
+    const remainingButton = screen.getByRole('treeitem', { name: '王七' });
+    expect(screen.queryByRole('treeitem', { name: '林九' })).toBeNull();
+    expect(remainingButton).toBe(document.activeElement);
+    expect(deleteStoryEntity).toHaveBeenCalledWith('alpha', 'ent_1', 'rev_ent_1', '');
   });
 
   it('starts new entity authoring in the same detail card area without writing until confirmed', async () => {
@@ -322,7 +354,8 @@ describe('story panel', () => {
     expect(screen.getByRole('treeitem', { name: '人物 01' })).toBeTruthy();
     expect(screen.queryByRole('treeitem', { name: '人物 51' })).toBeNull();
 
-    // 设计里搜索没有单独的「搜索」按钮：改完按回车就查（服务端那条 q= 参数还在）。
+    // 搜索输入框收在图标后；打开后仍按回车执行服务端搜索。
+    fireEvent.click(screen.getByRole('button', { name: '搜索设定' }));
     fireEvent.change(screen.getByRole('textbox', { name: '搜索设定' }), { target: { value: '灯塔' } });
     fireEvent.keyDown(screen.getByRole('textbox', { name: '搜索设定' }), { key: 'Enter' });
     expect(await screen.findByRole('treeitem', { name: '灯塔守望者' })).toBeTruthy();
@@ -454,6 +487,36 @@ describe('story panel', () => {
       expect(summary, `关联摘要里没有「${label}」那一行`).toContain(label);
     }
     expect(summary).toContain('1 条');
+  });
+
+  it('matches the story data action style and right-aligns storyline links', async () => {
+    vi.mocked(fetchEntities).mockResolvedValueOnce({ kind: 'ok', entities: [entity()], options: [] });
+    vi.mocked(fetchStoryGraph).mockResolvedValueOnce({
+      kind: 'ok',
+      graph: {
+        project_id: 'alpha', nodes: [], edges: [],
+        scope: {
+          purpose: 'author_view', viewer_entity_id: null, at_position_id: null,
+          reader_position_id: null, filtered: false, limited: false,
+        },
+        page: null, withheld: [],
+      },
+    });
+    await mount();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: '林九' }));
+    const detail = await screen.findByTestId('story-entity-detail');
+    const disclosure = within(detail).getByRole('button', { name: '登记披露' });
+    const manageChapters = within(detail).getByRole('button', { name: '在故事线中管理章节关联' });
+    const openStoryline = within(detail).getByRole('button', { name: '打开故事线' });
+
+    expect(manageChapters.className).toBe(disclosure.className);
+    expect(openStoryline.className).toBe(disclosure.className);
+    for (const action of [manageChapters, openStoryline]) {
+      const row = action.closest('dd');
+      expect(row?.className).toMatch(/\bflex\b/);
+      expect(row?.querySelector('span.flex-1')).not.toBeNull();
+    }
   });
 
   it('keeps entity detail result cards at or below fifty across all related record groups', async () => {

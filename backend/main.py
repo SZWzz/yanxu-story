@@ -294,6 +294,7 @@ from .http.routers.story_settings import (
     update_story_project,
     get_story_model_settings,
     update_story_model_settings,
+    list_story_model_settings_providers,
     list_story_model_settings_models,
     test_story_provider,
 )

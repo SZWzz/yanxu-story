@@ -154,8 +154,8 @@ CAPABILITY_MATRIX: tuple[ProviderCapability, ...] = (
     ProviderCapability("openai-compatible", notes="自配端点，能力按声明走"),
     ProviderCapability("opencode-go", reasoning_source="provider_specific",
                        notes="reasoning 字段与 thinking 开关由 ai.py 的映射决定；部分模型拒 response_format"),
-    ProviderCapability("command-code", reasoning_source="none",
-                       notes="models.dev 没有该品牌的 id（ai.py:60-67），能力未知 → 不发 reasoning 字段"),
+    ProviderCapability("command-code", reasoning_source="wire_field",
+                       notes="CommandCode Chat Completions 使用 reasoning_effort 顶层字段"),
 )
 _UNKNOWN = ProviderCapability("unknown", reasoning_source="none", notes="品牌不在矩阵里，按最保守形状发送")
 

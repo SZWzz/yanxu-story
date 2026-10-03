@@ -1,10 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { fetchProviderModels, fetchProviderOptions } from '../../services/retrieval';
 import { fetchModelSettings, saveModelSettings, testConnection, type ModelSettings } from '../../services/settings';
 import { useSettingsStore } from '../../state/settings';
 import { useThemeStore } from '../../state/theme';
 import { SettingsPanel } from './SettingsPanel';
+
+vi.mock('../../services/retrieval', () => ({
+  fetchProviderModels: vi.fn(),
+  fetchProviderOptions: vi.fn(),
+}));
 
 vi.mock('../../services/settings', () => ({
   fetchModelSettings: vi.fn(),
@@ -32,10 +38,160 @@ const settings: ModelSettings = {
 beforeEach(() => {
   useSettingsStore.getState().reset();
   vi.clearAllMocks();
+  vi.mocked(fetchProviderModels).mockReset();
   vi.mocked(fetchModelSettings).mockResolvedValue({ kind: 'ok', settings });
+  vi.mocked(fetchProviderOptions).mockResolvedValue({
+    kind: 'ok',
+    providers: [
+      { id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-5-mini' },
+      { id: 'deepseek', label: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash' },
+      { id: 'command-code', label: 'CommandCode', baseUrl: 'https://api.commandcode.ai/provider/v1', model: 'deepseek/deepseek-v4-flash' },
+    ],
+  });
+  vi.mocked(fetchProviderModels).mockResolvedValue({
+    kind: 'ok',
+    catalog: { status: 'succeeded', provider: 'openai', models: ['gpt-x'], source: 'builtin', metadataSource: 'unknown' },
+  });
 });
 
 describe('settings panel', () => {
+  it('loads provider options from the server and refreshes models after switching provider', async () => {
+    vi.mocked(fetchProviderModels)
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        catalog: { status: 'succeeded', provider: 'openai', models: ['gpt-x'], source: 'builtin', metadataSource: 'unknown' },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok',
+        catalog: {
+          status: 'succeeded', provider: 'deepseek', models: ['deepseek-v4-flash'],
+          source: 'builtin', metadataSource: 'unknown',
+        },
+      });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    await waitFor(() => expect(provider.disabled).toBe(false));
+    expect(provider.tagName).toBe('SELECT');
+    expect(fetchProviderOptions).toHaveBeenCalledWith('alpha');
+
+    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'sk-openai-only' } });
+    fireEvent.change(provider, { target: { value: 'deepseek' } });
+    await waitFor(() => expect(fetchProviderModels).toHaveBeenLastCalledWith('alpha', {
+      provider: 'deepseek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-v4-flash',
+    }));
+    expect((screen.getByLabelText('base url') as HTMLInputElement).value).toBe('https://api.deepseek.com');
+    await waitFor(() => expect((screen.getByLabelText('model') as HTMLSelectElement).value).toBe('deepseek-v4-flash'));
+    expect((screen.getByLabelText(/API Key/) as HTMLInputElement).value).toBe('');
+  });
+
+  it('uses the draft key to load CommandCode models and follows each model effort list', async () => {
+    vi.mocked(fetchProviderModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded',
+        provider: 'command-code',
+        models: ['deepseek/deepseek-v4-flash', 'openai/gpt-5.5'],
+        source: 'remote',
+        metadataSource: 'unknown',
+        reasoningEffortOptionsByModel: {
+          'deepseek/deepseek-v4-flash': [{ value: 'none' }, { value: 'low' }, { value: 'high' }],
+          'openai/gpt-5.5': [{ value: 'none' }, { value: 'medium' }],
+        },
+      },
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    await waitFor(() => expect(provider.disabled).toBe(false));
+    fireEvent.change(provider, { target: { value: 'command-code' } });
+    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'cmd-draft-key' } });
+
+    await waitFor(() => expect(fetchProviderModels).toHaveBeenLastCalledWith('alpha', {
+      provider: 'command-code',
+      baseUrl: 'https://api.commandcode.ai/provider/v1',
+      model: 'deepseek/deepseek-v4-flash',
+      apiKey: 'cmd-draft-key',
+    }));
+    const model = await screen.findByLabelText('model') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(model.options).map((option) => option.value)).toEqual([
+      'deepseek/deepseek-v4-flash', 'openai/gpt-5.5',
+    ]));
+    const effort = screen.getByLabelText('reasoning effort') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
+      'none', 'low', 'high',
+    ]));
+
+    fireEvent.change(effort, { target: { value: 'low' } });
+    fireEvent.change(model, { target: { value: 'openai/gpt-5.5' } });
+    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
+      'none', 'medium',
+    ]));
+    expect(effort.value).toBe('none');
+  });
+
+  it('keeps the generic CommandCode effort choices when the model catalog is unavailable', async () => {
+    vi.mocked(fetchModelSettings).mockResolvedValueOnce({
+      kind: 'ok',
+      settings: {
+        ...settings,
+        reasoningEffort: 'minimal',
+        reasoningEffortOptions: [{ value: 'none', label: 'none' }, { value: 'minimal', label: 'minimal' }],
+      },
+    });
+    vi.mocked(fetchProviderModels).mockResolvedValue({
+      kind: 'refused',
+      code: 'catalog_unavailable',
+      message: 'CommandCode catalog is unavailable',
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    await waitFor(() => expect(provider.disabled).toBe(false));
+    await waitFor(() => expect((screen.getByLabelText('reasoning effort') as HTMLSelectElement).value).toBe('minimal'));
+    fireEvent.change(provider, { target: { value: 'command-code' } });
+
+    const notice = await screen.findByTestId('model-catalog-note');
+    expect(notice.textContent).toContain('CommandCode catalog is unavailable');
+    const model = screen.getByLabelText('model') as HTMLInputElement;
+    fireEvent.change(model, { target: { value: 'vendor/unlisted-model' } });
+    expect(model.value).toBe('vendor/unlisted-model');
+    const effort = screen.getByLabelText('reasoning effort') as HTMLSelectElement;
+    await waitFor(() => expect(Array.from(effort.options).map((option) => option.value)).toEqual([
+      'none', 'low', 'medium', 'high', 'xhigh', 'max',
+    ]));
+    expect(effort.value).toBe('none');
+  });
+
+  it('tests the unsaved provider and endpoint draft instead of the previously saved provider', async () => {
+    vi.mocked(fetchProviderModels).mockResolvedValue({
+      kind: 'ok',
+      catalog: {
+        status: 'succeeded', provider: 'deepseek', models: ['deepseek-v4-flash'],
+        source: 'remote', metadataSource: 'unknown',
+      },
+    });
+    vi.mocked(testConnection).mockResolvedValue({
+      kind: 'connected', provider: 'deepseek', model: 'deepseek-v4-flash',
+    });
+    render(<SettingsPanel projectId="alpha" onClose={() => {}} />);
+
+    const provider = await screen.findByLabelText('provider') as HTMLSelectElement;
+    await waitFor(() => expect(provider.disabled).toBe(false));
+    fireEvent.change(provider, { target: { value: 'deepseek' } });
+    await waitFor(() => expect((screen.getByLabelText('model') as HTMLSelectElement).value).toBe('deepseek-v4-flash'));
+    fireEvent.change(screen.getByLabelText(/API Key/), { target: { value: 'sk-deepseek-draft' } });
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+
+    await waitFor(() => expect(testConnection).toHaveBeenCalledWith('alpha', {
+      provider: 'deepseek',
+      baseUrl: 'https://api.deepseek.com',
+      model: 'deepseek-v4-flash',
+      apiKey: 'sk-deepseek-draft',
+      reasoningEffort: 'none',
+    }));
+  });
+
   it('never puts a key in the field it loads', async () => {
     vi.mocked(fetchModelSettings).mockResolvedValueOnce({
       kind: 'ok',

@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
+import { STORY_SECTION_ACTION_CLASS } from './storyActionStyles';
 
 import {
+  createStoryDisclosure,
   addStoryVisibilityGrant,
   fetchStoryDisclosures,
   fetchStoryPositions,
   fetchStoryRecordScope,
   fetchStoryVisibilityGrants,
+  patchStoryDisclosure,
   removeStoryVisibilityGrant,
   type StoryDisclosureRow,
   type StoryPositionRow,
@@ -31,6 +34,11 @@ import {
 type Load<T> =
   | { kind: 'loading' }
   | { kind: 'ready'; value: T }
+  | { kind: 'failed'; message: string };
+
+type PageLoad<T> =
+  | { kind: 'loading' }
+  | { kind: 'ready'; value: T[]; hasMore: boolean }
   | { kind: 'failed'; message: string };
 
 const VISIBILITY_LABEL: Record<string, string> = {
@@ -63,15 +71,29 @@ export function EntityScopeSections({
   refreshToken: number;
 }) {
   const [scope, setScope] = useState<Load<StoryRecordScope>>({ kind: 'loading' });
-  const [grants, setGrants] = useState<Load<StoryVisibilityGrantRow[]>>({ kind: 'loading' });
-  const [disclosures, setDisclosures] = useState<Load<StoryDisclosureRow[]>>({ kind: 'loading' });
+  const [grants, setGrants] = useState<PageLoad<StoryVisibilityGrantRow>>({ kind: 'loading' });
+  const [disclosures, setDisclosures] = useState<PageLoad<StoryDisclosureRow>>({ kind: 'loading' });
+  const [loadingMoreGrants, setLoadingMoreGrants] = useState(false);
+  const [loadingMoreDisclosures, setLoadingMoreDisclosures] = useState(false);
+  const [positionsHasMore, setPositionsHasMore] = useState(false);
+  const [loadingMorePositions, setLoadingMorePositions] = useState(false);
+  const [grantPageError, setGrantPageError] = useState<string | null>(null);
+  const [disclosurePageError, setDisclosurePageError] = useState<string | null>(null);
   const [positions, setPositions] = useState<StoryPositionRow[]>([]);
+  const [positionsError, setPositionsError] = useState<string | null>(null);
   /** 名单改过之后重读一次：加/撤都走这个 token，不复制一份读取逻辑。 */
   const [localRefresh, setLocalRefresh] = useState(0);
   const [manageOpen, setManageOpen] = useState(false);
   const [grantCandidate, setGrantCandidate] = useState('');
   const [grantBusy, setGrantBusy] = useState(false);
   const [grantError, setGrantError] = useState<string | null>(null);
+  const [disclosureEditId, setDisclosureEditId] = useState<string | null | 'new'>(null);
+  const [disclosureDraft, setDisclosureDraft] = useState({ audience: 'reader', positionId: '' });
+  const [disclosureBusy, setDisclosureBusy] = useState(false);
+  const [disclosureError, setDisclosureError] = useState<string | null>(null);
+  const [disclosureNotice, setDisclosureNotice] = useState<string | null>(null);
+  const pageRequestGeneration = useRef(0);
+  const positionRequestGeneration = useRef(0);
 
   async function grant(entityId: string) {
     setGrantBusy(true);
@@ -100,13 +122,18 @@ export function EntityScopeSections({
 
   useEffect(() => {
     let live = true;
+    const generation = ++pageRequestGeneration.current;
     setScope({ kind: 'loading' });
     setGrants({ kind: 'loading' });
     setDisclosures({ kind: 'loading' });
+    setLoadingMoreGrants(false);
+    setLoadingMoreDisclosures(false);
+    setGrantPageError(null);
+    setDisclosurePageError(null);
     void Promise.all([
       fetchStoryRecordScope(projectId, { recordType, recordId }),
-      fetchStoryVisibilityGrants(projectId, { recordType, recordId }),
-      fetchStoryDisclosures(projectId, { recordType, recordId }),
+      fetchStoryVisibilityGrants(projectId, { recordType, recordId, limit: 50, offset: 0 }),
+      fetchStoryDisclosures(projectId, { recordType, recordId, limit: 50, offset: 0 }),
     ]).then(([scopeResult, grantsResult, disclosuresResult]) => {
       if (!live) return;
       if (scopeResult.kind === 'ok') {
@@ -115,35 +142,167 @@ export function EntityScopeSections({
         setScope({ kind: 'failed', message: scopeResult.kind === 'not-found' ? '这条资料已经不在了。' : '范围判定读不到。' });
       }
       if (grantsResult.kind === 'ok') {
-        setGrants({ kind: 'ready', value: grantsResult.grants });
+        setGrants({ kind: 'ready', value: grantsResult.grants, hasMore: grantsResult.hasMore });
       } else {
         setGrants({ kind: 'failed', message: '名单读不到。' });
       }
       if (disclosuresResult.kind === 'ok') {
-        setDisclosures({ kind: 'ready', value: disclosuresResult.disclosures });
+        setDisclosures({ kind: 'ready', value: disclosuresResult.disclosures, hasMore: disclosuresResult.hasMore });
       } else {
         setDisclosures({ kind: 'failed', message: '披露读不到。' });
       }
     });
     return () => {
       live = false;
+      if (pageRequestGeneration.current === generation) pageRequestGeneration.current += 1;
     };
   }, [projectId, recordType, recordId, refreshToken, localRefresh]);
+
+  const loadMoreGrants = async () => {
+    if (grants.kind !== 'ready' || !grants.hasMore || loadingMoreGrants) return;
+    const generation = pageRequestGeneration.current;
+    setLoadingMoreGrants(true);
+    setGrantPageError(null);
+    const result = await fetchStoryVisibilityGrants(projectId, {
+      recordType, recordId, limit: 50, offset: grants.value.length,
+    });
+    if (pageRequestGeneration.current !== generation) return;
+    setLoadingMoreGrants(false);
+    if (result.kind === 'ok') {
+      setGrants((current) => current.kind === 'ready'
+        ? { kind: 'ready', value: [...current.value, ...result.grants], hasMore: result.hasMore }
+        : current);
+    } else {
+      setGrantPageError(result.kind === 'unauthorized' ? '登录状态已失效，请重新登录后重试。' : '后续名单读不到，请重试。');
+    }
+  };
+
+  const loadMoreDisclosures = async () => {
+    if (disclosures.kind !== 'ready' || !disclosures.hasMore || loadingMoreDisclosures) return;
+    const generation = pageRequestGeneration.current;
+    setLoadingMoreDisclosures(true);
+    setDisclosurePageError(null);
+    const result = await fetchStoryDisclosures(projectId, {
+      recordType, recordId, limit: 50, offset: disclosures.value.length,
+    });
+    if (pageRequestGeneration.current !== generation) return;
+    setLoadingMoreDisclosures(false);
+    if (result.kind === 'ok') {
+      setDisclosures((current) => current.kind === 'ready'
+        ? { kind: 'ready', value: [...current.value, ...result.disclosures], hasMore: result.hasMore }
+        : current);
+    } else {
+      setDisclosurePageError(result.kind === 'unauthorized' ? '登录状态已失效，请重新登录后重试。' : '后续披露读不到，请重试。');
+    }
+  };
 
   // 位置标签只在真的有披露要画的时候才去读：绝大多数资料没有披露，不该为了两行字
   // 把故事位置整表拉一遍（详情卡里已经有别的面在读它了）。
   const disclosureRows = disclosures.kind === 'ready' ? disclosures.value : [];
-  const needsPositionLabels = disclosureRows.some((row) => row.position_id !== null);
+  const needsPositionLabels = disclosureRows.some((row) => row.position_id !== null) || disclosureEditId !== null;
   useEffect(() => {
-    if (!needsPositionLabels) return;
+    const generation = ++positionRequestGeneration.current;
+    if (!needsPositionLabels) {
+      setPositions([]);
+      setPositionsHasMore(false);
+      setPositionsError(null);
+      return;
+    }
     let live = true;
-    void fetchStoryPositions(projectId, { limit: 100 }).then((result) => {
-      if (live && result.kind === 'ok') setPositions(result.positions);
+    setPositionsHasMore(false);
+    setLoadingMorePositions(false);
+    void fetchStoryPositions(projectId, { limit: 100, offset: 0 }).then((result) => {
+      if (!live) return;
+      if (result.kind === 'ok') {
+        setPositions(result.positions);
+        setPositionsHasMore(result.hasMore ?? false);
+        setPositionsError(null);
+      } else {
+        setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : result.detail);
+      }
     });
     return () => {
       live = false;
+      if (positionRequestGeneration.current === generation) positionRequestGeneration.current += 1;
     };
   }, [projectId, needsPositionLabels]);
+
+  const loadMorePositions = async () => {
+    if (!positionsHasMore || loadingMorePositions) return;
+    const generation = positionRequestGeneration.current;
+    setLoadingMorePositions(true);
+    setPositionsError(null);
+    const result = await fetchStoryPositions(projectId, { limit: 100, offset: positions.length });
+    if (positionRequestGeneration.current !== generation) return;
+    setLoadingMorePositions(false);
+    if (result.kind === 'ok') {
+      setPositions((current) => [...current, ...result.positions]);
+      setPositionsHasMore(result.hasMore ?? false);
+    } else {
+      setPositionsError(result.kind === 'unauthorized' ? '登录状态已失效' : result.detail);
+    }
+  };
+
+  const beginDisclosureCreate = () => {
+    setDisclosureDraft({ audience: 'reader', positionId: '' });
+    setDisclosureError(null);
+    setDisclosureNotice(null);
+    setDisclosureEditId('new');
+  };
+
+  const beginDisclosureEdit = (row: StoryDisclosureRow) => {
+    setDisclosureDraft({ audience: row.audience, positionId: row.position_id ?? '' });
+    setDisclosureError(null);
+    setDisclosureNotice(null);
+    setDisclosureEditId(row.id);
+  };
+
+  const submitDisclosure = async () => {
+    if (disclosureBusy || disclosureEditId === null) return;
+    setDisclosureBusy(true);
+    setDisclosureError(null);
+    const values = {
+      record_type: recordType,
+      record_id: recordId,
+      audience: disclosureDraft.audience,
+      position_id: disclosureDraft.positionId || null,
+    };
+    const existing = disclosureEditId === 'new'
+      ? null
+      : disclosureRows.find((row) => row.id === disclosureEditId) ?? null;
+    const result = existing
+      ? await patchStoryDisclosure(projectId, existing.id, {
+        audience: values.audience,
+        position_id: values.position_id,
+      }, existing.revision_id, existing.updated_at)
+      : await createStoryDisclosure(projectId, values);
+    setDisclosureBusy(false);
+    if (result.kind === 'ok') {
+      setDisclosureEditId(null);
+      setDisclosureNotice('披露已保存，正在重新读取。');
+      setLocalRefresh((token) => token + 1);
+      return;
+    }
+    setDisclosureError(result.kind === 'refused'
+      ? result.message
+      : result.kind === 'not-found'
+        ? '这条披露已不存在，请重新读取。'
+        : result.kind === 'unknown-outcome'
+          ? '保存结果未知；正在重新读取，请核对后再继续。'
+          : result.kind === 'unauthorized'
+            ? '登录状态已失效。'
+            : result.detail);
+    if (result.kind === 'unknown-outcome' || result.kind === 'not-found'
+      || (result.kind === 'refused' && result.code === 'revision_conflict')) {
+      setDisclosureNotice(result.kind === 'unknown-outcome'
+        ? '保存结果未知，已重新读取；核对结果后再继续。'
+        : result.kind === 'not-found'
+          ? '这条披露已经不存在，已重新读取。'
+          : '披露版本已变化，已重新读取；请重新打开并核对后再编辑。');
+      setLocalRefresh((token) => token + 1);
+      setDisclosureEditId(null);
+    }
+  };
 
   const positionsById = new Map(positions.map((position) => [position.id, position.label]));
   // 位置标签读不到就把 id 原样说出来：猜一个「第二章末」比说不知道更坏。
@@ -153,39 +312,42 @@ export function EntityScopeSections({
   const limited = visibility === 'pov-limited' || visibility === 'private';
   const grantRows = grants.kind === 'ready' ? grants.value : [];
   const grantNames = grantRows.map((row) => namesById.get(row.entity_id) ?? `人物 ${row.entity_id}`);
+  const disclosureAudienceOptions = [...new Map([
+    ...entityOptions.map((option) => [option.id, option.label] as const),
+    ...(disclosureDraft.audience !== 'reader' && !entityOptions.some((option) => option.id === disclosureDraft.audience)
+      ? [[disclosureDraft.audience, namesById.get(disclosureDraft.audience) ?? `人物 ${disclosureDraft.audience}`] as const]
+      : []),
+  ])].filter(([id]) => id !== 'reader');
 
-  return (
-    <>
-      <section aria-label="可见性">
-        <h3 className="text-[12px] text-ink-3">可见性</h3>
+ return (
+    <section aria-label="知情与披露" className="border-t border-line px-3 py-2">
+      <h3 className="text-[14px] font-bold leading-[21px] text-ink">知情与披露</h3>
+      <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <section aria-label="可见性" className="min-w-0 rounded-control border border-line bg-inset p-2">
+        <h4 className="text-[13px] font-medium leading-5 text-ink">可见性</h4>
         {scope.kind === 'loading' ? <p className="mt-1 text-[12px] text-ink-3">读取范围判定中…</p> : null}
         {scope.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">范围判定读不到：{scope.message}</p> : null}
-        {scope.kind === 'ready' ? (
-          <dl className="mt-1 space-y-1 text-[12px]">
-            <div className="flex items-start gap-2">
-              <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
-              <dt className="w-16 shrink-0 text-ink-3">可见性</dt>
-              <dd className="min-w-0 flex-1">
-                {visibility === ''
-                  ? '这一类资料没有逐条可见性；按故事轴与披露轴判。'
-                  : VISIBILITY_LABEL[visibility] ?? `未识别的可见性：${visibility}`}
-                {limited ? <span className="text-ink-2"> {VISIBILITY_REASON[visibility]}</span> : null}
-              </dd>
-            </div>
+       {scope.kind === 'ready' ? (
+          <>
+            <p className="mt-1 text-[12px] text-ink-2">
+              {visibility === ''
+                ? '此类资料按故事轴与披露轴判断。'
+                : VISIBILITY_LABEL[visibility] ?? `未识别的可见性：${visibility}`}
+              {limited ? <span> {VISIBILITY_REASON[visibility]}</span> : null}
+            </p>
             {visibility === 'pov-limited' ? (
-              <div className="flex items-start gap-2" data-testid="visibility-grants">
-                <ArrowRight className="mt-1 size-3 shrink-0 text-ink-3" aria-hidden />
-                <dt className="w-16 shrink-0 text-ink-3">名单</dt>
-                <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                  {grants.kind === 'loading' ? '读取名单中…' : null}
-                  {grants.kind === 'failed' ? <span role="alert" className="text-red">{grants.message}</span> : null}
-                  {grants.kind === 'ready' ? (
+              <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[12px]" data-testid="visibility-grants">
+                <span className="text-ink-3">名单</span>
+                {grants.kind === 'loading' ? '读取名单中…' : null}
+                {grants.kind === 'failed' ? <span role="alert" className="text-red">{grants.message}</span> : null}
+                {grants.kind === 'ready' ? (
                     grantRows.length === 0 ? (
                       '还没有点名任何人；这条资料对谁都不下发。'
                     ) : (
                       <>
-                        <span>{grantRows.length} 位</span>
+                        <span>已加载 {grantRows.length} 位</span>
                         <span className="text-ink-2">{grantNames.join(' · ')}</span>
+                        {grants.hasMore ? <span className="text-ink-3">名单还有更多</span> : null}
                       </>
                     )
                   ) : null}
@@ -193,14 +355,14 @@ export function EntityScopeSections({
                     type="button"
                     aria-expanded={manageOpen}
                     onClick={() => setManageOpen((open) => !open)}
-                    className="ml-auto shrink-0 text-accent-ink underline"
+                    className="ml-auto shrink-0 text-accent-ink underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
                   >
                     管理
                   </button>
-                </dd>
               </div>
             ) : null}
-          </dl>
+            <p className="mt-1 text-[11px] text-ink-2">模型只读取授权数量，不读取名单。</p>
+          </>
         ) : null}
 
         {visibility === 'pov-limited' && manageOpen && scope.kind === 'ready' ? (
@@ -242,19 +404,26 @@ export function EntityScopeSections({
                 ))}
               </ul>
             ) : null}
+            {grants.kind === 'ready' && grants.hasMore ? (
+              <Button size="xs" variant="quiet" disabled={loadingMoreGrants} onClick={() => void loadMoreGrants()}>
+                {loadingMoreGrants ? '正在读取…' : '加载更多名单'}
+              </Button>
+            ) : null}
+            {grantPageError ? <p role="alert" className="text-red">{grantPageError}</p> : null}
             {grantError ? <p role="alert" className="text-red">名单没有改成功：{grantError}</p> : null}
           </div>
         ) : null}
 
-        <p className="mt-1 text-[11px] text-ink-3">
-          名单是作者侧数据：模型只拿到 visibility 与 pov_grant_count（报数不报名），名字不会进上下文。
-        </p>
       </section>
 
-      <section aria-label="披露">
-        <h3 className="text-[12px] text-ink-3">披露</h3>
+      <section aria-label="披露" className="min-w-0 rounded-control border border-line bg-inset p-2">
+        <div className="flex items-center gap-2">
+          <h4 className="min-w-0 flex-1 text-[13px] font-medium leading-5 text-ink">披露</h4>
+          {disclosureEditId === null ? <Button size="xs" variant="quiet" className={STORY_SECTION_ACTION_CLASS} disabled={disclosures.kind !== 'ready'} onClick={beginDisclosureCreate}>登记披露</Button> : null}
+        </div>
         {disclosures.kind === 'loading' ? <p className="mt-1 text-[12px] text-ink-3">读取披露中…</p> : null}
         {disclosures.kind === 'failed' ? <p role="alert" className="mt-1 text-[12px] text-red">披露读不到：{disclosures.message}</p> : null}
+        {disclosureNotice ? <p role="status" className="mt-1 text-[12px] text-ink-2">{disclosureNotice}</p> : null}
         {disclosures.kind === 'ready' && disclosures.value.length === 0 ? (
           <p className="mt-1 text-[12px] text-ink-3">还没有登记披露；这不等于「没人知道」。</p>
         ) : null}
@@ -271,15 +440,76 @@ export function EntityScopeSections({
                   <span className="text-ink-3">
                     {row.audience === 'reader' ? ' 读者读到这里时知道这件事。' : ' 这个人物在这里被告知。'}
                   </span>
+                  <Button size="xs" variant="quiet" className="ml-2" disabled={disclosureEditId !== null} onClick={() => beginDisclosureEdit(row)}>编辑</Button>
                 </dd>
               </div>
             ))}
           </dl>
         ) : null}
-        <p className="mt-1 text-[11px] text-ink-3">
-          披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。
-        </p>
+        {disclosures.kind === 'ready' && disclosures.hasMore ? (
+          <Button size="xs" variant="quiet" className="mt-1" disabled={loadingMoreDisclosures} onClick={() => void loadMoreDisclosures()}>
+            {loadingMoreDisclosures ? '正在读取…' : '加载更多披露'}
+          </Button>
+        ) : null}
+        {disclosurePageError ? <p role="alert" className="mt-1 text-[12px] text-red">{disclosurePageError}</p> : null}
+        {positionsHasMore ? (
+          <Button size="xs" variant="quiet" className="mt-1" disabled={loadingMorePositions} onClick={() => void loadMorePositions()}>
+            {loadingMorePositions ? '正在读取故事位置…' : '加载更多故事位置'}
+          </Button>
+        ) : null}
+        {disclosureEditId !== null ? (
+          <div className="mt-2 grid gap-2 rounded-control border border-line bg-inset p-2 text-[12px] sm:grid-cols-2" aria-label={disclosureEditId === 'new' ? '登记披露表单' : '编辑披露表单'}>
+            <label className="grid gap-1 text-ink-2">
+              谁知道
+              <select
+                aria-label="披露对象"
+                className="h-8 rounded-control bg-field px-2 text-ink"
+                value={disclosureDraft.audience}
+                disabled={disclosureBusy}
+                onChange={(event) => setDisclosureDraft((current) => ({ ...current, audience: event.target.value }))}
+              >
+                <option value="reader">读者</option>
+                {disclosureAudienceOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-ink-2">
+              披露位置
+              <select
+                aria-label="披露位置"
+                className="h-8 rounded-control bg-field px-2 text-ink"
+                value={disclosureDraft.positionId}
+                disabled={disclosureBusy || positionsError !== null}
+                onChange={(event) => setDisclosureDraft((current) => ({ ...current, positionId: event.target.value }))}
+              >
+                <option value="">未标位置</option>
+                {positions.map((position) => <option key={position.id} value={position.id}>{position.label}</option>)}
+                {disclosureDraft.positionId !== '' && !positions.some((position) => position.id === disclosureDraft.positionId)
+                  ? <option value={disclosureDraft.positionId}>{positionLabel(disclosureDraft.positionId)}</option>
+                  : null}
+              </select>
+            </label>
+            {positionsError ? <p role="alert" className="sm:col-span-2 text-red">故事位置读不到：{positionsError}</p> : null}
+            {disclosureError ? <p role="alert" className="sm:col-span-2 text-red">披露没有保存：{disclosureError}</p> : null}
+            <div className="flex gap-2 sm:col-span-2">
+              <Button size="xs" disabled={disclosureBusy || disclosureDraft.audience === ''} onClick={() => void submitDisclosure()}>
+                {disclosureBusy ? '正在保存…' : '保存披露'}
+              </Button>
+              <Button size="xs" variant="quiet" disabled={disclosureBusy} onClick={() => { setDisclosureEditId(null); setDisclosureError(null); }}>取消</Button>
+            </div>
+          </div>
+        ) : null}
+        <details className="mt-1 text-[11px] text-ink-3">
+          <summary className="w-fit cursor-pointer list-none rounded-control text-accent-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+            查看故事轴与披露轴说明
+          </summary>
+          <div className="mt-1 space-y-1">
+            {visibility === '' ? <p>这一类资料没有逐条可见性；按故事轴与披露轴判。</p> : null}
+            <p>名单是作者侧数据：模型只拿到 visibility 与 pov_grant_count（报数不报名），名字不会进上下文。</p>
+            <p>披露轴与故事轴分开记——故事轴记「事情发生在哪一幕」，披露轴记「谁在第几幕知道」。两轴合用一个数，插叙就永远判不可用。</p>
+          </div>
+        </details>
       </section>
-    </>
+      </div>
+    </section>
   );
 }

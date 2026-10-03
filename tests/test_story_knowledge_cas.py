@@ -175,7 +175,10 @@ def test_an_entity_source_stamp_write_must_not_erase_a_concurrent_author_edit(tm
         entity["id"], expected_revision_id=entity["revision_id"], metadata={"作者的键": "作者的值"}
     )
 
-    real_get = knowledge._get_story_record
+    # _get_story_record lives in the engine module after the 2026-10-02 split;
+    # the facade re-exports the same object, but the engine reads its own module global.
+    from backend import story_record_markdown as engine
+    real_get = engine._get_story_record
     reads = {"n": 0}
 
     def patched(store_, kind, record_id):
@@ -183,7 +186,7 @@ def test_an_entity_source_stamp_write_must_not_erase_a_concurrent_author_edit(tm
         reads["n"] += 1
         return dict(entity) if reads["n"] == 1 else row
 
-    monkeypatch.setattr(knowledge, "_get_story_record", patched)
+    monkeypatch.setattr(engine, "_get_story_record", patched)
     knowledge._persist_story_record_source(store, "entity", author_edit)
 
     after = store.get_entity(entity["id"])
@@ -470,7 +473,10 @@ def test_a_source_stamp_write_must_not_erase_a_concurrent_author_edit(tmp_path, 
     assert edited["revision_id"] != stale["revision_id"]
     assert edited["updated_at"] != stale["updated_at"], "夹具：作者那一笔没前进 updated_at，守卫就成了空的"
 
-    real_get = knowledge._get_story_record
+    # _get_story_record lives in the engine module after the 2026-10-02 split;
+    # the facade re-exports the same object, but the engine reads its own module global.
+    from backend import story_record_markdown as engine
+    real_get = engine._get_story_record
     reads = {"n": 0}
 
     def patched(store_, record_kind, record_id):
@@ -478,7 +484,7 @@ def test_a_source_stamp_write_must_not_erase_a_concurrent_author_edit(tmp_path, 
         reads["n"] += 1
         return dict(stale) if reads["n"] == 1 else row
 
-    monkeypatch.setattr(knowledge, "_get_story_record", patched)
+    monkeypatch.setattr(engine, "_get_story_record", patched)
     knowledge._persist_story_record_source(store, kind, edited)
     assert reads["n"] >= 1, "那一读没被演出来，这条判据在空转"
 

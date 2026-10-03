@@ -121,6 +121,12 @@ beforeEach(() => {
 });
 
 describe('ProjectShell', () => {
+  it('keeps an 8px gutter between the sidebar rail and the main workspace', () => {
+    renderShell();
+    const root = document.querySelector('[data-resizing]');
+    expect(root?.classList.contains('gap-2')).toBe(true);
+  });
+
   it('refreshes a clean open document before locating fresh review evidence', async () => {
     const restoreRangeMeasurements = stubRangeMeasurements();
     const path = '章节/第一章.md';
@@ -237,6 +243,13 @@ describe('ProjectShell', () => {
     renderShell();
     expect(screen.queryByRole('region', { name: '文稿工作区' })).toBeNull();
     expect(useLayoutStore.getState().dockOpen).toBe(false);
+  });
+
+  it('uses the Figma surface background and window radius for the conversation workspace', () => {
+    renderShell();
+    const conversation = screen.getByRole('region', { name: '当前任务对话' });
+    expect(conversation.className).toContain('bg-surface');
+    expect(conversation.className).toContain('rounded-window');
   });
 
   it('opens the dock from the conversation header', () => {
