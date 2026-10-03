@@ -1546,6 +1546,21 @@ def sync_story_rule_documents(
                 reconcile_stale_candidates=_reconcile_stale,
             )
             result["applied_entries"][module] = applied
+            # A·Task 4 存量告警：本轮被**认领**的记录若仍靠位置键识别、而条目现在的位置键与它不同，
+            # 那它的身份事实上已经随条目增删漂移。这里只**告警**（不写库、不改数据、不动判据），
+            # 提示作者保存一次即可写入显式 marker；位置稳定的文档（含 GOLDEN 夹具）不会触发。
+            drifted_position_keys = 0
+            for entry_index, record_index in decision.matched.items():
+                stored_key = str(_record_source_key(records[record_index]) or "")
+                if not stored_key.startswith("position:"):
+                    continue
+                if str(entries[entry_index].get("source_entry_key") or "") != stored_key:
+                    drifted_position_keys += 1
+            if drifted_position_keys:
+                result["warnings"].append(
+                    f"{module}: 有 {drifted_position_keys} 条存量条目仍靠位置键识别（位置已变）；"
+                    "保存一次即可写入显式 marker"
+                )
             claimed_in_other_documents.update(item.record_id for item in applied)
 
         entities = store.list_entities(status=None)
