@@ -810,7 +810,14 @@ def process_entity(
 
 
 # Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
-def process_relationship(entry: Mapping[str, Any], *, entities: Any, result: Any, store: Any) -> None:
+def process_relationship(
+    entry: Mapping[str, Any],
+    *,
+    entities: Any,
+    result: Any,
+    store: Any,
+    assigned: Any = _UNASSIGNED,
+) -> None:
     module = "relations"
     try:
         relation_type, relation_spec = _resolve_rule_relation_type(store, entry.get("relation_type"))
@@ -823,14 +830,18 @@ def process_relationship(entry: Mapping[str, Any], *, entities: Any, result: Any
         status = _canonical_rule_status(
             entry.get("status"), RELATION_STATUSES, "active", "relationship status"
         )
-        existing = _find_relationship_for_rule(
-            store.list_relationships(),
-            entry,
-            source_id=source["id"],
-            target_id=target["id"],
-            relation_type=relation_type,
-            direction=relation_spec["direction"],
-        )
+        if assigned is _UNASSIGNED:
+            existing = _find_relationship_for_rule(
+                store.list_relationships(),
+                entry,
+                source_id=source["id"],
+                target_id=target["id"],
+                relation_type=relation_type,
+                direction=relation_spec["direction"],
+            )
+        else:
+            # 分配已经定好了身份：不许再按端点/来源键查一次（那正是错位的来源）。
+            existing = assigned
         source_metadata = _story_rule_source_metadata(entry)
         source_stamp = _story_rule_source_stamp(entry, relation_type)
         if existing is None:
@@ -871,7 +882,14 @@ def process_relationship(entry: Mapping[str, Any], *, entities: Any, result: Any
 
 
 # Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
-def process_fact(entry: Mapping[str, Any], *, entities: Any, result: Any, store: Any) -> None:
+def process_fact(
+    entry: Mapping[str, Any],
+    *,
+    entities: Any,
+    result: Any,
+    store: Any,
+    assigned: Any = _UNASSIGNED,
+) -> None:
     module = "relations"
     try:
         subject = _resolve_story_entity(entities, entry.get("subject_name"))
@@ -884,14 +902,17 @@ def process_fact(entry: Mapping[str, Any], *, entities: Any, result: Any, store:
         if not predicate:
             raise StoryStateError("fact predicate is required")
         status = _canonical_rule_status(entry.get("status"), FACT_STATUSES, "active", "fact status")
-        existing = _find_fact_for_rule(
-            store.list_facts(),
-            entry,
-            subject_id=subject["id"],
-            predicate=predicate,
-            object_entity_id=object_entity_id,
-            object_value=object_value,
-        )
+        if assigned is _UNASSIGNED:
+            existing = _find_fact_for_rule(
+                store.list_facts(),
+                entry,
+                subject_id=subject["id"],
+                predicate=predicate,
+                object_entity_id=object_entity_id,
+                object_value=object_value,
+            )
+        else:
+            existing = assigned
         source_metadata = _story_rule_source_metadata(entry)
         source_stamp = _story_rule_source_stamp(entry, predicate)
         if existing is None:
@@ -1227,6 +1248,158 @@ def _reconcile_stale_candidates_incumbent(
             mark_skipped(module, "entities", f"delete {entity.get('name')}: {exc}", result=result)
 
 
+
+def _endpoints_key(source_id: Any, target_id: Any, *, symmetric: bool) -> tuple[str, str]:
+    """对称类型的端点排序后取键：`甲→乙` 与 `乙→甲` 是同一件事。"""
+
+    pair = (str(source_id or ""), str(target_id or ""))
+    return (pair[1], pair[0]) if symmetric else pair
+
+
+def _entry_relationship_key(
+    store: Any, entities: Any, entry: Mapping[str, Any]
+) -> tuple[str, tuple[str, str]] | None:
+    """关系条目的自然键：`(规范化关系类型, 端点)`；解析不出来回 `None`（处理器会报错跳过）。"""
+
+    try:
+        relation_type, relation_spec = _resolve_rule_relation_type(store, entry.get("relation_type"))
+        source = _resolve_story_entity(entities, entry.get("source_name"))
+        target = _resolve_story_entity(entities, entry.get("target_name"))
+    except StoryStateError:
+        return None
+    if source is None or target is None:
+        return None
+    return (
+        relation_type,
+        _endpoints_key(
+            source["id"], target["id"], symmetric=relation_spec.get("direction") == "symmetric"
+        ),
+    )
+
+
+def _stored_relationship_key(store: Any, row: Mapping[str, Any]) -> Any:
+    try:
+        relation_type, relation_spec = store.resolve_relation_type(row.get("relation_type"))
+    except StoryStateError:
+        return None
+    return (
+        relation_type,
+        _endpoints_key(
+            row.get("source_entity_id"),
+            row.get("target_entity_id"),
+            symmetric=relation_spec.get("direction") == "symmetric",
+        ),
+    )
+
+
+def _entry_fact_key(entities: Any, entry: Mapping[str, Any]) -> tuple[Any, ...] | None:
+    """事实的自然键：`(主体, 谓词, 对象实体 或 文字值)`。
+
+    实体对象与文字值**不合并成同一个键**（§1.2）：`对象：乙` 与 `对象：雾港` 是两条事实。
+    """
+
+    try:
+        subject = _resolve_story_entity(entities, entry.get("subject_name"))
+    except StoryStateError:
+        return None
+    if subject is None:
+        return None
+    predicate = str(entry.get("predicate") or "").strip().lower()
+    if not predicate:
+        return None
+    try:
+        object_entity = _resolve_story_entity(entities, entry.get("object_name"))
+    except StoryStateError:
+        return None
+    if object_entity is not None:
+        return (str(subject["id"]), predicate, str(object_entity["id"]), None)
+    return (str(subject["id"]), predicate, None, str(entry.get("object_name") or "").strip())
+
+
+def _stored_fact_key(row: Mapping[str, Any]) -> tuple[Any, ...]:
+    return (
+        str(row.get("subject_entity_id") or ""),
+        str(row.get("predicate") or ""),
+        row.get("object_entity_id"),
+        row.get("object_value"),
+    )
+
+
+def _entry_thread_key(entry: Mapping[str, Any]) -> tuple[str, str] | None:
+    title = str(entry.get("title") or "").strip()
+    return ("thread", title) if title else None
+
+
+def _stored_thread_key(row: Mapping[str, Any]) -> tuple[str, str] | None:
+    title = str(row.get("title") or "").strip()
+    return ("thread", title) if title else None
+
+
+
+def _created_record_id(fresh_records: Any, key_of: Any, entry_key: Any) -> str:
+    """新建条目的真实 ID：按自然键在**刚写完**的快照里找它自己那一条。"""
+
+    if entry_key is None:
+        return ""
+    for row in fresh_records:
+        if key_of(row) == entry_key:
+            return str(row.get("id") or "")
+    return ""
+
+def _applied_from_counters(
+    before: tuple[int, int, int], after: tuple[int, int, int], record_id: str, record_type: str
+) -> AppliedRuleEntry | None:
+    """由计数器差值判断这一步真的写成了什么；没有变化说明它被跳过了 ⇒ 不产生回执。"""
+
+    created, updated, applied = (after[index] - before[index] for index in range(3))
+    if created > 0:
+        return AppliedRuleEntry(0, record_type, record_id, "created")
+    if updated > 0:
+        return AppliedRuleEntry(0, record_type, record_id, "updated")
+    if applied > 0:
+        return AppliedRuleEntry(0, record_type, record_id, "unchanged")
+    return None
+
+
+def _module_counters(result: Mapping[str, Any], module: str, bucket: str) -> int:
+    return int(((result.get(bucket) or {}).get(module) or 0))
+
+
+def _thread_counters(result: Mapping[str, Any]) -> tuple[int, int, int]:
+    return (
+        _module_counters(result, "threads", "created"),
+        _module_counters(result, "threads", "updated"),
+        int(((result.get("documents") or {}).get("threads") or {}).get("applied") or 0),
+    )
+
+
+def _relationship_counters(result: Mapping[str, Any]) -> tuple[int, int, int]:
+    return (
+        _module_counters(result, "relationships", "created"),
+        _module_counters(result, "relationships", "updated"),
+        int(((result.get("documents") or {}).get("relations") or {}).get("applied") or 0),
+    )
+
+
+def _fact_counters(result: Mapping[str, Any]) -> tuple[int, int, int]:
+    return (
+        _module_counters(result, "facts", "created"),
+        _module_counters(result, "facts", "updated"),
+        int(((result.get("documents") or {}).get("relations") or {}).get("applied") or 0),
+    )
+
+
+def _report_blocked_dependency(module: str, *, result: dict[str, Any]) -> None:
+    """上游（世界/人物）冻结或写入出错时，不许拿旧人名索引继续写关系/故事线。"""
+
+    document = result["documents"].setdefault(module, {})
+    document["sync_status"] = "blocked_dependency"
+    result["errors"].append(f"{module}: blocked_dependency: upstream entity module is not settled")
+    if result["status"] == "synced":
+        result["status"] = "blocked_dependency"
+
+
+
 def sync_story_rule_documents(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1379,43 +1552,192 @@ def sync_story_rule_documents(
 
 
 
+        # 上游（世界/人物）本轮若冻结或写入出错，关系与故事线都不得拿旧人名索引继续写。
+        # 冻结或阻塞的模块连清场都不许跑（§0.2）：关系/事实/故事线共用正文，这里按模块登记。
+        # 清场必须对着**本轮读到的快照**做 CAS：重读一遍会把并发写者的新令牌当成自己的基准，
+        # 那样"带着过期令牌的删除"照样落地（tests/test_story_knowledge_cas.py 钉的就是这一幕）。
+        relations_cleanup_snapshot: list[Any] = []
+        facts_cleanup_snapshot: list[Any] = []
+        stalled_modules: set[str] = set()
+        upstream_blocked = any(
+            (result["documents"].get(name) or {}).get("sync_status") == "needs_author_decision"
+            or _module_has_application_error(name, result=result)
+            for name in ("world", "entities")
+        )
         relations_document = view["documents"]["relations"]
-        if "relations" not in invalid_modules and relations_document.get("exists") and relations_document.get("entry_count"):
-            seen_relationships: set[tuple[str, str, str]] = set()
-            for entry in relations_document.get("relationships", []):
-                key = (
-                    str(entry.get("source_name") or "").strip(),
-                    str(entry.get("target_name") or "").strip(),
-                    str(entry.get("relation_type") or "").strip(),
-                )
-                if key in seen_relationships:
-                    mark_skipped("relations", "relationships", f"duplicate relationship block: {key[0]}", warning=True, result=result)
-                    continue
-                seen_relationships.add(key)
-                process_relationship(entry, entities=entities, result=result, store=store)
-            seen_facts: set[tuple[str, str, str]] = set()
-            for entry in relations_document.get("facts", []):
-                key = (
-                    str(entry.get("subject_name") or "").strip(),
-                    str(entry.get("predicate") or "").strip(),
-                    str(entry.get("object_name") or "").strip(),
-                )
-                if key in seen_facts:
-                    mark_skipped("relations", "facts", f"duplicate fact block: {key[0]}", warning=True, result=result)
-                    continue
-                seen_facts.add(key)
-                process_fact(entry, entities=entities, result=result, store=store)
+        if "relations" not in invalid_modules and relations_document.get("exists"):
+            relationship_entries = list(relations_document.get("relationships", []))
+            fact_entries = list(relations_document.get("facts", []))
+            relationship_records = list(store.list_relationships())
+            fact_records = list(store.list_facts())
+            relations_cleanup_snapshot = relationship_records
+            facts_cleanup_snapshot = fact_records
+            relationship_decision = assign_entries_to_records(
+                relationship_entries,
+                relationship_records,
+                owned_record_ids=frozenset(
+                    str(row.get("id") or "")
+                    for row in relationship_records
+                    if source_belongs_to(row, "relations")
+                ),
+                record_type="relationship",
+                stored_key=_record_source_key,
+                entry_natural_key=lambda item: _entry_relationship_key(store, entities, item),
+                record_natural_key=lambda row: _stored_relationship_key(store, row),
+            )
+            fact_decision = assign_entries_to_records(
+                fact_entries,
+                fact_records,
+                owned_record_ids=frozenset(
+                    str(row.get("id") or "")
+                    for row in fact_records
+                    if source_belongs_to(row, "relations")
+                ),
+                record_type="fact",
+                stored_key=_record_source_key,
+                entry_natural_key=lambda item: _entry_fact_key(entities, item),
+                record_natural_key=_stored_fact_key,
+            )
+            for warning in list(relationship_decision.warnings) + list(fact_decision.warnings):
+                result["warnings"].append(f"relations: {warning}")
 
+            if upstream_blocked:
+                _report_blocked_dependency("relations", result=result)
+                stalled_modules.add("relations")
+            elif relationship_decision.needs_decision or fact_decision.needs_decision:
+                # 关系与事实共用一份正文：其中之一歧义 ⇒ 两者都不许写（§1.3 的共同冻结）。
+                stalled_modules.add("relations")
+                _report_module_blocked(
+                    "relations",
+                    relationship_decision,
+                    PreparedDocumentEntries(),
+                    result=result,
+                )
+                _report_module_blocked("relations", fact_decision, PreparedDocumentEntries(), result=result)
+            else:
+                seen_relationships: set[tuple[str, str, str]] = set()
+                for entry_index, entry in enumerate(relationship_entries):
+                    if entry_index not in set(relationship_decision.matched) | set(relationship_decision.created):
+                        continue
+                    key = (
+                        str(entry.get("source_name") or "").strip(),
+                        str(entry.get("target_name") or "").strip(),
+                        str(entry.get("relation_type") or "").strip(),
+                    )
+                    if key in seen_relationships:
+                        mark_skipped("relations", "relationships", f"duplicate relationship block: {key[0]}", warning=True, result=result)
+                        continue
+                    seen_relationships.add(key)
+                    before = _relationship_counters(result)
+                    process_relationship(
+                        entry,
+                        entities=entities,
+                        result=result,
+                        store=store,
+                        assigned=(None if entry_index in set(relationship_decision.created)
+                                  else relationship_records[relationship_decision.matched[entry_index]]),
+                    )
+                    record_index = relationship_decision.matched.get(entry_index)
+                    if record_index is None:
+                        record_id = _created_record_id(
+                            store.list_relationships(),
+                            lambda row: _stored_relationship_key(store, row),
+                            _entry_relationship_key(store, entities, entry),
+                        )
+                    else:
+                        record_id = str(relationship_records[record_index].get("id") or "")
+                    if not record_id:
+                        continue
+                    applied = _applied_from_counters(
+                        before,
+                        _relationship_counters(result),
+                        record_id,
+                        "relationship",
+                    )
+                    if applied is not None:
+                        result["applied_entries"]["relationships"].append(
+                            AppliedRuleEntry(entry_index, "relationship", applied.record_id, applied.action)
+                        )
+                seen_facts: set[tuple[str, str, str]] = set()
+                for entry_index, entry in enumerate(fact_entries):
+                    if entry_index not in set(fact_decision.matched) | set(fact_decision.created):
+                        continue
+                    key = (
+                        str(entry.get("subject_name") or "").strip(),
+                        str(entry.get("predicate") or "").strip(),
+                        str(entry.get("object_name") or "").strip(),
+                    )
+                    if key in seen_facts:
+                        mark_skipped("relations", "facts", f"duplicate fact block: {key[0]}", warning=True, result=result)
+                        continue
+                    seen_facts.add(key)
+                    before = _fact_counters(result)
+                    process_fact(
+                        entry,
+                        entities=entities,
+                        result=result,
+                        store=store,
+                        assigned=(None if entry_index in set(fact_decision.created)
+                                  else fact_records[fact_decision.matched[entry_index]]),
+                    )
+                    record_index = fact_decision.matched.get(entry_index)
+                    if record_index is None:
+                        record_id = _created_record_id(
+                            store.list_facts(), _stored_fact_key, _entry_fact_key(entities, entry)
+                        )
+                    else:
+                        record_id = str(fact_records[record_index].get("id") or "")
+                    if not record_id:
+                        continue
+                    applied = _applied_from_counters(
+                        before,
+                        _fact_counters(result),
+                        record_id,
+                        "fact",
+                    )
+                    if applied is not None:
+                        result["applied_entries"]["facts"].append(
+                            AppliedRuleEntry(entry_index, "fact", applied.record_id, applied.action)
+                        )
         threads_document = view["documents"]["threads"]
-        if "threads" not in invalid_modules and threads_document.get("exists") and threads_document.get("entry_count"):
-            seen_titles: set[str] = set()
-            chapters = store.list_chapters()
-            for entry in threads_document.get("entries", []):
+        if "threads" not in invalid_modules and threads_document.get("exists"):
+            thread_entries = list(threads_document.get("entries", []))
+            thread_records = list(store.list_threads())
+            thread_decision = assign_entries_to_records(
+                thread_entries,
+                thread_records,
+                owned_record_ids=frozenset(
+                    str(row.get("id") or "")
+                    for row in thread_records
+                    if source_belongs_to(row, "threads")
+                ),
+                record_type="thread",
+                stored_key=_record_source_key,
+                entry_natural_key=_entry_thread_key,
+                record_natural_key=_stored_thread_key,
+            )
+            for warning in thread_decision.warnings:
+                result["warnings"].append(f"threads: {warning}")
+            if upstream_blocked:
+                _report_blocked_dependency("threads", result=result)
+                stalled_modules.add("threads")
+            elif thread_decision.needs_decision:
+                stalled_modules.add("threads")
+                _report_module_blocked("threads", thread_decision, PreparedDocumentEntries(), result=result)
+            else:
+              allowed_threads = set(thread_decision.matched) | set(thread_decision.created)
+              seen_titles: set[str] = set()
+              chapters = store.list_chapters()
+              for entry_index, entry in enumerate(thread_entries):
+                if entry_index not in allowed_threads:
+                    continue
+                thread_record_index = thread_decision.matched.get(entry_index)
                 title = str(entry.get("title") or "").strip()
                 if title in seen_titles:
                     mark_skipped("threads", "threads", f"duplicate thread block: {title}", warning=True, result=result)
                     continue
                 seen_titles.add(title)
+                thread_before = _thread_counters(result)
                 try:
                     status = _canonical_rule_status(entry.get("status"), THREAD_STATUSES, "open", "thread status")
                     entity_ids: list[str] = []
@@ -1432,35 +1754,12 @@ def sync_story_rule_documents(
                             mark_skipped("threads", "threads", f"thread {title}: chapter not found: {name}", warning=True, result=result)
                             continue
                         chapter_ids.append(chapter["id"])
-                    source_key = str(entry.get("source_entry_key") or "").strip()
-                    marker = entry.get("marker") or {}
-                    marker_key = (
-                        f"{marker.get('kind')}:{marker.get('id')}"
-                        if marker.get("kind") and marker.get("id")
-                        else ""
+                    # 身份由分配决定，不再按来源键/标题查一次（§1.3）。
+                    existing = (
+                        None
+                        if thread_record_index is None
+                        else thread_records[thread_record_index]
                     )
-                    existing = next(
-                        (
-                            thread
-                            for thread in store.list_threads()
-                            if source_key
-                            and _record_source_key(thread) in {source_key, marker_key}
-                        ),
-                        None,
-                    )
-                    if existing is None and marker.get("kind") == "thread" and marker.get("id"):
-                        existing = next(
-                            (
-                                thread
-                                for thread in store.list_threads()
-                                if thread.get("id") == marker["id"]
-                            ),
-                            None,
-                        )
-                    if existing is None:
-                        same_title = [thread for thread in store.list_threads() if thread.get("title") == title]
-                        if len(same_title) > 1:
-                            raise StoryStateError(f"ambiguous story line reference: {title}")
                     values = {
                         "title": title,
                         "summary": str(entry.get("summary") or "").strip(),
@@ -1495,6 +1794,25 @@ def sync_story_rule_documents(
                             result["documents"]["threads"]["applied"] += 1
                 except StoryStateError as exc:
                     mark_skipped("threads", "threads", f"{title}: {exc}", result=result)
+                    continue
+                if thread_record_index is None:
+                    thread_record_id = _created_record_id(
+                        store.list_threads(), _stored_thread_key, _entry_thread_key(entry)
+                    )
+                else:
+                    thread_record_id = str(thread_records[thread_record_index].get("id") or "")
+                if not thread_record_id:
+                    continue
+                thread_applied = _applied_from_counters(
+                    thread_before,
+                    _thread_counters(result),
+                    thread_record_id,
+                    "thread",
+                )
+                if thread_applied is not None:
+                    result["applied_entries"]["threads"].append(
+                        AppliedRuleEntry(entry_index, "thread", thread_applied.record_id, thread_applied.action)
+                    )
 
 
 
@@ -1513,7 +1831,9 @@ def sync_story_rule_documents(
                 module, store=store, notes_root=notes_root, view=view, result=result
             )
 
-        if can_reconcile("relations", result=result, view=view):
+        if "relations" not in stalled_modules and can_reconcile(
+            "relations", result=result, view=view
+        ):
             entities = store.list_entities(status=None)
             document = view["documents"]["relations"]
             current_relationship_keys = {
@@ -1532,7 +1852,7 @@ def sync_story_rule_documents(
                 if source is not None and target is not None:
                     current_relationship_signatures.add((source["id"], target["id"], relation_type))
 
-            for relationship in list(store.list_relationships()):
+            for relationship in relations_cleanup_snapshot or list(store.list_relationships()):
                 if not source_belongs_to(relationship, "relations"):
                     continue
                 source_key = _record_source_key(relationship)
@@ -1576,7 +1896,7 @@ def sync_story_rule_documents(
                 current_fact_signatures.add(
                     (subject["id"], str(entry.get("predicate") or "").strip().lower(), object_id, object_value)
                 )
-            for fact in list(store.list_facts()):
+            for fact in facts_cleanup_snapshot or list(store.list_facts()):
                 if not source_belongs_to(fact, "relations"):
                     continue
                 signature = (
@@ -1592,7 +1912,9 @@ def sync_story_rule_documents(
                 except StoryStateError as exc:
                     mark_skipped("relations", "facts", f"delete fact: {exc}", result=result)
 
-        if can_reconcile("threads", result=result, view=view):
+        if "threads" not in stalled_modules and can_reconcile(
+            "threads", result=result, view=view
+        ):
             document = view["documents"]["threads"]
             current_thread_keys = {
                 str(entry.get("source_entry_key") or "").strip()
