@@ -13,7 +13,7 @@ import json
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Mapping
 
 from backend.story_state import StoryStateError, StoryStateStore
 
@@ -379,6 +379,169 @@ class DocumentStore:
         finally:
             connection.close()
         return self._public_operation(row) if row else None
+
+    # ── receipt journal: conditional terminal states (Plan B §1.3 rule 7) ───
+    # `finish_operation` above is unconditional on purpose: it is how a *known*
+    # outcome is written down once. That is exactly why the story-rule receipt
+    # cannot use it — a receipt that was left `outcome_unknown` by a crash must
+    # never be overwritten into `applied` by a routine completion, and two
+    # callers racing for the same parent operation must not both finalise.
+    # The two methods below are the *only* conditional entry points, and they
+    # refuse any journal kind that is not the dedicated receipt kind, so every
+    # other kind's behaviour is byte-for-byte what it was.
+    def begin_rule_receipt(
+        self,
+        receipt_id: str,
+        *,
+        document_id: str | None,
+        path: str,
+        parent_operation_id: str,
+        intent: Mapping[str, Any] | None = None,
+        kind: str = "story_rule_sync_receipt",
+    ) -> dict[str, Any]:
+        """Serialized claim of one parent save's receipt (one winner per id).
+
+        Returns `owner: True` only for the caller that inserted the row (or that
+        found its own *unfinished* intent, which is the same attempt continuing).
+        A row already in a terminal state is reported as a replay, never re-claimed.
+        """
+
+        payload = json.dumps(dict(intent or {}), ensure_ascii=False) if intent is not None else ""
+        with self.store.transaction(immediate=True) as connection:
+            existing = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
+                (self.store.project_id, receipt_id),
+            ).fetchone()
+            timestamp = _now()
+            if existing is not None:
+                if existing["kind"] != kind:
+                    return {
+                        "owner": False,
+                        "replayed": False,
+                        "in_doubt": True,
+                        "operation": self._public_operation(existing),
+                    }
+                if existing["status"] == "running" and intent is not None:
+                    # The same attempt re-claiming its own unfinished intent: keep the
+                    # intent that is already on disk rather than letting a later caller
+                    # replace the plan the first attempt may still be executing.
+                    connection.execute(
+                        "UPDATE document_operations SET updated_at = ? "
+                        "WHERE project_id = ? AND operation_id = ?",
+                        (timestamp, self.store.project_id, receipt_id),
+                    )
+                    return {
+                        "owner": True,
+                        "replayed": False,
+                        "in_doubt": False,
+                        "operation": self._public_operation(existing),
+                    }
+                return {
+                    "owner": False,
+                    "replayed": existing["status"] == "applied",
+                    "in_doubt": existing["status"] in {"running", "outcome_unknown"},
+                    "operation": self._public_operation(existing),
+                }
+            connection.execute(
+                """
+                INSERT INTO document_operations (
+                    operation_id, project_id, document_id, path, kind, status,
+                    args_hash, result_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)
+                """,
+                (
+                    receipt_id,
+                    self.store.project_id,
+                    document_id,
+                    path,
+                    kind,
+                    parent_operation_id,
+                    payload,
+                    timestamp,
+                    timestamp,
+                ),
+            )
+        return {"owner": True, "replayed": False, "in_doubt": False, "operation": None}
+
+    def update_operation_state(
+        self,
+        operation_id: str,
+        status: str,
+        *,
+        from_status: str = "running",
+        result_json: str = "",
+        error_code: str = "",
+        expected_kind: str | None = None,
+        expected_args_hash: str | None = None,
+        allow_unknown: bool = False,
+    ) -> dict[str, Any] | None:
+        """CAS one journal row terminal. Returns `None` when the CAS did not match.
+
+        Only a row that is *still* in `from_status` may move, so a crash that left
+        `outcome_unknown` cannot be finalised by an ordinary completion. Recovery
+        from `outcome_unknown` is a different decision and needs `allow_unknown`.
+        An `expected_args_hash` pins the row to the arguments the caller planned
+        with, so a row overwritten by a different attempt is not finalised either.
+        """
+
+        allowed = {from_status}
+        if allow_unknown:
+            allowed.add("outcome_unknown")
+        placeholders = ", ".join("?" for _ in allowed)
+        kind_clause = ""
+        parameters: list[Any] = [status, result_json, error_code, _now()]
+        parameters.extend([self.store.project_id, operation_id])
+        parameters.extend(sorted(allowed))
+        if expected_kind is not None:
+            kind_clause = " AND kind = ?"
+            parameters.append(expected_kind)
+        args_clause = ""
+        if expected_args_hash is not None:
+            args_clause = " AND args_hash = ?"
+            parameters.append(expected_args_hash)
+        with self.store.transaction(immediate=True) as connection:
+            cursor = connection.execute(
+                f"UPDATE document_operations SET status = ?, result_json = ?, error_code = ?, "
+                f"updated_at = ? WHERE project_id = ? AND operation_id = ? "
+                f"AND status IN ({placeholders}){kind_clause}{args_clause}",
+                tuple(parameters),
+            )
+            if cursor.rowcount == 0:
+                return None
+            row = connection.execute(
+                "SELECT * FROM document_operations WHERE project_id = ? AND operation_id = ?",
+                (self.store.project_id, operation_id),
+            ).fetchone()
+        return self._public_operation(row) if row else None
+
+    def recover_operation_state(
+        self,
+        operation_id: str,
+        status: str,
+        *,
+        result_json: str = "",
+        error_code: str = "",
+        expected_kind: str | None = None,
+        expected_args_hash: str | None = None,
+    ) -> dict[str, Any] | None:
+        """The **independent** recovery entry point for an `outcome_unknown` row.
+
+        §1.3 rule 5/7: recovery is not a retry. The caller has already verified, in
+        the same transaction that reads them, that the child operation is applied,
+        that the parent binding matches and that the recorded result is complete;
+        this method only performs the conditional state change.
+        """
+
+        return self.update_operation_state(
+            operation_id,
+            status,
+            from_status="running",
+            result_json=result_json,
+            error_code=error_code,
+            expected_kind=expected_kind,
+            expected_args_hash=expected_args_hash,
+            allow_unknown=True,
+        )
 
     def operation_result(self, operation_id: str) -> dict[str, Any] | None:
         """The payload an applied operation recorded, for answering a replay.
