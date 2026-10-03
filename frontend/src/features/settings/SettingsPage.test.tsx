@@ -9,6 +9,7 @@ import {
   fetchRetrievalSettings,
   fetchStoryProject,
   fetchProviderModels,
+  fetchProviderOptions,
   saveAgenticRagSettings,
   saveEmbeddingSettings,
   saveRetrievalSettings,
@@ -35,6 +36,7 @@ vi.mock('../../services/retrieval', () => ({
   fetchAgenticRagSettings: vi.fn(),
   saveAgenticRagSettings: vi.fn(),
   fetchProviderModels: vi.fn(),
+  fetchProviderOptions: vi.fn(),
   fetchStoryProject: vi.fn(),
   saveStoryProject: vi.fn(),
 }));
@@ -91,6 +93,10 @@ beforeEach(() => {
   vi.mocked(fetchProviderModels).mockResolvedValue({
     kind: 'ok',
     catalog: { status: 'succeeded', provider: 'offline', models: ['qwen2.5:14b'], source: 'builtin', metadataSource: 'unknown' },
+  });
+  vi.mocked(fetchProviderOptions).mockResolvedValue({
+    kind: 'ok',
+    providers: [{ id: 'offline', label: '离线', baseUrl: '', model: 'qwen2.5:14b' }],
   });
   vi.mocked(fetchRetrievalSettings).mockResolvedValue({ kind: 'ok', settings: retrieval });
   vi.mocked(fetchEmbeddingSettings).mockResolvedValue({ kind: 'ok', settings: embedding });

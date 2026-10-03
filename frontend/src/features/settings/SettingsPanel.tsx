@@ -2,9 +2,40 @@ import { type Ref, useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/Button';
 import { SegmentedControl } from '../../components/ui/SegmentedControl';
-import { fetchProviderModels } from '../../services/retrieval';
+import { fetchProviderModels, fetchProviderOptions, type ProviderOption } from '../../services/retrieval';
 import { TEST_LABEL, useSettingsStore } from '../../state/settings';
 import { useThemeStore } from '../../state/theme';
+
+type ReasoningEffortOption = { value: string; label?: string };
+
+const COMMAND_CODE_REASONING_EFFORT_OPTIONS: ReasoningEffortOption[] = [
+  { value: 'none' },
+  { value: 'low' },
+  { value: 'medium' },
+  { value: 'high' },
+  { value: 'xhigh' },
+  { value: 'max' },
+];
+
+function defaultReasoningEffort(options: ReasoningEffortOption[] | undefined): string {
+  return options?.find((option) => option.value === 'none')?.value ?? options?.[0]?.value ?? 'none';
+}
+
+function compatibleReasoningEffort(value: string, options: ReasoningEffortOption[]): string {
+  return options.some((option) => option.value === value) ? value : defaultReasoningEffort(options);
+}
+
+function reasoningEffortOptionsForModel(
+  provider: string,
+  model: string,
+  byModel: Record<string, ReasoningEffortOption[]>,
+  savedOptions: ReasoningEffortOption[] | undefined,
+): ReasoningEffortOption[] {
+  const modelOptions = byModel[model];
+  if (modelOptions?.length) return modelOptions;
+  if (provider === 'command-code') return COMMAND_CODE_REASONING_EFFORT_OPTIONS;
+  return savedOptions?.length ? savedOptions : [{ value: 'none', label: 'none' }];
+}
 
 /**
  * Provider settings and the connection test (T18 第 3 步).
@@ -39,9 +70,17 @@ export function SettingsPanel({
   const theme = useThemeStore((state) => state.theme);
   const setTheme = useThemeStore((state) => state.setTheme);
   const [draft, setDraft] = useState({ provider: '', baseUrl: '', model: '', apiKey: '', reasoningEffort: '' });
-  /** Model 的真下拉选项：来自 POST /story/model-settings/models（这条接口此前前端一次都没调过）。 */
-  const [catalog, setCatalog] = useState<{ kind: 'loading' | 'ready' | 'failed'; models: string[]; message: string }>({
-    kind: 'loading', models: [], message: '',
+  const [providerCatalog, setProviderCatalog] = useState<{
+    kind: 'loading' | 'ready' | 'failed'; providers: ProviderOption[]; message: string;
+  }>({ kind: 'loading', providers: [], message: '' });
+  /** Provider 与 Model 的下拉选项分别来自服务端的 provider/model 清单接口。 */
+  const [catalog, setCatalog] = useState<{
+    kind: 'loading' | 'ready' | 'failed';
+    models: string[];
+    message: string;
+    reasoningEffortOptionsByModel: Record<string, ReasoningEffortOption[]>;
+  }>({
+    kind: 'loading', models: [], message: '', reasoningEffortOptionsByModel: {},
   });
 
   useEffect(() => {
@@ -50,41 +89,105 @@ export function SettingsPanel({
   }, [projectId, load, forgetProject]);
 
   useEffect(() => {
-    if (!settings) return;
-    setDraft((current) => ({
-      provider: current.provider || settings.provider,
-      baseUrl: current.baseUrl || settings.baseUrl,
-      model: current.model || settings.model,
-      apiKey: '',
-      reasoningEffort: current.reasoningEffort || settings.reasoningEffort,
-    }));
-  }, [settings]);
-
-  // 换 provider 之后模型清单就不再是上一家的了；列不出来时保留手填那一格，并把服务端的话说出来。
-  useEffect(() => {
-    if (!settings) return;
     let live = true;
-    setCatalog({ kind: 'loading', models: [], message: '' });
-    void fetchProviderModels(projectId, { provider: settings.provider }).then((result) => {
+    setProviderCatalog({ kind: 'loading', providers: [], message: '' });
+    void fetchProviderOptions(projectId).then((result) => {
       if (!live) return;
       if (result.kind === 'ok') {
-        setCatalog({
-          kind: 'ready',
-          models: result.catalog.models,
-          message: result.catalog.status === 'failed'
-            ? result.catalog.message ?? result.catalog.code ?? '模型清单没列出来'
-            : '',
-        });
-        return;
+        setProviderCatalog({ kind: 'ready', providers: result.providers, message: '' });
+      } else if (result.kind === 'unauthorized') {
+        setProviderCatalog({ kind: 'failed', providers: [], message: '需要登录。' });
+      } else {
+        setProviderCatalog({ kind: 'failed', providers: [], message: result.detail });
       }
-      if (result.kind === 'refused') setCatalog({ kind: 'failed', models: [], message: result.message });
-      else if (result.kind === 'unauthorized') setCatalog({ kind: 'failed', models: [], message: '需要登录。' });
-      else setCatalog({ kind: 'failed', models: [], message: result.detail });
     });
     return () => {
       live = false;
     };
-  }, [projectId, settings]);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!settings) return;
+    setDraft((current) => {
+      const provider = current.provider || settings.provider;
+      const reasoningEffort = current.reasoningEffort || settings.reasoningEffort;
+      return {
+        provider,
+        baseUrl: current.baseUrl || settings.baseUrl,
+        model: current.model || settings.model,
+        apiKey: '',
+        reasoningEffort: provider === 'command-code'
+          ? compatibleReasoningEffort(reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
+          : reasoningEffort,
+      };
+    });
+  }, [settings]);
+
+  // 换 provider 之后模型清单就不再是上一家的了；列不出来时保留手填那一格，并把服务端的话说出来。
+  useEffect(() => {
+    if (!draft.provider) return;
+    let live = true;
+    setCatalog({ kind: 'loading', models: [], message: '', reasoningEffortOptionsByModel: {} });
+    const timeout = window.setTimeout(() => {
+      void fetchProviderModels(projectId, {
+        provider: draft.provider,
+        ...(draft.baseUrl ? { baseUrl: draft.baseUrl } : {}),
+        ...(draft.model ? { model: draft.model } : {}),
+        ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
+      }).then((result) => {
+        if (!live) return;
+        if (result.kind === 'ok') {
+          const reasoningEffortOptionsByModel = result.catalog.reasoningEffortOptionsByModel ?? {};
+          setCatalog({
+            kind: 'ready',
+            models: result.catalog.models,
+            message: result.catalog.status === 'failed'
+              ? result.catalog.message ?? result.catalog.code ?? '模型清单没列出来'
+              : '',
+            reasoningEffortOptionsByModel,
+          });
+          setDraft((current) => {
+            const currentModelIsListed = result.catalog.models.includes(current.model);
+            const model = current.model && (currentModelIsListed || current.provider !== 'command-code')
+              ? current.model
+              : result.catalog.models[0] ?? current.model;
+            const effortOptions = reasoningEffortOptionsByModel[model]?.length
+              ? reasoningEffortOptionsByModel[model]
+              : current.provider === 'command-code'
+                ? COMMAND_CODE_REASONING_EFFORT_OPTIONS
+                : undefined;
+            const reasoningEffort = effortOptions
+              ? compatibleReasoningEffort(current.reasoningEffort, effortOptions)
+              : current.reasoningEffort;
+            if (model === current.model && reasoningEffort === current.reasoningEffort) return current;
+            return { ...current, model, reasoningEffort };
+          });
+          return;
+        }
+        if (result.kind === 'refused') {
+          setCatalog({ kind: 'failed', models: [], message: result.message, reasoningEffortOptionsByModel: {} });
+        } else if (result.kind === 'unauthorized') {
+          setCatalog({ kind: 'failed', models: [], message: '需要登录。', reasoningEffortOptionsByModel: {} });
+        } else {
+          setCatalog({ kind: 'failed', models: [], message: result.detail, reasoningEffortOptionsByModel: {} });
+        }
+      });
+    }, draft.apiKey ? 350 : 0);
+    return () => {
+      live = false;
+      window.clearTimeout(timeout);
+    };
+  }, [projectId, draft.provider, draft.baseUrl, draft.apiKey]);
+
+  const providerOptions = draft.provider && !providerCatalog.providers.some((option) => option.id === draft.provider)
+    ? [{ id: draft.provider, label: `${draft.provider}（当前）`, baseUrl: '', model: '' }, ...providerCatalog.providers]
+    : providerCatalog.providers;
+  const reasoningEffortOptions = reasoningEffortOptionsForModel(
+    draft.provider,
+    draft.model,
+    catalog.reasoningEffortOptionsByModel,
+    settings?.reasoningEffortOptions,
+  );
 
   const submit = async () => {
     const patch: Parameters<typeof save>[0] = {};
@@ -131,12 +234,37 @@ export function SettingsPanel({
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
           Provider
-          <input
+          <select
             aria-label="provider"
             className="rounded border border-line bg-inset px-2 py-1"
             value={draft.provider}
-            onChange={(event) => setDraft((current) => ({ ...current, provider: event.target.value }))}
-          />
+            disabled={providerCatalog.kind !== 'ready' || saving}
+            onChange={(event) => {
+              const provider = event.target.value;
+              const selected = providerCatalog.providers.find((option) => option.id === provider);
+              setDraft((current) => ({
+                ...current,
+                provider,
+                baseUrl: selected?.baseUrl ?? '',
+                model: selected?.model ?? '',
+                apiKey: '',
+                reasoningEffort: provider === 'command-code'
+                  ? compatibleReasoningEffort(current.reasoningEffort, COMMAND_CODE_REASONING_EFFORT_OPTIONS)
+                  : current.reasoningEffort,
+              }));
+            }}
+          >
+            {!draft.provider ? <option value="">{providerCatalog.kind === 'loading' ? '正在读取…' : '选择 Provider'}</option> : null}
+            {providerOptions.map((option) => (
+              <option key={option.id} value={option.id}>{option.label}</option>
+            ))}
+          </select>
+          {providerCatalog.kind === 'loading' ? <span className="text-[11px] text-ink-3">正在列 Provider…</span> : null}
+          {providerCatalog.kind === 'failed' ? (
+            <span role="status" data-testid="provider-catalog-note" className="text-[11px] text-ink-3">
+              Provider 清单：没列出来（{providerCatalog.message}）
+            </span>
+          ) : null}
         </label>
         <label className="flex flex-col gap-1">
           Model
@@ -145,7 +273,22 @@ export function SettingsPanel({
               aria-label="model"
               className="rounded border border-line bg-inset px-2 py-1"
               value={draft.model}
-              onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
+              onChange={(event) => {
+                const model = event.target.value;
+                setDraft((current) => ({
+                  ...current,
+                  model,
+                  reasoningEffort: compatibleReasoningEffort(
+                    current.reasoningEffort,
+                    reasoningEffortOptionsForModel(
+                      current.provider,
+                      model,
+                      catalog.reasoningEffortOptionsByModel,
+                      settings?.reasoningEffortOptions,
+                    ),
+                  ),
+                }));
+              }}
             >
               {catalog.models.includes(draft.model) ? null : (
                 <option value={draft.model}>{draft.model || '（当前未设置）'}</option>
@@ -159,7 +302,19 @@ export function SettingsPanel({
               aria-label="model"
               className="rounded border border-line bg-inset px-2 py-1"
               value={draft.model}
-              onChange={(event) => setDraft((current) => ({ ...current, model: event.target.value }))}
+              onChange={(event) => setDraft((current) => ({
+                ...current,
+                model: event.target.value,
+                reasoningEffort: compatibleReasoningEffort(
+                  current.reasoningEffort,
+                  reasoningEffortOptionsForModel(
+                    current.provider,
+                    event.target.value,
+                    catalog.reasoningEffortOptionsByModel,
+                    settings?.reasoningEffortOptions,
+                  ),
+                ),
+              }))}
             />
           )}
           {catalog.kind === 'loading' ? <span className="text-[11px] text-ink-3">正在列模型…</span> : null}
@@ -175,6 +330,7 @@ export function SettingsPanel({
             aria-label="base url"
             className="rounded border border-line bg-inset px-2 py-1"
             value={draft.baseUrl}
+            placeholder="切换 Provider 后留空会使用服务端默认地址"
             onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))}
           />
         </label>
@@ -196,10 +352,10 @@ export function SettingsPanel({
             value={draft.reasoningEffort}
             onChange={(event) => setDraft((current) => ({ ...current, reasoningEffort: event.target.value }))}
           >
-            {(settings?.reasoningEffortOptions?.length ? settings.reasoningEffortOptions : [{ value: 'none', label: 'none' }]).map(
+            {reasoningEffortOptions.map(
               (option) => (
                 <option key={option.value} value={option.value}>
-                  {option.label}
+                  {option.label ?? option.value}
                 </option>
               ),
             )}
@@ -226,7 +382,18 @@ export function SettingsPanel({
             清除已存的密钥
           </Button>
         ) : null}
-        <Button size="sm" variant="secondary" onClick={() => void runTest()} disabled={test.kind === 'testing'}>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => void runTest({
+            provider: draft.provider,
+            baseUrl: draft.baseUrl,
+            model: draft.model,
+            apiKey: draft.apiKey,
+            reasoningEffort: draft.reasoningEffort,
+          })}
+          disabled={test.kind === 'testing'}
+        >
           测试连接
         </Button>
         <span data-testid="connection-verdict" role="status" className="text-ink-2">

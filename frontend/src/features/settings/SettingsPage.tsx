@@ -55,6 +55,8 @@ const GROUPS: { id: SettingsGroup; label: string; hint: string }[] = [
   { id: 'appearance', label: '外观', hint: '主题与布局' },
 ];
 
+const WIDE_MODEL_GROUPS = GROUPS.filter((row) => row.id !== 'project' && row.id !== 'appearance');
+
 type Load<T> =
   | { kind: 'loading' }
   | { kind: 'ready'; value: T }
@@ -659,21 +661,25 @@ export function SettingsPage({
   projectId,
   projectName,
   onClose,
+  wideLayout = false,
   ref,
 }: {
   projectId: string;
   projectName: string;
   onClose: () => void;
+  wideLayout?: boolean;
   ref?: Ref<HTMLElement>;
 }) {
   const [group, setGroup] = useState<SettingsGroup>('connection');
+  const activeWideGroup = WIDE_MODEL_GROUPS.some((row) => row.id === group) ? group : 'connection';
   return (
     <section
       aria-label="设置"
       data-testid="settings-page"
       tabIndex={-1}
       ref={ref}
-      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden rounded-lg border border-line bg-surface p-4 text-[13px]"
+      data-layout={wideLayout ? 'wide-three-group' : 'group-navigation'}
+      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden bg-canvas p-3 text-[13px]"
     >
       <header className="flex shrink-0 items-center gap-2">
         <h1 className="text-[15px] font-semibold">设置</h1>
@@ -684,36 +690,78 @@ export function SettingsPage({
           返回工作区
         </Button>
       </header>
-      <div className="flex min-h-0 flex-1 gap-4">
-        <nav aria-label="设置分组" className="w-40 shrink-0 space-y-1 overflow-y-auto">
-          {GROUPS.map((row) => (
-            <button
-              key={row.id}
-              type="button"
-              aria-label={row.label}
-              aria-pressed={group === row.id}
-              onClick={() => setGroup(row.id)}
-              className={
-                group === row.id
-                  ? 'block w-full rounded-control bg-hover-2 px-2 py-1.5 text-left text-ink'
-                  : 'block w-full rounded-control px-2 py-1.5 text-left text-ink-2 hover:bg-hover hover:text-ink'
-              }
-            >
-              <span className="block">{row.label}</span>
-              <span className="block text-[11px] text-ink-3">{row.hint}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
-          {group === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
-          {group === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
-          {group === 'embedding' ? <ProviderGroup projectId={projectId} kind="embedding" /> : null}
-          {group === 'reranker' ? <ProviderGroup projectId={projectId} kind="reranker" /> : null}
-          {group === 'agentic' ? <AgenticGroup projectId={projectId} /> : null}
-          {group === 'project' ? <ProjectGroup projectId={projectId} /> : null}
-          {group === 'appearance' ? <AppearanceGroup /> : null}
+      {wideLayout ? (
+        <div className="grid min-h-0 flex-1 grid-cols-3 gap-3" data-testid="settings-wide-groups">
+          <section aria-label="模型与连接" className="flex min-h-0 min-w-0 flex-col gap-2 overflow-hidden">
+            <h2 className="shrink-0 text-[13px] font-semibold">模型与连接</h2>
+            <div className="flex min-h-0 min-w-0 flex-1 gap-3">
+              <nav aria-label="模型与连接设置分组" className="w-32 shrink-0 space-y-1 overflow-y-auto">
+                {WIDE_MODEL_GROUPS.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    aria-label={row.label}
+                    aria-pressed={activeWideGroup === row.id}
+                    onClick={() => setGroup(row.id)}
+                    className={
+                      activeWideGroup === row.id
+                        ? 'block w-full rounded-control bg-hover-2 px-2 py-1.5 text-left text-ink'
+                        : 'block w-full rounded-control px-2 py-1.5 text-left text-ink-2 hover:bg-hover hover:text-ink'
+                    }
+                  >
+                    <span className="block">{row.label}</span>
+                    <span className="block text-[11px] text-ink-3">{row.hint}</span>
+                  </button>
+                ))}
+              </nav>
+              <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
+                {activeWideGroup === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
+                {activeWideGroup === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
+                {activeWideGroup === 'embedding' ? <ProviderGroup projectId={projectId} kind="embedding" /> : null}
+                {activeWideGroup === 'reranker' ? <ProviderGroup projectId={projectId} kind="reranker" /> : null}
+                {activeWideGroup === 'agentic' ? <AgenticGroup projectId={projectId} /> : null}
+              </div>
+            </div>
+          </section>
+          <section aria-label="项目设置" className="min-h-0 min-w-0 overflow-auto pr-1">
+            <ProjectGroup projectId={projectId} />
+          </section>
+          <section aria-label="外观设置" className="min-h-0 min-w-0 overflow-auto pr-1">
+            <AppearanceGroup />
+          </section>
         </div>
-      </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 gap-4">
+          <nav aria-label="设置分组" className="w-40 shrink-0 space-y-1 overflow-y-auto">
+            {GROUPS.map((row) => (
+              <button
+                key={row.id}
+                type="button"
+                aria-label={row.label}
+                aria-pressed={group === row.id}
+                onClick={() => setGroup(row.id)}
+                className={
+                  group === row.id
+                    ? 'block w-full rounded-control bg-hover-2 px-2 py-1.5 text-left text-ink'
+                    : 'block w-full rounded-control px-2 py-1.5 text-left text-ink-2 hover:bg-hover hover:text-ink'
+                }
+              >
+                <span className="block">{row.label}</span>
+                <span className="block text-[11px] text-ink-3">{row.hint}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="min-h-0 min-w-0 flex-1 overflow-auto pr-1">
+            {group === 'connection' ? <SettingsPanel projectId={projectId} onClose={onClose} /> : null}
+            {group === 'retrieval' ? <RetrievalGroup projectId={projectId} /> : null}
+            {group === 'embedding' ? <ProviderGroup projectId={projectId} kind="embedding" /> : null}
+            {group === 'reranker' ? <ProviderGroup projectId={projectId} kind="reranker" /> : null}
+            {group === 'agentic' ? <AgenticGroup projectId={projectId} /> : null}
+            {group === 'project' ? <ProjectGroup projectId={projectId} /> : null}
+            {group === 'appearance' ? <AppearanceGroup /> : null}
+          </div>
+        </div>
+      )}
     </section>
   );
 }

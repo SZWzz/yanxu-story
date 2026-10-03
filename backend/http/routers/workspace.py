@@ -24,7 +24,6 @@ from ...story_knowledge import (
     get_note_backlink_view,
     preview_tag_batch,
     story_rule_module_for_path,
-    sync_story_rule_documents,
     update_note_tags,
 )
 from ...story_state import StoryStateError
@@ -42,7 +41,13 @@ from ...utils import (
     scan_notes_fast_walk,
     validate_path_security,
 )
-from .documents import _document_error, _document_service, _document_write_error, _optional_json_body
+from .documents import (
+    _document_error,
+    _document_service,
+    _document_write_error,
+    _optional_json_body,
+    sync_saved_story_rule_document,
+)
 
 logger = logging.getLogger("uvicorn.error")
 api_router = APIRouter()
@@ -72,34 +77,6 @@ def get_chapter_adapter(project_id: str | None = None) -> ChapterDocumentAdapter
     context = get_project_context(project_id)
     notes_dir = get_project_notes_dir(project_id, create=True)
     return ChapterDocumentAdapter(notes_dir, context.story_store)
-
-
-def sync_saved_story_rule_document(notes_dir: str, note_path: str, project_id: str | None) -> dict | None:
-    """Reconcile a saved root rule document without failing the file save."""
-
-    module = story_rule_module_for_path(note_path)
-    if module is None:
-        return None
-    resolved_project_id = project_id or _runtime_project_id()
-    try:
-        result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
-        result["trigger_module"] = module
-        return result
-    except Exception as exc:
-        logger.exception("Story rule sync failed for project %s (%s)", resolved_project_id, module)
-        return {
-            "project_id": resolved_project_id,
-            "trigger_module": module,
-            "status": "error",
-            "changed": False,
-            "created": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "updated": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "deleted": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
-            "errors": [safe_error_message(exc, "规则文档未能同步到故事数据")],
-            "warnings": [],
-            "documents": {},
-        }
 
 
 def defer_story_rule_document_sync(note_path: str, project_id: str | None) -> dict | None:

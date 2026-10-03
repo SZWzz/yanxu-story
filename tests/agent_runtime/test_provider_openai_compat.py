@@ -760,13 +760,14 @@ def test_unparseable_tool_call_arguments_fail_instead_of_reaching_the_executor()
     assert "do not parse as JSON" in (final.error_message or "")
 
 
-def test_a_provider_whose_capability_is_unknown_gets_no_reasoning_field() -> None:
-    """command-code 在 models.dev 没有 id，能力未知 → 不发字段，而不是赌端点会忽略。"""
+def test_command_code_selected_reasoning_effort_reaches_the_chat_completions_wire() -> None:
+    """CommandCode documents reasoning-effort selection; preserve the selected wire value."""
     plan = stream_plan(delta(content="好"), delta(finish_reason="stop"), done_frame())
     with WireFixture([plan]) as fixture:
         call_stream(fn_for(fixture, provider="command-code"), [UserMessage(content="问")], options={"reasoning": "high"})
         body = requests_of("chat/completions")[-1]["body"]
-    assert "reasoning_effort" not in body and "thinking" not in body
+    assert body["reasoning_effort"] == "high"
+    assert "thinking" not in body
 
 
 def test_timeout_is_clamped_into_a_bounded_range() -> None:
@@ -864,10 +865,10 @@ def test_every_configured_provider_has_a_matrix_row() -> None:
     assert len({r.provider for r in CAPABILITY_MATRIX}) == len(CAPABILITY_MATRIX), "矩阵里有重复行"
 
 
-def test_capability_row_reports_models_without_a_known_ladder() -> None:
-    """command-code 在 models.dev 没有 id（`ai.py:60-67`），能力必须记成「未知」而不是「支持」。"""
+def test_capability_row_routes_command_code_efforts_through_the_wire_field() -> None:
+    """CommandCode uses the OpenAI-compatible reasoning_effort field for selectable levels."""
     row = capability_for("command-code")
-    assert row.reasoning_source == "none"
+    assert row.reasoning_source == "wire_field"
     assert capability_for("unknown-brand").protocol == "openai-chat-completions"
 
 

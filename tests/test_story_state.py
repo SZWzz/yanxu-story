@@ -499,3 +499,47 @@ def test_search_story_offset_continues_where_limit_stopped(tmp_path):
 
     with pytest.raises(StoryStateError, match="offset"):
         store.search_story("灯座", offset=-1)
+
+
+def test_relationship_validation_facade_delegates_to_domain_module(tmp_path, monkeypatch):
+    from importlib import import_module, util
+
+    spec = util.find_spec("backend.story_relationship_validation")
+    assert spec is not None, "relationship invariants need a dedicated validation module"
+    validator = import_module("backend.story_relationship_validation")
+    assert callable(validator.validate_relationship_values)
+    import backend.story_state as story_state
+
+    store = StoryStateStore(tmp_path, project_id="alpha")
+    expected = ("validated",)
+    calls = []
+
+    def validate(received_store, **values):
+        calls.append((received_store, values))
+        return expected
+
+    monkeypatch.setattr(
+        story_state.story_relationship_validation,
+        "validate_relationship_values",
+        validate,
+    )
+    values = {
+        "source_entity_id": "source",
+        "target_entity_id": "target",
+        "relation_type": "friend",
+        "direction": None,
+        "evidence": None,
+        "status": "active",
+        "valid_from": None,
+        "valid_to": None,
+        "visibility": "public",
+        "source": "author",
+        "confidence": "confirmed",
+        "revision_id": None,
+        "notes": "",
+        "source_stamp": None,
+        "metadata": None,
+        "allow_inactive_relation_type": False,
+    }
+    assert store._validate_relationship_values(**values) == expected
+    assert calls == [(store, values)]

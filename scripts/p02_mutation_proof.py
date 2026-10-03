@@ -71,9 +71,11 @@ AGENT_TOOL_SCOPE_FILTERS = REPO / "backend/agent_tool_scope_filters.py"
 RUNTIME_TOOLS = REPO / "backend/agent_runtime/tools.py"
 RUNTIME_EXTENSIONS = REPO / "backend/agent_runtime/extensions.py"
 AGENT_STORE = REPO / "backend/agent_store.py"
+AGENT_STORE_SCHEMA = REPO / "backend/agent_store_schema.py"  # DDL 拆分后的家
 RUNTIME_CHECKPOINT = REPO / "backend/agent_runtime/checkpoint.py"
 STORY_BACKUP = REPO / "backend/story_backup.py"
 STORY_STATE = REPO / "backend/story_state.py"
+STORY_PROJECT_REPO = REPO / "backend/story_project_repository.py"
 CONTEXT_PREP = REPO / "backend/context_prep.py"  # K05 那个唯一的打包入口
 STORY_RAG = REPO / "backend/story_rag.py"  # 检索通道：摘要窗口与嵌块标记的交界处
 STORY_JOBS = REPO / "backend/story_jobs.py"  # durable job 的领取/结算那几处 guarded-UPDATE
@@ -89,6 +91,8 @@ RUNTIME_SELECTION = REPO / "backend/agent_runtime/selection.py"
 RUNTIME_RUNNER = REPO / "backend/agent_runtime/runner.py"
 AGENT_SERVICE = REPO / "backend/agent_service.py"
 AI = REPO / "backend/ai.py"  # provider 配置那把尺子的家
+MODEL_SETTINGS = REPO / "backend/model_settings.py"  # provider 配置那把尺子（ai.py 拆分后的家）
+PROVIDER_OPENAI = REPO / "backend/provider_openai.py"  # OpenAI 兼容客户端（ai.py 拆分后的家）
 CANARY = REPO / "scripts/p10_provider_canary.py"  # provider 配置那把尺子的家
 LEGACY_PROOF = REPO / "scripts/p10_legacy_vault_proof.py"  # 旧数据恢复那把跨树差分
 ANCHOR_CHECK = REPO / "scripts/docs_anchor_check.py"  # 文档锚点那把尺子
@@ -1170,14 +1174,14 @@ MUTATIONS = [
     (
         "H11 批准了却没有 checkpoint 的那一批不再拦（作者看到成功，批准的那一笔没执行）",
         AGENT_SERVICE,
-        "            self._require_approved_batch_is_resumable(store, turn_id, interactions)\n",
+        "        self._require_approved_batch_is_resumable(store, turn_id, interactions)\n",
         "",
         "tests/agent_runtime/test_core_service_flow.py::test_an_approved_card_left_without_its_checkpoint_refuses_to_finish_as_success",
     ),
     (
         "H14 旧库挂起批次不再补出恢复事实（批准要么被拒、要么被当成重开一跑）",
         AGENT_SERVICE,
-        "            self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)\n",
+        "        self._materialize_legacy_checkpoint(store, session_id, turn_id, attempt, turn)\n",
         "",
         "tests/agent_runtime/test_core_service_flow.py::test_a_legacy_suspended_approval_executes_when_the_author_answers",
     ),
@@ -1381,14 +1385,14 @@ MUTATIONS = [
     ),
     (
         "K9 外键级联不再带走 envelope（它要等清扫那一步才被删）",
-        AGENT_STORE,
-        "                    UNIQUE(project_id, session_id),\n                    FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE",
-        "                    UNIQUE(project_id, session_id)",
+        AGENT_STORE_SCHEMA,
+        "                UNIQUE(project_id, session_id),\n                FOREIGN KEY(session_id) REFERENCES agent_v2_sessions(id) ON DELETE CASCADE",
+        "                UNIQUE(project_id, session_id)",
         "tests/test_agent_durability.py::test_agent_v2_rows_are_backed_up_and_removed_with_the_project",
     ),
     (
         "K11 项目清扫跳过未登记的表（删除报告不再覆盖新表；行仍被级联带走）",
-        STORY_STATE,
+        STORY_PROJECT_REPO,
         "            ordered_tables.extend(\n                table for table in tables if table not in ordered_tables\n            )",
         "            pass",
         "tests/test_agent_durability.py::test_agent_v2_rows_are_backed_up_and_removed_with_the_project",
@@ -1599,8 +1603,8 @@ MUTATIONS = [
     (
         "Q7 服务忘了把旧 harness 的指令递给 core（悄悄换上两句话默认）",
         AGENT_SERVICE,
-        "                instructions_for=instructions_for,",
-        "                # 变异：服务不把指令实现递给 core，于是换上两句话默认",
+        "            instructions_for=instructions_for,",
+        "            # 变异：服务不把指令实现递给 core，于是换上两句话默认",
         "tests/agent_runtime/test_core_service_flow.py::test_the_core_run_does_not_ship_the_two_sentence_default_instructions",
     ),
     (
@@ -1640,7 +1644,7 @@ MUTATIONS = [
     ),
     (
         "U5 配置不全也把请求发出去",
-        AI,
+        MODEL_SETTINGS,
         "    if not base_url or not model or not api_key:\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
         "    if False:\n        raise ProviderUnavailable(\"Agent 模型服务未配置完整\")",
         "tests/test_agent_stub_provider.py::test_an_incomplete_provider_configuration_is_refused_without_inventing_an_answer",
@@ -1648,29 +1652,29 @@ MUTATIONS = [
     (
         "U6 没有正文的 core 回合被记成成功（空白完成回合）",
         AGENT_SERVICE,
-        "                if not final_text.strip():",
-        "                if False:",
+        "        if not final_text.strip():",
+        "        if False:",
         "tests/test_agent_rebuild.py::test_a_core_run_with_no_final_text_is_not_marked_succeeded",
     ),
     (
         "V1 引擎说「被作者停下」不当取消处理",
         AGENT_SERVICE,
-        "            if result.status == \"canceled\":\n                raise CoreRunCanceled()",
-        "            if result.status == \"canceled\":\n                raise CoreRunFailed(\"agent_failed\", \"作者停止被当成失败\")",
+        "        if result.status == \"canceled\":\n            raise CoreRunCanceled()",
+        "        if result.status == \"canceled\":\n            raise CoreRunFailed(\"agent_failed\", \"作者停止被当成失败\")",
         "tests/agent_runtime/test_core_service_flow.py::test_an_author_stop_on_a_core_turn_lands_as_canceled_once",
     ),
     (
         "V2 引擎报的失败码被丢掉（provider 故障落成模型说胡话）",
         AGENT_SERVICE,
-        "            if result.status == \"failed\":",
-        "            if False:",
+        "        if result.status == \"failed\":",
+        "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_failure_does_not_retry_on_the_old_engine",
     ),
     (
         "V3 投影器与 finalize 各写一条终态事件（时间线上两个结局）",
         AGENT_SERVICE,
-        "            if event.type in {\"run_failed\", \"run_canceled\"}:",
-        "            if False:",
+        "        if event.type in {\"run_failed\", \"run_canceled\"}:",
+        "        if False:",
         "tests/agent_runtime/test_core_service_flow.py::test_a_core_failure_does_not_retry_on_the_old_engine",
     ),
     (
@@ -1767,8 +1771,8 @@ MUTATIONS = [
     (
         "Z8 轮数上限不再递给 core：循环没有边界（旧引擎 UsageLimits 那一格消失）",
         AGENT_SERVICE,
-        "                max_turns=DEFAULT_REQUEST_LIMIT,",
-        "                max_turns=None,",
+        "            max_turns=DEFAULT_REQUEST_LIMIT,",
+        "            max_turns=None,",
         "tests/agent_runtime/test_core_service_flow.py::test_a_run_that_hits_the_turn_cap_fails_as_usage_limit_exceeded",
     ),
     (
@@ -1801,7 +1805,7 @@ MUTATIONS = [
     ),
     (
         "Z13 会话亲和头不再分品牌：所有 provider 都被塞 x-opencode-session",
-        AI,
+        PROVIDER_OPENAI,
         "    if normalize_provider_name(provider) != \"opencode-go\":\n        return {}",
         "    if False:\n        return {}",
         "tests/test_agent_contracts.py::test_command_code_uses_its_own_endpoint_and_namespaced_model",
@@ -1829,7 +1833,7 @@ MUTATIONS = [
     ),
     (
         "Z17 排队的回合不再比对配置漂移：按旧配置把请求发出去",
-        AI,
+        MODEL_SETTINGS,
         "    if settings:\n        _refuse_if_provider_config_drifted(store, settings)",
         "    if False:\n        _refuse_if_provider_config_drifted(store, settings)",
         "tests/test_agent_release_hardening.py::test_a_queued_turn_refuses_to_run_under_a_changed_provider_configuration",
@@ -1906,14 +1910,14 @@ MUTATIONS = [
     ),
     (
         "MX11 注册新品牌时丢了默认模型这一格：半个品牌进表，设置页一选就 KeyError",
-        AI,
+        MODEL_SETTINGS,
         '        if not checked_model:',
         '        if False:',
         'tests/agent_runtime/test_provider_registration.py::test_a_registration_that_fails_validation_leaves_no_half_enabled_brand',
     ),
     (
         "MX12 注册不再拒绝同名品牌：内置品牌的默认端点被静默改写",
-        AI,
+        MODEL_SETTINGS,
         '        if normalized in PROVIDERS:',
         '        if False:',
         'tests/agent_runtime/test_provider_registration.py::test_a_duplicate_registration_is_refused_rather_than_silently_overwritten',
@@ -1927,21 +1931,21 @@ MUTATIONS = [
     ),
     (
         "MX14 端点解析只认写死的两个品牌：登记进来的品牌在配置那条路上永远选不中",
-        AI,
+        MODEL_SETTINGS,
         '    if provider not in PROVIDER_DEFAULTS:',
         '    if provider not in {"openai", "deepseek"}:',
         'tests/agent_runtime/test_provider_registration.py::test_a_registered_brand_on_the_compatible_protocol_needs_no_injected_code',
     ),
     (
         "MX15 端点解析不再回传配置里的模型名：回合带着一个不是作者选的模型发请求",
-        AI,
+        MODEL_SETTINGS,
         '        "model": model,\n        "base_url": base_url,',
         '        "model": "hardcoded-model",\n        "base_url": base_url,',
         'tests/agent_runtime/test_provider_registration.py::test_a_registered_brand_on_the_compatible_protocol_needs_no_injected_code',
     ),
     (
         "MX16 注册只落默认值表不落可选品牌集合：品牌存在于配置里却永远选不出来",
-        AI,
+        MODEL_SETTINGS,
         '        PROVIDERS.add(normalized)',
         '        pass  # 少落一张表',
         'tests/agent_runtime/test_provider_registration.py::test_a_new_provider_brand_is_admitted_by_registration_and_config_alone',

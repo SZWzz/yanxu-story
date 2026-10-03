@@ -57,6 +57,70 @@ export interface StoryEntityOption {
   matched_by?: string;
 }
 
+export interface StoryWorldRuleOwner {
+  rule_id: string;
+  owner_world_id: string | null;
+  owner_world: { id: string; kind: 'world'; name: string } | null;
+  revision_id: string;
+  document_sync?: StoryDocumentSync;
+}
+
+export type StoryWorldRuleOwnerResult =
+  | { kind: 'ok'; owner: StoryWorldRuleOwner }
+  | NotFound
+  | Unauthorized
+  | Failure;
+export type StoryWorldRuleOwnerWriteResult =
+  | { kind: 'ok'; owner: StoryWorldRuleOwner }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export type CharacterProfileField = 'gender' | 'appearance' | 'personality' | 'preferences' | 'goals' | 'background';
+export type StoryCharacterProfileData = Partial<Record<CharacterProfileField, string>>;
+export interface StoryCharacterProfile {
+  entity_id: string;
+  profile: StoryCharacterProfileData;
+  revision_id: string;
+  document_sync?: StoryDocumentSync;
+}
+export type StoryCharacterProfileResult =
+  | { kind: 'ok'; profile: StoryCharacterProfile }
+  | NotFound
+  | Unauthorized
+  | Failure;
+export type StoryCharacterProfileWriteResult =
+  | { kind: 'ok'; profile: StoryCharacterProfile }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
+export interface StoryRelationTypeOption {
+  id: string;
+  label: string;
+  aliases?: string[];
+  direction?: 'directed' | 'symmetric' | string;
+  source_kinds?: string[];
+  target_kinds?: string[];
+  active?: boolean;
+  custom?: boolean;
+  revision_id?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export type StoryRelationTypeWriteResult =
+  | { kind: 'ok'; relationType: StoryRelationTypeOption & { revision_id: string } }
+  | NotFound
+  | Refused
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
+
 export interface StoryRelationshipRow {
   id: string;
   project_id: string;
@@ -109,6 +173,64 @@ export interface StoryPositionRow {
   created_at: string;
   updated_at: string;
 }
+
+export interface StoryEntityTimelineEvent {
+  event: StoryEventRow;
+  storyline_refs: Array<{
+    thread_id: string;
+    thread_title: string;
+    node_id: string;
+    stage: 'plant' | 'progress' | 'payoff';
+    position_id: string | null;
+    occurrence: 'occurred' | 'planned';
+    evidence: unknown[];
+  }>;
+}
+
+export interface StoryEntityTimelineRelationship {
+  relationship: StoryRelationshipRow;
+  at_position: {
+    relationship_id: string;
+    at_position_id: string;
+    status: string;
+    episode: StoryRelationshipEpisodeRow | null;
+    candidates: StoryRelationshipEpisodeRow[];
+    occurrence: string | null;
+    reason: string;
+  };
+  episodes: StoryRelationshipEpisodeRow[];
+  episodes_truncated: boolean;
+}
+
+export interface StoryEntityTimelineProjection {
+  entity: StoryEntityRow;
+  position: StoryPositionRow & {
+    chapter: { id: string; title: string; note_path: string } | null;
+  };
+  relationships: StoryEntityTimelineRelationship[];
+  unplaced_relationships: Array<{
+    relationship: StoryRelationshipRow;
+    episodes: StoryRelationshipEpisodeRow[];
+  }>;
+  events: StoryEntityTimelineEvent[];
+  untimed_events: StoryEntityTimelineEvent[];
+  untimed_facts: StoryFactRow[];
+  coverage: {
+    relationship_count: number;
+    unplaced_relationship_count: number;
+    event_count: number;
+    untimed_event_count: number;
+    fact_count: number;
+    truncated: Record<string, boolean>;
+  };
+}
+
+export type StoryEntityTimelineResult =
+  | { kind: 'ok'; timeline: StoryEntityTimelineProjection }
+  | NotFound
+  | Unauthorized
+  | Refused
+  | Failure;
 
 export interface StoryAssetRow {
   id: string;
@@ -662,8 +784,31 @@ export type ThreadNodeWriteResult =
 export type ChaptersResult = { kind: 'ok'; chapters: StoryChapterRow[] } | Unauthorized | Failure;
 export type FactsResult = { kind: 'ok'; facts: StoryFactRow[]; hasMore?: boolean } | Unauthorized | Failure;
 export type ThreadsResult = { kind: 'ok'; threads: StoryThreadRow[]; hasMore?: boolean } | Unauthorized | Failure;
+export type ThreadResult = { kind: 'ok'; thread: StoryThreadRow } | NotFound | Unauthorized | Failure;
 export type WriteResult<T> = { kind: 'ok'; row: T; sync: StoryDocumentSync | null } | Refused | NotFound | Unauthorized | Failure | UnknownOutcome;
 export type EntityWriteResult = WriteResult<StoryEntityRow> | UnknownOutcome;
+export interface StoryEntityDeleteReceipt {
+  record_type: 'entity';
+  record_id: string;
+  deleted: true;
+  document_sync: {
+    changed: boolean;
+    removed_blocks: number;
+    results: unknown[];
+  };
+  cascaded: {
+    relationships: number;
+    facts: number;
+    detached_threads: number;
+  };
+}
+export type EntityDeleteResult =
+  | { kind: 'ok'; receipt: StoryEntityDeleteReceipt }
+  | Refused
+  | NotFound
+  | Unauthorized
+  | Failure
+  | UnknownOutcome;
 export type RelationshipWriteResult = WriteResult<StoryRelationshipRow> | UnknownOutcome;
 export type ThreadPatchResult =
   | { kind: 'ok'; row: StoryThreadRow; storyCommit: StoryCommitSummary }
@@ -1095,12 +1240,88 @@ export async function fetchEntityTypes(projectId: string): Promise<EntityTypesRe
  */
 export async function fetchRelationTypes(
   projectId: string,
-): Promise<{ kind: 'ok'; types: { id: string; label?: string; direction?: string }[] } | Unauthorized | Failure> {
+): Promise<{ kind: 'ok'; types: StoryRelationTypeOption[] } | Unauthorized | Failure> {
   const result = await send('GET', `${ENDPOINT}/relation-types?${query(projectId, {})}`);
   if (isTransport(result)) return result;
-  const types = rowsOf<{ id: string; label?: string; direction?: string }>(result.payload, 'relation_types');
-  if (types === null) return { kind: 'failed', detail: 'relation_types 不是一行列表' };
+  const types = rowsOf<StoryRelationTypeOption>(result.payload, 'relation_types');
+  if (types === null || types.some((type) =>
+    typeof type.id !== 'string' || typeof type.label !== 'string' || (type.direction !== undefined && typeof type.direction !== 'string')
+    || (type.aliases !== undefined && (!Array.isArray(type.aliases) || type.aliases.some((value) => typeof value !== 'string')))
+    || (type.source_kinds !== undefined && (!Array.isArray(type.source_kinds) || type.source_kinds.some((value) => typeof value !== 'string')))
+    || (type.target_kinds !== undefined && (!Array.isArray(type.target_kinds) || type.target_kinds.some((value) => typeof value !== 'string')))
+    || (type.active !== undefined && typeof type.active !== 'boolean')
+  )) return { kind: 'failed', detail: 'relation_types 含有无效类型项' };
   return { kind: 'ok', types };
+}
+
+function relationTypeWriteResult(
+  result: { response: Response; payload: unknown } | Failure | Unauthorized,
+): StoryRelationTypeWriteResult {
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryRelationTypeOption> | null;
+  if (typeof payload?.id !== 'string' || typeof payload.label !== 'string' || typeof payload.revision_id !== 'string') {
+    return { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+  }
+  return { kind: 'ok', relationType: payload as StoryRelationTypeOption & { revision_id: string } };
+}
+
+export async function createRelationType(
+  projectId: string,
+  definition: { label: string; direction: 'directed' | 'symmetric' } & {
+    aliases?: string[]; source_kinds?: string[]; target_kinds?: string[];
+  },
+): Promise<StoryRelationTypeWriteResult> {
+  const result = await send('POST', `${ENDPOINT}/relation-types?${query(projectId, {})}`, {
+    label: definition.label,
+    aliases: definition.aliases ?? [],
+    direction: definition.direction,
+    source_kinds: definition.source_kinds ?? [],
+    target_kinds: definition.target_kinds ?? [],
+  });
+  return relationTypeWriteResult(result);
+}
+
+export async function patchRelationType(
+  projectId: string,
+  relationTypeId: string,
+  patch: Partial<Pick<StoryRelationTypeOption, 'label' | 'direction' | 'aliases' | 'source_kinds' | 'target_kinds' | 'active'>> & {
+    expectedRevisionId: string;
+  },
+): Promise<StoryRelationTypeWriteResult> {
+  const { expectedRevisionId, ...changes } = patch;
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/relation-types/${encodeURIComponent(relationTypeId)}?${query(projectId, {})}`,
+    { ...changes, expected_revision_id: expectedRevisionId },
+  );
+  return relationTypeWriteResult(result);
+}
+
+export async function deleteRelationType(
+  projectId: string,
+  relationTypeId: string,
+  expectedRevisionId: string,
+): Promise<{ kind: 'ok' } | NotFound | Refused | Unauthorized | Failure | UnknownOutcome> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/relation-types/${encodeURIComponent(relationTypeId)}?${query(projectId, {})}`,
+    { expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as { deleted?: unknown } | null;
+  return payload?.deleted === true ? { kind: 'ok' } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
 }
 
 export async function fetchEntities(
@@ -1212,6 +1433,52 @@ export async function updateEntity(
   return { kind: 'ok', row: payload as StoryEntityRow, sync: syncOf(payload) };
 }
 
+function entityDeleteReceipt(value: unknown): StoryEntityDeleteReceipt | null {
+  if (!isObjectRecord(value) || value.record_type !== 'entity' || typeof value.record_id !== 'string' || value.deleted !== true) {
+    return null;
+  }
+  const documentSync = value.document_sync;
+  const cascaded = value.cascaded;
+  if (!isObjectRecord(documentSync) || typeof documentSync.changed !== 'boolean'
+    || !Number.isInteger(documentSync.removed_blocks) || !Array.isArray(documentSync.results)
+    || !isObjectRecord(cascaded)
+    || !Number.isInteger(cascaded.relationships)
+    || !Number.isInteger(cascaded.facts)
+    || !Number.isInteger(cascaded.detached_threads)) return null;
+  return value as unknown as StoryEntityDeleteReceipt;
+}
+
+/** Delete a story entity after the author confirms and supplies its current revision. */
+export async function deleteStoryEntity(
+  projectId: string,
+  entityId: string,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<EntityDeleteResult> {
+  const result = await send(
+    'DELETE',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}?${query(projectId, {})}`,
+    {
+      confirm: true,
+      expected_revision_id: expectedRevisionId,
+      expected_updated_at: expectedUpdatedAt,
+    },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409, 422]);
+  if (refusal) {
+    const detail = (result.payload as { detail?: unknown } | null)?.detail;
+    const code = isObjectRecord(detail) && typeof detail.code === 'string' ? detail.code : undefined;
+    return code ? { ...refusal, code } : refusal;
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const receipt = entityDeleteReceipt(result.payload);
+  return receipt ? { kind: 'ok', receipt } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
 export async function fetchRelationships(
   projectId: string,
   args: { entityId?: string; relationType?: string; status?: string; limit?: number; offset?: number },
@@ -1283,6 +1550,35 @@ export async function fetchStoryPositions(
   return { kind: 'ok', positions: page.rows, hasMore: page.hasMore };
 }
 
+export async function fetchEntityTimeline(
+  projectId: string,
+  entityId: string,
+  positionId: string,
+): Promise<StoryEntityTimelineResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/timeline?${query(projectId, {
+      position_id: positionId,
+    })}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = result.payload as Partial<StoryEntityTimelineProjection> | null;
+  if (
+    payload?.entity?.id !== entityId || payload.entity.project_id !== projectId ||
+    payload?.position?.id !== positionId || payload.position.project_id !== projectId ||
+    !Array.isArray(payload.relationships) || !Array.isArray(payload.events) ||
+    !Array.isArray(payload.untimed_events) || !Array.isArray(payload.untimed_facts) ||
+    typeof payload.coverage !== 'object' || payload.coverage === null
+  ) {
+    return { kind: 'failed', detail: '故事时点响应缺少必要字段或项目范围错误' };
+  }
+  return { kind: 'ok', timeline: payload as StoryEntityTimelineProjection };
+}
+
 export type StoryVisibilityGrantsResult =
   | { kind: 'ok'; grants: StoryVisibilityGrantRow[]; hasMore: boolean }
   | Unauthorized
@@ -1323,6 +1619,133 @@ export async function fetchStoryDisclosures(
   const page = pageRowsOf<StoryDisclosureRow>(result.payload, 'disclosures');
   if (page === null) return { kind: 'failed', detail: 'disclosures 响应缺少列表或 has_more' };
   return { kind: 'ok', disclosures: page.rows, hasMore: page.hasMore };
+}
+
+function worldRuleOwnerFromPayload(payload: unknown): StoryWorldRuleOwner | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const owner = payload as Partial<StoryWorldRuleOwner>;
+  if (
+    typeof owner.rule_id !== 'string' ||
+    (owner.owner_world_id !== null && typeof owner.owner_world_id !== 'string') ||
+    typeof owner.revision_id !== 'string'
+  ) return null;
+  if (owner.owner_world !== null && (
+    typeof owner.owner_world !== 'object' || typeof owner.owner_world.id !== 'string' ||
+    owner.owner_world.kind !== 'world' || typeof owner.owner_world.name !== 'string'
+  )) return null;
+  return owner as StoryWorldRuleOwner;
+}
+
+export async function fetchWorldRuleOwner(
+  projectId: string,
+  ruleId: string,
+): Promise<StoryWorldRuleOwnerResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(ruleId)}/world-owner?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const owner = worldRuleOwnerFromPayload(result.payload);
+  return owner ? { kind: 'ok', owner } : { kind: 'failed', detail: 'world-owner 响应格式无效' };
+}
+
+export async function patchWorldRuleOwner(
+  projectId: string,
+  ruleId: string,
+  ownerWorldId: string | null,
+  expectedRevisionId: string,
+): Promise<StoryWorldRuleOwnerWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/entities/${encodeURIComponent(ruleId)}/world-owner?${query(projectId, {})}`,
+    { owner_world_id: ownerWorldId, expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const owner = worldRuleOwnerFromPayload(result.payload);
+  return owner ? { kind: 'ok', owner } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
+function characterProfileFromPayload(payload: unknown): StoryCharacterProfile | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const profile = payload as Partial<StoryCharacterProfile>;
+  if (
+    typeof profile.entity_id !== 'string' ||
+    typeof profile.revision_id !== 'string' ||
+    !profile.profile || typeof profile.profile !== 'object' || Array.isArray(profile.profile)
+  ) return null;
+  const keys: CharacterProfileField[] = ['gender', 'appearance', 'personality', 'preferences', 'goals', 'background'];
+  for (const key of Object.keys(profile.profile)) {
+    if (!keys.includes(key as CharacterProfileField) || typeof profile.profile[key as CharacterProfileField] !== 'string') return null;
+  }
+  return profile as StoryCharacterProfile;
+}
+
+export async function fetchCharacterProfile(
+  projectId: string,
+  entityId: string,
+): Promise<StoryCharacterProfileResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/profile?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const profile = characterProfileFromPayload(result.payload);
+  return profile ? { kind: 'ok', profile } : { kind: 'failed', detail: '人物档案响应格式无效' };
+}
+
+export async function patchCharacterProfile(
+  projectId: string,
+  entityId: string,
+  profile: StoryCharacterProfileData,
+  expectedRevisionId: string,
+): Promise<StoryCharacterProfileWriteResult> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/entities/${encodeURIComponent(entityId)}/profile?${query(projectId, {})}`,
+    { profile, expected_revision_id: expectedRevisionId },
+  );
+  const unknown = unknownWriteOutcome(result);
+  if (unknown) return unknown;
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  const refusal = refused(result, [400, 409]);
+  if (refusal) return refusal;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const saved = characterProfileFromPayload(result.payload);
+  return saved ? { kind: 'ok', profile: saved } : { kind: 'unknown-outcome', detail: 'malformed_success_response' };
+}
+
+export async function createStoryDisclosure(
+  projectId: string,
+  args: Pick<StoryDisclosureRow, 'record_type' | 'record_id' | 'audience' | 'position_id'>,
+): Promise<WriteResult<StoryDisclosureRow>> {
+  const result = await send('POST', `${ENDPOINT}/disclosures?${query(projectId, {})}`, args);
+  return rowResult<StoryDisclosureRow>(result, '披露');
+}
+
+export async function patchStoryDisclosure(
+  projectId: string,
+  disclosureId: string,
+  patch: Partial<Pick<StoryDisclosureRow, 'record_type' | 'record_id' | 'audience' | 'position_id'>>,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<WriteResult<StoryDisclosureRow>> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/disclosures/${encodeURIComponent(disclosureId)}?${query(projectId, {})}`,
+    { ...patch, expected_revision_id: expectedRevisionId, expected_updated_at: expectedUpdatedAt },
+  );
+  return rowResult<StoryDisclosureRow>(result, '披露');
 }
 
 export type StoryGrantWriteResult =
@@ -1911,6 +2334,33 @@ export async function fetchCognitions(
   return { kind: 'ok', cognitions, hasMore: payload.has_more };
 }
 
+export async function createStoryCognition(
+  projectId: string,
+  args: Pick<StoryCognitionRow,
+    'knower_entity_id' | 'record_type' | 'record_id' | 'stance' | 'content' | 'from_position_id' | 'until_position_id'
+  >,
+): Promise<WriteResult<StoryCognitionRow>> {
+  const result = await send('POST', `${ENDPOINT}/cognitions?${query(projectId, {})}`, args);
+  return rowResult<StoryCognitionRow>(result, '人物认知');
+}
+
+export async function patchStoryCognition(
+  projectId: string,
+  cognitionId: string,
+  patch: Partial<Pick<StoryCognitionRow,
+    'knower_entity_id' | 'record_type' | 'record_id' | 'stance' | 'content' | 'from_position_id' | 'until_position_id'
+  >>,
+  expectedRevisionId: string,
+  expectedUpdatedAt: string,
+): Promise<WriteResult<StoryCognitionRow>> {
+  const result = await send(
+    'PATCH',
+    `${ENDPOINT}/cognitions/${encodeURIComponent(cognitionId)}?${query(projectId, {})}`,
+    { ...patch, expected_revision_id: expectedRevisionId, expected_updated_at: expectedUpdatedAt },
+  );
+  return rowResult<StoryCognitionRow>(result, '人物认知');
+}
+
 /** Register a fact. Empty fields are not sent: the server decides its own defaults. */
 export async function createFact(
   projectId: string,
@@ -1920,6 +2370,8 @@ export async function createFact(
     object_entity_id?: string | null;
     object_value?: string;
     status?: string;
+    confidence?: string;
+    notes?: string;
   },
 ): Promise<WriteResult<StoryFactRow>> {
   const result = await send('POST', `${ENDPOINT}/facts?${query(projectId, {})}`, {
@@ -1928,6 +2380,8 @@ export async function createFact(
     ...(args.object_entity_id ? { object_entity_id: args.object_entity_id } : {}),
     ...(args.object_value ? { object_value: args.object_value } : {}),
     ...(args.status === undefined ? {} : { status: args.status }),
+    ...(args.confidence === undefined ? {} : { confidence: args.confidence }),
+    ...(args.notes === undefined ? {} : { notes: args.notes }),
   });
   return rowResult<StoryFactRow>(result, 'fact');
 }
@@ -1936,7 +2390,10 @@ export async function createFact(
 export async function patchFact(
   projectId: string,
   factId: string,
-  patch: { status?: string },
+  patch: Partial<Pick<StoryFactRow,
+    | 'subject_entity_id' | 'predicate' | 'object_entity_id' | 'object_value' | 'status'
+    | 'confidence' | 'source' | 'evidence' | 'notes' | 'source_stamp' | 'metadata'
+  >>,
   expectedRevisionId: string,
 ): Promise<WriteResult<StoryFactRow>> {
   const result = await send(
@@ -2050,4 +2507,19 @@ export async function fetchThreads(
   const page = pageRowsOf<StoryThreadRow>(result.payload, 'threads');
   if (page === null) return { kind: 'failed', detail: 'threads 响应缺少列表或 has_more' };
   return { kind: 'ok', threads: page.rows, hasMore: page.hasMore };
+}
+
+export async function fetchStoryThread(projectId: string, threadId: string): Promise<ThreadResult> {
+  const result = await send(
+    'GET',
+    `${ENDPOINT}/threads/${encodeURIComponent(threadId)}?${query(projectId, {})}`,
+  );
+  if (isTransport(result)) return result;
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const thread = result.payload as Partial<StoryThreadRow> | null;
+  if (typeof thread?.id !== 'string' || thread.project_id !== projectId) {
+    return { kind: 'failed', detail: 'thread 响应缺少 id 或项目范围错误' };
+  }
+  return { kind: 'ok', thread: thread as StoryThreadRow };
 }

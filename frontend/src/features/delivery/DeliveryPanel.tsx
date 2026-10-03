@@ -69,8 +69,8 @@ export function DeliveryPanel({
   return (
     // Figma 205：整面是**一张卡**（标题＋格式菜单＋预检结论＋生成按钮在卡头，
     // 问题块与产物列表在卡里），不是"一行控件 + 一个列表"。
-    <div className="flex min-h-0 flex-1 flex-col overflow-auto" data-testid="delivery-panel">
-      <section className="min-h-0 rounded-window bg-surface p-4 text-[13px] shadow-card">
+    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto bg-frame-page p-3" data-testid="delivery-panel">
+      <section className="min-h-0 rounded-window bg-surface p-3 text-[13px] shadow-card">
         <header className="flex flex-wrap items-center gap-x-2 gap-y-2">
           <h1 className="text-[17px] font-semibold">交付</h1>
           <label className="sr-only" htmlFor="delivery-format">

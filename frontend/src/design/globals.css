@@ -6,6 +6,16 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  /* Figma frames bind both the legacy palette and Theme v2. Keep these
+   * frame surfaces separate so one screen never recolors every workbench. */
+  --figma-frame-page: #FAFAFB;
+  --figma-v2-canvas: #E3E7EB;
+  --figma-v2-page: #F1F3F5;
+  --figma-v2-border: #E5E9EC;
+  --figma-v2-border-strong: #D5DADE;
+  --figma-v2-workspace-shadow:
+    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.06);
+
   --page: oklch(0.985 0.001 286.376);
   --canvas: oklch(0.961 0.002 247.84);
   --surface: oklch(1 0 0);
@@ -61,12 +71,19 @@
    * 浏览器判据量的是它的实际效果。 */
   --reading-max: 768px;
 
-  /* §F04 的正文行长：回复按 15px 排，576px 约合 38 个中日韩字 —— 落在计划要的 35–45。
-   * 比阅读栏窄是因为**正文**才是长文本，页眉与输入区仍可占满 768px。 */
-  --answer-max: 576px;
+  /* 回复正文按 15px 排，Figma 汇总帧给出 640px；页眉与输入区仍可占满 768px 阅读栏。 */
+  --answer-max: 640px;
 }
 
 .dark {
+  --figma-frame-page: #1D1F22;
+  --figma-v2-canvas: #121315;
+  --figma-v2-page: #1D1F22;
+  --figma-v2-border: #33363A;
+  --figma-v2-border-strong: #43464B;
+  --figma-v2-workspace-shadow:
+    0 0 0 1px var(--figma-v2-border), 0 2px 6px oklch(0 0 0 / 0.22);
+
   --page: oklch(0.209 0.004 264.477);
   --canvas: oklch(0.231 0.004 264.487);
   --surface: oklch(0.26 0.006 271.191);
@@ -85,10 +102,10 @@
 
   --accent: oklch(0.68 0.173 253.301);
   --accent-ink: oklch(0.788 0.113 248.33);
-  --accent-tint: oklch(0.68 0.173 253.301 / 0.16);
+  --accent-tint: #27374A;
 
   --green: oklch(0.705 0.154 153.814);
-  --green-tint: oklch(0.705 0.154 153.814 / 0.14);
+  --green-tint: #263931;
   --orange: oklch(0.746 0.156 55.642);
   --orange-tint: oklch(0.746 0.156 55.642 / 0.14);
   --red: oklch(0.666 0.18 21.433);
@@ -104,6 +121,11 @@
 }
 
 @theme inline {
+  --color-frame-page: var(--figma-frame-page);
+  --color-canvas-v2: var(--figma-v2-canvas);
+  --color-page-v2: var(--figma-v2-page);
+  --color-line-v2: var(--figma-v2-border);
+  --color-line-strong-v2: var(--figma-v2-border-strong);
   --color-page: var(--page);
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
@@ -130,16 +152,16 @@
   --shadow-btn: var(--shadow-btn);
   --shadow-inset-field: var(--shadow-inset-field);
   --shadow-card: var(--shadow-card);
+  --shadow-figma-workspace: var(--figma-v2-workspace-shadow);
   --shadow-raised: var(--shadow-raised);
   --shadow-overlay: var(--shadow-overlay);
 
-  /* ADAPTATION: upstream resolves --font-sans to next/font's Inter, which is a
-   * remote fetch. StoryIDE is local-first and offline-capable, so the stack is
-   * system fonts with CJK faces ahead of the Latin ones. */
+  /* Use the Figma UI family when installed; keep local system fallbacks for
+   * offline machines that do not have Noto Sans SC. */
   --font-sans:
-    ui-sans-serif, system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', sans-serif;
-  --font-mono: ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+    'Noto Sans SC', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Microsoft YaHei',
+    ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, monospace;
 
   --radius-chip: 6px;
   --radius-control: 8px;
@@ -148,6 +170,29 @@
 
   --ease-out-strong: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-in-out-strong: cubic-bezier(0.77, 0, 0.175, 1);
+}
+
+/* Workspace roots choose the Figma frame family. Semantic colors remain the
+ * legacy defaults outside these roots, so older frames keep their palette. */
+[data-theme-frame='theme-v2-canvas'] {
+  --canvas: var(--figma-v2-canvas);
+  --page: var(--figma-v2-page);
+  --line: var(--figma-v2-border);
+  --line-strong: var(--figma-v2-border-strong);
+  --line-soft: var(--figma-v2-border);
+  --shadow-card: var(--figma-v2-workspace-shadow);
+}
+
+[data-theme-frame='legacy-page'] {
+  --canvas: var(--figma-frame-page);
+  --page: var(--figma-frame-page);
+}
+
+.figma-task-title {
+  font-family: var(--font-sans);
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.5;
 }
 
 @layer base {

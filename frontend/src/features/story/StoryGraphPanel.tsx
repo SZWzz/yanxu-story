@@ -8,7 +8,9 @@ import {
   type StoryGraphNode,
   type StoryGraphProjection,
   type StoryPositionRow,
+  type StoryRelationTypeOption,
 } from '../../services/story';
+import { storyRelationTypeLabel } from './storyLabels';
 
 type Focus = Pick<StoryGraphNode, 'id' | 'type' | 'label'>;
 type ReadState<T> = { kind: 'loading' } | { kind: 'ready'; value: T } | { kind: 'failed'; message: string };
@@ -48,7 +50,7 @@ export function StoryGraphPanel({
   const [readerPositionId, setReaderPositionId] = useState('');
   const [viewerEntityId, setViewerEntityId] = useState('');
   const [depth, setDepth] = useState(1);
-  const [types, setTypes] = useState<ReadState<Array<{ id: string; label?: string }>>>({ kind: 'loading' });
+  const [types, setTypes] = useState<ReadState<StoryRelationTypeOption[]>>({ kind: 'loading' });
   const [positions, setPositions] = useState<ReadState<StoryPositionRow[]>>({ kind: 'loading' });
   const [listing, setListing] = useState<ReadState<StoryGraphProjection>>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
@@ -164,7 +166,7 @@ export function StoryGraphPanel({
           >
             <option value="">全部关系</option>
             {types.kind === 'ready' ? types.value.map((item) => (
-              <option key={item.id} value={item.id}>{item.label || item.id}</option>
+              <option key={item.id} value={item.id}>{storyRelationTypeLabel(item.id, types.value)}</option>
             )) : null}
           </select>
         </label>

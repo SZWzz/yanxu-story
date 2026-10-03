@@ -1,1270 +1,355 @@
-# 手写规则条目稳定身份 · Plan B（补 marker + 回执 + 前端）实施计划
+# 手写规则条目稳定身份 · Plan B（补 marker、持久回执与前端）实施计划
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. 若作者明确要求并行代理，再使用 superpowers:subagent-driven-development。Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 让手写规则条目在首次同步后拿到**显式稳定身份**（`<!-- storyide:entity:<id> -->` 这种 marker），并且编辑器不会因为工具改写正文而跳光标、丢撤销、或陷入"补上→被抹→再补"的回环。
+**Goal:** 给本轮成功应用的手写条目补显式稳定身份；每份文档用绑定快照的一次 CAS 写入，并让回执重放、排队 autosave、新草稿、光标、undo 和 IME 都保持正确。
 
-**Architecture:** 同步只**算**一份 promotion 计划（哪个条目的 marker 该插在哪一行），调用方按 CAS 落盘；落盘结果连同"插了哪几行"一起回给前端，前端把它当一次**最小 change** 应用（不是整篇替换），并跳过"算作作者编辑 / 计入撤销历史"这两条路径。
+**Architecture:** parser 给出原正文位置，Plan A 返回真实成功记录 ID，纯计划器按文件合并与重解析验证。专责 promotion 协调器持久化有界回执并通过 DocumentService 落盘；客户端先验证和合并服务端变更，再结算既有保存状态机，最后发送合并后的最新草稿。
 
-**Tech Stack:** Python 3.12 标准库 + FastAPI（既有）+ React/CodeMirror 6（既有）。不新增依赖。
+**Tech Stack:** Python 3.12 标准库、既有 SQLite document_operations / DocumentService、FastAPI、React、CodeMirror 6、Vitest、Playwright；不新增运行时依赖，不默认新增 schema。
 
-**设计依据:** `docs/superpowers/specs/2026-10-03-handwritten-rule-entry-identity-design.md`（已提交 `b0e334d`）§4.3、§4.4、§4.5，以及 §6 里 promotion 与前端相关用例。依赖 Plan A 的 `backend/story_entry_identity.py`（`docs/superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-a.md`）已实施。
+**状态：** 修订计划，未实施。依据 [稳定身份设计](../specs/2026-10-03-handwritten-rule-entry-identity-design.md) 与 [修订 Plan A](2026-10-03-handwritten-rule-entry-identity-plan-a.md)。不得把本文的接口草案或验收命令当成已经落码/通过。
+
+## 0. 范围与设计修正
+
+- Plan A 的分配器、实际零写入安全阀、真实 `applied_entries` 与删除语义 gate 必须先收口。B 不靠再次按名字查询来弥补 A 的回执缺失。
+- 首次同步中**新建成功**的记录也必须立即补 marker；只取 `assignment.matched` 的旧实现片段已废弃。
+- promotion 按**文件**组织；`关系.md` 的 relationships/facts 合并成同一计划、同一校验、同一写入。局部条目下标必须带集合名，不能碰撞。
+- v1 保存调用方只落盘本次保存的 root rule document；不顺带 promotion 其他打开/未保存文档。同步仍可读取各模块，但其他文件等各自保存时补 marker。此限制需同步到原设计 §4.3，避免无关文档被第二次写入。
+- `sync_story_rule_documents` 只**计算 promotion**，不执行 promotion。既有清场文件副作用按 Plan A Task 4 的授权/读入口 gate 处理；不能笼统声称整个函数已完全只读。
+- 新草稿到达时采用可验证的 ChangeSet 变换；改动碰到目标段落身份、无法取得可靠编辑映射或 IME 尚未结束时进入待合并/冲突，保留正文并阻止排队写入。废弃“只更新指纹，不吸收 marker，也不阻止下一次保存”的规则。
+- 未增加候选点选裁决面板，但必须显示待处理状态、原因和跳转文档入口；“后端报了字段”不等于作者可见。
 
 ## Global Constraints
 
-- 前置条件：Plan A 已实施并入库；`backend/story_record_markdown.py` 等不再是 `??`。
-- **同步函数本身绝不写文件**：`sync_story_rule_documents` 仍在 agent 读路径上被调用，它只产出计划。
-- 落盘一律走 `DocumentService`（`_write_story_document`），带 `expected_fingerprint` 做 CAS；CAS 撞车与任何异常都**不许**让作者那次保存失败（HTTP 仍 200，原因写进 `story_sync`）。
-- marker 形态与 GUI 生成的块**逐字一致**：`<!-- storyide:entity:<id> -->` 紧贴在 `### 标题` 上一行、中间不空行；世界条目插在 `- 名字：说明` 上一行。类型→marker 的映射复用既有那四支，不另抄。
-- 回执里的 `line` 是**作者这次发出去的正文**里的 1 基行号；多条插入**从后往前**应用。
-- 前端最小 diff 三条硬要求：不进 undo 历史、不被上报为作者编辑、不把刚保存干净的草稿重新标脏。
-- Python：`.venv\Scripts\python.exe`（Windows）。前端：`npm --prefix frontend run test` / `run build` / `run test:browser`。
-- 每个任务末尾提交一次。
+- Windows Python：`.venv\Scripts\python.exe`；前端用 `frontend/package-lock.json` 的既有依赖。拆分模块与 Plan A 先入库，不抢未跟踪 WIP。
+- 任何生产行为先 RED，再最小实现与 GREEN；完整链路用真 parser、真临时 store、真实编辑器验证。
+- 记录只更新 `docs/DEVELOPMENT.md`。共享工作树按 hunk 交付，不整文件暂存他人改动；本轮只修计划，不提交/推送。
+- marker 字面格式沿用既有 entity/relationship/fact/thread；声明唯一共享格式器，既有 GUI writer 与 promotion 都调用它，不另抄映射表。
+- 标题/规则行位置使用原正文的 1 基 `line`；客户端自行转 UTF-16 offset。位置必须绑定 source_fingerprint；合法范围之外、重复插入位置、非整数、非法 marker/缺换行都是整体拒绝，不静默忽略。
+- 保存成功与同步/promotion 成功是独立状态。第二次写入失败不能推翻作者首次保存；未知结果也不能报 synced 或允许盲目覆盖。
+- 文件路径一律走 DocumentService 的项目相对路径和 symlink/越界校验；不在 router 中用 `Path(notes_dir) / untrusted_path` 自行写入。
+- 公开回执与错误不含完整 row、metadata、秘密、隐藏历史或内部 journal result_json。公开 `story_sync` 序列化总量不超过 64 KiB UTF-8；若完整插入计划无法装入预算，整份 promotion 不写、报 `receipt_too_large`，不得写完后截掉插入清单。
+- 不运行真实 Provider canary，不操作作者 live vault。
 
-## File Structure
+## 1. 共享契约
+
+### 1.1 文件快照与已应用条目
+
+复用既有 `content_fingerprint` 语义：当前 DocumentService 和 parser 对读取后的 UTF-8 文本计算 hash；CRLF 会在 `read_text` 中规范化。不能一处 hash 原字节、一处 hash 规范化文本。额外 `byte_fingerprint` 只用于检测计划准备后的字节漂移，不能替代既有 HTTP CAS 字段。
+
+Task 1 的单趟读取同时保存原 bytes hash、与 DocumentService 一致的正文/指纹；位置和计划全部从同一正文生成。编辑器保存路径要求 source 正文与作者 `sent.content` 逐字一致且指纹等于首次保存返回值；不一致则不发可贴入的 promotion，报告 `source_mismatch`。
+
+```python
+from dataclasses import dataclass
+from typing import Any, Mapping
+
+@dataclass(frozen=True)
+class BoundRuleEntry:
+    collection: str  # world/entities/relationships/facts/threads
+    entry_index: int
+    entry: Mapping[str, Any]
+    record_type: str  # entity/relationship/fact/thread，不能填 entities/world
+    record_id: str   # Plan A 成功写入返回的 ID
+
+@dataclass(frozen=True)
+class DocumentPromotionPlan:
+    module: str
+    path: str
+    project_id: str
+    source_content: str       # 仅内部使用；不进入公开 DTO/journal
+    source_fingerprint: str
+    byte_fingerprint: str
+    edits: tuple[dict[str, Any], ...]
+    # 必须校验条目与 marker 的一一映射，不能只比条目数。
+    expected_bindings: tuple[dict[str, Any], ...]
+```
+
+纯函数入口由 Task 2 实现：`plan_marker_edits(module, content, bindings, *, project_id, path) -> (edits, problems)`；其中 module 用 world/entities/relations/threads，每个 binding.record_type 用单数类型。输入类型不合法必须返回明确问题，不抛未捕获 KeyError。
+
+### 1.2 可重放的公开回执
+
+```json
+{
+  "status": "synced",
+  "receipt_id": "story-rule-receipt:<digest>",
+  "author_operation_id": "author-save-id",
+  "trigger_module": "entities",
+  "needs_decision": [],
+  "warnings": [],
+  "promotion": {
+    "documents": {
+      "人物.md": {
+        "document_id": "doc_x",
+        "promotion_id": "story-marker:<digest>",
+        "status": "applied",
+        "source_fingerprint": "<首次作者保存的指纹>",
+        "content_fingerprint": "<补 marker 后的指纹>",
+        "edits": [
+          {"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}
+        ]
+      }
+    },
+    "skipped": []
+  }
+}
+```
+
+顶层保存结果仍是作者那次 operation 的结果，不静默改写它的历史 fingerprint。SaveResult 分开保留 `authorFingerprint` 和 promotion 后的 `fingerprint`。没有 promotion 时两者相同；pending/unknown/source_mismatch 时不能拿一个旧指纹假装当前基准已确定。
+
+`needs_decision`、`blocked_dependency`、promotion `pending` / `outcome_unknown` / `cas_conflict` / `invalid_plan` / `receipt_too_large` 具有稳定 code。公开裁决字段遵守 Plan A 的总预算，不外发算法内部数据库对象。
+
+`/api/notes` 经 `on_note_save` 插件后的正文可能不同：服务端对实际落盘正文产生计划；老路径只返回状态/最终指纹/计数，不返可贴入 sent.content 的行号。编辑器路径才返完整插入清单。
+
+### 1.3 服务端两次写与持久回执
+
+不把作者原始 save 与后续 promotion 描述成一个原子操作。使用既有 project-scoped `document_operations` 存储专属 kind `story_rule_sync_receipt`，专责模块 `backend/story_save_receipts.py` 管理，HTTP 仅返回白名单投影。
+
+root rule writer 在首次作者 save 的 `operation_result_extra` 中写入 `story_rule_receipt_version=1` 与稳定 `story_rule_receipt_id`，并与该次作者保存结果一起提交。普通文稿不写这些字段。这样“新协议尚未建立 receipt”与“历史 operation 从来不支持 receipt”可可靠区分；重试不为旧 operation 伪造版本声明。
+
+1. 作者 `DocumentService.save` 成功后生成稳定 receipt ID：hash 当前 project_id、document_id、author_operation_id，避免直接拼接不受限的用户 ID。promotion ID 由该 receipt ID 派生。
+2. `begin_operation` 串行领取 receipt；同时到达的同 operation 重试不能重复同步或 promotion。校验父操作已 applied，document/project/path 和 args hash 一致。
+3. 在执行任何 promotion 文件副作用前，将有界的插入计划、source/byte/after 指纹、必要 expected_bindings、父操作绑定持久化。禁止持久化完整正文。计划超限先返回 skipped，不写文件。
+4. 通过 DocumentService 用稳定 promotion ID、source_fingerprint 与已验证的 promoted 正文执行**一次** save_path；内部 operation_result_extra 记录 receipt 绑定、source/after 指纹与插入清单。保留 chapter revision/operation journal/author='story-sync' 语义。
+5. 把最终有界公开回执持久化到 receipt journal。写 marker 成功、回执 finalization 失败时，按稳定 promotion ID 查子 journal；子操作 applied 且记录完整才恢复回执。running/unknown 或记录不完整则返回明确 pending/outcome_unknown，不能重新插 marker。
+6. 作者 save 的 replay 返回已持久化回执，不重新按最新正文算行号。无 receipt 表示该父操作尚未启动 promotion：只有当前文本仍等于该父操作的 saved snapshot，才允许启动；否则返回 source_mismatch，不处理别人的新版本。
+7. receipt intent 已存在但缺少完整 plan 的重启窗口，返回可见的 pending/unknown 并阻止客户端新写；无证据不能擅自重领。终态必须通过状态 CAS 写入，不能用现有无条件 finish_operation 把 unknown 覆盖成 applied。专责 receipt repository 新增条件状态更新，其他 journal kinds 的行为不变。普通完成仅允许匹配 project/kind/args_hash 的 running 行进入终态；unknown 的恢复走独立函数，必须在同一事务内读取并验证子操作 applied、父绑定与完整结果，再 CAS 更新。终态重发只读取既有回执。
+
+GET `/api/documents/{document_id}/story-sync-receipts/{author_operation_id}` 返回白名单回执与 phase；绑定校验失败返回同形 404。状态查询只读，不运行同步，不“顺便自愈”文件。旧版本 operation 没有新式 receipt 时明确 `legacy_receipt_unavailable`，客户端重新读取磁盘版本并走既有差异处理，不合成历史 promotion。
+
+### 1.4 前端处理次序
+
+必须按下面顺序处理每份保存回执：验证绑定与预算 → receipt 去重 → 确认 source 快照 → 变换服务端编辑到当前草稿 → 原子更新 store 与编辑请求 → 结算 autosave → 重新从最新草稿生成排队写入。
+
+- 当前草稿仍等于 sent.content：最小插入后 `baseContent=promotedSentContent`、`draft=promotedSentContent`、`dirty=false`。
+- 作者已继续编辑且映射可靠：把服务端 ChangeSet 与发送以来的本地 ChangeSet 变换到同一基准，`baseContent=promotedSentContent`、`draft=mergedDraft`、`dirty=(mergedDraft !== promotedSentContent)`。下一次发送 mergedDraft 与 promotion 后指纹。
+- 目标条目被剪掉/重写、缺失编辑映射、source 不符：保留 draft 和原有 base，pending receipt/remote version 单独保存，进入可见冲突，冻结 queued dispatch；不能标 clean。
+- IME composing：暂存回执并冻结 queued dispatch，compositionend 后用最新本地 ChangeSet 再合并；不能对未完成 composition 执行外部整篇替换。
+- document 已关闭、项目切换、同 ID 重新打开：使用 project/document/open-generation 绑定拒绝迟到响应；不污染新草稿。
+- receipt 重发只确认同一 promotion_id，不能重复插入。去重与 source/after 校验共同成立，不能只依赖 React token。
+
+## 2. File Structure
 
 | 文件 | 责任 |
-|---|---|
-| `backend/story_rule_documents.py`（修改） | 位置版行扫描 + 条目带 `source_line` / `heading_level` |
-| `backend/story_marker_promotion.py`（新建） | **纯函数**：由"条目 + 本轮记录 id"算出 marker 插入计划，并自检计划是否真的能解析出同一批条目 |
-| `tests/test_story_rule_positions.py`（新建） | Task 1 的位置与注释语义测试 |
-| `tests/test_story_marker_promotion.py`（新建） | Task 2 的计划器单测 |
-| `backend/story_record_markdown.py`（修改） | 同步结果里带 `promotion_plan` |
-| `backend/http/routers/documents.py`（修改） | 落盘 + 回执（CAS、失败容错） |
-| `tests/test_story_marker_promotion_api.py`（新建） | Task 3 的 HTTP 级集成测试 |
-| `frontend/src/domain/markerInsertions.ts`（新建） | 纯函数：按行号把 marker 行插进文本 / 算成 CodeMirror changes |
-| `frontend/src/services/documents.ts`（修改） | `saveDocument` 解析 `story_sync.promotion` |
-| `frontend/src/state/documents.ts`（修改） | 新动作 `applyServerEdits`（贴文本 + 重定基准 + 发编辑请求） |
-| `frontend/src/components/editor/MarkdownEditor.tsx`（修改） | 最小 change 应用 + 自定义 annotation |
-| `frontend/browser-tests/marker-promotion.spec.ts`（新建） | 浏览器级：插入 marker 后光标不跳 |
+| --- | --- |
+| `backend/story_rule_documents.py`（修改） | 单趟快照、原行号、共享 marker 格式器、无文件 I/O 的正文解析入口 |
+| `backend/story_marker_promotion.py`（新增） | BoundRuleEntry、文件合并、插入、重解析映射校验 |
+| `backend/story_save_receipts.py`（新增） | 两次写协调、稳定 IDs、receipt journal、重放/恢复白名单 |
+| `backend/document_store.py`（修改） | 仅专属 receipt kind 的条件状态更新；项目隔离 |
+| `backend/document_service.py`（按需小改） | 如现有 save_path 无法提供必要 source 字节验证，增加可选前置检查，默认兼容现有调用 |
+| `backend/story_record_markdown.py`（修改） | 从真实 applied_entries 生成 bindings，提供同快照计划 |
+| `backend/http/routers/documents.py`（修改） | 编辑器保存与 receipt GET 的薄 transport |
+| `backend/http/routers/workspace.py`（修改） | `/api/notes` 委托相同协调器，插件后正文的信息型回执 |
+| `tests/test_story_rule_positions.py`（新增） | marker/注释/位置/CRLF/非 BMP/compact relation |
+| `tests/test_story_marker_promotion.py`（新增） | 真 parser 的完整映射与单文件合并 |
+| `tests/test_story_marker_promotion_api.py`（新增） | CAS、作者保存成功、首次创建、重放、重启与 receipt GET |
+| `frontend/src/domain/markerInsertions.ts`（新增） | 回执校验、行号→ChangeSet、可证明的编辑变换 |
+| `frontend/src/domain/markerInsertions.test.ts`（新增） | 合并/冲突、UTF-16、CRLF、去重的纯逻辑 |
+| `frontend/src/services/documents.ts` / `.test.ts` | 分离指纹、receipt 类型与读取 |
+| `frontend/src/domain/autosave.ts` / `.test.ts` | 完整 outcome、promotion hold、结算/排队规则 |
+| `frontend/src/state/documents.ts` / `.test.ts` | 已发送快照、编辑 ChangeSet 链、原子合并、每文档编辑请求 |
+| `frontend/src/shell/useAutosave.ts`（修改） | 回执先处理，queued 后排；unknown 的 journal + receipt 查询 |
+| `frontend/src/shell/DocumentDock.tsx`（修改） | 手动保存复用同一执行器、props 接线、冲突/待处理入口 |
+| `frontend/src/components/editor/MarkdownEditor.tsx`（修改） | ChangeSet 上报与服务端最小变更、history、composition |
+| `frontend/src/state/story.ts`（修改） | 有界的项目/文档同步状态，与资料加载状态分开 |
+| `frontend/src/features/story/StorySyncNotice.tsx` / `.test.tsx`（新增） | 待处理、错误、unknown 提示与文稿跳转 |
+| `frontend/src/features/story/StoryPanel.tsx` / `.test.tsx` | 挂载通知，不添加裁决面板 |
+| `frontend/browser-tests/marker-promotion.spec.ts`（新增） | 真编辑器光标、undo、并发输入、IME、切换 |
+| `docs/DEVELOPMENT.md` | 实际验证与未闭合项 |
 
----
+## 3. 实施任务
 
-### Task 1: 条目带上它在文件里的行号
+### Task 1: 原正文位置、marker 保留与共享格式器
 
-**Files:**
-- Modify: `backend/story_rule_documents.py`（新增 `_section_lines_with_positions`；`_named_rule_blocks` 与 `_parse_world_rules` 改用它；条目加 `source_line`、`heading_level`）
-- Test: `tests/test_story_rule_positions.py`
+**Interfaces:** 每条目保留 `source_line`（0 基原正文行）、`marker_line`、`heading_level`；新增 `parse_story_rule_content(content, project_id, module, path)`，纯正文入口明确处理 threads 的专用 parser。文件读取入口调用同一解析函数。
 
-**Interfaces:**
-- Consumes: 既有 `_section_lines`、`_strip_markdown_comment`、`_named_rule_blocks`、`STORY_MARKER_RE`
-- Produces: 每个条目多两个键 —— `source_line`（0 基，指向该条目**标题/规则行**在原文件里的行号）、`heading_level`（实体/故事线是 2 或 3，世界条目是 `None`）；`_section_lines_with_positions(content, names, *, retain_unknown_level_two=False) -> tuple[str, list[str], list[int]]`
-
-**为什么不能只改一行**：`_section_lines` 在 `_without_markdown_comments(content).splitlines()` 上迭代 —— 那个函数把 `<!-- ... -->`（**可跨行**）整段连同行尾一起删掉，所以"去注释后的第 n 行"跟"原文件的第 n 行"不是一个东西。要拿到文件行号，只能在原文件的行上走，并且逐行复现既有的注释语义：
-
-- 行内注释（同一行有 `<!--` 和 `-->`）是**先被整段删掉、再交给 `_strip_markdown_comment`**，所以 `- 类型：character <!-- c -->` 仍然是一个字段；
-- 跨行注释整段消失（`_without_markdown_comments` 用 `DOTALL`），普通注释行不留痕；
-- **独立 marker 行受保护**：哪怕它嵌在一段跨行注释里也不会被当成条目（这是既有代码专门处理过的一种老项目写法）。
-
-- [ ] **Step 1: 写失败的测试**
-
-创建 `tests/test_story_rule_positions.py`：
+- [ ] **Step 1: 写 RED。** 用真实 parser 覆盖普通/legacy h2/h3 标题、world 列表规则、关系/事实/故事线、行内/跨行注释、跨行注释内的示例 marker、独立 marker、同一行注释前后有效文字、CRLF、非 BMP 人名、compact relation。逐项断言 source_line 指向原正文正确位置。
 
 ```python
-"""条目要能说出自己在文件里的哪一行 —— 补 marker 全靠这个位置。"""
+from backend.story_rule_documents import parse_story_rule_content
 
-from pathlib import Path
-
-from backend.story_rule_documents import parse_story_rule_document
-
-
-def parse(tmp_path: Path, module: str, name: str, text: str) -> dict:
-    (tmp_path / name).write_text(text, encoding="utf-8", newline="")
-    return parse_story_rule_document(tmp_path, "pos", module)
-
-
-def lines_of(tmp_path: Path, name: str) -> list[str]:
-    return (tmp_path / name).read_text(encoding="utf-8").splitlines()
-
-
-def test_entity_entries_report_the_line_of_their_heading(tmp_path):
-    text = (
-        "# 人物设定\n"      # 0
-        "\n"                # 1
-        "## 人物\n"          # 2
-        "\n"                # 3
-        "### 甲\n"           # 4
-        "- 类型：character\n" # 5
-        "\n"                # 6
-        "### 乙\n"           # 7
-        "- 类型：character\n" # 8
-    )
-    document = parse(tmp_path, "entities", "人物.md", text)
-    entries = document["entries"]
-    assert [entry["name"] for entry in entries] == ["甲", "乙"]
-    assert [entry["source_line"] for entry in entries] == [4, 7]
-    assert [entry["heading_level"] for entry in entries] == [3, 3]
-    for entry in entries:
-        assert lines_of(tmp_path, "人物.md")[entry["source_line"]].startswith("### ")
-
-
-def test_an_inline_comment_does_not_move_the_heading_line(tmp_path):
-    text = (
-        "# 人物设定\n"
-        "\n"
-        "## 人物\n"
-        "\n"
-        "<!-- 示例格式（不会被读取）：### 顾宁 -->\n"
-        "### 甲\n"
-        "- 类型：character <!-- 行内注释 -->\n"
-    )
-    document = parse(tmp_path, "entities", "人物.md", text)
-    entries = document["entries"]
-    assert [entry["name"] for entry in entries] == ["甲"]
-    assert entries[0]["source_line"] == 5
-    assert entries[0]["kind"] == "character"
-
-
-def test_a_marker_nested_in_a_legacy_multiline_comment_is_not_an_entry(tmp_path):
-    """老项目那种跨行示例注释：里面的 marker 不许被读成条目（既有行为，不许退化）。"""
-    text = (
-        "# 人物设定\n"
-        "\n"
-        "## 人物\n"
-        "\n"
-        "<!-- 示例：\n"
-        "<!-- storyide:entity:ent_should_not_win -->\n"
-        "### 示例人物\n"
-        "- 类型：character\n"
-        "-->\n"
-        "### 甲\n"
-        "- 类型：character\n"
-    )
-    document = parse(tmp_path, "entities", "人物.md", text)
-    entries = document["entries"]
-    assert [entry["name"] for entry in entries] == ["甲"]
-    assert entries[0]["source_line"] == 10
-    assert entries[0]["marker"] is None
-
-
-def test_a_protected_marker_outside_a_comment_keeps_its_identity_and_line(tmp_path):
-    text = (
-        "# 人物设定\n"
-        "\n"
-        "## 人物\n"
-        "\n"
-        "<!-- storyide:entity:ent_a -->\n"
-        "### 甲\n"
-        "- 类型：character\n"
-    )
-    document = parse(tmp_path, "entities", "人物.md", text)
-    entries = document["entries"]
-    assert [entry["name"] for entry in entries] == ["甲"]
-    assert entries[0]["marker"] == {"kind": "entity", "id": "ent_a"}
-    assert entries[0]["source_line"] == 5
-
-
-def test_world_rules_report_the_line_of_the_rule_item(tmp_path):
-    text = (
-        "# 世界设定\n"       # 0
-        "\n"                 # 1
-        "## 规则\n"           # 2
-        "\n"                 # 3
-        "- 时代：蒸汽与潮汐\n"  # 4
-        "- 灯塔：月蚀前点亮\n"  # 5
-    )
-    document = parse(tmp_path, "world", "世界.md", text)
-    rules = document["rules"]
-    assert [rule["name"] for rule in rules] == ["时代", "灯塔"]
-    assert [rule["source_line"] for rule in rules] == [4, 5]
-    assert lines_of(tmp_path, "世界.md")[rules[0]["source_line"]].startswith("- 时代：")
+def test_existing_standalone_marker_is_preserved():
+    text = '# 人物设定\n\n## 人物\n\n<!-- storyide:entity:ent_a -->\n### 𠮷甲\n- 类型：character\n'
+    parsed = parse_story_rule_content(text, 'p', 'entities', '人物.md')
+    entry = parsed['entries'][0]
+    assert entry['marker'] == {'kind': 'entity', 'id': 'ent_a'}
+    assert entry['source_line'] == 5
+    assert entry['marker_line'] == 4
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [ ] **Step 2: 运行。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_positions.py`，确认位置缺失或 marker 被删除的目标 RED。
+- [ ] **Step 3: 实现共享位置扫描。** 独立 marker 必须在普通 comment 去除之前、且只在 comment 外保护。跨行 comment 结束后的有效 suffix 要保留；保留原始行号映射，不在删掉换行后的索引上算 source_line。旧 `_section_lines` 与新 parser 用同一 comment 规则，避免维护两套不同语义；普通内容投影做差分测试，有意修正的 comment 边界逐项记录。
+- [ ] **Step 4: 给 compact relation 定义显式可解析 marker。** 扩展 compact 行 parser 接受紧邻上方同类型 marker，记录 source_line/marker_line，并交 `_rule_entry_identity` 处理复制身份。不能只给命名块加行号后声称全部关系都可 promotion。
+- [ ] **Step 5: 共享格式器与回归。** 在 `story_rule_documents.py` 定义 marker 格式器并由 GUI writer 和新计划器共同调用，四个单数类型及非法类型各一条用例。运行 `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_positions.py tests/test_story_knowledge.py tests/test_project_entry.py tests/test_story_rule_sync_projection.py tests/test_story_character_profile_markdown.py tests/test_story_world_rule_markdown.py`。
+- [ ] **Step 6: 记录/审查本阶段。** 行号新增不外发内部正文；GOLDEN 变化必须解释，不能先覆盖后证明。
 
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_positions.py`
-Expected: FAIL —— `KeyError: 'source_line'`（前四条与第五条各报一次）
+### Task 2: 真实 bindings、单文件计划与落盘前映射自检
 
-- [ ] **Step 3: 实现**
+**Interfaces:** §1.1 的纯计划入口；`apply_marker_edits(content, edits)`；验证函数 `validate_promoted_document(module, before, after, bindings, *, project_id, path) -> list[str]`。不读 store、不读文件、不发 HTTP。
 
-在 `backend/story_rule_documents.py` 里紧挨 `_section_lines` 之后新增（`_section_lines` 本身不动，它还有别的调用方）：
+- [ ] **Step 1: 写 RED。** 从真实 `parse_story_rule_content` 构造条目，不手搓“看起来像 parser”的 helper。测试首次新建 ID、既有记录、failed/blocked 条目没有 binding、同文件关系+事实、compact relation、四种 marker、world owner 字段、legacy h2、重复位置、错类型/越界/错标题、复制 marker 与 no-op。
 
 ```python
-def _section_lines_with_positions(
-    content: str,
-    names: set[str],
-    *,
-    retain_unknown_level_two: bool = False,
-) -> tuple[str, list[str], list[int]]:
-    """与 `_section_lines` 同一趟走法，但额外给出每行在**原文件**里的下标。
+from backend.story_rule_documents import parse_story_rule_content
+from backend.story_marker_promotion import BoundRuleEntry, plan_marker_edits, apply_marker_edits
 
-    `_section_lines` 在 `_without_markdown_comments(content).splitlines()` 上迭代：那个
-    函数把 `<!-- ... -->`（可跨行）整段连同行尾一起删掉，所以"去注释后的第 n 行"与"原
-    文件的第 n 行"不是一个东西。补 marker 要的正是后者，因此这里在原文件的行上走，并
-    逐行复现既有的三条注释语义：
-
-    1. 行内注释先整段删掉、再交给 `_strip_markdown_comment`（所以带行内注释的字段行仍然
-       是字段行）；
-    2. 跨行注释整段消失；
-    3. 独立 marker 行受保护 —— 嵌在跨行注释里的 marker 不许被读成条目。
-    """
-
-    wanted = {_normalized_rule_key(name) for name in names}
-    active_title = ""
-    collected: list[str] = []
-    positions: list[int] = []
-    active = False
-    in_comment = False
-    for index, raw_line in enumerate(content.splitlines()):
-        if in_comment:
-            if "-->" in raw_line:
-                in_comment = False
-            continue
-        if (
-            "<!--" in raw_line
-            and "-->" not in raw_line
-            and not STORY_MARKER_RE.match(raw_line)
-        ):
-            in_comment = True
-            # 整段注释在原处只留一个空行（与去注释后的空行位置对应），不参与成块判定。
-            if active:
-                collected.append("")
-                positions.append(index)
-            continue
-        without_inline = (
-            re.sub(r"<!--.*?-->", "", raw_line) if "-->" in raw_line else raw_line
-        )
-        line = _strip_markdown_comment(without_inline)
-        heading = HEADING_RE.match(line)
-        if heading:
-            level = len(heading.group("marks"))
-            title = heading.group("title").strip()
-            if level == 1:
-                if active:
-                    break
-                active = False
-                active_title = ""
-                continue
-            if level == 2:
-                normalized_title = _normalized_rule_key(title)
-                if active:
-                    if normalized_title in _KNOWN_RULE_SECTION_TITLES:
-                        break
-                    if retain_unknown_level_two:
-                        collected.append(line)
-                        positions.append(index)
-                        continue
-                    break
-                active = normalized_title in wanted
-                active_title = title if active else ""
-                continue
-        if active:
-            collected.append(line)
-            positions.append(index)
-    return active_title, collected, positions
-```
-
-`_named_rule_blocks` 改成用它并记住行号（其余分类逻辑一字不动）：
-
-```python
-def _named_rule_blocks(content: str, names: set[str]) -> tuple[str, list[dict[str, Any]]]:
-    section_title, lines, positions = _section_lines_with_positions(
-        content, names, retain_unknown_level_two=True
-    )
-    blocks: list[dict[str, Any]] = []
-    current: dict[str, Any] | None = None
-    pending_marker: dict[str, str] | None = None
-    pending_marker_line: int | None = None
-    for offset, raw_line in enumerate(lines):
-        source_line = positions[offset]
-        line = _strip_markdown_comment(raw_line)
-        marker = _story_marker(line)
-        if marker:
-            pending_marker = marker
-            pending_marker_line = source_line
-            continue
-        heading = HEADING_RE.match(line)
-        is_level_three_entry = heading and len(heading.group("marks")) == 3
-        is_legacy_level_two_entry = (
-            heading
-            and len(heading.group("marks")) == 2
-            and _normalized_rule_key(heading.group("title")) not in _KNOWN_RULE_SECTION_TITLES
-        )
-        if is_level_three_entry or is_legacy_level_two_entry:
-            if current is not None:
-                current["fields"] = _field_map(current.pop("lines", []))
-                blocks.append(current)
-            current = {
-                "title": heading.group("title").strip(),
-                "heading_level": len(heading.group("marks")),
-                "source_line": source_line,
-                "marker_line": pending_marker_line,
-                "lines": [],
-            }
-            if pending_marker:
-                current["marker"] = pending_marker
-                pending_marker = None
-                pending_marker_line = None
-        elif current is not None:
-            current["lines"].append(line)
-    if current is not None:
-        current["fields"] = _field_map(current.pop("lines", []))
-        blocks.append(current)
-    return section_title, [
-        block
-        for block in blocks
-        if block.get("title")
-        and (block.get("heading_level") == 3 or block.get("fields"))
-    ]
-```
-
-`_parse_world_rules` 同样改成位置版（它现在用 `_section_lines`），**函数体除加位置外一字不动**：
-
-```python
-def _parse_world_rules(content: str) -> list[dict[str, str]]:
-    _section, lines, positions = _section_lines_with_positions(
-        content, {"规则", "世界规则", "约束", "rules", "world rules"}
-    )
-    rules: list[dict[str, str]] = []
-    pending_marker: dict[str, str] | None = None
-    for offset, raw_line in enumerate(lines):
-        marker = _story_marker(raw_line)
-        if marker:
-            pending_marker = marker
-            continue
-        line = raw_line.strip()
-        if not line.startswith(("-", "*")):
-            continue
-        text = line[1:].strip()
-        if not text:
-            continue
-        if ":" in text or "：" in text:
-            key, value = re.split(r"[:：]", text, maxsplit=1)
-            rule = {"name": key.strip(), "value": value.strip(), "text": text}
-        else:
-            rule = {"name": "规则", "value": text, "text": text}
-        rule["source_line"] = positions[offset]
-        if is_owner_world_field(rule.get("name")):
-            if not rules:
-                raise StoryStateError("所属世界字段必须跟在一条世界规则后")
-            rules[-1]["owner_world_name"] = parse_owner_world_field(rule.get("value")) or ""
-            continue
-        if pending_marker:
-            rule["marker"] = pending_marker
-            pending_marker = None
-        rules.append(rule)
-    return rules
-```
-
-> 注意两处**不许顺手改**的地方：`所属世界` 那一支持的是 `continue`（`pending_marker` 不解引用，
-> 所以紧跟其后的 marker 会挂到再下一条真正入册的规则上），以及 `rule` 的 `text` 键要保留。
-
-最后 `_parse_rule_document_content` 把两个键带进条目（`world` 与 `entities` 两支；关系/事实/故事线的条目是块，需要 `source_line` 时从 `block` 取）：
-
-```python
-            rules.append({
-                **source,
-                **rule,
-                "id": public_id,
-                "source_entry_key": source_key,
-                "source_line": rule.get("source_line"),
-                "marker_line": rule.get("marker_line"),
-                "heading_level": None,
-            })
-```
-
-```python
-            entries.append({
-                **source,
-                "id": public_id,
-                "source_entry_key": source_key,
-                "source_line": block.get("source_line"),
-                "marker_line": block.get("marker_line"),
-                "heading_level": block.get("heading_level"),
-                "marker": block.get("marker"),
-                "name": name,
-                ...
-            })
-```
-
-关系/事实/故事线三支同样在 `{**source, ...}` 里补 `"source_line": block.get("source_line")`、
-`"heading_level": block.get("heading_level")`。
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_positions.py tests/test_story_knowledge.py tests/test_story_rule_sync_projection.py tests/test_project_entry.py`
-Expected: 全绿。`GOLDEN` 必须一字不变（这一步只加键，不改判定）。
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add backend/story_rule_documents.py tests/test_story_rule_positions.py
-git commit -m "feat(story-sync): 条目带上它在文件里的行号（含注释语义的位置版扫描）"
-```
-
----
-
-### Task 2: promotion 计划器（纯函数）
-
-**Files:**
-- Create: `backend/story_marker_promotion.py`
-- Test: `tests/test_story_marker_promotion.py`
-
-**Interfaces:**
-- Consumes: 条目（Plan A/B 的键：`name`、`kind`、`source_entry_key`、`marker`、`source_line`）、本轮的"条目下标 → 记录 id"
-- Produces: `plan_marker_insertions(module, content, entries, record_ids_by_entry, *, path) -> tuple[list[dict], list[str]]` —— 返回 `(insertions, problems)`；`insertions` 形如 `[{"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}]`（`line` 是 1 基、指向标题行；`text` 自带换行），`problems` 非空表示**不许落盘**
-
-- [ ] **Step 1: 写失败的测试**
-
-创建 `tests/test_story_marker_promotion.py`：
-
-```python
-"""promotion 计划：只算不写；算不准就报 problems，绝不猜着插。"""
-
-from backend.story_marker_promotion import plan_marker_insertions
-
-
-def position_key(module: str, path: str, index: int) -> str:
-    """手写条目的兼容身份（解析器给的那种）。格式只在这一个地方出现。"""
-
-    return f"position:{module}:{path}:{index}"
-
-
-PEOPLE = (
-    "# 人物设定\n"
-    "\n"
-    "## 人物\n"
-    "\n"
-    "### 甲\n"
-    "- 类型：character\n"
-    "\n"
-    "### 乙\n"
-    "- 类型：character\n"
-)
-
-
-def entries_from(text: str) -> list[dict]:
-    """照着解析器会给出的形状手搓条目（位置与 Task 1 的实现一致）。"""
-
-    result = []
-    for index, line in enumerate(text.splitlines()):
-        if line.startswith("### "):
-            result.append(
-                {
-                    "name": line[4:].strip(),
-                    "kind": "character",
-                    "source_entry_key": f"position:entities:人物.md:{len(result)}",
-                    "marker": None,
-                    "source_line": index,
-                }
-            )
-    return result
-
-
-def test_plans_one_marker_line_immediately_above_each_heading():
-    entries = entries_from(PEOPLE)
-    insertions, problems = plan_marker_insertions(
-        "entities",
-        PEOPLE,
-        entries,
-        {0: "ent_a", 1: "ent_b"},
-        path="人物.md",
+def test_plan_roundtrips_through_the_real_parser():
+    text = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n'
+    before = parse_story_rule_content(text, 'p', 'entities', '人物.md')
+    bound = BoundRuleEntry('entities', 0, before['entries'][0], 'entity', 'ent_a')
+    edits, problems = plan_marker_edits(
+        'entities', text, [bound], project_id='p', path='人物.md'
     )
     assert problems == []
-    assert insertions == [
-        {"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"},
-        {"line": 8, "text": "<!-- storyide:entity:ent_b -->\n"},
-    ]
-
-
-def test_an_entry_that_already_has_a_marker_is_not_planned_again():
-    text = PEOPLE.replace("### 甲", "<!-- storyide:entity:ent_a -->\n### 甲")
-    entries = entries_from(text)
-    entries[0]["marker"] = {"kind": "entity", "id": "ent_a"}
-    insertions, problems = plan_marker_insertions(
-        "entities", text, entries, {0: "ent_a", 1: "ent_b"}, path="人物.md"
-    )
-    assert problems == []
-    assert [item["line"] for item in insertions] == [9]
-
-
-def test_an_entry_without_a_record_is_left_alone():
-    entries = entries_from(PEOPLE)
-    insertions, problems = plan_marker_insertions(
-        "entities", PEOPLE, entries, {0: "ent_a"}, path="人物.md"
-    )
-    assert problems == []
-    assert [item["line"] for item in insertions] == [5]
-
-
-def test_a_heading_that_no_longer_matches_its_entry_is_reported_not_written():
-    entries = entries_from(PEOPLE)
-    entries[0]["name"] = "丙"  # 文档里已经没有这个标题了
-    insertions, problems = plan_marker_insertions(
-        "entities", PEOPLE, entries, {0: "ent_a", 1: "ent_b"}, path="人物.md"
-    )
-    assert insertions == []
-    assert problems and "丙" in problems[0]
-
-
-def test_the_planned_document_still_parses_into_the_same_entries():
-    """落盘前的自检：插完之后再解析，条目数与身份必须对得上。"""
-
-    entries = entries_from(PEOPLE)
-    insertions, _ = plan_marker_insertions(
-        "entities", PEOPLE, entries, {0: "ent_a", 1: "ent_b"}, path="人物.md"
-    )
-    applied = _apply(PEOPLE, insertions)
-    reparsed = entries_from(applied)
-    assert [entry["name"] for entry in reparsed] == ["甲", "乙"]
-    assert [entry["marker"]["id"] for entry in reparsed] == ["ent_a", "ent_b"]
-
-
-def test_world_rules_get_their_marker_above_the_list_item():
-    text = "# 世界设定\n\n## 规则\n\n- 时代：蒸汽与潮汐\n"
-    entries = [
-        {
-            "name": "时代",
-            "value": "蒸汽与潮汐",
-            "source_entry_key": position_key("world", "世界.md", 0),
-            "marker": None,
-            "source_line": 4,
-        }
-    ]
-    insertions, problems = plan_marker_insertions(
-        "world", text, entries, {0: "ent_w"}, path="世界.md"
-    )
-    assert problems == []
-    assert insertions == [{"line": 5, "text": "<!-- storyide:entity:ent_w -->\n"}]
-
-
-def _apply(text: str, insertions: list[dict]) -> str:
-    lines = text.splitlines(keepends=True)
-    for item in sorted(insertions, key=lambda row: row["line"], reverse=True):
-        lines.insert(item["line"] - 1, item["text"])
-    return "".join(lines)
+    after = parse_story_rule_content(apply_marker_edits(text, edits), 'p', 'entities', '人物.md')
+    assert after['entries'][0]['marker'] == {'kind': 'entity', 'id': 'ent_a'}
+    assert after['entries'][0]['name'] == before['entries'][0]['name']
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [ ] **Step 2: 运行。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion.py`。确认目标行为红，不接受接口参数混用导致的 KeyError 作为实现完成证据。
+- [ ] **Step 3: 汇总 Plan A 真实成功回执。** collection+entry_index 查同快照条目，不能再次查名字；created/updated/unchanged 均能补 marker。relationships/facts 同文件先合并，再生成排序插入；禁止 `promotion_plan[path] = ...` 在两分支分别覆盖。
+- [ ] **Step 4: 校验并计划。** 已有正确 marker 不补；复制块仍带原 marker 时，绑定到实际副本 ID，计划替换旧 marker 为该副本的唯一 marker，不能把“存在任意 marker”当成完成。公开变更此时使用 §3 Task 5 的 ServerEdit 形状，不仅能插入。校验原 marker_line 精确文本，不能按子串判断标题归属。
+- [ ] **Step 5: 在返回前自检。** 先应用计划到字符串，再调用真实 parser；比较各集合条目数、除机器身份字段外的全部语义字段、原本正确 marker、每个实际 binding 的 record_type/ID。既有关系端点、事实对象、档案、world owner、故事线成员不得改变。仅比较数量不合格；部分失败条目允许缺 marker，但不能被补错。
+- [ ] **Step 6: GREEN/记录。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion.py tests/test_story_rule_positions.py tests/test_story_rule_identity_sync.py tests/test_project_entry.py`。纯函数与真 parser 的结果分开记录。
 
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion.py`
-Expected: FAIL —— `ModuleNotFoundError: No module named 'backend.story_marker_promotion'`
+### Task 3: 稳定 promotion 操作与持久回执
 
-- [ ] **Step 3: 写实现**
+**Files:** `backend/story_save_receipts.py`、`backend/document_store.py`、`backend/story_record_markdown.py`、`tests/test_story_marker_promotion_api.py`。
 
-创建 `backend/story_marker_promotion.py`：
+**Interfaces:** `coordinate_saved_rule_document(service, save_result, saved_content, *, response_mode) -> dict | None`；`read_rule_save_receipt(service, document_id, author_operation_id) -> dict | None`。response_mode 为 `editor` 或 `information`，前者要求 source 与 saved_content 相同，后者允许插件后的实际正文。
 
-```python
-"""手写条目的 marker 补写计划（设计 §4.3 / §4.4）。
+- [ ] **Step 1: 先写真实首次保存 RED。** 临时 vault 中没有 entity 记录，保存两个手写条目后当次磁盘已有两个正确 marker；与新建得到的真实 ID 逐个对应。第二次携带完整正文保存无 marker 变更；手删 marker 后补回原 ID。
+- [ ] **Step 2: 写 CAS/并发 RED。** 计划准备后、promotion 写前注入另一份作者正文，即便 entry_count 相同也必须 `cas_conflict`/`source_mismatch`，新正文逐字不变。注入写入异常，自检错误、预算超限均只失败 promotion，作者首次保存结果仍成功。
+- [ ] **Step 3: 按 §1.3 实现领取/持久计划与子操作。** 先验证实际读取快照等于首次保存结果；已保存的 source_fingerprint 才是 CAS 基准，不能读到新内容后用它新算的指纹授权旧计划。byte_fingerprint 不同同样拒绝。重解析自检在写入之前完成。透过 service.save_path 的现有校验和稳定 promotion ID 写入；若扩展前置检查，必须可用于非 chapter note，不借用目前 chapter-only 的 pre_write_check 绕过限制。
+- [ ] **Step 4: 加 receipt 专属状态 CAS。** 只允许 running→终态，unknown 保持未知，恢复必须有子操作 applied 与完整 bindings 的证据。领取并发、finish 冲突、损坏 result_json 都单测；读操作不 mutates。复用既有 journal 的备份/删除覆盖，不引入第二个未被纳入项目生命周期的存储。
+- [ ] **Step 5: 写故障窗口测试。** 原响应丢失后的同 author_operation_id 重试；子操作成功而 final receipt 失败；intent 后重启；子操作 running/unknown；文件已被随后保存修改；两个同父操作并发。断言成功子写最多一次，unknown 不盲重试、父操作绑定不改变。
+- [ ] **Step 6: 运行 GREEN。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_story_rule_identity_sync.py tests/test_story_knowledge_cas.py tests/test_document_workspace.py`。临时 vault 的原始文件字节和 journal 记录均断言，不只看 HTTP 200。
+- [ ] **Step 7: 记录/审查。** 检查 chapter-bound root path 仍产生对应 revision；不以“原写成功”冒充“promotion 成功”。
 
-同步只出计划、调用方落盘：这个模块是纯函数 —— 拿条目与"条目 → 记录 id"的映射，
-算出"哪一行前面该插什么 marker"，并在返回前**自检**：把计划应用到一个字符串上、
-重新解析一遍，条目数与 marker 身份必须与计划一致；对不上就把理由写进 `problems`，
-调用方据此拒绝落盘（宁可不补，也不许把 marker 插错地方）。
-"""
+### Task 4: HTTP transport、旧保存路径与公开安全投影
 
-from __future__ import annotations
+**Files:** `backend/http/routers/documents.py`、`backend/http/routers/workspace.py`、`tests/test_story_marker_promotion_api.py`。
 
-from typing import Any, Mapping, Sequence
+**Interfaces:** §1.2/§1.3 的 DTO 和 GET；两个 writer 委托同协调器，但 response_mode 明确区分。
 
-MARKER_KIND_BY_RECORD_TYPE = {
-    "entity": "entity",
-    "relationship": "relationship",
-    "fact": "fact",
-    "thread": "thread",
-}
+- [ ] **Step 1: 写 RED。** editor 回执含 source/after 指纹、行号和父/子 IDs；GET 恢复同一回执；父操作 document/project 不匹配同形 404；读取未知/legacy 回执不执行写入；notes 插件改写后只返状态/指纹/计数。公开 DTO 超限、错误对象、metadata/secret 禁泄漏各一条测试。
+- [ ] **Step 2: RED 命令。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_http_documents_router.py`。Windows TestClient socketpair 若阻塞，记录确切错误并用直接 handler/transport 验证补充；不得把替代验证标成完整 TestClient 门通过。
+- [ ] **Step 3: 薄接线。** editor save 成功后调 coordinate；同 ID replay 走 persisted receipt。GET 只白名单返回；notes 在插件后保存完成再调 information 模式。异常分类为稳定 code，safe_error_message 仅补充可读描述，不能把 exception 文本当状态协议。
+- [ ] **Step 4: 运行 GREEN。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_document_workspace.py tests/test_http_documents_router.py tests/test_project_entry.py tests/test_backend_bootstrap.py`。
+- [ ] **Step 5: vaultguard 与记录。** 独立 PowerShell 会话运行 `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_backend_bootstrap.py`；保存确切结果和环境阻塞。
 
-WORLD_RECORD_TYPE = "entity"
+### Task 5: 前端完整 DTO、ChangeSet 与可验证合并
 
-
-def marker_text(record_type: str, record_id: str) -> str:
-    kind = MARKER_KIND_BY_RECORD_TYPE[record_type]
-    return f"<!-- storyide:{kind}:{record_id} -->"
-
-
-def plan_marker_insertions(
-    record_type: str,
-    content: str,
-    entries: Sequence[Mapping[str, Any]],
-    record_ids_by_entry: Mapping[int, str],
-    *,
-    path: str,
-) -> tuple[list[dict[str, Any]], list[str]]:
-    """返回 `(insertions, problems)`；`problems` 非空时调用方必须放弃落盘。"""
-
-    lines = content.splitlines()
-    problems: list[str] = []
-    insertions: list[dict[str, Any]] = []
-    for entry_index, entry in enumerate(entries):
-        if entry.get("marker"):
-            continue  # 已有身份：不重复补（自愈由下一轮负责）
-        record_id = str(record_ids_by_entry.get(entry_index) or "").strip()
-        if not record_id:
-            continue  # 本轮没认领到记录（新建失败/被裁决）⇒ 这一条不动
-        source_line = entry.get("source_line")
-        if not isinstance(source_line, int) or source_line < 0 or source_line >= len(lines):
-            problems.append(
-                f"{path}: {entry.get('name')}: no usable source line for promotion"
-            )
-            continue
-        heading = lines[source_line]
-        expected = str(entry.get("name") or "").strip()
-        if expected not in heading:
-            problems.append(
-                f"{path}: {expected}: the line recorded for this entry no longer holds it "
-                f"(line {source_line + 1}: {heading!r})"
-            )
-            continue
-        insertions.append(
-            {
-                "line": source_line + 1,
-                "text": f"{marker_text(record_type, record_id)}\n",
-            }
-        )
-    if problems:
-        return [], problems
-    return insertions, []
-
-
-def apply_insertions(content: str, insertions: Sequence[Mapping[str, Any]]) -> str:
-    """把计划应用成新文本（从后往前，免得多条插入互相顶掉行号）。"""
-
-    lines = content.splitlines(keepends=True)
-    for item in sorted(insertions, key=lambda row: int(row["line"]), reverse=True):
-        lines.insert(int(item["line"]) - 1, str(item["text"]))
-    return "".join(lines)
-```
-
-（自检那一步交给调用方：它拿到 `insertions` 后先 `apply_insertions` + 重新解析，条目数与 marker
-一致才落盘 —— 这条在 Task 3 的 Step 3 里写成代码。）
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion.py`
-Expected: `6 passed`
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add backend/story_marker_promotion.py tests/test_story_marker_promotion.py
-git commit -m "feat(story-sync): marker 补写计划器（只算不写，算不准就报 problems）"
-```
-
----
-
-### Task 3: 同步出计划、路由落盘、回执带插入清单
-
-**Files:**
-- Modify: `backend/story_record_markdown.py`（结果里带 `promotion_plan`）
-- Modify: `backend/http/routers/documents.py`（`sync_saved_story_rule_document` 落盘 + 回执）
-- Test: `tests/test_story_marker_promotion_api.py`
-
-**Interfaces:**
-- Consumes: `plan_marker_insertions` / `apply_insertions`（Task 2）、Task 1 的 `source_line`、Plan A 的 `assignment.matched`、既有 `_write_story_document`
-- Produces:
-  - `sync` 结果新增 `promotion_plan: {path: {"record_type": str, "insertions": [...], "entry_count": int}}`
-  - `PUT /api/documents/{id}/content` 的回执新增 `story_sync.promotion = {"documents": {path: {"content_fingerprint": str, "insertions": [...]}}, "skipped": [{"path", "reason"}]}`
-
-- [ ] **Step 1: 写失败的测试**
-
-创建 `tests/test_story_marker_promotion_api.py`：
-
-```python
-"""作者保存一次 ⇒ 手写条目拿到 marker；第二次保存不再改动文件。"""
-
-import hashlib
-
-from backend import main
-from fastapi.testclient import TestClient
-
-
-PEOPLE = (
-    "# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n- 状态：active\n\n"
-    "### 乙\n- 类型：character\n- 状态：active\n"
-)
-
-
-def _setup(monkeypatch, tmp_path, text: str, project: str = "promote"):
-    monkeypatch.setitem(main.config["storage"], "notes_dir", str(tmp_path))
-    client = TestClient(main.app)
-    project_id = client.post(
-        "/api/story/projects", json={"project_id": project, "name": project}
-    ).json()["id"]
-    notes = tmp_path / ".storyide" / "projects" / project_id / "notes"
-    notes.mkdir(parents=True, exist_ok=True)
-    (notes / "人物.md").write_text(text, encoding="utf-8", newline="")
-    client.post("/api/documents/scan", params={"project_id": project_id})
-    document_id = next(
-        row["document_id"]
-        for row in client.get(
-            "/api/documents", params={"project_id": project_id, "limit": 500}
-        ).json()["documents"]
-        if row["path"] == "人物.md"
-    )
-    return client, project_id, notes, document_id
-
-
-def _save(client, project_id, notes, document_id, content: str, operation_id: str):
-    response = client.put(
-        f"/api/documents/{document_id}/content?project_id={project_id}",
-        json={
-            "content": content,
-            "expected_fingerprint": hashlib.sha256((notes / "人物.md").read_bytes()).hexdigest(),
-            "operation_id": operation_id,
-        },
-    )
-    assert response.status_code == 200, response.text
-    return response.json()
-
-
-def test_first_save_promotes_handwritten_entries_and_reports_the_insertions(monkeypatch, tmp_path):
-    client, project_id, notes, document_id = _setup(monkeypatch, tmp_path, PEOPLE)
-
-    body = _save(client, project_id, notes, document_id, PEOPLE, "promote-1")
-
-    on_disk = (notes / "人物.md").read_text(encoding="utf-8")
-    assert on_disk.count("<!-- storyide:entity:") == 2
-    assert "<!-- storyide:entity:" in on_disk.split("### 甲")[0]
-    promotion = body["story_sync"]["promotion"]
-    document = promotion["documents"]["人物.md"]
-    assert [item["line"] for item in document["insertions"]] == [5, 8]
-    assert document["content_fingerprint"] == hashlib.sha256(
-        (notes / "人物.md").read_bytes()
-    ).hexdigest()
-
-
-def test_second_save_is_a_no_op_because_the_markers_stay(monkeypatch, tmp_path):
-    client, project_id, notes, document_id = _setup(monkeypatch, tmp_path, PEOPLE)
-    first = _save(client, project_id, notes, document_id, PEOPLE, "promote-1")
-    promoted = (notes / "人物.md").read_text(encoding="utf-8")
-
-    second = _save(client, project_id, notes, document_id, promoted, "promote-2")
-
-    assert (notes / "人物.md").read_text(encoding="utf-8") == promoted
-    assert second["story_sync"]["promotion"]["documents"] == {}
-    assert second["content_fingerprint"] == first["story_sync"]["promotion"]["documents"]["人物.md"]["content_fingerprint"]
-
-
-def test_a_marker_the_author_deleted_is_restored_on_the_next_save(monkeypatch, tmp_path):
-    client, project_id, notes, document_id = _setup(monkeypatch, tmp_path, PEOPLE)
-    _save(client, project_id, notes, document_id, PEOPLE, "promote-1")
-
-    stripped = PEOPLE  # 作者把两行 marker 都删了
-    _save(client, project_id, notes, document_id, stripped, "promote-2")
-
-    assert (notes / "人物.md").read_text(encoding="utf-8").count("<!-- storyide:entity:") == 2
-
-
-def test_a_promotion_failure_never_fails_the_authors_save(monkeypatch, tmp_path):
-    from backend.http.routers import documents as documents_router
-
-    client, project_id, notes, document_id = _setup(monkeypatch, tmp_path, PEOPLE)
-
-    def explode(*args, **kwargs):
-        raise RuntimeError("promotion is on fire")
-
-    monkeypatch.setattr(documents_router, "apply_insertions", explode)
-    body = _save(client, project_id, notes, document_id, PEOPLE, "promote-boom")
-
-    # 作者那次保存照样成功，磁盘上就是他发来的字节（没有 marker），原因是 skipped。
-    assert body["success"] is True
-    assert (notes / "人物.md").read_text(encoding="utf-8") == PEOPLE
-    promotion = body["story_sync"]["promotion"]
-    assert promotion["documents"] == {}
-    assert promotion["skipped"] and promotion["skipped"][0]["path"] == "人物.md"
-
-
-def test_a_promotion_that_would_change_the_entry_set_is_refused(monkeypatch, tmp_path):
-    """落盘前的自检：插完之后重新解析，条目数对不上就不写（宁可不补）。"""
-    from backend.http.routers import documents as documents_router
-
-    client, project_id, notes, document_id = _setup(monkeypatch, tmp_path, PEOPLE)
-    monkeypatch.setattr(
-        documents_router,
-        "plan_marker_insertions",
-        lambda *args, **kwargs: ([{"line": 1, "text": "<!-- storyide:entity:ent_x -->\n"}], []),
-    )
-    body = _save(client, project_id, notes, document_id, PEOPLE, "promote-mismatch")
-
-    assert (notes / "人物.md").read_text(encoding="utf-8") == PEOPLE
-    assert body["story_sync"]["promotion"]["skipped"]
-```
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py`
-Expected: FAIL —— 磁盘上没有 marker（`assert 0 == 2`）
-
-- [ ] **Step 3: 实现**
-
-`backend/story_record_markdown.py`：`_sync_result` 预置 `"promotion_plan": {}`；在 Plan A 的实体/关系/事实/故事线分支里，把"该条目认领到哪条记录"整理成 `record_ids_by_entry`，然后调用计划器：
-
-```python
-            record_ids_by_entry = {
-                entry_index: str(records[record_index].get("id") or "")
-                for entry_index, record_index in assignment.matched.items()
-            }
-            insertions, problems = plan_marker_insertions(
-                "entity", content_of_this_document, entries, record_ids_by_entry, path=str(document["path"])
-            )
-            if problems:
-                result["warnings"].extend(problems)
-            elif insertions:
-                result["promotion_plan"][str(document["path"])] = {
-                    "record_type": "entity",
-                    "insertions": insertions,
-                    "entry_count": len(entries),
-                }
-```
-
-> 文档正文从哪来：`view["documents"][module]` 里带上原始正文（若没有，就在 `read_story_rule_documents` 的
-> 每份文档结果里补一个 `"content": <该文件读到的文本>`；这是同一趟读盘，不额外读一次）。
-
-`backend/http/routers/documents.py`：`sync_saved_story_rule_document` 在同步之后落盘 promotion：
-
-```python
-def apply_story_rule_promotion(notes_dir, project_id, story_sync):
-    """把同步给出的 marker 计划落到文件上；任何失败都只记进回执，不抛。"""
-
-    plan = (story_sync or {}).get("promotion_plan") or {}
-    if not plan:
-        return {"documents": {}, "skipped": []}
-    store = get_story_store(project_id)
-    documents: dict[str, Any] = {}
-    skipped: list[dict[str, Any]] = []
-    for path, item in plan.items():
-        try:
-            target = Path(notes_dir) / path
-            content = target.read_text(encoding="utf-8")
-            applied = apply_insertions(content, item["insertions"])
-            if applied == content:
-                skipped.append({"path": path, "reason": "unchanged"})
-                continue
-            written = _write_story_document(
-                store,
-                Path(notes_dir),
-                path,
-                applied,
-                expected_fingerprint=content_fingerprint(content),
-            )
-            documents[path] = {
-                "content_fingerprint": written.get("content_fingerprint"),
-                "insertions": item["insertions"],
-            }
-        except Exception as exc:  # CAS 撞车与解析异常同待遇：只记账
-            logger.exception("Story marker promotion failed for project %s (%s)", project_id, path)
-            skipped.append({"path": path, "reason": safe_error_message(exc, "marker 未能补写")})
-    return {"documents": documents, "skipped": skipped}
-```
-
-在 `sync_saved_story_rule_document` 的返回处接上：
-
-```python
-    result = sync_story_rule_documents(notes_dir, get_story_store(project_id))
-    result["trigger_module"] = module
-    result["promotion"] = apply_story_rule_promotion(notes_dir, project_id, result)
-    return result
-```
-
-并在落盘之后**重解析自检**（计划器的安全网）：把 `applied` 重新解析一遍，条目数与
-`item["entry_count"]` 不一致、或有条目仍缺 marker，就**不写**、记 `skipped`。
-
-- [ ] **Step 4: 跑测试确认通过**
-
-Run: `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_document_workspace.py tests/test_project_entry.py tests/test_story_knowledge.py`
-Expected: 全绿（`test_document_workspace.py` 仅剩 2 条 Windows symlink 环境失败）
-
-- [ ] **Step 5: 提交**
-
-```bash
-git add backend/story_record_markdown.py backend/http/routers/documents.py tests/test_story_marker_promotion_api.py
-git commit -m "feat(story-sync): 保存后给手写条目补 marker，回执带插入清单"
-```
-
----
-
-### Task 4: 前端最小 diff（客户端的三个陷阱）
-
-**Files:**
-- Create: `frontend/src/domain/markerInsertions.ts`
-- Create: `frontend/src/domain/markerInsertions.test.ts`
-- Modify: `frontend/src/services/documents.ts`
-- Modify: `frontend/src/state/documents.ts`
-- Modify: `frontend/src/components/editor/MarkdownEditor.tsx`
-- Create: `frontend/browser-tests/marker-promotion.spec.ts`
-
-**Interfaces:**
-- Consumes: 回执 `story_sync.promotion`（Task 3）
-- Produces:
-  - `applyInsertions(text: string, insertions: Insertion[]): string`
-  - `insertionsToChanges(text: string, insertions: Insertion[]): { from: number; insert: string }[]`
-  - `SaveResult` 的 `ok` 变体新增 `promotion?: { fingerprint: string; insertions: Insertion[] }`
-  - store 新动作 `applyServerEdits(documentId, sentContent, fingerprint, insertions)`
-
-- [ ] **Step 1: 写纯函数与它的失败测试**
-
-创建 `frontend/src/domain/markerInsertions.test.ts`：
+**Interfaces:** ServerEdit 同时表达插入与复制 marker 替换；Python 计划、HTTP 回执与 TypeScript 消费统一使用 `edits`，§1.2 示例是一笔纯插入。
 
 ```ts
-import { describe, expect, it } from 'vitest';
+export interface ServerEdit {
+  line: number;             // source 正文的 1 基行号
+  removeText?: string;      // 缺省为空串；复制 marker 替换时是完整原 marker 行
+  text: string;            // 新 marker 行，含换行
+}
+export interface PromotionReceipt {
+  documentId: string;
+  authorOperationId: string;
+  promotionId: string;
+  sourceFingerprint: string;
+  fingerprint: string;
+  edits: ServerEdit[];
+}
+```
 
-import { applyInsertions, insertionsToChanges } from './markerInsertions';
+公开 `edits` 的 removeText 只允许完整机器 marker 行，不能借此传任意正文替换。不存在两套 edits/insertions 并行消费协议；旧设计 §4.4 的 insertions 字段在实施前同步改为 edits。
 
-const TEXT = 'a\nb\nc\n';
+- [ ] **Step 1: service RED。** malformed 字段、空计划、重复位置、NaN/小数/越界、错 marker 类型、removeText 不匹配、source hash 不符、预算超限、非 BMP/CRLF、重复回执全部覆盖。`SaveResult.ok` 明确保留 authorFingerprint、最终 fingerprint、storySync 与 receiptPhase。`outcomeOf` 必须保留这些字段，不能只传 fingerprint/replayed。
+- [ ] **Step 2: ChangeSet RED。** 純插入从 source 字符串计算 offset，多笔 ChangeSpec 一次构建，全部相对于原正文；不要每插一行重新计算后续 source 行号。正文没有 LF 或存在 CRLF 时按契约验证/规范化，不允许 Python splitlines 与 JS 只认 LF 对同一快照得出不同结果。
+- [ ] **Step 3: 建立可靠本地编辑链。** `MarkdownEditor` 上报真实 `update.changes` 与 before/after 文本；store 记录发送快照 generation/revision 和之后 compose 的 ChangeSet。setDraft 的程序化整篇替换标记为不可自动合并，不能通过文本相似度猜回原段落。
+- [ ] **Step 4: 变换并自检。** 不触及目标标题/marker 行且本地链的 before/after 验证通过时使用 CodeMirror ChangeSet 变换；否则返回 conflict，不忽略插入。
 
-describe('marker insertions', () => {
-  it('inserts each marker line above the line the receipt named', () => {
-    expect(applyInsertions(TEXT, [
-      { line: 2, text: '<!-- storyide:entity:ent_a -->\n' },
-      { line: 3, text: '<!-- storyide:entity:ent_b -->\n' },
-    ])).toBe('a\n<!-- storyide:entity:ent_a -->\nb\n<!-- storyide:entity:ent_b -->\nc\n');
-  });
+```ts
+import { ChangeSet, Text } from '@codemirror/state';
 
-  it('applies later lines first so earlier markers do not shift them', () => {
-    const applied = applyInsertions(TEXT, [
-      { line: 1, text: 'X\n' },
-      { line: 3, text: 'Y\n' },
-    ]);
-    expect(applied).toBe('X\na\nb\nY\nc\n');
-  });
+// local: sent -> currentDraft；server: sent -> promotedSent。
+export function mergeMappedChanges(sent: string, local: ChangeSet, server: ChangeSet) {
+  const source = Text.of(sent.split('\n'));
+  if (local.length !== source.length || server.length !== source.length) {
+    throw new Error('source_length_mismatch');
+  }
+  const current = local.apply(source);
+  const promoted = server.apply(source);
+  const editorChanges = server.map(local);
+  const merged = editorChanges.apply(current);
+  const alternate = local.map(server, true).apply(promoted);
+  if (!merged.eq(alternate)) throw new Error('change_mapping_mismatch');
+  return { promotedContent: promoted.toString(), draft: merged.toString(), editorChanges };
+}
+```
 
-  it('reports offsets against the original text, descending', () => {
-    const changes = insertionsToChanges(TEXT, [
-      { line: 1, text: 'X\n' },
-      { line: 3, text: 'Y\n' },
-    ]);
-    expect(changes).toEqual([
-      { from: 4, insert: 'Y\n' },
-      { from: 0, insert: 'X\n' },
-    ]);
-  });
+该函数只负责已证明可合并的 ChangeSet；它的成功不能代替 source 指纹、目标行冲突检查和 currentDraft 精确匹配。无映射时不能调用它。
 
-  it('ignores a line number outside the document', () => {
-    expect(insertionsToChanges(TEXT, [{ line: 99, text: 'X\n' }])).toEqual([]);
-    expect(applyInsertions(TEXT, [{ line: 99, text: 'X\n' }])).toBe(TEXT);
-  });
+- [ ] **Step 5: 原子 store 更新 RED/GREEN。** source 等于 current 时 clean；current 含更新时 merged 保持 dirty；conflict/IME pending 不清草稿。一次 set 同时更新 baseContent、draft、baseFingerprint、editor request、receipt 去重状态，不能先 set value 后发 request 导致整篇 effect 抢跑。
+- [ ] **Step 6: 运行。** `npm --prefix frontend test -- src/domain/markerInsertions.test.ts src/services/documents.test.ts src/state/documents.test.ts`。测试必须断言 baseContent 是服务端已保存的 promotedSent，不是尚未保存的最新 draft。
+
+### Task 6: autosave、手动保存、unknown 恢复共用链路
+
+**Files:** `frontend/src/domain/autosave.ts`、`frontend/src/shell/useAutosave.ts`、`frontend/src/shell/DocumentDock.tsx` 及对应测试。
+
+**Interfaces:** WriteOutcome 保留完整 normalized receipt；state machine 新增 receipt hold。提供同一 save executor 给自动与手动保存，不能 Ctrl+S 与 autosave 同文档同时发两个写。
+
+- [ ] **Step 1: RED。** 第一请求发出后继续输入；receipt 包含 promotion；queued request 最终带 mergedDraft 与 after 指纹。重复 receipt 不再插入、不产生额外保存；手动保存期间的新输入不标 clean；关闭/重开和项目切换的迟到回执无效果。
+- [ ] **Step 2: 恢复 RED。** journal applied 但 HTTP 回执丢失时，先读专属 receipt，再合并文本并结算；只查当前 fingerprint 不足以证明保存了哪份正文。receipt pending/unknown/legacy unavailable 均保留 dirty 且阻止 queued dispatch，显示恢复/比较入口。
+- [ ] **Step 3: 按 §1.4 接线。** 合并完成后再调用 planWriteResult，effective savedContent 是 promotedSent；旧的 `snapshot.content` 原文仍保留作操作身份验证。queued payload 必须从更新后的 store 重建，不能发送旧 `result.dispatch` 里的无 marker 文本。源头去重和编辑 token 去重分别实现。
+- [ ] **Step 4: 统一 manual save。** DocumentDock 不再直接 markSaved 最新 draft；转到共用执行器，返回同样的 pending/merged/conflict 状态。保存按钮和 Ctrl+S 都遵守一文档一个 inFlight。
+- [ ] **Step 5: 运行。** `npm --prefix frontend test -- src/domain/autosave.test.ts src/domain/markerInsertions.test.ts src/state/documents.test.ts src/services/documents.test.ts`。追加 hook/DocumentDock 并发用例时执行其新测试文件，完整命令记入开发档案。
+
+### Task 7: 编辑器最小变更、undo、IME 与作者可见状态
+
+**Interfaces:** 每文档 EditorEditRequest 含 generation/token、beforeText、afterText、真实 ChangeSet；组件只在当前 doc 精确等于 beforeText 时应用，等于 afterText 时确认已应用，其余转冲突。inactive 文档请求按 documentId 保存，切换时作用于正确缓存 EditorState。
+
+- [ ] **Step 1: listener/dispatch 接线。** 保留真实本地 changes 上报。服务端编辑 transaction 挂两个 annotation：
+
+```ts
+import { Annotation, Transaction } from '@codemirror/state';
+const storySyncPromotion = Annotation.define<boolean>();
+
+view.dispatch({
+  changes: request.changes,
+  annotations: [
+    Transaction.addToHistory.of(false),
+    storySyncPromotion.of(true),
+  ],
 });
 ```
 
-创建 `frontend/src/domain/markerInsertions.ts`：
+listener 见 storySyncPromotion 不调用作者 onChange，不构造新的本地编辑链；仍更新 editorStates 缓存和 selection。最小变更 effect 在外部整篇替换之前处理；pending/conflict 时禁止 value effect 绕过 merge gate。
 
-```ts
-/**
- * 补 marker 的落点换算。
- *
- * 回执给的是"行号 + 要插的整行"（用行号而不是字符偏移，是因为偏移在 Python 是码点、
- * 在 JS 是 UTF-16 码元，遇到非 BMP 字会错位一格）。这里把行号换算成本地字符串上的
- * 偏移；多条插入一律**从后往前**，否则先插的那条会把后面的行号顶偏。
- *
- * 与编辑器共享：store 用 `applyInsertions` 把文本写进模型，编辑器用
- * `insertionsToChanges` 走最小 change（整篇替换会把光标扔到文末）。
- */
+- [ ] **Step 2: IME。** composing 时暂存请求，不能先把 store.value 改成 promoted 然后被外部 effect 覆盖 composition；compositionend 完成本地上报，再按最新 ChangeSet 合并。组件卸载/切换时 pending 绑定仍保持正确。
+- [ ] **Step 3: 浏览器 RED/GREEN。** 实际保存与延迟回执覆盖：多 marker/非 BMP 的原段落光标、正文/selection 保留、Ctrl+Z 不撤机器变更但仍能撤作者编辑、无保存回环、重发幂等、连续输入 queued、IME、inactive 切换、复制 marker 唯一化。不能只 mock 一份回执就宣称后端首次 promotion 通过。
+- [ ] **Step 4: 通知界面 RED/GREEN。** StorySyncNotice 按 project/document 读取 needs_decision、blocked_dependency、cas_conflict、invalid_plan、unknown；保存成功但同步待处理分别显示，提供“打开文稿”和只读状态重新查询。没有点选配对或自动修复按钮。前端通知 tests 检查键盘入口、ARIA 和跨项目清理。
+- [ ] **Step 5: 运行。** `npm --prefix frontend run typecheck`；`npm --prefix frontend test -- src/features/story/StorySyncNotice.test.tsx src/features/story/StoryPanel.test.tsx`；`npm --prefix frontend run build` 后 `npm --prefix frontend run test:browser -- marker-promotion`。浏览器 gate 必须临时 vault，不碰作者正在写的文件。
 
-export interface Insertion {
-  line: number;
-  text: string;
-}
+### Task 8: 合并验收与文档交付
 
-function lineStartOffsets(text: string): number[] {
-  const offsets = [0];
-  for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === '\n') offsets.push(index + 1);
-  }
-  return offsets;
-}
+- [ ] 后端 focused：`.venv\Scripts\python.exe -m pytest -q tests/test_story_rule_positions.py tests/test_story_marker_promotion.py tests/test_story_marker_promotion_api.py tests/test_story_rule_identity_sync.py tests/test_project_entry.py tests/test_story_knowledge.py tests/test_story_knowledge_cas.py tests/test_story_rule_sync_projection.py tests/test_story_knowledge_split_contract.py tests/test_document_workspace.py tests/test_http_documents_router.py tests/test_backend_bootstrap.py`。
+- [ ] 后端全量：`.venv\Scripts\python.exe -m pytest -q`。先重新采集同环境开工基线；新旧失败集合分别记录，不继承历史允许失败清单。
+- [ ] vaultguard：独立 PowerShell 会话 `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_backend_bootstrap.py tests/test_document_workspace.py`。
+- [ ] 前端：`npm --prefix frontend run typecheck`、`npm --prefix frontend test`、`npm --prefix frontend run build`、`npm --prefix frontend run test:browser`，分别记录退出码与环境限制；构建体积提示与功能失败区分。
+- [ ] 文档：`.venv\Scripts\python.exe scripts/docs_anchor_check.py docs/superpowers/plans/2026-10-03-handwritten-rule-entry-identity-plan-b.md`；`git diff --check`。未来模块/符号按计划定义检查，锚点工具“无从判断”不算验证通过。
+- [ ] `docs/DEVELOPMENT.md` 记录 source/after 指纹、同文件合并、真实 created ID、持久 receipt、冲突/unknown、IME、undo/光标和待处理界面的退出结果；同时修订原设计中与本计划冲突的契约，不把计划修订当成作者已批准删除语义。
+- [ ] 审查后按授权交付，明确实现完成、验收通过、提交/推送分别是什么状态。全部门未满足时不得标“稳定身份整体交付”。
 
-function sortedDescending(insertions: Insertion[]): Insertion[] {
-  return [...insertions].sort((left, right) => right.line - left.line);
-}
+## 4. 修订自审与验收矩阵
 
-export function applyInsertions(text: string, insertions: Insertion[]): string {
-  const offsets = lineStartOffsets(text);
-  let result = text;
-  for (const insertion of sortedDescending(insertions)) {
-    const at = offsets[insertion.line - 1];
-    if (at === undefined) continue;
-    result = `${result.slice(0, at)}${insertion.text}${result.slice(at)}`;
-  }
-  return result;
-}
+| 审查发现 | 修订后的证明点 |
+| --- | --- |
+| 已有 marker 被普通注释正则删掉 | Task 1 的独立 marker 与 legacy comment 真 parser 测试 |
+| module 与单数 record_type 混用、假 parser helper | §1.1/Task 2 强类型 bindings，真实重解析 |
+| 新建条目首次没有 marker | Task 2/3 真实 created ID 与首次保存用例 |
+| 关系/事实计划按文件互相覆盖 | 单文件合并、端点/对象语义与完整映射比对 |
+| 旧计划写到新正文且 CAS 通过 | source/byte 快照绑定、同数量正文并发注入 |
+| 新输入误标已保存、下一保存抹 marker | promotedSent 基准、ChangeSet 合并、queued 后排 |
+| 重放重复补 marker、回执丢失无法恢复 | 稳定父/子 IDs、receipt journal、只读恢复 GET |
+| 不进 undo 的 API 用法不正确 | Transaction.addToHistory annotation 与真实浏览器历史测试 |
+| needs_decision 不可见 | StorySyncNotice 和文稿跳转验收 |
+| 计划宣称未经验证的测试已经通过 | 本文只列验收，实际结果进入 DEVELOPMENT |
 
-export function insertionsToChanges(text: string, insertions: Insertion[]) {
-  const offsets = lineStartOffsets(text);
-  return sortedDescending(insertions)
-    .map((insertion) => ({ from: offsets[insertion.line - 1], insert: insertion.text }))
-    .filter((change): change is { from: number; insert: string } => change.from !== undefined);
-}
-```
-
-- [ ] **Step 2: 跑测试确认失败**
-
-Run: `npm --prefix frontend test -- markerInsertions`
-Expected: FAIL —— 找不到模块 `./markerInsertions`（写完上面的实现后应当 PASS；先只建 `.test.ts` 跑一次，确认它红）
-
-- [ ] **Step 3: 接进保存链路**
-
-`frontend/src/services/documents.ts` —— `SaveResult` 的 `ok` 变体与解析：
-
-```ts
-export type SaveResult =
-  | {
-      kind: 'ok';
-      fingerprint: string;
-      path: string;
-      replayed: boolean;
-      promotion?: { fingerprint: string; insertions: Insertion[] };
-    }
-  | { kind: 'conflict'; message: string }
-  | { kind: 'outcome-unknown'; operationId: string; message: string }
-  | Unauthorized
-  | Failure;
-```
-
-```ts
-  if (result.response.ok) {
-    const payload = (result.body ?? {}) as {
-      content_fingerprint?: unknown;
-      path?: unknown;
-      replayed?: unknown;
-      story_sync?: unknown;
-    };
-    if (typeof payload.content_fingerprint !== 'string' || typeof payload.path !== 'string') {
-      return { kind: 'failed', detail: 'malformed save payload' };
-    }
-    return {
-      kind: 'ok',
-      // 落盘补了 marker 之后，文件真正的当前版本是**补完之后**那个：下一次保存必须拿它当
-      // 基准，否则会撞 409。这是本计划里最容易漏的一处（spec §4.5 的措辞已按此更正）。
-      fingerprint: promotion?.fingerprint ?? payload.content_fingerprint,
-      path: payload.path,
-      replayed: payload.replayed === true,
-      promotion,
-    };
-  }
-```
-
-```ts
-/** 回执里"这份文档补了哪几行 marker"；没有就返回 undefined（普通文稿不付这份成本）。 */
-function promotionFrom(storySync: unknown, path: string) {
-  const promotion = (storySync as { promotion?: { documents?: Record<string, unknown> } } | null)
-    ?.promotion;
-  const document = promotion?.documents?.[path] as
-    | { content_fingerprint?: unknown; insertions?: unknown }
-    | undefined;
-  if (!document || typeof document.content_fingerprint !== 'string') return undefined;
-  if (!Array.isArray(document.insertions) || document.insertions.length === 0) return undefined;
-  const insertions = document.insertions
-    .filter((item): item is { line: number; text: string } =>
-      typeof (item as { line?: unknown })?.line === 'number'
-      && typeof (item as { text?: unknown })?.text === 'string')
-    .map((item) => ({ line: item.line, text: item.text }));
-  if (insertions.length === 0) return undefined;
-  return { fingerprint: document.content_fingerprint, insertions };
-}
-```
-
-`frontend/src/state/documents.ts` —— 新动作（一次动作里同时贴文本、重定基准、发编辑请求，
-顺序不能拆：`markSaved` 会把 `baseContent` 记成当时的 `draft`，先贴再记才是干净的）：
-
-```ts
-  applyServerEdits: (documentId, sentContent, fingerprint, insertions) => {
-    const target = get().openDocuments.find((document) => document.documentId === documentId);
-    if (!target) return;
-    const canSplice = target.draft === sentContent;
-    const draft = canSplice ? applyInsertions(target.draft, insertions) : target.draft;
-    set({
-      openDocuments: get().openDocuments.map((document) =>
-        document.documentId === documentId
-          ? { ...document, draft, baseContent: draft, baseFingerprint: fingerprint, dirty: false }
-          : document,
-      ),
-    });
-    if (canSplice && insertions.length > 0) {
-      const token = get().editorEditRequestSequence + 1;
-      set({
-        editorEditRequest: { documentId, insertions, token },
-        editorEditRequestSequence: token,
-      });
-    }
-    get().setSaveState(documentId, { phase: 'idle', savedAt: new Date().toISOString() });
-  },
-
-  clearEditorEditRequest: (documentId, token) => {
-    const request = get().editorEditRequest;
-    if (request && request.documentId === documentId && request.token === token) {
-      set({ editorEditRequest: null });
-    }
-  },
-```
-
-配套的接口与初值（与既有 `editorSelectionRequest` 同形）：
-
-```ts
-export interface EditorEditRequest {
-  documentId: string;
-  insertions: Insertion[];
-  token: number;
-}
-```
-
-```ts
-  editorEditRequest: EditorEditRequest | null;
-  editorEditRequestSequence: number;
-  applyServerEdits: (
-    documentId: string,
-    sentContent: string,
-    fingerprint: string,
-    insertions: Insertion[],
-  ) => void;
-  clearEditorEditRequest: (documentId: string, token: number) => void;
-```
-
-两个保存调用点改成"有 promotion 就走 `applyServerEdits`，否则照旧 `markSaved`"：
-`frontend/src/shell/useAutosave.ts` 的 `settle`（`result.markSaved` 那一段）与
-`frontend/src/shell/DocumentDock.tsx` 的 `saveNow`（`case 'ok'`）。
-
-- [ ] **Step 4: 编辑器最小 change + 三个陷阱**
-
-`frontend/src/components/editor/MarkdownEditor.tsx`：
-
-```tsx
-import { Annotation, EditorSelection, EditorState, type Extension } from '@codemirror/state';
-
-/** 标记"这一笔是 StoryIDE 自己补的 marker"：不计入撤销、也不上报为作者编辑。 */
-const storySyncPromotion = Annotation.define<boolean>();
-```
-
-props 加一格（与 `selectionRequest` 同形）：
-
-```tsx
-  editRequest?: { insertions: Insertion[]; token: number } | null;
-  onEditRequestHandled?: (token: number) => void;
-```
-
-update listener 改成：
-
-```tsx
-      if (
-        update.docChanged
-        && !update.view.composing
-        && !update.transactions.some((transaction) => transaction.annotation(storySyncPromotion))
-      ) {
-        sink.onChange(update.state.doc.toString());
-      }
-```
-
-外部写入那个 effect 改成"优先走最小 change"（**不能**让整篇替换先跑，否则光标会被扔到文末）：
-
-```tsx
-  const { value, editRequest } = props;
-  useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    if (editRequest && editRequest.insertions.length > 0) {
-      const changes = insertionsToChanges(view.state.doc.toString(), editRequest.insertions);
-      if (changes.length > 0) {
-        view.dispatch({
-          changes,
-          addToHistory: false,
-          annotations: storySyncPromotion.of(true),
-        });
-      }
-      handlers.current.onEditRequestHandled?.(editRequest.token);
-      return;
-    }
-    const current = view.state.doc.toString();
-    if (current === value) return;
-    view.dispatch({
-      changes: { from: 0, to: current.length, insert: value },
-      userEvent: 'external',
-    });
-  }, [value, editRequest?.token, documentId]);
-```
-
-`frontend/src/components/editor/MarkdownEditor.test.tsx`（jsdom）**不加用例**：这三条性质
-（最小 change、不进撤销、不上报）依赖 CodeMirror 真实的 selection 映射与历史栈，jsdom 里跑不出
-可信结论 —— 按仓库既有约定放进浏览器用例（下一步）。
-
-- [ ] **Step 5: 浏览器级：三条性质一起钉**
-
-创建 `frontend/browser-tests/marker-promotion.spec.ts`：打开一份含两个条目的 `人物.md`，
-把光标放在第二个条目的标题行开头、并记下草稿的 dirty 状态，然后触发一次带 `insertions` 的回执
-（`{line: 5, text: '<!-- storyide:entity:ent_a -->\n'}`），断言五件事：
-
-1. 编辑器文本在该行前面多出了 marker 行，且**其余文本一字未变**；
-2. **光标还在原来那一行标题上**（行内容 `### 乙` 不变，只是行号 +1）；
-3. 按一次 Ctrl+Z（Meta+Z）**不会**把 marker 撤掉（撤销栈里没有这一笔），文本仍是带 marker 的那份；
-4. 草稿**没有被标脏**（保存指示器仍是"已保存"，不会因为这次改写触发第二次保存）；
-5. 紧接着再触发一次同样的回执（模拟服务端重发）**不会**重复插入第二份 marker。
-
-Run: `npm --prefix frontend run test:browser -- marker-promotion`
-Expected: PASS
-
-- [ ] **Step 6: 跑前端门并提交**
-
-Run: `npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build`
-Expected: 全绿
-
-```bash
-git add frontend/src/domain/markerInsertions.ts frontend/src/domain/markerInsertions.test.ts \
-        frontend/src/services/documents.ts frontend/src/state/documents.ts \
-        frontend/src/components/editor/MarkdownEditor.tsx frontend/browser-tests/marker-promotion.spec.ts
-git commit -m "feat(editor): 补 marker 走最小 change（不进撤销、不标脏、光标不跳）"
-```
-
----
-
-### Task 5: 收尾验证与进度记录
-
-**Files:**
-- Modify: `docs/implementation/rebuild-progress.md`
-
-- [ ] **Step 1: 后端全量 + 基线对照**
-
-Run: `.venv\Scripts\python.exe -m pytest -q`
-Expected: 失败集合与基线一致（Windows symlink 家族 + 在途 WIP）。多出失败时用反向打补丁对照，不许 `git checkout --` / `git reset --hard`。
-
-- [ ] **Step 2: 实 vault 守卫**
-
-Run: `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_story_rule_positions.py; Remove-Item Env:\PYTHONPATH`
-Expected: clean
-
-- [ ] **Step 3: 前端三件套 + 浏览器门**
-
-Run: `npm --prefix frontend run typecheck && npm --prefix frontend test && npm --prefix frontend run build && npm --prefix frontend run test:browser`
-Expected: 全绿
-
-- [ ] **Step 4: 文档锚点**
-
-Run: `.venv\Scripts\python.exe scripts/docs_anchor_check.py docs/implementation/rebuild-progress.md`
-Expected: 无 exit 1
-
-- [ ] **Step 5: 记录并提交**
-
-在 `docs/implementation/rebuild-progress.md` 追加一段：marker 形态与落点、回执契约（行为基与从后往前）、前端三个陷阱的处理、CAS 撞车与自检失败的处置、以及本任务的验证命令与结果。
-
-```bash
-git add docs/implementation/rebuild-progress.md
-git commit -m "docs(story-sync): Plan B 补 marker 与前端最小 diff 落地记录"
-```
-
----
-
-## Self-Review
-
-**Spec coverage**
-
-| spec 节 | 落在哪个任务 |
-|---|---|
-| §4.3 promotion（谁补、补在哪、幂等/自愈） | Task 1（行号）、Task 2（计划器）、Task 3（落盘 + 自检） |
-| §4.4 回执契约（行号而非偏移、行为基、从后往前、只对编辑器写路径成立） | Task 2（计划形状）、Task 3（回执）、Task 4（换算） |
-| §4.5 前端最小 diff 与三个陷阱 | Task 4（含浏览器级光标用例） |
-| §5 失败矩阵：CAS 撞车 / promotion 异常 / 草稿已往前走 | Task 3（前两者）、Task 4（`canSplice` 守卫） |
-| §6 promotion 与前端相关用例 | Task 2/3/4 |
-| §7 落地顺序第 2、3 步 | Task 3、Task 4 |
-
-**Placeholder scan**：无 TBD / TODO。Task 1 的三处改动都给了替换后的完整函数体；Task 3 的
-"文档正文从哪来"给了明确做法（在同一趟读盘里补 `content` 键）；Task 4 的 jsdom 两条用例给了
-断言目标与"与文件里既有测试同形"的搭法指引，浏览器用例给了三条断言。
-
-**Type consistency**：`insertions` 的元素形状 `{line, text}` 在 Task 2（Python 产出）、Task 3
-（回执）、Task 4（TS 消费）三处一致；`promotion` 的形状 `{fingerprint, insertions}` 只在 Task 4
-出现（它是前端内部的归一化结果，回执本身是 `{content_fingerprint, insertions}`）；store 动作名
-`applyServerEdits` / `clearEditorEditRequest` 与 `EditorEditRequest` 字段在 Step 3、Step 4 一致。
-
-**已知的执行期风险**
-
-1. Task 1 是本计划最容易做错的一步：注释语义三条必须逐条复现，尤其"嵌在跨行注释里的 marker 不许被读成条目"。用 Step 1 里那五条测试当门，不要只跑全量套件（全量里未必覆盖老项目那种写法）。
-2. Task 3 的落盘是**一次请求里的第二次写**：CAS 的基准必须是本次保存产出的指纹，不能是客户端发来的那个。
-3. Task 4 的 effect 顺序是硬要求：promotion 的最小 change 必须在整篇替换那条路径**之前**处理，否则光标会跳到文末。
-4. `line` 是**作者发出去的那份正文**的行号；`/api/notes` 那条老路径会过 `on_note_save` 插件改写正文，所以它只回指纹与计数、不做贴入（spec §4.4 已写明）。
+本修订不提供“复制整段即可实现”的保证。类型、状态机与 fault-window 验收是实施约束；在源码中落地后必须以真实命令和输出证明。涉及删除/跨保存恢复的产品决定仍由 Plan A §0.1 管理。

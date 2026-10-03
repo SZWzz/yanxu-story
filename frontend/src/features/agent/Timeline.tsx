@@ -17,11 +17,28 @@ import { cn } from '../../lib/utils';
  * ones that hurt: `provider_unavailable`, `canceled`, `unknown`. An empty answer is
  * never rendered as “the model said nothing”.
  */
-export function Timeline({ projectId, sessionId }: { projectId: string; sessionId: string | null }) {
+export function Timeline({
+  projectId,
+  sessionId,
+  diagnosticsOpen: controlledDiagnosticsOpen,
+  onDiagnosticsOpenChange,
+  hideDiagnosticsTrigger = false,
+}: {
+  projectId: string;
+  sessionId: string | null;
+  diagnosticsOpen?: boolean;
+  onDiagnosticsOpenChange?: (open: boolean) => void;
+  hideDiagnosticsTrigger?: boolean;
+}) {
   const stream = useAgentStore((state) => (sessionId ? state.streams[sessionId] : undefined));
   const detail = useAgentStore((state) => state.detail);
   const sessions = useAgentStore((state) => state.sessions);
-  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [localDiagnosticsOpen, setLocalDiagnosticsOpen] = useState(false);
+  const diagnosticsOpen = controlledDiagnosticsOpen ?? localDiagnosticsOpen;
+  const setDiagnosticsOpen = (open: boolean) => {
+    if (controlledDiagnosticsOpen === undefined) setLocalDiagnosticsOpen(open);
+    onDiagnosticsOpenChange?.(open);
+  };
   const session = sessions.find((row) => row.id === sessionId) ?? null;
 
   if (!sessionId) {
@@ -51,23 +68,27 @@ export function Timeline({ projectId, sessionId }: { projectId: string; sessionI
         data-testid="stream-header"
         className="flex flex-wrap items-center gap-2 text-[11px] text-ink-3"
       >
-        <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
-          {streamLabel(stream.status, status)}
-        </span>
+        {streamLabel(stream.status, status) ? (
+          <span data-testid="stream-status" className={cn(statusTone(stream.status))}>
+            {streamLabel(stream.status, status)}
+          </span>
+        ) : null}
         {stream.projection.missingFrom !== null && (
           <span role="status" className="text-orange">
             第 {stream.projection.missingFrom}–{stream.projection.missingTo} 条事件缺失，正在从持久记录补齐
           </span>
         )}
         {session?.chapter_id ? <span>章节 {session.chapter_id}</span> : null}
-        <Button
-          size="xs"
-          variant="quiet"
-          aria-expanded={diagnosticsOpen}
-          onClick={() => setDiagnosticsOpen((open) => !open)}
-        >
-          {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
-        </Button>
+        {!hideDiagnosticsTrigger ? (
+          <Button
+            size="xs"
+            variant="quiet"
+            aria-expanded={diagnosticsOpen}
+            onClick={() => setDiagnosticsOpen(!diagnosticsOpen)}
+          >
+            {diagnosticsOpen ? '收起技术诊断' : '技术诊断'}
+          </Button>
+        ) : null}
       </div>
 
       {diagnosticsOpen ? (
@@ -629,8 +650,8 @@ export function streamLabel(status: string, sessionState: string): string {
   if (status === 'failed') return '事件流读取失败';
   if (status === 'retry') return '事件流中断，正在续传';
   if (status === 'connecting') return '连接中';
-  if (status === 'closed') return '未连接';
-  return sessionState === 'running' ? '正在接收事件' : '已连接';
+  if (status === 'closed') return '';
+  return sessionState === 'running' ? '正在接收事件' : '';
 }
 
 function statusTone(status: string): string {

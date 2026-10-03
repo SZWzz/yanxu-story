@@ -6,7 +6,8 @@
  * - 密钥写入型：只发不回显；`clearApiKey` 是独立动作，不发就等于保留已存的那把；
  * - 相对权重：服务端只校验非负、有限、不全为 0 ⇒ 界面不写「合计 100%」；
  * - `context_budget_details` 的派生值是服务端当场算的，界面只读；
- * - Provider/Model 的选项来自 `POST /story/model-settings/models`，不在前端写死品牌表。
+ * - Provider 的选项来自 `GET /story/model-settings/providers`；Model 的选项来自
+ *   `POST /story/model-settings/models`，不在前端写死品牌表。
  */
 
 export type Failure = { kind: 'failed'; detail: string };
@@ -79,8 +80,16 @@ export interface ModelCatalog {
   models: string[];
   source: string;
   metadataSource: string;
+  reasoningEffortOptionsByModel?: Record<string, { value: string; label?: string }[]>;
   code?: string;
   message?: string;
+}
+
+export interface ProviderOption {
+  id: string;
+  label: string;
+  baseUrl: string;
+  model: string;
 }
 
 export interface StoryProject {
@@ -133,6 +142,25 @@ const withProject = (projectId: string, path: string) => `${path}?project_id=${e
 const numberOr = (value: unknown, fallback: number) => (typeof value === 'number' ? value : fallback);
 const stringOr = (value: unknown, fallback = '') => (typeof value === 'string' ? value : fallback);
 const nullableNumber = (value: unknown) => (typeof value === 'number' ? value : null);
+
+function reasoningEffortOptionsByModelOf(value: unknown): Record<string, { value: string; label?: string }[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: Record<string, { value: string; label?: string }[]> = {};
+  for (const [model, rawOptions] of Object.entries(value as Record<string, unknown>)) {
+    if (!model.trim() || !Array.isArray(rawOptions)) continue;
+    const options = rawOptions.flatMap((rawOption) => {
+      if (!rawOption || typeof rawOption !== 'object' || Array.isArray(rawOption)) return [];
+      const option = rawOption as Record<string, unknown>;
+      if (typeof option.value !== 'string' || !option.value.trim()) return [];
+      return [{
+        value: option.value,
+        ...(typeof option.label === 'string' ? { label: option.label } : {}),
+      }];
+    });
+    if (options.length) result[model] = options;
+  }
+  return result;
+}
 
 function retrievalOf(payload: unknown): RetrievalSettings | null {
   const body = payload as Record<string, unknown> | null;
@@ -359,10 +387,36 @@ export async function fetchProviderModels(
       models,
       source: stringOr(payload.source),
       metadataSource: stringOr(payload.metadata_source),
+      reasoningEffortOptionsByModel: reasoningEffortOptionsByModelOf(payload.reasoning_effort_options_by_model),
       code: typeof payload.code === 'string' ? payload.code : undefined,
       message: typeof payload.message === 'string' ? payload.message : undefined,
     },
   };
+}
+
+export async function fetchProviderOptions(
+  projectId: string,
+): Promise<{ kind: 'ok'; providers: ProviderOption[] } | Unauthorized | Failure> {
+  const result = await send('GET', withProject(projectId, `${BASE}/model-settings/providers`));
+  if (isTransport(result)) return result;
+  if (!result.response.ok) return { kind: 'failed', detail: `http_${result.response.status}` };
+  const payload = (result.payload ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(payload.providers)) return { kind: 'failed', detail: 'Provider 清单响应形状不认识' };
+  const providers = payload.providers
+    .map((row) => {
+      const option = (row ?? {}) as Record<string, unknown>;
+      return typeof option.id === 'string' && typeof option.label === 'string'
+        ? {
+            id: option.id,
+            label: option.label,
+            baseUrl: stringOr(option.base_url),
+            model: stringOr(option.model),
+          }
+        : null;
+    })
+    .filter((row): row is ProviderOption => row !== null);
+  if (providers.length === 0) return { kind: 'failed', detail: 'Provider 清单为空' };
+  return { kind: 'ok', providers };
 }
 
 function projectOf(payload: unknown): StoryProject | null {

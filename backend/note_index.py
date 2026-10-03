@@ -1039,7 +1039,7 @@ def stats(notes_dir: Optional[str] = None) -> Dict[str, Any]:
     return _index_for(notes_dir).stats()
 
 
-# Late import — utils imports this module, so we delay the reverse direction.
+# Late import — vault_scan imports this module, so we delay the reverse direction.
 def _parse_tags_for_record(content: str) -> List[str]:
-    from .utils import parse_tags
+    from .vault_scan import parse_tags
     return parse_tags(content)

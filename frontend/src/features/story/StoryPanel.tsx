@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { Check, Filter, NavArrowDown, Refresh } from 'iconoir-react';
+import { Check, Filter, NavArrowDown, Refresh, Search } from 'iconoir-react';
 
 import { Button } from '../../components/ui/Button';
 import { cn } from '../../lib/utils';
@@ -14,8 +14,10 @@ import {
   fetchChapters,
   fetchEntities,
   fetchEntity,
+  fetchStoryThread,
   type StoryChapterRow,
   type StoryEntityRow,
+  type StoryThreadRow,
 } from '../../services/story';
 import { useStoryStore, type StoryFace } from '../../state/story';
 import { HistoryPanel } from './HistoryPanel';
@@ -24,6 +26,14 @@ import { EntityCreatePanel, EntityDetailPanel } from './EntityDetailPanel';
 import { StoryEventsPanel } from './StoryEventsPanel';
 import { StoryThreadNodesPanel } from './StoryThreadNodesPanel';
 import { STORY_RESULT_CARD_LIMIT, StoryResultPagination } from './StoryResultPagination';
+import {
+  storyConfidenceLabel,
+  storyEntityKindLabel,
+  storyEntityStatusLabel,
+  storyFactStatusLabel,
+  storyRelationTypeLabel,
+  storyThreadStatusLabel,
+} from './storyLabels';
 
 /**
  * Author-facing story materials. Low-level fact rows and workflow records remain
@@ -56,23 +66,6 @@ const FACE_MENU: ReadonlyArray<{ group: string | null; faces: ReadonlyArray<{ id
 
 const ENTITY_STATUSES = ['active', 'archived', 'stale'];
 
-/**
- * 内建资料类型的中文名（Figma 204 的分组头写的是「人物 3」「地点 2」）。
- *
- * 服务端给的 `entity-types` label 对这几类是英文（`Character`）；作者自己注册的
- * 类型没有这一层映射，就照服务端 label 显示 —— 不替他把名字猜成中文。
- */
-const BUILTIN_KIND_LABELS: Record<string, string> = {
-  character: '人物',
-  place: '地点',
-  organization: '组织',
-  worldview: '世界设定',
-  world: '世界设定',
-  object: '物件',
-  item: '物件',
-  term: '术语',
-  event: '事件',
-};
 type OptionsState<T> =
   | { kind: 'idle' | 'loading' }
   | { kind: 'ok'; rows: T[] }
@@ -83,13 +76,6 @@ function optionsFailure(result: { kind: string; detail?: string }): string {
   if (result.kind === 'failed') return result.detail ?? '未知错误';
   return '未知错误';
 }
-const THREAD_STATUS_LABELS: Record<(typeof THREAD_STATUSES)[number], string> = {
-  open: '进行中',
-  resolved: '已收束',
-  dormant: '暂搁',
-  archived: '已归档',
-};
-
 export function StoryPanel({ projectId }: { projectId: string }) {
   const face = useStoryStore((state) => state.face);
   const filters = useStoryStore((state) => state.filters);
@@ -135,6 +121,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const [factForm, setFactForm] = useState({ subject: '', predicate: '', object: '' });
   const [threadForm, setThreadForm] = useState({ title: '', summary: '' });
   const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+  const [openingThreadId, setOpeningThreadId] = useState<string | null>(null);
   const [threadEditForm, setThreadEditForm] = useState({
     title: '', summary: '', status: 'open', message: '', entityIds: [] as string[], chapterIds: [] as string[],
   });
@@ -146,6 +133,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const [busy, setBusy] = useState(false);
   const [faceMenuOpen, setFaceMenuOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [entitySearchOpen, setEntitySearchOpen] = useState(false);
+  const entitySearchInputRef = useRef<HTMLInputElement | null>(null);
+  const entitySearchButtonRef = useRef<HTMLButtonElement | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [selectedEntityRow, setSelectedEntityRow] = useState<StoryEntityRow | null>(null);
   const [creatingEntity, setCreatingEntity] = useState(false);
@@ -155,6 +145,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     | { kind: 'failed'; message: string }
   >({ kind: 'idle' });
   const entityOpenRequest = useRef(0);
+  const threadOpenRequest = useRef(0);
   const [collapsedEntityKinds, setCollapsedEntityKinds] = useState<string[]>([]);
   const [activeTreeKey, setActiveTreeKey] = useState('');
   const [detailRefreshToken, setDetailRefreshToken] = useState(0);
@@ -171,6 +162,11 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   const lastEntityButtonRef = useRef<HTMLButtonElement | null>(null);
   const entityTreeRef = useRef<HTMLUListElement | null>(null);
   const previousSelectedEntityId = useRef<string | null>(null);
+  const entityDeleteFocusPending = useRef(false);
+
+  useEffect(() => {
+    if (entitySearchOpen) entitySearchInputRef.current?.focus();
+  }, [entitySearchOpen]);
 
   const restoreThreadEventFocus = useCallback(() => {
     const eventId = projectEventsReturnEventId.current;
@@ -202,6 +198,8 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     setProjectEventsOpen(false);
     setProjectEventFocusId(null);
     projectEventsReturnFocusRef.current = null;
+    threadOpenRequest.current += 1;
+    setOpeningThreadId(null);
   }, [projectId]);
 
   useEffect(() => {
@@ -242,10 +240,22 @@ export function StoryPanel({ projectId }: { projectId: string }) {
 
   useEffect(() => {
     if (selectedEntityId === null && !creatingEntity && previousSelectedEntityId.current !== null) {
-      lastEntityButtonRef.current?.focus();
+      if (entityDeleteFocusPending.current) {
+        if (loading) return;
+        const firstRow = entityTreeRef.current?.querySelector<HTMLElement>(
+          '[role="treeitem"][data-tree-key^="entity:"]',
+        );
+        (firstRow ?? entityTreeRef.current)?.focus();
+        entityDeleteFocusPending.current = false;
+      } else if (lastEntityButtonRef.current?.isConnected) {
+        lastEntityButtonRef.current.focus();
+      } else {
+        const firstItem = entityTreeRef.current?.querySelector<HTMLElement>('[role="treeitem"]');
+        (firstItem ?? entityTreeRef.current)?.focus();
+      }
     }
     previousSelectedEntityId.current = selectedEntityId;
-  }, [selectedEntityId, creatingEntity]);
+  }, [selectedEntityId, creatingEntity, loading, entities.length]);
 
   const namesById = useMemo(() => new Map([
     ...entities.map((row) => [row.id, row.name] as const),
@@ -260,7 +270,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     const presentKinds = [...new Set(visibleEntities.map((row) => row.kind))];
     return presentKinds.map((id) => ({
       id,
-      label: BUILTIN_KIND_LABELS[id] ?? entityTypes.find((type) => type.id === id)?.label ?? id,
+      label: storyEntityKindLabel(id, entityTypes.find((type) => type.id === id)?.label),
       rows: visibleEntities.filter((row) => row.kind === id),
     }));
   }, [visibleEntities, entityTypes]);
@@ -358,7 +368,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     setEntityPageStart(0);
     setListPageStart(0);
     setActiveThreadNodesId(null);
-    void load(projectId);
+    return load(projectId);
   };
 
   const openProjectEvents = (eventId: string | null) => {
@@ -445,6 +455,67 @@ export function StoryPanel({ projectId }: { projectId: string }) {
     }
   };
 
+  const beginThreadEdit = (row: StoryThreadRow) => {
+    setEditingThreadId(row.id);
+    setThreadEditForm({
+      title: row.title,
+      summary: row.summary,
+      status: row.status,
+      message: '',
+      entityIds: [...row.entity_ids],
+      chapterIds: [...row.chapter_ids],
+    });
+    setThreadEntityQuery('');
+    setThreadEntityOptions({ kind: 'idle' });
+    setThreadChapterQuery('');
+    setThreadEntityLabels(Object.fromEntries([
+      ...entities.map((entity) => [entity.id, entity.name] as const),
+      ...row.entity_ids.map((id) => [id, namesById.get(id) ?? id] as const),
+    ]));
+  };
+
+  const openRelatedStoryline = async (threadId?: string) => {
+    const request = ++threadOpenRequest.current;
+    setOpeningThreadId(threadId ?? null);
+    setProjectEventsOpen(false);
+    setProjectEventFocusId(null);
+    setEntityPageStart(0);
+    setListPageStart(0);
+    setActiveThreadNodesId(null);
+    setFace('threads');
+    await load(projectId);
+    if (request !== threadOpenRequest.current || !threadId) return;
+    const loadedState = useStoryStore.getState();
+    if (loadedState.projectId !== projectId || loadedState.face !== 'threads') {
+      setOpeningThreadId(null);
+      return;
+    }
+
+    const result = await fetchStoryThread(projectId, threadId);
+    if (request !== threadOpenRequest.current) return;
+    const currentState = useStoryStore.getState();
+    if (currentState.projectId !== projectId || currentState.face !== 'threads') {
+      setOpeningThreadId(null);
+      return;
+    }
+    setOpeningThreadId(null);
+    if (result.kind !== 'ok') {
+      useStoryStore.setState({
+        notice: result.kind === 'not-found'
+          ? '这条故事线已经不存在，请重新读取。'
+          : result.kind === 'unauthorized'
+            ? '登录状态已失效，无法打开故事线。'
+            : `故事线读不到：${result.detail}`,
+      });
+      return;
+    }
+    useStoryStore.setState((state) => ({
+      threads: [result.thread, ...state.threads.filter((row) => row.id !== result.thread.id)],
+    }));
+    setListPageStart(0);
+    beginThreadEdit(result.thread);
+  };
+
   const patchSelectedEntity = async (
     entityId: string,
     patch: { name?: string; summary?: string },
@@ -464,6 +535,16 @@ export function StoryPanel({ projectId }: { projectId: string }) {
       entities: state.entities.map((row) => row.id === updated.id ? updated : row),
     }));
     setSelectedEntityRow(updated);
+  };
+
+  const handleEntityDeleted = () => {
+    entityDeleteFocusPending.current = true;
+    lastEntityButtonRef.current = null;
+    setSelectedEntityId(null);
+    setSelectedEntityRow(null);
+    setRemoteEntityState({ kind: 'idle' });
+    setEntityPageStart(0);
+    void searchEntities(projectId);
   };
 
   const searchThreadEntities = async () => {
@@ -589,12 +670,23 @@ export function StoryPanel({ projectId }: { projectId: string }) {
   return (
     <section
       aria-label="故事资料"
-      className="flex h-full min-h-0 flex-col gap-4 overflow-hidden bg-surface p-4"
+      className="flex h-full min-h-0 flex-col gap-2 overflow-hidden rounded-window bg-surface p-3"
       data-testid="story-panel"
     >
         {/* 页头一行（Figma 204）：左边是这一面的名字与体量，右边是搜索与「＋ 新建资料」。
             设计里没有标签条 —— 六条面都挂到名字后面那颗小箭头上（`切换资料面`）。 */}
         <header className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[12px]">
+          {face === 'entities' && (selectedEntityId !== null || creatingEntity) ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              aria-label="返回"
+              className="shrink-0"
+              onClick={creatingEntity ? cancelCreateEntity : closeEntity}
+            >
+              返回
+            </Button>
+          ) : null}
           <div className="relative flex items-center gap-1">
             <h2 className="text-[15px] font-semibold">{face === 'entities' ? '故事资料' : currentFace?.label}</h2>
             <button
@@ -677,7 +769,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                       <option value="">全部</option>
                       {entityTypes.map((type) => (
                         <option key={type.id} value={type.id}>
-                          {type.label}
+                          {storyEntityKindLabel(type.id, type.label)}
                         </option>
                       ))}
                     </select>
@@ -696,7 +788,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                       <option value="">全部</option>
                       {ENTITY_STATUSES.map((status) => (
                         <option key={status} value={status}>
-                          {status}
+                          {storyEntityStatusLabel(status)}
                         </option>
                       ))}
                     </select>
@@ -716,19 +808,44 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             >
               <Refresh className="size-4" aria-hidden />
             </button>
-            <input
-              aria-label="搜索设定"
-              className="h-8 w-56 min-w-0 rounded-full bg-field px-3 text-[12px] text-ink placeholder:text-ink-3"
-              placeholder="按名字或简介搜索"
-              value={filters.q}
-              onChange={(event) => setFilters({ q: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') {
-                  event.preventDefault();
-                  searchEntityTree();
-                }
-              }}
-            />
+            <div className="relative">
+              <button
+                ref={entitySearchButtonRef}
+                type="button"
+                aria-label={entitySearchOpen ? '关闭搜索' : '搜索设定'}
+                aria-expanded={entitySearchOpen}
+                aria-controls="story-entity-search"
+                onClick={() => setEntitySearchOpen((open) => !open)}
+                className="grid size-8 place-items-center rounded-control text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <Search className="size-4" aria-hidden />
+              </button>
+              {entitySearchOpen ? (
+                <div className="absolute right-0 top-9 z-30 w-56 rounded-lg border border-line bg-surface p-1 shadow-overlay">
+                  <input
+                    ref={entitySearchInputRef}
+                    id="story-entity-search"
+                    aria-label="搜索设定"
+                    className="h-8 w-full min-w-0 rounded-control bg-field px-3 text-[12px] text-ink placeholder:text-ink-3"
+                    placeholder="按名字或简介搜索"
+                    value={filters.q}
+                    onChange={(event) => setFilters({ q: event.target.value })}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        searchEntityTree();
+                        setEntitySearchOpen(false);
+                        entitySearchButtonRef.current?.focus();
+                      } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        setEntitySearchOpen(false);
+                        entitySearchButtonRef.current?.focus();
+                      }
+                    }}
+                  />
+                </div>
+              ) : null}
+            </div>
             <Button
               size="sm"
               variant="primary"
@@ -782,6 +899,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 ref={entityTreeRef}
                 role="tree"
                 aria-label="人物与地点资料树"
+                tabIndex={-1}
                 onKeyDown={handleEntityTreeKeyDown}
                 className="min-h-0 flex-1 overflow-auto text-[13px]"
               >
@@ -821,10 +939,11 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                                   title={row.name}
                                   data-tree-key={`entity:${row.id}`}
                                   data-tree-group={group.id}
+                                  data-story-entity-button
                                   tabIndex={entityTreeTabIndex(`entity:${row.id}`)}
                                   className={cn(
                                     'min-w-0 flex-1 whitespace-normal break-words rounded-control px-2 py-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent',
-                                    selectedEntityId === row.id ? 'bg-hover-2 text-ink' : 'hover:bg-hover-2',
+                                    selectedEntityId === row.id ? 'bg-accent-tint text-ink' : 'hover:bg-hover-2',
                                   )}
                                   onFocus={(event) => setActiveTreeKey(event.currentTarget.dataset.treeKey ?? '')}
                                   onClick={(event) => {
@@ -843,7 +962,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                                   ) : null}
                                 </button>
                                 {selectedEntityId === row.id ? (
-                                  <Check className="mt-1 size-3.5 shrink-0 text-ink-3" aria-hidden />
+                                  <Check className="mt-1 size-3.5 shrink-0 text-accent" aria-hidden />
                                 ) : null}
                                 {/* 设计里这一行只有名字与简介；来源文档在右边卡片的 ⋯ 里打开。 */}
                               </li>
@@ -887,20 +1006,22 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 key={`${projectId}:${selectedEntity.id}`}
                 projectId={projectId}
                 entity={selectedEntity}
-                kindLabel={BUILTIN_KIND_LABELS[selectedEntity.kind] ?? entityTypes.find((type) => type.id === selectedEntity.kind)?.label ?? selectedEntity.kind}
+                kindLabel={storyEntityKindLabel(selectedEntity.kind, entityTypes.find((type) => type.id === selectedEntity.kind)?.label)}
                 namesById={namesById}
+                entityOptions={entities.map((row) => ({ id: row.id, label: row.name }))}
                 entitySummaries={Object.fromEntries(entities.map((row) => [row.id, row.summary]))}
                 relationTypes={relationTypes}
                 sourcePath={sourceOf(selectedEntity)}
                 refreshToken={detailRefreshToken}
                 onOpenSource={openSource}
                 onOpenEntity={openEntity}
+                onEditStoryline={(threadId) => void openRelatedStoryline(threadId)}
                 onUpdate={patchSelectedEntity}
                 onUpdateRelationship={(row, patch) => patchRelationship(row, patch)}
                 onEntityReloaded={acceptEntityReload}
+                onDeleteEntity={handleEntityDeleted}
                 onCreateRelationship={(args) => addRelationship(args)}
                 onRelationshipCreated={() => setDetailRefreshToken((token) => token + 1)}
-                onBack={closeEntity}
               />
             ) : remoteEntityState.kind !== 'idle' ? (
               <div className="flex min-h-0 items-center justify-center rounded-lg border border-dashed border-line p-4 text-center text-[12px] text-ink-3">
@@ -909,7 +1030,6 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 ) : (
                   <div>
                     <p role="alert">无法打开资料：{remoteEntityState.message}</p>
-                    <Button size="sm" variant="ghost" className="mt-2" onClick={closeEntity}>返回人物与地点</Button>
                   </div>
                 )}
               </div>
@@ -928,9 +1048,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             {visibleRelationships.map((row) => (
               <li key={row.id} className="flex items-center gap-2 border-b border-line py-1.5" data-story-result-card>
                 <span className="font-medium">{namesById.get(row.source_entity_id) ?? row.source_entity_id}</span>
-                <span className="text-ink-2">{row.relation_type}</span>
+                <span className="text-ink-2">{storyRelationTypeLabel(row.relation_type, relationTypes)}</span>
                 <span className="font-medium">{namesById.get(row.target_entity_id) ?? row.target_entity_id}</span>
-                <span className="ml-auto text-ink-3">{row.confidence}</span>
+                <span className="ml-auto text-ink-3">{storyConfidenceLabel(row.confidence)}</span>
               </li>
             ))}
             {relationships.length === 0 ? (
@@ -972,7 +1092,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 <option value="">选择类型</option>
                 {relationTypes.map((type) => (
                   <option key={type.id} value={type.id}>
-                    {type.id}
+                    {storyRelationTypeLabel(type.id, relationTypes)}
                   </option>
                 ))}
               </select>
@@ -1017,7 +1137,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                     ? namesById.get(row.object_entity_id) ?? row.object_entity_id
                     : row.object_value}
                 </span>
-                <span className="ml-auto shrink-0 text-ink-3">{row.confidence}</span>
+                <span className="ml-auto shrink-0 text-ink-3">{storyConfidenceLabel(row.confidence)}</span>
                 {/* 状态是这一行的事实，选项只给服务端接受的那几个；答复回来之前不许再改一次。 */}
                 <select
                   aria-label="事实状态"
@@ -1027,7 +1147,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 >
                   {FACT_STATUSES.map((status) => (
                     <option key={status} value={status}>
-                      {status}
+                      {storyFactStatusLabel(status)}
                     </option>
                   ))}
                 </select>
@@ -1114,6 +1234,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
             className="min-h-0 flex-1 overflow-auto text-[13px]"
             data-testid="story-thread-list"
           >
+            {openingThreadId ? <li role="status" className="py-2 text-[12px] text-ink-3">正在打开关联故事线…</li> : null}
             {visibleThreads.map((row) => (
               <li
                 key={row.id}
@@ -1124,35 +1245,20 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 truncate font-medium" title={row.title}>{row.title}</span>
                   <span className="min-w-0 flex-1 truncate text-ink-2" title={row.summary}>{row.summary}</span>
-                  <span className="shrink-0 text-ink-3" title={row.status}>
-                    {row.status} · {THREAD_STATUS_LABELS[row.status as keyof typeof THREAD_STATUS_LABELS] ?? row.status}
+                  <span className="shrink-0 text-ink-3" title={storyThreadStatusLabel(row.status)}>
+                    {storyThreadStatusLabel(row.status)}
                   </span>
                   <Button
                     size="xs"
                     variant="quiet"
                     aria-label={`编辑故事线 ${row.title}`}
-                    disabled={patchingThread !== null}
+                    disabled={patchingThread !== null || openingThreadId !== null}
                     onClick={() => {
                       if (editingThreadId === row.id) {
                         setEditingThreadId(null);
                         return;
                       }
-                      setEditingThreadId(row.id);
-                      setThreadEditForm({
-                        title: row.title,
-                        summary: row.summary,
-                        status: row.status,
-                        message: '',
-                        entityIds: [...row.entity_ids],
-                        chapterIds: [...row.chapter_ids],
-                      });
-                      setThreadEntityQuery('');
-                      setThreadEntityOptions({ kind: 'idle' });
-                      setThreadChapterQuery('');
-                      setThreadEntityLabels(Object.fromEntries([
-                        ...entities.map((entity) => [entity.id, entity.name] as const),
-                        ...row.entity_ids.map((id) => [id, namesById.get(id) ?? id] as const),
-                      ]));
+                      beginThreadEdit(row);
                     }}
                   >
                     {editingThreadId === row.id ? '取消编辑' : '编辑'}
@@ -1179,7 +1285,7 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                       >
                         {THREAD_STATUSES.map((status) => (
                           <option key={status} value={status}>
-                            {status} · {THREAD_STATUS_LABELS[status]}
+                            {storyThreadStatusLabel(status)}
                           </option>
                         ))}
                       </select>
@@ -1236,7 +1342,9 @@ export function StoryPanel({ projectId }: { projectId: string }) {
                             const selected = threadEditForm.entityIds.includes(entity.id);
                             return (
                               <li key={entity.id} className="flex items-center gap-2">
-                                <span className="min-w-0 flex-1 truncate" title={entity.name}>{entity.name} · {entity.kind} · {entity.status}</span>
+                                <span className="min-w-0 flex-1 truncate" title={entity.name}>
+                                  {entity.name} · {storyEntityKindLabel(entity.kind)} · {storyEntityStatusLabel(entity.status)}
+                                </span>
                                 <Button
                                   size="xs"
                                   variant="quiet"
