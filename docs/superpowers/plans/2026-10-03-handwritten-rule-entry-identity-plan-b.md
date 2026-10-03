@@ -232,11 +232,13 @@ def test_plan_roundtrips_through_the_real_parser():
 
 **Interfaces:** §1.2/§1.3 的 DTO 和 GET；两个 writer 委托同协调器，但 response_mode 明确区分。
 
-- [ ] **Step 1: 写 RED。** editor 回执含 source/after 指纹、行号和父/子 IDs；GET 恢复同一回执；父操作 document/project 不匹配同形 404；读取未知/legacy 回执不执行写入；notes 插件改写后只返状态/指纹/计数。公开 DTO 超限、错误对象、metadata/secret 禁泄漏各一条测试。
-- [ ] **Step 2: RED 命令。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_http_documents_router.py`。Windows TestClient socketpair 若阻塞，记录确切错误并用直接 handler/transport 验证补充；不得把替代验证标成完整 TestClient 门通过。
-- [ ] **Step 3: 薄接线。** editor save 成功后调 coordinate；同 ID replay 走 persisted receipt。GET 只白名单返回；notes 在插件后保存完成再调 information 模式。异常分类为稳定 code，safe_error_message 仅补充可读描述，不能把 exception 文本当状态协议。
-- [ ] **Step 4: 运行 GREEN。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_document_workspace.py tests/test_http_documents_router.py tests/test_project_entry.py tests/test_backend_bootstrap.py`。
-- [ ] **Step 5: vaultguard 与记录。** 独立 PowerShell 会话运行 `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_backend_bootstrap.py`；保存确切结果和环境阻塞。
+- [x] **Step 1: 写 RED。** editor 回执含 source/after 指纹、行号和父/子 IDs；GET 恢复同一回执；父操作 document/project 不匹配同形 404；读取未知/legacy 回执不执行写入；notes 插件改写后只返状态/指纹/计数。公开 DTO 超限、错误对象、metadata/secret 禁泄漏各一条测试。
+- [x] **Step 2: RED 命令。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_http_documents_router.py`。Windows TestClient socketpair 若阻塞，记录确切错误并用直接 handler/transport 验证补充；不得把替代验证标成完整 TestClient 门通过。
+- [x] **Step 3: 薄接线。** editor save 成功后调 coordinate；同 ID replay 走 persisted receipt。GET 只白名单返回；notes 在插件后保存完成再调 information 模式。异常分类为稳定 code，safe_error_message 仅补充可读描述，不能把 exception 文本当状态协议。
+- [x] **Step 4: 运行 GREEN。** `.venv\Scripts\python.exe -m pytest -q tests/test_story_marker_promotion_api.py tests/test_document_workspace.py tests/test_http_documents_router.py tests/test_project_entry.py tests/test_backend_bootstrap.py`。
+- [x] **Step 5: vaultguard 与记录。** 独立 PowerShell 会话运行 `$env:PYTHONPATH='tests'; .venv\Scripts\python.exe -m pytest -q -p vaultguard tests/test_story_marker_promotion_api.py tests/test_backend_bootstrap.py`；保存确切结果和环境阻塞。
+
+> **2026-10-03 完成。** 两条路径都接了：编辑器（`2f268f7`）与 `/api/notes` 的 information 模式（`b8575b2`，含经授权的 `#_parent_operation_problem` 收窄——`save_path` 的 journal 行合法地没有 document id）。RED 是行为红，GREEN：transport 文件 9 passed；回归只余两条已知 WinError 1314。证据与未闭合见 `DEV-20261003-024`/`DEV-20261003-025`。**未做**：`save_path` 让 journal 记上文档身份这层更深修正（另行立项）。
 
 ### Task 5: 前端完整 DTO、ChangeSet 与可验证合并
 
@@ -260,10 +262,10 @@ export interface PromotionReceipt {
 
 公开 `edits` 的 removeText 只允许完整机器 marker 行，不能借此传任意正文替换。不存在两套 edits/insertions 并行消费协议；旧设计 §4.4 的 insertions 字段在实施前同步改为 edits。
 
-- [ ] **Step 1: service RED。** malformed 字段、空计划、重复位置、NaN/小数/越界、错 marker 类型、removeText 不匹配、source hash 不符、预算超限、非 BMP/CRLF、重复回执全部覆盖。`SaveResult.ok` 明确保留 authorFingerprint、最终 fingerprint、storySync 与 receiptPhase。`outcomeOf` 必须保留这些字段，不能只传 fingerprint/replayed。
-- [ ] **Step 2: ChangeSet RED。** 純插入从 source 字符串计算 offset，多笔 ChangeSpec 一次构建，全部相对于原正文；不要每插一行重新计算后续 source 行号。正文没有 LF 或存在 CRLF 时按契约验证/规范化，不允许 Python splitlines 与 JS 只认 LF 对同一快照得出不同结果。
-- [ ] **Step 3: 建立可靠本地编辑链。** `MarkdownEditor` 上报真实 `update.changes` 与 before/after 文本；store 记录发送快照 generation/revision 和之后 compose 的 ChangeSet。setDraft 的程序化整篇替换标记为不可自动合并，不能通过文本相似度猜回原段落。
-- [ ] **Step 4: 变换并自检。** 不触及目标标题/marker 行且本地链的 before/after 验证通过时使用 CodeMirror ChangeSet 变换；否则返回 conflict，不忽略插入。
+- [x] **Step 1: service RED。** malformed 字段、空计划、重复位置、NaN/小数/越界、错 marker 类型、removeText 不匹配、source hash 不符、预算超限、非 BMP/CRLF、重复回执全部覆盖。`SaveResult.ok` 明确保留 authorFingerprint、最终 fingerprint、storySync 与 receiptPhase。`outcomeOf` 必须保留这些字段，不能只传 fingerprint/replayed。
+- [x] **Step 2: ChangeSet RED。** 純插入从 source 字符串计算 offset，多笔 ChangeSpec 一次构建，全部相对于原正文；不要每插一行重新计算后续 source 行号。正文没有 LF 或存在 CRLF 时按契约验证/规范化，不允许 Python splitlines 与 JS 只认 LF 对同一快照得出不同结果。
+- [x] **Step 3: 建立可靠本地编辑链。** `MarkdownEditor` 上报真实 `update.changes` 与 before/after 文本；store 记录发送快照 generation/revision 和之后 compose 的 ChangeSet。setDraft 的程序化整篇替换标记为不可自动合并，不能通过文本相似度猜回原段落。
+- [x] **Step 4: 变换并自检。** 不触及目标标题/marker 行且本地链的 before/after 验证通过时使用 CodeMirror ChangeSet 变换；否则返回 conflict，不忽略插入。
 
 ```ts
 import { ChangeSet, Text } from '@codemirror/state';
@@ -286,8 +288,10 @@ export function mergeMappedChanges(sent: string, local: ChangeSet, server: Chang
 
 该函数只负责已证明可合并的 ChangeSet；它的成功不能代替 source 指纹、目标行冲突检查和 currentDraft 精确匹配。无映射时不能调用它。
 
-- [ ] **Step 5: 原子 store 更新 RED/GREEN。** source 等于 current 时 clean；current 含更新时 merged 保持 dirty；conflict/IME pending 不清草稿。一次 set 同时更新 baseContent、draft、baseFingerprint、editor request、receipt 去重状态，不能先 set value 后发 request 导致整篇 effect 抢跑。
-- [ ] **Step 6: 运行。** `npm --prefix frontend test -- src/domain/markerInsertions.test.ts src/services/documents.test.ts src/state/documents.test.ts`。测试必须断言 baseContent 是服务端已保存的 promotedSent，不是尚未保存的最新 draft。
+- [x] **Step 5: 原子 store 更新 RED/GREEN。** source 等于 current 时 clean；current 含更新时 merged 保持 dirty；conflict/IME pending 不清草稿。一次 set 同时更新 baseContent、draft、baseFingerprint、editor request、receipt 去重状态，不能先 set value 后发 request 导致整篇 effect 抢跑。
+- [x] **Step 6: 运行。** `npm --prefix frontend test -- src/domain/markerInsertions.test.ts src/services/documents.test.ts src/state/documents.test.ts`。测试必须断言 baseContent 是服务端已保存的 promotedSent，不是尚未保存的最新 draft。
+
+> **2026-10-03 完成（前端接线）。** `fdfe0bf`：唯一映射点 `storySyncReceipt.ts`、有界通知 `state/storySync.ts`、`StorySyncNotice`、`markerInsertions.ts` 223 行纯新增、`SaveResult.ok` 四字段、一次 set 的原子结算、共用保存执行器（保存按钮与 Ctrl+S 同一入口）。父会话复核：typecheck exit 0、聚焦 7 文件 177 passed、全量 9 failed 与基线同名同数；六处突变全部咬住并已还原。**未闭合**：① Step 6 的**真浏览器门未过**——`browser-tests/marker-promotion.spec.ts` 不存在（属 Task 7 交付物），且 `browser-tests/pythonCommand.ts#backendPython` 默认 POSIX 路径需 `STORYIDE_PYTHON` 覆盖；带该覆盖时既有两条 spec 真浏览器 7 passed，**没有**声称 marker-promotion 通过；② `receiptPhase` 由客户端推导（线上 GET 无 `phase`）；③ `clearSyncHold` 无 UI 调用者。
 
 ### Task 6: autosave、手动保存、unknown 恢复共用链路
 
