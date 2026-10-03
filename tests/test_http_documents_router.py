@@ -14,6 +14,7 @@ def test_document_identity_routes_live_in_a_main_independent_router():
         ("/documents/{document_id}/content", ["PUT"]),
         ("/documents/{document_id}/fingerprint", ["GET"]),
         ("/documents/operations/{operation_id}", ["GET"]),
+        ("/documents/{document_id}/story-sync-receipts/{author_operation_id}", ["GET"]),
         ("/documents/scan", ["POST"]),
         ("/documents/trash", ["POST"]),
         ("/documents/restore", ["POST"]),
