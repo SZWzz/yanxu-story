@@ -263,3 +263,49 @@ def expected_binding_problems(expected_bindings: Any, bindings: Any) -> list[str
     for key in sorted(binding_set - expected_set):
         problems.append(f"binding_unexpected: {key[0]}[{key[1]}] -> {key[2]}:{key[3]}")
     return problems
+
+
+STATUS_SYNCED = "synced"
+STATUS_BLOCKED_DEPENDENCY = "blocked_dependency"
+
+
+def build_rule_save_receipt(
+    *,
+    project_id: str,
+    document_id: str,
+    author_operation_id: str,
+    trigger_module: str,
+    status: str = STATUS_SYNCED,
+    promotion_documents: Mapping[str, Mapping[str, Any]] | None = None,
+    skipped: Any = (),
+    needs_decision: Any = (),
+    warnings: Any = (),
+    blocked_dependency: Any = None,
+) -> dict[str, Any]:
+    """组装一次作者保存的**内部**回执（§1.2 的形状）；对外仍必须过 `project_public_receipt`。
+
+    promotion ID **由 receipt ID 派生**，不接受调用方自带：同一次作者保存最多一次子写入这条约束
+    写在 ID 里，所以这里对每个文档强制覆盖 `promotion_id`。
+    """
+
+    receipt_id = story_rule_receipt_id(project_id, document_id, author_operation_id)
+    receipt: dict[str, Any] = {
+        "status": str(status),
+        "receipt_id": receipt_id,
+        "author_operation_id": str(author_operation_id),
+        "trigger_module": str(trigger_module),
+        "needs_decision": list(needs_decision),
+        "warnings": list(warnings),
+    }
+    if blocked_dependency is not None:
+        receipt["blocked_dependency"] = blocked_dependency
+    if promotion_documents is not None:
+        promotion_id = promotion_id_for(receipt_id)
+        receipt["promotion"] = {
+            "documents": {
+                str(path): {**dict(document), "promotion_id": promotion_id}
+                for path, document in promotion_documents.items()
+            },
+            "skipped": list(skipped),
+        }
+    return receipt
