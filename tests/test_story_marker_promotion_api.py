@@ -145,3 +145,58 @@ def test_unknown_only_recovers_with_complete_child_evidence():
         plan_bytes=1,
         budget_bytes=100,
     ) == "outcome_unknown"
+
+
+from types import SimpleNamespace
+
+from backend.story_save_receipts import bound_entries_from_applied, collection_for_record_type
+
+
+def test_record_types_map_to_their_parsed_collections():
+    assert collection_for_record_type("entity", "world") == "world"
+    assert collection_for_record_type("entity", "entities") == "entities"
+    assert collection_for_record_type("relationship", "relations") == "relationships"
+    assert collection_for_record_type("fact", "relations") == "facts"
+    assert collection_for_record_type("thread", "threads") == "threads"
+    assert collection_for_record_type("nonsense", "relations") is None
+
+
+def test_bound_entries_use_the_receipt_index_and_carry_the_real_record_id():
+    entries = {
+        "entities": [{"name": "甲", "source_line": 4}, {"name": "乙", "source_line": 7}],
+    }
+    applied = [
+        SimpleNamespace(entry_index=1, record_type="entity", record_id="ent_b", action="created"),
+        SimpleNamespace(entry_index=0, record_type="entity", record_id="ent_a", action="updated"),
+    ]
+
+    bound = bound_entries_from_applied(applied, entries, module="entities")
+
+    assert [(item.record_id, item.entry_index, item.entry["name"]) for item in bound] == [
+        ("ent_b", 1, "乙"),
+        ("ent_a", 0, "甲"),
+    ]
+    assert all(item.collection == "entities" and item.record_type == "entity" for item in bound)
+
+
+def test_out_of_range_or_unknown_entries_are_skipped_not_guessed():
+    entries = {"entities": [{"name": "甲"}]}
+    applied = [
+        SimpleNamespace(entry_index=5, record_type="entity", record_id="ent_x", action="created"),
+        SimpleNamespace(entry_index=0, record_type="nonsense", record_id="x", action="created"),
+        SimpleNamespace(entry_index=0, record_type="entity", record_id="", action="created"),
+        SimpleNamespace(entry_index=0, record_type="entity", record_id="ent_a", action="unchanged"),
+    ]
+
+    bound = bound_entries_from_applied(applied, entries, module="entities")
+
+    assert [(item.record_id, item.entry_index) for item in bound] == [("ent_a", 0)]
+
+
+def test_world_entries_land_in_the_world_collection():
+    entries = {"world": [{"name": "雾港", "source_line": 4}]}
+    applied = [SimpleNamespace(entry_index=0, record_type="entity", record_id="ent_w", action="created")]
+
+    bound = bound_entries_from_applied(applied, entries, module="world")
+
+    assert [(item.collection, item.record_id) for item in bound] == [("world", "ent_w")]

@@ -140,3 +140,47 @@ def promotion_decision(
         # 否则不去处理别人的新版本。
         return PROMOTION_SOURCE_MISMATCH
     return PROMOTION_START
+
+
+#: 记录类型 → 它所属的解析集合（world 与 entities 都产出 entity，靠模块区分）。
+COLLECTION_BY_RECORD_TYPE = {
+    "relationship": "relationships",
+    "fact": "facts",
+    "thread": "threads",
+}
+
+
+def collection_for_record_type(record_type: str, module: str) -> str | None:
+    """记录类型 + 触发模块 → 解析结果里的集合名；不认识就回 `None`（调用方跳过，不猜）。"""
+
+    if record_type == "entity":
+        return "world" if module == "world" else "entities"
+    return COLLECTION_BY_RECORD_TYPE.get(record_type)
+
+
+def bound_entries_from_applied(
+    applied: Any, entries_by_collection: Any, *, module: str
+) -> list[Any]:
+    """把 Plan A 的**真实成功回执**（`applied_entries`）变成补写计划要的绑定。
+
+    只用回执里的 `entry_index` 取同快照条目 —— **不**按名字/位置反查记录，这正是"稳定身份"的前提。
+    下标越界或记录类型不认识的条目直接跳过（宁可少补一个 marker，也不补错地方）。
+    """
+
+    from .story_marker_promotion import BoundRuleEntry
+
+    bound: list[Any] = []
+    for item in applied or ():
+        record_type = str(getattr(item, "record_type", "") or "")
+        record_id = str(getattr(item, "record_id", "") or "")
+        collection = collection_for_record_type(record_type, module)
+        if collection is None or not record_id:
+            continue
+        rows = list((entries_by_collection or {}).get(collection) or [])
+        entry_index = int(getattr(item, "entry_index", -1))
+        if not 0 <= entry_index < len(rows):
+            continue
+        bound.append(
+            BoundRuleEntry(collection, entry_index, rows[entry_index], record_type, record_id)
+        )
+    return bound
