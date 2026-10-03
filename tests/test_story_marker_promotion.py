@@ -164,7 +164,13 @@ def test_the_self_check_rejects_a_plan_that_would_move_an_entry():
     assert problems and "self_check" in problems[0]
 
 
-def test_a_missing_parser_is_reported_instead_of_silently_skipping_the_self_check():
+def test_a_missing_parser_is_reported_instead_of_silently_skipping_the_self_check(monkeypatch):
+    """真解析器到位后，这条要**注入**缺失，不能靠它不存在。"""
+
+    from backend import story_marker_promotion
+
+    monkeypatch.setattr(story_marker_promotion, "_default_reparse", lambda *args, **kwargs: None)
+
     edits, problems = plan_marker_edits(
         "entities", PEOPLE, [bind(entry("甲", source_line=4), "ent_a")], project_id="p", path="人物.md"
     )
