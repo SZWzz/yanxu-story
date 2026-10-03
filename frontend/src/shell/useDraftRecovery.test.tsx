@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/react';
+import { ChangeSet } from '@codemirror/state';
 
 import { useDraftRecovery } from './useDraftRecovery';
 import { recoveryStore } from '../services/recovery';
@@ -22,6 +23,9 @@ function draft(overrides: Partial<DocumentDraft> = {}): DocumentDraft {
     dirty: false,
     selection: null,
     scrollTop: 0,
+    revision: 0,
+    localChanges: ChangeSet.empty('服务器版本'.length),
+    sentSnapshot: null,
     ...overrides,
   };
 }

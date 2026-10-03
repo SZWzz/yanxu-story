@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { ChangeSet } from '@codemirror/state';
 
 import { textStats } from '../domain/markdown';
 
@@ -39,6 +40,26 @@ export interface EditorSelectionRequest {
   token: number;
 }
 
+/**
+ * One real editor transaction (Plan B Task 5 Step 3). `changes` is CodeMirror's own
+ * ChangeSet from `update.changes`; `beforeText`/`afterText` are the document on both
+ * sides of it. `programmatic` marks a whole-document replacement the app made itself
+ * (an Agent result, an accepted server version) — there is no author transaction there,
+ * so a local→server merge must not pretend it can map through it.
+ */
+export interface DocumentEdit {
+  changes: ChangeSet;
+  beforeText: string;
+  afterText: string;
+  programmatic: boolean;
+}
+
+/** The snapshot a write was sent from, with the buffer generation it belonged to. */
+export interface SentSnapshot {
+  content: string;
+  revision: number;
+}
+
 export interface DocumentDraft extends DocumentDescriptor {
   draft: string;
   baseContent: string;
@@ -51,6 +72,20 @@ export interface DocumentDraft extends DocumentDescriptor {
   dirty: boolean;
   selection: { start: number; end: number } | null;
   scrollTop: number;
+  /**
+   * Monotonic per-document generation of the buffer. A response may only settle the
+   * generation it actually saw; anything newer must go through the merge.
+   */
+  revision: number;
+  /**
+   * The proven `sentContent → draft` mapping, or `null` when no such mapping exists.
+   * `null` is not a failure: it is the honest answer for a programmatic whole-document
+   * replacement, and it is what forces the promotion path into `conflict` instead of
+   * guessing by text similarity.
+   */
+  localChanges: ChangeSet | null;
+  /** The exact text and generation the last write went out with. */
+  sentSnapshot: SentSnapshot | null;
 }
 
 /** What the save machine currently knows about one document (UI projection). */
@@ -68,6 +103,43 @@ export interface RemoteVersion {
   fingerprint: string;
 }
 
+/**
+ * The minimal change the editor should apply for a settled promotion. The component only
+ * applies it when the document still equals `beforeText`, confirms silently when it
+ * already equals `afterText`, and reports a conflict otherwise (Plan B Task 7 Step 1).
+ */
+export interface EditorEditRequest {
+  documentId: string;
+  token: number;
+  beforeText: string;
+  afterText: string;
+  changes: ChangeSet;
+}
+
+/** Everything a settled promotion changes, applied by the store in one `set`. */
+export interface SyncSettlementPayload {
+  /** The exact text this save sent — the source of the server change set. */
+  sentContent: string;
+  /** The text the server actually saved after the promotion; the next base. */
+  promotedContent: string;
+  /** What the buffer should hold afterwards (equal to promotedSent when nothing changed). */
+  draft: string;
+  /** The promoted fingerprint: the version the next conditional write must claim. */
+  fingerprint: string;
+  promotionId: string;
+  /** Null when the whole-document write-back is the only way to get there. */
+  editorChanges: ChangeSet | null;
+}
+
+/**
+ * A receipt that could not be settled: the buffer and the base both stay untouched, no
+ * further write may go out for this document, and the author is shown why.
+ */
+export interface SyncHold {
+  promotionId: string;
+  codes: string[];
+}
+
 interface DocumentsState {
   openDocuments: DocumentDraft[];
   activeDocumentId: string | null;
@@ -79,6 +151,13 @@ interface DocumentsState {
   openRequest: OpenPathRequest | null;
   openRequestSequence: number;
   editorSelectionRequest: EditorSelectionRequest | null;
+  /** Per-document minimal-change request produced by a settled promotion. */
+  editorEditRequests: Record<string, EditorEditRequest>;
+  editorRequestSequence: number;
+  /** Promotion ids already applied per document: a re-delivered receipt is a no-op. */
+  appliedPromotionIds: Record<string, string[]>;
+  /** Receipts that could not be settled; while one exists, no write may go out. */
+  syncHolds: Record<string, SyncHold>;
   /**
    * A locally recovered draft the author has not accepted yet. It is never
    * applied on its own: the server version may have moved on while the browser
@@ -98,7 +177,31 @@ interface DocumentsState {
   requestEditorSelection: (documentId: string, range: { start: number; end: number }, token: number) => void;
   clearEditorSelectionRequest: (documentId: string, token: number) => void;
   setActive: (documentId: string) => void;
-  updateDraft: (documentId: string, draft: string) => void;
+  /**
+   * Records a buffer change. Pass the editor's real transaction when there is one so the
+   * local chain stays provable; omit it (or mark it `programmatic`) for a whole-document
+   * replacement, which deliberately drops the chain.
+   */
+  updateDraft: (documentId: string, draft: string, edit?: DocumentEdit) => void;
+  /**
+   * Binds a write to the exact buffer generation it carried and rebases the local chain
+   * on it. Returns null when the buffer no longer holds `content` — the caller must not
+   * pretend that write's response can be merged into something it never saw.
+   */
+  captureSentSnapshot: (documentId: string, content: string) => SentSnapshot | null;
+  /**
+   * Settles one promotion **atomically**: baseContent, draft, baseFingerprint, the editor
+   * request and the receipt dedup list all move in a single `set`. Two writes here would
+   * leave a window where the store already says "promoted" while the editor has not
+   * received the minimal change yet, and the whole-document effect would win that race.
+   */
+  applySyncSettlement: (documentId: string, settlement: SyncSettlementPayload) => void;
+  /** Records a receipt that must not be applied; freezes further writes for the document. */
+  applySyncHold: (documentId: string, hold: SyncHold) => void;
+  /** The author re-queried and the server answered; the freeze can be lifted. */
+  clearSyncHold: (documentId: string) => void;
+  /** The editor consumed (or refused) the promotion request; drop it so it cannot replay. */
+  clearEditorEditRequest: (documentId: string, token: number) => void;
   setSelection: (documentId: string, selection: { start: number; end: number } | null) => void;
   setScrollTop: (documentId: string, scrollTop: number) => void;
   markSaved: (documentId: string, fingerprint: string) => void;
@@ -128,6 +231,47 @@ function isDirty(draft: string, baseContent: string): boolean {
   return draft !== baseContent;
 }
 
+/** How many promotion ids one document remembers. Re-delivery is rare; unbounded growth is not. */
+const APPLIED_PROMOTION_LIMIT = 20;
+
+/** An empty chain that is exactly "this text, unchanged". */
+function emptyChain(text: string): ChangeSet {
+  return ChangeSet.empty(text.length);
+}
+
+/** A record without one key, without mutating the original. */
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) return record;
+  const next = { ...record };
+  delete next[key];
+  return next;
+}
+
+/**
+ * The next generation of one draft after a buffer change.
+ *
+ * The chain is only extended when the editor's own report agrees with what the store
+ * held (`beforeText`) and with what it is being told now (`afterText`). Any other
+ * arrival — a plain `updateDraft(id, text)` from a non-editor caller, a whole-document
+ * replacement, a stale transaction — makes the mapping unprovable, so it becomes `null`.
+ */
+function withDraftChange(document: DocumentDraft, draft: string, edit?: DocumentEdit): DocumentDraft {
+  const revision = document.revision + 1;
+  const provable =
+    edit !== undefined
+    && !edit.programmatic
+    && edit.beforeText === document.draft
+    && edit.afterText === draft
+    && document.localChanges !== null;
+  return {
+    ...document,
+    draft,
+    revision,
+    dirty: isDirty(draft, document.baseContent),
+    localChanges: provable ? document.localChanges!.compose(edit!.changes) : null,
+  };
+}
+
 const base = create<DocumentsState>()((set, get) => ({
   openDocuments: [],
   activeDocumentId: null,
@@ -138,6 +282,10 @@ const base = create<DocumentsState>()((set, get) => ({
   openRequest: null,
   openRequestSequence: 0,
   editorSelectionRequest: null,
+  editorEditRequests: {},
+  editorRequestSequence: 0,
+  appliedPromotionIds: {},
+  syncHolds: {},
 
   reset: () =>
     set({
@@ -150,6 +298,10 @@ const base = create<DocumentsState>()((set, get) => ({
       openRequest: null,
       openRequestSequence: 0,
       editorSelectionRequest: null,
+      editorEditRequests: {},
+      editorRequestSequence: 0,
+      appliedPromotionIds: {},
+      syncHolds: {},
     }),
 
   requestOpenPath: (path, selection) =>
@@ -192,6 +344,11 @@ const base = create<DocumentsState>()((set, get) => ({
       dirty: false,
       selection: null,
       scrollTop: 0,
+      revision: 0,
+      // The chain starts empty and relative to what was just read: the buffer equals the
+      // snapshot, so an empty ChangeSet of that length is the exact truth.
+      localChanges: emptyChain(descriptor.content),
+      sentSnapshot: null,
     };
     set({ openDocuments: [...get().openDocuments, draft], activeDocumentId: descriptor.documentId });
   },
@@ -201,14 +358,105 @@ const base = create<DocumentsState>()((set, get) => ({
     set({ activeDocumentId: documentId });
   },
 
-  updateDraft: (documentId, draft) =>
+  updateDraft: (documentId, draft, edit) =>
+    set({
+      openDocuments: get().openDocuments.map((document) =>
+        document.documentId === documentId ? withDraftChange(document, draft, edit) : document,
+      ),
+    }),
+
+  captureSentSnapshot: (documentId, content) => {
+    const target = get().openDocuments.find((document) => document.documentId === documentId);
+    // The caller plans a write from a snapshot it read a moment ago; if the buffer has
+    // moved since, this write's response can never be merged and must not be recorded as
+    // if it could.
+    if (!target || target.draft !== content) return null;
+    const snapshot: SentSnapshot = { content, revision: target.revision };
     set({
       openDocuments: get().openDocuments.map((document) =>
         document.documentId === documentId
-          ? { ...document, draft, dirty: isDirty(draft, document.baseContent) }
+          ? { ...document, sentSnapshot: snapshot, localChanges: emptyChain(content) }
           : document,
       ),
-    }),
+    });
+    return snapshot;
+  },
+
+  applySyncSettlement: (documentId, settlement) => {
+    const openDocuments = get().openDocuments.map((document) =>
+      document.documentId === documentId
+        ? {
+            ...document,
+            // The base is what the server saved after the promotion — never the newest
+            // draft. The newest draft is `settlement.draft`, and the dirty flag is the
+            // difference between the two.
+            baseContent: settlement.promotedContent,
+            draft: settlement.draft,
+            baseFingerprint: settlement.fingerprint,
+            dirty: isDirty(settlement.draft, settlement.promotedContent),
+            revision: document.revision + 1,
+            // Rebase the local chain on the text the buffer now holds: everything up to
+            // here is accounted for by the server's own promoted snapshot.
+            localChanges: emptyChain(settlement.draft),
+            sentSnapshot: null,
+          }
+        : document,
+    );
+    const applied = get().appliedPromotionIds[documentId] ?? [];
+    set({
+      openDocuments,
+      editorEditRequests: settlement.editorChanges
+        ? {
+            ...get().editorEditRequests,
+            [documentId]: {
+              documentId,
+              token: get().editorRequestSequence + 1,
+              beforeText: settlement.sentContent,
+              afterText: settlement.draft,
+              changes: settlement.editorChanges,
+            },
+          }
+        : get().editorEditRequests,
+      editorRequestSequence: settlement.editorChanges
+        ? get().editorRequestSequence + 1
+        : get().editorRequestSequence,
+      appliedPromotionIds: {
+        ...get().appliedPromotionIds,
+        [documentId]: [...applied, settlement.promotionId].slice(-APPLIED_PROMOTION_LIMIT),
+      },
+      // The "saved at" state belongs to the same single write as the text: the save
+      // machine must not have to fire a second `set` to say so.
+      saveStates: {
+        ...get().saveStates,
+        [documentId]: {
+          phase: 'idle',
+          detail: null,
+          attempt: 0,
+          savedAt: new Date().toISOString(),
+        },
+      },
+      syncHolds: withoutKey(get().syncHolds, documentId),
+    });
+  },
+
+  applySyncHold: (documentId, hold) => {
+    if (!get().openDocuments.some((document) => document.documentId === documentId)) return;
+    const saveStates = {
+      ...get().saveStates,
+      [documentId]: { phase: 'blocked' as const, detail: 'story-sync-pending', attempt: 0, savedAt: null },
+    };
+    set({
+      syncHolds: { ...get().syncHolds, [documentId]: hold },
+      saveStates,
+    });
+  },
+
+  clearSyncHold: (documentId) => set({ syncHolds: withoutKey(get().syncHolds, documentId) }),
+
+  clearEditorEditRequest: (documentId, token) => {
+    if (get().editorEditRequests[documentId]?.token !== token) return;
+    set({ editorEditRequests: withoutKey(get().editorEditRequests, documentId) });
+  },
 
   setSelection: (documentId, selection) =>
     set({
@@ -252,6 +500,9 @@ const base = create<DocumentsState>()((set, get) => ({
     set({
       saveStates,
       remoteVersions,
+      editorEditRequests: withoutKey(get().editorEditRequests, documentId),
+      appliedPromotionIds: withoutKey(get().appliedPromotionIds, documentId),
+      syncHolds: withoutKey(get().syncHolds, documentId),
       conflictFor: get().conflictFor === documentId ? null : get().conflictFor,
     });
     const remaining = get().openDocuments.filter(
@@ -286,6 +537,11 @@ const base = create<DocumentsState>()((set, get) => ({
               baseContent: content,
               baseFingerprint: fingerprint,
               dirty: false,
+              // A wholesale replacement: whatever chain there was does not describe the
+              // text now in the buffer, and pretending it does is how a marker insertion
+              // lands in the wrong paragraph.
+              revision: document.revision + 1,
+              localChanges: emptyChain(content),
             }
           : document,
       ),
@@ -345,6 +601,8 @@ const base = create<DocumentsState>()((set, get) => ({
               baseContent: remote.content,
               baseFingerprint: remote.fingerprint,
               dirty: false,
+              revision: document.revision + 1,
+              localChanges: emptyChain(remote.content),
             }
           : document,
       ),

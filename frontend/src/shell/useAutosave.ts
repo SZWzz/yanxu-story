@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import type { ChangeSet } from '@codemirror/state';
 
 import {
   beginWrite,
@@ -6,11 +7,13 @@ import {
   planSubmit,
   planWriteResult,
   setQueued,
-  type Dispatch,
   type PendingWrite,
   type SaveMachineState,
   type WriteOutcome,
+  type WriteResult,
 } from '../domain/autosave';
+import { planPromotionSettlement } from '../domain/markerInsertions';
+import { promotionFor, type ReceiptPhase } from '../domain/storySyncReceipt';
 import {
   fetchDocumentOperation,
   fetchDocumentVersion,
@@ -18,12 +21,18 @@ import {
   saveDocument,
 } from '../services/documents';
 import { useDocumentsStore, type SaveState } from '../state/documents';
+import { useStorySyncNoticeStore } from '../state/storySync';
 
 /**
  * The autosave executor (T12): timers and fetches live here, every decision comes
  * from `domain/autosave`. That split is what makes the two properties testable —
  * at most one write per document in flight, and a late response can never mark
  * newer input as saved.
+ *
+ * Plan B Task 5 Step 6 adds one more responsibility: a successful save's `story_receipt`
+ * is settled here, *before* the save machine is allowed to call anything clean, and the
+ * manual Save button / Ctrl+S go through this same executor so one document can never
+ * have two writes on the wire.
  */
 
 export interface AutosaveOptions {
@@ -32,6 +41,46 @@ export interface AutosaveOptions {
   delayMs: number;
   /** Paused while the author resolves a conflict, so the machine cannot race them. */
   enabled?: boolean;
+}
+
+/** What one manual save actually did, in the author's terms. */
+export type ManualSaveOutcome =
+  | { kind: 'saved'; replayed: boolean; receiptPhase: ReceiptPhase }
+  | { kind: 'queued' }
+  | { kind: 'no-changes' }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'conflict' }
+  | { kind: 'unknown' }
+  | { kind: 'unauthorized' }
+  | { kind: 'failed'; detail: string };
+
+export type PumpOutcome =
+  | { kind: 'idle' }
+  | { kind: 'queued' }
+  | { kind: 'blocked'; reason: string }
+  | { kind: 'settled'; outcome: WriteOutcome };
+
+interface ExecutorHandle {
+  saveNow: (documentId: string) => Promise<ManualSaveOutcome>;
+  isInFlight: (documentId: string) => boolean;
+}
+
+/**
+ * The single registration point for the live executor, so `DocumentDock`'s Save button and
+ * Ctrl+S reach the *same* machine the debounce uses instead of minting a second write.
+ * Kept behind a getter rather than exported state: only one dock renders `useAutosave`, and
+ * a manual save with no executor is an honest failure, not a silent direct write.
+ */
+let activeExecutor: ExecutorHandle | null = null;
+
+export function manualSave(documentId: string): Promise<ManualSaveOutcome> {
+  if (!activeExecutor) return Promise.resolve({ kind: 'failed', detail: 'no-executor' });
+  return activeExecutor.saveNow(documentId);
+}
+
+/** Test seam: forget the registered executor (a real unmount already does this). */
+export function forgetSaveExecutor() {
+  activeExecutor = null;
 }
 
 export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOptions) {
@@ -94,13 +143,19 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
   }
 
   /** Sends one write. `dispatch` carries no id yet: every attempt mints its own. */
-  async function dispatch(documentId: string, pending: Dispatch | PendingWrite) {
+  async function dispatch(
+    documentId: string,
+    pending: Pick<PendingWrite, 'content' | 'baseFingerprint'> & { operationId?: string | null },
+  ): Promise<{ outcome: WriteOutcome; result: WriteResult | null }> {
     const write: PendingWrite = {
       documentId,
       content: pending.content,
       baseFingerprint: pending.baseFingerprint,
       operationId: pending.operationId ?? newOperationId(),
     };
+    // Bind the write to the exact buffer generation it carries *before* the request goes
+    // out: a response may only be merged into the snapshot it was computed from.
+    store().captureSentSnapshot(documentId, write.content);
     const state = beginWrite(machineFor(documentId), write);
     machines.current.set(documentId, state);
     setPhase(documentId, state);
@@ -120,22 +175,146 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
       // crash. Losing it here is how an autosave silently stops saving.
       outcome = { kind: 'failed', detail: (error as Error)?.name || 'network' };
     }
-    settle(documentId, outcome, write);
+    return { outcome, result: settle(documentId, outcome, write) };
   }
 
-  function settle(documentId: string, outcome: WriteOutcome, sent?: PendingWrite) {
+  /**
+   * §1.4 的第一步：保存成功之后，**先**把回执里的 promotion 结算掉，再让保存状态机说话。
+   * 顺序反了就会出现"已保存但正文里还没有 marker"的窗口。
+   */
+  function promote(
+    documentId: string,
+    outcome: WriteOutcome,
+    sent: PendingWrite,
+  ):
+    | { kind: 'none' }
+    | { kind: 'settled'; draft: string; fingerprint: string }
+    | { kind: 'held'; promotionId: string; codes: string[]; authorFingerprint: string; sentContent: string } {
+    if (outcome.kind !== 'ok' || !outcome.storySync) return { kind: 'none' };
+    const promotion = promotionFor(outcome.storySync, documentId);
+    if (!promotion) return { kind: 'none' };
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft) return { kind: 'none' };
+
+    const settlement = planPromotionSettlement({
+      receipt: promotion,
+      sentContent: sent.content,
+      currentDraft: draft.draft,
+      localChanges: draft.localChanges,
+      // The plan was computed against the author's own saved snapshot, so that is the
+      // hash it has to be checked against — never the promoted one.
+      expectedSourceFingerprint: outcome.authorFingerprint,
+      appliedPromotionIds: store().appliedPromotionIds[documentId],
+    });
+
+    if (settlement.kind === 'noop') return { kind: 'none' };
+    if (settlement.kind === 'hold') {
+      return {
+        kind: 'held',
+        promotionId: settlement.promotionId,
+        codes: settlement.problems.map((problem) => problem.code),
+        authorFingerprint: outcome.authorFingerprint,
+        sentContent: sent.content,
+      };
+    }
+
+    store().applySyncSettlement(documentId, {
+      sentContent: sent.content,
+      promotedContent: settlement.promotedContent,
+      draft: settlement.draft,
+      fingerprint: settlement.fingerprint,
+      promotionId: settlement.promotionId,
+      editorChanges: settlement.editorChanges as ChangeSet | null,
+    });
+    return { kind: 'settled', draft: settlement.draft, fingerprint: settlement.fingerprint };
+  }
+
+  /**
+   * "后端报了字段"不等于作者看得见（§0）：把这份回执的同步状态放进按 project/document
+   * 键的有界通知里。`held` 由**客户端**判定（服务端说 synced，但本机合并不进去），
+   * 所以它必须能盖过回执自己的相位。
+   */
+  function noteReceipt(documentId: string, outcome: WriteOutcome, held: boolean) {
+    if (outcome.kind !== 'ok') return;
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft) return;
+    const notices = useStorySyncNoticeStore.getState();
+    const projectId = config.current.projectId;
+    if (!held && (outcome.receiptPhase === 'none' || outcome.receiptPhase === 'synced')) {
+      notices.dismissStorySync(projectId, documentId);
+      return;
+    }
+    const promotion = promotionFor(outcome.storySync, documentId);
+    notices.noteStorySync({
+      projectId,
+      documentId,
+      path: draft.path,
+      operationId: outcome.storySync?.authorOperationId ?? '',
+      promotionId: promotion?.promotionId ?? null,
+      phase: held ? 'held' : outcome.receiptPhase,
+      status: outcome.storySync?.status ?? '',
+      needsDecision: outcome.storySync?.needsDecision ?? [],
+      warnings: outcome.storySync?.warnings ?? [],
+      blockedDependency: outcome.storySync?.blockedDependency ?? null,
+      promotionStatus: promotion?.status ?? null,
+      savedOk: true,
+    });
+  }
+
+  function settle(documentId: string, outcome: WriteOutcome, sent?: PendingWrite): WriteResult | null {
     const current = view(documentId);
     if (!current) {
       // The document closed while the request was out: nothing to report to.
       machines.current.delete(documentId);
-      return;
+      return null;
+    }
+    const snapshot = sent ?? machineFor(documentId).inFlight ?? undefined;
+    const promotion = snapshot
+      ? promote(documentId, outcome, snapshot)
+      : ({ kind: 'none' } as const);
+    noteReceipt(documentId, outcome, promotion.kind === 'held');
+
+    if (promotion.kind === 'held') {
+      // The author's write landed; the promotion did not. So the base advances to the
+      // *author's* fingerprint — and only when the buffer still holds what was sent, or
+      // the newest typing would be given a version that was never written.
+      const after = useDocumentsStore.getDraft(documentId);
+      if (after && after.draft === promotion.sentContent) {
+        store().markSaved(documentId, promotion.authorFingerprint);
+      } else {
+        store().rebaseVersion(documentId, promotion.authorFingerprint);
+      }
+      // Last, so the blocked phase is not overwritten by the "saved" state above.
+      store().applySyncHold(documentId, { promotionId: promotion.promotionId, codes: promotion.codes });
+      machines.current.set(documentId, {
+        ...machineFor(documentId),
+        inFlight: null,
+        queued: null,
+        status: 'idle',
+        attempts: 0,
+        nextAttemptAt: null,
+      });
+      return null;
+    }
+
+    if (promotion.kind === 'settled') {
+      // The atomic settlement already wrote base/draft/fingerprint/save-state; the machine
+      // is planned against the merged buffer so a queued write carries it.
+      current.draft = promotion.draft;
+      current.baseFingerprint = promotion.fingerprint;
     }
     const result = planWriteResult(machineFor(documentId), { ...current, outcome, now: Date.now() });
     machines.current.set(documentId, result.next);
 
-    if (result.markSaved) store().markSaved(documentId, result.markSaved.fingerprint);
-    else setPhase(documentId, result.next, outcomeNote(outcome));
-    if (result.rebasedFingerprint) {
+    if (promotion.kind === 'settled') {
+      // Deliberately no `markSaved`: `baseContent` must stay the server-saved promoted
+      // text, and `markSaved` would rewrite it to whatever the buffer holds now.
+    } else if (result.markSaved) {
+      store().markSaved(documentId, result.markSaved.fingerprint);
+    } else {
+      setPhase(documentId, result.next, outcomeNote(outcome));
+    }
+    if (result.rebasedFingerprint && promotion.kind === 'none') {
       // The file is now at the version our own write produced; the next write has to
       // claim that one or it conflicts with itself.
       store().rebaseVersion(documentId, result.rebasedFingerprint);
@@ -143,7 +322,7 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
 
     if (result.dispatch) {
       void dispatch(documentId, result.dispatch);
-      return;
+      return result;
     }
     if (result.retryWith) {
       schedule(`${documentId}:retry`, result.next.nextAttemptAt ?? Date.now(), () => {
@@ -155,26 +334,27 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
           void pump(documentId);
         }
       });
-      return;
+      return result;
     }
     if (result.recheck) {
       schedule(`${documentId}:recheck`, result.recheck.at, () => {
         void reconcile(documentId);
       });
-      return;
+      return result;
     }
     if (result.next.awaitingReconcile) {
       // The write's own outcome is unresolved, so ask the journal once right away.
       // A "still running" answer comes back as `recheck`, which is what keeps this
       // from becoming a hot loop.
       void reconcile(documentId);
-      return;
+      return result;
     }
     // Still dirty and nothing in flight: keep going until the buffer is saved.
     if (!result.markSaved && result.next.status === 'idle' && !result.next.inFlight) {
       const after = useDocumentsStore.getDraft(documentId);
       if (after?.dirty) void pump(documentId);
     }
+    return result;
   }
 
   async function reconcile(documentId: string) {
@@ -207,27 +387,86 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
     settle(documentId, { kind: 'reconciled', status: 'outcome_unknown' });
   }
 
-  async function pump(documentId: string) {
+  async function pump(documentId: string): Promise<PumpOutcome> {
     const current = view(documentId);
-    if (!current) return;
+    if (!current) return { kind: 'idle' };
+    // A receipt that could not be settled freezes queued dispatch: sending a write from a
+    // base the promotion is about to move would be a guess (§1.4).
+    const hold = store().syncHolds[documentId];
+    if (hold) {
+      store().setSaveState(documentId, { phase: 'blocked', detail: 'story-sync-pending' });
+      return { kind: 'blocked', reason: 'story-sync-pending' };
+    }
     const state = machineFor(documentId);
     if (state.awaitingReconcile) {
       await reconcile(documentId);
-      return;
+      return { kind: 'settled', outcome: { kind: 'reconciled', status: 'outcome_unknown' } };
     }
     const plan = planSubmit({ ...state, ...current }, newOperationId());
     if (plan.kind === 'send') {
-      await dispatch(documentId, plan.write);
-      return;
+      const { outcome } = await dispatch(documentId, plan.write);
+      return { kind: 'settled', outcome };
     }
     if (plan.kind === 'coalesce') {
       machines.current.set(documentId, setQueued(state, plan.queued));
-      return;
+      return { kind: 'queued' };
     }
     if (plan.kind === 'blocked') {
       store().setSaveState(documentId, { phase: 'blocked', detail: plan.reason });
+      return { kind: 'blocked', reason: plan.reason };
+    }
+    return { kind: 'idle' };
+  }
+
+  /**
+   * The manual path (Save button, Ctrl+S). It does **not** write directly: it plans
+   * through the same machine, so a document with a write already on the wire joins that
+   * one instead of starting a second.
+   */
+  async function saveNow(documentId: string): Promise<ManualSaveOutcome> {
+    const draft = useDocumentsStore.getDraft(documentId);
+    if (!draft) return { kind: 'failed', detail: 'not-open' };
+    if (store().syncHolds[documentId]) return { kind: 'blocked', reason: 'story-sync-pending' };
+
+    const state = machineFor(documentId);
+    if (state.awaitingReconcile) return { kind: 'unknown' };
+    if (!draft.dirty) {
+      // That exact text may still be on its way out.
+      if (state.inFlight && state.inFlight.content === draft.draft) return { kind: 'queued' };
+      return { kind: 'no-changes' };
+    }
+    if (draft.baseFingerprint === null || draft.baseFingerprint === '') {
+      // §5.1: no version to compare against means no write, not a blind overwrite.
+      return { kind: 'blocked', reason: 'no-version' };
+    }
+    if (state.status === 'conflict' && !state.inFlight) return { kind: 'conflict' };
+
+    const outcome = await pump(documentId);
+    // A hold created by *this* save is part of its result, not a separate silent state.
+    if (store().syncHolds[documentId]) return { kind: 'blocked', reason: 'story-sync-pending' };
+    switch (outcome.kind) {
+      case 'queued':
+        return { kind: 'queued' };
+      case 'idle':
+        return { kind: 'no-changes' };
+      case 'blocked':
+        return { kind: 'blocked', reason: outcome.reason };
+      default:
+        return manualOutcomeOf(outcome.outcome);
     }
   }
+
+  // The dock's Save button and Ctrl+S reach this instance, and only this one.
+  useEffect(() => {
+    const handle: ExecutorHandle = {
+      saveNow,
+      isInFlight: (documentId) => machineFor(documentId).inFlight !== null,
+    };
+    activeExecutor = handle;
+    return () => {
+      if (activeExecutor === handle) activeExecutor = null;
+    };
+  });
 
   // The debounce is armed per document and only re-armed when *that* document's
   // text changes. A cleanup that cleared every timer would let one document's
@@ -262,7 +501,8 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
         state.inFlight ||
         state.awaitingReconcile ||
         state.status === 'conflict' ||
-        state.status === 'retrying'
+        state.status === 'retrying' ||
+        store().syncHolds[documentId]
       ) {
         disarm();
         continue;
@@ -289,7 +529,16 @@ export function useAutosave({ projectId, delayMs, enabled = true }: AutosaveOpti
 function outcomeOf(result: Awaited<ReturnType<typeof saveDocument>>): WriteOutcome {
   switch (result.kind) {
     case 'ok':
-      return { kind: 'ok', fingerprint: result.fingerprint, replayed: result.replayed };
+      // All four stay: the receipt half of a save is a separate state from the author's
+      // own write, and collapsing it to "fingerprint + replayed" loses exactly that.
+      return {
+        kind: 'ok',
+        fingerprint: result.fingerprint,
+        authorFingerprint: result.authorFingerprint,
+        replayed: result.replayed,
+        storySync: result.storySync,
+        receiptPhase: result.receiptPhase,
+      };
     case 'conflict':
       return { kind: 'conflict', message: result.message };
     case 'outcome-unknown':
@@ -298,6 +547,22 @@ function outcomeOf(result: Awaited<ReturnType<typeof saveDocument>>): WriteOutco
       return { kind: 'unauthorized' };
     default:
       return { kind: 'failed', detail: result.detail };
+  }
+}
+
+function manualOutcomeOf(outcome: WriteOutcome): ManualSaveOutcome {
+  switch (outcome.kind) {
+    case 'ok':
+      return { kind: 'saved', replayed: outcome.replayed, receiptPhase: outcome.receiptPhase };
+    case 'conflict':
+      return { kind: 'conflict' };
+    case 'outcome-unknown':
+    case 'reconciled':
+      return { kind: 'unknown' };
+    case 'unauthorized':
+      return { kind: 'unauthorized' };
+    default:
+      return { kind: 'failed', detail: outcome.detail };
   }
 }
 

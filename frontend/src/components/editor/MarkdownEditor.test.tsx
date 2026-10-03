@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { EditorView } from '@codemirror/view';
+import { ChangeSet, Text } from '@codemirror/state';
 
 import { MarkdownEditor, forgetEditorState } from './MarkdownEditor';
 
@@ -30,6 +31,8 @@ function mountEditor(overrides: Partial<Parameters<typeof MarkdownEditor>[0]> = 
     onSelect: spies.onSelect,
     onScrollTop: spies.onScrollTop,
     onSave: spies.onSave,
+    // Every mount is wired to the promotion channel; null means "nothing to apply".
+    editRequest: null,
     ...overrides,
   };
   const { rerender, unmount } = render(<MarkdownEditor {...props} />);
@@ -58,7 +61,11 @@ describe('MarkdownEditor surface', () => {
   it('reports an edit to the document store instead of owning the text', () => {
     const { spies, view } = mountEditor();
     view.dispatch({ changes: { from: 0, insert: '写' } });
-    expect(spies.onChange).toHaveBeenCalledWith('写正文');
+    expect(spies.onChange).toHaveBeenCalledWith('写正文', expect.objectContaining({
+      beforeText: '正文',
+      afterText: '写正文',
+      programmatic: false,
+    }));
   });
 
   it('continues a Markdown list from the keyboard', () => {
@@ -95,7 +102,10 @@ describe('MarkdownEditor surface', () => {
 
     press(view, 'z', { ctrlKey: true });
     expect(view.state.doc.toString()).toBe('A正文');
-    expect(spies.onChange).toHaveBeenCalledWith('A正文');
+    expect(spies.onChange).toHaveBeenCalledWith('A正文', expect.objectContaining({
+      beforeText: 'A正文B',
+      afterText: 'A正文',
+    }));
 
     // CodeMirror's platform table binds redo to Mod-Shift-z on macOS and Mod-y
     // elsewhere; jsdom is not a Mac, so this is the binding this platform gets.
@@ -134,7 +144,7 @@ describe('MarkdownEditor surface', () => {
 
   it('writes back a value that changed outside the editor', () => {
     const { view, rerender } = mountEditor({ value: '本地正文' });
-    rerender(<MarkdownEditor documentId="d1" value="Agent 写入的正文" scrollTop={0} onChange={vi.fn()} onSelect={vi.fn()} onScrollTop={vi.fn()} onSave={vi.fn()} />);
+    rerender(<MarkdownEditor documentId="d1" value="Agent 写入的正文" scrollTop={0} onChange={vi.fn()} onSelect={vi.fn()} onScrollTop={vi.fn()} onSave={vi.fn()} editRequest={null} />);
     expect(view.state.doc.toString()).toBe('Agent 写入的正文');
   });
 
@@ -153,6 +163,7 @@ describe('MarkdownEditor surface', () => {
         onSelect={vi.fn()}
         onScrollTop={vi.fn()}
         onSave={vi.fn()}
+        editRequest={null}
       />,
     );
     expect(document.querySelectorAll('.cm-editor')).toHaveLength(1);
@@ -169,6 +180,7 @@ describe('MarkdownEditor surface', () => {
         onSelect={vi.fn()}
         onScrollTop={vi.fn()}
         onSave={vi.fn()}
+        editRequest={null}
       />,
     );
     expect(view.state.doc.toString()).toBe('A一B');
@@ -186,5 +198,192 @@ describe('MarkdownEditor surface', () => {
     press(again.view, 'z', { ctrlKey: true });
     // Nothing left to undo: a re-opened document must not resurrect the old stack.
     expect(again.view.state.doc.toString()).toBe('A一');
+  });
+});
+
+/**
+ * Plan B Task 5 Step 3：编辑器必须上报**真实事务**，而不是只报一个新字符串。
+ *
+ * 保存回执要合并回缓冲区，唯一的依据就是这条链（`update.changes` + 事务两侧的正文）。
+ * 只要能证明 `sentContent → draft`，promotion 的最小变更就能变换过来；证明不了
+ * （程序化整篇替换）就必须明确标成不可自动合并，绝不用文本相似度猜回原段落。
+ */
+describe('editor transaction reporting', () => {
+  it('reports the real ChangeSet with both sides of the text', () => {
+    const { spies, view } = mountEditor({ value: '正文' });
+    view.dispatch({ changes: { from: 0, insert: '写' } });
+
+    const edit = spies.onChange.mock.calls.at(-1)?.[1];
+    expect(edit).toBeDefined();
+    expect(edit.beforeText).toBe('正文');
+    expect(edit.afterText).toBe('写正文');
+    expect(edit.programmatic).toBe(false);
+    // The chain has to be real CodeMirror changes: the merge maps the server ChangeSet
+    // through exactly this object.
+    expect(edit.changes.apply(Text.of('正文'.split('\n'))).toString()).toBe('写正文');
+  });
+
+  it('reports an undo as an ordinary transaction, not as a programmatic replacement', () => {
+    const { spies, view } = mountEditor();
+    view.dispatch({ changes: { from: 0, insert: 'A' } });
+    view.dispatch({ changes: { from: view.state.doc.length, insert: 'B' } });
+    spies.onChange.mockClear();
+
+    press(view, 'z', { ctrlKey: true });
+
+    const edit = spies.onChange.mock.calls.at(-1)?.[1];
+    expect(edit.afterText).toBe('A正文');
+    expect(edit.programmatic).toBe(false);
+    expect(edit.changes.apply(Text.of('A正文B'.split('\n'))).toString()).toBe('A正文');
+  });
+
+  it('marks a whole-document replacement from outside the editor as programmatic', () => {
+    const onChange = vi.fn();
+    const { view, rerender } = mountEditor({ value: '本地正文', onChange });
+    const props = {
+      documentId: 'd1',
+      scrollTop: 0,
+      onChange,
+      onSelect: vi.fn(),
+      onScrollTop: vi.fn(),
+      onSave: vi.fn(),
+      editRequest: null,
+    };
+    rerender(<MarkdownEditor {...props} value="Agent 写入的正文" />);
+
+    expect(view.state.doc.toString()).toBe('Agent 写入的正文');
+    const edit = onChange.mock.calls.at(-1)?.[1];
+    expect(edit?.programmatic).toBe(true);
+    expect(edit?.afterText).toBe('Agent 写入的正文');
+  });
+});
+
+/**
+ * Plan B Task 7 Step 1（本任务的接线部分）：结算后的 promotion 必须以**最小变更**落进
+ * 编辑器，并且不冒充作者自己的编辑。
+ *
+ * 三个断言分别钉三件事：变更真的应用了；它没有构造一条假的本地编辑链；它不在作者的
+ * undo 栈里（Ctrl+Z 不该"撤销机器补的 marker"，更不该把作者的正文一起撤掉）。
+ */
+describe('promotion edit request', () => {
+  const BEFORE = '# 人物设定\n\n## 人物\n\n### 甲\n- 类型：character\n';
+  const INSERT = '<!-- storyide:entity:ent_a -->\n';
+  const AFTER = BEFORE.replace('### 甲', `${INSERT}### 甲`);
+
+  function mountWithRequest(handled = vi.fn()) {
+    const onChange = vi.fn();
+    const props = {
+      documentId: 'd1',
+      scrollTop: 0,
+      onChange,
+      onSelect: vi.fn(),
+      onScrollTop: vi.fn(),
+      onSave: vi.fn(),
+    };
+    const mounted = mountEditor({ value: BEFORE, onChange });
+    mounted.rerender(
+      <MarkdownEditor
+        {...props}
+        value={AFTER}
+        editRequest={{
+          documentId: 'd1',
+          token: 7,
+          beforeText: BEFORE,
+          afterText: AFTER,
+          changes: ChangeSet.of({ from: BEFORE.indexOf('### 甲'), insert: INSERT }, BEFORE.length),
+        }}
+        onEditRequestHandled={handled}
+      />,
+    );
+    return { ...mounted, onChange, handled };
+  }
+
+  it('applies the promotion as a minimal change and reports it applied', () => {
+    const { view, handled } = mountWithRequest();
+
+    expect(view.state.doc.toString()).toBe(AFTER);
+    expect(handled).toHaveBeenCalledWith(7, 'applied');
+    // The document is shorter than a whole-document replacement would imply, and only the
+    // one line moved: the author's text is byte-identical apart from the marker.
+    expect(view.state.doc.toString().replace(INSERT, '')).toBe(BEFORE);
+  });
+
+  it('does not report the machine’s own change as an author edit', () => {
+    const { onChange } = mountWithRequest();
+
+    // A promotion is not typing. Reporting it would compose a fake local chain and the
+    // next merge would be computed against a snapshot that never existed on the server.
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('does not put the promotion into the author’s undo history', () => {
+    const { view } = mountWithRequest();
+    view.dispatch({ selection: { anchor: view.state.doc.length } });
+
+    press(view, 'z', { ctrlKey: true });
+
+    // Nothing the author did is undone and the marker is not "un-inserted": the promotion
+    // is not an undoable author action.
+    expect(view.state.doc.toString()).toBe(AFTER);
+  });
+
+  it('confirms instead of re-applying when the buffer already holds the promoted text', () => {
+    const handled = vi.fn();
+    const onChange = vi.fn();
+    const { view, rerender } = mountEditor({ value: AFTER, onChange });
+    rerender(
+      <MarkdownEditor
+        documentId="d1"
+        value={AFTER}
+        scrollTop={0}
+        onChange={onChange}
+        onSelect={vi.fn()}
+        onScrollTop={vi.fn()}
+        onSave={vi.fn()}
+        editRequest={{
+          documentId: 'd1',
+          token: 8,
+          beforeText: BEFORE,
+          afterText: AFTER,
+          changes: ChangeSet.of({ from: BEFORE.indexOf('### 甲'), insert: INSERT }, BEFORE.length),
+        }}
+        onEditRequestHandled={handled}
+      />,
+    );
+
+    expect(view.state.doc.toString()).toBe(AFTER);
+    expect(handled).toHaveBeenCalledWith(8, 'already');
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('reports a conflict when the buffer matches neither side of the request', () => {
+    const handled = vi.fn();
+    const onChange = vi.fn();
+    const { view, rerender } = mountEditor({ value: '作者已经改了别的', onChange });
+    view.dispatch({ changes: { from: view.state.doc.length, insert: 'X' } });
+    rerender(
+      <MarkdownEditor
+        documentId="d1"
+        value="作者已经改了别的X"
+        scrollTop={0}
+        onChange={onChange}
+        onSelect={vi.fn()}
+        onScrollTop={vi.fn()}
+        onSave={vi.fn()}
+        editRequest={{
+          documentId: 'd1',
+          token: 9,
+          beforeText: BEFORE,
+          afterText: AFTER,
+          changes: ChangeSet.of({ from: BEFORE.indexOf('### 甲'), insert: INSERT }, BEFORE.length),
+        }}
+        onEditRequestHandled={handled}
+      />,
+    );
+
+    // Neither "not yet applied" nor "already applied": the insertion is not silently
+    // dropped, it is handed back as a visible conflict with the author's text intact.
+    expect(view.state.doc.toString()).toBe('作者已经改了别的X');
+    expect(handled).toHaveBeenCalledWith(9, 'conflict');
   });
 });

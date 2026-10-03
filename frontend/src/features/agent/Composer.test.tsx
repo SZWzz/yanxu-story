@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { ChangeSet } from '@codemirror/state';
 
 import { Composer } from './Composer';
 import { useAgentStore } from '../../state/agent';
@@ -66,6 +67,9 @@ const draft = (overrides: Partial<DocumentDraft> = {}): DocumentDraft => ({
   dirty: false,
   selection: null,
   scrollTop: 0,
+  revision: 0,
+  localChanges: ChangeSet.empty('夜色压下来。'.length),
+  sentSnapshot: null,
   ...overrides,
 });
 

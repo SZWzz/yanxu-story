@@ -9,6 +9,14 @@
  */
 
 import type { DocumentRecord, NotesListing } from '../domain/tree';
+import {
+  deriveReceiptPhase,
+  normalizeReceiptPhase,
+  normalizeStoryReceipt,
+  promotedFingerprint,
+  type ReceiptPhase,
+  type StorySyncState,
+} from '../domain/storySyncReceipt';
 
 export type Failure = { kind: 'failed'; detail: string };
 export type Unauthorized = { kind: 'unauthorized' };
@@ -441,7 +449,21 @@ export function newOperationId(): string {
 }
 
 export type SaveResult =
-  | { kind: 'ok'; fingerprint: string; path: string; replayed: boolean }
+  | {
+      kind: 'ok';
+      /**
+       * The final fingerprint on disk. It is the promotion 后的指纹 when this save
+       * triggered one, and the author's own otherwise (§1.2).
+       */
+      fingerprint: string;
+      /** This author operation's own fingerprint; never rewritten by a later promotion. */
+      authorFingerprint: string;
+      path: string;
+      replayed: boolean;
+      /** §1.2 白名单投影的 camelCase 形态；`null` 表示这份文稿没有回执。 */
+      storySync: StorySyncState | null;
+      receiptPhase: ReceiptPhase;
+    }
   | { kind: 'conflict'; message: string }
   | { kind: 'outcome-unknown'; operationId: string; message: string }
   | Unauthorized
@@ -451,6 +473,11 @@ export type SaveResult =
  * Conditional save of a plain document (§5.1: 保存携带 expected_fingerprint 和稳定
  * operation_id). Registered chapters are refused by the server and stay on the
  * chapter/revision API.
+ *
+ * The response may additionally carry `story_receipt` (§1.2). Two fingerprints come out
+ * of it and they are deliberately not the same field: the author's own operation hash and
+ * the hash after the promotion write. Collapsing them would let a promotion silently
+ * rewrite the history of a save the author already made.
  */
 export async function saveDocument(
   projectId: string,
@@ -478,15 +505,32 @@ export async function saveDocument(
 
   const { code, detail } = codes(result.body);
   if (result.response.ok) {
-    const payload = (result.body ?? {}) as { content_fingerprint?: unknown; path?: unknown; replayed?: unknown };
+    const payload = (result.body ?? {}) as {
+      content_fingerprint?: unknown;
+      author_fingerprint?: unknown;
+      path?: unknown;
+      replayed?: unknown;
+      story_receipt?: unknown;
+    };
     if (typeof payload.content_fingerprint !== 'string' || typeof payload.path !== 'string') {
       return { kind: 'failed', detail: 'malformed save payload' };
     }
+    const normalized = payload.story_receipt === undefined
+      ? { state: null, phase: 'none' as ReceiptPhase }
+      : normalizeStoryReceipt(payload.story_receipt);
+    const authorFingerprint =
+      typeof payload.author_fingerprint === 'string' ? payload.author_fingerprint : payload.content_fingerprint;
+    // Only this document's own promotion may move its base. A receipt that promoted a
+    // different file says nothing about the file we just wrote.
+    const promoted = promotedFingerprint(normalized.state, args.documentId);
     return {
       kind: 'ok',
-      fingerprint: payload.content_fingerprint,
+      fingerprint: promoted ?? payload.content_fingerprint,
+      authorFingerprint,
       path: payload.path,
       replayed: payload.replayed === true,
+      storySync: normalized.state,
+      receiptPhase: normalized.phase,
     };
   }
   if (code === 'conflict_fingerprint') return { kind: 'conflict', message: detail };
@@ -494,6 +538,52 @@ export async function saveDocument(
     return { kind: 'outcome-unknown', operationId: args.operationId, message: detail };
   }
   return { kind: 'failed', detail };
+}
+
+/**
+ * §1.3 的**只读**回执查询：`GET /api/documents/{id}/story-sync-receipts/{operation_id}`。
+ * 它不跑同步、不"顺便自愈"文件；没有回执时是同形 404，客户端据此重新读盘走既有
+ * 差异处理。`legacy_receipt_unavailable` 也走到同一条路上 —— 不合成历史 promotion。
+ */
+export type ReceiptResult =
+  | { kind: 'ok'; receipt: StorySyncState; phase: ReceiptPhase }
+  | { kind: 'none' }
+  | { kind: 'legacy' }
+  | Unauthorized
+  | Failure;
+
+export async function fetchStoryReceipt(
+  projectId: string,
+  documentId: string,
+  operationId: string,
+  signal?: AbortSignal,
+): Promise<ReceiptResult> {
+  const result = await send(
+    'GET',
+    `/api/documents/${encodeURIComponent(documentId)}/story-sync-receipts/${encodeURIComponent(operationId)}?${query(projectId)}`,
+    { signal },
+  );
+  if (isFailure(result) || isUnauthorized(result)) return result;
+  if (result.response.status === 404) {
+    const { code } = codes(result.body);
+    return code === 'legacy_receipt_unavailable' ? { kind: 'legacy' } : { kind: 'none' };
+  }
+  if (!result.response.ok) return { kind: 'failed', detail: codes(result.body).detail };
+
+  const body = (result.body ?? {}) as Record<string, unknown>;
+  // The whitelist projection may be the body itself or nested under `receipt`; both are
+  // the same shape, so unwrap once instead of maintaining two readers.
+  const raw = typeof body.receipt === 'object' && body.receipt !== null ? body.receipt : body;
+  const normalized = normalizeStoryReceipt(raw);
+  if (!normalized.state) return { kind: 'failed', detail: 'malformed story receipt' };
+  return {
+    kind: 'ok',
+    receipt: normalized.state,
+    phase:
+      normalizeReceiptPhase(body.phase)
+      ?? normalized.phase
+      ?? deriveReceiptPhase(normalized.state.status, normalized.state.documents),
+  };
 }
 
 export type VersionResult =

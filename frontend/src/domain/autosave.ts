@@ -8,6 +8,8 @@
  * and no old response ever marking newer typing as saved.
  */
 
+import type { ReceiptPhase, StorySyncState } from './storySyncReceipt';
+
 /** 1s → 2s → 4s, then a 15s ceiling: a laptop on a train must not hammer the API. */
 export const AUTOSAVE_BACKOFF_MS = [1_000, 2_000, 4_000, 15_000];
 
@@ -110,7 +112,22 @@ export function setQueued(state: SaveMachineState, queued: PendingWrite): SaveMa
 }
 
 export type WriteOutcome =
-  | { kind: 'ok'; fingerprint: string; replayed: boolean }
+  | {
+      kind: 'ok';
+      /** The final fingerprint on disk (promoted when the save triggered a promotion). */
+      fingerprint: string;
+      /**
+       * This author operation's own fingerprint. The promotion's insert plan was computed
+       * against *this* snapshot, so it — not the promoted hash — is what a receipt's
+       * `source_fingerprint` has to be checked against.
+       */
+      authorFingerprint: string;
+      replayed: boolean;
+      /** The §1.2 whitelist projection in camelCase; null when this save carried none. */
+      storySync: StorySyncState | null;
+      /** What the client must do about the sync half of this save; never collapsed. */
+      receiptPhase: ReceiptPhase;
+    }
   | { kind: 'conflict'; message: string }
   | { kind: 'outcome-unknown'; operationId: string; message: string }
   | { kind: 'unauthorized' }

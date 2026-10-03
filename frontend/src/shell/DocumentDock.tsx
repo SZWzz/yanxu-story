@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { MarkdownEditor, forgetEditorState } from '../components/editor/MarkdownEditor';
 import { MarkdownPreview } from '../components/editor/MarkdownPreview';
@@ -11,10 +11,12 @@ import { textStats } from '../domain/markdown';
 import { draftRecoveryDecision } from '../domain/recovery';
 import { useDocumentsStore, type DocumentDraft } from '../state/documents';
 import { recoveryStore } from '../services/recovery';
-import { newOperationId, readDocument, saveDocument } from '../services/documents';
+import { readDocument } from '../services/documents';
 import { useOpenPathRequest } from './useOpenRequest';
 import { useTreeStore } from '../state/tree';
-import { useAutosave } from './useAutosave';
+import { useStorySyncNoticeStore } from '../state/storySync';
+import { StorySyncNotice } from '../features/story/StorySyncNotice';
+import { manualSave, useAutosave } from './useAutosave';
 import { useDraftRecovery, useRecoveryCleanup } from './useDraftRecovery';
 import { useRemoteWatch } from './useRemoteWatch';
 import { cn } from '../lib/utils';
@@ -67,7 +69,6 @@ export function DocumentDock({
   const recoverDraft = useDocumentsStore((state) => state.recoverDraft);
   const proposeRecovery = useDocumentsStore((state) => state.proposeRecovery);
   const recoveryPrompt = useDocumentsStore((state) => state.recoveryPrompt);
-  const markSaved = useDocumentsStore((state) => state.markSaved);
   const editorSelectionRequest = useDocumentsStore((state) =>
     state.editorSelectionRequest?.documentId === activeDocumentId ? state.editorSelectionRequest : null,
   );
@@ -76,6 +77,11 @@ export function DocumentDock({
     activeDocumentId ? state.saveStates[activeDocumentId] : undefined,
   );
   const conflictFor = useDocumentsStore((state) => state.conflictFor);
+  // The promotion the save executor settled for this document, if any. Passing it down is
+  // what turns "the store knows" into "the editor actually applied it".
+  const editorEditRequest = useDocumentsStore((state) =>
+    activeDocumentId ? state.editorEditRequests[activeDocumentId] ?? null : null,
+  );
   const [preview, setPreview] = useState(false);
   /** 草稿树开合（Figma 017）：这是这一栏自己的摆法，跟文稿栏宽度无关。 */
   const [treeCollapsed, setTreeCollapsed] = useState(false);
@@ -87,6 +93,12 @@ export function DocumentDock({
   const recheckRemote = useRemoteWatch({ projectId });
   // Paused while a conflict is on screen: the author decides, not the timer.
   useAutosave({ projectId, delayMs: autosaveDelayMs, enabled: conflictFor === null });
+
+  // Sync notices are keyed by project: switching projects must not leave the previous
+  // project's pending state on screen (nor keep it in memory).
+  useEffect(() => {
+    useStorySyncNoticeStore.getState().retainProject(projectId);
+  }, [projectId]);
 
   // Opening a document also looks for a recovery record written by this browser.
   const openFromTree = useCallback(
@@ -180,23 +192,33 @@ export function DocumentDock({
       setFeedback({ tone: 'ok', text: '没有需要保存的修改' });
       return;
     }
-    if (draft.baseFingerprint === null) {
-      // §5.1: no version to compare against means no write, not a blind overwrite.
-      setFeedback({ tone: 'warn', text: '正在确认服务器版本，稍后再保存' });
-      return;
-    }
-    const result = await saveDocument(projectId, {
-      documentId: draft.documentId,
-      content: draft.draft,
-      expectedFingerprint: draft.baseFingerprint,
-      operationId: newOperationId(),
-    });
+    // One executor per document: this joins whatever the debounce already has on the
+    // wire instead of minting a second write (Task 5 Step 6 / Task 6 Step 4).
+    const result = await manualSave(draft.documentId);
     switch (result.kind) {
-      case 'ok':
-        markSaved(draft.documentId, result.fingerprint);
+      case 'saved':
         setFeedback({
           tone: 'ok',
-          text: result.replayed ? '已保存（同一操作已记录，未重复写入）' : '已保存',
+          text: result.replayed
+            ? '已保存（同一操作已记录，未重复写入）'
+            : result.receiptPhase === 'synced'
+              ? '已保存；手写条目已补 marker'
+              : '已保存',
+        });
+        break;
+      case 'queued':
+        setFeedback({ tone: 'warn', text: '当前版本正在保存，这段修改会紧接着发出去' });
+        break;
+      case 'no-changes':
+        setFeedback({ tone: 'ok', text: '没有需要保存的修改' });
+        break;
+      case 'blocked':
+        setFeedback({
+          tone: 'warn',
+          text:
+            result.reason === 'story-sync-pending'
+              ? '规则同步待处理：先处理它再保存这一版'
+              : '正在确认服务器版本，稍后再保存',
         });
         break;
       case 'conflict':
@@ -204,7 +226,7 @@ export function DocumentDock({
         // an overwrite, and the compare/merge surface is T12's.
         setFeedback({ tone: 'warn', text: '服务器上已有新版本，你的草稿未被覆盖' });
         break;
-      case 'outcome-unknown':
+      case 'unknown':
         setFeedback({ tone: 'warn', text: '保存结果未知：先查询该操作，不要盲目重试' });
         break;
       case 'unauthorized':
@@ -213,7 +235,7 @@ export function DocumentDock({
       default:
         setFeedback({ tone: 'error', text: `保存失败：${result.detail}` });
     }
-  }, [activeDocumentId, projectId, markSaved]);
+  }, [activeDocumentId]);
 
   const closeDocument = (documentId: string) => {
     const outcome = requestClose(documentId);
@@ -295,6 +317,16 @@ export function DocumentDock({
 
       <RemoteChange documentId={activeDocumentId} onRecheck={() => void recheckRemote()} />
 
+      {/* Mounted at the place saving actually happens, and keyed by project + document so
+          a notice can never be read under the wrong project. It offers "open the
+          manuscript" and a read-only requery — no pairing picker, no auto-repair. */}
+      <StorySyncNotice
+        projectId={projectId}
+        documentId={activeDocumentId}
+        documentPath={active?.path ?? null}
+        onOpenManuscript={(path) => void openByPath(path)}
+      />
+
       {recoveryPrompt && (
         <RecoveryPrompt
           prompt={recoveryPrompt}
@@ -344,7 +376,7 @@ export function DocumentDock({
                 documentId={active.documentId}
                 value={active.draft}
                 scrollTop={active.scrollTop}
-                onChange={(value) => updateDraft(active.documentId, value)}
+                onChange={(value, edit) => updateDraft(active.documentId, value, edit)}
                 onSelect={(selection) => setSelection(active.documentId, selection)}
                 onScrollTop={(scrollTop) => setScrollTop(active.documentId, scrollTop)}
                 onSave={() => void saveNow()}
@@ -356,6 +388,18 @@ export function DocumentDock({
                 onSelectionRequestHandled={(token) =>
                   useDocumentsStore.getState().clearEditorSelectionRequest(active.documentId, token)
                 }
+                editRequest={
+                  editorEditRequest?.documentId === active.documentId ? editorEditRequest : null
+                }
+                onEditRequestHandled={(token, outcome) => {
+                  useDocumentsStore.getState().clearEditorEditRequest(active.documentId, token);
+                  if (outcome === 'conflict') {
+                    setFeedback({
+                      tone: 'warn',
+                      text: '规则补写没能自动合入当前正文；你的草稿保持不变',
+                    });
+                  }
+                }}
               />
             )}
             <p className="flex items-center gap-2 text-[11px] text-ink-3" role="status">

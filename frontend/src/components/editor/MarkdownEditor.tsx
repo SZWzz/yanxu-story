@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { EditorSelection, EditorState, type Extension } from '@codemirror/state';
+import { Annotation, EditorSelection, EditorState, Transaction, type Extension } from '@codemirror/state';
 import { EditorView, highlightActiveLineGutter, lineNumbers, keymap } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
@@ -7,6 +7,7 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
 import { tags } from '@lezer/highlight';
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 
+import type { DocumentEdit, EditorEditRequest } from '../../state/documents';
 import { listContinuationKeymap, listIndentKeymap } from './listContinuation';
 
 /**
@@ -29,13 +30,43 @@ export interface MarkdownEditorProps {
   documentId: string;
   value: string;
   scrollTop: number;
-  onChange: (value: string) => void;
+  /**
+   * Every buffer change, with the transaction that caused it. The store needs the real
+   * ChangeSet and both sides of the text to keep the `sent → draft` chain provable
+   * (Plan B Task 5 Step 3); a bare string is not enough to merge a server promotion.
+   */
+  onChange: (value: string, edit: DocumentEdit) => void;
   onSelect: (selection: { start: number; end: number }) => void;
   onScrollTop: (scrollTop: number) => void;
   onSave: () => void;
   selectionRequest?: { start: number; end: number; token: number } | null;
   onSelectionRequestHandled?: (token: number) => void;
+  /**
+   * A settled promotion's minimal change. Applied only when the buffer still equals
+   * `beforeText`; confirmed silently when it already equals `afterText`; anything else is
+   * reported as a conflict rather than forced through (Plan B Task 7 Step 1).
+   *
+   * Required and nullable on purpose: every editor mount is wired to this channel, and
+   * `null` is the honest "nothing to apply right now". An optional prop would let a call
+   * site forget the channel entirely, which is exactly how a promotion gets dropped.
+   */
+  editRequest: EditorEditRequest | null;
+  onEditRequestHandled?: (token: number, outcome: 'applied' | 'already' | 'conflict') => void;
 }
+
+/**
+ * Marks a transaction this component made on the author's behalf (an Agent result, an
+ * accepted server version, a whole-document write-back). The store must see it as
+ * "no provable local chain": mapping a server ChangeSet through it would be a guess.
+ */
+export const externalDocumentReplacement = Annotation.define<boolean>();
+
+/**
+ * Marks the machine's own promotion. It is not the author's edit, so it must not be
+ * reported as one (that would compose a fake local chain) and must not enter the undo
+ * history (Ctrl+Z must not un-insert a marker).
+ */
+export const storySyncPromotion = Annotation.define<boolean>();
 
 const editorStates = new Map<string, EditorState>();
 
@@ -148,7 +179,21 @@ function buildExtensions(handlers: { current: MarkdownEditorProps }): Extension[
       }
       // During an IME composition the DOM holds pinyin that is not the author's
       // text yet; reporting it would flap the dirty flag and the recovery draft.
-      if (update.docChanged && !update.view.composing) sink.onChange(update.state.doc.toString());
+      const machineWrite = update.transactions.some(
+        (transaction) => transaction.annotation(storySyncPromotion) === true,
+      );
+      if (update.docChanged && !update.view.composing && !machineWrite) {
+        sink.onChange(update.state.doc.toString(), {
+          changes: update.changes,
+          beforeText: update.startState.doc.toString(),
+          afterText: update.state.doc.toString(),
+          programmatic: update.transactions.some(
+            (transaction) =>
+              transaction.annotation(externalDocumentReplacement) === true
+              || transaction.isUserEvent('external'),
+          ),
+        });
+      }
       if (update.selectionSet) {
         const range = update.state.selection.main;
         sink.onSelect({ start: range.from, end: range.to });
@@ -199,6 +244,32 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     // job only when the document actually changes.
   }, [documentId]);
 
+  // A settled promotion goes in **before** the external-value effect below, so the
+  // minimal change wins: the value effect then sees the document already equal to `value`
+  // and does nothing. The other order would replace the whole document and destroy the
+  // author's cursor, selection and undo stack for one inserted marker line.
+  const { editRequest } = props;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !editRequest) return;
+    const current = view.state.doc.toString();
+    if (current === editRequest.afterText) {
+      handlers.current.onEditRequestHandled?.(editRequest.token, 'already');
+      return;
+    }
+    if (current !== editRequest.beforeText) {
+      // The buffer matches neither side. Forcing the change here would drop an insertion
+      // (or the author's edit) silently, so it is handed back as a visible conflict.
+      handlers.current.onEditRequestHandled?.(editRequest.token, 'conflict');
+      return;
+    }
+    view.dispatch({
+      changes: editRequest.changes,
+      annotations: [storySyncPromotion.of(true), Transaction.addToHistory.of(false)],
+    });
+    handlers.current.onEditRequestHandled?.(editRequest.token, 'applied');
+  }, [documentId, editRequest?.token]);
+
   // External writes (an Agent result applied, a server version accepted) come in
   // through the store; a local edit is already in the doc, so this is a no-op.
   const { value } = props;
@@ -209,6 +280,7 @@ export function MarkdownEditor(props: MarkdownEditorProps) {
     if (current === value) return;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: value },
+      annotations: [externalDocumentReplacement.of(true)],
       userEvent: 'external',
     });
   }, [value]);

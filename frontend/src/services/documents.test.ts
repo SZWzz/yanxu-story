@@ -5,6 +5,7 @@ import {
   exportBatch,
   fetchDocumentTree,
   fetchDocumentVersion,
+  fetchStoryReceipt,
   importBatch,
   movePath,
   newOperationId,
@@ -242,7 +243,17 @@ describe('saveDocument', () => {
     respond(200, { status: 'applied', path: '章节/第一章.md', content_fingerprint: 'fp_new' });
 
     const result = await saveDocument('alpha', args);
-    expect(result).toEqual({ kind: 'ok', fingerprint: 'fp_new', path: '章节/第一章.md', replayed: false });
+    // A plain document carries no story receipt: the author's own fingerprint stands
+    // alone and the client has nothing to merge (§1.2 "没有 promotion 时两者相同").
+    expect(result).toEqual({
+      kind: 'ok',
+      fingerprint: 'fp_new',
+      authorFingerprint: 'fp_new',
+      path: '章节/第一章.md',
+      replayed: false,
+      storySync: null,
+      receiptPhase: 'none',
+    });
     expect(calls).toEqual([
       {
         method: 'PUT',
@@ -369,5 +380,327 @@ describe('fetchDocumentVersion', () => {
   it('refuses to guess when the payload shape changes', async () => {
     respond(200, { document_id: 'd', exists: true });
     expect(await fetchDocumentVersion('alpha', 'd')).toMatchObject({ kind: 'failed', detail: expect.any(String) });
+  });
+});
+
+/**
+ * Plan B §1.2/§1.3 的 story_receipt：后端是 snake_case 白名单投影，前端是 camelCase
+ * （`domain/storySyncReceipt.ts` 一处映射 + 一处类型）。这里只证明 transport 层：
+ * 1. 作者指纹与 promotion 后指纹**分开保留**，绝不互相冒充；
+ * 2. 缺字段/坏形状整份判 `malformed`，作者那次保存的成功不被推翻；
+ * 3. 重放查询走 §1.3 的只读 GET，没有回执时是同形 404。
+ */
+const RECEIPT_RAW = {
+  status: 'synced',
+  receipt_id: 'story-rule-receipt:abc',
+  author_operation_id: 'op_1',
+  trigger_module: 'entities',
+  needs_decision: [],
+  warnings: ['marker_added'],
+  promotion: {
+    documents: {
+      '人物.md': {
+        document_id: 'doc_1',
+        promotion_id: 'story-marker:abc',
+        status: 'applied',
+        source_fingerprint: 'fp_author',
+        content_fingerprint: 'fp_promoted',
+        edits: [{ line: 5, text: '<!-- storyide:entity:ent_a -->\n' }],
+      },
+    },
+    skipped: [],
+  },
+};
+
+describe('saveDocument story_receipt projection', () => {
+  const args = {
+    documentId: 'doc_1',
+    content: '新正文',
+    expectedFingerprint: 'fp_old',
+    operationId: 'op_1',
+  };
+
+  it('keeps the author fingerprint and the promoted fingerprint apart', async () => {
+    respond(200, {
+      status: 'applied',
+      path: '人物.md',
+      content_fingerprint: 'fp_author',
+      author_fingerprint: 'fp_author',
+      story_receipt: RECEIPT_RAW,
+    });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    // The author's write landed; the promotion moved the file afterwards. Reporting the
+    // promoted hash as the author's own would silently rewrite this save's history.
+    expect(result.authorFingerprint).toBe('fp_author');
+    expect(result.fingerprint).toBe('fp_promoted');
+    expect(result.path).toBe('人物.md');
+    expect(result.receiptPhase).toBe('synced');
+    expect(result.storySync).toEqual({
+      status: 'synced',
+      receiptId: 'story-rule-receipt:abc',
+      authorOperationId: 'op_1',
+      triggerModule: 'entities',
+      needsDecision: [],
+      warnings: ['marker_added'],
+      blockedDependency: null,
+      skipped: [],
+      documents: {
+        '人物.md': {
+          path: '人物.md',
+          documentId: 'doc_1',
+          authorOperationId: 'op_1',
+          promotionId: 'story-marker:abc',
+          status: 'applied',
+          sourceFingerprint: 'fp_author',
+          fingerprint: 'fp_promoted',
+          edits: [{ line: 5, text: '<!-- storyide:entity:ent_a -->\n' }],
+        },
+      },
+    });
+  });
+
+  it('carries a copy-marker replacement through as removeText', async () => {
+    respond(200, {
+      status: 'applied',
+      path: '人物.md',
+      content_fingerprint: 'fp_author',
+      story_receipt: {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': {
+              ...RECEIPT_RAW.promotion.documents['人物.md'],
+              edits: [
+                {
+                  line: 5,
+                  removeText: '<!-- storyide:entity:ent_borrowed -->',
+                  text: '<!-- storyide:entity:ent_copy -->\n',
+                },
+              ],
+            },
+          },
+          skipped: [],
+        },
+      },
+    });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.storySync?.documents['人物.md'].edits).toEqual([
+      {
+        line: 5,
+        removeText: '<!-- storyide:entity:ent_borrowed -->',
+        text: '<!-- storyide:entity:ent_copy -->\n',
+      },
+    ]);
+    // No separate author hash on the wire: with a promotion present the promoted hash is
+    // the only final fingerprint, so the author's own hash falls back to the top level.
+    expect(result.authorFingerprint).toBe('fp_author');
+    expect(result.fingerprint).toBe('fp_promoted');
+  });
+
+  it('leaves a plain document alone', async () => {
+    respond(200, { status: 'applied', path: '章节/第一章.md', content_fingerprint: 'fp_plain' });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.authorFingerprint).toBe('fp_plain');
+    expect(result.fingerprint).toBe('fp_plain');
+    expect(result.storySync).toBeNull();
+    expect(result.receiptPhase).toBe('none');
+  });
+
+  it.each([
+    ['needs_decision', { ...RECEIPT_RAW, needs_decision: ['duplicate_identity'] }, 'held'],
+    ['blocked_dependency', { ...RECEIPT_RAW, blocked_dependency: { code: 'facts_missing' } }, 'held'],
+    [
+      'cas_conflict',
+      {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], status: 'cas_conflict' },
+          },
+          skipped: [],
+        },
+      },
+      'held',
+    ],
+    [
+      'invalid_plan',
+      {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], status: 'invalid_plan' },
+          },
+          skipped: [],
+        },
+      },
+      'held',
+    ],
+    [
+      'receipt_too_large',
+      {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], status: 'receipt_too_large' },
+          },
+          skipped: [],
+        },
+      },
+      'held',
+    ],
+    [
+      'pending',
+      {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], status: 'pending' },
+          },
+          skipped: [],
+        },
+      },
+      'pending',
+    ],
+    [
+      'outcome_unknown',
+      {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], status: 'outcome_unknown' },
+          },
+          skipped: [],
+        },
+      },
+      'unknown',
+    ],
+  ])('derives a receipt phase the client can act on: %s', (_label, raw, phase) => {
+    respond(200, { status: 'applied', path: '人物.md', content_fingerprint: 'fp_author', story_receipt: raw });
+    return saveDocument('alpha', args).then((result) => {
+      if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+      expect(result.receiptPhase).toBe(phase);
+    });
+  });
+
+  it('keeps the author save successful but refuses to guess at a malformed receipt', async () => {
+    respond(200, {
+      status: 'applied',
+      path: '人物.md',
+      content_fingerprint: 'fp_author',
+      story_receipt: { status: 'synced', receipt_id: 'r', author_operation_id: 'op_1', promotion: 'nope' },
+    });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.storySync).toBeNull();
+    expect(result.receiptPhase).toBe('malformed');
+    expect(result.fingerprint).toBe('fp_author');
+  });
+
+  it('never reports a plan whose edits are not an array of marker edits', async () => {
+    respond(200, {
+      status: 'applied',
+      path: '人物.md',
+      content_fingerprint: 'fp_author',
+      story_receipt: {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: { '人物.md': { ...RECEIPT_RAW.promotion.documents['人物.md'], edits: 'nope' } },
+          skipped: [],
+        },
+      },
+    });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.receiptPhase).toBe('malformed');
+    expect(result.storySync).toBeNull();
+  });
+
+  it('rejects the whole plan when one document entry is broken', async () => {
+    respond(200, {
+      status: 'applied',
+      path: '人物.md',
+      content_fingerprint: 'fp_author',
+      story_receipt: {
+        ...RECEIPT_RAW,
+        promotion: {
+          documents: {
+            '人物.md': RECEIPT_RAW.promotion.documents['人物.md'],
+            '关系.md': { document_id: 'doc_2', promotion_id: 'p', status: 'applied' },
+          },
+          skipped: [],
+        },
+      },
+    });
+
+    const result = await saveDocument('alpha', args);
+
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    // A half-understood plan is worse than none: the client falls back to re-reading disk.
+    expect(result.storySync).toBeNull();
+    expect(result.receiptPhase).toBe('malformed');
+  });
+});
+
+describe('fetchStoryReceipt', () => {
+  it('reads the persisted receipt back with its phase', async () => {
+    respond(200, { phase: 'applied', ...RECEIPT_RAW });
+
+    const result = await fetchStoryReceipt('alpha', 'doc_1', 'op_1');
+
+    expect(calls).toEqual([
+      {
+        method: 'GET',
+        url: '/api/documents/doc_1/story-sync-receipts/op_1?project_id=alpha',
+        body: undefined,
+      },
+    ]);
+    if (result.kind !== 'ok') throw new Error(`expected ok, got ${result.kind}`);
+    expect(result.phase).toBe('synced');
+    expect(result.receipt.documents['人物.md'].promotionId).toBe('story-marker:abc');
+  });
+
+  it('tells the client to re-read disk when there is no persisted receipt', async () => {
+    respond(404, { detail: { code: 'not_found', message: 'no receipt for this operation' } });
+
+    expect(await fetchStoryReceipt('alpha', 'doc_1', 'op_1')).toEqual({ kind: 'none' });
+  });
+
+  it('names an old operation without a new-style receipt instead of inventing one', async () => {
+    respond(404, {
+      detail: { code: 'legacy_receipt_unavailable', message: 'this operation predates receipts' },
+    });
+
+    expect(await fetchStoryReceipt('alpha', 'doc_1', 'op_1')).toEqual({ kind: 'legacy' });
+  });
+
+  it('reports a malformed persisted receipt rather than a partial plan', async () => {
+    respond(200, { phase: 'applied', status: 'synced' });
+
+    const result = await fetchStoryReceipt('alpha', 'doc_1', 'op_1');
+
+    expect(result).toEqual({ kind: 'failed', detail: 'malformed story receipt' });
+  });
+
+  it('maps 401 and a dropped connection without inventing a receipt', async () => {
+    respond(401, {});
+    expect(await fetchStoryReceipt('alpha', 'doc_1', 'op_1')).toEqual({ kind: 'unauthorized' });
+
+    globalThis.fetch = (async () => {
+      throw new TypeError('offline');
+    }) as typeof fetch;
+    expect(await fetchStoryReceipt('alpha', 'doc_1', 'op_1')).toEqual({ kind: 'failed', detail: 'network' });
   });
 });
