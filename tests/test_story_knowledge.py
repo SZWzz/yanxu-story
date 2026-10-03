@@ -565,7 +565,11 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
         json={"content": people_without_entry, "sync_story_rules": True},
     )
     assert saved.status_code == 200
-    assert saved.json()["story_sync"]["deleted"]["entities"] == 1
+    # 作者 2026-10-03 裁定"保留跨保存剪下再粘回的恢复能力"（`docs/DEVELOPMENT.md#DEV-20261003-022`）：
+    # 反向同步的清场改成**可恢复删除**，所以这里数的是 `tombstoned` 而不是 `deleted`
+    # —— 记录离开活表（下面那句 404 仍成立），但整行快照留在 `story_entry_tombstones` 里等着被粘回。
+    assert saved.json()["story_sync"]["deleted"]["entities"] == 0
+    assert saved.json()["story_sync"]["tombstoned"]["entities"] == 1
     assert client.get(f"/api/story/entities/{md_person['id']}?project_id=alpha").status_code == 404
 
     md_world = client.post(
@@ -584,7 +588,8 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
         },
     )
     assert saved_world.status_code == 200
-    assert saved_world.json()["story_sync"]["deleted"]["entities"] == 1
+    assert saved_world.json()["story_sync"]["deleted"]["entities"] == 0
+    assert saved_world.json()["story_sync"]["tombstoned"]["entities"] == 1
     assert client.get(f"/api/story/entities/{md_world['id']}?project_id=alpha").status_code == 404
 
     md_relation_source = client.post(
@@ -611,7 +616,8 @@ def test_story_delete_is_bidirectional_for_entities_world_and_relationships(monk
         },
     )
     assert saved_relation.status_code == 200
-    assert saved_relation.json()["story_sync"]["deleted"]["relationships"] == 1
+    assert saved_relation.json()["story_sync"]["deleted"]["relationships"] == 0
+    assert saved_relation.json()["story_sync"]["tombstoned"]["relationships"] == 1
     assert client.get("/api/story/relationships?project_id=alpha").json()["relationships"] == []
 
 

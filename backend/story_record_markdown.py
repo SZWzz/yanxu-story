@@ -11,7 +11,16 @@ from .story_entry_identity import (
     AppliedRuleEntry,
     EntryDecision,
     assign_entries_to_records,
+    entry_marker_key,
 )
+from .story_entry_tombstones import (
+    ReviveClaim,
+    forget_tombstones,
+    purge_expired_tombstones,
+    revive_tombstoned_entries,
+    tombstone_record,
+)
+from . import story_thread_repository
 from .story_rule_documents import (
     HEADING_RE,
     RULE_FIELD_RE,
@@ -157,38 +166,12 @@ def _story_record_note_path(notes_root: str | Path, record_type: str, record: Ma
 def _detach_entity_from_threads(store: StoryStateStore, entity_id: str) -> int:
     """把某实体从所有线程成员里摘掉；返回动过几条线程。
 
-    `entity_ids` 是整列覆写：不带守卫时，作者刚加进来的成员会跟着被删的那个一起消失。
-    守卫用服务端签发的 `revision_id`，并附带 `updated_at` 作第二道检查。
-    撞车时按**新读到的成员表**重算，幂等且不抹人。
-
-    两处删除路径共用这一份（`#_delete_story_record_impl` 与
-    `#sync_story_rule_documents` 里的 `remove_stale_record`）：以前各写一份，同步那一份
-    压根没带守卫，实测会把并发加进来的成员抹掉（DEV-20260927-022）。
+    唯一实现已搬到 `backend/story_thread_repository.py#detach_entity` ——
+    **可恢复删除**那条路（tombstone，在 `backend/story_entry_tombstones.py` 里）与显式删除
+    这条路共用同一份，不再各写一份（教训见 DEV-20260927-022）。这里保留同签名薄转发。
     """
 
-    detached = 0
-    for thread in store.list_threads():
-        if entity_id not in (thread.get("entity_ids") or []):
-            continue
-        row = thread
-        for attempt in (1, 2):
-            remaining = [item for item in row.get("entity_ids") or [] if item != entity_id]
-            try:
-                store.update_thread(
-                    thread["id"],
-                    expected_revision_id=row.get("revision_id"),
-                    expected_updated_at=row.get("updated_at"),
-                    entity_ids=remaining,
-                )
-                break
-            except StoryStateError as exc:
-                if "revision conflict" not in str(exc) or attempt == 2:
-                    raise
-                row = store.get_thread(thread["id"]) or {}
-                if entity_id not in (row.get("entity_ids") or []):
-                    break  # 别人已经把它摘掉了，不必再写一次
-        detached += 1
-    return detached
+    return story_thread_repository.detach_entity(store, entity_id)
 
 
 def _delete_story_record_impl(
@@ -298,6 +281,9 @@ def _delete_story_record_impl(
             store.delete_fact(normalized_id, expected_revision_id=expected_revision_id)
         else:
             store.delete_thread(normalized_id, expected_revision_id=expected_revision_id)
+        # 恢复冲突 C6：**显式删除优先于可恢复删除**。作者在详情页确认删掉的东西，不许以后再被
+        # 一次"粘回"复活；连它级联删掉的子记录遗留的 tombstone 一起忘掉。
+        forget_tombstones(store, [str(item["id"]) for _child_type, item in records])
     except Exception:
         restore_root = Path(notes_root).expanduser().resolve()
         for target, content in snapshots.items():
@@ -595,6 +581,12 @@ def _sync_result(project_id: str) -> dict[str, Any]:
         "created": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
         "updated": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
         "deleted": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+        # 可恢复删除（tombstone）：进 tombstone **不算 deleted**。作者 2026-10-03 裁定"保留跨保存
+        # 剪下再粘回的恢复能力"之后，"删掉"与"还能粘回来"是两件事，所以单开一桶；
+        # 清场三门读的 `skipped`/`errors` 一律不动。
+        "tombstoned": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
+        # 本轮按 marker/自然键粘回来的记录（可恢复删除的另一半）。
+        "revived": [],
         "skipped": {key: 0 for key in ("entities", "relationships", "facts", "threads")},
         "errors": [],
         "warnings": [],
@@ -693,6 +685,19 @@ def mark_deleted(module: str, record_type: str, *, result: Any) -> None:
     module_result = result["documents"][module]
     module_result["deleted"] += 1
     result["deleted"][record_type] += 1
+    result["changed"] = True
+
+
+# Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
+def mark_tombstoned(module: str, record_type: str, *, result: Any) -> None:
+    """记一条**可恢复删除**：活表里的行没了，但它在 tombstone 里等着被粘回来。
+
+    刻意不进 `deleted`（那是"真的没了"），也不动 `skipped`/`errors` ——
+    清场的三道门（`#_module_has_application_error`、`#can_reconcile`、模块执行门）读的正是它们。
+    """
+
+    result["documents"][module]["tombstoned"] += 1
+    result["tombstoned"][record_type] += 1
     result["changed"] = True
 
 
@@ -989,72 +994,48 @@ def entity_natural_key(module: str, entry: Mapping[str, Any]) -> tuple[str, str]
 
 
 # Lifted from the nested closure in sync_story_rule_documents (step 2b, 2026-10-02).
+_TOMBSTONE_BUCKETS = {
+    "entity": "entities",
+    "relationship": "relationships",
+    "fact": "facts",
+    "thread": "threads",
+}
+
+
 def remove_stale_record(record_type: str, record: Mapping[str, Any], *, notes_root: Any, result: Any, store: Any) -> None:
-    """Remove state already deleted from Markdown.
+    """把"已经从 Markdown 里消失"的记录**可恢复地**删掉（tombstone）。
 
-    删除为什么带两枚令牌（K02 删除侧，DEV-20260927-028）：`revision_id` 服务端写一次
-    不前进，只带它等于把作者刚改过的那一行静默删掉；`updated_at` 才是会前进的那枚。
-    撞车抛 StoryStateError，外层那圈本来就 `mark_skipped` 并写进 `errors` ——
-    "没删成"要报出来，不许藏。
+    作者 2026-10-03 裁定保留跨保存"剪下再粘回"的恢复能力（`docs/DEVELOPMENT.md#DEV-20261003-022`，
+    设计 §4.2），所以这里**不再物理删除、也不再动作者的 Markdown**：整行快照（含会被外键级联或
+    显式清理带走的关联行）落进 `story_entry_tombstones`，然后才走既有的删除路径把活表里的行移走。
+    粘回时按原 ID 写回 —— `backend/story_entry_tombstones.py#revive_tombstoned_entries`。
 
-    The target block is already gone. Dependent generated blocks still
-    need removing, but positional hand-written blocks are left alone
-    to avoid deleting a different block after indexes shift.
+    两条边界：
+
+    * 删除为什么带两枚令牌（K02 删除侧，DEV-20260927-028）：`revision_id` 服务端写一次不前进，
+      只带它等于把作者刚改过的那一行静默删掉；`updated_at` 才是会前进的那枚。撞车抛
+      `StoryStateError`，外层那圈本来就 `mark_skipped` 并写进 `errors` —— "没删成"要报出来，不许藏。
+    * `notes_root` 留在签名里（四个清场调用点按这个形状读），但**本函数不再写盘**：删生成块那件事
+      归显式删除那条路（`#_delete_story_record_impl`），可恢复删除的判据里没有"文件副作用"这一项。
     """
 
     if record_type == "entity":
-        relationships = store.list_relationships(entity_id=record["id"])
-        facts = store.list_facts(entity_id=record["id"])
-        for relationship in relationships:
-            if _record_source_key(relationship).startswith("relationship:") or not _record_source_key(relationship):
-                _remove_story_rule_block(notes_root, "relationship", relationship, store)
-            store.delete_relationship(
-                relationship["id"],
-                expected_revision_id=relationship.get("revision_id"),
-                expected_updated_at=relationship.get("updated_at"),
-            )
-            mark_deleted("relations", "relationships", result=result)
-        for fact in facts:
-            if _record_source_key(fact).startswith("fact:") or not _record_source_key(fact):
-                _remove_story_rule_block(notes_root, "fact", fact, store)
-            store.delete_fact(
-                fact["id"],
-                expected_revision_id=fact.get("revision_id"),
-                expected_updated_at=fact.get("updated_at"),
-            )
-            mark_deleted("relations", "facts", result=result)
-        _detach_entity_from_threads(store, str(record["id"]))
-        # 上面几支子记录都带着会前进的令牌，实体自己也不能是裸的：
-        # 这一支此前一枚都不带，作者刚改过的人物会被静默删掉（DEV-20260927-033 的判据）
-        store.delete_entity(
-            record["id"],
-            expected_revision_id=record.get("revision_id"),
-            expected_updated_at=record.get("updated_at"),
-        )
-        mark_deleted(_story_entity_module(record.get("kind")), "entities", result=result)
-        return
-    if record_type == "relationship":
-        store.delete_relationship(
-            record["id"],
-            expected_revision_id=record.get("revision_id"),
-            expected_updated_at=record.get("updated_at"),
-        )
-        mark_deleted("relations", "relationships", result=result)
-        return
-    if record_type == "fact":
-        store.delete_fact(
-            record["id"],
-            expected_revision_id=record.get("revision_id"),
-            expected_updated_at=record.get("updated_at"),
-        )
-        mark_deleted("relations", "facts", result=result)
-        return
-    store.delete_thread(
-        record["id"],
-        expected_revision_id=record.get("revision_id"),
-        expected_updated_at=record.get("updated_at"),
+        module = _story_entity_module(record.get("kind"))
+        natural_key = f"{record.get('kind', '')}:{record.get('name', '')}"
+    elif record_type in {"relationship", "fact"}:
+        module, natural_key = "relations", ""
+    else:
+        module, natural_key = "threads", ""
+    tombstone_record(
+        store,
+        record_type,
+        record,
+        module=module,
+        source_key=_record_source_key(record),
+        natural_key=natural_key,
+        reason="rule-document-removal",
     )
-    mark_deleted("threads", "threads", result=result)
+    mark_tombstoned(module, _TOMBSTONE_BUCKETS[record_type], result=result)
 
 @dataclass(frozen=True)
 class PreparedEntry:
@@ -1213,39 +1194,34 @@ def apply_document_decision(
     return applied_entries
 
 
-def _reconcile_stale_candidates_incumbent(
-    module: str, *, store: Any, notes_root: Any, view: Any, result: dict[str, Any]
+def _reconcile_stale_candidates_claimed(
+    module: str,
+    *,
+    store: Any,
+    notes_root: Any,
+    records: Sequence[Mapping[str, Any]],
+    stale_indexes: Sequence[int],
+    result: dict[str, Any],
 ) -> None:
-    """清场：**沿用既有判据**（位置键在场或自然键在场就保留），只是现在被模块执行门挡住。
+    """清场：判据换成"**本轮没有被认领**"（§4.2），动作换成可恢复删除（tombstone）。
 
-    为什么不在这里换成"按分配结果判"（§1.3 里的 `decision.stale`）：删除语义 —— 立即清场，
-    还是保留跨保存"剪下再粘回"的恢复能力 —— 是**作者尚未裁定**的决策门（设计 §4.2、
-    修订 Plan A §0.1）。换成按认领判定等于替作者选了"立即清场"，并且会立刻改变作者数据的
-    可恢复性。判据替换属 Task 4，且以该裁定为前提。因此本任务只把这条路挡在门外，不动判据。
+    为什么这两件事必须同一次换（设计 §10）：按认领判定会拿掉"位置键还在文档里"那层豁免
+    —— 删掉「甲」之后「乙」占了 `position:0`，旧判据因此把甲那条记录豁免掉，留下一个删不掉的
+    幽灵；只有动作已经是 tombstone，这一步才不销毁作者的数据。
+
+    CAS 用**本轮读到的快照**（`records` 就是那一份，`stale_indexes` 是它的下标）：
+    重读一遍会把并发写者的新令牌当成自己的基准，那样"带着过期令牌的删除"照样落地
+    （`tests/test_story_knowledge_cas.py` 钉的就是这一幕）。
     """
 
-    document = view["documents"][module]
-    current_source_keys = {
-        str(entry.get("source_entry_key") or "").strip()
-        for entry in document.get("entries", [])
-        if str(entry.get("source_entry_key") or "").strip()
-    }
-    current_natural_keys = {
-        key
-        for entry in document.get("entries", [])
-        if (key := entity_natural_key(module, entry)) is not None
-    }
-    for entity in list(store.list_entities(status=None)):
-        if not source_belongs_to(entity, module):
-            continue
-        source_key = _record_source_key(entity)
-        natural_key = (entity.get("kind", ""), entity.get("name", ""))
-        if source_key in current_source_keys or natural_key in current_natural_keys:
-            continue
+    for index in stale_indexes:
+        record = records[index]
         try:
-            remove_stale_record("entity", entity, notes_root=notes_root, result=result, store=store)
+            remove_stale_record(
+                "entity", record, notes_root=notes_root, result=result, store=store
+            )
         except StoryStateError as exc:
-            mark_skipped(module, "entities", f"delete {entity.get('name')}: {exc}", result=result)
+            mark_skipped(module, "entities", f"delete {record.get('name')}: {exc}", result=result)
 
 
 
@@ -1400,6 +1376,87 @@ def _report_blocked_dependency(module: str, *, result: dict[str, Any]) -> None:
 
 
 
+def _marker_record_id(marker_key: str) -> str:
+    """`entity:ent_x` → `ent_x`；没有 marker 时回空串。"""
+
+    key = str(marker_key or "").strip()
+    if ":" not in key:
+        return ""
+    return key.split(":", 1)[1].strip()
+
+
+def _revive_claimed_tombstones(store: Any, view: Mapping[str, Any], *, result: dict[str, Any]) -> None:
+    """**写路径专用**：按本轮文档里的线索复活 tombstone（marker 优先，其次唯一自然键）。
+
+    读入口（`#read_story_rule_documents` 一族）绝不能调它：读路径一个字节都不写
+    （修订 Plan A §3 Task 4 Step 3 的边界，`tests/test_story_rule_read_boundary.py` 守着）。
+    """
+
+    documents = view.get("documents") or {}
+    claims: list[ReviveClaim] = []
+    for module in ("world", "entities"):
+        document = documents.get(module) or {}
+        if not document.get("exists") or not document.get("valid", True):
+            continue
+        for entry in document.get("entries") or []:
+            marker_id = _marker_record_id(entry_marker_key(entry, "entity"))
+            natural_key = ""
+            if not marker_id:
+                key = entity_natural_key(module, entry)
+                natural_key = f"{key[0]}:{key[1]}" if key else ""
+            claims.append(
+                ReviveClaim(
+                    record_type="entity",
+                    module=module,
+                    marker_id=marker_id,
+                    natural_key=natural_key,
+                )
+            )
+    relations = documents.get("relations") or {}
+    if relations.get("exists") and relations.get("valid", True):
+        for document_key, record_type in (("relationships", "relationship"), ("facts", "fact")):
+            for entry in relations.get(document_key) or []:
+                marker_id = _marker_record_id(entry_marker_key(entry, record_type))
+                if marker_id:
+                    claims.append(
+                        ReviveClaim(record_type=record_type, module="relations", marker_id=marker_id)
+                    )
+    threads = documents.get("threads") or {}
+    if threads.get("exists") and threads.get("valid", True):
+        for entry in threads.get("entries") or []:
+            marker_id = _marker_record_id(entry_marker_key(entry, "thread"))
+            if marker_id:
+                claims.append(
+                    ReviveClaim(record_type="thread", module="threads", marker_id=marker_id)
+                )
+    if not claims:
+        return
+    outcome = revive_tombstoned_entries(store, claims)
+    result["revived"] = list(outcome["revived"])
+    for conflict in outcome["conflicts"]:
+        result["needs_decision"].append(
+            {
+                "reason": str(conflict.get("reason") or "revive_conflict"),
+                "entry": None,
+                "records": [
+                    {
+                        "id": str(conflict.get("record_id") or conflict.get("tombstone_id") or ""),
+                        "name": "",
+                        "source_entry_key": "",
+                    }
+                ],
+                "message": str(conflict.get("message") or ""),
+            }
+        )
+    for missing in outcome["missing"]:
+        # C4：marker 指向的记录已经不在可恢复范围内（超过保留期限，或作者显式删过）。
+        # 这时按新建处理，但必须**说出来** —— 原关联无法自动恢复。
+        result["warnings"].append(
+            f"{missing.get('module')}: marker {missing.get('marker_id')} 指向的记录已不可恢复"
+            "（超过保留期限或已被显式删除），原关联无法自动恢复"
+        )
+
+
 def sync_story_rule_documents(
     notes_root: str | Path,
     store: StoryStateStore,
@@ -1417,6 +1474,13 @@ def sync_story_rule_documents(
     with _STORY_RULE_WRITE_LOCK:
         view = read_story_rule_documents(notes_root, store.project_id)
         result = _sync_result(store.project_id)
+        # 可恢复删除的另一半：**先**按本轮文档里的线索把 tombstone 复活，后面的分配才看得见
+        # 那条记录（否则 marker 指向的记录不在快照里，分配器只能报 needs_decision 并冻结模块）。
+        # 然后顺带清掉过期的 tombstone（有界、只在写路径、读路径一次都不做）。
+        _revive_claimed_tombstones(store, view, result=result)
+        if result["revived"]:
+            result["changed"] = True
+        purge_expired_tombstones(store)
         invalid_modules: set[str] = set()
 
         for module, document in view["documents"].items():
@@ -1429,6 +1493,7 @@ def sync_story_rule_documents(
                 "created": 0,
                 "updated": 0,
                 "deleted": 0,
+                "tombstoned": 0,
                 "skipped": 0,
             }
             result["documents"][module] = module_result
@@ -1445,7 +1510,11 @@ def sync_story_rule_documents(
 
 
         claimed_in_other_documents: set[str] = set()
-        # 清场延后到它原来的位置执行（见 `_reconcile_stale` 的注释），这里登记本轮通过后置门的模块。
+        # 每个模块的清场候选：`(本轮读到的快照, decision.stale 里那些下标)`。
+        # 判据是"本轮没有被认领"，动作是可恢复删除（见 `_reconcile_stale_candidates_claimed`）。
+        stale_candidates: dict[str, tuple[list[Any], list[int]]] = {}
+        # 清场延后到它原来的位置执行（见 `_reconcile_stale_candidates_claimed` 的注释），
+        # 这里登记本轮通过后置门的模块。
         cleared_for_cleanup: list[str] = []
         for module in ("world", "entities"):
             document = view["documents"][module]
@@ -1503,6 +1572,11 @@ def sync_story_rule_documents(
                     ],
                     warnings=decision.warnings,
                 )
+
+            # 清场候选就在这里定下来：`decision.stale` 是 `records` 的下标，而 `records` 正是
+            # 本轮读到的快照 —— 清场上的 CAS 必须对着它做（重读一遍会把并发写者的新令牌
+            # 当成自己的基准）。
+            stale_candidates[module] = (records, list(decision.stale))
 
             def _apply_entity_entry(
                 prepared_entry: PreparedEntry,
@@ -1834,7 +1908,8 @@ def sync_story_rule_documents(
 
 
         # 实体/世界的清场：仍在**原来的位置**执行（关系与故事线写完之后），但只对通过了模块
-        # 执行门的模块放行 —— 冻结或写入出错的模块连清场都不许发生（§0.2）。判据仍是既有的那一条。
+        # 执行门的模块放行 —— 冻结或写入出错的模块连清场都不许发生（§0.2）。判据是"本轮没有被
+        # 认领"（`decision.stale`），动作是可恢复删除。
         for module in ("world", "entities"):
             if module not in cleared_for_cleanup:
                 continue
@@ -1842,8 +1917,16 @@ def sync_story_rule_documents(
                 continue
             if not can_reconcile(module, result=result, view=view):
                 continue
-            _reconcile_stale_candidates_incumbent(
-                module, store=store, notes_root=notes_root, view=view, result=result
+            records, stale_indexes = stale_candidates.get(module, ([], []))
+            if not stale_indexes:
+                continue
+            _reconcile_stale_candidates_claimed(
+                module,
+                store=store,
+                notes_root=notes_root,
+                records=records,
+                stale_indexes=stale_indexes,
+                result=result,
             )
 
         if "relations" not in stalled_modules and can_reconcile(

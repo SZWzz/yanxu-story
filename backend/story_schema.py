@@ -286,6 +286,33 @@ CREATE INDEX IF NOT EXISTS idx_story_entity_profiles_project_entity
 """
 
 
+# 规则条目的**可恢复删除**（tombstone）：反向同步清场先把记录与它会消失的关联行整行快照到这里，
+# 再移走活表里的行；粘回时按原 ID 写回。设计见
+# `docs/superpowers/specs/2026-10-03-recoverable-entry-deletion-design.md`。
+# 注意：本表**没有**指向 entities 等表的外键 —— 它要活到那些行已经不在之后。
+ENTRY_TOMBSTONE_SCHEMA = """\
+CREATE TABLE IF NOT EXISTS story_entry_tombstones (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    record_type TEXT NOT NULL,
+    module TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    marker_key TEXT NOT NULL DEFAULT '',
+    source_key TEXT NOT NULL DEFAULT '',
+    natural_key TEXT NOT NULL DEFAULT '',
+    payload_json TEXT NOT NULL,
+    operation_id TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT 'rule-document-removal',
+    tombstoned_at TEXT NOT NULL,
+    UNIQUE (project_id, record_type, record_id)
+);
+CREATE INDEX IF NOT EXISTS idx_story_entry_tombstones_project_type
+    ON story_entry_tombstones(project_id, record_type);
+CREATE INDEX IF NOT EXISTS idx_story_entry_tombstones_natural
+    ON story_entry_tombstones(project_id, module, natural_key);
+"""
+
+
 def _add_column_if_missing(connection: Any, table: str, column: str, definition: str) -> None:
     columns = {row[1] for row in connection.execute(f'PRAGMA table_info("{table}")')}
     if column not in columns:
@@ -300,6 +327,7 @@ def initialize_extension_schema(connection: Any) -> None:
     connection.executescript(RELATION_TYPE_SCHEMA)
     connection.executescript(WORLD_RULE_OWNER_SCHEMA)
     connection.executescript(CHARACTER_PROFILE_SCHEMA)
+    connection.executescript(ENTRY_TOMBSTONE_SCHEMA)
     _add_column_if_missing(
         connection, "project_relation_types", "active", "INTEGER NOT NULL DEFAULT 1"
     )

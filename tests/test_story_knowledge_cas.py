@@ -546,12 +546,15 @@ def test_removing_an_entity_from_a_rule_document_must_not_erase_a_concurrently_a
         return real_update(self, thread_id, **changes)
 
     monkeypatch.setattr(StoryStateStore, "update_thread", patched)
-    sync_story_rule_documents(notes, store)
+    result = sync_story_rule_documents(notes, store)
     monkeypatch.undo()
     assert raced["n"] >= 1, "同步根本没走「改线程成员」那一步，这一格问不到这件事"
 
     members = (store.get_thread(thread["id"]) or {}).get("entity_ids") or []
-    assert store.get_entity(luna["id"]) is None, "夹具：同步没把这个实体删掉，下面两句就是在空转"
+    assert store.get_entity(luna["id"]) is None, (
+        "夹具：同步没把这个实体（可恢复地）删掉，下面两句就是在空转 ⇒ "
+        f"tombstoned={result['tombstoned']} skipped={result['skipped']} errors={result['errors']}"
+    )
     assert luna["id"] not in members, f"被删的实体还挂在成员里：{members}"
     assert ahe["id"] in members, (
         f"同步按落笔之前的成员表整列写回，把并发加进来的那位抹掉了 ⇒ {members}"
@@ -780,24 +783,27 @@ def test_the_reverse_sync_must_not_delete_an_entity_another_writer_just_changed(
     )
     stamp_before = (store.get_entity(entity_id) or {})["updated_at"]
 
-    real_list_facts = StoryStateStore.list_facts
+    # 窗口自己造：**候选快照读完那一刻**，另一笔作者写才落地 —— 同步手上那份实体的
+    # `updated_at` 从此过期。注入点从旧的 `list_facts(entity_id=...)` 挪到 `list_entities`：
+    # 可恢复删除（tombstone）那条路不再按 entity_id 去数事实，但它同样在读完快照之后才动手，
+    # 所以这一幕没变，只是挂在了新的读上（`list_entities` 正是清场快照的读）。
+    real_list_entities = StoryStateStore.list_entities
     fired = {"done": False}
 
     def list_then_race(self, *args, **kwargs):
-        out = real_list_facts(self, *args, **kwargs)
-        if not fired["done"] and str(kwargs.get("entity_id") or "") == entity_id:
-            # 候选已经交出去了，这一笔才落地：同步手上那份实体的 `updated_at` 从此过期
+        out = real_list_entities(self, *args, **kwargs)
+        if not fired["done"] and any(str(row.get("id")) == entity_id for row in out):
             fired["done"] = True
             _current_update(store, "entity", entity_id, summary="作者同时改的一笔")
         return out
 
-    monkeypatch.setattr(StoryStateStore, "list_facts", list_then_race)
+    monkeypatch.setattr(StoryStateStore, "list_entities", list_then_race)
     try:
         result = sync_story_rule_documents(notes, store)
     finally:
         monkeypatch.undo()
 
-    assert fired["done"], "同步压根没按 entity_id 去数事实，注入点落在别处 ⇒ 这一条在空转"
+    assert fired["done"], "同步压根没读含这条实体的快照，注入点落在别处 ⇒ 这一条在空转"
     live = store.get_entity(entity_id)
     assert live is not None, f"带着过期令牌的实体删除还是把那一行删了：{result}"
     assert live["updated_at"] != stamp_before, "并发那一笔没让 updated_at 前进，注入等于没注入"
