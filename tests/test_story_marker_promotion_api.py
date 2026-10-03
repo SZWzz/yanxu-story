@@ -262,3 +262,33 @@ def test_an_oversized_plan_is_reported_through_the_decision_core():
         plan_bytes=plan_bytes(plan),
         budget_bytes=1024,
     ) == "receipt_too_large"
+
+
+def test_a_legacy_operation_is_told_the_protocol_does_not_exist():
+    """旧 operation（没有 receipt 版本声明）必须明确 legacy_receipt_unavailable，且**优先于**其它分支。"""
+
+    assert promotion_decision(
+        receipt_state="none",
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+        receipt_protocol_version=None,
+    ) == "legacy_receipt_unavailable"
+    # 即使调用方硬塞一个 applied，也不许假装回执存在
+    assert promotion_decision(
+        receipt_state="applied",
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+        receipt_protocol_version=None,
+    ) == "legacy_receipt_unavailable"
+    # 新协议（默认）行为不变
+    assert promotion_decision(
+        receipt_state="applied",
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+    ) == "replay"
