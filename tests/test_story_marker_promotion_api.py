@@ -78,3 +78,70 @@ def test_public_receipt_keeps_the_whitelist_and_drops_internals():
     assert "byte_fingerprint" not in document
     assert "internal_debug" not in public
     assert "不该外发" not in repr(public)
+
+
+from backend.story_save_receipts import promotion_decision
+
+
+def test_promotion_starts_only_on_the_parent_snapshot():
+    assert promotion_decision(
+        receipt_state="none", current_text="甲", saved_snapshot="甲", plan_bytes=10, budget_bytes=100
+    ) == "start"
+    assert promotion_decision(
+        receipt_state="none", current_text="甲改", saved_snapshot="甲", plan_bytes=10, budget_bytes=100
+    ) == "source_mismatch"
+    assert promotion_decision(
+        receipt_state="none", current_text="甲", saved_snapshot=None, plan_bytes=10, budget_bytes=100
+    ) == "source_mismatch"
+
+
+def test_an_oversized_plan_is_refused_before_anything_is_written():
+    assert promotion_decision(
+        receipt_state="none", current_text="甲", saved_snapshot="甲", plan_bytes=101, budget_bytes=100
+    ) == "receipt_too_large"
+
+
+def test_a_persisted_intent_stays_visible_pending():
+    for state in ("intent", "running"):
+        assert promotion_decision(
+            receipt_state=state, current_text="甲", saved_snapshot="甲", plan_bytes=1, budget_bytes=100
+        ) == "pending"
+
+
+def test_an_applied_receipt_is_replayed_not_recomputed():
+    assert promotion_decision(
+        receipt_state="applied",
+        current_text="完全不同的正文",
+        saved_snapshot=None,
+        plan_bytes=10**9,
+        budget_bytes=1,
+    ) == "replay"
+
+
+def test_unknown_only_recovers_with_complete_child_evidence():
+    assert promotion_decision(
+        receipt_state="unknown",
+        child_operation_state="applied",
+        child_result_complete=True,
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+    ) == "replay"
+    assert promotion_decision(
+        receipt_state="unknown",
+        child_operation_state="applied",
+        child_result_complete=False,
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+    ) == "outcome_unknown"
+    assert promotion_decision(
+        receipt_state="unknown",
+        child_operation_state="running",
+        current_text="甲",
+        saved_snapshot="甲",
+        plan_bytes=1,
+        budget_bytes=100,
+    ) == "outcome_unknown"

@@ -93,3 +93,50 @@ def project_public_receipt(receipt: Mapping[str, Any]) -> dict[str, Any]:
             }
         public["promotion"] = promotion
     return public
+
+
+#: 协调器的决策码（稳定 code，不是副作用）。
+PROMOTION_START = "start"
+PROMOTION_REPLAY = "replay"
+PROMOTION_PENDING = "pending"
+PROMOTION_OUTCOME_UNKNOWN = "outcome_unknown"
+PROMOTION_SOURCE_MISMATCH = "source_mismatch"
+PROMOTION_RECEIPT_TOO_LARGE = "receipt_too_large"
+
+
+def promotion_decision(
+    *,
+    receipt_state: str,
+    current_text: str,
+    saved_snapshot: str | None,
+    plan_bytes: int,
+    budget_bytes: int,
+    child_operation_state: str = "none",
+    child_result_complete: bool = False,
+) -> str:
+    """由「父回执状态 + 子操作状态 + 当前正文 + 计划大小」决定下一步（§1.3 规则 3/5/6/7 的纯函数形态）。
+
+    `receipt_state`：`none`（该父操作从未启动 promotion）/ `intent`（计划已落盘、文件未确认）/
+    `running` / `applied` / `unknown`。返回值是**决策码**：真正的领取、写入与终态 CAS 由协调器与
+    receipt repository 完成，这里只把规则钉死，便于单测与复核。
+    """
+
+    if receipt_state == "applied":
+        # 已完成的父操作只许**重放**已持久化的回执，绝不按最新正文重算行号。
+        return PROMOTION_REPLAY
+    if receipt_state in {"intent", "running"}:
+        # 计划已落盘、文件尚未确认：重启窗口里只给可见的 pending，不重领、不重写标记。
+        return PROMOTION_PENDING
+    if receipt_state == "unknown":
+        # 只有"子操作确实 applied 且记录完整"才算有证据；否则保持未知，不盲目重试。
+        if child_operation_state == "applied" and child_result_complete:
+            return PROMOTION_REPLAY
+        return PROMOTION_OUTCOME_UNKNOWN
+    if plan_bytes > budget_bytes:
+        # 规则 3：计划超限先返回 skipped，**不写文件**。
+        return PROMOTION_RECEIPT_TOO_LARGE
+    if saved_snapshot is None or current_text != saved_snapshot:
+        # 规则 6：无回执 = 父操作尚未启动 promotion；只有当前文本仍等于父操作保存的快照才允许启动，
+        # 否则不去处理别人的新版本。
+        return PROMOTION_SOURCE_MISMATCH
+    return PROMOTION_START
