@@ -200,3 +200,65 @@ def test_world_entries_land_in_the_world_collection():
     bound = bound_entries_from_applied(applied, entries, module="world")
 
     assert [(item.collection, item.record_id) for item in bound] == [("world", "ent_w")]
+
+
+from backend.story_marker_promotion import DocumentPromotionPlan
+from backend.story_save_receipts import bounded_promotion_payload, plan_bytes
+
+
+def _plan(*, source_content: str = "作者正文", edits=(), bindings=()):
+    return DocumentPromotionPlan(
+        module="entities",
+        path="人物.md",
+        project_id="p",
+        source_content=source_content,
+        source_fingerprint="fp-source",
+        byte_fingerprint="fp-bytes",
+        edits=tuple(edits),
+        expected_bindings=tuple(bindings),
+    )
+
+
+def test_the_persisted_payload_never_carries_the_document_body():
+    plan = _plan(
+        source_content="很长很长的作者正文" * 50,
+        edits=({"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"},),
+        bindings=({"collection": "entities", "entry_index": 0, "record_id": "ent_a"},),
+    )
+
+    payload = bounded_promotion_payload(plan)
+
+    assert "source_content" not in payload
+    assert "很长很长的作者正文" not in repr(payload)
+    assert payload["edits"] == [{"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"}]
+    assert payload["expected_bindings"] == [
+        {"collection": "entities", "entry_index": 0, "record_id": "ent_a"}
+    ]
+    assert payload["source_fingerprint"] == "fp-source" and payload["byte_fingerprint"] == "fp-bytes"
+
+
+def test_the_budget_measures_the_plan_not_the_document():
+    edits = ({"line": 5, "text": "<!-- storyide:entity:ent_a -->\n"},)
+
+    tiny = _plan(source_content="x", edits=edits)
+    huge = _plan(source_content="x" * 200_000, edits=edits)
+
+    # 与正文大小**无关**：同一份计划、正文差 20 万字符，预算口径完全一样。
+    assert plan_bytes(tiny) == plan_bytes(huge)
+    assert plan_bytes(tiny) == len(
+        __import__("json").dumps(bounded_promotion_payload(tiny), ensure_ascii=False).encode("utf-8")
+    )
+    assert plan_bytes(tiny) < 400
+
+
+def test_an_oversized_plan_is_reported_through_the_decision_core():
+    plan = _plan(edits=tuple({"line": i, "text": "<!-- storyide:entity:ent_%d -->\n" % i} for i in range(200)))
+
+    assert plan_bytes(plan) > 1024
+    assert promotion_decision(
+        receipt_state="none",
+        current_text="作者正文",
+        saved_snapshot="作者正文",
+        plan_bytes=plan_bytes(plan),
+        budget_bytes=1024,
+    ) == "receipt_too_large"
